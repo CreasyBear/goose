@@ -7,7 +7,7 @@ import GRDB
 // syncWrite/syncRead helpers (off the main thread).
 
 /// One journal answer. Natural key (deviceId, day, question).
-public struct JournalEntry: Equatable, Codable {
+public struct JournalEntry: Equatable, Codable, Sendable {
     public let day: String          // YYYY-MM-DD
     public let question: String
     public let answeredYes: Bool
@@ -21,6 +21,25 @@ public struct JournalEntry: Equatable, Codable {
         self.day = day; self.question = question
         self.answeredYes = answeredYes; self.notes = notes
         self.numericValue = numericValue
+    }
+
+    /// This answer, given for a day that has `old` for the question already. What the user wrote or counted before is never replaced
+    /// without a word: the words of both stay, and so does the number. `isWhole` is false when the number that is there stands against
+    /// this answer, another number or a "no", and stays. The caller then says so.
+    ///
+    /// The same answer given twice is one answer. Only the number's own control, which shows the one it changes, `replacesNumber`.
+    func joined(to old: JournalEntry, replacesNumber: Bool) -> (entry: JournalEntry, isWhole: Bool) {
+        let counted = replacesNumber ? nil : old.numericValue
+        let isWhole = counted == nil || (answeredYes == old.answeredYes && (numericValue ?? counted) == counted)
+        return (JournalEntry(day: day, question: question, answeredYes: isWhole ? answeredYes : old.answeredYes,
+                             notes: Self.words(old.notes, and: notes), numericValue: counted ?? numericValue), isWhole)
+    }
+
+    /// Both, each on its own line. Words that are there already are not written again.
+    static func words(_ old: String?, and new: String?) -> String? {
+        let added = new?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let old, !old.allSatisfy(\.isWhitespace) else { return added.isEmpty ? old : new }
+        return added.isEmpty || "\n\(old)\n".contains("\n\(added)\n") ? old : "\(old)\n\(added)"
     }
 }
 
@@ -83,25 +102,35 @@ extension WhoopStore {
 
     // MARK: - Upserts (idempotent by natural key; latest value wins on conflict)
 
-    /// Upsert journal entries. Natural key (deviceId, day, question). Returns rows changed.
+    /// Stores the answers that the user gave, joined to what each day has for the question already (`JournalEntry.joined`). It is the
+    /// only way an answer is written, on both phones. Returns the answers that stand as they were, because the day has a number that
+    /// the new one does not agree with: the caller says which. All of it is one write, and a second time changes nothing.
     @discardableResult
-    public func upsertJournal(_ rows: [JournalEntry], deviceId: String) async throws -> Int {
+    public func upsertJournal(_ rows: [JournalEntry], deviceId: String, replacesNumber: Bool = false) async throws -> [JournalEntry] {
         try syncWrite { db in
-            var n = 0
-            for r in rows {
-                try db.execute(sql: """
-                    INSERT INTO journal
-                        (deviceId, day, question, answeredYes, notes, numericValue)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(deviceId, day, question) DO UPDATE SET
-                        answeredYes = excluded.answeredYes,
-                        notes = excluded.notes,
-                        numericValue = excluded.numericValue
-                    """, arguments: [deviceId, r.day, r.question, r.answeredYes ? 1 : 0, r.notes,
-                                     r.numericValue])
-                n += db.changesCount
-            }
-            return n
+            try Self.writeJournal(db, rows.map { ($0, nil) }, deviceId: deviceId, replacesNumber: replacesNumber)
+        }
+    }
+
+    private static func writeJournal(_ db: Database, _ rows: [(entry: JournalEntry, impactDay: String?)], deviceId: String,
+                                     replacesNumber: Bool = false) throws -> [JournalEntry] {
+        try rows.compactMap { given, impactDay in
+            let there = try Row.fetchOne(db, sql: """
+                SELECT answeredYes, notes, numericValue FROM journal WHERE deviceId = ? AND day = ? AND question = ?
+                """, arguments: [deviceId, given.day, given.question])
+                .map { JournalEntry(day: given.day, question: given.question, answeredYes: ($0["answeredYes"] as Int) != 0,
+                                    notes: $0["notes"], numericValue: $0["numericValue"]) }
+            let (row, isWhole) = there.map { given.joined(to: $0, replacesNumber: replacesNumber) } ?? (given, true)
+            // An update and no REPLACE: a capture finds its own answer again by the row's number (`CoreCapture.insertJournal`).
+            // Joined answers with different behaviour dates cannot support a dated comparison.
+            try db.execute(sql: """
+                INSERT INTO journal (deviceId, day, question, answeredYes, notes, numericValue, impactDay)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(deviceId, day, question) DO UPDATE SET
+                    answeredYes = excluded.answeredYes, notes = excluded.notes, numericValue = excluded.numericValue,
+                    impactDay = CASE WHEN journal.impactDay = excluded.impactDay THEN excluded.impactDay END
+                """, arguments: [deviceId, row.day, row.question, row.answeredYes ? 1 : 0, row.notes, row.numericValue, impactDay])
+            return isWhole ? nil : row
         }
     }
 
@@ -129,52 +158,62 @@ extension WhoopStore {
 
     /// Delete one journal answer by natural key (the native logging card's "clear"). Source-scoped
     /// by deviceId, so clearing a native ("noop-journal") answer never removes an identical imported
-    /// row. Returns rows deleted.
+    /// row. The tap that can be undone, nil when there was no such answer.
     @discardableResult
-    public func deleteJournal(deviceId: String, day: String, question: String) async throws -> Int {
-        try syncWrite { db in
-            try db.execute(sql: """
-                DELETE FROM journal WHERE deviceId = ? AND day = ? AND question = ?
-                """, arguments: [deviceId, day, question])
-            return db.changesCount
+    public func deleteJournal(deviceId: String, day: String, question: String, nowMs: Int64 = UndoTap.nowMs) async throws -> UndoTap? {
+        let tap = UndoTap(.answer, .deleted, name: question, day: day, nowMs: nowMs)
+        return try syncWrite { db in
+            let one: StatementArguments = [deviceId, day, question]
+            return try UndoCopies.change(db, tap, [UndoRows("journal", where: "deviceId = ? AND day = ? AND question = ?", one)]) {
+                try db.execute(sql: "DELETE FROM journal WHERE deviceId = ? AND day = ? AND question = ?", arguments: one)
+                return db.changesCount > 0 ? tap : nil
+            }
         }
     }
 
     /// Atomically replace a device's journal within a day range (#136): clear [from, to] then upsert
     /// `rows`, all in ONE transaction, so the wake-day keying fix leaves no pre-fix onset-keyed duplicates
     /// AND a crash mid-import can't leave the range deleted-but-not-repopulated. Bounded to [from, to] —
-    /// journal outside the imported range is never touched. deviceId-scoped (native log untouched).
-    @discardableResult
+    /// journal outside the imported range is never touched. deviceId-scoped (native log untouched). Two rows of one import for the
+    /// same day and question are joined, as any two answers are.
     public func replaceJournalRange(_ rows: [JournalEntry], deviceId: String,
-                                    from: String, to: String) async throws -> Int {
+                                    from: String, to: String) async throws {
+        try await replaceImportedJournalRange(rows.map { ($0, nil) }, deviceId: deviceId, from: from, to: to)
+    }
+
+    /// The WHOOP mapper knows how each original key was obtained. Persist its comparison date in the same transaction.
+    package func replaceImportedJournalRange(_ rows: [(entry: JournalEntry, impactDay: String?)], deviceId: String,
+                                             from: String, to: String) async throws {
         try syncWrite { db in
             try db.execute(sql: """
                 DELETE FROM journal WHERE deviceId = ? AND day >= ? AND day <= ?
                 """, arguments: [deviceId, from, to])
-            var n = 0
-            for r in rows {
-                try db.execute(sql: """
-                    INSERT INTO journal
-                        (deviceId, day, question, answeredYes, notes, numericValue)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(deviceId, day, question) DO UPDATE SET
-                        answeredYes = excluded.answeredYes,
-                        notes = excluded.notes,
-                        numericValue = excluded.numericValue
-                    """, arguments: [deviceId, r.day, r.question, r.answeredYes ? 1 : 0, r.notes,
-                                     r.numericValue])
-                n += db.changesCount
-            }
-            return n
+            _ = try Self.writeJournal(db, rows, deviceId: deviceId)
         }
     }
 
-    /// Upsert workouts. Natural key (deviceId, startTs, sport). Returns rows changed.
+    /// Upsert workouts. Natural key (deviceId, startTs, sport). Returns rows changed. For whoever brings a workout. What
+    /// is worked out about a stored one goes through `keepWorkedOut`.
+    ///
+    /// DATA-012: Non-wearer-logged incoming rows (`!isWearerLoggedWorkoutSource`) honour `dismissedWorkout` removal
+    /// markers on replay and never overwrite an existing wearer-logged workout (`manual`, `detected-confirmed`,
+    /// `native-training*`) or its notes/children on `(deviceId, startTs, sport)` collisions.
     @discardableResult
     public func upsertWorkouts(_ rows: [WorkoutRow], deviceId: String) async throws -> Int {
         try syncWrite { db in
             var n = 0
             for r in rows {
+                if !Self.isWearerLoggedWorkoutSource(r.source) {
+                    if try Self.isWorkoutSuppressedByDismissal(db, deviceId: deviceId, startTs: r.startTs, endTs: r.endTs) {
+                        continue
+                    }
+                    let key = WorkoutKey(deviceId: deviceId, startTs: r.startTs, sport: r.sport)
+                    if let existing = try Self.workout(db, for: key) {
+                        if Self.isWearerLoggedWorkoutSource(existing.source) || existing == r {
+                            continue
+                        }
+                    }
+                }
                 try Self.writeWorkout(r, deviceId: deviceId, in: db)
                 n += db.changesCount
             }
@@ -182,8 +221,52 @@ extension WhoopStore {
         }
     }
 
+    /// Heart rate, strain and energy that a scoring pass worked out for a stored workout.
+    public struct WorkedOutWorkout: Equatable, Sendable {
+        /// The workout as the pass read it.
+        public let read: WorkoutRow
+        public let energyKcal: Double?
+        /// What the energy rests on, when this is a new one.
+        public let energySource: WorkoutEnergySource?
+        public let avgHr, maxHr: Int?
+        public let strain: Double?
+        /// The heart rate covers too little of it for the zones that are stored.
+        public let withoutZones: Bool
+
+        public init(read: WorkoutRow, energyKcal: Double?, energySource: WorkoutEnergySource?, avgHr: Int?, maxHr: Int?,
+                    strain: Double?, withoutZones: Bool = false) {
+            self.read = read; self.energyKcal = energyKcal; self.energySource = energySource
+            self.avgHr = avgHr; self.maxHr = maxHr; self.strain = strain; self.withoutZones = withoutZones
+        }
+    }
+
+    /// Writes these figures, and nothing else of the row, on each workout that is still as the pass read it, and returns
+    /// those that were written. A workout that the user changed, moved or deleted since stays as they left it: the figures
+    /// are of the old one, and the next pass reads it anew. A figure and what it rests on go in together.
+    public func keepWorkedOut(_ workouts: [WorkedOutWorkout], deviceId: String) async throws -> [WorkedOutWorkout] {
+        try syncWrite { db in
+            try workouts.filter { workout in
+                let key = WorkoutKey(deviceId: deviceId, startTs: workout.read.startTs, sport: workout.read.sport)
+                guard try Self.workout(db, for: key) == workout.read else { return false }
+                // The wearer can have confirmed the same figure as theirs since.
+                if workout.energyKcal != workout.read.energyKcal, try Self.energyMark(db, for: key) == .entered { return false }
+                try db.execute(sql: """
+                    UPDATE workout SET energyKcal = ?, avgHr = ?, maxHr = ?, strain = ?,
+                        zonesJSON = CASE WHEN ? THEN NULL ELSE zonesJSON END
+                    WHERE deviceId = ? AND startTs = ? AND sport = ?
+                    """, arguments: [workout.energyKcal, workout.avgHr, workout.maxHr, workout.strain, workout.withoutZones,
+                                     deviceId, key.startTs, key.sport])
+                if workout.energySource != nil || workout.energyKcal == nil {
+                    try Self.markWorkoutEnergy(db, workout.energySource, for: key, at: Int(Date().timeIntervalSince1970))
+                }
+                return true
+            }
+        }
+    }
+
     /// Shared by normal upserts and the atomic recorded-workout transaction.
     static func writeWorkout(_ r: WorkoutRow, deviceId: String, in db: Database) throws {
+        try settleRatings(db, startTs: r.startTs)
         // A replacement at the same natural key ends the old confirmation's ownership,
         // including a new row with the same source label. Keep the answer as history.
         try db.execute(sql: """
@@ -210,26 +293,6 @@ extension WhoopStore {
                     """, arguments: [deviceId, r.startTs, r.endTs, r.sport, r.source, r.durationS,
                                      r.energyKcal, r.avgHr, r.maxHr, r.strain, r.distanceM,
                                      r.zonesJSON, r.notes, r.steps])
-    }
-
-    /// Delete one source's workouts of a given sport whose startTs is in [from, to]. Automatic
-    /// detected-workout reconciliation no longer calls this; explicit edit/dismiss paths still do.
-    /// Returns rows deleted. Port of Android WhoopDao.deleteWorkoutsBySport (#78/#2187).
-    @discardableResult
-    public func deleteWorkouts(deviceId: String, sport: String, from: Int, to: Int) async throws -> Int {
-        try syncWrite { db in
-            try db.execute(sql: """
-                DELETE FROM workout
-                WHERE deviceId = ? AND sport = ? AND startTs >= ? AND startTs <= ?
-                """, arguments: [deviceId, sport, from, to])
-            let deleted = db.changesCount
-            // v78: a workout's elevation goes with it, so a later row on the same key never inherits it.
-            try db.execute(sql: """
-                DELETE FROM workoutElevation
-                WHERE deviceId = ? AND sport = ? AND startTs >= ? AND startTs <= ?
-                """, arguments: [deviceId, sport, from, to])
-            return deleted
-        }
     }
 
     /// Upsert Apple-Health daily aggregates. Natural key (deviceId, day). Returns rows changed.
@@ -268,12 +331,25 @@ extension WhoopStore {
         try await asyncRead { db in try Self.journalEntries(in: db, deviceId: deviceId, from: from, to: to) }
     }
 
-    public static func journalEntries(in db: Database, deviceId: String, from: String, to: String) throws -> [JournalEntry] {
-        try Row.fetchAll(db, sql: """
+    package nonisolated func importedImpactEntries(deviceId: String, from: String, to: String) async throws -> [JournalEntry] {
+        try await asyncRead { db in
+            try Self.journalEntries(in: db, deviceId: deviceId, from: from, to: to, forImpact: true)
+        }
+    }
+
+    package static func journalEntries(in db: Database, deviceId: String, from: String, to: String,
+                                       forImpact: Bool = false) throws -> [JournalEntry] {
+        // Bound both dates so a wake after the selected day cannot enter an earlier comparison.
+        let sql = forImpact ? """
+            SELECT impactDay AS day, question, answeredYes, notes, numericValue FROM journal
+            WHERE deviceId = ?1 AND journal.day BETWEEN ?2 AND ?3 AND impactDay BETWEEN ?2 AND ?3
+            ORDER BY journal.day ASC, question ASC
+            """ : """
             SELECT day, question, answeredYes, notes, numericValue FROM journal
             WHERE deviceId = ? AND day >= ? AND day <= ?
             ORDER BY day ASC, question ASC
-            """, arguments: [deviceId, from, to])
+            """
+        return try Row.fetchAll(db, sql: sql, arguments: [deviceId, from, to])
             .map {
                 JournalEntry(day: $0["day"], question: $0["question"],
                              answeredYes: ($0["answeredYes"] as Int) != 0,

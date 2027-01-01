@@ -23,7 +23,7 @@ enum class PkOverlapNoteKind {
 data class PkActiveCompoundWindow(
     val compoundId: String,
     val compoundName: String,
-    val route: Route,
+    val route: Route?,
     val takenAtEpochSec: Long,
     val activeStartEpochSec: Long,
     val activeEndEpochSec: Long,
@@ -57,7 +57,7 @@ data class PkOverlapNote(
 
 /**
  * Pure deterministic lookup for observational active-window overlap notes using existing
- * clean-room FDA DailyMed & clinical `qualitativeNotes` from [PkCompoundCatalog].
+ * clean-room FDA DailyMed & clinical `qualitativeNotes` from [ClinicalCatalog].
  */
 object PkOverlapNotes {
 
@@ -67,20 +67,20 @@ object PkOverlapNotes {
     const val PRE_SLEEP_STIMULANT_WINDOW_SEC: Long = 6L * 3_600L
 
     private val KNOWN_STIMULANT_IDS: Set<String> = setOf(
-        PkCompoundCatalog.CAFFEINE.id,
-        PkCompoundCatalog.NICOTINE_BUCCAL.id,
+        ClinicalCatalog.CAFFEINE.id,
+        ClinicalCatalog.NICOTINE_BUCCAL.id,
     )
 
     private val KNOWN_CNS_ACTIVE_IDS: Set<String> = setOf(
-        PkCompoundCatalog.CAFFEINE.id,
-        PkCompoundCatalog.L_THEANINE.id,
-        PkCompoundCatalog.MELATONIN_IR.id,
-        PkCompoundCatalog.MELATONIN_ER.id,
-        PkCompoundCatalog.ALPHA_GPC.id,
-        PkCompoundCatalog.L_TYROSINE.id,
-        PkCompoundCatalog.RHODIOLA_ROSEA.id,
-        PkCompoundCatalog.ASHWAGANDHA.id,
-        PkCompoundCatalog.NICOTINE_BUCCAL.id,
+        ClinicalCatalog.CAFFEINE.id,
+        ClinicalCatalog.L_THEANINE.id,
+        ClinicalCatalog.MELATONIN_IR.id,
+        ClinicalCatalog.MELATONIN_ER.id,
+        ClinicalCatalog.ALPHA_GPC.id,
+        ClinicalCatalog.L_TYROSINE.id,
+        ClinicalCatalog.RHODIOLA_ROSEA.id,
+        ClinicalCatalog.ASHWAGANDHA.id,
+        ClinicalCatalog.NICOTINE_BUCCAL.id,
     )
 
     /**
@@ -93,7 +93,7 @@ object PkOverlapNotes {
      */
     fun findOverlaps(
         windows: List<PkActiveCompoundWindow>,
-        catalog: List<PkCompoundSpec> = PkCompoundCatalog.ALL,
+        catalog: List<PkCompoundSpec> = ClinicalCatalog.ALL,
         bedtimeEpochSec: Long? = null,
     ): List<PkOverlapNote> {
         if (windows.size < 2) return emptyList()
@@ -185,7 +185,7 @@ object PkOverlapNotes {
                 val spanEnd = maxOf(overlapStart, overlapEnd)
                 val names = stimulantsNearBed.map { shortDisplayName(it.compoundId, it.compoundName) }
                 val citation = stimulantsNearBed.firstNotNullOfOrNull { it.provenanceCitation.takeIf(String::isNotBlank) }
-                    ?: PkCompoundCatalog.CAFFEINE.provenance.citation
+                    ?: ClinicalCatalog.CAFFEINE.provenance.citation
                 notes.add(
                     PkOverlapNote(
                         kind = PkOverlapNoteKind.MULTIPLE_STIMULANTS_PRE_SLEEP,
@@ -201,12 +201,12 @@ object PkOverlapNotes {
         }
 
         // 3. Ethanol + CNS-active compound overlapping window
-        val ethanolWindows = enriched.filter { it.compoundId.equals(PkCompoundCatalog.ETHANOL.id, ignoreCase = true) }
+        val ethanolWindows = enriched.filter { it.compoundId.equals(ClinicalCatalog.ETHANOL.id, ignoreCase = true) }
         if (ethanolWindows.isNotEmpty()) {
             val cnsOverlaps = linkedMapOf<String, Pair<String, Pair<Long, Long>>>()
             for (eth in ethanolWindows) {
                 for (other in enriched) {
-                    if (other.compoundId.equals(PkCompoundCatalog.ETHANOL.id, ignoreCase = true)) continue
+                    if (other.compoundId.equals(ClinicalCatalog.ETHANOL.id, ignoreCase = true)) continue
                     if (!isCnsActiveWindow(other, specsById)) continue
                     val overlap = overlapInterval(eth, other) ?: continue
                     val key = other.compoundId.lowercase(Locale.US)
@@ -227,12 +227,12 @@ object PkOverlapNotes {
                 notes.add(
                     PkOverlapNote(
                         kind = PkOverlapNoteKind.ETHANOL_CNS_ACTIVE_OVERLAP,
-                        compoundIds = (listOf(PkCompoundCatalog.ETHANOL.id) + otherIds).distinct().sorted(),
+                        compoundIds = (listOf(ClinicalCatalog.ETHANOL.id) + otherIds).distinct().sorted(),
                         overlapStartEpochSec = spanStart,
                         overlapEndEpochSec = spanEnd,
                         headline = "Alcohol active alongside ${otherNames.joinToString(" & ")}",
                         detail = "Active windows overlap for Alcohol and ${otherNames.joinToString(", ")}; clinical reference notes ethanol saturable ADH clearance alters nocturnal RHR, REM, and CNS arousal.",
-                        citation = PkCompoundCatalog.ETHANOL.provenance.citation,
+                        citation = ClinicalCatalog.ETHANOL.provenance.citation,
                     ),
                 )
             }
@@ -252,7 +252,7 @@ object PkOverlapNotes {
     fun findOverlapsFromCurves(
         doses: List<DoseEvent>,
         curvesByCompoundId: Map<String, PkCurveResult>,
-        catalog: List<PkCompoundSpec> = PkCompoundCatalog.ALL,
+        catalog: List<PkCompoundSpec> = ClinicalCatalog.ALL,
         bedtimeEpochSec: Long? = null,
     ): List<PkOverlapNote> {
         val specsById = catalog.associateBy { it.id.lowercase(Locale.US) }
@@ -261,8 +261,8 @@ object PkOverlapNotes {
         val dosesByCanonicalId = doses
             .filter { !it.doseUnknown }
             .groupBy { ev ->
-                PkCompoundCatalog.findByIdOrAlias(ev.compoundId)?.id
-                    ?: DoseWikiCatalogParser.findByIdOrAlias(catalog, ev.compoundId)?.id
+                ClinicalCatalog.findByIdOrAlias(ev.compoundId)?.id
+                    ?: ClinicalCatalog.findByIdOrAlias(catalog, ev.compoundId)?.id
                     ?: ev.compoundId.trim().lowercase(Locale.US)
             }
 
@@ -270,7 +270,7 @@ object PkOverlapNotes {
             val spec = specsById[cid.lowercase(Locale.US)]
             val compoundDoses = dosesByCanonicalId[cid].orEmpty()
             val latestDose = compoundDoses.maxByOrNull { it.takenAtEpochSec }
-            val route = latestDose?.route ?: spec?.defaultRoute ?: Route.ORAL
+            val route = latestDose?.recordedRoute
             val takenAt = latestDose?.takenAtEpochSec ?: 0L
             val name = spec?.name ?: latestDose?.compoundName ?: cid
 
@@ -343,12 +343,12 @@ object PkOverlapNotes {
             if (cid.lowercase(Locale.US) in coveredIds) continue
             val spec = specsById[cid.lowercase(Locale.US)]
             val latest = group.maxByOrNull { it.takenAtEpochSec } ?: continue
-            if (latest.route == Route.ORAL) {
+            if (latest.recordedRoute == Route.ORAL) {
                 windows.add(
                     PkActiveCompoundWindow(
                         compoundId = cid,
                         compoundName = spec?.name ?: latest.compoundName,
-                        route = latest.route,
+                        route = Route.ORAL,
                         takenAtEpochSec = latest.takenAtEpochSec,
                         activeStartEpochSec = latest.takenAtEpochSec,
                         activeEndEpochSec = latest.takenAtEpochSec + 2L * 3_600L,
@@ -420,7 +420,7 @@ object PkOverlapNotes {
 
     private fun isCnsActiveSpec(compoundId: String, spec: PkCompoundSpec?): Boolean {
         val idLower = compoundId.lowercase(Locale.US)
-        if (idLower == PkCompoundCatalog.ETHANOL.id) return false
+        if (idLower == ClinicalCatalog.ETHANOL.id) return false
         if (idLower in KNOWN_CNS_ACTIVE_IDS) return true
         if (spec == null) return false
         if (spec.provenance.sourceTier == PkProvenanceTier.DOSEWIKI_CC0) return true
@@ -449,9 +449,9 @@ object PkOverlapNotes {
 
     private fun shortDisplayName(compoundId: String, rawName: String): String =
         when (compoundId.lowercase(Locale.US)) {
-            PkCompoundCatalog.ETHANOL.id -> "Alcohol"
-            PkCompoundCatalog.SEMAGLUTIDE_SC.id -> "Sema SC"
-            PkCompoundCatalog.SEMAGLUTIDE_ORAL.id -> "Sema Oral"
+            ClinicalCatalog.ETHANOL.id -> "Alcohol"
+            ClinicalCatalog.SEMAGLUTIDE_SC.id -> "Sema SC"
+            ClinicalCatalog.SEMAGLUTIDE_ORAL.id -> "Sema Oral"
             else -> rawName.substringBefore(" (").trim().ifEmpty { rawName }
         }
 }

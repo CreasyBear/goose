@@ -124,7 +124,7 @@ public enum RRTransport: Int, Equatable, Codable, Sendable, CaseIterable {
     case standardHeartRate = 3
 }
 
-public struct RRInterval: Equatable, Codable {
+public struct RRInterval: Equatable, Codable, Sendable {
     public let ts: Int          // wall-clock unix seconds
     public let rrMs: Int
     /// The sensor channel this beat came from, or nil when the source does not distinguish one (WHOOP 4
@@ -148,12 +148,22 @@ public struct RRInterval: Equatable, Codable {
     public let seq: Int
     public let recvMs: Int64?
     public let clockAdjusted: Bool
+    /// The second of the record that said this beat, from its reader to the store. A record's first beats end in seconds before
+    /// it, and there the store has to tell them from those of another record. It is not stored, and it is no part of what makes
+    /// two beats equal.
+    public let recordTs: Int?
     public init(ts: Int, rrMs: Int, srcChannel: RRSourceChannel? = nil,
                 transport: RRTransport? = nil, ord: Int? = nil, seq: Int = 0,
-                recvMs: Int64? = nil, clockAdjusted: Bool = false) {
+                recvMs: Int64? = nil, clockAdjusted: Bool = false, recordTs: Int? = nil) {
         self.ts = ts; self.rrMs = rrMs; self.srcChannel = srcChannel; self.transport = transport
         self.ord = ord; self.seq = seq; self.recvMs = recvMs
         self.clockAdjusted = clockAdjusted
+        self.recordTs = recordTs
+    }
+
+    public static func == (a: RRInterval, b: RRInterval) -> Bool {
+        a.ts == b.ts && a.rrMs == b.rrMs && a.srcChannel == b.srcChannel && a.transport == b.transport
+            && a.ord == b.ord && a.seq == b.seq && a.recvMs == b.recvMs && a.clockAdjusted == b.clockAdjusted
     }
 
     private enum CodingKeys: String, CodingKey { case ts, rrMs, srcChannel, transport, ord, seq, recvMs, clockAdjusted }
@@ -167,6 +177,7 @@ public struct RRInterval: Equatable, Codable {
         seq = try c.decodeIfPresent(Int.self, forKey: .seq) ?? 0
         recvMs = try c.decodeIfPresent(Int64.self, forKey: .recvMs)
         clockAdjusted = try c.decodeIfPresent(Bool.self, forKey: .clockAdjusted) ?? false
+        recordTs = nil
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -205,12 +216,35 @@ public extension Array where Element == RRInterval {
     }
 }
 
-public struct WhoopEvent: Equatable, Codable {
-    public let ts: Int          // real unix seconds (event RTC; never offset)
+public struct WhoopEvent: Equatable, Codable, Sendable {
+    public let ts: Int          // wall-clock unix seconds
     public let kind: String
     public let payload: [String: ParsedValue]
     public init(ts: Int, kind: String, payload: [String: ParsedValue]) {
         self.ts = ts; self.kind = kind; self.payload = payload
+    }
+
+    /// Where the payload keeps the second that the strap's own clock showed. It is there only when `ts` is another one.
+    static let strapTsKey = "strap_ts"
+    /// The second that the strap's own clock showed, nil when `ts` is that second. The same event has the same one in every
+    /// copy that the strap sends, whatever each copy was dated by.
+    public var strapTs: Int? { payload[Self.strapTsKey]?.intValue }
+
+    /// Stable across clock correction and live/history delivery. Receipt time is never part of the key.
+    public struct Identity: Hashable, Sendable {
+        public let source: String
+        public let kind: String
+        public let strapSecond: Int
+
+        public init(source: String, kind: String, strapSecond: Int) {
+            self.source = source
+            self.kind = kind
+            self.strapSecond = strapSecond
+        }
+    }
+
+    public func identity(source: String) -> Identity {
+        Identity(source: source, kind: kind, strapSecond: strapTs ?? ts)
     }
 }
 
@@ -219,6 +253,8 @@ public struct BatterySample: Equatable, Codable, Sendable {
     public static let sourceEvent = "battery_level_event"
     public static let sourceCommand = "command_response"
     public static let sourceStd2a19 = "std_2a19"
+    /// The kind of the event that `sourceEvent` is about.
+    public static let eventKind = "BATTERY_LEVEL(3)"
 
     /// Normalise a raw SoC% reading into `[0.0, 100.0]`, returning `nil` for absent, non-finite, or
     /// negative values. Twin of Kotlin `BatteryProvenance.normalizedPct`.
@@ -227,7 +263,7 @@ public struct BatterySample: Equatable, Codable, Sendable {
         return min(100.0, soc)
     }
 
-    public let ts: Int          // unix seconds — event RTC for BATTERY_LEVEL events, else observation wall clock
+    public let ts: Int          // unix seconds — the event's for BATTERY_LEVEL events, else observation wall clock
     public let soc: Double?
     public let mv: Int?
     public let charging: Bool?  // only the BATTERY_LEVEL event reports this; nil otherwise
@@ -247,7 +283,7 @@ public struct BatterySample: Equatable, Codable, Sendable {
 // MARK: - type-47 HISTORICAL_DATA biometric rows. JSON keys MUST match
 // biometric_streams_golden.json exactly (see extract_historical_streams).
 
-public struct SpO2Sample: Equatable, Codable {
+public struct SpO2Sample: Equatable, Codable, Sendable {
     public let ts: Int
     public let red: Int
     public let ir: Int
@@ -267,7 +303,7 @@ public struct SpO2Sample: Equatable, Codable {
 /// third thermistor rather than a copy; nothing here asserts what they measure, and no analytic reads
 /// them. Both optional: nil on WHOOP 4.0, on any record whose byte failed the decoder's thermal gate,
 /// and on every row banked before the channels were persisted. Mirrors Android `SkinTempRow`.
-public struct SkinTempSample: Equatable, Codable {
+public struct SkinTempSample: Equatable, Codable, Sendable {
     public let ts: Int
     public let raw: Int
     public let unit: String     // "raw_adc"
@@ -377,7 +413,7 @@ public enum Whoop4SkinTemp {
     }
 }
 
-public struct RespSample: Equatable, Codable {
+public struct RespSample: Equatable, Codable, Sendable {
     public let ts: Int
     public let raw: Int
     public let unit: String     // "raw_adc"
@@ -401,7 +437,7 @@ public struct RespSample: Equatable, Codable {
 /// Optional: nil on WHOOP 4.0 (whose v24/v25 layouts have no such field), on any record whose f32 fell
 /// outside the decoder's `[0, 8] g` gate, and on every row banked before this column existed. Nothing
 /// scores it — see the #520 `DynAccelDiag` summary for the observability half. Mirrors Android `GravityRow`.
-public struct GravitySample: Equatable, Codable {
+public struct GravitySample: Equatable, Codable, Sendable {
     public let ts: Int
     public let x: Double
     public let y: Double
@@ -447,7 +483,7 @@ public struct StepSample: Equatable, Codable, Sendable {
 /// here). `state` stays exactly `(rawByte >> 4) & 3` and is untouched, so every existing consumer is
 /// bit-identical; `rawByte` is nil on WHOOP 4.0, on any record without the byte, and on every row banked
 /// before the column existed. Instrumentation only — nothing reads the extra bits yet.
-public struct SleepStateSample: Equatable, Codable {
+public struct SleepStateSample: Equatable, Codable, Sendable {
     public let ts: Int
     public let state: Int       // 0 wake / 1 still / 2 asleep / 3 up (band's own high-nibble code)
     /// The RAW @81 flag byte, all 8 bits, verbatim. nil when the record carried no @81 byte.
@@ -723,7 +759,85 @@ public struct V18AuxSample: Equatable, Codable, Sendable {
     public var isEmpty: Bool { slotValues.allSatisfy { $0 == nil } }
 }
 
-public struct Streams: Equatable, Codable {
+/// Why something the strap sent did not become a row. The raw values are written to logs and answers.
+public enum LeftOutReason: String, Codable, Sendable, CaseIterable {
+    /// The frame did not pass its integrity check.
+    case failedCheck
+    /// The record or event says no time.
+    case noTime
+    /// The time it says cannot be right (`isPlausibleHistoricalUnix`).
+    case impossibleDate
+    /// A packet type, or a record layout, that this version cannot turn into rows.
+    case unknownType
+    /// Bytes that make no whole frame (`Reassembler.leftOut`), or a batch that has less in it than it says.
+    case badLength
+    /// A live frame that came while the strap's clock was not known. The core waits for no clock since 23 December 2026;
+    /// Android's own copy still does.
+    case clockUnknown
+    /// A live reading that came while the store could not take it.
+    case storeNotReady
+    /// An older record that an archive removed to make room. The core's archive removes nothing since 23 December
+    /// 2026; Android's own copy still does.
+    case archiveFull
+
+    /// The reason in words, for the strap log.
+    public var meaning: String {
+        switch self {
+        case .failedCheck: return "did not pass the integrity check"
+        case .noTime: return "said no time"
+        case .impossibleDate: return "said a time that cannot be right"
+        case .unknownType: return "were of a type or layout this version cannot read"
+        case .badLength: return "did not come whole"
+        case .clockUnknown: return "came while the strap's clock was not known"
+        case .storeNotReady: return "came while the store could not take them"
+        case .archiveFull: return "were older ones that the archive removed to make room"
+        }
+    }
+}
+
+/// How much of what the strap sent became no row, by reason. A history sync has one, and so has a live link.
+public struct LeftOut: Codable, Sendable, Equatable {
+    /// The key is `LeftOutReason.rawValue`. A reason that did not happen has no key.
+    public private(set) var counts: [String: Int] = [:]
+    public var total: Int { counts.values.reduce(0, +) }
+
+    public init() {}
+
+    public func count(_ reason: LeftOutReason) -> Int { counts[reason.rawValue] ?? 0 }
+
+    public mutating func add(_ reason: LeftOutReason, _ n: Int) {
+        guard n > 0 else { return }
+        counts[reason.rawValue, default: 0] += n
+    }
+
+    public mutating func merge(_ other: LeftOut) {
+        for (reason, n) in other.counts { counts[reason, default: 0] += n }
+    }
+
+    /// What came on top of `earlier`, for a count that only ever grows, such as `Reassembler.leftOut`.
+    public func growth(since earlier: LeftOut) -> LeftOut {
+        var out = LeftOut()
+        for reason in LeftOutReason.allCases { out.add(reason, count(reason) - earlier.count(reason)) }
+        return out
+    }
+
+    /// One line for each reason, in a fixed order. Counts and reasons only: never a time, a value or a name.
+    public func logLines(_ what: String) -> [String] {
+        LeftOutReason.allCases.filter { count($0) > 0 }.map {
+            "\(what): left out \(count($0)) that \($0.meaning) (\($0.rawValue))"
+        }
+    }
+}
+
+/// One frame that a reader turned into no row. `index` is its place in the frames the reader was given, so the
+/// caller, who holds the bytes, can keep them.
+public struct LeftOutFrame: Equatable, Sendable {
+    public let index: Int
+    public let reason: LeftOutReason
+    public init(index: Int, reason: LeftOutReason) { self.index = index; self.reason = reason }
+}
+
+public struct Streams: Equatable, Codable, Sendable {
     public var hr: [HRSample]
     public var rr: [RRInterval]
     public var spo2: [SpO2Sample]
@@ -771,12 +885,9 @@ public struct Streams: Equatable, Codable {
     /// keyed by the rendered type name (`schema.typeName`, so a byte the schema does not name renders
     /// `type53`), value = how many records carried it.
     ///
-    /// An offload records nothing about a type it does not handle. `extractHistoricalStreams` switches on
-    /// four of the schema's sixteen packet types and `default: continue`s the rest, and
-    /// `rejectedHistoricalRecords` only archives type-47 — non-47 frames are, in its own words, "excluded
-    /// by construction". So a record type nobody has mapped is dropped twice and counted zero times, and
-    /// the sync reports clean. That is not hypothetical: `HISTORICAL_IMU_DATA_STREAM(52)` is a banked
-    /// raw-stream type our own schema names, and every one of them would vanish here.
+    /// `extractHistoricalStreams` handles four of the schema's sixteen packet types. The rest become no row, and
+    /// without this count a sync full of a type nobody has mapped would report clean.
+    /// `HISTORICAL_IMU_DATA_STREAM(52)` is such a type, and our own schema names it.
     ///
     /// The immediate use is #891 — whether a 5/MG banks ECG to flash after the Labrador toggles is the
     /// leading hypothesis, and it currently cannot be answered by running the experiment, because nothing
@@ -790,6 +901,19 @@ public struct Streams: Equatable, Codable {
     /// Transient observability only, like `droppedImplausible`: not persisted, not in `CodingKeys`, empty
     /// by default so golden fixtures stay byte-identical.
     public var unhandledPacketTypes: [String: Int] = [:]
+    /// STRAP-054: every frame of this history block that became no row although it may hold a reading: it
+    /// failed its check, says no time, says one that cannot be right, or is of a type nobody has mapped. The
+    /// strap frees the whole block when it is told that the block arrived, so the caller keeps these frames
+    /// first. The strap's debug text, its bookkeeping and replies to commands are not listed when they are
+    /// intact. Transient like the counters above: not in `CodingKeys`.
+    public var leftOutFrames: [LeftOutFrame] = []
+    /// Records of this block that name a heart rate although the strap felt no skin (`SkinContact`). None is stored. No
+    /// strap was ever seen to send one, so a number here says that the byte means something else on this firmware.
+    /// Transient like the counters above: not in `CodingKeys`.
+    public var heartRatesWithoutSkin = 0
+    /// Nobody else has these rows: no block of history that the strap sends again, and no other file. The store puts them on
+    /// the disk before it says that it has them. Transient like the counters above: not in `CodingKeys`.
+    public var isOnlyCopy = false
     /// #520 diagnostic: a summary of `dynamic_acceleration@41` (the strap's own gravity-removed motion
     /// magnitude) over this chunk's v18 records. The field is decoded but has never been persisted or
     /// scored, so there is no evidence about whether it is a usable stillness signal; this counts what
@@ -893,6 +1017,19 @@ public struct Streams: Equatable, Codable {
             && battery.isEmpty
     }
 
+    /// The last second that any row stands in.
+    public var newestTs: Int? {
+        var newest: Int?
+        func look<S: Sequence>(_ seconds: S) where S.Element == Int {
+            if let last = seconds.max(), last > newest ?? Int.min { newest = last }
+        }
+        look(hr.lazy.map(\.ts)); look(rr.lazy.map(\.ts)); look(spo2.lazy.map(\.ts)); look(skinTemp.lazy.map(\.ts))
+        look(resp.lazy.map(\.ts)); look(gravity.lazy.map(\.ts)); look(steps.lazy.map(\.ts)); look(sleepState.lazy.map(\.ts))
+        look(ppgHr.lazy.map(\.ts)); look(ppgWaveform.lazy.map(\.ts)); look(ecgWaveform.lazy.map(\.ts))
+        look(v18Aux.lazy.map(\.ts)); look(events.lazy.map(\.ts)); look(battery.lazy.map(\.ts))
+        return newest
+    }
+
     private enum CodingKeys: String, CodingKey {
         case hr, rr, spo2, skinTemp = "skin_temp", resp, gravity, steps
         case sleepState = "sleep_state"
@@ -941,11 +1078,64 @@ public struct DroppedRtcEvent: Equatable, Codable, Sendable {
     }
 }
 
-/// Map a device-epoch timestamp to wall-clock unix seconds via a pure linear offset.
-/// Assumes strap clock and wall clock tick at the same rate (no skew/drift). Port of _to_wall.
-private func toWall(_ deviceTs: Int?, _ deviceClockRef: Int, _ wallClockRef: Int) -> Int? {
-    guard let deviceTs = deviceTs else { return nil }
-    return wallClockRef + (deviceTs - deviceClockRef)
+/// When a live reading was taken, by the phone's clock.
+///
+/// The strap sends a live reading the moment it has it, so each one says what the strap's clock reads right now. No
+/// answer to GET_CLOCK has to come first, and a clock that is wrong, was lost, or is set while the link is up is noticed
+/// with the next reading. A reading that says a time close to its arrival keeps it: then history, which brings the same
+/// second again, meets the same row.
+///
+/// An event is not always new. The strap keeps it for its history as well, nothing in the frame says which copy it is, and a
+/// copy can come days later. So an old time in an event does not say that the clock is wrong.
+public struct LiveClock: Equatable, Sendable {
+    /// A reading is no younger than its arrival. This much is a clock that is a little fast.
+    static let youngerSec = 60
+    /// It can be older: a phone that slept hands over late what came in the meantime.
+    static let olderSec = 3_600
+
+    /// The phone's time less the strap's.
+    public private(set) var offset: Int
+    /// Whether the strap has said what its clock reads, by an answer or a heart rate.
+    public private(set) var isRead: Bool
+
+    /// `offset` comes from the strap's own answer about its clock, when there is one.
+    public init(offset: Int? = nil) {
+        self.offset = offset ?? 0
+        isRead = offset != nil
+    }
+
+    /// The time of a heart rate. `canBeLate` is for the iPhone's `canBeDated` alone, and goes with it: an event has
+    /// `time(ofEvent:receivedAt:)`.
+    public mutating func time(of strapSec: Int, receivedAt: Int, canBeLate: Bool = false) -> Int {
+        if canBeLate { return time(ofEvent: strapSec, receivedAt: receivedAt) ?? receivedAt }
+        isRead = true
+        if !Self.isNow(strapSec + offset, at: receivedAt) {
+            offset = Self.isNow(strapSec, at: receivedAt) ? 0 : receivedAt - strapSec
+        }
+        return strapSec + offset
+    }
+
+    /// The time of an event. It is dated by what the heart rates and the answer said, and says nothing about the clock. One that
+    /// comes late keeps its place in the past: by the corrected time, or by its own where that would lie ahead.
+    ///
+    /// Nil when both lie ahead, or are from before there was such a strap. Then the clock is wrong for sure, and nothing says by
+    /// how much, nor that the event is of this moment: it can be one from days ago that the strap sends with its history.
+    public func time(ofEvent strapSec: Int, receivedAt: Int) -> Int? {
+        let either = [strapSec + offset, strapSec]
+        return either.first { Self.isNow($0, at: receivedAt) }
+            ?? either.first { $0 <= receivedAt && $0 >= MIN_PLAUSIBLE_UNIX }
+    }
+
+    /// The same for an event out of the strap's memory. It can be of any time, so it says nothing that the strap's own second is
+    /// close to now: a strap that is two hours fast brings one of two hours ago with the second of this moment. The difference that
+    /// the strap's answer gives goes first, and the event's own second only where that would lie ahead.
+    func time(ofStoredEvent strapSec: Int, receivedAt: Int) -> Int? {
+        [strapSec + offset, strapSec].first { $0 <= receivedAt + Self.youngerSec && $0 >= MIN_PLAUSIBLE_UNIX }
+    }
+
+    private static func isNow(_ sec: Int, at receivedAt: Int) -> Bool {
+        sec <= receivedAt + youngerSec && sec >= receivedAt - olderSec
+    }
 }
 
 /// Turn parsed frames into datastore rows. Port of interpreter.extract_streams.
@@ -955,6 +1145,9 @@ private func toWall(_ deviceTs: Int?, _ deviceClockRef: Int, _ wallClockRef: Int
 /// would double-count HR for the same instants. Frames whose integrity verdict is negative are
 /// skipped — no row is derived from a frame that is not intact.
 ///
+/// `Streams.leftOutFrames` names the frames that failed their check and the readings that said no time, or one that cannot be. Other
+/// types come on a live link all the time and are not read here on purpose, so they are not listed.
+///
 /// Kotlin twin: `extractStreams`. Adding `family` changed the arity on both sides at once, which
 /// unpaired them in the ledger even though they moved together; the reference says they are one
 /// contract so the next parameter does not have to rediscover that.
@@ -962,17 +1155,53 @@ public func extractStreams(_ parsed: [ParsedFrame],
                            deviceClockRef: Int, wallClockRef: Int,
                            family: DeviceFamily? = nil,
                            frameWallTimes: [Int]? = nil) -> Streams {
+    // No device timestamp on COMMAND_RESPONSE → prefer the frame's observation wall-second
+    // when provided, falling back to wallClockRef for deterministic callers/fixtures.
+    func arrival(_ idx: Int) -> Int {
+        frameWallTimes.map { $0.indices.contains(idx) ? $0[idx] : wallClockRef } ?? wallClockRef
+    }
+    return readLive(parsed, family: family, arrival: arrival) { strapSec, _, isEvent in
+        // The two numbers are a pair for the time in heart rates. Nothing here says when an event came.
+        isEvent ? strapSec : wallClockRef + (strapSec - deviceClockRef)
+    }
+}
+
+/// The same for frames as they come in: `receivedAt` holds the second each of them came, by the phone's clock. A live
+/// frame says nothing about skin contact. `withoutSkin` holds the places of those that came while something else said that
+/// there was none; they give no heart rate and no beat. An event that nothing can date is left out, and named with the others.
+public func extractStreams(_ parsed: [ParsedFrame], receivedAt: [Int], clock: inout LiveClock,
+                           family: DeviceFamily?, withoutSkin: Set<Int> = []) -> Streams {
+    precondition(receivedAt.count == parsed.count)
+    // Before the clock was ever read, an event that came ahead of the first heart rate would have nothing to go by.
+    if !clock.isRead, let first = parsed.firstIndex(where: { $0.ok && $0.crcOK != false && $0.typeName == "REALTIME_DATA" }),
+       let strapSec = parsed[first].parsed["timestamp"]?.intValue {
+        _ = clock.time(of: strapSec, receivedAt: receivedAt[first])
+    }
+    return readLive(parsed, family: family, withoutSkin: withoutSkin, arrival: { receivedAt[$0] }) { strapSec, idx, isEvent in
+        isEvent ? clock.time(ofEvent: strapSec, receivedAt: receivedAt[idx]) : clock.time(of: strapSec, receivedAt: receivedAt[idx])
+    }
+}
+
+/// `time` turns what a reading says into the phone's time; it gets the reading's place among the frames as well, and whether
+/// it is an event. Nil when nobody can say.
+private func readLive(_ parsed: [ParsedFrame], family: DeviceFamily?, withoutSkin: Set<Int> = [], arrival: (Int) -> Int,
+                      time: (Int, Int, Bool) -> Int?) -> Streams {
     var out = Streams()
     for (idx, r) in parsed.enumerated() {
         // `ok` is now the FULL verdict — header checksum, payload CRC32 and structural length — so it
         // alone rejects everything the two-part check used to. The `crcOK` half is kept for the same
         // reason as in `extractHistoricalStreams`: a parse result decoded from a capture written before
         // the verdict widened carries the old constant `ok: true` beside a false `crcOK`.
-        if !r.ok || r.crcOK == false { continue }
+        if !r.ok || r.crcOK == false {
+            out.leftOutFrames.append(LeftOutFrame(index: idx, reason: .failedCheck))
+            continue
+        }
         let p = r.parsed
         switch r.typeName {
         case "REALTIME_DATA":
-            let ts = toWall(p["timestamp"]?.intValue, deviceClockRef, wallClockRef)
+            let ts = p["timestamp"]?.intValue.flatMap { time($0, idx, false) }
+            if ts == nil { out.leftOutFrames.append(LeftOutFrame(index: idx, reason: .noTime)) }
+            if withoutSkin.contains(idx) { continue }
             // #2800: skip startup hr=0 (matches historical extraction `bpm != 0`).
             if let ts = ts, let bpm = p["heart_rate"]?.intValue, bpm > 0 {
                 out.hr.append(HRSample(ts: ts, bpm: bpm))
@@ -989,29 +1218,46 @@ public func extractStreams(_ parsed: [ParsedFrame],
                 }
             }
         case "EVENT":
-            // EVENT timestamps are real RTC unix seconds — already wall-clock, NOT offset.
-            guard let ts = p["event_timestamp"]?.intValue else { continue }
-            let kind = p["event"]?.stringValue ?? ""
-            // BATTERY_LEVEL events (every ~8 min) carry SoC/mV/charging + a real RTC ts →
-            // the DENSE battery series (the post-hook decoded the fields).
-            if kind == "BATTERY_LEVEL(3)" {
-                appendBattery(&out, ts: ts, p: p, source: BatterySample.sourceEvent)
+            guard let strapSec = p["event_timestamp"]?.intValue else {
+                out.leftOutFrames.append(LeftOutFrame(index: idx, reason: .noTime))
+                continue
             }
-            var payload = p
-            payload.removeValue(forKey: "event")
-            payload.removeValue(forKey: "event_timestamp")
-            out.events.append(WhoopEvent(ts: ts, kind: kind, payload: payload))
+            guard let ts = time(strapSec, idx, true) else {
+                out.leftOutFrames.append(LeftOutFrame(index: idx, reason: .impossibleDate))
+                continue
+            }
+            appendEvent(&out, ts: ts, strapSec: strapSec, p: p)
         case "COMMAND_RESPONSE":
-            // No device timestamp on COMMAND_RESPONSE → prefer the frame's observation wall-second
-            // when provided, falling back to wallClockRef for deterministic callers/fixtures.
+            // It says no time, so it has the second it came.
             guard p["resp_cmd"]?.stringValue == "GET_BATTERY_LEVEL(26)" else { continue }
-            let obsTs = frameWallTimes.map { $0.indices.contains(idx) ? $0[idx] : wallClockRef } ?? wallClockRef
-            appendBattery(&out, ts: obsTs, p: p, source: BatterySample.sourceCommand)
+            appendBattery(&out, ts: arrival(idx), p: p, source: BatterySample.sourceCommand)
         default:
             continue
         }
     }
     return out
+}
+
+/// Whether `extractStreams` makes a row of this frame. The others only fill the buffer they wait in.
+public func holdsLiveReading(_ frame: ParsedFrame) -> Bool {
+    switch frame.typeName {
+    case "REALTIME_DATA", "EVENT": true
+    case "COMMAND_RESPONSE": frame.parsed["resp_cmd"]?.stringValue == "GET_BATTERY_LEVEL(26)"
+    default: false
+    }
+}
+
+/// The rows of an event that happened at `ts`: the event, and the battery level when it holds one. BATTERY_LEVEL events come
+/// every ~8 minutes and are the dense battery series. An event whose time was put right says so, and keeps the strap's own.
+func appendEvent(_ out: inout Streams, ts: Int, strapSec: Int, p: [String: ParsedValue]) {
+    let kind = p["event"]?.stringValue ?? ""
+    if kind == BatterySample.eventKind { appendBattery(&out, ts: ts, p: p, source: BatterySample.sourceEvent) }
+    var payload = p
+    payload.removeValue(forKey: "event")
+    payload.removeValue(forKey: "event_timestamp")
+    if ts != strapSec { payload[WhoopEvent.strapTsKey] = .int(strapSec) }
+    let event = WhoopEvent(ts: ts, kind: kind, payload: payload)
+    out.events.append(event)
 }
 
 /// Append a BatterySample from a parsed frame's battery_pct/battery_mV/battery_charging

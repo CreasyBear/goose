@@ -23,7 +23,7 @@ class PushGateTests {
     ) = WidgetSnapshot(
         recoveryPct = recovery,
         restPct = rest,
-        effortPct = effort,
+        strainTenths = effort,
         heartRate = hr,
         batteryPct = battery,
         connected = connected,

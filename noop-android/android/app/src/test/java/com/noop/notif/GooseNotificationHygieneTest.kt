@@ -12,9 +12,7 @@ import com.noop.R
 import com.noop.alarm.SmartAlarmReceiver
 import com.noop.alarm.SmartAlarmScheduler
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.CoachBriefScheduler
-import com.noop.ui.CoachReminders
-import com.noop.ui.NotifPrefs
+import com.noop.prefs.NotifPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -202,30 +200,6 @@ class GooseNotificationHygieneTest {
     }
 
     @Test
-    fun coachBriefDoesNotClobberBatteryStaleNotificationId() {
-        val batteryField = BatteryAlertNotifier::class.java.getDeclaredField("NOTIF_ID_STALE").apply { isAccessible = true }
-        val briefField = CoachBriefScheduler::class.java.getDeclaredField("NOTIF_ID").apply { isAccessible = true }
-        val staleId = batteryField.getInt(BatteryAlertNotifier)
-        val briefId = briefField.getInt(CoachBriefScheduler)
-        assertNotEquals("CoachBriefScheduler.NOTIF_ID must not collide with BatteryAlertNotifier.NOTIF_ID_STALE", staleId, briefId)
-    }
-
-    @Test
-    fun coachRemindersPreservesStaticChannelNameAcrossDynamicPosts() {
-        CoachReminders.post(ctx, 7101, "Evening check-in", "How did your legs feel?")
-        CoachReminders.post(ctx, 7205, "Zone 2 Aerobic Run", "45 minutes steady")
-
-        val channel = nm.getNotificationChannel("noop_coach_reminders")
-        assertNotNull(channel)
-        assertNotEquals(
-            "Channel name in OS Settings must not be overwritten with individual reminder titles",
-            "Zone 2 Aerobic Run",
-            channel!!.name.toString(),
-        )
-        assertEquals("Coach reminders", channel.name.toString())
-    }
-
-    @Test
     fun allTwentyFourNotificationBuildersUseMonochromeGooseIcon() {
         val javaDir = listOf(
             File("src/main/java"),
@@ -256,6 +230,6 @@ class GooseNotificationHygieneTest {
             "All notification builders must migrate off ic_stat_heart, remaining: $legacyHeartBuilders",
             legacyHeartBuilders.isEmpty(),
         )
-        assertEquals("Expected all 24 notification builder call sites across 18 files to use ic_stat_goose", 24, gooseBuilderCount)
+        assertEquals("Expected all 20 notification builder call sites to use ic_stat_goose", 20, gooseBuilderCount)
     }
 }

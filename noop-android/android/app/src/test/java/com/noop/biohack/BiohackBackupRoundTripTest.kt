@@ -16,6 +16,7 @@ import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.TitrationStep
 import com.noop.biohack.pk.UnitFamily
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -213,11 +214,12 @@ class BiohackBackupRoundTripTest {
     }
 
     private fun runAgainstBoth(block: (source: BiohackStore, target: BiohackStore) -> Unit) {
+        FakeCoreBiohackSeam.install()
         block(InMemoryBiohackStore(), InMemoryBiohackStore())
 
         val ctx = RuntimeEnvironment.getApplication()
-        val src = SqliteBiohackStore(ctx, "biohack_src_${UUID.randomUUID()}.sqlite")
-        val dst = SqliteBiohackStore(ctx, "biohack_dst_${UUID.randomUUID()}.sqlite")
+        val src = FakeCoreBiohackSeam.openStore(ctx, "biohack_src_${UUID.randomUUID()}.sqlite")
+        val dst = FakeCoreBiohackSeam.openStore(ctx, "biohack_dst_${UUID.randomUUID()}.sqlite")
         try {
             block(src, dst)
         } finally {
@@ -236,8 +238,8 @@ class BiohackBackupRoundTripTest {
             // Verify current vault schema headers & deterministic re-export
             assertEquals(exported, src.exportBackupJson(nowMs))
             val root = JSONObject(exported)
-            assertEquals(BiohackJsonCodec.BACKUP_FORMAT, root.getString("format"))
-            assertEquals(BiohackJsonCodec.BACKUP_SCHEMA_VERSION, root.getInt("schemaVersion"))
+            assertEquals(FakeCoreBiohackSeam.BACKUP_FORMAT, root.getString("format"))
+            assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, root.getInt("schemaVersion"))
             assertEquals(nowMs, root.getLong("exportedAtMs"))
             assertEquals(64, root.getString("sha256").length)
             val payload = root.getJSONObject("payload")
@@ -279,7 +281,7 @@ class BiohackBackupRoundTripTest {
             // Valid restore into fresh store
             dst.clearAll()
             val firstSummary = dst.importBackupJson(exported)
-            assertEquals(BiohackJsonCodec.BACKUP_SCHEMA_VERSION, firstSummary.schemaVersion)
+            assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, firstSummary.schemaVersion)
             assertEquals(nowMs, firstSummary.exportedAtMs)
             assertEquals(1, firstSummary.stackCount)
             assertEquals(2, firstSummary.doseCount)
@@ -367,4 +369,9 @@ class BiohackBackupRoundTripTest {
             assertEquals(FedState.AUTO, restoredDose.fedState)
             assertEquals(500.0, dst.metabolicLog("2026-10-01")!!.electrolytesMg, 1e-6)
         }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
+    }
 }

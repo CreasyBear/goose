@@ -37,7 +37,7 @@ public enum NavyEquation: String, Codable, Equatable, Sendable, CaseIterable {
     case female
 
     /// Whether this equation needs a hip measurement. The capture surface asks for one only here.
-    public var needsHip: Bool { self == .female }
+    package var needsHip: Bool { self == .female }
 }
 
 /// The Navy circumference estimate of body-fat percentage.
@@ -45,12 +45,12 @@ public enum NavyBodyFat {
 
     /// The published error band against DEXA, in percentage points. Exposed so every surface that
     /// shows an estimate can state it rather than restating a number from memory.
-    public static let errorBandPercentagePoints = 4.0
+    package static let errorBandPercentagePoints = 4.0
 
     /// What a human body can actually carry. A result outside this came from the tape, not the body:
     /// swapped neck and waist, or inches typed into a centimetre field. Returning nil surfaces that;
     /// clamping would bury it.
-    public static let plausibleRange: ClosedRange<Double> = 3...70
+    static let plausibleRange: ClosedRange<Double> = 3...70
 
     /// The estimate, or nil when the measurements cannot produce a meaningful one.
     ///
@@ -58,7 +58,7 @@ public enum NavyBodyFat {
     /// than to substitute a default: a measurement is missing or non-positive, the equation's
     /// circumference difference is not positive (so its logarithm is undefined), or the result falls
     /// outside `plausibleRange`.
-    public static func percent(equation: NavyEquation, heightCm: Double, neckCm: Double,
+    package static func percent(equation: NavyEquation, heightCm: Double, neckCm: Double,
                                waistCm: Double, hipCm: Double? = nil) -> Double? {
         guard heightCm > 0, neckCm > 0, waistCm > 0,
               heightCm.isFinite, neckCm.isFinite, waistCm.isFinite else { return nil }

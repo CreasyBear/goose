@@ -51,9 +51,15 @@ object StrapOperationalTruth {
         UNKNOWN("SCORING UNKNOWN", "Score freshness is unknown.", Action.SCORE),
         SYNCING("BONDED · SYNCING", "History sync is in progress.", null),
         READY("BONDED · READY", "Strap is ready to sync.", null),
+
+        /** A heart-rate strap, a band or a machine is active and connected. None of the WHOOP's troubles is one of its. */
+        OTHER_DEVICE("CONNECTED", "Another device than a WHOOP is active.", null),
     }
 
-    fun project(s: Snapshot): Status = when {
+    data class Owner(val source: String, val generation: Int)
+
+    fun project(s: Snapshot, observed: Owner, current: Owner): Status = when {
+        observed != current || current.source.isBlank() -> Status.DISCONNECTED
         !s.radioOn -> Status.RADIO_OFF
         s.service == Service.PERMISSION_REVOKED -> Status.REVOKED
         s.service == Service.DEFERRED -> Status.DEFERRED
@@ -65,7 +71,8 @@ object StrapOperationalTruth {
         s.ecgStopPending -> Status.ECG_STOP
         s.imuStopPending -> Status.IMU_STOP
         s.linkHasUnsettledHistoryAttempt -> Status.FENCED
-        s.offloadBlocked -> Status.BLOCKED
+        // The error of the last sync says nothing about the one that is running.
+        s.offloadBlocked && !s.syncing -> Status.BLOCKED
         s.scoring == Scoring.BACKLOG -> Status.BACKLOG
         s.scoring == Scoring.UNKNOWN -> Status.UNKNOWN
         s.syncing -> Status.SYNCING

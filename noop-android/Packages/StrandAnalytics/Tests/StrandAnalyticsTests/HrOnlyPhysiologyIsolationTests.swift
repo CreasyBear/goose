@@ -59,12 +59,15 @@ final class HrOnlyPhysiologyIsolationTests: XCTestCase {
     /// tell the difference — it was a prefix `contains`, so appending the fallback reversed the guarantee
     /// while the guard stayed green. Both spellings are pinned whole here, so the next change to either
     /// has to be deliberate rather than accidental.
+    ///
+    /// The set is of the main night's parts (`mainGroup`) and no longer of every sleep of the day (`matched`): a nap does not stand in
+    /// for the night, nor is it pooled with it.
     func testPhysiologySetPrefersMotionBackedNightsAndFallsBackRatherThanEmptying() throws {
         let src = try engineSource()
-        XCTAssertTrue(src.contains("let physiologyOnly = matched.filter { !$0.hrOnly }"),
+        XCTAssertTrue(src.contains("let physiologyOnly = mainGroup.filter { !$0.hrOnly }"),
                       "the hrOnly filter must survive the fallback")
         XCTAssertTrue(
-            src.contains("let physiologySessions = physiologyOnly.isEmpty ? matched : physiologyOnly"),
+            src.contains("let physiologySessions = physiologyOnly.isEmpty ? mainGroup : physiologyOnly"),
             "physiologySessions must PREFER motion-backed sessions and fall back rather than emptying")
     }
 

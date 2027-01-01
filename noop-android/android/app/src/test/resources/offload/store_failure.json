@@ -92,8 +92,8 @@
           "last_unix": 1760000018,
           "raw_batch_id": null,
           "raw_sha256": null,
-          "withheld_step": "RAW_ARCHIVE",
-          "withheld_reason": "raw-outbox-fsync-failed",
+          "withheld_step": null,
+          "withheld_reason": "rowsNotStored",
           "ack_disposition": null
         }
       ]

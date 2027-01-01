@@ -4,55 +4,55 @@ import ZIPFoundation
 
 /// Optional local exercise media. Downloading and playback belong to the hosts; archive interpretation,
 /// checksums, provenance and opaque-id matching have one implementation on Apple and Android.
-public enum ExerciseMediaPack {
-    public static let maximumMediaBytes: Int64 = 200_000_000
-    public static let maximumMetadataBytes: Int64 = 25_000_000
-    public static let freeSpaceMarginBytes: Int64 = 50_000_000
-    public static let withdrawnProviderIds: Set<String> = []
+package enum ExerciseMediaPack {
+    package static let maximumMediaBytes: Int64 = 200_000_000
+    package static let maximumMetadataBytes: Int64 = 25_000_000
+    package static let freeSpaceMarginBytes: Int64 = 50_000_000
+    package static let withdrawnProviderIds: Set<String> = []
 
-    public struct Provider: Equatable, Codable, Sendable {
-        public let id: String, version: String, source: URL, attribution: String, rightsStatus: String
-        public let approximateBytes: Int64
-        public var rightsHolder: String
-        public var expectedSHA256: String?
-        public init(id: String, version: String, source: URL, attribution: String, rightsStatus: String,
+    package struct Provider: Equatable, Codable, Sendable {
+        package let id: String, version: String, source: URL, attribution: String, rightsStatus: String
+        package let approximateBytes: Int64
+        package var rightsHolder: String
+        package var expectedSHA256: String?
+        package init(id: String, version: String, source: URL, attribution: String, rightsStatus: String,
                     approximateBytes: Int64, rightsHolder: String = "Unknown", expectedSHA256: String? = nil) {
             self.id = id; self.version = version; self.source = source; self.attribution = attribution
             self.rightsStatus = rightsStatus; self.approximateBytes = approximateBytes
             self.rightsHolder = rightsHolder; self.expectedSHA256 = expectedSHA256
         }
-        public static let upstream = Provider(id: "hasaneyldrm-exercises-dataset",
+        package static let upstream = Provider(id: "hasaneyldrm-exercises-dataset",
             version: "7455efae41b330c265e7cd4b78dfa848e7ce5ebd",
             source: URL(string: "https://github.com/hasaneyldrm/exercises-dataset/archive/7455efae41b330c265e7cd4b78dfa848e7ce5ebd.zip")!,
             attribution: "© Gym visual — gymvisual.com. Distributed by hasaneyldrm/exercises-dataset (ExerciseDB).",
             rightsStatus: "The images and animations belong to Gym visual. Keep this attribution and use them only for personal, non-commercial purposes. NOOP does not grant any licence for these files.",
             approximateBytes: 130_000_000, rightsHolder: "Gym visual (gymvisual.com)")
-        public static let displayCredit = "© Gym visual"
+        package static let displayCredit = "© Gym visual"
     }
 
-    public struct Limits: Sendable {
-        public let media: Int64, metadata: Int64
-        public init(media: Int64 = maximumMediaBytes, metadata: Int64 = maximumMetadataBytes) {
+    package struct Limits: Sendable {
+        package let media: Int64, metadata: Int64
+        package init(media: Int64 = maximumMediaBytes, metadata: Int64 = maximumMetadataBytes) {
             self.media = media; self.metadata = metadata
         }
     }
-    public enum Failure: String, Error { case invalidArchive, unsafeArchive, packTooLarge, checksumMismatch, notEnoughSpace }
+    package enum Failure: String, Error { case invalidArchive, unsafeArchive, packTooLarge, checksumMismatch, notEnoughSpace }
 
-    public struct Manifest: Codable, Sendable {
-        public struct File: Codable, Sendable {
-            public let path: String, bytes: Int64, sha256: String
+    package struct Manifest: Codable, Sendable {
+        package struct File: Codable, Sendable {
+            package let path: String, bytes: Int64, sha256: String
         }
-        public let providerID: String, version: String, source: String, attribution: String, rightsStatus: String, rightsHolder: String
-        public let downloadedAt: Date, downloadedBytes: Int64, archiveSHA256: String, expectedSHA256: String?
-        public let files: [File]
-        public var fileCount: Int { files.count }
+        package let providerID: String, version: String, source: String, attribution: String, rightsStatus: String, rightsHolder: String
+        package let downloadedAt: Date, downloadedBytes: Int64, archiveSHA256: String, expectedSHA256: String?
+        package let files: [File]
+        package var fileCount: Int { files.count }
     }
 
-    public static func hasRoom(forUncompressedBytes required: Int64, availableBytes: Int64) -> Bool {
+    package static func hasRoom(forUncompressedBytes required: Int64, availableBytes: Int64) -> Bool {
         required >= 0 && availableBytes >= freeSpaceMarginBytes && required <= availableBytes - freeSpaceMarginBytes
     }
 
-    public static func sha256(of url: URL) throws -> String {
+    package static func sha256(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
@@ -66,7 +66,7 @@ public enum ExerciseMediaPack {
 
     /// Roots come from private app storage, never the archive. Every file is streamed with an actual byte
     /// bound and CRC check; the manifest's hashes describe the extracted bytes, not directory declarations.
-    public static func install(archive: URL, provider: Provider, root: URL, limits: Limits = .init()) throws -> Int64 {
+    package static func install(archive: URL, provider: Provider, root: URL, limits: Limits = .init()) throws -> Int64 {
         guard safeComponent(provider.id), safeComponent(provider.version), !withdrawnProviderIds.contains(provider.id) else { throw Failure.unsafeArchive }
         let fm = FileManager.default
         let downloaded = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) ?? 0
@@ -145,7 +145,7 @@ public enum ExerciseMediaPack {
         return size + Int64(data.count)
     }
 
-    public static func manifest(versionDirectory: URL) -> Manifest? {
+    package static func manifest(versionDirectory: URL) -> Manifest? {
         guard let data = try? Data(contentsOf: versionDirectory.appendingPathComponent("manifest.json")),
               data.count <= maximumMetadataBytes else { return nil }
         guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data), manifest.files.count <= 20_000 else { return nil }
@@ -160,7 +160,7 @@ public enum ExerciseMediaPack {
     }
 
     /// Existing catalogue ids may be URL-shaped metadata; they resolve only to a local basename.
-    public static func localFileName(from mediaID: String) -> String? {
+    package static func localFileName(from mediaID: String) -> String? {
         let candidate = mediaID.split(separator: "/").last.map(String.init) ?? mediaID
         return safeComponent(candidate) ? candidate : nil
     }
@@ -170,9 +170,9 @@ public enum ExerciseMediaPack {
     }
 
     /// A deterministic local-only index. Unknown media never starts a network request.
-    public struct Index: Sendable {
+    package struct Index: Sendable {
         private var animation: [String: URL] = [:], still: [String: URL] = [:]
-        public init(versionDirectory: URL) {
+        package init(versionDirectory: URL) {
             for folder in ["images", "videos"] {
                 let root = versionDirectory.appendingPathComponent(folder)
                 let names = ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).sorted()
@@ -188,7 +188,7 @@ public enum ExerciseMediaPack {
                 if folder == "videos" { animation = index } else { still = index }
             }
         }
-        public func url(mediaId: String, preferStill: Bool = false) -> URL? {
+        package func url(mediaId: String, preferStill: Bool = false) -> URL? {
             guard let key = localFileName(from: mediaId) else { return nil }
             return preferStill ? still[key] ?? animation[key] : animation[key] ?? still[key]
         }

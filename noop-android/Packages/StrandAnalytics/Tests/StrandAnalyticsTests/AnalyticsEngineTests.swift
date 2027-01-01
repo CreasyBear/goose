@@ -237,8 +237,8 @@ final class AnalyticsEngineTests: XCTestCase {
     func testStageSessionReDerivesRealStagesAndEncodes() throws {
         let day = "2026-06-16"
         let n = night(endDay: day, hours: 6)   // a still night with real synthetic hr+gravity
-        let segs = SleepStager.stageSession(start: n.start, end: n.end,
-                                            grav: n.gravity, hr: n.hr, rr: n.rr, resp: [])
+        let segs = SleepStagerV2.stageSession(start: n.start, end: n.end,
+                                              grav: n.gravity, hr: n.hr, rr: n.rr, resp: [])
         XCTAssertFalse(segs.isEmpty)
         XCTAssertTrue(segs.contains { $0.stage != "wake" },
                       "re-staging must recover real sleep stages, not an all-awake block")
@@ -262,7 +262,7 @@ final class AnalyticsEngineTests: XCTestCase {
     }
 
     /// End-to-end of the edit-races-sync fix. Mirrors `Repository.selfHealEditedStages`' per-night recipe
-    /// with the REAL components (store insert → density gate → SleepStager.stageSession → encodeStages →
+    /// with the REAL components (store insert → density gate → SleepStagerV2.stageSession → encodeStages →
     /// updateSleepStages). Covers all three behaviors: a night edited before its raw synced heals to real
     /// stages once raw lands; a night with no raw stays as-is; and a second pass is a no-op (idempotent).
     func testSelfHealRecipeHealsEditedNightOnceRawArrives() async throws {
@@ -280,8 +280,8 @@ final class AnalyticsEngineTests: XCTestCase {
                 guard inWindow >= max(20, (row.endTs - row.effectiveStartTs) / 120) else { continue }
                 let hr = try await store.hrSamples(deviceId: strap, from: lo, to: hi, limit: 200_000)
                 let rr = try await store.rrIntervals(deviceId: strap, from: lo, to: hi, limit: 200_000)
-                let segs = SleepStager.stageSession(start: row.effectiveStartTs, end: row.endTs,
-                                                    grav: grav, hr: hr, rr: rr, resp: [])
+                let segs = SleepStagerV2.stageSession(start: row.effectiveStartTs, end: row.endTs,
+                                                      grav: grav, hr: hr, rr: rr, resp: [])
                 guard let newJSON = AnalyticsEngine.encodeStages(segs), newJSON != row.stagesJSON else { continue }
                 try await store.updateSleepStages(deviceId: computed, detectedStartTs: row.startTs,
                                                   stagesJSON: newJSON)

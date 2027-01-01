@@ -22,39 +22,39 @@ import Foundation
 // WELLNESS ONLY — APPROXIMATE, NOT A DIAGNOSIS. The engine never names a condition, illness, infection
 // or fever; the copy is always "a heads-up to rest" / "consider taking it easy" (see the shipped
 // IllnessNotifier copy: "On-device estimate (approximate) — not a diagnosis").
-public enum IllnessSignalEngine {
+package enum IllnessSignalEngine {
 
     // MARK: - Tuning constants (pinned by test; mirror the Kotlin twin exactly)
 
     /// Composite score (0–100) at/above which the heads-up is RAISED. Below this it is "mild" — surfaced
     /// only in a detail view, never a notification (keeps the banner from re-introducing noise).
-    public static let raiseThreshold: Double = 50.0
+    package static let raiseThreshold: Double = 50.0
     /// Score floor below which there is nothing worth saying at all (engine returns `.quiet`).
-    public static let mildThreshold: Double = 25.0
+    static let mildThreshold: Double = 25.0
     /// Minimum number of signals pointing the illness way before anything can raise — guards against a
     /// single noisy night driving the score on its own.
-    public static let minCorroboratingSignals: Int = 2
+    static let minCorroboratingSignals: Int = 2
 
     /// A signal's |z| must reach this to count as "firing" toward the score. Roughly the user's own ~95th
     /// percentile night (matches VitalBands.sigmaK), so normal night-to-night wobble doesn't register.
-    public static let signalZThreshold: Double = 2.0
+    static let signalZThreshold: Double = 2.0
     /// Per-signal sub-score is `min(perSignalCap, kZToScore · max(0, zIllnessward − signalZThreshold))`,
     /// then the composite is their sum clamped to 100. Each strong signal caps so no single one saturates.
-    public static let kZToScore: Double = 22.0
-    public static let perSignalCap: Double = 40.0
+    static let kZToScore: Double = 22.0
+    static let perSignalCap: Double = 40.0
 
     /// When a confounder is present, the composite is multiplied by this and the level is downgraded —
     /// the signals are real, but a plainer explanation exists, so we soften rather than scream.
-    public static let confounderDampen: Double = 0.45
+    static let confounderDampen: Double = 0.45
 
     /// Covariance-adjusted 2D HRV-RHR Mahalanobis parameters (`rho = -0.65`, single-night raise `D_M >= 2.8`).
-    public static let hrvRhrCorrelationRho: Double = -0.65
-    public static let mahalanobisRaiseThreshold: Double = 2.8
-    public static let singleNightFeverSkinTempC: Double = 1.0
+    package static let hrvRhrCorrelationRho: Double = -0.65
+    package static let mahalanobisRaiseThreshold: Double = 2.8
+    static let singleNightFeverSkinTempC: Double = 1.0
 
     /// Covariance-adjusted 2D Mahalanobis distance `D_M` for illness-ward `(rhrIllnessZ, hrvIllnessZ)`,
     /// where `z_rhr = rhrIllnessZ` and `z_hrv = -hrvIllnessZ` have correlation `rho = -0.65`.
-    public static func mahalanobis2D(rhrIllnessZ: Double, hrvIllnessZ: Double,
+    package static func mahalanobis2D(rhrIllnessZ: Double, hrvIllnessZ: Double,
                                      rho: Double = hrvRhrCorrelationRho) -> Double {
         let denom = max(1.0 - rho * rho, 1e-9)
         let x = rhrIllnessZ
@@ -70,22 +70,22 @@ public enum IllnessSignalEngine {
     /// positive value always means "more illness-like": RHR ↑, skin-temp ↑, respiration ↑ pass their raw
     /// z; HRV ↓ passes the NEGATED z (a drop is illness-ward). `present == false` means the signal had no
     /// usable data this window and is skipped (not counted as corroboration).
-    public struct SignalReading: Equatable, Sendable {
-        public let zIllnessward: Double
-        public let present: Bool
-        public init(zIllnessward: Double, present: Bool = true) {
+    package struct SignalReading: Equatable, Sendable {
+        let zIllnessward: Double
+        package let present: Bool
+        package init(zIllnessward: Double, present: Bool = true) {
             self.zIllnessward = zIllnessward
             self.present = present
         }
     }
 
     /// All four signal readings for the recent window. Any may be absent (sparse 5/MG nights).
-    public struct Inputs: Equatable, Sendable {
-        public var restingHR: SignalReading?   // z of recent RHR vs baseline (↑ illness-ward)
-        public var skinTemp: SignalReading?    // z of recent skin-temp deviation vs baseline (↑ illness-ward)
-        public var hrv: SignalReading?         // NEGATED z of recent HRV vs baseline (drop = illness-ward)
-        public var respiration: SignalReading? // z of recent respiration vs baseline (↑ illness-ward)
-        public init(restingHR: SignalReading? = nil, skinTemp: SignalReading? = nil,
+    package struct Inputs: Equatable, Sendable {
+        package var restingHR: SignalReading?   // z of recent RHR vs baseline (↑ illness-ward)
+        package var skinTemp: SignalReading?    // z of recent skin-temp deviation vs baseline (↑ illness-ward)
+        package var hrv: SignalReading?         // NEGATED z of recent HRV vs baseline (drop = illness-ward)
+        package var respiration: SignalReading? // z of recent respiration vs baseline (↑ illness-ward)
+        package init(restingHR: SignalReading? = nil, skinTemp: SignalReading? = nil,
                     hrv: SignalReading? = nil, respiration: SignalReading? = nil) {
             self.restingHR = restingHR; self.skinTemp = skinTemp
             self.hrv = hrv; self.respiration = respiration
@@ -95,21 +95,21 @@ public enum IllnessSignalEngine {
     /// Same-day behaviour context that can explain an anomaly away. All default-false / nil so a caller
     /// with no journal still gets the raw signal read. `travelPhaseJump` is the cross-feature hook — the
     /// CircadianEngine can flag a detected body-clock jump (jet lag), which itself shifts temp + RHR.
-    public struct Context: Equatable, Sendable {
-        public var alcohol: Bool
-        public var stress: Bool
-        public var sauna: Bool
-        public var hardOrLateWorkout: Bool
-        public var travelPhaseJump: Bool
-        public var lutealPhase: Bool
-        public var alreadyUnwell: Bool
+    package struct Context: Equatable, Sendable {
+        package var alcohol: Bool
+        package var stress: Bool
+        var sauna: Bool
+        var hardOrLateWorkout: Bool
+        var travelPhaseJump: Bool
+        package var lutealPhase: Bool
+        var alreadyUnwell: Bool
         /// True iff the caller's baseline for the anomaly is `trusted` (≥ 14 valid nights, not stale).
-        public var baselineTrusted: Bool
+        var baselineTrusted: Bool
         /// True when the immediately preceding night cleared `score >= raiseThreshold && signalCount >= 2`.
-        public var priorNightElevated: Bool
+        var priorNightElevated: Bool
         /// Optional night skin-temp deviation (°C) for the single-night fever escalation gate (`>= +1.0°C`).
-        public var skinTempDevC: Double?
-        public init(alcohol: Bool = false, stress: Bool = false, sauna: Bool = false,
+        package var skinTempDevC: Double?
+        package init(alcohol: Bool = false, stress: Bool = false, sauna: Bool = false,
                     hardOrLateWorkout: Bool = false, travelPhaseJump: Bool = false,
                     lutealPhase: Bool = false, alreadyUnwell: Bool = false,
                     baselineTrusted: Bool = true, priorNightElevated: Bool = false,
@@ -127,7 +127,7 @@ public enum IllnessSignalEngine {
 
     /// How loud the heads-up is. `.quiet` shows nothing; `.alreadyUnwell` is the "rest up" path when the
     /// user has already logged feeling ill; `.suppressed` is "signals up, but a confounder explains it".
-    public enum Level: String, Equatable, Sendable, Codable {
+    package enum Level: String, Equatable, Sendable, Codable {
         case quiet           // nothing worth saying (below mild, or not enough corroboration, or untrusted baseline)
         case mild            // some signals up — detail view only, no notification
         case raised          // clear multi-signal anomaly, no confounder — surface + notify
@@ -137,33 +137,33 @@ public enum IllnessSignalEngine {
 
     /// Semantic presentation state. The UI localizes this enum; it never has to infer meaning from
     /// the engine's English notification sentence.
-    public enum Message: String, Equatable, Sendable, Codable {
+    package enum Message: String, Equatable, Sendable, Codable {
         case learningBaseline, alreadyUnwellAgree, alreadyUnwell, normal, suppressed, mild, raised
     }
 
     /// Locale-free confounder identity for presentation. `suppressedBy` remains the compatible
     /// human-readable payload used by existing callers; new UIs should localize these typed values.
-    public enum SuppressionReason: String, Equatable, Sendable, Codable {
+    package enum SuppressionReason: String, Equatable, Sendable, Codable {
         case alcohol, stress, sauna, hardOrLateWorkout, travel, lutealPhase
     }
 
-    public struct Result: Equatable, Sendable {
+    package struct Result: Equatable, Sendable {
         /// 0–100 composite anomaly score (post-dampening for the suppressed level so the surface matches).
-        public let score: Double
-        public let level: Level
+        package let score: Double
+        package let level: Level
         /// Human-readable reasons a signal fired, e.g. "RHR +6", "HRV −22%", "skin temp +0.7 °C". The
         /// caller supplies the rendered phrases; the engine decides which to include (only firing ones).
-        public let firedSignals: [String]
+        let firedSignals: [String]
         /// Named confounders that were present and damped/explained the score, e.g. "alcohol", "travel".
-        public let suppressedBy: [String]
-        public let suppressionReasons: [SuppressionReason]
+        let suppressedBy: [String]
+        package let suppressionReasons: [SuppressionReason]
         /// Count of signals over the firing threshold (corroboration), regardless of level.
-        public let signalCount: Int
+        let signalCount: Int
         /// One-line non-clinical copy, terminating in the shipped not-a-diagnosis framing where it raises.
-        public let copy: String
-        public let message: Message?
+        package let copy: String
+        package let message: Message?
 
-        public init(score: Double, level: Level, firedSignals: [String], suppressedBy: [String],
+        package init(score: Double, level: Level, firedSignals: [String], suppressedBy: [String],
                     signalCount: Int, copy: String, message: Message? = nil,
                     suppressionReasons: [SuppressionReason] = []) {
             self.score = score; self.level = level; self.firedSignals = firedSignals
@@ -174,7 +174,7 @@ public enum IllnessSignalEngine {
     }
 
     /// Standing not-a-diagnosis tail reused verbatim from the shipped IllnessNotifier copy.
-    public static let disclaimerTail = "On-device estimate - not a diagnosis."
+    static let disclaimerTail = "On-device estimate - not a diagnosis."
 
     // MARK: - Evaluate
 
@@ -184,7 +184,7 @@ public enum IllnessSignalEngine {
     /// (e.g. ["restingHR": "RHR +6", "hrv": "HRV −22%"]). Only keys for signals that clear
     /// `signalZThreshold` are surfaced. Keeping the rendering in the caller keeps the engine free of
     /// number-formatting locale concerns and identical across platforms.
-    public static func evaluate(_ inputs: Inputs, context: Context,
+    package static func evaluate(_ inputs: Inputs, context: Context,
                                 firedLabels: [String: String] = [:]) -> Result {
         // Order is fixed so firedSignals is deterministic across platforms.
         let ordered: [(key: String, reading: SignalReading?)] = [
@@ -293,7 +293,7 @@ public enum IllnessSignalEngine {
     }
 
     /// Two-night convenience evaluator that computes `priorNightElevated` from `previous` automatically.
-    public static func evaluateConsecutive(previous: (inputs: Inputs, context: Context)?,
+    package static func evaluateConsecutive(previous: (inputs: Inputs, context: Context)?,
                                            current: Inputs,
                                            context: Context,
                                            firedLabels: [String: String] = [:]) -> Result {

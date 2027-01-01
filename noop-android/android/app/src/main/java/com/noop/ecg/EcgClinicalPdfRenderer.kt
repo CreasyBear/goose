@@ -58,7 +58,7 @@ object EcgClinicalPdfRenderer {
         poincare: EcgPoincareAnalysis.PoincareResult,
         contextTags: List<String> = emptyList(),
         sampleRateHz: Int = 100,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = com.noop.domain.GooseSessionClocks.current().zone,
     ): EcgPdfStripLayout.HeaderMetadata = EcgPdfStripLayout.HeaderMetadata(
         recordingTitle = "GOOSE · LEAD I WRIST ECG RECORDING",
         capturedAtText = Instant.ofEpochSecond(detail.reading.startTs).atZone(zoneId).format(CAPTURE_TIME_FMT),
@@ -169,7 +169,7 @@ object EcgClinicalPdfRenderer {
     internal fun reportPdfFilename(
         startTs: Long,
         readingId: String,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = com.noop.domain.GooseSessionClocks.current().zone,
     ): String {
         val safeTs = Instant.ofEpochSecond(startTs)
             .atZone(zoneId)

@@ -88,11 +88,33 @@ class ReconnectWiringTest {
         val c = client()
         set(c, "lastDevice", BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:FF"))
         repeat(4) {
+            linkOpened(c)
             set(c, "bondedDirectAttempt", true)
             drop(c)
             assertEquals("stale drop does not count", 0, attempts(c))
             assertEquals(3_000L, scheduledDelayMs(c, 3_000L))
         }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun linkOpened(c: WhoopBleClient) {
+        val state = field(c, "_state") as kotlinx.coroutines.flow.MutableStateFlow<LiveState>
+        state.value = state.value.copy(connected = true)
+    }
+
+    /** Out of range or flat: every try ends without a link. The pairing is fine, and nobody is told to redo it. */
+    @Test
+    fun `a bonded strap whose link never opened backs off like any known strap`() {
+        val c = client()
+        set(c, "lastDevice", BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:FF"))
+        schedule.forEachIndexed { i, ms ->
+            set(c, "bondedDirectAttempt", true)
+            drop(c)
+            assertEquals(i + 1, attempts(c))
+            assertEquals(ms, scheduledDelayMs(c, ms))
+        }
+        assertNull(c.state.value.reconnectGuide)
+        assertTrue(c.exportLogLines().none { it.contains("stale OS bond") })
     }
 
     @Test

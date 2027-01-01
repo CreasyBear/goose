@@ -21,13 +21,13 @@ import Foundation
 // OUTPUT (HRVReadinessResult): the tier (primed / normal / suppressed), the 7-night baseline and the
 // personal normal band (all back in ms via exp), and an informational overreaching-watch flag. Returns nil
 // (the honest ".calibrating" edge) below `minNights` valid nights: never a fabricated number. Mirrors the
-// WatchRecovery nil+.calibrating honesty pattern.
+// ImportRecovery nil+.calibrating honesty pattern.
 //
 // This is a rough / early experiment: it is NOT yet validated against varying real data (n=1). Outputs are
 // APPROXIMATE wellness estimates, not medical advice.
 
 /// Where tonight's 7-night HRV baseline sits vs the personal normal band. Mirrors Kotlin `ReadinessTier`.
-public enum ReadinessTier: String, Codable, Equatable, Sendable {
+package enum ReadinessTier: String, Codable, Equatable, Sendable {
     case primed
     case normal
     case suppressed
@@ -35,20 +35,20 @@ public enum ReadinessTier: String, Codable, Equatable, Sendable {
 
 /// Result of an `HRVReadiness.evaluate` pass. All `*Ms` fields are back in milliseconds (exp of the log
 /// domain the engine works in). Mirrors Kotlin `HRVReadinessResult`.
-public struct HRVReadinessResult: Codable, Equatable, Sendable {
+package struct HRVReadinessResult: Codable, Equatable, Sendable {
     /// Tier from the SWC comparison of the 7-night baseline against the personal normal band.
-    public let tier: ReadinessTier
+    package let tier: ReadinessTier
     /// 7-night rolling HRV baseline (ms) = exp(mean of ln RMSSD over the trailing rollWindow nights).
-    public let baseline7Ms: Double
+    let baseline7Ms: Double
     /// Lower edge of the personal normal band (ms) = exp(longMean − 0.5·longSD).
-    public let normalLowMs: Double
+    let normalLowMs: Double
     /// Upper edge of the personal normal band (ms) = exp(longMean + 0.5·longSD).
-    public let normalHighMs: Double
+    let normalHighMs: Double
     /// Informational only (does NOT change the tier): a sustained falling CV trend while the 7-night
     /// baseline sits below the long mean — the classic parasympathetic-overreaching signature.
-    public let overreachingWatch: Bool
+    let overreachingWatch: Bool
 
-    public init(tier: ReadinessTier, baseline7Ms: Double, normalLowMs: Double, normalHighMs: Double,
+    package init(tier: ReadinessTier, baseline7Ms: Double, normalLowMs: Double, normalHighMs: Double,
                 overreachingWatch: Bool) {
         self.tier = tier
         self.baseline7Ms = baseline7Ms
@@ -59,29 +59,29 @@ public struct HRVReadinessResult: Codable, Equatable, Sendable {
 }
 
 /// OPT-IN experimental HRV-readiness (Plews/Altini SWC) engine. Mirrors Kotlin `HRVReadiness`.
-public enum HRVReadiness {
+package enum HRVReadiness {
 
     // MARK: - Constants (name them; mirror Kotlin exactly)
 
     /// Short rolling baseline window (nights) — the Plews/Altini 7-night HRV baseline.
-    public static let rollWindow: Int = 7
+    static let rollWindow: Int = 7
     /// Long personal-normal window (nights) when enough valid nights exist.
-    public static let longWindow: Int = 60
+    static let longWindow: Int = 60
     /// Long-window fallback (nights) when fewer than `longWindow` valid nights are banked.
-    public static let longWindowFallback: Int = 30
+    static let longWindowFallback: Int = 30
     /// Smallest-worthwhile-change half-width factor: the normal band is longMean ± swcK·longSD.
-    public static let swcK: Double = 0.5
+    static let swcK: Double = 0.5
     /// Minimum VALID nights before a reading is offered (else nil + the honest calibrating edge). Its OWN
-    /// constant — deliberately NOT aliased to `WatchRecovery.minBaselineNights`: the SWC band needs a longer
-    /// warm-up than the watch-recovery gate. It only mirrors WatchRecovery's nil+.calibrating HONESTY
+    /// constant — deliberately NOT aliased to `ImportRecovery.minBaselineNights`: the SWC band needs a longer
+    /// warm-up than the import's gate. It only mirrors ImportRecovery's nil+.calibrating HONESTY
     /// pattern, not its value.
-    public static let minNights: Int = 14
+    static let minNights: Int = 14
     /// Trailing nights over which the CV trend (overreaching watch) is fit.
-    public static let cvTrendWindow: Int = 28
+    static let cvTrendWindow: Int = 28
     /// Floor on the long-window SD so a flat history yields a deterministic, tiny non-degenerate normal band
     /// instead of an ULP-fragile zero-width one (baseline7 and longMean are both the mean of the same
     /// constant here, but can differ by a float ULP, which a zero-width band would flip to primed/suppressed).
-    public static let longSDFloor: Double = 1e-9
+    static let longSDFloor: Double = 1e-9
 
     // MARK: - Evaluate
 
@@ -90,15 +90,17 @@ public enum HRVReadiness {
     ///
     /// - Parameter avgHrv: nightly RMSSD (ms), oldest -> newest; nils = missing nights. Out-of-range nights
     ///   (outside `Baselines.hrvCfg` 5..250 ms) are dropped as decode artefacts.
-    public static func evaluate(avgHrv: [Double?]) -> HRVReadinessResult? {
+    package static func evaluate(avgHrv: [Double?]) -> HRVReadinessResult? {
         let cfg = Baselines.hrvCfg
-        // Drop nils + physiologically implausible nights (shared bounds), keep order oldest -> newest.
-        let valid = avgHrv.compactMap { v -> Double? in
-            guard let v = v, cfg.minVal <= v && v <= cfg.maxVal else { return nil }
-            return v
-        }
-        // Honesty gate: below minNights valid nights we refuse to score (calibrating). Never fabricate.
-        guard valid.count >= minNights else { return nil }
+        // Route nightly RMSSD admission (5...250 ms finite bounds + minNights gate) through `Baselines.foldHistory`.
+        let admitted = Baselines.admitSequentialSamples(
+            avgHrv,
+            cfg: cfg,
+            minimumCount: minNights,
+            rejectHardOutliers: false
+        )
+        guard admitted.missingReason == nil else { return nil }
+        let valid = admitted.values
 
         // Log domain: ln RMSSD (Plews/Altini). max(.,1.0) guards ln of a sub-1 value; bounds already keep it >=5.
         let ell = valid.map { log(max($0, 1.0)) }

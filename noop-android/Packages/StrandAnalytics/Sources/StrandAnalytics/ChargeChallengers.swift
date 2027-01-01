@@ -7,14 +7,14 @@ import Foundation
 // Kotlin twin: `com.noop.analytics.ChargeChallengers`.
 
 /// One historical night's input for shadow challengers.
-public struct ChallengerNightInput: Equatable, Sendable {
-    public let day: String
-    public let hrvMs: Double?
-    public let rhrBpm: Double?
-    public let respBpm: Double?
-    public let isFever: Bool
+package struct ChallengerNightInput: Equatable, Sendable {
+    package let day: String
+    package let hrvMs: Double?
+    package let rhrBpm: Double?
+    package let respBpm: Double?
+    package let isFever: Bool
 
-    public init(
+    package init(
         day: String,
         hrvMs: Double? = nil,
         rhrBpm: Double? = nil,
@@ -30,14 +30,14 @@ public struct ChallengerNightInput: Equatable, Sendable {
 }
 
 /// Today's physical readings for Challenger B (`madDeadzone`).
-public struct ChallengerTodayInput: Equatable, Sendable {
-    public let hrvMs: Double?
-    public let rhrBpm: Double?
-    public let respBpm: Double?
-    public let restQuality: Double?
-    public let skinTempDevC: Double?
+package struct ChallengerTodayInput: Equatable, Sendable {
+    package let hrvMs: Double?
+    package let rhrBpm: Double?
+    package let respBpm: Double?
+    package let restQuality: Double?
+    package let skinTempDevC: Double?
 
-    public init(
+    package init(
         hrvMs: Double? = nil,
         rhrBpm: Double? = nil,
         respBpm: Double? = nil,
@@ -53,12 +53,12 @@ public struct ChallengerTodayInput: Equatable, Sendable {
 }
 
 /// Band classification for Challenger A (`lnRmssd7v60`).
-public enum ChallengerBand: Int, Codable, Equatable, Sendable {
+package enum ChallengerBand: Int, Codable, Equatable, Sendable {
     case below = -1
     case within = 0
     case above = 1
 
-    public var wire: String {
+    package var wire: String {
         switch self {
         case .below: return "below"
         case .within: return "within"
@@ -68,24 +68,24 @@ public enum ChallengerBand: Int, Codable, Equatable, Sendable {
 }
 
 /// Result of Challenger A: strictly prior 7-day vs 60-day `ln(RMSSD)` SWC band.
-public struct LnRmssd7v60Result: Codable, Equatable, Sendable {
-    public let available: Bool
-    public let reason: String?
-    public let n7: Int
-    public let n60: Int
-    public let m7: Double?
-    public let m60: Double?
-    public let sd60: Double?
-    public let lowerEdge: Double?
-    public let upperEdge: Double?
-    public let z: Double?
-    public let band: ChallengerBand?
+package struct LnRmssd7v60Result: Codable, Equatable, Sendable {
+    package let available: Bool
+    package let reason: String?
+    let n7: Int
+    let n60: Int
+    let m7: Double?
+    let m60: Double?
+    let sd60: Double?
+    let lowerEdge: Double?
+    let upperEdge: Double?
+    package let z: Double?
+    package let band: ChallengerBand?
 
-    public var displayM7Ms: Double? { m7.map(exp) }
-    public var displayLowerMs: Double? { lowerEdge.map(exp) }
-    public var displayUpperMs: Double? { upperEdge.map(exp) }
+    var displayM7Ms: Double? { m7.map(exp) }
+    var displayLowerMs: Double? { lowerEdge.map(exp) }
+    var displayUpperMs: Double? { upperEdge.map(exp) }
 
-    public var summary: ChargeChallengerSummary.LnRmssd7v60? {
+    package var summary: ChargeChallengerSummary.LnRmssd7v60? {
         guard available, let z, let band, let m7, let m60, let sd60 else { return nil }
         return ChargeChallengerSummary.LnRmssd7v60(
             z: z, band: band.wire, bandCode: band.rawValue, n7: n7, n60: n60, m7: m7, m60: m60, sd60: sd60
@@ -94,24 +94,24 @@ public struct LnRmssd7v60Result: Codable, Equatable, Sendable {
 }
 
 /// Result of Challenger B: strictly prior 60-day median/MAD + continuous dead-zone composite.
-public struct MadDeadzoneResult: Codable, Equatable, Sendable {
-    public let available: Bool
-    public let reason: String?
-    public let nHrv: Int
-    public let nRhr: Int
-    public let nResp: Int
-    public let hrvMedian: Double?
-    public let hrvMad: Double?
-    public let hrvSigma: Double?
-    public let rawHrvZ: Double?
-    public let dzHrvZ: Double?
-    public let compositeZ: Double?
-    public let shadowScore: Double?
-    public let displayInt: Int?
-    public let band: String?
-    public let discordanceCapApplied: Bool
+package struct MadDeadzoneResult: Codable, Equatable, Sendable {
+    package let available: Bool
+    package let reason: String?
+    let nHrv: Int
+    let nRhr: Int
+    let nResp: Int
+    let hrvMedian: Double?
+    let hrvMad: Double?
+    let hrvSigma: Double?
+    let rawHrvZ: Double?
+    let dzHrvZ: Double?
+    package let compositeZ: Double?
+    let shadowScore: Double?
+    package let displayInt: Int?
+    package let band: String?
+    let discordanceCapApplied: Bool
 
-    public var summary: ChargeChallengerSummary.MadDeadzone? {
+    package var summary: ChargeChallengerSummary.MadDeadzone? {
         guard available, let compositeZ, let shadowScore else { return nil }
         return ChargeChallengerSummary.MadDeadzone(
             z: compositeZ, shadowScore: shadowScore, nHrv: nHrv, nRhr: nRhr, nResp: nResp
@@ -119,33 +119,33 @@ public struct MadDeadzoneResult: Codable, Equatable, Sendable {
     }
 }
 
-public enum ChargeChallengers {
+package enum ChargeChallengers {
     // Challenger A constants
-    public static let aShortWindowDays: Int = 7
-    public static let aLongWindowDays: Int = 60
-    public static let aMinN7: Int = 4
-    public static let aMinN60: Int = 14
-    public static let aSdFloorLn: Double = 0.08
-    public static let aSwcK: Double = 0.5
+    static let aShortWindowDays: Int = 7
+    package static let aLongWindowDays: Int = 60
+    static let aMinN7: Int = 4
+    static let aMinN60: Int = 14
+    static let aSdFloorLn: Double = 0.08
+    static let aSwcK: Double = 0.5
 
     // Challenger B constants
-    public static let bWindowDays: Int = 60
-    public static let bMinN: Int = 14
-    public static let bMadToSigma: Double = 1.4826
-    public static let bFloorHrvLn: Double = 0.12
-    public static let bFloorRhrBpm: Double = 2.0
-    public static let bFloorRespBpm: Double = 0.6
-    public static let bDeadZoneWidth: Double = 0.25
+    static let bWindowDays: Int = 60
+    static let bMinN: Int = 14
+    static let bMadToSigma: Double = 1.4826
+    static let bFloorHrvLn: Double = 0.12
+    static let bFloorRhrBpm: Double = 2.0
+    static let bFloorRespBpm: Double = 0.6
+    static let bDeadZoneWidth: Double = 0.25
 
     /// Continuous dead-zone shrink: `dz(z) = sign(z) * max(|z| - width, 0)` (exact 0 on `[-width, +width]`).
-    public static func deadZone(_ z: Double, width: Double = bDeadZoneWidth) -> Double {
+    static func deadZone(_ z: Double, width: Double = bDeadZoneWidth) -> Double {
         let mag = abs(z) - width
         if mag <= 0.0 { return 0.0 }
         return z > 0.0 ? mag : -mag
     }
 
     /// Exact median (average of two middle elements for even counts). Caller supplies non-empty array.
-    public static func median(_ values: [Double]) -> Double {
+    static func median(_ values: [Double]) -> Double {
         let s = values.sorted()
         let n = s.count
         precondition(n > 0)
@@ -156,7 +156,7 @@ public enum ChargeChallengers {
     }
 
     /// Robust median/MAD scale: `sigma = max(1.4826 * median(|x - m|), floor)`.
-    public static func medianMadSigma(_ values: [Double], floor: Double) -> (median: Double, mad: Double, sigma: Double) {
+    static func medianMadSigma(_ values: [Double], floor: Double) -> (median: Double, mad: Double, sigma: Double) {
         let m = median(values)
         let absDevs = values.map { abs($0 - m) }
         let mad = median(absDevs)
@@ -165,7 +165,7 @@ public enum ChargeChallengers {
     }
 
     /// Challenger A: strictly prior calendar windows `[D-7, D)` and `[D-60, D)` over non-fever own RMSSD.
-    public static func lnRmssd7v60(
+    package static func lnRmssd7v60(
         day: String,
         priorNights: [ChallengerNightInput],
         constants: ChargeModelConstants = .v1
@@ -176,7 +176,7 @@ public enum ChargeChallengers {
                                      z: nil, band: nil)
         }
 
-        // Deduplicate by civil day (last wins for identical day key) and enforce strict `< targetDayNum`.
+        // Deduplicate by civil day (last wins for identical day key) and admit `[D-60, D)` samples through `Baselines.foldHistory`.
         var byDayNum: [Int: ChallengerNightInput] = [:]
         for n in priorNights {
             guard let d = ChargeProvenanceKeys.isoEpochDay(n.day) else { continue }
@@ -185,24 +185,45 @@ public enum ChargeChallengers {
             }
         }
 
+        let hrvAdmissionCfg = MetricCfg(
+            minVal: constants.hrvMinMs,
+            maxVal: constants.hrvMaxMs,
+            floorSpread: Baselines.hrvCfg.floorSpread,
+            halfLifeB: Baselines.hrvCfg.halfLifeB,
+            halfLifeS: Baselines.hrvCfg.halfLifeS
+        )
+        let sortedDays = byDayNum.keys.sorted()
+        let feverDays = Set(sortedDays.compactMap { d -> String? in
+            guard let n = byDayNum[d], n.isFever else { return nil }
+            return ChargeProvenanceKeys.isoDay(fromEpochDay: d)
+        })
+        let entries = sortedDays.map { d -> (day: String, value: Double?) in
+            let n = byDayNum[d]!
+            return (day: ChargeProvenanceKeys.isoDay(fromEpochDay: d), value: n.hrvMs)
+        }
+        let admitted = Baselines.admitDatedSamples(
+            entries,
+            through: day,
+            cfg: hrvAdmissionCfg,
+            leavingOut: feverDays,
+            minimumCount: aMinN60,
+            baselineEpoch: 0,
+            rejectHardOutliers: false
+        )
+
         var w7: [Double] = []
         var w60: [Double] = []
-        for d in byDayNum.keys.sorted() {
-            let n = byDayNum[d]!
-            guard !n.isFever, let hrv = n.hrvMs, hrv.isFinite,
-                  hrv >= constants.hrvMinMs && hrv <= constants.hrvMaxMs else {
-                continue
-            }
-            let lnVal = log(hrv)
+        for sample in admitted.samples {
+            let lnVal = log(sample.value)
             w60.append(lnVal)
-            if d >= targetDayNum - aShortWindowDays {
+            if let d = ChargeProvenanceKeys.isoEpochDay(sample.day), d >= targetDayNum - aShortWindowDays {
                 w7.append(lnVal)
             }
         }
 
         let n7 = w7.count
         let n60 = w60.count
-        guard n7 >= aMinN7 && n60 >= aMinN60 else {
+        guard admitted.missingReason == nil, n7 >= aMinN7 && n60 >= aMinN60 else {
             return LnRmssd7v60Result(available: false, reason: "shadow_insufficient_history",
                                      n7: n7, n60: n60, m7: nil, m60: nil, sd60: nil,
                                      lowerEdge: nil, upperEdge: nil, z: nil, band: nil)
@@ -243,7 +264,7 @@ public enum ChargeChallengers {
 
     /// Challenger B: strictly prior `[D-60, D)` median/MAD standardization with continuous dead zone (`0.25σ`),
     /// canonical `T(z)` once, canonical weights/renorm/v1 logistic, and pre-dead-zone discordance guard.
-    public static func madDeadzone(
+    package static func madDeadzone(
         day: String,
         priorNights: [ChallengerNightInput],
         today: ChallengerTodayInput,
@@ -361,7 +382,7 @@ public enum ChargeChallengers {
             compositeZ: compositeZ,
             shadowScore: shadowScore,
             displayInt: ChargeModel.roundHalfAway(shadowScore),
-            band: ChargeModel.band(shadowScore, constants: constants),
+            band: RecoveryScorer.band(Optional(shadowScore))?.rawValue,
             discordanceCapApplied: capApplied
         )
     }

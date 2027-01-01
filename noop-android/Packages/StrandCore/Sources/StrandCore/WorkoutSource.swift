@@ -192,7 +192,7 @@ public enum WorkoutSource: Equatable, Sendable {
     /// touching) keeps two genuinely back-to-back same-sport sessions distinct while still catching the
     /// small start/end drift between a live capture and its import.
     public static func sameActivity(_ a: WorkoutRow, _ b: WorkoutRow) -> Bool {
-        sportKey(a.sport) == sportKey(b.sport) && overlapsInTime(a, b)
+        sportKey(a.sport) == sportKey(b.sport) && isOneActivity(a, b)
     }
 
     /// The time-overlap half of `sameActivity`: the two windows overlap by more than half of the shorter
@@ -280,6 +280,13 @@ public enum WorkoutSource: Equatable, Sendable {
         collapseCrossSource(dropDetectedShadows(rows))
     }
 
+    /// Whether two rows of one sport, as `collapseCrossSource` buckets them, are copies of one activity. Two workouts that the
+    /// wearer logged never are, however much they overlap: they were asked, and kept both. `aHolds`: a workout that the wearer
+    /// logged is in `a` already, whichever row stands for it now.
+    private static func isOneActivity(_ a: WorkoutRow, _ b: WorkoutRow, aHolds: Bool? = nil) -> Bool {
+        !((aHolds ?? classify(a.source).isWearerLogged) && classify(b.source).isWearerLogged) && overlapsInTime(a, b)
+    }
+
     /// The shared cross-source collapse walk behind `dedupCrossSource` and `dedupCrossSourceTrace`.
     /// Rows are bucketed by sport and swept in timestamp order. Only intervals still open at the candidate's
     /// start stay active, so a ten-year list of same-sport walking workouts no longer compares every entry
@@ -293,6 +300,8 @@ public enum WorkoutSource: Equatable, Sendable {
         let buckets = Dictionary(grouping: input.indices, by: { sportKey(input[$0].sport) })
         var removed = Set<Int>()
         var replacements: [Int: WorkoutRow] = [:]
+        /// The slots whose activity has a workout in it that the wearer logged. An import can stand for one such workout, not for two.
+        var logged = Set(input.indices.filter { classify(input[$0].source).isWearerLogged })
 
         for indices in buckets.values {
             let ordered = indices.sorted { lhs, rhs in
@@ -306,7 +315,7 @@ public enum WorkoutSource: Equatable, Sendable {
             for index in ordered {
                 let row = input[index]
                 active.removeAll { (replacements[$0] ?? input[$0]).endTs <= row.startTs }
-                let matches = active.filter { overlapsInTime(replacements[$0] ?? input[$0], row) }
+                let matches = active.filter { isOneActivity(replacements[$0] ?? input[$0], row, aHolds: logged.contains($0)) }
                 guard let oldAnchor = matches.min() else {
                     active.append(index)
                     continue
@@ -319,6 +328,7 @@ public enum WorkoutSource: Equatable, Sendable {
                 let loserSlot = max(oldAnchor, index)
                 replacements[anchor] = winner
                 removed.insert(loserSlot)
+                if logged.contains(loserSlot) { logged.insert(anchor) }
                 if anchor != oldAnchor {
                     replacements.removeValue(forKey: oldAnchor)
                     if let position = active.firstIndex(of: oldAnchor) { active[position] = anchor }

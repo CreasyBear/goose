@@ -1,7 +1,8 @@
 package com.noop.data
 
+import com.noop.domain.EpochWindow
+
 import com.noop.core.CoreRead
-import com.noop.ui.goose.EpochWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

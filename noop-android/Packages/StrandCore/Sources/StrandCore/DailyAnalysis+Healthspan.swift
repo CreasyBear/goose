@@ -1,5 +1,4 @@
 import Foundation
-import GRDB
 import WhoopProtocol
 import WhoopStore
 import StrandAnalytics
@@ -16,37 +15,37 @@ import StrandImport
 
 extension DailyAnalysis {
 
-    public nonisolated static let healthspanAgeKey = "healthspan_age"
-    public nonisolated static let healthspanPaceKey = "healthspan_pace"
-    public nonisolated static let healthspanCoveredDaysKey = "healthspan_covered_days"
-    public nonisolated static let healthspanZone13Key = "hs_zone13_min"
-    public nonisolated static let healthspanZone45Key = "hs_zone45_min"
+    package nonisolated static let healthspanAgeKey = "healthspan_age"
+    package nonisolated static let healthspanPaceKey = "healthspan_pace"
+    package nonisolated static let healthspanCoveredDaysKey = "healthspan_covered_days"
+    package nonisolated static let healthspanZone13Key = "hs_zone13_min"
+    package nonisolated static let healthspanZone45Key = "hs_zone45_min"
     /// Training VO₂max days AI-21 banked before the estimator moved to Training Load's; AI-22 deletes them.
-    public nonisolated static let healthspanLegacyTrainingVO2Key = "hs_vo2_training"
+    package nonisolated static let healthspanLegacyTrainingVO2Key = "hs_vo2_training"
     /// Which `HealthspanVO2.Source` a week's VO₂max came from.
-    public nonisolated static let healthspanVO2SourceKey = "hs_vo2_source"
+    package nonisolated static let healthspanVO2SourceKey = "hs_vo2_source"
     /// The window input behind a week's age, so the card's breakdown is computed from the same numbers.
-    public nonisolated static func healthspanInputKey(_ c: HealthspanEngine.Component) -> String { "hs_in_" + c.rawValue }
+    package nonisolated static func healthspanInputKey(_ c: HealthspanEngine.Component) -> String { "hs_in_" + c.rawValue }
     /// The last-30-days input behind a week's pace, for the detail screen's second marker.
-    public nonisolated static func healthspanRecentInputKey(_ c: HealthspanEngine.Component) -> String {
+    package nonisolated static func healthspanRecentInputKey(_ c: HealthspanEngine.Component) -> String {
         "hs_in30_" + c.rawValue
     }
     /// What a week's input stands on (`HealthspanBasis.counts`; for VO₂max, its readings), since AI-23.
-    public nonisolated static func healthspanCountKey(_ c: HealthspanEngine.Component) -> String { "hs_n_" + c.rawValue }
+    package nonisolated static func healthspanCountKey(_ c: HealthspanEngine.Component) -> String { "hs_n_" + c.rawValue }
     /// The day of the newest VO₂max reading behind a week, as `HealthspanBasis.dayNumber`.
-    public nonisolated static let healthspanVO2DayKey = "hs_vo2_day"
+    package nonisolated static let healthspanVO2DayKey = "hs_vo2_day"
     /// The least VO₂max the week's long walks and runs allow (`HealthspanVO2.enduranceFloor`), since AI-26. A
     /// plausibility bound shown beside the measure, never its value.
-    public nonisolated static let healthspanVO2FloorKey = "hs_vo2_floor"
+    package nonisolated static let healthspanVO2FloorKey = "hs_vo2_floor"
     /// The day of the body-fat reading behind a week's lean mass, as `HealthspanBasis.dayNumber`.
-    public nonisolated static let healthspanBodyFatDayKey = "hs_fat_day"
+    package nonisolated static let healthspanBodyFatDayKey = "hs_fat_day"
     /// For the current week only, when it has no age: its nights of sleep data and the core measures it lacks
     /// (`HealthspanWindow.Gap`), since AI-29, so the screen says what is missing.
-    public nonisolated static let healthspanGapNightsKey = "hs_gap_nights"
-    public nonisolated static let healthspanGapMissingKey = "hs_gap_missing"
+    package nonisolated static let healthspanGapNightsKey = "hs_gap_nights"
+    package nonisolated static let healthspanGapMissingKey = "hs_gap_missing"
 
     /// Every key a weekly row writes, so a rewrite can clear what a week no longer has.
-    public nonisolated static var healthspanWeeklyKeys: [String] {
+    package nonisolated static var healthspanWeeklyKeys: [String] {
         [healthspanAgeKey, healthspanPaceKey, healthspanCoveredDaysKey, healthspanVO2SourceKey, healthspanVO2DayKey,
          healthspanBodyFatDayKey, healthspanVO2FloorKey, healthspanGapNightsKey, healthspanGapMissingKey]
             + HealthspanEngine.Component.allCases.flatMap {
@@ -82,8 +81,15 @@ extension DailyAnalysis {
         let spans: [Span]
     }
 
+    struct HealthspanZoneSourceRevision: Hashable, Sendable {
+        let sourceId: String
+        let inputRevision: Int
+        let deviceRevision: Int
+    }
+
     struct HealthspanZoneCacheEntry: Sendable {
         let key: HealthspanZoneCacheKey
+        let revisions: [HealthspanZoneSourceRevision]?
         let hasHR: Bool
         let zone13: Double
         let zone45: Double
@@ -124,40 +130,22 @@ extension DailyAnalysis {
     /// and hashes every row in deterministic order so any interior date, timestamp, value, or source edit invalidates
     /// the cache with zero aggregate collisions.
     private nonisolated static func bodyFatStoreFingerprint(store: WhoopStore, activeDeviceId: String) async -> String? {
-        try? await store.registryWriter.read { db in
-            let lmRows = try Row.fetchAll(db, sql: """
-                SELECT id, deviceId, day, takenAt, value, source
-                FROM labMarker
-                WHERE category = ? AND markerKey = 'body_fat' AND value IS NOT NULL
-                  AND deviceId IN (?, ?)
-                ORDER BY deviceId ASC, day ASC, takenAt ASC, id ASC
-                """, arguments: [LabMarkerCategory.bodyMeasurement.rawValue, activeDeviceId, MetricResolver.appleHealthSource])
-            let msRows = try Row.fetchAll(db, sql: """
-                SELECT day, value
-                FROM metricSeries
-                WHERE deviceId = ? AND key = 'body_fat'
-                ORDER BY day ASC
-                """, arguments: [MetricResolver.appleHealthSource])
-            var parts: [String] = []
-            parts.reserveCapacity(lmRows.count + msRows.count + 2)
-            parts.append("lm:\(lmRows.count)")
-            for r in lmRows {
-                let id: String = r["id"]
-                let dev: String = r["deviceId"]
-                let day: String = r["day"]
-                let takenAt: Int = r["takenAt"]
-                let value: Double = r["value"]
-                let source: String = r["source"]
-                parts.append("\(id)|\(dev)|\(day)|\(takenAt)|\(value.bitPattern)|\(source)")
-            }
-            parts.append("ms:\(msRows.count)")
-            for r in msRows {
-                let day: String = r["day"]
-                let value: Double = r["value"]
-                parts.append("\(day)|\(value.bitPattern)")
-            }
-            return ChargeModelHash.sha256Hex(parts.joined(separator: "\n"))
+        guard let snapshot = try? await store.bodyFatRowsForFingerprint(
+            categoryRawValue: LabMarkerCategory.bodyMeasurement.rawValue,
+            activeDeviceId: activeDeviceId,
+            healthStores: BodyMetricsReader.healthStores
+        ) else { return nil }
+        var parts: [String] = []
+        parts.reserveCapacity(snapshot.labMarkers.count + snapshot.metricSeries.count + 2)
+        parts.append("lm:\(snapshot.labMarkers.count)")
+        for r in snapshot.labMarkers {
+            parts.append("\(r.id)|\(r.deviceId)|\(r.day)|\(r.takenAt)|\(r.value.bitPattern)|\(r.source)")
         }
+        parts.append("ms:\(snapshot.metricSeries.count)")
+        for r in snapshot.metricSeries {
+            parts.append("\(r.day)|\(r.value.bitPattern)")
+        }
+        return ChargeModelHash.sha256Hex(parts.joined(separator: "\n"))
     }
 
     func cachedHealthspanBodyFat(store: WhoopStore, allowDayReuse: Bool,
@@ -184,7 +172,7 @@ extension DailyAnalysis {
 
     /// Incremental Healthspan pass on a retained `DailyAnalysis` instance: reuses memoized immutable
     /// past-day zone-minute summaries for clean days in `reusedDays` when `allowDayReuse == true`.
-    func runHealthspanPassIncremental(store: WhoopStore, strapId: String, computedId: String, age: Int,
+    func runHealthspanPassIncremental(wearer: StoreReader, computedId: String, age: Int,
                                       sex: String, hrMaxOverride: Int, measuredMaxHR: Double? = nil,
                                       oldestDay: String, newestDay: String, tzOffset: Int,
                                       manualVO2max: (day: String, value: Double)? = nil,
@@ -199,7 +187,7 @@ extension DailyAnalysis {
         var hrReads = 0
         var dayCacheHits = 0
         do {
-            try await Self.healthspanPass(store: store, strapId: strapId, computedId: computedId, age: age,
+            try await Self.healthspanPass(wearer: wearer, computedId: computedId, age: age,
                                           sex: parsedSex, hrMaxOverride: hrMaxOverride,
                                           measuredMaxHR: measuredMaxHR, oldestDay: oldestDay,
                                           newestDay: newestDay, tzOffset: tzOffset,
@@ -219,49 +207,54 @@ extension DailyAnalysis {
         }
     }
 
-    public nonisolated static func runHealthspanPass(store: WhoopStore, strapId: String, computedId: String, age: Int,
-                                              sex: String, hrMaxOverride: Int, measuredMaxHR: Double? = nil,
-                                              oldestDay: String,
-                                              newestDay: String, tzOffset: Int,
-                                              manualVO2max: (day: String, value: Double)? = nil,
-                                              longSessions: [HealthspanVO2.LongSession] = [],
-                                              bodyFat: [(day: String, value: Double)] = [],
-                                              steps: [String: Double] = [:]) async {
-        guard age > 0, let sex = HealthspanEngine.Sex(profileValue: sex) else { return }
-        var unusedCache = HealthspanZoneCache(computedId: computedId)
-        var hrReads = 0
-        var dayCacheHits = 0
-        do {
-            try await healthspanPass(store: store, strapId: strapId, computedId: computedId, age: age, sex: sex,
-                                     hrMaxOverride: hrMaxOverride, measuredMaxHR: measuredMaxHR,
-                                     oldestDay: oldestDay, newestDay: newestDay,
-                                     tzOffset: tzOffset, manualVO2max: manualVO2max,
-                                     longSessions: longSessions, bodyFat: bodyFat, steps: steps,
-                                     useCache: false, reusedDays: [], zoneCache: &unusedCache,
-                                     hrReads: &hrReads, dayCacheHits: &dayCacheHits)
-        } catch {
-            // Leave every stored row as it was; the next pass tries again.
-        }
-    }
-
-    /// The AI-21/AI-22 rebuild: deletes every AgeLess week and the training VO₂max days AI-21 banked, under both
-    /// computed owners, so the next pass finds no history and rebuilds. Banked zone minutes are kept: their raw
+    /// The AI-21/AI-22 rebuild: deletes every AgeLess week and the training VO₂max days AI-21 banked, under the
+    /// computed owner of every strap, so the next pass finds no history and rebuilds. Banked zone minutes are kept: their raw
     /// heart rate may be gone.
-    public nonisolated static func deleteHealthspanWeeks(store: WhoopStore, deviceId: String) async throws {
-        for owner in Set([deviceId + "-noop", MetricResolver.whoopSource + "-noop"]) {
+    package nonisolated static func deleteHealthspanWeeks(store: WhoopStore, deviceId: String) async throws {
+        for owner in StoreReader.wearer(of: deviceId, in: store).sourceIDs(for: .computed) {
             for key in healthspanWeeklyKeys + [healthspanLegacyTrainingVO2Key] {
-                try await store.deleteMetricSeries(deviceId: owner, key: key)
+                try await store.deleteMetricSeries(deviceId: owner.value, key: key)
             }
         }
     }
 
-    /// Whether any AgeLess week is stored in the last 400 days; none means the next pass is a first run.
-    public nonisolated static func healthspanHasHistory(store: WhoopStore, computedId: String, newestDay: String) async throws -> Bool {
-        !(try await store.metricSeries(deviceId: computedId, key: healthspanAgeKey,
-                                       from: HealthspanWindow.dayKey(newestDay, plus: -400), to: newestDay)).isEmpty
+    /// Whether any AgeLess week of the wearer is stored in the last 400 days, by whichever strap; none means the next
+    /// pass is a first run.
+    nonisolated static func healthspanHasHistory(wearer: StoreReader, newestDay: String) async throws -> Bool {
+        !(try await wearer.computedSeriesChecked(key: healthspanAgeKey, from: HealthspanWindow.dayKey(newestDay, plus: -400),
+                                                 to: newestDay)).isEmpty
     }
 
-    private nonisolated static func healthspanPass(store: WhoopStore, strapId: String, computedId: String, age: Int,
+    /// Ordered `(sourceId, inputRevision, deviceRevision)` snapshot across every `rawPhysiologyReadIds` source
+    /// `wearer.hrSamplesChecked` reads over the half-open `GooseDay` interval `[dayStart, dayEnd)` (queried
+    /// inclusively through `dayEnd - 1`). Returns `nil` when the span or source list is empty or any revision
+    /// query fails, forcing a fail-closed recompute.
+    private nonisolated static func healthspanZoneRevisions(
+        wearer: StoreReader, dayStart: Int, dayEnd: Int
+    ) async -> [HealthspanZoneSourceRevision]? {
+        guard dayEnd > dayStart else { return nil }
+        let sources = wearer.sourceIDs(for: .raw)
+        guard !sources.isEmpty else { return nil }
+        var revisions: [HealthspanZoneSourceRevision] = []
+        revisions.reserveCapacity(sources.count)
+        for id in sources {
+            guard let rev = try? await wearer.store.analysisInputRevision(
+                deviceId: id.value, from: dayStart, to: dayEnd - 1
+            ) else {
+                return nil
+            }
+            revisions.append(HealthspanZoneSourceRevision(
+                sourceId: id.value,
+                inputRevision: rev.inputRevision,
+                deviceRevision: rev.deviceRevision
+            ))
+        }
+        return revisions
+    }
+
+    /// Reads the days of every strap the wearer has worn, so their age goes on when the strap gets a new id. Writes
+    /// under `computedId`.
+    private nonisolated static func healthspanPass(wearer: StoreReader, computedId: String, age: Int,
                                                    sex: HealthspanEngine.Sex, hrMaxOverride: Int,
                                                    measuredMaxHR: Double?, oldestDay: String,
                                                    newestDay: String, tzOffset: Int,
@@ -272,23 +265,22 @@ extension DailyAnalysis {
                                                    useCache: Bool, reusedDays: Set<String>,
                                                    zoneCache: inout HealthspanZoneCache,
                                                    hrReads: inout Int, dayCacheHits: inout Int) async throws {
-        let hasHistory = try await healthspanHasHistory(store: store, computedId: computedId, newestDay: newestDay)
+        let store = wearer.store
+        let hasHistory = try await healthspanHasHistory(wearer: wearer, newestDay: newestDay)
         let bankFrom = hasHistory ? oldestDay
             : min(oldestDay, HealthspanWindow.dayKey(newestDay, plus: -(HealthspanWindow.rawRetentionDays - 1)))
-        guard let windowStart = midnightForDayKey(bankFrom, offsetSec: tzOffset),
-              let windowEndDay = midnightForDayKey(newestDay, offsetSec: tzOffset) else { return }
-        let windowEnd = windowEndDay + 86_400
-        let maxHR = MaxHeartRate.resolve(overrideBpm: hrMaxOverride, age: Double(age), measured: measuredMaxHR).bpm ?? 0
+        guard let windowBounds = Self.civilWindowBounds(fromDay: bankFrom, toDay: newestDay, offsetSec: tzOffset) else { return }
+        let (windowStart, windowEnd) = (windowBounds.lowerBound, windowBounds.upperBound)
+        guard let maxHR = MaxHeartRate.resolve(overrideBpm: hrMaxOverride, age: Double(age),
+                                               measured: measuredMaxHR).bpm else { return }
 
         // (1) Bank zone minutes while raw HR exists. A day counts as worn when it has a computed daily row; a
         // worn day whose raw HR is already gone keeps the value banked while it still existed.
-        let recentWorkouts = try await healthspanWorkouts(store: store, strapId: strapId, computedId: computedId,
-                                                          from: windowStart - 86_400, to: windowEnd)
-        let worn = Set(try await store.dailyMetrics(deviceId: computedId, from: bankFrom, to: newestDay).map(\.day))
-        let sleepHR = Dictionary(try await store.metricSeries(deviceId: computedId, key: "rhr_primary_session",
-                                                              from: bankFrom, to: newestDay)
+        let recentWorkouts = try await healthspanWorkouts(wearer: wearer, from: windowStart - 86_400, to: windowEnd - 1)
+        let worn = Set(try await wearer.unionComputedDailyMetricsChecked(from: bankFrom, to: newestDay).map(\.day))
+        let sleepHR = Dictionary(try await wearer.computedSeriesChecked(key: "rhr_primary_session",
+                                                                        from: bankFrom, to: newestDay)
             .map { ($0.day, $0.value) }, uniquingKeysWith: { a, _ in a })
-        let fallbackRHR = sleepHR.isEmpty ? nil : sleepHR.values.reduce(0, +) / Double(sleepHR.count)
         let existingZone13: [String: Double]
         let existingZone45: [String: Double]
         if useCache {
@@ -306,18 +298,28 @@ extension DailyAnalysis {
         var day = bankFrom
         while day <= newestDay {
             defer { day = HealthspanWindow.dayKey(day, plus: 1) }
-            guard worn.contains(day), let restingHR = sleepHR[day] ?? fallbackRHR,
-                  let dayStart = midnightForDayKey(day, offsetSec: tzOffset)
+            guard worn.contains(day), let restingHR = RestingHeartRate.forDay(day, nights: sleepHR)?.bpm,
+                  let span = GooseDay(iso: day)?.span
             else { continue }
+            let (dayStart, dayEnd) = (span.lowerBound, span.upperBound)
             let daySpans = recentWorkouts.compactMap { w -> HealthspanZoneCacheKey.Span? in
-                guard w.end > dayStart && w.start < dayStart + 86_400 else { return nil }
-                return .init(start: max(w.start, dayStart), end: min(w.end, dayStart + 86_400))
+                guard w.end > dayStart && w.start < dayEnd else { return nil }
+                return .init(start: max(w.start, dayStart), end: min(w.end, dayEnd))
             }
             let cacheKey = HealthspanZoneCacheKey(
-                strapId: strapId, day: day, tzOffset: tzOffset,
+                strapId: wearer.activeDeviceId, day: day, tzOffset: tzOffset,
                 restingHRBits: restingHR.bitPattern, maxHRBits: maxHR.bitPattern, spans: daySpans
             )
-            if useCache, reusedDays.contains(day), let cached = zoneCache.byDay[day], cached.key == cacheKey {
+            // `reusedDays` witnesses the date's night-scan window, whereas `GooseDay` runs 04:00 to 04:00 across
+            // the following early morning. Compare `analysisInputRevision` (input + device) for every ordered
+            // `rawPhysiologyReadIds` source over `[dayStart, dayEnd - 1]`, bound to the entry when populated.
+            let preReadRevisions = await healthspanZoneRevisions(wearer: wearer, dayStart: dayStart, dayEnd: dayEnd)
+            if useCache, reusedDays.contains(day),
+               let currentRevisions = preReadRevisions,
+               let cached = zoneCache.byDay[day],
+               cached.key == cacheKey,
+               let cachedRevisions = cached.revisions,
+               cachedRevisions == currentRevisions {
                 dayCacheHits += 1
                 if cached.hasHR,
                    existingZone13[day] != cached.zone13 || existingZone45[day] != cached.zone45 {
@@ -327,19 +329,36 @@ extension DailyAnalysis {
                 continue
             }
             hrReads += 1
-            let hasHR = !(try await store.hrSamples(deviceId: strapId, from: dayStart, to: dayStart + 86_399, limit: 1)).isEmpty
+            let hasHR = !(try await wearer.hrSamplesChecked(from: dayStart, to: dayEnd - 1, limit: 1)).isEmpty
             guard hasHR else {
-                zoneCache.byDay[day] = HealthspanZoneCacheEntry(key: cacheKey, hasHR: false, zone13: 0, zone45: 0)
+                let postRead = await healthspanZoneRevisions(wearer: wearer, dayStart: dayStart, dayEnd: dayEnd)
+                let boundRevisions = (preReadRevisions != nil && postRead == preReadRevisions) ? preReadRevisions : nil
+                zoneCache.byDay[day] = HealthspanZoneCacheEntry(
+                    key: cacheKey, revisions: boundRevisions, hasHR: false, zone13: 0, zone45: 0)
                 continue
             }
-            var zone13 = 0.0, zone45 = 0.0
+            var zone13 = 0.0, zone45 = 0.0, isMeasured = true
             for span in daySpans {
                 hrReads += 1
-                let hr = try await store.hrSamples(deviceId: strapId, from: span.start, to: span.end - 1, limit: Int.max)
-                guard let m = HealthspanEngine.zoneMinutes(hr: hr, restingHR: restingHR, maxHR: maxHR) else { continue }
+                let hr = try await wearer.hrSamplesChecked(from: span.start, to: span.end - 1, limit: Int.max)
+                // An activity that the strap did not see has no zone minutes, which is not none. So the day has no figure.
+                guard WorkoutHeartRateFill.hasUsableCoverage(hr, start: span.start, end: span.end),
+                      let m = HealthspanEngine.zoneMinutes(hr: hr, restingHR: restingHR, maxHR: maxHR)
+                else { isMeasured = false; break }
                 zone13 += m.zone13; zone45 += m.zone45
             }
-            zoneCache.byDay[day] = HealthspanZoneCacheEntry(key: cacheKey, hasHR: true, zone13: zone13, zone45: zone45)
+            let postRead = await healthspanZoneRevisions(wearer: wearer, dayStart: dayStart, dayEnd: dayEnd)
+            let boundRevisions = (preReadRevisions != nil && postRead == preReadRevisions) ? preReadRevisions : nil
+            guard isMeasured else {
+                zoneCache.byDay[day] = HealthspanZoneCacheEntry(
+                    key: cacheKey, revisions: boundRevisions, hasHR: false, zone13: 0, zone45: 0)
+                for key in [healthspanZone13Key, healthspanZone45Key] {
+                    try await store.deleteMetricSeriesPoint(deviceId: computedId, day: day, key: key)
+                }
+                continue
+            }
+            zoneCache.byDay[day] = HealthspanZoneCacheEntry(
+                key: cacheKey, revisions: boundRevisions, hasHR: true, zone13: zone13, zone45: zone45)
             banked += [MetricPoint(day: day, key: healthspanZone13Key, value: zone13),
                        MetricPoint(day: day, key: healthspanZone45Key, value: zone45)]
         }
@@ -349,16 +368,15 @@ extension DailyAnalysis {
         let currentSaturday = saturdayKey(onOrBefore: newestDay)
         var firstSaturday = saturdayKey(onOrBefore: oldestDay)
         if !hasHistory,
-           let firstDay = try await store.dailyMetrics(deviceId: computedId,
-                                                       from: HealthspanWindow.dayKey(newestDay, plus: -365),
-                                                       to: newestDay).map(\.day).min() {
+           let firstDay = try await wearer.unionComputedDailyMetricsChecked(
+               from: HealthspanWindow.dayKey(newestDay, plus: -365), to: newestDay).map(\.day).min() {
             firstSaturday = min(firstSaturday, saturdayKey(onOrBefore: firstDay))
         }
         let readFrom = HealthspanWindow.dayKey(firstSaturday, plus: -(HealthspanWindow.ageWindowDays - 1))
         // Banked first, so the weeks below read today's zone minutes.
         if !banked.isEmpty { _ = try await store.upsertMetricSeries(banked, deviceId: computedId) }
-        let days = try await healthspanDays(store: store, strapId: strapId, computedId: computedId,
-                                            from: readFrom, to: newestDay, tzOffset: tzOffset, steps: steps)
+        let days = try await healthspanDays(wearer: wearer, from: readFrom, to: newestDay, tzOffset: tzOffset,
+                                            steps: steps)
         let appleVO2 = try await store.metricSeries(deviceId: MetricResolver.appleHealthSource, key: "vo2max",
                                                     from: readFrom, to: newestDay).map { (day: $0.day, value: $0.value) }
         var weekly: [MetricPoint] = []
@@ -417,23 +435,24 @@ extension DailyAnalysis {
     /// banked zone minutes, timing consistency from sleep sessions, and strength minutes from workouts. A day is
     /// one the band covered (it has a computed daily row); its steps come from `steps` (the app's step resolver)
     /// where that has the day, so a strap without a step counter still has them.
-    public nonisolated static func healthspanDays(store: WhoopStore, strapId: String, computedId: String,
-                                           from: String, to: String, tzOffset: Int,
+    nonisolated static func healthspanDays(wearer: StoreReader, from: String, to: String, tzOffset: Int,
                                            steps: [String: Double] = [:]) async throws -> [HealthspanDay] {
-        guard let fromTs = midnightForDayKey(from, offsetSec: tzOffset),
-              let toTs = midnightForDayKey(to, offsetSec: tzOffset).map({ $0 + 86_400 }) else { return [] }
+        guard let windowBounds = Self.civilWindowBounds(fromDay: from, toDay: to, offsetSec: tzOffset) else { return [] }
+        let (fromTs, toTs) = (windowBounds.lowerBound, windowBounds.upperBound)
         func series(_ key: String) async throws -> [String: Double] {
-            Dictionary(try await store.metricSeries(deviceId: computedId, key: key, from: from, to: to)
+            Dictionary(try await wearer.computedSeriesChecked(key: key, from: from, to: to)
                 .map { ($0.day, $0.value) }, uniquingKeysWith: { a, _ in a })
         }
         var byDay: [String: HealthspanDay] = [:]
         func edit(_ day: String, _ f: (inout HealthspanDay) -> Void) {
             var d = byDay[day] ?? HealthspanDay(day: day); f(&d); byDay[day] = d
         }
-        for d in try await store.dailyMetrics(deviceId: computedId, from: from, to: to) {
+        for d in try await wearer.unionComputedDailyMetricsChecked(from: from, to: to) {
             edit(d.day) {
                 $0.sleepHours = d.totalSleepMin.flatMap { $0 > 0 ? $0 / 60 : nil }
-                $0.steps = (steps[d.day] ?? d.steps.map(Double.init)).flatMap { $0 > 0 ? $0 : nil }
+                // The strap does not stand in on a day without a count of the phone, when the wearer chose the phone.
+                let own = StepsSource.current == .phone ? nil : d.steps.map(Double.init)
+                $0.steps = (steps[d.day] ?? own).flatMap { $0 > 0 ? $0 : nil }
             }
         }
         for (day, v) in try await series("rhr_primary_session") { edit(day) { $0.sleepMeanHR = v } }
@@ -441,22 +460,23 @@ extension DailyAnalysis {
         for (day, v) in try await series(healthspanZone45Key) { edit(day) { $0.zone45Min = v } }
 
         // Consistency for each night: the day's main-night group is the main sleep; naps count too.
-        let sessions = try await store.sleepSessions(deviceId: computedId, from: fromTs - 5 * 86_400,
-                                                     to: toTs, limit: 100_000)
+        let sessions = StoreReader.dedupBlocks(try await wearer.unionRawSleepBlocksChecked(
+            ids: wearer.sourceIDs(for: .computed).map(\.value), from: fromTs - 5 * 86_400, to: toTs - 1, limit: 100_000))
             .map { SleepTimingConsistency.Interval(start: $0.effectiveStartTs, end: $0.endTs) }
-        let consistency = SleepTimingConsistency.scoresByDay(sessions: sessions, from: fromTs, to: toTs,
-                                                                 offsetSec: tzOffset) {
+        let habitual = try await wearer.habitualMidsleepSecChecked(
+            from: toTs - CoreRead.habitualMidsleepWindowDays * 86_400, to: toTs, offsetSec: tzOffset)
+        let consistency = SleepTimingConsistency.scoresByDay(sessions: sessions, from: fromTs, to: toTs, offsetSec: tzOffset,
+                                                             habitualMidsleepSec: habitual) {
             AnalyticsEngine.dayString($0, offsetSec: tzOffset)
         }
         for (day, c) in consistency { edit(day) { $0.sleepConsistencyPct = c } }
 
-        // Strength minutes and sessions by local start day; overlapping rows from several sources count once.
+        // Strength minutes and sessions by the day they begin on; overlapping rows from several sources count once.
         var strengthByDay: [String: Double] = [:]
         var sessionsByDay: [String: Int] = [:]
-        let workouts = try await healthspanWorkouts(store: store, strapId: strapId, computedId: computedId,
-                                                    from: fromTs, to: toTs, strengthOnly: true)
+        let workouts = try await healthspanWorkouts(wearer: wearer, from: fromTs, to: toTs, strengthOnly: true)
         for w in workouts {
-            let day = AnalyticsEngine.dayString(w.start, offsetSec: tzOffset)
+            let day = GooseDay(of: w.start).iso
             strengthByDay[day, default: 0] += Double(w.end - w.start) / 60
             sessionsByDay[day, default: 0] += 1
         }
@@ -470,7 +490,7 @@ extension DailyAnalysis {
     /// renders under the demo exactly as it would on a wearer's data. Each week's pace compares its window
     /// with a slightly better last 30 days, as an improving wearer's would. `--demo-ageless-older` seeds the
     /// other story instead: habits slipping, an age above the actual one and a pace above the calendar.
-    public nonisolated static func healthspanDemoRows(saturdays: [String],
+    package nonisolated static func healthspanDemoRows(saturdays: [String],
                                                older: Bool = CommandLine.arguments.contains("--demo-ageless-older"))
         -> [MetricPoint] {
         func inputs(_ t: Double) -> HealthspanEngine.Inputs {
@@ -521,14 +541,12 @@ extension DailyAnalysis {
         return out
     }
 
-    /// Workouts from every source the analysis reads (strap imports and manual rows, detected bouts, Apple
-    /// Health, Hevy), merged into non-overlapping intervals so a session logged twice counts once.
-    public nonisolated static func healthspanWorkouts(store: WhoopStore, strapId: String, computedId: String,
-                                               from: Int, to: Int,
+    /// Workouts from every source the Workouts list reads (`StoreReader.workoutNamespaces`), merged into non-overlapping intervals so a session logged twice counts once.
+    nonisolated static func healthspanWorkouts(wearer: StoreReader, from: Int, to: Int,
                                                strengthOnly: Bool = false) async throws -> [(start: Int, end: Int)] {
         var rows: [WorkoutRow] = []
-        for source in Set([strapId, computedId, "apple-health", "hevy"]) {
-            rows += try await store.workouts(deviceId: source, from: from, to: to, limit: 100_000)
+        for source in StoreReader.workoutNamespaces(rawIds: wearer.sourceIDs(for: .raw).map(\.value)) {
+            rows += try await wearer.store.workouts(deviceId: source, from: from, to: to, limit: 100_000)
         }
         let intervals = rows
             .filter { $0.endTs > $0.startTs && (!strengthOnly || HealthspanWindow.countsAsStrength(storedName: $0.sport)) }

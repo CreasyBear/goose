@@ -1,13 +1,18 @@
 package com.noop.ble
 
+import com.noop.biohack.resolveTodayRow
+import com.noop.biohack.widgetRow
+import com.noop.core.runCatchingCancellable
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -15,6 +20,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.noop.NoopApplication
+import com.noop.canAwaitLiveStartup
+import kotlinx.coroutines.flow.first
 import com.noop.R
 import com.noop.alarm.SleepWindowWatcher
 import com.noop.alarm.SmartAlarmScheduler
@@ -22,7 +29,7 @@ import com.noop.alarm.SmartAlarmStore
 import com.noop.alarm.SmartWake
 import com.noop.analytics.BatteryEstimator
 import com.noop.analytics.IllnessWatch
-import com.noop.analytics.RestScorer
+import com.noop.core.CoreMath
 import com.noop.ble.control.ServiceDecision
 import com.noop.ble.control.ServiceInput
 import com.noop.ble.control.ServiceLifecycleSnapshot
@@ -33,9 +40,10 @@ import com.noop.location.GpsSession
 import com.noop.location.LocationTracker
 import com.noop.notif.BatteryAlertNotifier
 import com.noop.notif.IllnessAlertNotifier
-import com.noop.ui.LiveConsoleReadout
+import com.noop.domain.LiveConsoleReadout
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
+import com.noop.sample.inSample
 import com.noop.widget.StressWidgetProducer
 import com.noop.widget.WidgetSnapshot
 import com.noop.widget.WidgetSnapshotStore
@@ -44,17 +52,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -92,7 +114,7 @@ internal data class NotificationLiveSlice(
     companion object {
         fun from(state: LiveState) = NotificationLiveSlice(
             charging = state.charging,
-            batteryPctRounded = state.batteryPct?.roundToInt(),
+            batteryPctRounded = state.batteryNow?.roundToInt(),
         )
     }
 }
@@ -101,24 +123,27 @@ internal data class StrapNotificationKey(val truth: StrapOperationalTruth.Status
     val battery: Int?, val recovery: Int?, val locale: String) {
     companion object {
         fun from(state: LiveState, truth: StrapOperationalTruth.Status, recovery: Double?, locale: String) =
-            StrapNotificationKey(truth, state.charging, state.batteryPct?.roundToInt(), recovery?.roundToInt(), locale)
+            StrapNotificationKey(truth, state.charging, state.batteryNow?.roundToInt(), recovery?.roundToInt(), locale)
     }
 }
 
 /**
- * Daily values consumed by the foreground-service collector. Carries TWO recovery projections on
- * purpose (#911): [todayRecovery] is the honest-null notification value, while [widgetRecovery] is
- * the carried widget anchor. [days] stays by reference for the battery night-guard, which reads it
+ * Daily values consumed by the foreground-service collector. [todayRecovery] is the notification's value and the
+ * widget fields are the day Today is on ([widgetRow]); neither carries an earlier day's number. [days] stays by reference for the battery night-guard, which reads it
  * only when the strap's battery percentage changes.
  */
 internal data class NotifyDayState(
     val todayRecovery: Double?,
     val widgetRecovery: Int?,
     val widgetRest: Int?,
-    val widgetEffort: Int?,
+    /** Tenths of the 0 to 21 Strain Today prints. */
+    val widgetStrainTenths: Int?,
     val illness: String?,
     val days: List<DailyMetric>,
     val localKey: String = "",
+    val widgetDayKey: String = "",
+    val calibrationStatus: com.noop.ui.today.GooseCalibrationStatus =
+        com.noop.ui.today.GooseCalibrationStatus(validNights = 0, nightsSinceUpdate = 0),
 )
 
 /**
@@ -131,6 +156,7 @@ internal data class NotifyDayState(
  * 800 day rows or allocating Illness Watch slices for every heart-rate sample.
  */
 internal class NotifyDayStateCache(
+    private val rest: (DailyMetric, com.noop.analytics.RestTraitLookup) -> Double? = CoreMath::restFromDaily,
     private val illnessEvaluator: (List<DailyMetric>) -> String? = IllnessWatch::evaluate,
 ) {
     private var cachedDays: List<DailyMetric>? = null
@@ -145,8 +171,8 @@ internal class NotifyDayStateCache(
         logicalKey: String,
         localKey: String,
         illnessEnabled: Boolean,
-        /** AI-35: the stored traits the widget's Rest is rebuilt with. */
-        restTraits: com.noop.analytics.RestTraitLookup = com.noop.analytics.RestTraitLookup.EMPTY,
+        /** AI-35: the stored traits the widget's Rest is rebuilt with. Null while nobody has read them: then there is no Rest. */
+        restTraits: com.noop.analytics.RestTraitLookup? = com.noop.analytics.RestTraitLookup.EMPTY,
     ): NotifyDayState {
         cachedState?.let { state ->
             if (days === cachedDays && logicalKey == cachedLogicalKey && localKey == cachedLocalKey &&
@@ -156,18 +182,33 @@ internal class NotifyDayStateCache(
             }
         }
 
-        val todayRow = com.noop.ui.resolveTodayRow(days, logicalKey, localKey)
-        val anchorRow = com.noop.ui.widgetAnchorRow(days, logicalKey, localKey)
+        val todayRow = com.noop.biohack.resolveTodayRow(days, logicalKey, localKey)
+        val widgetDay = widgetRow(days, logicalKey)
+        // R1-05 / M1 #19 / KS-10: gate Recovery % across BOTH notification and Glance widget
+        // producers via Wave 1 GooseCalibrationStatus, each day on its own prior qualifying nights, so an
+        // uncalibrated day or a stale baseline never leaks Recovery % into notification or widget.
+        val todayCalibration = com.noop.ui.resolveCalibrationStatus(days, logicalKey)
+        val todayRowCalibration = todayRow?.let { com.noop.ui.resolveCalibrationStatus(days, it.day) } ?: todayCalibration
+        val widgetDayCalibration = widgetDay?.let { com.noop.ui.resolveCalibrationStatus(days, it.day) } ?: todayCalibration
+        val gatedTodayRecovery = if (todayCalibration.canShowRecoveryPct && todayRowCalibration.canShowRecoveryPct) {
+            todayRow?.recovery
+        } else null
+        val gatedWidgetRecovery = if (todayCalibration.canShowRecoveryPct && widgetDayCalibration.canShowRecoveryPct) {
+            widgetDay?.recovery?.roundToInt()
+        } else null
         val state = NotifyDayState(
-            todayRecovery = todayRow?.recovery,
-            widgetRecovery = anchorRow?.recovery?.roundToInt(),
-            widgetRest = anchorRow?.let { RestScorer.restFromDaily(it, restTraits)?.roundToInt() },
-            widgetEffort = anchorRow?.strain?.roundToInt(),
+            todayRecovery = gatedTodayRecovery,
+            widgetRecovery = gatedWidgetRecovery,
+            widgetRest = if (widgetDay == null || restTraits == null) null
+                else rest(widgetDay, restTraits)?.roundToInt(),
+            widgetStrainTenths = com.noop.widget.widgetStrainTenths(widgetDay?.strain),
             illness = if (illnessEnabled && todayRow != null && days.lastOrNull()?.day == todayRow.day) {
                 illnessEvaluator(days)
             } else null,
             days = days,
             localKey = localKey,
+            widgetDayKey = logicalKey,
+            calibrationStatus = todayCalibration,
         )
         cachedDays = days
         cachedLogicalKey = logicalKey
@@ -179,14 +220,38 @@ internal class NotifyDayStateCache(
     }
 }
 
+internal fun CoroutineScope.launchNotificationWork(
+    gate: Mutex,
+    collect: suspend CoroutineScope.() -> Unit,
+): Job = launch(Dispatchers.IO) {
+    // A restarted collector must wait for the old one (including its children) to finish using the caches.
+    gate.withLock { coroutineScope(collect) }
+}
+
+
+/**
+ * A stored value that is read again after an error, with what was read last meanwhile, or [none] when nothing was yet. One
+ * failed read must not stand for the rest of the service's life.
+ */
+internal fun <T> Flow<T>.readAgain(none: T, everyMs: Long = 30_000L, onError: (Throwable) -> Unit): Flow<T> = flow {
+    var last = none
+    emitAll(this@readAgain.onEach { last = it }.retryWhen { error, _ ->
+        onError(error)
+        emit(last)
+        delay(everyMs)
+        true
+    })
+}
+
 class WhoopConnectionService : Service() {
 
-    /** Main-thread scope used only to mirror [LiveState] into the notification. */
+    /** Main-thread scope for the service lifecycle, GPS and alarm; notification work switches to IO. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** The single live-state→notification collector. Re-`start`s land here repeatedly (on every
      *  connect, plus any OS restart), so we cancel the old one before launching a new one. */
     private var notifyJob: Job? = null
+    private val notifyGate = Mutex()
 
     /** Daily analytics projection shared across the notification's ~1 Hz live-state ticks. */
     private val notifyDayStateCache = NotifyDayStateCache()
@@ -311,7 +376,7 @@ class WhoopConnectionService : Service() {
         val toSec = nowMs / 1000L
         val fromSec = toSec - SmartWake.MOTION_LOOKBACK_SEC
         val device = (application as NoopApplication).activeDeviceId
-        runCatching {
+        runCatchingCancellable {
             SmartWake.motion(fromSec, toSec, repo.gravitySamplesForDevice(device, fromSec, toSec), repo.stepSamples(device, fromSec, toSec))
         }.getOrDefault(SmartWake.Motion.UNKNOWN)
     }
@@ -346,11 +411,14 @@ class WhoopConnectionService : Service() {
         }
     }
 
+    private var pendingAdmission: Job? = null
     private var restoreIssued = false
 
     override fun onCreate() {
         super.onCreate()
         (application as NoopApplication).radioObserver.stopServiceOnLoss = { state ->
+            // The link is gone, so the next resume connects again, also when a route keeps this service up.
+            restoreIssued = false
             if (dispatchServiceEvent(ServiceInput.BluetoothAdapterStateChanged(state)) is ServiceDecision.StopSelf)
                 stopForegroundAndSelf()
         }
@@ -359,6 +427,7 @@ class WhoopConnectionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        pendingAdmission?.cancel()
         // The notification "Disconnect" action routes back here as a self-intent.
         if (intent?.action == ACTION_STOP) {
             StrapResume.ownerAction(this, stopped = true)
@@ -378,10 +447,18 @@ class WhoopConnectionService : Service() {
                 (intent.getStringExtra(EXTRA_RESTORE_DEVICE) == selected?.activeDeviceId &&
                     intent.getStringExtra(EXTRA_RESTORE_ADDRESS).equals(selected?.activePeripheralId, ignoreCase = true))
         val launchId = intent?.getLongExtra(EXTRA_LAUNCH_ID, 0L) ?: 0L
+        val ticket = intent?.getLongExtra(StrapResume.TICKET, 0L) ?: StrapResume.current(app)
         val workoutAtAdmission = GpsSession.state.value.active
-        val ineligible = if (restore) !StrapResume.eligible(app) || !selectionMatches(app.startupIdentity.snapshot())
+        // This service is already recording a route: a strap that cannot be resumed is no reason to end it, and a
+        // promotion without the location type would.
+        val recording = currentServiceState().hasLocationType
+        val admitted = com.noop.allowsExternalLiveAccess(app)
+        // A sticky or boot restore can arrive before the native launch finishes.
+        // Discharge the foreground obligation with a neutral notification only.
+        val refused = !admitted && !app.canAwaitLiveStartup()
+        val ineligible = refused || if (restore) !recording && (!StrapResume.eligible(app) || !selectionMatches(app.startupIdentity.snapshot()))
             else StrapResume.ownerStopped(app) && !workoutAtAdmission
-        if (intent == null && ineligible) {
+        if (intent == null && (ineligible || !StrapResume.matches(app, ticket))) {
             stopForegroundAndSelf()
             return START_NOT_STICKY
         }
@@ -389,66 +466,106 @@ class WhoopConnectionService : Service() {
         // Must call startForeground promptly after startForegroundService(). If it fails (e.g. the
         // API 34 connectedDevice type needs BLUETOOTH_CONNECT and the user denied it) we stop cleanly
         // rather than crash — the connection itself keeps working in the foreground regardless.
-        val includeLocationInitial = !ineligible && !restore && currentServiceState().hasLocationType
+        val includeLocationInitial = !ineligible && (recording || (!admitted && workoutAtAdmission))
         val startAction = synchronized(Companion) {
-            val cancelled = launchId > 0 && launchId <= stopThroughLaunch
-            val state = if (ineligible || cancelled || restore) LiveState() else ble.state.value
-            if (launchId == latestQueuedLaunch) latestQueuedLaunch = 0
-            val truth = if (ineligible || cancelled || restore) StrapOperationalTruth.Status.DISCONNECTED else ble.strapOperationalTruth.value
-            val recovery = if (ineligible || cancelled || restore) null else lastNotificationKey?.recovery?.toDouble()
-            val promoted = startForegroundCompat(includeLocationInitial && !cancelled, state, recovery, truth)
-            if (!promoted) return START_NOT_STICKY
-            if (ineligible || cancelled) {
-                // A newer explicit start may already be queued on this service record.
-                if (latestQueuedLaunch <= stopThroughLaunch) stopForegroundAndSelf()
+            val cancelled = launchId > 0 && launchId <= stopThroughLaunch ||
+                (!recording && !workoutAtAdmission && !StrapResume.matches(app, ticket))
+            if (cancelled || ineligible) {
+                if (launchId == latestQueuedLaunch) latestQueuedLaunch = 0
+                if (latestQueuedLaunch == 0L && !recording) {
+                    // A queued Android foreground start must still be discharged. Do not
+                    // initialize BLE, publish the old selection or authorize a reconnect.
+                    if (intent != null && launchId > 0 && awaitingInitialPromotion) {
+                        startForegroundCompat(false, LiveState(), null, StrapOperationalTruth.Status.DISCONNECTED)
+                    }
+                    resumeLaunchPending.set(false)
+                    stopForegroundAndSelf()
+                }
                 return START_NOT_STICKY
             }
+            val state = if (restore || !admitted) LiveState() else ble.state.value
+            if (launchId == latestQueuedLaunch) latestQueuedLaunch = 0
+            val truth = if (restore || !admitted) StrapOperationalTruth.Status.DISCONNECTED else ble.strapOperationalTruth.value
+            val recovery = if (restore || !admitted) null else lastNotificationKey?.recovery?.toDouble()
+            val promoted = startForegroundCompat(includeLocationInitial, state, recovery, truth)
+            if (!promoted) return START_NOT_STICKY
             dispatchServiceEvent(
                 ServiceInput.StartRequested(
                     bgEnabled = NoopPrefs.backgroundConnection(this) || workoutAtAdmission,
                     btEnabled = isBluetoothEnabled(this),
+                    workout = workoutAtAdmission,
                 ),
             )
         }
         when (startAction) {
             is ServiceDecision.StopSelf -> {
-                if (startAction.teardownBluetoothLink) ble.onBluetoothRadioOff()
+                if (startAction.teardownBluetoothLink && app.isBleInitialized()) ble.onBluetoothRadioOff()
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
             is ServiceDecision.PromoteForeground -> {
-                if (!restore && startAction.includeLocation != includeLocationInitial &&
+                if (admitted && !restore && startAction.includeLocation != includeLocationInitial &&
                     !startForegroundCompat(startAction.includeLocation)
                 ) return START_NOT_STICKY
             }
             else -> Unit
         }
 
+        if (admitted) {
+            startReaders(app, restore, ticket, workoutAtAdmission, ::selectionMatches)
+        } else {
+            pendingAdmission = scope.launch {
+                val route = if (workoutAtAdmission) launch {
+                    GpsSession.state.first { !it.active }
+                    if (!StrapResume.eligible(app)) stopForegroundAndSelf()
+                } else null
+                val ready = kotlinx.coroutines.withTimeoutOrNull(12_000L) { app.liveStartup.awaitAdmission() }
+                val recordingNow = workoutAtAdmission && GpsSession.state.value.active
+                if (ready == true && (recordingNow || StrapResume.matches(app, ticket)) &&
+                    selectionMatches(app.startupIdentity.snapshot())) {
+                    route?.cancel()
+                    startReaders(app, restore, ticket, workoutAtAdmission, ::selectionMatches)
+                } else if (!currentServiceState().hasLocationType) stopForegroundAndSelf()
+            }
+        }
+        return if (StrapResume.eligible(app)) START_STICKY else START_NOT_STICKY
+    }
+
+    private fun startReaders(
+        app: NoopApplication,
+        restore: Boolean,
+        ticket: Long,
+        workoutAtAdmission: Boolean,
+        selectionMatches: (com.noop.StartupDeviceIdentitySnapshot?) -> Boolean,
+    ) {
         if (restore && !restoreIssued) {
             restoreIssued = true
             scope.launch {
                 val restored = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                     app.startupIdentity.withHydratedSelection { selected ->
                         val target = StrapResume.target(app)
-                        if (target == null || !selectionMatches(selected) || !StrapResume.eligible(app)) {
-                            stopForegroundAndSelf()
+                        if (!com.noop.allowsExternalLiveAccess(app) || target == null || !selectionMatches(selected) || !StrapResume.eligible(app)) {
+                            if (!currentServiceState().hasLocationType) stopForegroundAndSelf()
                             return@withHydratedSelection
                         }
-                        StrapResume.ownerAction(app, stopped = false)
+                        if (!StrapResume.resumed(app, ticket)) {
+                            if (!currentServiceState().hasLocationType) stopForegroundAndSelf()
+                            return@withHydratedSelection
+                        }
                         if (!ble.state.value.connected && !ble.state.value.scanning) {
                             ble.selectWhoopTarget(selected.activeDeviceId, target.first, repointSamples = false)
                             ble.connectFromSystem(target.second)
                         }
                     }
                 }
-                if (restored == null) stopForegroundAndSelf()
+                if (restored == null && !currentServiceState().hasLocationType) stopForegroundAndSelf()
             }
         }
         // Keep the ongoing notification in step with the live connection state AND today's recovery
         // (the 15-min IntelligenceEngine recompute), so it re-posts when either changes — a glanceable
         // poor-man's Live Activity (#42). daysMergedFlow is the same merged store the dashboard reads.
         notifyJob?.cancel()
-        notifyJob = scope.launch {
+        notifyJob = scope.launchNotificationWork(notifyGate) {
             val recovery = MutableStateFlow<Double?>(null)
             launch {
                 // T1-7: project ble.state to notification-relevant fields before combine so 1 Hz
@@ -467,31 +584,32 @@ class WhoopConnectionService : Service() {
                 // Defence-in-depth: a Room/disk error in this flow would otherwise propagate uncaught
                 // out of scope.launch and kill the process — the FGS exists to protect the connection,
                 // not to take it down. (Audited during #82, which proved unrelated/unreproducible —
-                // this guard is belt-and-braces, not a diagnosed fix.) After catch{emit} the inner
-                // flow completes; combine keeps running on ble.state with days frozen.
+                // this guard is belt-and-braces, not a diagnosed fix.) What was read last stands, and it is read again.
                 // #797: the bounded merge (recentDaysMergedFlow) is enough here, the notification only reads
                 // today's row; this stops a years-deep import re-merging the whole history on every change.
                 // #1304/#512: the active strap's live day is under its own id ("whoop-<uuid>"); a raw
                 // "my-whoop" read (which the union method collapses to) misses it. Same accessor as :606.
-                repo.recentDaysMergedFlow((application as NoopApplication).activeDeviceId).catch { emit(emptyList()) },
+                repo.recentDaysMergedFlow((application as NoopApplication).activeDeviceId)
+                    .readAgain(emptyList()) { ble.externalLog("Notification: the days could not be read, ${it.javaClass.simpleName}") },
                 repo.restTraitsFlow((application as NoopApplication).activeDeviceId)
-                    .catch { emit(com.noop.analytics.RestTraitLookup.EMPTY) },
-            ) { state, days, restTraits ->
+                    .readAgain<com.noop.analytics.RestTraitLookup?>(null) {
+                        ble.externalLog("Notification: the sleep need could not be read, ${it.javaClass.simpleName}")
+                    },
+                // The state has no heart rate, so its ticks are joined here: the widget shows a new one, and drops an old one.
+                merge(dayTurns(), ble.heartTicks),
+            ) { state, days, restTraits, _ ->
                 // #911: resolve the day the way the dashboard does, via the LOGICAL local day (rolls at
                 // 04:00, with the #304 pre-04:00 carve-out), NOT a naive LocalDate.now() that rolls at
                 // midnight and starts looking up a brand-new, not-yet-scored calendar day. Two DISTINCT
                 // rows come out, so the two surfaces keep their own honest contracts:
-                val logicalKey = com.noop.ui.logicalDayKeyNow()
-                val localKey = java.time.LocalDate.now().toString()
+                val context = com.noop.domain.GooseSessionClocks.current().capture()
+                val logicalKey = context.logicalDay.toString()
+                val localKey = context.instant.atZone(context.zone).toLocalDate().toString()
                 //  - todayRow: the naive/unscored today row. The ongoing notification's Recovery line must
                 //    stay on THIS (honest-null until tonight is scored), never on a carried prior-day
                 //    figure, or the lock-screen would silently show yesterday's Recovery% as if it were
                 //    live, with no provenance caption.
-                //  - anchorRow: today's row when scored, else the freshest STRICTLY-PRIOR scored day carried
-                //    over (via the SHARED `widgetAnchorRow`, mirroring TodayScreen + the #547 future-day
-                //    guard). ONLY the widget uses this, so the 2x2 widget shows the same day as Today rather
-                //    than blanking in the small hours before tonight is scored. This keeps the service
-                //    symmetric with AppViewModel, where only the widget push reads the anchor.
+                //    The widget reads the row of the same day (`widgetRow`), so it says what Today says.
                 NotifyTick(
                     state = state,
                     dayState = notifyDayStateCache.resolve(
@@ -538,6 +656,7 @@ class WhoopConnectionService : Service() {
                         // 2nd strap), not the hardcoded canonical id. Same accessor as :606.
                         val samples = repo.batterySamples((application as NoopApplication).activeDeviceId, nowS - 14L * 86_400, nowS, limit = 2_000)
                             .mapNotNull { s -> s.soc?.let { s.ts to it } }
+                        currentCoroutineContext().ensureActive()
                         val rated = if (state.whoop5Detected) BatteryEstimator.ratedLifeHoursWhoop5
                                     else BatteryEstimator.ratedLifeHoursWhoop4
                         val estimate = BatteryEstimator.estimate(samples, rated)
@@ -556,6 +675,7 @@ class WhoopConnectionService : Service() {
                         // midsleep learner exists to serve. Rides the same SoC-change gate as the
                         // runtime alert, so it never adds work to the live-HR path.
                         refreshHabitualMidsleep()
+                        currentCoroutineContext().ensureActive()
                         BatteryAlertNotifier.onBedtimeRunway(
                             this@WhoopConnectionService,
                             nowSecOfDay = localSecOfDayNow(),
@@ -571,13 +691,19 @@ class WhoopConnectionService : Service() {
                 // Feed the home-screen widget from the same stream — this service is its heartbeat
                 // while the app UI is closed. T2-4: skip stress-placement IPCs and WidgetSnapshot
                 // allocations altogether when the cached check reports zero widgets placed.
-                if (WidgetSnapshotStore.hasAnyPlacedWidget(this@WhoopConnectionService)) runCatching {
+                // R1-05: suppress all widget writes while in ephemeral Sample mode.
+                if (!(application as NoopApplication).writerAdmission.isSampleMode &&
+                    WidgetSnapshotStore.hasAnyPlacedWidget(this@WhoopConnectionService)
+                ) runCatching {
                     // #2034 sibling: score today's stress HERE too, not only in the app. A null day is
                     // the "this push says nothing about stress" signal `save` honours, so a throttled
                     // tick leaves the stored curve alone instead of blanking it, and the widget keeps
                     // whatever the last scoring pass produced.
                     val nowMs = System.currentTimeMillis()
+                    val pushAdmission = (application as NoopApplication).writerAdmission
+                    val pushGen = pushAdmission.currentGeneration()
                     val stressCurve = if (
+                        !pushAdmission.isSampleMode &&
                         StressWidgetProducer.shouldRescore(
                             nowMs, lastStressScoreAtMs, STRESS_RESCORE_INTERVAL_MS,
                         )
@@ -614,6 +740,7 @@ class WhoopConnectionService : Service() {
                         } else {
                             null
                         }
+                        currentCoroutineContext().ensureActive()
                         lastStressScoreAtMs = StressWidgetProducer.stampAfterAttempt(
                             nowMs = nowMs,
                             producedCurve = curve != null,
@@ -624,23 +751,29 @@ class WhoopConnectionService : Service() {
                         // rescore on the same cadence with no knowledge of each other, and an install
                         // with background connection on pays two full passes a quarter hour for one
                         // curve. The stamp is the one the memo logic already computed.
-                        WidgetSnapshotStore.noteStressScored(
-                            this@WhoopConnectionService, lastStressScoreAtMs,
-                        )
+                        if (!pushAdmission.isSampleMode && pushAdmission.isGenerationCurrent(pushGen)) {
+                            WidgetSnapshotStore.noteStressScored(
+                                this@WhoopConnectionService, lastStressScoreAtMs,
+                            )
+                        }
                         curve
                     } else {
                         null
                     }
-                    WidgetSnapshotStore.push(
-                        this@WhoopConnectionService,
-                        WidgetSnapshot(
-                            recoveryPct = dayState.widgetRecovery,
+                    if (!pushAdmission.isSampleMode && pushAdmission.isGenerationCurrent(pushGen)) {
+                        val settled = com.noop.widget.settledNight(dayState.widgetDayKey)
+                        WidgetSnapshotStore.push(
+                            context = this@WhoopConnectionService,
+                            snap = WidgetSnapshot(
+                                scoreDay = dayState.widgetDayKey,
+                                sleepSettled = settled,
+                                recoveryPct = dayState.widgetRecovery.takeIf { settled == true },
                             // Rest = the sleep_performance composite from the anchor row's banked stage
-                            // figures (pure, honest-null until last night is scored); Effort = the 0-100
-                            // strain. Widget-only carry, so it shows the same day as Today. (#516/#911)
-                            restPct = dayState.widgetRest,
-                            effortPct = dayState.widgetEffort,
-                            heartRate = state.heartRate,
+                            // figures (pure, honest-null until last night is scored); Strain on
+                            // Today's 0 to 21 scale. The same day as Today. (#516)
+                            restPct = dayState.widgetRest.takeIf { settled == true },
+                            strainTenths = dayState.widgetStrainTenths,
+                            heartRate = withContext(Dispatchers.IO) { ble.liveBpm() },
                             // The ACTIVE device's charge (#2075). This service is the widget's
                             // HEARTBEAT, so publishing the WHOOP's field here would have overwritten the
                             // app-side fix within a minute and left the ring showing the strap's charge.
@@ -648,16 +781,18 @@ class WhoopConnectionService : Service() {
                             // lands on a collector driven by live heart rate.
                             batteryPct = LiveConsoleReadout.batteryPercent(
                                 activeIsWhoop = ble.activeDeviceIsWhoop,
-                                whoopPct = state.batteryPct,
-                                ringPct = (application as NoopApplication)
-                                    .sourceCoordinator.ouraBatteryPct.value,
+                                whoopPct = state.batteryNow,
+                                ringPct = null,
                             ),
                             connected = state.connected,
                             stressSeries = stressCurve?.points ?: emptyList(),
                             stressDay = stressCurve?.epochDay,
-                            updatedAtMs = nowMs,
-                        ),
-                    )
+                                updatedAtMs = nowMs,
+                            ),
+                            writerAdmission = pushAdmission,
+                            expectedGeneration = pushGen,
+                        )
+                    }
                 }
             }
         }
@@ -682,7 +817,10 @@ class WhoopConnectionService : Service() {
                         // connectedDevice-only when the workout ends.
                         val promo = dispatchServiceEvent(ServiceInput.WorkoutLocationStarted)
                         if (promo is ServiceDecision.PromoteForeground) {
-                            if (!startForegroundCompat(promo.includeLocation)) return@collect
+                            if (!startForegroundCompat(promo.includeLocation)) {
+                                ble.externalLog("Workout route: the phone did not let the service use location")
+                                return@collect
+                            }
                         }
                         // Workouts & GPS test mode (Test Centre): wire the GpsSession fix-progress sink to the
                         // .workouts-tagged strap log ONLY when the WORKOUTS mode is on (one SharedPreferences
@@ -696,10 +834,18 @@ class WhoopConnectionService : Service() {
                                 null
                             }
                         gpsJob = launch {
-                            // LocationTracker fails SAFE (no permission / no provider just ends the
-                            // stream); runCatching guards an OEM throw so it can't tear down the FGS.
-                            runCatching {
-                                locationTracker.stream(onMotion = GpsSession::noteMotion).collect { pt -> GpsSession.append(pt) }
+                            // Without permission or a provider the stream ends with the error. It must not tear down the
+                            // service, and the page of the workout says that there is no route.
+                            com.noop.core.runCatchingCancellable {
+                                locationTracker.stream(
+                                    onMotion = GpsSession::noteMotion,
+                                    onSwitchedOff = { GpsSession.noRoute(GpsSession.NoRoute.SWITCHED_OFF) },
+                                ).collect { pt -> GpsSession.append(pt) }
+                            }.onFailure { error ->
+                                ble.externalLog("Workout route: ended, ${error.javaClass.simpleName}")
+                                GpsSession.noRoute(
+                                    if (error is SecurityException) GpsSession.NoRoute.NOT_ALLOWED else GpsSession.NoRoute.STOPPED,
+                                )
                             }
                         }
                     } else {
@@ -751,13 +897,15 @@ class WhoopConnectionService : Service() {
                 // Event-driven: each HR sample re-reads the wall clock, so no timer can stall in deep sleep. Samples
                 // before the pre-window are dropped; the first one inside it starts a fresh night.
                 var opened = false
-                ble.state
-                    .map { it.heartRate ?: 0 }
+                ble.heartArrivals
+                    .filter { it.bpm != null }
                     .conflate()
                     .takeWhile { SmartWake.phase(schedule, System.currentTimeMillis()) != SmartWake.Phase.PAST }
-                    .collect { hr ->
+                    .collect {
                         val now = System.currentTimeMillis()
                         if (SmartWake.phase(schedule, now) == SmartWake.Phase.DORMANT) return@collect
+                        // 0 is no sample to the detector: the strap is off the wrist, or the reading was old when this ran.
+                        val hr = withContext(Dispatchers.IO) { ble.liveBpm() } ?: 0
                         if (!opened) {
                             opened = true
                             sleepWatcher.reset()
@@ -824,8 +972,34 @@ class WhoopConnectionService : Service() {
                 inAlarmWindow = false
             }
         }
+    }
 
-        return if (StrapResume.eligible(app)) START_STICKY else START_NOT_STICKY
+    /**
+     * The logical day and the calendar day, again whenever one of them turns. With the strap out of reach nothing else
+     * wakes the collector, and yesterday's Recovery would stay in the notification. The phone sends its minute tick only
+     * while it is awake, and at once when it wakes.
+     */
+    private fun dayTurns(): Flow<Pair<String, String>> = callbackFlow {
+        fun keys() = com.noop.domain.GooseSessionClocks.current().capture().let {
+            it.logicalDay.toString() to it.instant.atZone(it.zone).toLocalDate().toString()
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) { trySend(keys()) }
+        }
+        val filter = IntentFilter(Intent.ACTION_TIME_TICK).apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        trySend(keys())
+        runCatching {
+            ContextCompat.registerReceiver(this@WhoopConnectionService, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+        awaitClose { runCatching { unregisterReceiver(receiver) } }
+    }.distinctUntilChanged()
+
+    private fun startForegroundCompat(tracking: Boolean): Boolean = synchronized(Companion) {
+        startForegroundCompat(tracking, ble.state.value, lastNotificationKey?.recovery?.toDouble(),
+            ble.strapOperationalTruth.value)
     }
 
     /** Promote to the foreground. Returns false (rather than throwing) if the platform refuses. When
@@ -833,10 +1007,10 @@ class WhoopConnectionService : Service() {
      *  that reads location in the background (the manifest declares `connectedDevice|location`). */
     private fun startForegroundCompat(
         tracking: Boolean,
-        state: LiveState = ble.state.value,
-        recoveryPct: Double? = lastNotificationKey?.recovery?.toDouble(),
-        truth: StrapOperationalTruth.Status = ble.strapOperationalTruth.value,
-    ): Boolean = synchronized(Companion) {
+        state: LiveState,
+        recoveryPct: Double?,
+        truth: StrapOperationalTruth.Status,
+    ): Boolean {
         val type =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val locationType = if (tracking) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
@@ -853,17 +1027,19 @@ class WhoopConnectionService : Service() {
             lastNotificationKey = StrapNotificationKey.from(state, truth, recoveryPct, resources.configuration.locales[0].toLanguageTag())
         } else {
             dispatchServiceEvent(ServiceInput.ForegroundPromotionFailed)
+            // The service ends here, and with it the only place that records the route of a workout.
+            GpsSession.noRoute(GpsSession.NoRoute.STOPPED)
             stopForegroundAndSelf()
         }
-        promoted
+        return promoted
     }
 
     /** Signature of the fields the notification actually renders (#216). The live HR stream emits ~1 Hz
      *  but the notification no longer shows BPM, so we only re-post when one of THESE changes — turning
      *  a per-beat wakeup into a handful of updates a day. */
-    private var lastNotificationKey: StrapNotificationKey? = null
+    @Volatile private var lastNotificationKey: StrapNotificationKey? = null
 
-    private fun postNotification(
+    private suspend fun postNotification(
         charging: Boolean?,
         batteryPctRounded: Int?,
         recoveryRounded: Int?,
@@ -877,12 +1053,17 @@ class WhoopConnectionService : Service() {
             locale = resources.configuration.locales[0].toLanguageTag(),
         )
         if (key == lastNotificationKey) return
-        // Defensive: a notify() throw (OEM quirk, revoked POST_NOTIFICATIONS on some ROMs) must not
-        // crash the collector and tear down the connection we exist to keep alive.
-        runCatching {
+        val context = currentCoroutineContext()
+        runCatchingCancellable {
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            mgr.notify(NOTIF_ID, buildNotification(batteryPctRounded, recoveryRounded, truth))
-            lastNotificationKey = key
+            val notification = buildNotification(batteryPctRounded, recoveryRounded, truth)
+            // Order the post with foreground promotion/removal; do not hold this monitor for analytics.
+            synchronized(Companion) {
+                if (foregroundRecord != ForegroundRecord.Promoted || key == lastNotificationKey) return
+                context.ensureActive()
+                mgr.notify(NOTIF_ID, notification)
+                lastNotificationKey = key
+            }
         }
     }
 
@@ -890,7 +1071,7 @@ class WhoopConnectionService : Service() {
         state: LiveState,
         recoveryPct: Double?,
         truth: StrapOperationalTruth.Status = ble.strapOperationalTruth.value,
-    ): Notification = buildNotification(state.batteryPct?.roundToInt(), recoveryPct?.roundToInt(), truth)
+    ): Notification = buildNotification(state.batteryNow?.roundToInt(), recoveryPct?.roundToInt(), truth)
 
     private fun buildNotification(
         batteryPctRounded: Int?,
@@ -955,7 +1136,7 @@ class WhoopConnectionService : Service() {
         habitualMidsleepCachedAtMs = now
         // Thread the ACTIVE strap id so the learner unions active + canonical nights (#814/#1008),
         // exactly as SleepScreen does; the repository resolves the canonical sibling internally.
-        habitualMidsleepCache = runCatching {
+        habitualMidsleepCache = runCatchingCancellable {
             repo.habitualMidsleepSec((application as NoopApplication).activeDeviceId)?.toInt()
         }.getOrNull()
     }
@@ -996,6 +1177,7 @@ class WhoopConnectionService : Service() {
 
     override fun onDestroy() {
         synchronized(Companion) {
+            notifyJob?.cancel()
             if (foregroundRecord == ForegroundRecord.Promoted) foregroundRecord = ForegroundRecord.Stopped
         }
         resumeLaunchPending.set(false)
@@ -1050,18 +1232,23 @@ class WhoopConnectionService : Service() {
         private var stopThroughLaunch = 0L
 
         @Synchronized fun start(context: Context, restore: Boolean = false) {
+            // The service holds the user's strap, in the user's own process. The sample neither starts it nor stops it.
+            if (inSample()) return
             val workout = GpsSession.state.value.active
             if (StrapResume.ownerStopped(context) && (restore || !workout)) return
             val bgAllowed = NoopPrefs.backgroundConnection(context) || workout
-            if (!StrapControl.canStartService(bgEnabled = bgAllowed, btEnabled = isBluetoothEnabled(context))) {
+            // The route of a GPS workout is recorded here too, and it needs no Bluetooth.
+            if (!StrapControl.canStartService(bgEnabled = bgAllowed, btEnabled = isBluetoothEnabled(context), workout = workout)) {
                 return
             }
+            val ticket = StrapResume.ticket(context) ?: if (workout && !restore) 0L else return
             val resume = restore || (!workout && StrapResume.pending(context))
             if (resume && !resumeLaunchPending.compareAndSet(false, true)) return
             val launchId = ++nextLaunchId
             val launched = StrapResume.startOrDefer(context, "launch") {
                 ContextCompat.startForegroundService(context, Intent(context, WhoopConnectionService::class.java).apply {
                     putExtra(EXTRA_LAUNCH_ID, launchId)
+                    putExtra(StrapResume.TICKET, ticket)
                     if (resume) {
                         action = StrapResume.ACTION
                         val app = context as? NoopApplication ?: context.applicationContext as NoopApplication
@@ -1088,6 +1275,7 @@ class WhoopConnectionService : Service() {
 
         /** Drop the foreground promotion. The connection itself is torn down by the caller. */
         @Synchronized fun stop(context: Context) {
+            if (inSample()) return
             resumeLaunchPending.set(false)
             _serviceActive.value = false
             if (deferStopUntilPromotion()) return

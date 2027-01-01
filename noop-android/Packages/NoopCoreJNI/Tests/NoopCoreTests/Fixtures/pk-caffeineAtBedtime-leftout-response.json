@@ -1,0 +1,15 @@
+{
+  "hoursSinceLastDose": 8.75,
+  "summary": "1 dose left out, not in mg",
+  "hasUnknownDose": false,
+  "provenanceTier": "PEER_REVIEWED_CLINICAL",
+  "todayDoseCount": 1,
+  "dosesLeftOut": {
+    "count": 1,
+    "withoutAmount": 0,
+    "withoutStrength": 0,
+    "inOtherUnit": 1,
+    "unreadable": 0,
+    "text": "1 dose left out, not in mg"
+  }
+}

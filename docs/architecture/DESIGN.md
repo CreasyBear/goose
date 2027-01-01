@@ -39,14 +39,14 @@ Layer C (Editorial Dawn)         — Calm obsidian shell, atmospheric wash, monu
 
 ## 2. Color Tokens — Two-Layer Token Contract (`GoosePrimitives` → `GooseTokens` / `LocalGooseTokens`)
 
-Goose enforces a strict **two-layer token architecture** inside `GooseTheme.kt` so neither humans nor AI agents can scatter raw hex values across screens:
+Goose enforces a strict **two-layer token architecture** in `ui/designsystem/` (`GooseTokenDefinitions.kt`, `Tokens.kt`) so neither humans nor AI agents can scatter raw hex values across screens:
 
-1. **Layer 1 — Primitives (`private object GoosePrimitives`):** Holds every raw `Color(0x...)` value under purely neutral scale names (`Obsidian950`, `Obsidian920`, `Bone50`, `Bone400`, `WhiteAlpha08`, `Emerald500`, `Cobalt500`, etc.) with **zero semantic meaning**. Marked `private` inside `GooseTheme.kt` so no other file can reference it.
+1. **Layer 1 — Primitives (`private object GoosePrimitives`):** Holds every raw `Color(0x...)` value under purely neutral scale names (`Obsidian950`, `Obsidian920`, `Bone50`, `Bone400`, `WhiteAlpha08`, `Emerald500`, `Cobalt500`, etc.) with **zero semantic meaning**. Marked `private` inside `GooseTokenDefinitions.kt` so no other file can reference it.
 2. **Layer 2 — Semantic Tokens (`@Immutable data class GooseTokens` / `LocalGooseTokens`):** Role-based tokens (`surfaceCanvas`, `surfaceScrimBottomMid`, `contentPrimary`, `contentTertiary`, `borderHairline`, `trackSubtle`, `trackMicroTickUnlit`, `signalRecoveryMid`, `chartSwatchSleep`, `zoneColors`, etc.) mapped from `GoosePrimitives` in `GooseDarkTokens`, supplied via `CompositionLocalProvider(LocalGooseTokens provides tokens)` in `GooseTheme(tokens = ...)`, and consumed via `GooseTheme.tokens`. `GooseColors` exists solely as a pure semantic delegation facade backed by `GooseDarkTokens` (zero raw hex literals or primitive references).
 3. **Automatic Theme Switching:** Future themes (e.g., high-contrast daylight sailing mode) swap primitive mappings behind a second `GooseTokens` instance passed into `GooseTheme(tokens = ...)` with **zero per-screen `if (dark)` branches**.
 4. **Automated CI Guardrail (`GooseTokenBoundaryTest`):** A JVM unit test scans `src/main/java/com/noop/ui/goose/*.kt` on every `./scripts/check unit` / `./scripts/check fast` run and fails the build if:
-   - Any `.kt` file other than `GooseTheme.kt` contains `Color(0x` or `GoosePrimitives`.
-   - `GooseTheme.kt` is missing `private object GoosePrimitives` or `LocalGooseTokens`, or contains any `Color(0x` literal outside the `GoosePrimitives` block.
+   - Any `.kt` file other than the token definitions file (`GooseTokenDefinitions.kt`) contains `Color(0x` or `GoosePrimitives`.
+   - The token definitions file is missing `private object GoosePrimitives` or `LocalGooseTokens`, or contains any `Color(0x` literal outside the `GoosePrimitives` block.
 
 | Semantic Token (`GooseTheme.tokens` / `GooseColors`) | Dark Primitive Value | Layer / Usage |
 |---|---|---|
@@ -105,9 +105,9 @@ Goose enforces a strict **two-layer token architecture** inside `GooseTheme.kt` 
 
 ---
 
-### 3.1 Spacing (`GooseSpacing`, `GooseTheme.kt`)
+### 3.1 Spacing (`GooseSpacing`, `ui/designsystem/Tokens.kt`)
 
-The scale already in use, named with today's values: `S4 S6 S8 S10 S12 S14 S16` (dp), plus `PanelGap` (12) and `PanelInsetH`/`PanelInsetV` (16/14) as applied by `GooseInstrumentPanel`. New and touched code uses the names; raw `n.dp` literals are replaced page by page. Date labels come from `formatDayLabel` / `formatShortDayLabel` (`GooseUi.kt`), not a hand-built formatter.
+The scale already in use, named with today's values: `S4 S6 S8 S10 S12 S14 S16` (dp), plus `PanelGap` (12) and `PanelInsetH`/`PanelInsetV` (16/14) as applied by `GooseInstrumentPanel`. New and touched code uses the names; raw `n.dp` literals are replaced page by page. Date labels come from `formatDayLabel` / `formatShortDayLabel` (`domain/GooseDomainModels.kt`), not a hand-built formatter.
 
 ## 4. Instrument & Visualization Anatomy
 
@@ -193,7 +193,7 @@ Every Goose Compose surface is audited against four concrete craft disciplines:
 2. **15-Second Synthesis (Layer A — Inline Spine):** Whisper-quiet borderless slab (`Sleep Performance` & `Day Strain` horizontal meters) → 3-column hairline autonomic strip (`HRV | RHR | Resp` with 7d deltas) → **one** 24-hour contextual rhythm strip (`Morning` / `Daytime` / `Evening`) → hairline Today list.
 3. **2-Minute Deep Inspection (Layer B — Drill-Downs):** 1-tap transition from Today into `GooseTelemetryGridScreen`, `RecoveryDetail`, `StrainDetail`, `DayTimeline`, `HealthMonitor`, `BiohackLab`, and `SailingBiomarkers` on `#090A0B` matte grids with monospace tabular readouts, 10/20-tick bars, and oscilloscope traces.
 
-### 7.2 Spatial Transition & Navigation Grammar (`GooseRoot.kt` + `GooseComponents.kt`)
+### 7.2 Spatial Transition & Navigation Grammar (`GooseRoot.kt`)
 
 | Transition | Motion Spec | Behavioral Rule |
 |---|---|---|
@@ -204,7 +204,7 @@ Every Goose Compose surface is audited against four concrete craft disciplines:
 | **Date Stepping (`< Date >` + Swipe)** | Horizontal swipe on header date strip + `0.78f` opacity hold while querying | Zero blank flicker: previous day stays visible until the new date snapshot resolves. |
 | **Consistent 1-Tap Drill-Downs from Today** | Dial → `RecoveryDetail`; Sleep meter → `Sleep`; Strain meter → `StrainDetail`; `HRV/RHR` → `TelemetryGrid`; `Resp` → `HealthMonitor`; `GRID` / row → `TelemetryGrid` | Every summary primitive on Today maps directly to its Layer B instrument counterpart. |
 
-**Routes.** One back stack: `GooseRoute` / `GooseDrilldownRoute` in `GooseRoot.kt` and `GooseDrilldownRouter.kt`, each with a string encode/decode and a round-trip arm in `GooseRouteRoundTripTest`. A page that needs its own sub-page (food meal/item/week, strength progression) is a route, not an in-page stack with its own Back handler. `StrengthProgression` and `FoodDay(FoodFrame)` are the first; the page lanes move the remaining in-page stacks onto routes.
+**Routes.** One back stack: `GooseRoute` in `ui/presenter/GooseRouter.kt`, with a string encode/decode and a round-trip arm in `GooseRouteRoundTripTest`. A page that needs its own sub-page (food meal/item/week, strength progression) is a route, not an in-page stack with its own Back handler. `StrengthProgression` and `FoodDay(FoodFrame)` are the first; the page lanes move the remaining in-page stacks onto routes.
 
 ### 7.3 24-Hour User Rhythm (`GooseDailyRhythm`)
 Directly below Today's autonomic strip sits **one** calm contextual prompt driven by local wall-clock time without shifting the core vertical spine:

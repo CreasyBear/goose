@@ -1,12 +1,15 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseDayProvenance
+import com.noop.domain.GooseHealthDotTone
+import com.noop.domain.GooseLogic
+import com.noop.domain.GooseSleepSummary
+import com.noop.domain.RecoveryTier
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.LocalGooseTokens
 
-import com.noop.ui.GooseDayProvenance
-import com.noop.ui.GooseHealthDotTone
-import com.noop.ui.GooseLogic
-import com.noop.ui.GooseSleepSummary
+
 import com.noop.ui.RecoveryStateReducer
-import com.noop.ui.RecoveryTier
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.device.formatSignedDelta
 import com.noop.ui.recovery.GooseChargeProvenanceText
@@ -32,7 +35,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import com.noop.ui.sleep.GooseSleepProvenanceText
@@ -43,19 +45,29 @@ class GooseUiLogicTest {
     fun recoveryTierMatchesWhoopThresholds() {
         assertEquals(RecoveryTier.Calibrating, GooseLogic.recoveryTier(null))
         assertEquals(RecoveryTier.Low, GooseLogic.recoveryTier(0.0))
-        assertEquals(RecoveryTier.Low, GooseLogic.recoveryTier(33.9))
-        assertEquals(RecoveryTier.Medium, GooseLogic.recoveryTier(34.0))
-        assertEquals(RecoveryTier.Medium, GooseLogic.recoveryTier(66.9))
-        assertEquals(RecoveryTier.High, GooseLogic.recoveryTier(67.0))
+        assertEquals(RecoveryTier.Low, GooseLogic.recoveryTier(33.4))
+        assertEquals(RecoveryTier.Medium, GooseLogic.recoveryTier(33.5))
+        assertEquals(RecoveryTier.Medium, GooseLogic.recoveryTier(66.4))
+        assertEquals(RecoveryTier.High, GooseLogic.recoveryTier(66.5))
         assertEquals(RecoveryTier.High, GooseLogic.recoveryTier(99.0))
     }
 
     @Test
     fun strainTargetBandReflectsRecoveryTier() {
-        assertEquals(14.0, GooseLogic.strainTargetBand(82.0).min, 0.001)
-        assertEquals(10.0, GooseLogic.strainTargetBand(50.0).min, 0.001)
-        assertEquals(0.0, GooseLogic.strainTargetBand(22.0).min, 0.001)
-        assertEquals(8.0, GooseLogic.strainTargetBand(null).min, 0.001)
+        val high = requireNotNull(CoreRead.StrainTarget.ofRecovery(82.0))
+        assertEquals(14.0, high.low, 0.001)
+        assertEquals(18.0, high.high, 0.001)
+
+        val medium = requireNotNull(CoreRead.StrainTarget.ofRecovery(50.0))
+        assertEquals(10.0, medium.low, 0.001)
+        assertEquals(14.0, medium.high, 0.001)
+
+        val low = requireNotNull(CoreRead.StrainTarget.ofRecovery(22.0))
+        assertEquals(0.0, low.low, 0.001)
+        assertEquals(10.0, low.high, 0.001)
+
+        assertNull(CoreRead.StrainTarget.ofRecovery(null))
+        assertNull(CoreRead.StrainTarget.ofRecovery(Double.NaN))
     }
 
     @Test
@@ -164,7 +176,7 @@ class GooseUiLogicTest {
             summary = "1.7 MB DB · 7804 MB free",
             detail = "",
         )
-        assertEquals("1.7 MB DB · 7.6 GB free", GooseLogic.formatDbStorageSummary(dbItem, 1.7, 7804.0))
+        assertEquals("1.7 MB DB, 7.6 GB free", GooseLogic.formatDbStorageSummary(dbItem, 1.7, 7804.0))
         val report = SystemHealthReport(
             overall = HealthStatus.WARN,
             checks = listOf(unpairedSync, dbItem, warnBackup),
@@ -172,7 +184,7 @@ class GooseUiLogicTest {
             freeDiskMb = 7804.0,
             lastMaintenanceAtMs = null,
         )
-        assertEquals("3 CHECKS · 1 WARN", GooseLogic.formatSystemHealthSummary(report))
+        assertEquals("3 checks, 1 warning", GooseLogic.formatSystemHealthSummary(report))
 
         // Health Monitor vital normalization & explicit delta units
         assertEquals("Skin Temp", GooseLogic.formatVitalTitle("Skin Temp Δ"))
@@ -205,22 +217,6 @@ class GooseUiLogicTest {
         assertEquals("Synced just now", GooseLogic.formatRelativeSync(999_970L, 1_000_000L))
         assertEquals("Synced 12m ago", GooseLogic.formatRelativeSync(1_000_000L - 720L, 1_000_000L))
         assertEquals("Synced 3h ago", GooseLogic.formatRelativeSync(1_000_000L - 10_800L, 1_000_000L))
-    }
-
-    @Test
-    fun hrZonesDistributeSamplesIntoFiveBuckets() {
-        val pts = listOf(
-            CoreRead.HeartPoint(0L, 90.0),    // <50% of 200 -> excluded
-            CoreRead.HeartPoint(300L, 110.0), // 55% -> Z1 (5m)
-            CoreRead.HeartPoint(600L, 130.0), // 65% -> Z2 (5m)
-            CoreRead.HeartPoint(900L, 150.0), // 75% -> Z3 (5m)
-            CoreRead.HeartPoint(1200L, 170.0),// 85% -> Z4 (5m)
-            CoreRead.HeartPoint(1500L, 190.0),// 95% -> Z5 (5m)
-        )
-        val zones = GooseLogic.computeHrZones(pts, maxHr = 200)
-        assertEquals(5, zones.size)
-        zones.forEach { assertEquals(5.0, it.minutes, 0.01) }
-        zones.forEach { assertEquals(0.2f, it.fraction, 0.01f) }
     }
 
     @Test
@@ -259,95 +255,6 @@ class GooseUiLogicTest {
         assertEquals("Local store", GooseLogic.formatQuietProvenance(null))
 
         assertTrue(GooseLogic.calmReadinessNote(null).contains("calibrate", ignoreCase = true))
-    }
-
-    @Test
-    fun gooseUiEnforcesTwoLayerSemanticTokensNoRawHex() {
-        val candidateDirs = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
-        )
-        val gooseDir = candidateDirs.firstOrNull { it.isDirectory }
-        assertNotNull(
-            "Unable to locate src/main/java/com/noop/ui/goose from user.dir=${System.getProperty("user.dir")}",
-            gooseDir,
-        )
-
-        val ktFiles = (
-            gooseDir!!.listFiles { f -> f.isFile && f.extension == "kt" }.orEmpty().toList() +
-                listOf(File(gooseDir.parentFile, "designsystem/GooseCompoundColors.kt")).filter { it.isFile }
-            ).sortedBy { it.name }
-        assertTrue("Expected Goose UI spine Kotlin source files in ${gooseDir.path}", ktFiles.size >= 9)
-
-        val rawHexPattern = Regex("""Color\s*\(\s*0[xX]""")
-        val screenViolations = mutableListOf<String>()
-
-        for (file in ktFiles) {
-            if (file.name == "GooseTheme.kt") continue
-            val lines = file.readLines()
-            lines.forEachIndexed { idx, line ->
-                if (rawHexPattern.containsMatchIn(line)) {
-                    screenViolations += "${file.name}:${idx + 1} raw hex literal: ${line.trim()}"
-                }
-                if (line.contains("GoosePrimitives")) {
-                    screenViolations += "${file.name}:${idx + 1} forbidden GoosePrimitives reference: ${line.trim()}"
-                }
-            }
-        }
-        assertTrue(
-            "Found raw Color(0x...) or GoosePrimitives references outside GooseTheme.kt:\n${screenViolations.joinToString("\n")}",
-            screenViolations.isEmpty(),
-        )
-
-        val themeFile = File(gooseDir, "GooseTheme.kt")
-        assertTrue("Expected GooseTheme.kt in ${gooseDir.path}", themeFile.isFile)
-        val themeSource = themeFile.readText()
-
-        val primitivesDecl = "private object GoosePrimitives"
-        val primitivesStart = themeSource.indexOf(primitivesDecl)
-        assertTrue("GooseTheme.kt must declare `private object GoosePrimitives`", primitivesStart >= 0)
-        assertTrue("GooseTheme.kt must declare `LocalGooseTokens`", themeSource.contains("val LocalGooseTokens"))
-        assertTrue("GooseTheme.kt must expose `object GooseTheme`", themeSource.contains("object GooseTheme"))
-
-        val openBraceIdx = themeSource.indexOf('{', startIndex = primitivesStart)
-        assertTrue("GoosePrimitives must have an opening brace", openBraceIdx > primitivesStart)
-        var depth = 0
-        var closeBraceIdx = -1
-        for (i in openBraceIdx until themeSource.length) {
-            when (themeSource[i]) {
-                '{' -> depth++
-                '}' -> {
-                    depth--
-                    if (depth == 0) {
-                        closeBraceIdx = i
-                        break
-                    }
-                }
-            }
-        }
-        assertTrue("GoosePrimitives block must close cleanly", closeBraceIdx > openBraceIdx)
-
-        val primitivesBlock = themeSource.substring(openBraceIdx, closeBraceIdx + 1)
-        assertTrue(
-            "GoosePrimitives block must hold the raw Color(0x...) primitive definitions",
-            rawHexPattern.containsMatchIn(primitivesBlock),
-        )
-
-        val outsidePrimitives = themeSource.substring(0, primitivesStart) +
-            themeSource.substring(closeBraceIdx + 1)
-        val themeViolations = outsidePrimitives.lines().mapIndexedNotNull { idx, line ->
-            if (rawHexPattern.containsMatchIn(line)) {
-                "GooseTheme.kt outside GoosePrimitives (chunk line ${idx + 1}): ${line.trim()}"
-            } else {
-                null
-            }
-        }
-        assertTrue(
-            "Found raw Color(0x...) literals outside private object GoosePrimitives:\n${themeViolations.joinToString("\n")}",
-            themeViolations.isEmpty(),
-        )
     }
 
     @Test
@@ -684,6 +591,71 @@ class GooseUiLogicTest {
         }
     }
 
+    private fun measuredTerm(
+        id: String,
+        unit: String,
+        value: Double,
+        baseline: com.noop.analytics.TermBaseline,
+        rawZ: Double,
+        weight: Double,
+        plus: Double,
+        minus: Double,
+    ) = com.noop.analytics.ChargeTermProvenance(
+        id = id,
+        unit = unit,
+        quality = com.noop.analytics.TermQuality.MEASURED.wire,
+        qualityCode = com.noop.analytics.TermQuality.MEASURED.storageCode,
+        value = value,
+        baseline = com.noop.analytics.ChargeTermBaselineProvenance.of(baseline),
+        rawZ = rawZ,
+        saturatedZ = rawZ,
+        nominalWeight = weight,
+        effectiveWeight = weight,
+        sensitivity = com.noop.analytics.ChargeTermSensitivity(plus1Sigma = plus, minus1Sigma = minus),
+    )
+
+    private fun chargeProvenance(
+        day: String,
+        anchorDay: String,
+        state: String,
+        modelVersion: String,
+        scoreRaw: Double?,
+        reason: com.noop.analytics.ChargeReason,
+        reasonDetail: com.noop.analytics.ChargeReasonDetail? = null,
+        confidence: String,
+        lowCausesMask: Int = 0,
+        evidence: com.noop.analytics.ChargeEvidence = com.noop.analytics.ChargeEvidence.EMPTY,
+        terms: List<com.noop.analytics.ChargeTermProvenance> = emptyList(),
+        challengers: com.noop.analytics.ChargeChallengerSummary? = null,
+        hrvEpochDay: String? = null,
+    ) = com.noop.analytics.ChargeProvenance(
+        day = day,
+        state = state,
+        modelVersion = modelVersion,
+        modelOrdinal = 1,
+        constantsFingerprint = com.noop.analytics.ChargeModelConstants.V1.fingerprint,
+        scoreRaw = scoreRaw,
+        preCapRaw = scoreRaw,
+        displayInt = scoreRaw?.let { kotlin.math.round(it).toInt() },
+        band = null,
+        reason = reason.wire,
+        reasonCode = reason.storageCode,
+        reasonDetail = reasonDetail,
+        confidence = confidence,
+        confidenceCode = 0,
+        lowCausesMask = lowCausesMask,
+        lowCauses = com.noop.analytics.LowConfidenceCauses.names(lowCausesMask),
+        flagsMask = 0,
+        flags = emptyList(),
+        compositeZ = null,
+        anchorDay = anchorDay,
+        hrvEpochDay = hrvEpochDay,
+        recoveryEpochDay = null,
+        evidence = evidence,
+        terms = terms,
+        challengers = challengers,
+    )
+
     @Test
     fun chargeProvenanceTextFixesHrvLabelRoutingAndFormatsTelemetryCleanly() {
         // Bug fix: "Heart rate variability" must route to "hrv", never "rhr"
@@ -705,31 +677,39 @@ class GooseUiLogicTest {
             status = com.noop.analytics.BaselineStatusCode.TRUSTED,
             domain = com.noop.analytics.BaselineDomain.LINEAR,
         )
-        val built = com.noop.analytics.ChargeProvenanceBuilder.build(
-            com.noop.analytics.ChargeProvenanceBuilder.Context(
-                day = "2026-11-24",
-                anchorDay = "2026-11-23",
-                inputs = com.noop.analytics.ChargeInputs(
-                    hrvMs = 48.0, rhrBpm = 52.0, restQuality = 0.85,
-                    hrvBaseline = hrvBase, rhrBaseline = rhrBase,
+        // A stored, low-confidence night as the store holds it (the builder that once produced it in Kotlin is gone):
+        // three evidence causes plus the over-count diagnostic and the import seed, HRV/RHR terms on their baselines.
+        val built = chargeProvenance(
+            day = "2026-11-24",
+            anchorDay = "2026-11-23",
+            state = "stored",
+            modelVersion = "recovery-v1",
+            scoreRaw = 58.0,
+            reason = com.noop.analytics.ChargeReason.SCORED,
+            confidence = "low",
+            lowCausesMask = com.noop.analytics.LowConfidenceCauses.HRV_WINDOWS_BELOW_FLOOR or
+                com.noop.analytics.LowConfidenceCauses.STAGING_COVERAGE_BELOW_FLOOR or
+                com.noop.analytics.LowConfidenceCauses.CORRECTED_BEATS_ABOVE_CAP or
+                com.noop.analytics.LowConfidenceCauses.HRV_OVERCOUNT_DIAGNOSTIC or
+                com.noop.analytics.LowConfidenceCauses.IMPORT_SEEDED,
+            evidence = com.noop.analytics.ChargeEvidence(
+                hrvWindowsValid = 3,
+                stagingCoverage = 0.62,
+                correctedBeatFrac = 0.22,
+            ),
+            terms = listOf(
+                measuredTerm("hrv", "ms", 48.0, hrvBase, rawZ = -1.9, weight = 0.5, plus = 6.1, minus = -5.8),
+                measuredTerm("rhr", "bpm", 52.0, rhrBase, rawZ = 0.0, weight = 0.3, plus = 3.0, minus = -3.0),
+            ),
+            challengers = com.noop.analytics.ChargeChallengerSummary(
+                lnRmssd7v60 = com.noop.analytics.ChargeChallengerSummary.LnRmssd7v60(
+                    z = 0.31, band = "within", bandCode = 0, n7 = 7, n60 = 60, m7 = 4.1, m60 = 4.07, sd60 = 0.10,
                 ),
-                hrvOvercountDiagnostic = true,
-                seededByImport = true,
-                evidence = com.noop.analytics.ChargeEvidence(
-                    hrvWindowsValid = 3,
-                    stagingCoverage = 0.62,
-                    correctedBeatFrac = 0.22,
-                ),
-                challengers = com.noop.analytics.ChargeChallengerSummary(
-                    lnRmssd7v60 = com.noop.analytics.ChargeChallengerSummary.LnRmssd7v60(
-                        z = 0.31, band = "within", bandCode = 0, n7 = 7, n60 = 60, m7 = 4.1, m60 = 4.07, sd60 = 0.10,
-                    ),
-                    madDeadzone = com.noop.analytics.ChargeChallengerSummary.MadDeadzone(
-                        z = -0.84, shadowScore = 44.0, nHrv = 23, nRhr = 23, nResp = 0,
-                    ),
+                madDeadzone = com.noop.analytics.ChargeChallengerSummary.MadDeadzone(
+                    z = -0.84, shadowScore = 44.0, nHrv = 23, nRhr = 23, nResp = 0,
                 ),
             ),
-        ).provenance
+        )
 
         assertEquals("Recovery-v1", GooseChargeProvenanceText.versionTag(built))
         val causes = GooseChargeProvenanceText.lowConfidenceCauseLines(built)
@@ -784,21 +764,18 @@ class GooseUiLogicTest {
 
     @Test
     fun chargeProvenanceMissingReasonKeeps4NightSeedDistinctFrom14NightBuildingAndFixesFeverThreshold() {
-        val calProv = com.noop.analytics.ChargeProvenanceBuilder.build(
-            com.noop.analytics.ChargeProvenanceBuilder.Context(
-                day = "2026-11-24",
-                anchorDay = "2026-11-23",
-                inputs = com.noop.analytics.ChargeInputs(
-                    hrvMs = 60.0, rhrBpm = 52.0,
-                    hrvBaseline = com.noop.analytics.TermBaseline(
-                        4.0, 0.10, 2, 0,
-                        com.noop.analytics.BaselineStatusCode.CALIBRATING,
-                        com.noop.analytics.BaselineDomain.LN_MS,
-                    ),
-                ),
-                hrvEpochDay = "2026-11-20",
-            ),
-        ).provenance
+        // A refused night while the HRV baseline rebuilds after a reset on 20 Nov: 2 of 4 nights.
+        val calProv = chargeProvenance(
+            day = "2026-11-24",
+            anchorDay = "2026-11-23",
+            state = "stored",
+            modelVersion = "recovery-v1",
+            scoreRaw = null,
+            reason = com.noop.analytics.ChargeReason.HRV_BASELINE_RECALIBRATING,
+            reasonDetail = com.noop.analytics.ChargeReasonDetail(have = 2, need = 4, epochDay = "2026-11-20"),
+            confidence = "none",
+            hrvEpochDay = "2026-11-20",
+        )
         assertEquals(
             "HRV baseline" to "2 / 4 nights · reset 20 Nov",
             GooseChargeProvenanceText.missingChargeRow(calProv),

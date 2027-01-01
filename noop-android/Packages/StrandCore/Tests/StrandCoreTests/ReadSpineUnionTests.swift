@@ -39,6 +39,23 @@ final class ReadSpineUnionTests: XCTestCase {
         XCTAssertEqual(merged.strain, 8.4)
     }
 
+    func testDailyMergeNeverMakesComputedOxygenLookImported() {
+        let day = "2025-02-10"
+        func row(_ spo2: Double?, raw: Int? = nil) -> DailyMetric {
+            DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil,
+                        remMin: nil, lightMin: nil, disturbances: nil, restingHr: nil,
+                        avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil,
+                        spo2Pct: spo2, spo2Red: raw, spo2Ir: raw)
+        }
+        let stale = row(95, raw: 135)
+        XCTAssertNil(StoreReader.mergeDaily(imported: [], computed: [stale]).first?.spo2Pct)
+        let mixed = StoreReader.mergeDaily(imported: [row(nil)], computed: [stale]).first
+        XCTAssertNil(mixed?.spo2Pct)
+        XCTAssertEqual(mixed?.spo2Red, 135)
+        XCTAssertEqual(mixed?.spo2Ir, 135)
+        XCTAssertEqual(StoreReader.mergeDaily(imported: [row(97)], computed: [stale]).first?.spo2Pct, 97)
+    }
+
     /// A measured zero is a READING, not an absence — a 0 steps / 0 strain / 0 HRV winner is kept.
     func testAMeasuredZeroIsAValueNotAnAbsence() {
         let day = "2026-07-29"

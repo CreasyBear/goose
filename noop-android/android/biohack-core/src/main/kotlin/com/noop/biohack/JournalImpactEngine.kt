@@ -109,6 +109,7 @@ object JournalImpactEngine {
         fdrQ: Double = FDR_Q,
         covariates: Map<JournalCovariate, Map<LocalDate, Double>> = emptyMap(),
         imbalanceThreshold: Double = 0.35,
+        followingNightOnly: Boolean = false,
     ): List<JournalImpactRow> {
         require(imbalanceThreshold.isFinite() && imbalanceThreshold >= 0.0)
         if (outcomesByName.isEmpty() || journalRows.isEmpty()) return emptyList()
@@ -168,6 +169,8 @@ object JournalImpactEngine {
                 var bestBuilding: BuildingCandidate? = null
 
                 for (lag in LAG_SET) {
+                    // Limit the tested family before ranking and multiple-comparison adjustment.
+                    if (followingNightOnly && lag != 1) continue
                     val yesPairs = ArrayList<Pair<LocalDate, Double>>()
                     val noPairs = ArrayList<Pair<LocalDate, Double>>()
                     val feverExcludedKeys = HashSet<LocalDate>()

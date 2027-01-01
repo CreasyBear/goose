@@ -40,6 +40,30 @@ final class WhoopExportImporterTests: XCTestCase {
         XCTAssertEqual(WhoopTime.tzOffsetMinutes("UTC+0530"), 330)
     }
 
+    func testMalformedZoneInheritsAndUnzonedFileRequiresAnOffset() throws {
+        for bad in ["", "north", "UTC+12:70", "+18:01", "+00:00junk", "0800", "UTC+1"] {
+            XCTAssertNil(WhoopTime.parseTzOffsetMinutes(bad))
+        }
+        let rows = WhoopExportImporter().parseCycles(CSVTable(text: """
+            Cycle start time,Cycle timezone
+            2024-01-01 23:00:00,UTC+08:00
+            2024-01-02 23:00:00,UTC+88:99
+            """))
+        XCTAssertEqual(rows.last?.cycleStart, Fixtures.utc(2024, 1, 2, 15, 0, 0))
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("physiological_cycles.csv")
+        try Data("Cycle start time,Cycle timezone\n2024-01-02 23:00:00,invalid".utf8).write(to: file)
+        XCTAssertThrowsError(try WhoopExportImporter().import(from: file)) { error in
+            XCTAssertEqual((error as? WhoopExportImporter.MissingTimeZone)?.file, file.lastPathComponent)
+        }
+        try Data("Cycle start time\n2024-01-02T23:00:00Z".utf8).write(to: file)
+        let imported = try WhoopExportImporter().import(from: file)
+        XCTAssertEqual(imported.cycles.first?.cycleStart, Fixtures.utc(2024, 1, 2, 23, 0, 0))
+    }
+
     func testTimestampParsedInGivenOffsetToUTC() {
         // 06:30 at UTC+01:00 == 05:30 UTC.
         let d = WhoopTime.parse("2024-01-02 06:30:00", offsetMinutes: 60)
@@ -48,6 +72,17 @@ final class WhoopExportImporterTests: XCTestCase {
         // 00:05 at UTC-05:00 == 05:05 UTC.
         let d2 = WhoopTime.parse("2024-01-03 00:05:00", offsetMinutes: -300)
         XCTAssertEqual(d2, Fixtures.utc(2024, 1, 3, 5, 5, 0))
+    }
+
+    func testARowWithoutItsZoneIsReadInThatOfItsNeighbour() {
+        let rows = WhoopExportImporter().parseCycles(CSVTable(text: """
+            Cycle start time,Cycle timezone
+            2024-01-01 23:00:00,
+            2024-01-02 23:00:00,UTC+08:00
+            2024-01-03 23:00:00,
+            """))
+        XCTAssertEqual(rows.map(\.tzOffsetMin), [480, 480, 480])
+        XCTAssertEqual(rows.last?.cycleStart, Fixtures.utc(2024, 1, 3, 15, 0, 0))
     }
 
     // MARK: - physiological_cycles.csv
@@ -427,5 +462,21 @@ final class WhoopExportImporterTests: XCTestCase {
         XCTAssertEqual(rows[0].notes, "One glass of wine")
         XCTAssertEqual(rows[1].answer, "false")
         XCTAssertNil(rows[1].notes)
+    }
+
+    /// A spreadsheet that saved the file again has written its own dates.
+    func testAnImportSaysHowManyRowsHaveNoTimeItCanRead() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("whoop-left-out-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("""
+            Cycle start time,Cycle timezone,Workout start time,Workout end time,Activity name
+            2024-01-01 22:00:00,UTC+00:00,2024-01-02 03:04:00,2024-01-02 04:04:00,Running
+            1/1/2024 22:00,UTC+00:00,1/2/2024 3:04,1/2/2024 4:04,Cycling
+            """.utf8).write(to: folder.appendingPathComponent("workouts.csv"))
+        let result = try WhoopExportImporter().import(from: folder)
+        XCTAssertEqual(result.workouts.map(\.activityName), ["Running"])
+        XCTAssertEqual(result.summary.recordCount, 1)
+        XCTAssertEqual(result.summary.leftOut, "1 record could not be read, so it is not in it")
     }
 }

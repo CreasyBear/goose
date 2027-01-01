@@ -28,6 +28,7 @@ class DeviceRegistryTest {
     private class FakeRegistryDao : DeviceRegistryDao {
         val devices = LinkedHashMap<String, PairedDeviceRow>() // insertion order ≈ addedAt order
         val owners = LinkedHashMap<String, DayOwnershipRow>()
+        val hr = LinkedHashMap<String, Int>()
 
         override suspend fun pairedDevices(): List<PairedDeviceRow> =
             devices.values.sortedBy { it.addedAt }
@@ -88,7 +89,10 @@ class DeviceRegistryTest {
         // assert the fan-out reaches every device-scoped table for the right deviceId, and the
         // dayOwnership delete additionally mutates the state the fake holds.
         val deletedTables = mutableListOf<Pair<String, String>>() // (table, deviceId), in call order
-        override suspend fun deleteHrFor(deviceId: String) { deletedTables += "hrSample" to deviceId }
+        override suspend fun deleteHrFor(deviceId: String) {
+            deletedTables += "hrSample" to deviceId
+            hr.remove(deviceId)
+        }
         override suspend fun deleteHrAltFor(deviceId: String) { deletedTables += "hrSampleAlt" to deviceId }
         override suspend fun deleteRrFor(deviceId: String) { deletedTables += "rrInterval" to deviceId }
         override suspend fun deleteSpo2For(deviceId: String) { deletedTables += "spo2Sample" to deviceId }
@@ -176,12 +180,13 @@ class DeviceRegistryTest {
     }
 
     /** Registry over the fake DAO with a pass-through transactor (Room's withTransaction stand-in). */
-    private fun registryWith(dao: FakeRegistryDao) =
+    private fun registryWith(dao: FakeRegistryDao, core: DeviceRegistry.SharedCore? = null) =
         DeviceRegistry(
             dao,
             object : DeviceRegistry.Transactor {
                 override suspend fun <R> run(block: suspend () -> R): R = block()
             },
+            core = core,
         )
 
     /** Seed the fake exactly as MIGRATION_7_8 does: `my-whoop`, brand/model WHOOP, liveBLE, active. */
@@ -237,24 +242,58 @@ class DeviceRegistryTest {
     }
 
     @Test
-    fun archiveKeepsRowAndClearsActive() = runBlocking {
-        val reg = registryWith(seededDao())
-        reg.archive("my-whoop")
-        // I4: the row is kept (not deleted), just archived.
-        assertEquals(1, reg.all().size)
-        assertEquals(DeviceStatus.archived.name, reg.all().first().status)
+    fun archiveKeepsNonCanonicalDeviceAndItsHistoryButClearsActive() = runBlocking {
+        val dao = seededDao()
+        val reg = registryWith(dao)
+        val strap = dao.devices.getValue("my-whoop").copy(id = "whoop-other", status = DeviceStatus.paired.name)
+        reg.add(strap)
+        reg.setActive(strap.id)
+        val history = mapOf(strap.id to 66, "${strap.id}-noop" to 71, "my-whoop" to 84)
+        dao.hr.putAll(history)
+
+        reg.archive(strap.id)
+
+        assertEquals(DeviceStatus.archived.name, reg.all().first { it.id == strap.id }.status)
         assertNull(reg.activeDeviceId())
+        assertEquals(history, dao.hr)
     }
 
     @Test
-    fun forgetRemovesRegistryRowAndWipesData() = runBlocking {
-        // #1193: unlike archive (row kept, I4) and deleteDeviceData (row kept), forget PURGES the registry
-        // entry so a duplicate/stale strap disappears from the list entirely — after wiping its recordings.
+    fun forgetRemovesOnlyTheSelectedDeviceAndItsPhysicalAndComputedHistory() = runBlocking {
         val dao = seededDao()
         val reg = registryWith(dao)
-        reg.forget("my-whoop")
-        assertTrue(reg.all().isEmpty())                               // registry row purged, not just archived
-        assertTrue(dao.deletedTables.any { it.second == "my-whoop" }) // its recorded data was wiped first
+        val strap = dao.devices.getValue("my-whoop").copy(id = "whoop-other", status = DeviceStatus.paired.name)
+        reg.add(strap)
+        reg.setActive(strap.id)
+        dao.hr.putAll(mapOf(strap.id to 66, "${strap.id}-noop" to 71, "my-whoop" to 84, "my-whoop-noop" to 81))
+        reg.setDayOwner("2026-06-11", "${strap.id}-noop", locked = true)
+        reg.setDayOwner("2026-06-12", "my-whoop", locked = true)
+
+        reg.forget(strap.id)
+
+        assertEquals(listOf("my-whoop"), reg.all().map { it.id })
+        assertNull(reg.activeDeviceId())
+        assertEquals(mapOf("my-whoop" to 84, "my-whoop-noop" to 81), dao.hr)
+        assertNull(reg.dayOwner("2026-06-11"))
+        assertEquals("my-whoop", reg.dayOwner("2026-06-12")?.deviceId)
+    }
+
+    @Test
+    fun failedForgetKeepsPairingAndReportsFailure() = runBlocking {
+        val dao = seededDao()
+        val reg = registryWith(dao, object : DeviceRegistry.SharedCore {
+            override suspend fun forget(id: String) { error("store delete failed") }
+            override suspend fun clearRecordings(id: String) = error("not a data-only delete")
+            override suspend fun adoptSerial(from: String, to: String, peripheralId: String) = error("not a serial adoption")
+            override suspend fun setActive(id: String, now: Long) = error("not a setActive")
+            override suspend fun earlierIds(id: String) = emptySet<String>()
+        })
+
+        val error = runCatching { reg.forget("my-whoop") }.exceptionOrNull()
+
+        assertTrue(error is IllegalStateException)
+        assertEquals("my-whoop", reg.activeDeviceId())
+        assertEquals("my-whoop", reg.all().single().id)
     }
 
     @Test
@@ -342,7 +381,7 @@ class DeviceRegistryTest {
         )
         assertEquals(expectedTables, dao.deletedTables.map { it.first }.toSet())
         // Every delete was scoped to the requested device, not the seeded my-whoop.
-        assertEquals(setOf("apple-health"), dao.deletedTables.map { it.second }.toSet())
+        assertEquals(setOf("apple-health", "apple-health-noop"), dao.deletedTables.map { it.second }.toSet())
         // I4: the pairedDevice registry row is left intact (apple-health is a source, not a device row).
         assertEquals(1, reg.all().size)
         assertEquals("my-whoop", reg.all().first().id)

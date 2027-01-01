@@ -1,6 +1,7 @@
+import Foundation
 import XCTest
+import GRDB
 import StrandCore
-import StrandTraining
 import WhoopStore
 import WhoopProtocol
 
@@ -16,13 +17,29 @@ final class SessionRatingRemindersTests: XCTestCase {
     }
 
     func testDeliveryRechecksTheCanonicalRatingAndDeletedWorkout() async throws {
-        let store = try await WhoopStore.inMemory()
-        let reader = StoreReader(store: store, activeDeviceId: "strap", registeredWhoopIds: [])
-        var draft = WorkoutDraft(id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, title: "Synthetic strength", startedAt: 6_000, plannedDay: "1970-01-01")
-        var set = NativeWorkoutSet(index: 0, weightKg: 20, reps: 8); set.isCompleted = true
-        draft.exercises = [.init(exerciseId: "squat", sets: [set])]
-        let workout = try NativeWorkoutEngine.complete(draft: draft, endTs: 9_000, sessionRPE: nil)
-        try await store.completeNativeWorkout(workout)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rating-rem-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("store.sqlite").path
+        var store = try await WhoopStore(path: dbPath)
+        defer {
+            try? store.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let workoutId = "11111111-2222-3333-4444-555555555555"
+        try store.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: """
+                    INSERT INTO trainingWorkoutNative
+                      (id, title, startedAtTs, endedAtTs, plannedDay, routineIdsJSON, trackerJSON, sessionRPE, note, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [workoutId, "Synthetic strength", 6_000, 9_000, "1970-01-01", "[]", nil, nil, nil, "noopNative"])
+            }
+        }
+        store = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        var reader = StoreReader(store: store, activeDeviceId: "strap", registeredWhoopIds: [])
         func candidates(_ prompt: SessionRatingPrompt = .whenUseful, now: Int = 10_000, delivery: Bool = false) async -> [SessionRatingReminders.Candidate] {
             await SessionRatingReminders.candidates(reader: reader, prompt: prompt, maxHR: 190,
                 dismissed: [], now: now, forDelivery: delivery)
@@ -31,9 +48,8 @@ final class SessionRatingRemindersTests: XCTestCase {
         XCTAssertEqual(pending.count, 1)
         let candidate = try XCTUnwrap(pending.first)
         XCTAssertEqual(candidate.fireTs, 10_800)
-        var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }
-        let file = root.appendingPathComponent("android/app/src/test/resources/training/rating-reminders.json")
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/rating-reminders.json")
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(pending)
         if ProcessInfo.processInfo.environment["NOOP_UPDATE_TRAINING_FIXTURES"] == "1" { try data.write(to: file) }
@@ -50,7 +66,16 @@ final class SessionRatingRemindersTests: XCTestCase {
         let rated = await candidates(now: 10_800, delivery: true)
         XCTAssertTrue(rated.isEmpty)
         _ = try await store.deleteTrainingSessionRating(id: "answer")
-        try await store.deleteNativeWorkout(id: workout.id)
+        try store.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: "DELETE FROM trainingWorkoutNative WHERE id = ?", arguments: [workoutId])
+            }
+        }
+        store = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        reader = StoreReader(store: store, activeDeviceId: "strap", registeredWhoopIds: [])
         let deleted = await candidates(now: 10_800, delivery: true)
         XCTAssertTrue(deleted.isEmpty)
     }

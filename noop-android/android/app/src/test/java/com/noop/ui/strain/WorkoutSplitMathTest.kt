@@ -1,11 +1,11 @@
 package com.noop.ui.strain
 
+import com.noop.domain.TimedDatum
+
 import com.noop.analytics.RouteMath
 import com.noop.location.RoutePoint
 import com.noop.location.RoutePointStore
 import com.noop.prefs.UnitSystem
-import com.noop.ui.goose.TimedDatum
-import com.noop.ui.strain.GooseWorkoutHrMath.ZoneModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -109,7 +109,6 @@ class WorkoutSplitMathTest {
         assertEquals(fullMiles, full.size)
         full.forEachIndexed { i, s ->
             assertEquals(i + 1, s.index)
-            assertEquals("Mi ${i + 1}", splitLabel(s, UnitSystem.IMPERIAL))
             assertEquals(WorkoutSplitMath.METERS_PER_MILE, s.distanceM, 1e-6)
         }
         assertEquals(false, r.splits.last().full)
@@ -123,7 +122,7 @@ class WorkoutSplitMathTest {
         val kmS = 1000.0 / (stepM / 2.0)
         // 120 bpm through the first kilometre, 160 after it.
         val trace = hr(startS, startS + 1600) { ts -> if (ts < startS + kmS) 120.0 else 160.0 }
-        val model = ZoneModel(maxHr = 200.0)
+        val model = CannedZones.OF_200
         val r = WorkoutSplitMath.compute(points, WorkoutSplitMath.METERS_PER_KM, trace, model)!!
 
         assertEquals(120.0, r.splits[0].avgHr!!, 1.0)

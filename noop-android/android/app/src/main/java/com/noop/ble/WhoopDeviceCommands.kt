@@ -5,7 +5,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.content.Context
-import com.noop.protocol.AlarmPayload
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
@@ -14,6 +13,7 @@ import com.noop.prefs.NoopPrefs
 import java.util.UUID
 import com.noop.ble.gatt.GattOpKind
 import com.noop.ble.gatt.GattQueue
+import kotlinx.coroutines.launch
 
 internal class WhoopDeviceCommandsState(private val a: WhoopClientAssembly) {
     /** #533: also escalate to HIGH for the LIVE-HR stream, not just the offload burst. DEFAULT OFF, and
@@ -533,116 +533,6 @@ internal fun WhoopClientAssembly.refreshBattery() {
 }
 
 /**
- * Ask the strap what alarm it currently has stored (#1706). The reply lands on the command-notify
- * characteristic and is handled by the same GET_ALARM_TIME branch an arm's own follow-up read uses,
- * so it persists `alarm.lastReportedEpoch` + the RAW response bytes for the debug export.
- *
- * Port of Swift `BLEManager.getStrapAlarm`, which until now had no caller on either platform. It
- * exists here because the readback was otherwise only reachable by ARMING: a user whose alarm is off
- * could not produce the evidence needed to explain what their strap reports, and on Android arming
- * was the sole trigger.
- *
- * Not family-gated, unlike [armStrapAlarm] — but that is defensive, not a feature. [send] already
- * no-ops when nothing is connected, and only the 4.0 branch decodes the reply, so an errant call
- * costs one ignored write. The single caller today is the 4.0 side of the strap-alarm card, so the
- * 5/MG frame is NOT currently captured by anything; a caller could be added there if that layout
- * ever needs recording, and this method would not have to change.
- */
-internal fun WhoopClientAssembly.getStrapAlarm() {
-    send(CommandNumber.GET_ALARM_TIME, byteArrayOf(0x01))
-    log("Alarm: requested current alarm time")
-}
-
-/**
- * Arm the strap's **firmware** alarm for [epochSec] (absolute UTC seconds). WHOOP 4.0 fires
- * at that instant even if the phone is asleep or NOOP is closed. SET_CLOCK is sent first so the
- * strap's RTC is UTC-correct (a wrong RTC fires the alarm at the wrong wall-clock time). The 4.0
- * payload is `[0x01] + u32 LE epoch + [0x00, 0x00] + [0x00, 0x00]` (9 bytes — see
- * [whoop4AlarmPayload]; the trailing two bytes are the haptic-mode field the official app sends,
- * added per @ujix's wire capture #535). Port of macOS `BLEManager.armStrapAlarm`. WHOOP 4.0; on
- * 5/MG `send()` uses the separate REVISION_4 path.
- */
-internal fun WhoopClientAssembly.armStrapAlarm(epochSec: Long) {
-    if (link.connectedFamily == DeviceFamily.WHOOP5) {
-        // 5/MG SET_ALARM_TIME is REVISION_4 (the strap arms its own RTC alarm + fires the wake
-        // haptic itself). One full wake chain was captured on an MG (#864, 2026-08-25) and a second
-        // wake reported on a 5.0 without a log (#2464); neither has been shown to repeat, so this
-        // stays off until the owner confirms it once in the sleep planner (#205), and no one relies on it by default.
-        // The strap maintains its RTC from the connect handshake / history sync, so no SET_CLOCK
-        // here. (PR #85, AlarmPayload)
-        if (!MgCommandGate.strapAlarmConsent(context)) {
-            log("Alarm: 5/MG firmware alarm needs the owner's confirmation in the sleep planner — not armed")
-            return
-        }
-        send(CommandNumber.SET_ALARM_TIME, AlarmPayload.build(epochSec * 1000L))
-        recordAlarmArm(epochSec)
-        log(if (projection._state.value.connected) "Alarm: armed 5/MG rev4 EXPERIMENTAL (epoch $epochSec)"
-            else "Alarm: queued 5/MG rev4 EXPERIMENTAL (epoch $epochSec) — strap not connected")
-        return
-    }
-    sendSetClockBothForms()
-    send(CommandNumber.SET_ALARM_TIME, whoop4AlarmPayload(epochSec))
-    recordAlarmArm(epochSec)
-    // #34: only claim "armed" when the strap is connected (the send actually went out); otherwise it's
-    // queued and re-sent on the next connect.
-    if (projection._state.value.connected) log("Alarm: armed (epoch $epochSec)")
-    else log("Alarm: queued (epoch $epochSec) — strap not connected; will send on next connect")
-    // Arm READBACK (#401 close-out): ask the strap what it now has armed (GET_ALARM_TIME, cmd 67) so
-    // the strap log carries armed + strap-reports + fired as one decidable sequence in any future
-    // "didn't buzz" report. WHOOP 4.0 ONLY (this branch): the 5/MG puffin readback semantics are
-    // unverified. Log-only: handleFrame parses the cmd-67 COMMAND_RESPONSE defensively
-    // ([whoop4ArmedAlarmEpoch]) and NEVER gates behaviour on it (the 4.0 response layout is
-    // undocumented; unparseable replies log raw hex). Twin of macOS armStrapAlarm.
-    send(CommandNumber.GET_ALARM_TIME, byteArrayOf(0x01))
-}
-
-/** #34: persist the last alarm arm for the debug export's Alarm block (sent epoch + when + whether the
- *  strap was connected when we sent it), so a "didn't buzz" report shows sent-vs-strap-reports. */
-internal fun WhoopClientAssembly.recordAlarmArm(sentEpoch: Long) {
-    runCatching {
-        val editor = NoopPrefs.of(context).edit()
-            .putLong("alarm.lastArmSentEpoch", sentEpoch)
-            // #1706: WHICH strap this arm went to. Without it the export compares this epoch against
-            // a readback that, on a multi-strap install, may have come from a different device.
-            .putString("alarm.lastArmDeviceId", deviceId)
-            .putLong("alarm.lastArmAt", System.currentTimeMillis())
-            .putBoolean("alarm.lastArmConnected", projection._state.value.connected)
-        // #34: live HR at the moment of the arm, purely to test a hypothesis raised on a reporter's
-        // log — morning wake-up and morning short-horizon arms have fired reliably since v9.0.0, but
-        // an identical evening short-horizon arm (same code path, same commands, no day/night branch
-        // anywhere in armStrapAlarm) did not. One firmware-side explanation that would fit every
-        // reported case: the physical alarm haptic might only fire while the strap's OWN sleep/rest
-        // detection considers the wearer sleep-adjacent, independent of anything NOOP sends. This
-        // doesn't prove or fix that — it's a free read of state already tracked live, logged so the
-        // next reported failure (ideally an evening one) can be compared against the resting HR of
-        // the successful arms already on file. Absent key means no HR had streamed yet at arm time.
-        val hr = projection._state.value.heartRate
-        if (hr != null) editor.putInt("alarm.lastArmHeartRate", hr) else editor.remove("alarm.lastArmHeartRate")
-        editor.apply()
-    }
-}
-
-/** Clear the strap's firmware alarm. Port of macOS `BLEManager.disableStrapAlarm`. */
-internal fun WhoopClientAssembly.disableStrapAlarm() {
-    // #730: report the OUTCOME, not the intent. [send] drops the write when the link isn't up and logs
-    // "ignored — not connected", but this then logged "Alarm: disarmed" anyway — telling the user the
-    // firmware alarm was cleared when the command never reached the strap, so a strap that IS armed
-    // would still buzz. (reconcileStrapAlarm already re-runs on the bond edge, so a deferred disarm is
-    // re-issued once the link is up — Android never had the iOS gap where that re-apply was skipped.)
-    val willReach = deviceCommands.commandChannelReady
-    val notSent = "Alarm: disarm NOT sent — not connected; will retry on connect (strap may still be armed)"
-    if (link.connectedFamily == DeviceFamily.WHOOP5) {
-        // 5/MG DISABLE_ALARM is REVISION_2 [0x02, 0xFF]. Sent unconditionally (clearing is safe
-        // even if arming was gated off — a no-op on a strap with no alarm set). (PR #85)
-        send(CommandNumber.DISABLE_ALARM, AlarmPayload.disableRev2())
-        log(if (willReach) "Alarm: disarmed (5/MG rev2)" else notSent)
-        return
-    }
-    send(CommandNumber.DISABLE_ALARM, byteArrayOf(0x01))
-    log(if (willReach) "Alarm: disarmed" else notSent)
-}
-
-/**
  * Builds the 9-byte WHOOP 4.0 SET_ALARM_TIME (cmd 66) payload.
  * Layout: `[0x01] + u32 LE epoch + [0x00, 0x00]` subseconds + `[0x00, 0x00]` haptic-mode field.
  *
@@ -719,85 +609,3 @@ internal fun advertisingNameFromWhoop5Response(frame: ByteArray): String? {
     if (printable.isEmpty()) return null
     return String(printable, Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
 }
-
-/** Space-separated lowercase hex of a COMMAND_RESPONSE payload, for the raw-hex diagnostic fallback
- *  when a readback payload doesn't decode. null when the frame carries no payload. */
-internal fun whoop4AlarmReadbackPayloadHex(frame: ByteArray): String? =
-    whoop4CommandResponsePayload(frame)?.takeIf { it.isNotEmpty() }
-        ?.joinToString(" ") { "%02x".format(it) }
-
-/** Plausibility gate for a readback epoch: a real armed alarm is near-now, so anything outside
- *  2017..2100 (1_500_000_000 to 4_102_444_800, inclusive) is garbage or a strap with no alarm armed -
- *  the caller falls back to the raw-hex line rather than logging a misleading date. */
-internal fun isPlausibleAlarmEpoch(epoch: Long): Boolean = epoch in 1_500_000_000L..4_102_444_800L
-
-/**
- * Extract the armed-alarm epoch from a GET_ALARM_TIME (cmd 67) COMMAND_RESPONSE, defensively (#401
- * close-out). The WHOOP 4.0 response layout is UNDOCUMENTED, so this tries the shapes the firmware has
- * been seen to answer with - the 11-byte GET readback captured on fw 41.17.6.0
- * (`[form 0x01][stored flag][u32 LE epoch][00 00][04 00 20]`, epoch at offset 2) first, then the
- * SET_ALARM_TIME mirror (`[form 0x01][u32 LE epoch]…`, matching the 9-byte payload we arm with), then
- * a bare leading u32 LE - and accepts a candidate only when it passes [isPlausibleAlarmEpoch].
- * Anything else returns null and the caller logs raw hex instead.
- * Pinned by `AlarmReadbackDecodeTest`; twin of the Swift `FrameRouter.armedAlarmEpoch`.
- */
-internal fun whoop4ArmedAlarmEpoch(frame: ByteArray): Long? {
-    val payload = whoop4CommandResponsePayload(frame) ?: return null
-    fun u32le(at: Int): Long? {
-        if (payload.size < at + 4) return null
-        return (payload[at].toLong() and 0xFFL) or
-            ((payload[at + 1].toLong() and 0xFFL) shl 8) or
-            ((payload[at + 2].toLong() and 0xFFL) shl 16) or
-            ((payload[at + 3].toLong() and 0xFFL) shl 24)
-    }
-    // The GET readback (fw 41.17.6.0, three arm/readback captures 2026-08-26..28, #34/#1706): the
-    // epoch sits ONE byte further than in the SET mirror, because the readback carries a stored flag
-    // (0x00 = nothing stored, 0x01 = stored) the arm payload does not. The mirror-offset read of this
-    // shape returns the epoch's LOW THREE bytes shifted up a byte, plus the flag — wrong by roughly
-    // 256x and free to land anywhere in u32 range. In all three captures it landed on a 2045 date
-    // INSIDE the 2017..2100 plausibility window (an arm for 2026-08-26 read back as 2045-09-24), so
-    // the gate did not catch it and a MISMATCH was counted against a strap whose register is fine. So
-    // on this shape the mirror offsets are known-wrong and must NOT be tried: offset 2 decodes, or
-    // the payload falls to the raw-hex line.
-    if (payload.size == 11 && payload[0] == 0x01.toByte()) {
-        return u32le(2)?.takeIf { isPlausibleAlarmEpoch(it) }
-    }
-    if (payload.isNotEmpty() && payload[0] == 0x01.toByte()) {
-        u32le(1)?.takeIf { isPlausibleAlarmEpoch(it) }?.let { return it }
-    }
-    return u32le(0)?.takeIf { isPlausibleAlarmEpoch(it) }
-}
-
-/**
- * True when a GET_ALARM_TIME readback explicitly reports NO alarm stored — the epoch field decodes to
- * 0 in the same shapes [whoop4ArmedAlarmEpoch] reads (the 11-byte GET readback `[0x01][flag][u32=0]…`
- * first — the #34 field-report payload `01 00 00 00 00 00 00 00 04 00 20` is exactly this shape with
- * the stored flag 0x00 — then the SET-mirror `[0x01][u32=0]`, then a bare leading `u32=0`). This is
- * the strap's "nothing armed" sentinel, distinct from a genuinely unparseable
- * payload: an arm the strap silently dropped reads back as epoch 0, so labelling it "unrecognised" hid
- * the real signal (#34). Only consulted AFTER [whoop4ArmedAlarmEpoch] returns null. Twin of the Swift
- * `FrameRouter.readbackReportsNoAlarm`; pinned by `AlarmReadbackDecodeTest`.
- */
-internal fun whoop4ReadbackReportsNoAlarm(frame: ByteArray): Boolean {
-    val payload = whoop4CommandResponsePayload(frame) ?: return false
-    fun u32le(at: Int): Long? {
-        if (payload.size < at + 4) return null
-        return (payload[at].toLong() and 0xFFL) or
-            ((payload[at + 1].toLong() and 0xFFL) shl 8) or
-            ((payload[at + 2].toLong() and 0xFFL) shl 16) or
-            ((payload[at + 3].toLong() and 0xFFL) shl 24)
-    }
-    if (payload.size == 11 && payload[0] == 0x01.toByte()) {
-        return u32le(2)?.let { it == 0L } ?: false
-    }
-    if (payload.isNotEmpty() && payload[0] == 0x01.toByte()) {
-        return u32le(1)?.let { it == 0L } ?: false
-    }
-    return u32le(0)?.let { it == 0L } ?: false
-}
-
-/** Local wall-clock render for the readback log line ("EEE HH:mm zzz", the armStrapAlarm idiom on the
- *  Swift side) so the armed + strap-reports lines read as one sequence. */
-internal fun alarmReadbackLocalTime(epochSec: Long): String =
-    java.text.SimpleDateFormat("EEE HH:mm zzz", java.util.Locale.US)
-        .format(java.util.Date(epochSec * 1000L))

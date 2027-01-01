@@ -23,9 +23,13 @@ object SchmittHysteresisResolver {
     const val ESPRESSO_PROP_ENTER_MG: Double = 65.0
     const val ESPRESSO_PROP_EXIT_MG: Double = 45.0
 
-    const val LOW_CHARGE_ENTER_PCT: Double = 34.0
+    /**
+     * The core's bands of Recovery (Swift `RecoveryScorer.bandYellowFrom` and `bandGreenFrom`), and Kotlin's one copy of
+     * them, for where the goose and the pages run without the core: the lowest scores that print as 34 and as 67.
+     */
+    const val LOW_CHARGE_ENTER_PCT: Double = 33.5
     const val LOW_CHARGE_EXIT_PCT: Double = 36.0
-    const val GREEN_CHARGE_ENTER_PCT: Double = 67.0
+    const val GREEN_CHARGE_ENTER_PCT: Double = 66.5
     const val GREEN_CHARGE_EXIT_PCT: Double = 64.0
 
     const val MEAL_ENTER_MAX_SEC: Long = 3_600L // 60 min

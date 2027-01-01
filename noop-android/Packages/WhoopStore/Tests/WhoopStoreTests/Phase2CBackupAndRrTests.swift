@@ -64,7 +64,7 @@ final class Phase2CBackupAndRrTests: XCTestCase {
 
     func testRrIntervalsSkipsOuraCteForWhoopAndPreservesOuraSelection() async throws {
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: "w5", brand: "WHOOP", model: "WHOOP 5.0",
                                       peripheralId: "AA:00:00:00:00:05", sourceKind: .historyBLE,
                                       capabilities: [], status: .active, addedAt: 1, lastSeenAt: 1))
@@ -79,7 +79,7 @@ final class Phase2CBackupAndRrTests: XCTestCase {
             RRInterval(ts: ts + 3, rrMs: 900, srcChannel: .spo2Ibi),
         ]), deviceId: "w5", clock: .strapClockRaw)
 
-        let w5Policy = try await store.registryWriter.read { db in
+        let w5Policy = try await store.syncRead { db in
             try WhoopStore.rrReadPolicy(db: db, deviceId: "w5")
         }
         XCTAssertTrue(w5Policy.whoop5)
@@ -93,7 +93,7 @@ final class Phase2CBackupAndRrTests: XCTestCase {
         for i in 0..<2 { ouraRows.append(RRInterval(ts: ts + i, rrMs: 900 + i, srcChannel: .greenQuality)) }
         _ = try await store.insert(Streams(rr: ouraRows), deviceId: "oura", clock: .strapClockRaw)
 
-        let ouraPolicy = try await store.registryWriter.read { db in
+        let ouraPolicy = try await store.syncRead { db in
             try WhoopStore.rrReadPolicy(db: db, deviceId: "oura")
         }
         XCTAssertFalse(ouraPolicy.whoop5)
@@ -104,7 +104,7 @@ final class Phase2CBackupAndRrTests: XCTestCase {
     }
 
     func testV18AuxUnpackStrictMatchesRoundTripWithoutRepacking() {
-        let sample = V18AuxSample(ts: 42, hrQualityFlags: 1, opticalBaselineA: 120, opticalBaselineB: 340)
+        let sample = V18AuxSample(ts: 42, hrQualityFlags: 1, opticalBaselineA: 120, opticalBaselineB: 255)
         let blob = V18AuxCodec.pack(sample)
         XCTAssertEqual(V18AuxCodec.unpackStrict(blob, ts: 42), sample)
         XCTAssertEqual(V18AuxCodec.unpackStrict(Data(), ts: 42), V18AuxSample(ts: 42))

@@ -1,8 +1,8 @@
 package com.noop.core
 
-import com.noop.ui.JournalCatalogItem
-import com.noop.ui.JournalGroup
-import com.noop.ui.JournalKind
+import com.noop.domain.JournalCatalogItem
+import com.noop.domain.JournalGroup
+import com.noop.domain.JournalKind
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

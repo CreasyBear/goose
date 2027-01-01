@@ -1,12 +1,12 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.logicalDay
-import com.noop.ui.today.captureInstantSec
-import com.noop.ui.today.captureWindowSec
-import com.noop.ui.today.parseCaptureHmOrNull
-import com.noop.ui.today.resolveDefaultCaptureEpochSec
-import com.noop.ui.today.stepCaptureEpochSec
+import com.noop.domain.logicalDay
+import com.noop.biohack.captureInstantSec
+import com.noop.biohack.captureWindowSec
+import com.noop.ui.capture.CaptureTimeState
+import com.noop.ui.capture.parseCaptureTimeState
+import com.noop.ui.capture.resolveDefaultCaptureEpochSec
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate
@@ -15,6 +15,16 @@ import java.time.ZonedDateTime
 
 /** A log made in the small hours is stored at the real instant and filed under the logical day that started the evening before. */
 class CaptureLogicalDayTest {
+    /** A typed "HH:mm" on [date]'s page, as the capture sheet resolves it (the earlier instant of a repeated hour). */
+    private fun pickedEpochSec(hm: String, date: LocalDate, zone: java.time.ZoneId, logical: Boolean = true): Long? {
+        val window = captureWindowSec(date, zone, logical)
+        return when (val state = parseCaptureTimeState(hm, date, zone, logical)) {
+            is CaptureTimeState.Resolved -> state.instant.epochSecond.coerceIn(window)
+            is CaptureTimeState.Repeated -> state.earlierInstant.epochSecond.coerceIn(window)
+            else -> null
+        }
+    }
+
     private val sydney = ZoneId.of("Australia/Sydney")
     private val logicalPage = LocalDate.of(2027, 4, 3) // Sun 4 Apr 02:00 still shows Sat 3 Apr
     private fun at(h: Int, m: Int, day: Int = 4) = ZonedDateTime.of(2027, 4, day, h, m, 0, 0, sydney)
@@ -28,16 +38,9 @@ class CaptureLogicalDayTest {
 
     @Test
     fun aPickedEarlyHourOnTheLogicalDaysPage_meansTheMorningAfterThatEvening() {
-        assertEquals(at(2, 0).toEpochSecond(), parseCaptureHmOrNull("02:00", logicalPage, sydney))
-        assertEquals(at(2, 30).toEpochSecond(), parseCaptureHmOrNull("02:30", logicalPage, sydney))
-        assertEquals(at(22, 0, day = 3).toEpochSecond(), parseCaptureHmOrNull("22:00", logicalPage, sydney))
-    }
-
-    @Test
-    fun steppingBackFromTwoAm_staysInTheNight() {
-        val now = at(2, 0).toEpochSecond()
-        assertEquals(now - 900L, stepCaptureEpochSec(now, -900L, logicalPage, sydney))
-        assertEquals(now + 900L, stepCaptureEpochSec(now, 900L, logicalPage, sydney))
+        assertEquals(at(2, 0).toEpochSecond(), pickedEpochSec("02:00", logicalPage, sydney))
+        assertEquals(at(2, 30).toEpochSecond(), pickedEpochSec("02:30", logicalPage, sydney))
+        assertEquals(at(22, 0, day = 3).toEpochSecond(), pickedEpochSec("22:00", logicalPage, sydney))
     }
 
     @Test
@@ -49,8 +52,8 @@ class CaptureLogicalDayTest {
         assertEquals(ZonedDateTime.of(2027, 3, 21, 2, 0, 0, 0, sydney).toEpochSecond(), captureInstantSec(plain, java.time.LocalTime.of(2, 0), sydney))
         // The window's last second and the next second belong to different pages, by the app's own logicalDay.
         val night = captureWindowSec(logicalPage, sydney)
-        assertEquals(logicalPage, com.noop.ui.logicalDay(java.time.Instant.ofEpochSecond(night.last).atZone(sydney)))
-        assertEquals(logicalPage.plusDays(1), com.noop.ui.logicalDay(java.time.Instant.ofEpochSecond(night.last + 1).atZone(sydney)))
+        assertEquals(logicalPage, com.noop.domain.logicalDay(java.time.Instant.ofEpochSecond(night.last).atZone(sydney)))
+        assertEquals(logicalPage.plusDays(1), com.noop.domain.logicalDay(java.time.Instant.ofEpochSecond(night.last + 1).atZone(sydney)))
     }
 
     @Test
@@ -62,7 +65,7 @@ class CaptureLogicalDayTest {
 
     /** The page is whatever the app's own logicalDay says, so no date is hard-coded for the night under test. */
     private fun defaultOnPageOf(now: ZonedDateTime) =
-        resolveDefaultCaptureEpochSec(com.noop.ui.logicalDay(now), now.toInstant(), sydney)
+        resolveDefaultCaptureEpochSec(com.noop.domain.logicalDay(now), now.toInstant(), sydney)
 
     @Test
     fun everyHalfHourAcrossBothDaylightSavingNights_storesTheRealInstant() {
@@ -87,8 +90,6 @@ class CaptureLogicalDayTest {
     @Test
     fun editingAFoodEntryAt0200_staysOnItsCalendarDay() {
         val sun = LocalDate.of(2027, 4, 4)
-        assertEquals(at(2, 0).toEpochSecond(), parseCaptureHmOrNull("02:00", sun, sydney, logical = false))
-        val t = at(2, 0).toEpochSecond()
-        assertEquals(t - 900L, stepCaptureEpochSec(t, -900L, sun, sydney, logical = false))
+        assertEquals(at(2, 0).toEpochSecond(), pickedEpochSec("02:00", sun, sydney, logical = false))
     }
 }

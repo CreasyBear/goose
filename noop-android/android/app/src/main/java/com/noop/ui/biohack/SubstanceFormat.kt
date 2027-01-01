@@ -1,13 +1,14 @@
 package com.noop.ui.biohack
 
 import com.noop.biohack.DoseEvent
-import com.noop.biohack.pk.DoseQuantity
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkCurveResult
+import com.noop.domain.formatDayLabel
 import com.noop.ui.biohack.*
 import java.time.LocalDate
 import java.time.ZoneId
@@ -16,30 +17,19 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Family-safe canonical value formatter preserving `IU` (`ACTIVITY`), `mL` (`VOLUME`),
- * and `µg`/`mg`/`g` (`MASS`) without ever mislabeling custom non-mass kinetic compounds.
+ * A level or a level's threshold, given in the unit the core solves in (mg, mL or IU). It starts in [unit] and steps down
+ * when it is too small for it: `0.35 mg`, `4.2 µg`. Without `est.`, because a threshold is no estimate: a caller that
+ * prints a level says so beside it.
  */
-internal fun formatCanonicalForUnit(canonical: Double, unit: DoseUnit): String {
-    val safe = canonical.coerceAtLeast(0.0)
-    return DoseQuantity(safe / unit.toCanonicalFactor, unit).formatCompact()
-}
+internal fun formatCanonicalForUnit(canonical: Double, unit: DoseUnit): String =
+    GooseFormatter.level(canonical / unit.toCanonicalFactor, unit, estimated = false).text
 
-/**
- * Formats an estimated overlay concentration/load at glossary CI resolution via
- * [com.noop.ui.glossary.GooseGlossary.formatRoundedEstimate], keeping ASCII spacing
- * around [unit] for readout compatibility.
- */
-internal fun formatOverlayGlossaryValue(canonical: Double, unit: DoseUnit): String {
-    val displayAmount = canonical.coerceAtLeast(0.0) / unit.toCanonicalFactor
-    val rounded = com.noop.ui.glossary.GooseGlossary.formatRoundedEstimate(displayAmount, unit.symbol)
-    return rounded.removeSuffix(" est.").replace('\u00A0', ' ')
-}
+/** `21:07` */
+internal fun formatEpochHm(epochSec: Long, zone: ZoneId): String = GooseFormatter.time(epochSec, zone)
 
-internal fun formatEpochHm(epochSec: Long, zone: ZoneId): String =
-    ModelClock.formats.time(epochSec, zone)
-
+/** `Tue 22 Dec`, or the text itself when it is not a date. */
 internal fun formatDayShort(dayIso: String): String = try {
-    ModelClock.formats.dayMonth(LocalDate.parse(dayIso))
+    formatDayLabel(LocalDate.parse(dayIso))
 } catch (_: Exception) {
     dayIso
 }
@@ -66,15 +56,9 @@ internal fun formatPeakTimingSummary(spec: PkCompoundSpec): String = when (val m
     is KineticModel.PhaseEnvelope -> "Total ${formatCompactHours(m.totalMinMin / 60.0)}–${formatCompactHours(m.totalMaxMin / 60.0)}"
 }
 
-internal fun formatCompactHours(hours: Double): String {
-    if (!hours.isFinite() || hours < 0.0) return "—"
-    return when {
-        hours >= 24.0 && abs(hours % 24.0) < 0.01 -> "${(hours / 24.0).roundToInt()}d (${hours.roundToInt()}h)"
-        hours >= 10.0 -> "${String.format(Locale.US, "%.0f", hours)}h"
-        abs(hours - hours.roundToInt()) < 0.05 -> "${hours.roundToInt()}h"
-        else -> "${String.format(Locale.US, "%.2f", hours).trimEnd('0').trimEnd('.')}h"
-    }
-}
+/** `5.5 h`, `7 days`. Some of these are the start of a window and not a half-life, so 0 is a value here: `0 min`. */
+internal fun formatCompactHours(hours: Double): String =
+    (if (hours == 0.0) GooseFormatter.duration(0.0) else GooseFormatter.halfLife(hours)).text
 
 /** Formats ethanol BAC strictly to 2 decimal places (`0.04`) so it never mimics a 3-decimal breathalyzer. */
 internal fun formatBac2Dec(bacGdL: Double): String {
@@ -82,14 +66,18 @@ internal fun formatBac2Dec(bacGdL: Double): String {
     return String.format(Locale.US, "%.2f", bacGdL.coerceAtLeast(0.0))
 }
 
-/** Formats ethanol BAC population range to 2 decimal places (`0.04–0.05 g/dL` or `0.04 g/dL`). */
-internal fun formatBacRange2Dec(lowGdL: Double, nominalGdL: Double, highGdL: Double): String {
-    val lo = formatBac2Dec(minOf(lowGdL, nominalGdL, highGdL))
-    val hi = formatBac2Dec(maxOf(lowGdL, nominalGdL, highGdL))
-    return if (lo == hi) "$lo g/dL" else "$lo–$hi g/dL"
+/**
+ * A range of blood alcohol: `0.016 to 0.031 g/dL`, or `0.016 g/dL` when both ends read the same. With [estimated] it ends in
+ * `est.`; the callers on pages not moved yet do not ask for it. The formatter has no range for blood alcohol, which has no
+ * smaller unit, so the lower end's number can stand before the higher end's readout.
+ */
+internal fun formatBacRange2Dec(lowGdL: Double, nominalGdL: Double, highGdL: Double, estimated: Boolean = false): String {
+    val low = GooseFormatter.bloodAlcohol(minOf(lowGdL, nominalGdL, highGdL), estimated)
+    val high = GooseFormatter.bloodAlcohol(maxOf(lowGdL, nominalGdL, highGdL), estimated)
+    return if (low == high) high.text else "${low.parts[0].number} to ${high.text}"
 }
 
-/** Formats a population mass/activity/volume range (`42–88 mg` or `64 mg` when collapsed/equal). */
+/** The range of a level, given in the unit the core solves in: `42 to 88 mg`, or `64 mg` when it has no width. The lines that hold it say `est.` */
 internal fun formatRangeForUnit(
     lowCanonical: Double,
     nominalCanonical: Double,
@@ -98,15 +86,14 @@ internal fun formatRangeForUnit(
     isCollapsed: Boolean = false,
 ): String {
     if (isCollapsed) return formatCanonicalForUnit(nominalCanonical, unit)
-    val loCanon = minOf(lowCanonical, nominalCanonical, highCanonical).coerceAtLeast(0.0)
-    val hiCanon = maxOf(lowCanonical, nominalCanonical, highCanonical).coerceAtLeast(0.0)
-    val displayUnit = resolvePreferredDisplayUnit(unit, hiCanon)
-    val factor = displayUnit.toCanonicalFactor
-    val loVal = formatTrimmedPlotNumber(loCanon / factor)
-    val hiVal = formatTrimmedPlotNumber(hiCanon / factor)
-    return if (loVal == hiVal) "$loVal ${displayUnit.symbol}" else "$loVal–$hiVal ${displayUnit.symbol}"
+    val low = minOf(lowCanonical, nominalCanonical, highCanonical)
+    val high = maxOf(lowCanonical, nominalCanonical, highCanonical)
+    val highText = formatCanonicalForUnit(high, unit)
+    if (formatCanonicalForUnit(low, unit) == highText) return highText
+    return GooseFormatter.levelRange(low / unit.toCanonicalFactor, high / unit.toCanonicalFactor, unit, estimated = false).text
 }
 
+/** What is left at bedtime: `83 mg est.`, then its range unless that says the same. */
 internal fun pkBedtimeFigure(
     lowCanonical: Double,
     nominalCanonical: Double,
@@ -114,13 +101,9 @@ internal fun pkBedtimeFigure(
     unit: DoseUnit,
     isCollapsed: Boolean = false,
 ): PkBedtimeFigure {
-    val hiCanon = maxOf(lowCanonical, nominalCanonical, highCanonical).coerceAtLeast(0.0)
-    val displayUnit = resolvePreferredDisplayUnit(unit, hiCanon)
-    val factor = displayUnit.toCanonicalFactor
-    val nominal = com.noop.ui.glossary.GooseGlossary.formatRoundedEstimate(nominalCanonical / factor, displayUnit.symbol)
-    val nominalPlain = "${formatTrimmedPlotNumber(nominalCanonical / factor)} ${displayUnit.symbol}"
+    val nominal = GooseFormatter.level(nominalCanonical / unit.toCanonicalFactor, unit).text
     val range = formatRangeForUnit(lowCanonical, nominalCanonical, highCanonical, unit, isCollapsed)
-    return PkBedtimeFigure(nominal, range.takeIf { !isCollapsed && it != nominalPlain })
+    return PkBedtimeFigure(nominal, range.takeIf { !isCollapsed && it != formatCanonicalForUnit(nominalCanonical, unit) })
 }
 
 internal fun formatTrimmedPlotNumber(value: Double): String {
@@ -147,26 +130,32 @@ internal fun formatConsumerCompoundName(compoundId: String, rawName: String): St
  */
 internal fun formatPkChipLabel(compoundId: String, rawName: String): String =
     when (compoundId.trim().lowercase(Locale.US)) {
-        PkCompoundCatalog.SEMAGLUTIDE_SC.id -> "Semaglutide"
-        PkCompoundCatalog.SEMAGLUTIDE_ORAL.id -> "Semaglutide oral"
-        PkCompoundCatalog.TIRZEPATIDE_SC.id -> "Tirzepatide"
-        PkCompoundCatalog.LIRAGLUTIDE_SC.id -> "Liraglutide"
-        PkCompoundCatalog.MELATONIN_IR.id -> "Melatonin IR"
-        PkCompoundCatalog.MELATONIN_ER.id -> "Melatonin ER"
-        PkCompoundCatalog.MAGNESIUM_GLYCINATE.id -> "Mg Glycinate"
-        PkCompoundCatalog.MAGNESIUM_L_THREONATE.id -> "Mg Threonate"
-        PkCompoundCatalog.ETHANOL.id -> "Alcohol"
+        ClinicalCatalog.SEMAGLUTIDE_SC.id -> "Semaglutide"
+        ClinicalCatalog.SEMAGLUTIDE_ORAL.id -> "Semaglutide oral"
+        ClinicalCatalog.TIRZEPATIDE_SC.id -> "Tirzepatide"
+        ClinicalCatalog.LIRAGLUTIDE_SC.id -> "Liraglutide"
+        ClinicalCatalog.MELATONIN_IR.id -> "Melatonin IR"
+        ClinicalCatalog.MELATONIN_ER.id -> "Melatonin ER"
+        ClinicalCatalog.MAGNESIUM_GLYCINATE.id -> "Mg Glycinate"
+        ClinicalCatalog.MAGNESIUM_L_THREONATE.id -> "Mg Threonate"
+        ClinicalCatalog.ETHANOL.id -> "Alcohol"
         else -> formatConsumerCompoundName(compoundId, rawName)
     }
 
 internal fun formatPkChipLabel(spec: PkCompoundSpec): String = formatPkChipLabel(spec.id, spec.name)
 
 /**
- * Human-first consumer dose title (Rule #4):
- * - Alcohol with beverage note (e.g. `2× Craft IPA`): `"Alcohol · 2× Craft IPA (28 g)"`
- * - Alcohol without note: `"Alcohol · 28 g"`
- * - Other compounds: `"Caffeine · 110 mg"` or `"Caffeine · unrecorded"`
+ * A dose with its compound: `28 g Alcohol, 2× Craft IPA`, `110 mg Caffeine`, or `Caffeine, amount not recorded`.
  */
+/** When a dose was taken, on the clock it was logged on: `21:00`, or `21:00 local time` when that is not the clock [here]. */
+@Suppress("UNUSED_PARAMETER")
+internal fun formatDoseClock(dose: DoseEvent, here: java.time.ZoneId, dates: com.noop.ui.designsystem.GooseDateFormats): String =
+    GooseFormatter.doseTime(dose.takenAtEpochSec, here, dose.utcOffsetSeconds)
+
+/** The 04:00 day a dose belongs to, where it was taken. Travel does not move a dose to another day. */
+internal fun doseDay(dose: DoseEvent, here: java.time.ZoneId): java.time.LocalDate =
+    com.noop.biohack.logicalDay(java.time.Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(dose.captureZoneOr(here)))
+
 internal fun formatConsumerDoseTitle(dose: DoseEvent, spec: PkCompoundSpec? = null, nonBreakingUnit: Boolean = false): String =
     com.noop.ui.glossary.GooseGlossary.formatDoseTitle(dose, spec, nonBreakingUnit = nonBreakingUnit)
 
@@ -197,46 +186,19 @@ internal fun formatRelativeOffsetLabel(takenAtEpochSec: Long, noteEpochSec: Long
     }
 }
 
-/** Formats duration in minutes cleanly (`1h 45m`, `45m`, `3h`). */
-internal fun formatMealGapDuration(minutes: Long): String {
-    val safe = minutes.coerceAtLeast(0L)
-    val h = safe / 60L
-    val m = safe % 60L
-    return when {
-        h == 0L -> "${m}m"
-        m == 0L -> "${h}h"
-        else -> "${h}h ${m}m"
-    }
-}
+/** `1h 45m`, `45 min`, `3h` */
+internal fun formatMealGapDuration(minutes: Long): String = GooseFormatter.duration(minutes.coerceAtLeast(0L).toDouble()).text
 
 /**
  * Formats the active compound peak summary on `GoosePkScreen` 24H tab (H1):
  * - `PhaseEnvelope` (`dose.wiki CC0`): NEVER displays `mg`; renders `"Peak phase (100% rel.)"`.
- * - `Ethanol`: 2-decimal `"0.04 g/dL peak"`.
- * - Systemic: `"120 mg peak"`.
+ * - Alcohol: `Peak 0.029 g/dL est.`
+ * - An amount: `Peak 120 mg est.`
  */
 internal fun formatActiveCompoundPeakSummary(series: Pk24hTraceSeries): String = when {
     series.isPhaseEnvelope -> "Peak phase (${series.peakDisplayValue.roundToInt().coerceIn(0, 100)}% rel.)"
-    series.isEthanol -> "${formatBac2Dec(series.peakDisplayValue)} g/dL peak"
-    else -> {
-        val unitLbl = series.displayUnit?.symbol ?: "mg"
-        "${formatPlotYTick(series.peakDisplayValue, unitLbl)} $unitLbl peak"
-    }
-}
-
-/**
- * Formats the 24H rest-state single-series header line without double-percent (`100% %`) on PhaseEnvelope (L2).
- */
-internal fun format24hRestPeakLine(series: Pk24hTraceSeries, yAxisUnitLabel: String): String = when {
-    series.isPhaseEnvelope ->
-        "${series.compoundName} · ${series.peakDisplayValue.roundToInt().coerceIn(0, 100)}% peak intensity"
-    series.isEthanol ->
-        "${series.compoundName} · ${formatBac2Dec(series.peakDisplayValue)} g/dL peak"
-    else -> {
-        val peakTxt = "${formatPlotYTick(series.peakDisplayValue, yAxisUnitLabel)} $yAxisUnitLabel peak"
-        val overrideTag = if (series.isUserOverride) " · Personal override" else ""
-        "${series.compoundName} · $peakTxt$overrideTag"
-    }
+    series.isEthanol -> "Peak ${GooseFormatter.bloodAlcohol(series.peakDisplayValue).text}"
+    else -> "Peak ${GooseFormatter.level(series.peakDisplayValue, series.displayUnit ?: DoseUnit.MG).text}"
 }
 
 internal fun formatPlotYTick(value: Double, unitLabel: String): String {

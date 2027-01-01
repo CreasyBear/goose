@@ -1,15 +1,19 @@
 package com.noop.ui.trends
 
-import com.noop.core.CoreRead
+import com.noop.data.CoreReadPoint
+import com.noop.readmodel.MetricId
+import com.noop.ui.glossary.GooseSourceLabel
+import com.noop.domain.ChartMarkStyle
+import com.noop.domain.DomainPolicy
+import com.noop.domain.GooseLogic
+
+import com.noop.data.CoreReadMetric
 import com.noop.ui.glossary.GooseGlossary
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
-import com.noop.ui.UnitFormatter
-import com.noop.ui.designsystem.GooseChartColorRole
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.goose.ChartMarkStyle
-import com.noop.ui.goose.DomainPolicy
-import com.noop.ui.GooseLogic
+import com.noop.domain.UnitFormatter
+import com.noop.domain.GooseChartColorRole
+import com.noop.domain.GooseChartRange
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -28,7 +32,7 @@ enum class GooseMetricGroup(val label: String) {
 }
 
 enum class GooseMetricKey(
-    val wireKey: String,
+    val id: MetricId,
     val title: String,
     val shortLabel: String,
     val group: GooseMetricGroup,
@@ -36,7 +40,7 @@ enum class GooseMetricKey(
     val decimals: Int,
     val lowerIsBetter: Boolean,
     val colorRole: GooseChartColorRole,
-    val coreReadMetric: CoreRead.Metric? = null,
+    val coreReadMetric: CoreReadMetric? = null,
     val catalogKey: String? = null,
     val legalBounds: Pair<Double, Double>? = null,
     val minPadding: Double = 2.0,
@@ -44,97 +48,99 @@ enum class GooseMetricKey(
     val isPercentagePoints: Boolean = false,
 ) {
     Charge(
-        "charge", GooseGlossary.RECOVERY, GooseGlossary.RECOVERY, GooseMetricGroup.RECOVERY, "%", 0, false,
-        GooseChartColorRole.RECOVERY, CoreRead.Metric.Charge, "recovery", 0.0 to 100.0, 5.0, isPercentagePoints = true,
+        MetricId.Charge, GooseGlossary.RECOVERY, GooseGlossary.RECOVERY, GooseMetricGroup.RECOVERY, "%", 0, false,
+        GooseChartColorRole.RECOVERY, CoreReadMetric.Charge, "recovery", 0.0 to 100.0, 5.0, isPercentagePoints = true,
     ),
     Hrv(
-        "hrv", GooseGlossary.HRV, GooseGlossary.HRV_SHORT, GooseMetricGroup.RECOVERY, "ms", 0, false,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.Hrv, "hrv", 5.0 to 250.0, 5.0,
+        MetricId.Hrv, GooseGlossary.HRV, GooseGlossary.HRV_SHORT, GooseMetricGroup.RECOVERY, "ms", 0, false,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.Hrv, "hrv", 5.0 to 250.0, 5.0,
     ),
     RestingHr(
-        "rhr", GooseGlossary.RESTING_HR, GooseGlossary.RESTING_HR_SHORT, GooseMetricGroup.RECOVERY, "bpm", 0, true,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.RestingHr, "rhr", 30.0 to 120.0, 2.0,
+        MetricId.RestingHr, GooseGlossary.RESTING_HR, GooseGlossary.RESTING_HR_SHORT, GooseMetricGroup.RECOVERY, "bpm", 0, true,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.RestingHr, "rhr", 30.0 to 120.0, 2.0,
     ),
     SleepMinutes(
-        "sleepMinutes", GooseGlossary.SLEEP_ASLEEP, "Duration", GooseMetricGroup.SLEEP, "min", 0, false,
-        GooseChartColorRole.SLEEP, CoreRead.Metric.SleepMinutes, "sleep_total_min", 0.0 to 960.0, 30.0,
+        MetricId.SleepMinutes, GooseGlossary.SLEEP_ASLEEP, "Duration", GooseMetricGroup.SLEEP, "min", 0, false,
+        GooseChartColorRole.SLEEP, CoreReadMetric.SleepMinutes, "sleep_total_min", 0.0 to 960.0, 30.0,
     ),
     SleepEfficiency(
-        "sleepEfficiency", "Sleep efficiency", GooseGlossary.SLEEP_EFFICIENCY, GooseMetricGroup.SLEEP, "%", 0, false,
+        MetricId.SleepEfficiency, "Sleep efficiency", GooseGlossary.SLEEP_EFFICIENCY, GooseMetricGroup.SLEEP, "%", 0, false,
         GooseChartColorRole.SLEEP, null, "sleep_efficiency", 0.0 to 100.0, 5.0, isPercentagePoints = true,
     ),
     DeepMinutes(
-        "deepMinutes", "Deep sleep", GooseGlossary.STAGE_DEEP, GooseMetricGroup.SLEEP, "min", 0, false,
+        MetricId.DeepMinutes, "Deep sleep", GooseGlossary.STAGE_DEEP, GooseMetricGroup.SLEEP, "min", 0, false,
         GooseChartColorRole.DEEP, legalBounds = 0.0 to 360.0, minPadding = 15.0,
     ),
     RemMinutes(
-        "remMinutes", "REM sleep", GooseGlossary.STAGE_REM, GooseMetricGroup.SLEEP, "min", 0, false,
+        MetricId.RemMinutes, "REM sleep", GooseGlossary.STAGE_REM, GooseMetricGroup.SLEEP, "min", 0, false,
         GooseChartColorRole.REM, legalBounds = 0.0 to 360.0, minPadding = 15.0,
     ),
     LightMinutes(
-        "lightMinutes", "Light sleep", GooseGlossary.STAGE_LIGHT, GooseMetricGroup.SLEEP, "min", 0, false,
+        MetricId.LightMinutes, "Light sleep", GooseGlossary.STAGE_LIGHT, GooseMetricGroup.SLEEP, "min", 0, false,
         GooseChartColorRole.LIGHT, legalBounds = 0.0 to 600.0, minPadding = 20.0,
     ),
     SleepDebt(
-        "sleepDebt", GooseGlossary.SLEEP_DEBT, GooseGlossary.SLEEP_DEBT_SHORT, GooseMetricGroup.SLEEP, "min", 0, false,
+        MetricId.SleepDebt, GooseGlossary.SLEEP_DEBT, GooseGlossary.SLEEP_DEBT_SHORT, GooseMetricGroup.SLEEP, "min", 0, false,
         GooseChartColorRole.SLEEP, legalBounds = -360.0 to 360.0, minPadding = 20.0, maxRangeDays = 30L,
     ),
     Sri(
-        "sri", GooseGlossary.SLEEP_CONSISTENCY, GooseGlossary.SLEEP_CONSISTENCY_SHORT, GooseMetricGroup.SLEEP, "", 0, false,
+        MetricId.Sri, GooseGlossary.SLEEP_CONSISTENCY, GooseGlossary.SLEEP_CONSISTENCY_SHORT, GooseMetricGroup.SLEEP, "", 0, false,
         GooseChartColorRole.SLEEP, legalBounds = 0.0 to 100.0, minPadding = 5.0, maxRangeDays = 30L,
     ),
     Midsleep(
-        "midsleep", "Midsleep time", "Midsleep", GooseMetricGroup.SLEEP, "clock", 0, false,
+        MetricId.Midsleep, "Midsleep time", "Midsleep", GooseMetricGroup.SLEEP, "clock", 0, false,
         GooseChartColorRole.SLEEP, minPadding = 30.0,
     ),
     Strain(
-        "strain", GooseGlossary.STRAIN, GooseGlossary.STRAIN, GooseMetricGroup.LOAD, "", 1, false,
-        GooseChartColorRole.STRAIN, CoreRead.Metric.Effort, "strain", 0.0 to 21.0, 1.5,
+        MetricId.Strain, GooseGlossary.STRAIN, GooseGlossary.STRAIN, GooseMetricGroup.LOAD, "", 1, false,
+        GooseChartColorRole.STRAIN, CoreReadMetric.Effort, "strain", 0.0 to 21.0, 1.5,
     ),
     Steps(
-        "steps", GooseGlossary.STEPS, GooseGlossary.STEPS_SHORT, GooseMetricGroup.LOAD, "steps", 0, false,
-        GooseChartColorRole.STRAIN, CoreRead.Metric.Steps,
+        MetricId.Steps, GooseGlossary.STEPS, GooseGlossary.STEPS_SHORT, GooseMetricGroup.LOAD, "steps", 0, false,
+        GooseChartColorRole.STRAIN, CoreReadMetric.Steps,
     ),
     CaloriesBurned(
-        "caloriesBurned", GooseGlossary.CALORIES, GooseGlossary.CALORIES_SHORT, GooseMetricGroup.LOAD, "kcal", 0, false,
+        MetricId.CaloriesBurned, GooseGlossary.CALORIES, GooseGlossary.CALORIES_SHORT, GooseMetricGroup.LOAD, "kcal", 0, false,
         GooseChartColorRole.STRAIN,
     ),
     ActiveMinutes(
-        "activeMinutes", "Active time", "Active", GooseMetricGroup.LOAD, "min", 0, false,
+        MetricId.ActiveMinutes, "Active time", "Active", GooseMetricGroup.LOAD, "min", 0, false,
         GooseChartColorRole.STRAIN, maxRangeDays = 30L,
     ),
     Distance(
-        "distance", "Workout distance", GooseGlossary.DISTANCE_SHORT, GooseMetricGroup.LOAD, "km", 1, false,
+        MetricId.Distance, "Workout distance", GooseGlossary.DISTANCE_SHORT, GooseMetricGroup.LOAD, "km", 1, false,
         GooseChartColorRole.STRAIN,
     ),
     WorkoutMinutes(
-        "workoutMinutes", "Workout time", "Workouts", GooseMetricGroup.LOAD, "min", 0, false,
+        MetricId.WorkoutMinutes, "Workout time", "Workouts", GooseMetricGroup.LOAD, "min", 0, false,
         GooseChartColorRole.STRAIN,
     ),
     PeakStrain(
-        "peakStrain", "Peak workout strain", "Peak", GooseMetricGroup.LOAD, "", 1, false,
+        MetricId.PeakStrain, "Peak workout strain", "Peak", GooseMetricGroup.LOAD, "", 1, false,
         GooseChartColorRole.STRAIN, legalBounds = 0.0 to 21.0,
     ),
     Weight(
-        "weight", "Weight", "Weight", GooseMetricGroup.VITALS, "kg", 1, false,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.Weight,
+        MetricId.Weight, "Weight", "Weight", GooseMetricGroup.VITALS, "kg", 1, false,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.Weight,
     ),
     Stress(
-        "stress", GooseGlossary.DAYTIME_STRESS, GooseGlossary.DAYTIME_STRESS_SHORT, GooseMetricGroup.LOAD, "/ 3.0", 1, true,
+        MetricId.Stress, GooseGlossary.DAYTIME_STRESS, GooseGlossary.DAYTIME_STRESS_SHORT, GooseMetricGroup.LOAD, "/ 3.0", 1, true,
         GooseChartColorRole.STRAIN, legalBounds = 0.0 to 3.0, minPadding = 0.3, maxRangeDays = 30L,
     ),
     SkinTemp(
-        "skinTemp", GooseGlossary.SKIN_TEMP, GooseGlossary.SKIN_TEMP_SHORT, GooseMetricGroup.VITALS, "°C", 1, false,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.SkinTemp, "skin_temp", -8.0 to 42.0, 0.3,
+        MetricId.SkinTemp, GooseGlossary.SKIN_TEMP, GooseGlossary.SKIN_TEMP_SHORT, GooseMetricGroup.VITALS, "°C", 1, false,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.SkinTemp, "skin_temp", -8.0 to 42.0, 0.3,
     ),
     RespRate(
-        "respRate", GooseGlossary.RESPIRATORY_RATE, GooseGlossary.RESPIRATORY_RATE_SHORT, GooseMetricGroup.VITALS, GooseGlossary.BREATHS_PER_MIN_UNIT, 1, true,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.RespRate, "resp_rate", 4.0 to 40.0, 0.5,
+        MetricId.RespRate, GooseGlossary.RESPIRATORY_RATE, GooseGlossary.RESPIRATORY_RATE_SHORT, GooseMetricGroup.VITALS, GooseGlossary.BREATHS_PER_MIN_UNIT, 1, true,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.RespRate, "resp_rate", 4.0 to 40.0, 0.5,
     ),
     SpO2(
-        "spo2", GooseGlossary.SPO2, GooseGlossary.SPO2_SHORT, GooseMetricGroup.VITALS, "%", 0, false,
-        GooseChartColorRole.PRIMARY, CoreRead.Metric.Spo2, "spo2", 70.0 to 100.0, 2.0,
+        MetricId.SpO2, GooseGlossary.SPO2, GooseGlossary.SPO2_SHORT, GooseMetricGroup.VITALS, "%", 0, false,
+        GooseChartColorRole.PRIMARY, CoreReadMetric.Spo2, "spo2", 70.0 to 100.0, 2.0,
     );
+
+    val wireKey: String get() = id.wireKey
 
     /** The caps label above a chart of this metric: its name, never a pipeline tag. */
     val kicker: String get() = title
@@ -148,14 +154,14 @@ enum class GooseMetricKey(
 
     fun markStyleFor(range: GooseChartRange): ChartMarkStyle = when (this) {
         Charge, SleepMinutes, DeepMinutes, RemMinutes, LightMinutes, Strain, Steps, CaloriesBurned, ActiveMinutes, Distance, WorkoutMinutes, PeakStrain -> when (range) {
-            GooseChartRange.D7, GooseChartRange.D14, GooseChartRange.D30 -> ChartMarkStyle.BAR
+            GooseChartRange.D7, GooseChartRange.D14, GooseChartRange.D21, GooseChartRange.D30 -> ChartMarkStyle.BAR
             GooseChartRange.D90 -> ChartMarkStyle.LINE
             GooseChartRange.Y1, GooseChartRange.ALL -> ChartMarkStyle.BAR
         }
         SleepDebt -> ChartMarkStyle.SIGNED_BAR
         Midsleep -> ChartMarkStyle.DOTS
         Hrv, RestingHr, SleepEfficiency, Sri, Stress, SkinTemp, RespRate, SpO2, Weight -> when (range) {
-            GooseChartRange.D7, GooseChartRange.D14, GooseChartRange.D30 -> ChartMarkStyle.LINE_WITH_DOTS
+            GooseChartRange.D7, GooseChartRange.D14, GooseChartRange.D21, GooseChartRange.D30 -> ChartMarkStyle.LINE_WITH_DOTS
             else -> ChartMarkStyle.LINE
         }
     }
@@ -260,7 +266,9 @@ enum class GooseMetricKey(
             unit == "%" -> "%"
             else -> " ${displayUnit(system, temp)}"
         }
-        val shownDelta = displayMagnitude(delta, system, temp)
+        val shownDelta = if (this == SkinTemp && temp == TemperatureUnit.FAHRENHEIT) {
+            UnitFormatter.celsiusDeltaToFahrenheit(delta)
+        } else displayMagnitude(delta, system, temp)
         val mag = abs(shownDelta)
         if (mag < threshold) return "±0$suffix"
         val sign = if (shownDelta > 0) "+" else "−"
@@ -269,6 +277,8 @@ enum class GooseMetricKey(
     }
 
     companion object {
+        private val byMetricId: Map<MetricId, GooseMetricKey> = entries.associateBy { it.id }
+
         val trendsSwitcherMetrics: List<GooseMetricKey> = listOf(
             Charge, Hrv, RestingHr,
             SleepMinutes, SleepEfficiency, DeepMinutes, RemMinutes, SleepDebt, Sri,
@@ -276,12 +286,12 @@ enum class GooseMetricKey(
             SkinTemp, RespRate, SpO2,
         )
 
+        fun fromId(id: MetricId): GooseMetricKey = byMetricId.getValue(id)
+
         fun fromWire(key: String): GooseMetricKey =
-            entries.firstOrNull {
-                it.wireKey.equals(key, ignoreCase = true) ||
-                    it.name.equals(key, ignoreCase = true) ||
-                    it.catalogKey.equals(key, ignoreCase = true)
-            } ?: Charge
+            MetricId.fromWireOrNull(key)?.let(::fromId)
+                ?: entries.firstOrNull { it.catalogKey.equals(key, ignoreCase = true) }
+                ?: Charge
 
         fun fromVitalKey(vitalKey: String): GooseMetricKey = when (vitalKey.trim().lowercase(Locale.US)) {
             "hrv" -> Hrv
@@ -317,7 +327,19 @@ enum class GooseMetricKey(
         fun formatClockMinutes(minutes: Double): String {
             val rounded = minutes.roundToInt()
             val wrapped = ((rounded % 1440) + 1440) % 1440
-            return String.format(Locale.US, "%02d:%02d", wrapped / 60, wrapped % 60)
+            return com.noop.domain.GooseClockText.of(wrapped / 60, wrapped % 60)
         }
     }
 }
+
+/** Maps a pure `:readmodel` [MetricId] back to its `:app` catalog presentation entry. */
+fun MetricId.toMetricKey(): GooseMetricKey = GooseMetricKey.fromId(this)
+
+/** What an unfinished day of this metric says: strain and steps are still being counted, a night is still settling. */
+internal val GooseMetricKey.openWord: String
+    get() = if (this == GooseMetricKey.Strain || this == GooseMetricKey.Steps || this == GooseMetricKey.Stress) "So far" else "Settling"
+
+/** What stands beside [point]: that its day is not finished, and where its score comes from. */
+internal fun GooseMetricKey.dayNote(point: CoreReadPoint): String? =
+    listOfNotNull(openWord.takeIf { point.isOpen }, GooseSourceLabel.scoreSource(point.source, point.alsoFrom, point.device, beingWorkedOut = point.isBeingWorkedOut))
+        .joinToString(" \u00B7 ").ifEmpty { null }

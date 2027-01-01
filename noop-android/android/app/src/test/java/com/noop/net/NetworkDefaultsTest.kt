@@ -11,16 +11,10 @@ import androidx.work.impl.WorkDatabase
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.impl.constraints.trackers.Trackers
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
-import com.noop.ai.AiKeyStore
-import com.noop.core.CoreExerciseMedia
-import com.noop.core.CoreExerciseProvider
-import com.noop.core.CoreHevyImport
 import com.noop.data.SecurePrefs
 import com.noop.push.SelfHostedPushScheduler
 import com.noop.push.SelfHostedPushSettings
-import com.noop.ui.BackupSync
-import com.noop.ui.CoachBriefScheduler
-import com.noop.ui.CoachBriefSettings
+import com.noop.data.BackupSync
 import com.noop.prefs.NoopPrefs
 import com.noop.update.UpdateWatch
 import java.io.IOException
@@ -102,26 +96,18 @@ class NetworkDefaultsTest {
         val c = ctx()
         NoopPrefs.migrateCoachEnabledDefault(c)
         assertFalse("AI coach", NoopPrefs.coachEnabled(c))
-        assertFalse("AI coach brief", CoachBriefSettings.from(c).enabled)
-        assertFalse("AI data consent", AiKeyStore.readConsent(c))
-        assertFalse("AI key", AiKeyStore.hasKey(c))
         assertFalse("coach signals", NoopPrefs.coachSignals(c))
         val push = SelfHostedPushSettings.from(c)
         assertFalse("push", push.snapshot().enabled)
         assertNull("push endpoint", push.enabledEndpoint())
         assertFalse("push token", push.snapshot().hasToken)
-        assertFalse("Hevy", CoreHevyImport.connected(c))
-        assertNull("Hevy key", CoreHevyImport.apiKey(c))
-        assertTrue("exercise media download", CoreExerciseMedia.downloadId(c) <= 0)
         assertFalse("update check", UpdateWatch.isEnabled(c))
-        assertFalse("ExerciseDB provider key", CoreExerciseProvider.hasKey(c))
     }
 
     @Test
     fun `simulated app start makes no network call and schedules no network work`() {
         val c = ctx()
         NoopPrefs.migrateCoachEnabledDefault(c)
-        CoachBriefScheduler.reschedule(c)
         SelfHostedPushScheduler.enqueueLaunchCatchUp(c)
         BackupSync.reschedule(c)
         assertTrue("connections: $calls", calls.isEmpty())

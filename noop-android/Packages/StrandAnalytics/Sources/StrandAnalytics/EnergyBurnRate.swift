@@ -28,18 +28,18 @@ public enum EnergyBurnRate {
 
     // MARK: - Inputs
 
-    /// One measured slice of a day — a stored energy bucket, placed by seconds from local midnight.
+    /// One measured slice of a day — a stored energy bucket, placed by seconds from the beginning of the day.
     ///
     /// `basalKcal` travels with the slice rather than being modelled here because the bucket model
     /// already decided how much of that window was resting; recomputing it from a BMR would be a
     /// second opinion on a question already answered, and the two would drift.
-    public struct Slice: Equatable, Sendable {
-        public let startSeconds: Double
-        public let durationSeconds: Double
-        public let basalKcal: Double
-        public let activeKcal: Double
+    package struct Slice: Equatable, Sendable {
+        package let startSeconds: Double
+        package let durationSeconds: Double
+        package let basalKcal: Double
+        package let activeKcal: Double
 
-        public init(startSeconds: Double, durationSeconds: Double,
+        package init(startSeconds: Double, durationSeconds: Double,
                     basalKcal: Double, activeKcal: Double) {
             self.startSeconds = startSeconds
             self.durationSeconds = durationSeconds
@@ -48,28 +48,28 @@ public enum EnergyBurnRate {
         }
     }
 
-    /// One past day's active energy in 24 local hours — what `whoopEnergyHourly` stores.
-    public struct DayHours: Equatable, Sendable {
-        public let day: String
-        /// 24 entries, hour 0...23, active kcal only. A day with any other count is dropped rather
+    /// One past day's active energy in its 24 hours — what `whoopEnergyHourly` stores, from the hour the day begins with.
+    package struct DayHours: Equatable, Sendable {
+        package let day: String
+        /// 24 entries, the first hour of the day first, active kcal only. A day with any other count is dropped rather
         /// than padded: a short row is a storage fault, and padding it with zeros would quietly
         /// report those hours as measured and idle.
-        public let activeKcalByHour: [Double]
+        package let activeKcalByHour: [Double]
 
-        public init(day: String, activeKcalByHour: [Double]) {
+        package init(day: String, activeKcalByHour: [Double]) {
             self.day = day
             self.activeKcalByHour = activeKcalByHour
         }
     }
 
-    /// A half-open span of a local day, in seconds from its midnight. Used for workout windows,
-    /// which is why it is clipped rather than validated: a session that started yesterday evening
-    /// or runs past midnight is a normal session, not bad input.
-    public struct Window: Equatable, Sendable {
-        public let startSeconds: Double
-        public let endSeconds: Double
+    /// A half-open span of a day, in seconds from its beginning. Used for workout windows,
+    /// which is why it is clipped rather than validated: a session that started the day before
+    /// or runs into the next one is a normal session, not bad input.
+    package struct Window: Equatable, Sendable {
+        package let startSeconds: Double
+        let endSeconds: Double
 
-        public init(startSeconds: Double, endSeconds: Double) {
+        package init(startSeconds: Double, endSeconds: Double) {
             self.startSeconds = min(startSeconds, endSeconds)
             self.endSeconds = max(startSeconds, endSeconds)
         }
@@ -78,9 +78,9 @@ public enum EnergyBurnRate {
     // MARK: - Outputs
 
     public struct Point: Equatable, Sendable {
-        public let startSeconds: Double
-        public let durationSeconds: Double
-        public let kcalPerMinute: Double
+        package let startSeconds: Double
+        package let durationSeconds: Double
+        package let kcalPerMinute: Double
 
         public init(startSeconds: Double, durationSeconds: Double, kcalPerMinute: Double) {
             self.startSeconds = startSeconds
@@ -94,9 +94,9 @@ public enum EnergyBurnRate {
         /// five-minute resolution would render a precision the averaging has already removed.
         public let points: [Point]
         /// How many days actually qualified, so the screen can say "5 of 7" instead of implying 7.
-        public let sampleDays: Int
+        package let sampleDays: Int
         /// How many days were asked for. The pair is what makes the count honest.
-        public let windowDays: Int
+        package let windowDays: Int
 
         public init(points: [Point], sampleDays: Int, windowDays: Int) {
             self.points = points
@@ -105,18 +105,13 @@ public enum EnergyBurnRate {
         }
     }
 
-    /// Below this a reference curve is not offered at all. Two days is a pair of days, not a norm —
-    /// and unlike `ActivityShapeEngine.minimumDays` this does not have to protect a forecast, only a
-    /// dotted line the reader can see the sample count for.
-    public static let minimumReferenceDays = 3
-
     // MARK: - The measured day
 
     /// The selected day's own burn rate, one point per stored slice.
     ///
     /// Slices are not merged, resampled or smoothed. The bucket grid IS the measurement's
     /// resolution, and a smoothing pass would lower exactly the peaks the chart exists to show.
-    public static func measured(slices: [Slice]) -> [Point] {
+    package static func measured(slices: [Slice]) -> [Point] {
         slices.compactMap { slice in
             guard slice.durationSeconds.isFinite, slice.durationSeconds > 0,
                   slice.startSeconds.isFinite, slice.startSeconds >= 0 else { return nil }
@@ -136,18 +131,19 @@ public enum EnergyBurnRate {
     /// A typical day's rate for this person, as a median across `days`.
     ///
     /// `days` must already be filtered to the qualifying ones (`dayQualifies`) — this function
-    /// cannot see a model version or a coverage figure and must not guess at one.
+    /// cannot see a model version or a coverage figure and must not guess at one. With fewer of them than a mean
+    /// over `windowDays` needs (`MeanStretch`) there is no curve.
     ///
     /// Basal is added as a FLAT sockel from the profile rather than read back per day, because the
     /// hourly store keeps active energy only. Over a 7- or 30-day window a person's basal rate moves
     /// by a few kcal; carrying that approximation is cheaper than the alternative, which is a
     /// reference curve measuring a different quantity than the curve it is drawn against.
-    public static func reference(days: [DayHours], windowDays: Int,
+    package static func reference(days: [DayHours], windowDays: Int,
                                  basalKcalPerDay: Double?) -> Reference? {
         let usable = days
             .filter { $0.activeKcalByHour.count == 24 }
             .map { $0.activeKcalByHour.map { $0.isFinite && $0 > 0 ? $0 : 0 } }
-        guard usable.count >= minimumReferenceDays else { return nil }
+        guard usable.count >= MeanStretch(days: windowDays).daysNeeded else { return nil }
 
         let basalPerHour: Double = {
             guard let basalKcalPerDay, basalKcalPerDay.isFinite, basalKcalPerDay > 0 else { return 0 }
@@ -170,7 +166,7 @@ public enum EnergyBurnRate {
     /// screen cannot come to disagree about which days were good enough. Both halves matter: an old
     /// model version means the day's kcal are not comparable with today's at all, and a thin day
     /// reports the hours the strap was off as hours this person was still.
-    public static func dayQualifies(modelVersion: String, representedSeconds: Int) -> Bool {
+    package static func dayQualifies(modelVersion: String, representedSeconds: Int) -> Bool {
         modelVersion == WhoopDailyEnergyEstimate.modelVersion
             && Double(representedSeconds) >= 86_400 * EnergyEngine.solidCoverage
     }
@@ -188,7 +184,7 @@ public enum EnergyBurnRate {
     ///
     /// Basal is untouched: resting energy during a workout is resting energy, and moving it into
     /// "training" would make the four figures on the card stop summing to the total.
-    public static func activeSplit(slices: [Slice], training windows: [Window])
+    package static func activeSplit(slices: [Slice], training windows: [Window])
         -> (training: Double, movement: Double) {
         let clean = windows.filter { $0.endSeconds > $0.startSeconds }
         var training = 0.0

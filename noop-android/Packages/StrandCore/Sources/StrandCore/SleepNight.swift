@@ -200,7 +200,11 @@ public enum SleepNight {
     /// A fragment's asleep minutes, whichever stages format it stores: the stub test must read both, since a
     /// computed night's segment array is not the imported minutes dict. (2026-07-14 night)
     public static func asleepMinutes(_ json: String?, effectiveStartTs: Int) -> Double {
-        minutes(json)?.asleep ?? segments(json, sessionStart: effectiveStartTs)?.minutes.asleep ?? 0
+        stageMinutes(json, effectiveStartTs: effectiveStartTs)?.asleep ?? 0
+    }
+
+    private static func stageMinutes(_ json: String?, effectiveStartTs: Int) -> Minutes? {
+        minutes(json) ?? segments(json, sessionStart: effectiveStartTs)?.minutes
     }
 
     /// The browsable day list: every block grouped by the calendar day it ENDS on, newest day first, blocks
@@ -221,10 +225,8 @@ public enum SleepNight {
         }
     }
 
-    public static func isBinaryNap(_ row: CachedSleepSession) -> Bool {
-        guard row.userEdited, let m = SleepStageTotals.minutes(fromStagesJSON: row.stagesJSON) else { return false }
-        return m.unstagedAsleep > 0 && m.light == 0 && m.deep == 0 && m.rem == 0
-    }
+    /// A nap the wearer added (`isAddedByHand`), with readings or without: never a part of the night.
+    public static func isBinaryNap(_ row: CachedSleepSession) -> Bool { row.isAddedByHand }
 
     /// The day's MAIN-night group: the winning block plus the adjacent fragments bridged into it, ascending by
     /// effective onset (`SleepStageTotals.mainNightGroupIndices`). Only blocks outside it are naps. (#561 / #555)
@@ -243,16 +245,72 @@ public enum SleepNight {
     /// Below this many asleep minutes a block off the main night is a detector crumb, not a nap.
     public static let napMinAsleepMinutes = 10.0
 
-    /// The day's naps: blocks outside its main-night group (`mainGroup`) with at least `napMinAsleepMinutes`
-    /// asleep, oldest first. A nap is "not the main night", never a duration gate, so a short night stays the
-    /// night and the label cannot contradict the pick (#518). The Apple timeline and the Android core read both use
-    /// this one rule.
-    public static func naps(_ day: [CachedSleepSession], mainGroup: [CachedSleepSession]) -> [CachedSleepSession] {
-        let mainStarts = Set(mainGroup.map(\.startTs))
-        return day.filter {
-            !mainStarts.contains($0.startTs)
-                && asleepMinutes($0.stagesJSON, effectiveStartTs: $0.effectiveStartTs) >= napMinAsleepMinutes
-        }.sorted { $0.effectiveStartTs < $1.effectiveStartTs }
+    /// One nap of a day.
+    public struct DayNap: Sendable {
+        public let row: CachedSleepSession
+        /// Minutes asleep, whatever else happened in them.
+        public let asleepMinutes: Double
+        /// The part of `asleepMinutes` that counts on top of the night. A minute inside the night, or inside a nap the
+        /// wearer set, is counted there.
+        public let countedMinutes: Double
+        /// False when the strap read nothing during it. 0 minutes asleep is then no measurement.
+        public let measured: Bool
+        /// What the strap found in the same hours, when the wearer set this nap. It is no nap of its own.
+        public fileprivate(set) var found: CachedSleepSession?
+        public var startTs: Int { row.startTs }
+    }
+
+    /// The day's naps: blocks outside its main-night group (`mainGroup`) that the wearer set, or with at least
+    /// `napMinAsleepMinutes` asleep, oldest first. A nap is "not the main night", never a duration gate, so a short
+    /// night stays the night and the label cannot contradict the pick (#518). A nap the strap found that is mostly one
+    /// the wearer set is that nap. This is the one rule for a list of naps and for what they add to a sum.
+    ///
+    /// `nights` are the main nights of the days around: a nap that ends before midnight can reach into the next one.
+    public static func naps(_ day: [CachedSleepSession], mainGroup: [CachedSleepSession],
+                            nights: [CachedSleepSession] = []) -> [DayNap] {
+        func hours(_ row: CachedSleepSession) -> Range<Int> {
+            row.effectiveStartTs..<max(row.effectiveStartTs, row.endTs)
+        }
+        let others = day.filter { row in
+            !mainGroup.contains(row) && (row.userEdited
+                || asleepMinutes(row.stagesJSON, effectiveStartTs: row.effectiveStartTs) >= napMinAsleepMinutes)
+        }.sorted { ($0.userEdited ? 0 : 1, $0.effectiveStartTs) < ($1.userEdited ? 0 : 1, $1.effectiveStartTs) }
+        var counted = (mainGroup + nights).map(hours)
+        var naps: [DayNap] = []
+        for row in others {
+            if !row.userEdited, let i = naps.firstIndex(where: { $0.row.userEdited && SleepSessionDedup.covers($0.row, row) }) {
+                if hours(naps[i].found ?? row).count <= hours(row).count { naps[i].found = row }
+                continue
+            }
+            let minutes = stageMinutes(row.stagesJSON, effectiveStartTs: row.effectiveStartTs)
+            naps.append(DayNap(row: row, asleepMinutes: minutes?.asleep ?? 0,
+                               countedMinutes: asleepMinutes(of: row, outside: counted),
+                               measured: (minutes?.total ?? 0) > 0, found: nil))
+            counted.append(hours(row))
+        }
+        return naps.sorted { $0.row.effectiveStartTs < $1.row.effectiveStartTs }
+    }
+
+    /// The minutes asleep in `row` that lie in none of `spans`. Without a timeline the sleep is spread evenly.
+    private static func asleepMinutes(of row: CachedSleepSession, outside spans: [Range<Int>]) -> Double {
+        let start = row.effectiveStartTs
+        let near = spans.filter { $0.lowerBound < row.endTs && start < $0.upperBound }
+            .sorted { $0.lowerBound < $1.lowerBound }
+        func seconds(_ from: Int, _ to: Int) -> Int {
+            var at = from, free = 0
+            for span in near where at < to {
+                free += max(0, min(span.lowerBound, to) - at)
+                at = max(at, span.upperBound)
+            }
+            return free + max(0, to - at)
+        }
+        if minutes(row.stagesJSON) == nil, let timeline = segments(row.stagesJSON, sessionStart: start)?.intervals {
+            return timeline.filter { !["awake", "unscored"].contains($0.stage) }
+                .reduce(0) { $0 + Double(seconds(start + Int($1.start), start + Int($1.end))) / 60 }
+        }
+        guard row.endTs > start else { return 0 }
+        return asleepMinutes(row.stagesJSON, effectiveStartTs: start)
+            * Double(seconds(start, row.endTs)) / Double(row.endTs - start)
     }
 
     /// The night's DISPLAYED onset (bedtime): the first fragment that is not a spurious leading pre-onset awake
@@ -283,7 +341,7 @@ public enum SleepNight {
     /// The main night of one day's blocks, nil when its group decodes to no asleep minutes. (#170, #318, #555,
     /// #561, #736)
     public static func main(_ sessions: [CachedSleepSession], offsetSec: Int,
-                            habitualMidsleepSec: Int?, unscoredGapStarts: Set<Int> = [],
+                            habitualMidsleepSec: Int?,
                             splitMergeSessionIds: Set<String>? = nil) -> Main? {
         let explicit = SleepNightOverrides.applySplitMerge(groups: sessions, override: splitMergeSessionIds)
         let group = explicit ?? mainGroup(sessions, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec)
@@ -316,10 +374,9 @@ public enum SleepNight {
         }
         for gap in SleepNightOverrides.wakeGaps(in: shown) {
             let gapStart = gap.lowerBound, gapEnd = gap.upperBound
-            let unknown = explicit == nil && unscoredGapStarts.contains(gapStart)
+            // Whether anything was read in the gap is `CoreRead.night`'s to ask: it takes one with no reading out again.
             if explicit != nil { total.awake += Double(gapEnd - gapStart) / 60 }
-            if unknown { total.unscored += Double(gapEnd - gapStart) / 60 }
-            intervals.append(Interval(stage: unknown ? "unscored" : "awake", start: TimeInterval(gapStart - onset),
+            intervals.append(Interval(stage: "awake", start: TimeInterval(gapStart - onset),
                                       end: TimeInterval(gapEnd - onset)))
         }
         guard total.asleep > 0 else { return nil }

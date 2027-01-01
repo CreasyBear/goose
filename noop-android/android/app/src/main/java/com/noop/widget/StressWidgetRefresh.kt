@@ -1,15 +1,18 @@
 package com.noop.widget
 
+import com.noop.domain.GooseSessionClocks
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.noop.NoopApplication
 import com.noop.data.WhoopRepository
 import com.noop.stability.GooseSchedulerPolicy
-import com.noop.ui.stressLocalDayWindowContaining
+import com.noop.stability.WorkManagerAccess
+import com.noop.domain.stressLocalDayWindowContaining
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
@@ -30,7 +33,7 @@ import java.util.concurrent.TimeUnit
  */
 object StressWidgetRefresh {
 
-    private const val WORK = "noop.stressWidgetRefresh"
+    internal const val WORK = "noop.stressWidgetRefresh"
 
     /**
      * Fifteen minutes because that is WorkManager's floor AND the cadence the service already rescores
@@ -38,6 +41,11 @@ object StressWidgetRefresh {
      * new argument about how often stress changes.
      */
     internal const val INTERVAL_MINUTES = 15L
+
+    internal fun periodicRequest(): PeriodicWorkRequest = PeriodicWorkRequestBuilder<StressWidgetRefreshWorker>(
+        INTERVAL_MINUTES,
+        TimeUnit.MINUTES,
+    ).build()
 
     /**
      * KEEP rather than REPLACE: replacing on every call would restart the period each app launch, so a
@@ -48,12 +56,9 @@ object StressWidgetRefresh {
      * long before this scheduler existed, and would otherwise never be scheduled at all.
      */
     fun ensureScheduled(context: Context) {
-        val request = PeriodicWorkRequestBuilder<StressWidgetRefreshWorker>(
-            StressWidgetRefresh.INTERVAL_MINUTES, TimeUnit.MINUTES,
-        ).build()
         runCatching {
-            WorkManager.getInstance(context.applicationContext)
-                .enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+            WorkManagerAccess.orNull(context, "stress widget schedule")
+                ?.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, periodicRequest())
         }
     }
 
@@ -125,7 +130,7 @@ object StressWidgetRefresh {
 
     /** Stop rescoring once the last stress widget is gone. */
     fun cancel(context: Context) {
-        runCatching { WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK) }
+        runCatching { WorkManagerAccess.orNull(context, "stress widget cancel")?.cancelUniqueWork(WORK) }
     }
 }
 
@@ -140,7 +145,21 @@ class StressWidgetRefreshWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? NoopApplication ?: return Result.success()
-        val nowMs = System.currentTimeMillis()
+        val generation = app.writerAdmission.currentGeneration()
+        fun current() = !widgetSourceUnavailable(app) && app.writerAdmission.isGenerationCurrent(generation)
+        if (!current()) return Result.success()
+        suspend fun noteAttempt(atMs: Long, fingerprint: String? = null) {
+            app.writerAdmission.admit(com.noop.ProcessWriterAdmission.Kind.LIVE_MUTATION, generation) {
+                if (current()) {
+                    WidgetSnapshotStore.noteStressScored(app, atMs)
+                    if (fingerprint != null) WidgetSnapshotStore.noteStressFingerprint(app, fingerprint)
+                }
+            }
+        }
+        val clock = GooseSessionClocks.current()
+        val read = clock.capture()
+        if (read.isSample) return Result.success()
+        val nowMs = read.epochMs
         // Skip defers to whoever scored last: the BLE service rescores on this same cadence while it is
         // running, so with background connection on the widget is already fresh and a second full pass
         // would read a day of heart-rate rows to arrive at the curve already on screen. The deferral is
@@ -152,6 +171,7 @@ class StressWidgetRefreshWorker(
             lastScoredAtMs = WidgetSnapshotStore.lastStressScoredAtMs(applicationContext),
             intervalMs = TimeUnit.MINUTES.toMillis(StressWidgetRefresh.INTERVAL_MINUTES),
         )
+        if (!current()) return Result.success()
         when (decided) {
             StressWidgetRefresh.Action.Retire -> {
                 StressWidgetRefresh.cancel(applicationContext)
@@ -167,25 +187,28 @@ class StressWidgetRefreshWorker(
         // the user this feature exists for, so that pass is pure waste in the common case. Two indexed
         // queries per source id answer it instead. An empty stored fingerprint means "no idea" and
         // admits the pass.
+        if (!current()) return Result.success()
         val deviceId = app.activeDeviceId
-        val fingerprint = runCatching {
+        val fingerprint = runCatchingCancellable {
             StressWidgetRefresh.storedFingerprint(
-                app.repository, deviceId, nowMs, ZoneId.systemDefault(),
+                app.repository, deviceId, nowMs, read.zone,
             )
         }.getOrNull()
+        if (!current()) return Result.success()
         if (fingerprint != null && fingerprint == WidgetSnapshotStore.lastStressFingerprint(applicationContext)) {
             // Nothing new to score. The stamp still moves, so the next wake measures from this check
             // rather than from the last full pass.
-            WidgetSnapshotStore.noteStressScored(applicationContext, nowMs)
+            noteAttempt(clock.capture().epochMs)
             return Result.success()
         }
-        val curve = StressWidgetProducer.todayCurve(app.repository, deviceId)
+        if (!current()) return Result.success()
+        val curve = StressWidgetProducer.todayCurve(app.repository, deviceId, nowSeconds = read.epochSec, zone = read.zone)
             ?: return Result.success()
-        WidgetSnapshotStore.noteStressScored(applicationContext, nowMs)
-        if (fingerprint != null) WidgetSnapshotStore.noteStressFingerprint(applicationContext, fingerprint)
+        if (!current()) return Result.success()
+        noteAttempt(clock.capture().epochMs, fingerprint)
         // An EMPTY curve is still published: it is a real answer about today, and the day rollover
         // relies on it to drop yesterday's line rather than leave it standing.
-        WidgetSnapshotStore.pushStressOnly(applicationContext, curve.points, curve.epochDay)
+        WidgetSnapshotStore.pushStressOnly(applicationContext, curve.points, curve.epochDay, expectedGeneration = generation)
         return Result.success()
     }
 }

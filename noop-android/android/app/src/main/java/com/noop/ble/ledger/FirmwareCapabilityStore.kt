@@ -331,12 +331,11 @@ class SqliteFirmwareCapabilityStore(private val ledger: SqliteLinkLedger) : Firm
         endedLink: LinkLedgerRecord?,
     ): FirmwareRecordResult {
         val cleanFw = FirmwareCapabilityEvidence.cleanFirmware(observation)
-        ledger.flush()
         synchronized(lock) {
             val db = ledger.db.writableDatabase
             db.beginTransaction()
             try {
-                if (endedLink != null) ledger.upsertInTransaction(endedLink)
+                if (endedLink != null) ledger.upsert(endedLink)
                 val previous = FirmwareCapabilityEvidence.replacedFirmware(
                     latestLocked(db, observation.deviceKey, observation.fwSource), observation, cleanFw,
                 )

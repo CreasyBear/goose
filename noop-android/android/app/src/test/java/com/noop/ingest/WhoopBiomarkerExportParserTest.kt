@@ -37,6 +37,22 @@ class WhoopBiomarkerExportParserTest {
 
     // MARK: - Happy path
 
+    @Test fun preservesEveryCandidateAlongsideTheLegacyDayProjection() {
+        val csv = """
+            Biomarker Name,Value,Status,Recorded On Date
+            Glucose,80 mg/dL,First,1/15/26
+            Blood Glucose,95 mg/dL,Second,1/15/26
+            B12,--,No Data Available,--
+            Ferritin,?,Reported,1/15/26
+        """.trimIndent()
+        val parsed = WhoopBiomarkerExportParser.parse(csv)
+        assertEquals(95.0, parsed.rows.single().value, 0.0)
+        assertEquals(listOf(80.0, 95.0), parsed.acceptedRows.map { it.value })
+        assertEquals(listOf("WHOOP: First", "WHOOP: Second"), parsed.acceptedRows.map { it.note })
+        assertEquals(1, parsed.notMeasured)
+        assertEquals(1, parsed.skippedRows)
+    }
+
     @Test fun parsesReadingsCountsNotMeasuredSeparately() {
         val result = WhoopBiomarkerExportParser.parse(fixture)
         assertEquals(4, result.importedReadings)   // ferritin, vitamin_d, ldl, basophils

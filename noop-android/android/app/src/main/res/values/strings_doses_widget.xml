@@ -69,7 +69,23 @@
     <string name="doses_n_due">Due %1$s</string>
     <string name="doses_n_overdue_since">Overdue since %1$s</string>
     <string name="doses_n_dose_logged">Dose logged</string>
+    <!-- A tap on Taken that stored nothing. It names no dose. -->
+    <string name="doses_n_not_logged">Nothing was logged</string>
+    <string name="doses_n_out_of_date">This was out of date. Check the dose and try again.</string>
+    <string name="doses_n_already_logged">That dose is logged already.</string>
+    <!-- A tap on Undo that took nothing back, because the dose was changed since. It names no dose. -->
+    <string name="doses_n_kept">Not undone</string>
+    <string name="doses_n_changed_since">That dose was changed since. Open Goose to change it.</string>
     <string name="doses_n_undo_until">Undo until %1$s</string>
+    <string name="doses_n_not_saved">Goose could not save it. Open Goose to log it.</string>
+    <string name="doses_n_check_logged">Check your doses</string>
+    <string name="doses_n_check_logged_text">Open Goose to check if your dose was logged.</string>
+    <string name="doses_n_not_snoozed">Reminder not snoozed</string>
+    <string name="doses_n_not_snoozed_text">Open Goose to check your doses.</string>
+    <string name="doses_n_snoozed_no_wake">Reminder snoozed</string>
+    <string name="doses_n_snoozed_no_wake_text">Snoozed, but the next reminder could not be set. Open Goose to refresh alerts.</string>
+    <string name="doses_n_not_undone">Undo did not finish</string>
+    <string name="doses_n_not_undone_text">The dose is still logged.</string>
     <string name="doses_n_public_due">Dose due · %1$s</string>
     <string name="doses_n_public_overdue">Dose overdue · %1$s</string>
     <plurals name="doses_n_public_multi">

@@ -32,7 +32,7 @@ extension Baselines {
     /// means the z-scores the score divides by are still being computed against the floor.
     ///
     /// - Parameter metric: the metric key ("hrv", "resting_hr", ...) so one log can carry several folds.
-    public static func updateTrace(_ state: BaselineState?,
+    static func updateTrace(_ state: BaselineState?,
                                    value: Double?,
                                    cfg: MetricCfg,
                                    metric: String,
@@ -112,7 +112,7 @@ extension Baselines {
     /// - Parameter tail: keep only the last N lines. The WHOLE history is still folded, so the state is
     ///   unchanged; this bounds the log, because an established user's history is hundreds of nights and
     ///   a diagnostic nobody can read is not a diagnostic. nil keeps every line.
-    public static func foldHistoryTrace(_ values: [Double?],
+    package static func foldHistoryTrace(_ values: [Double?],
                                         cfg: MetricCfg,
                                         metric: String,
                                         rejectHardOutliers: Bool = true,
@@ -150,7 +150,7 @@ extension Baselines {
     ///
     /// `baselineEpoch` is REQUIRED here, unlike the production overload which defaults to reading it
     /// from UserDefaults: this file stays pure, so the caller reads the pref and passes it in.
-    public static func foldHistoryTrace(_ values: [Double?],
+    package static func foldHistoryTrace(_ values: [Double?],
                                         dayKeys: [String],
                                         cfg: MetricCfg,
                                         metric: String,

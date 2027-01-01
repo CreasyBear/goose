@@ -23,11 +23,11 @@ import WhoopStore
 ///
 /// Not medical advice. These are approximations from a consumer strap; they describe trends in
 /// *your own* data, nothing more.
-public enum ReadinessEngine {
+package enum ReadinessEngine {
 
     // MARK: Output types
 
-    public enum Level: String, Sendable, Equatable {
+    package enum Level: String, Sendable, Equatable {
         case primed       // signals aligned, load supported
         case balanced     // nothing notable either way
         case strained     // one meaningful signal down / load high
@@ -35,45 +35,45 @@ public enum ReadinessEngine {
         case insufficient // not enough history yet
     }
 
-    public enum Flag: String, Sendable, Equatable {
+    package enum Flag: String, Sendable, Equatable {
         case good, neutral, watch, bad
     }
 
     /// Locale-free numeric evidence. Clients format and localize it at the display boundary.
-    public enum Evidence: Sendable, Equatable {
+    package enum Evidence: Sendable, Equatable {
         case metric(value: Double, baseline: Double, unit: String, decimals: Int)
         /// The Training Load lanes behind the load signal.
         case lanes([ReadinessLoadContext.Lane])
         case monotony(Double)
     }
 
-    public struct Signal: Sendable, Equatable {
-        public let key: String      // "hrv" | "rhr" | "respRate" | "trainingLoad" | "monotony"
-        public let label: String    // short human label
-        public let evidence: String?
-        public let evidenceData: Evidence?
-        public let detail: String   // one-line plain-English read
-        public let flag: Flag
-        public init(key: String, label: String, evidence: String? = nil,
+    package struct Signal: Sendable, Equatable {
+        package let key: String      // "hrv" | "rhr" | "respRate" | "trainingLoad" | "monotony"
+        package let label: String    // short human label
+        package let evidence: String?
+        let evidenceData: Evidence?
+        package let detail: String   // one-line plain-English read
+        package let flag: Flag
+        package init(key: String, label: String, evidence: String? = nil,
                     evidenceData: Evidence? = nil, detail: String, flag: Flag) {
             self.key = key; self.label = label; self.evidence = evidence
             self.evidenceData = evidenceData; self.detail = detail; self.flag = flag
         }
     }
 
-    public struct Readiness: Sendable, Equatable {
-        public let level: Level
-        public let headline: String
-        public let summary: String
-        public let signals: [Signal]
+    package struct Readiness: Sendable, Equatable {
+        package let level: Level
+        package let headline: String
+        package let summary: String
+        package let signals: [Signal]
         /// The Training Load lanes this read used, nil when the caller supplied none.
-        public let loadContext: ReadinessLoadContext?
+        let loadContext: ReadinessLoadContext?
         /// The highest Foster monotony of a lane's last week, nil without a context or a defined value.
-        public let monotony: Double?
+        package let monotony: Double?
         /// How much history backs this read (HRV/RHR baseline density) — so the card can show
         /// calibrating / building / solid instead of a confident number off a 7-night baseline.
-        public let confidence: ScoreConfidence
-        public init(level: Level, headline: String, summary: String,
+        package let confidence: ScoreConfidence
+        package init(level: Level, headline: String, summary: String,
                     signals: [Signal], loadContext: ReadinessLoadContext? = nil, monotony: Double?,
                     confidence: ScoreConfidence = .calibrating) {
             self.level = level; self.headline = headline; self.summary = summary
@@ -90,13 +90,13 @@ public enum ReadinessEngine {
     /// usual load: a week of near-identical LIGHT days has a tiny SD and therefore a large quotient, and
     /// warning a wearer who spent the week walking about overload is the opposite of the truth
     /// (#monotony-lowload).
-    public static let monotonyWatchThreshold = 2.0
+    static let monotonyWatchThreshold = 2.0
 
     // MARK: Entry point
 
     /// Evaluate readiness from daily metrics. `days` may be in any order; the most recent day is
     /// treated as "today" unless `today` (a YYYY-MM-DD string) is given.
-    public static func evaluate(days: [DailyMetric], today: String? = nil,
+    package static func evaluate(days: [DailyMetric], today: String? = nil,
                                 loadContext: ReadinessLoadContext? = nil) -> Readiness {
         // v7.0.2 perf (#707): `evaluate` SORTS the entire daily history and walks trailing windows every
         // call, and it is read from a SwiftUI computed property — so a `body` re-evaluation (the iOS twin of
@@ -327,7 +327,7 @@ public enum ReadinessEngine {
 
     /// Whether `today`'s respiratory rate was judged against its baseline. The `respRate` signal only
     /// exists while the rate is raised, so a normal night is otherwise indistinguishable from no data.
-    public static func respiratoryJudged(days: [DailyMetric], today: String) -> Bool {
+    static func respiratoryJudged(days: [DailyMetric], today: String) -> Bool {
         let sorted = days.sorted { $0.day < $1.day }
         guard let latest = sorted.first(where: { $0.day == today }) else { return false }
         return respiratoryZ(latest: latest, history: sorted.filter { $0.day < today }) != nil
@@ -395,10 +395,10 @@ public struct ReadinessLoadContext: Hashable, Sendable {
     public struct Lane: Hashable, Sendable {
         public let kind: TrainingLaneKind
         public let band: RelativeLoadBand?
-        public let guardState: LaneGuard
-        public let percentChange: Double?
+        let guardState: LaneGuard
+        let percentChange: Double?
         /// Foster monotony of the lane's last seven days, nil when undefined.
-        public let monotony: Double?
+        package let monotony: Double?
 
         public init(kind: TrainingLaneKind, band: RelativeLoadBand?, guardState: LaneGuard,
                     percentChange: Double?, monotony: Double?) {

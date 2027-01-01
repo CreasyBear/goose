@@ -62,7 +62,7 @@ final class StressMathTests: XCTestCase {
     }
 
     func testEveryRowStaysWithinTheZeroToThreeRange() {
-        var days = (1...5).map { day("2026-02-0\($0)", restingHr: 48, avgHrv: 90) }
+        var days = (1...5).map { day("2026-02-0\($0)", restingHr: 47 + ($0 % 3), avgHrv: 88 + Double($0 % 3)) }
         days.append(day("2026-02-06", restingHr: 90, avgHrv: 20))   // an extreme outlier day
         let rows = StressMath.proxyRows(days: days, cut: .none)
         XCTAssertFalse(rows.isEmpty)
@@ -73,10 +73,32 @@ final class StressMathTests: XCTestCase {
     }
 
     func testEachRowIsKeyedStress() {
-        var days = (1...5).map { day("2026-03-0\($0)", restingHr: 50, avgHrv: 70) }
+        var days = (1...5).map { day("2026-03-0\($0)", restingHr: 49 + ($0 % 3), avgHrv: 68 + Double($0 % 3)) }
         days.append(day("2026-03-06", restingHr: 55, avgHrv: 65))
         let rows = StressMath.proxyRows(days: days, cut: .none)
+        XCTAssertFalse(rows.isEmpty)
         XCTAssertTrue(rows.allSatisfy { $0.key == "stress" })
+    }
+
+    func testZeroVarianceBaselineProducesNoFabricatedRow() {
+        // Constant baseline (sdRHR == 0 and sdHRV == 0) and 1-day baseline must yield no row instead of 1.5.
+        let onePrior = [day("2026-04-01", restingHr: 50, avgHrv: 70), day("2026-04-02", restingHr: 60, avgHrv: 50)]
+        XCTAssertTrue(StressMath.proxyRows(days: onePrior, cut: .none).isEmpty)
+
+        let constant = (1...5).map { day("2026-04-0\($0)", restingHr: 50, avgHrv: 70) }
+            + [day("2026-04-06", restingHr: 75, avgHrv: 40)]
+        XCTAssertTrue(StressMath.proxyRows(days: constant, cut: .none).isEmpty)
+    }
+
+    /// Three nights are no baseline, for the resting rate and for HRV each on its own.
+    func testThreeNightsAreNoBaseline() {
+        let few = (1...3).map { day("2026-05-0\($0)", restingHr: 49 + $0, avgHrv: 70 + Double($0)) }
+        XCTAssertTrue(StressMath.proxyRows(days: few + [day("2026-05-04", restingHr: 54, avgHrv: 60)], cut: .none).isEmpty)
+        let four = few + [day("2026-05-04", restingHr: 51), day("2026-05-05", restingHr: 54, avgHrv: 40)]
+        let reference = StressMath.reference(before: 4, in: four, cut: .none)
+        XCTAssertNotNil(reference.meanRHR)
+        XCTAssertNil(reference.meanHRV)
+        XCTAssertEqual([reference.rhrNights, reference.hrvNights], [4, 3])
     }
 
     // MARK: - Recalibration (AI-28)
@@ -113,8 +135,9 @@ final class StressMathTests: XCTestCase {
         XCTAssertEqual(fixed["2026-10-07"] ?? -1, fresh["2026-10-07"] ?? -2, accuracy: 1e-9)
         XCTAssertNil(fixed["2026-10-03"], "an imported row is never replaced")
         XCTAssertFalse(repair.upserts.contains { $0.day < "2026-10-01" }, "days before the cut are untouched")
-        // The first counted night has no counted night before it, so its stale row goes instead of staying.
-        XCTAssertEqual(repair.deletions, ["2026-10-01"])
+        // The first four counted nights have fewer than four counted nights before them, so their stale rows go. The third is an
+        // import and stays. It was the first two while two nights made a baseline.
+        XCTAssertEqual(repair.deletions, ["2026-10-01", "2026-10-02", "2026-10-04"])
         // Applying the repair leaves nothing more to do.
         var applied = existing
         for row in repair.upserts { applied[row.day] = row.value }

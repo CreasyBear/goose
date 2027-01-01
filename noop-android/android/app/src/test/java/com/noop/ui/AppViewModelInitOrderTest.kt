@@ -8,12 +8,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.noop.NoopApplication
 import com.noop.TestBleApplication
-import com.noop.core.CoreDb
+import com.noop.data.ImportSummary
+import com.noop.ingest.HealthConnectImporter
 import com.noop.prefs.NoopPrefs
-import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import androidx.health.connect.client.HealthConnectClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,25 +29,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
-
-/**
- * In-memory stub for [CoreDb] in JVM Robolectric tests (where `libNoopCore.so` is absent) so
- * background `Dispatchers.IO` collectors started by [AppViewModel] (`sourceCoordinator.start()`,
- * `recentDays`) return empty rows instead of throwing uncaught `CoreDb.SqlException`s across the
- * shared test JVM.
- */
-@Implements(CoreDb::class, isInAndroidSdk = false)
-class ShadowEmptyCoreDb {
-    @Suppress("UNUSED_PARAMETER")
-    @Implementation
-    fun queryPositionalBlocking(text: String, values: List<Any?>): List<CoreDb.Row> = emptyList()
-
-    @Implementation
-    fun execPositionalBlocking(statements: List<Pair<String, List<Any?>>>): CoreDb.Written =
-        CoreDb.Written(List(statements.size) { 0 }, List(statements.size) { 0L })
-}
 
 /**
  * RC-H5.1 regression guard for Kotlin `<init>` field-initialization-order NPEs in [AppViewModel]
@@ -57,7 +42,7 @@ class ShadowEmptyCoreDb {
  * `MutableStateFlow.getValue()`.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE, application = Application::class, shadows = [ShadowEmptyCoreDb::class])
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class AppViewModelInitOrderTest {
 
     @Test
@@ -109,38 +94,148 @@ class AppViewModelInitOrderTest {
     }
 
     @Test
-    fun `no ViewModel init block under com noop ui references a backing property declared after init`() {
-        val uiDir = File(repoRoot(), "android/app/src/main/java/com/noop/ui")
-        assertTrue("Expected UI source directory at ${uiDir.absolutePath}", uiDir.isDirectory)
+    fun `HC sync serializes duplicate taps, never advances hcLastSync on delayed non-throwing failure, blocks in Sample, and survives VM recreate`() = runBlocking {
+        val host = RuntimeEnvironment.getApplication()
+        val app = Instrumentation.newApplication(TestBleApplication::class.java, host) as NoopApplication
+        NoopPrefs.of(app).edit().clear().commit()
+        HealthConnectSyncCoordinator.resetForTest()
 
-        val viewModelFiles = uiDir.walkTopDown()
-            .filter { file ->
-                file.isFile && file.extension == "kt" && (
-                    file.name.endsWith("ViewModel.kt") ||
-                        VIEW_MODEL_CLASS_RE.containsMatchIn(file.readText())
-                    )
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val invocations = AtomicInteger(0)
+        var returnFailure = true
+
+        HealthConnectSyncCoordinator.sdkStatusOverride = { HealthConnectClient.SDK_AVAILABLE }
+        HealthConnectSyncCoordinator.grantedPermissionsOverride = {
+            setOf(HealthConnectImporter.ImportType.HRV.permission)
+        }
+        HealthConnectSyncCoordinator.normalImportOverride = { _, _, _, _ ->
+            val call = invocations.incrementAndGet()
+            if (call == 1) {
+                entered.complete(Unit)
+                release.await()
             }
-            .sortedBy { it.path }
-            .toList()
-
-        val fileNames = viewModelFiles.map { it.name }.toSet()
-        assertTrue("Must scan AppViewModel.kt (found $fileNames)", "AppViewModel.kt" in fileNames)
-        assertTrue("Must scan CoachViewModel.kt (found $fileNames)", "CoachViewModel.kt" in fileNames)
-
-        val violations = mutableListOf<String>()
-        for (file in viewModelFiles) {
-            val relPath = file.relativeTo(uiDir).path
-            for (v in findInitOrderViolations(relPath, file.readText())) {
-                violations += v
+            if (returnFailure) {
+                HealthConnectImporter.SyncOutcome(
+                    status = HealthConnectImporter.SyncStatus.FAILED,
+                    summary = ImportSummary.failure(HealthConnectImporter.SOURCE, "delayed non-throwing failure"),
+                    failureReason = "delayed non-throwing failure",
+                )
+            } else {
+                HealthConnectImporter.SyncOutcome(
+                    status = HealthConnectImporter.SyncStatus.COMPLETE,
+                    summary = ImportSummary(HealthConnectImporter.SOURCE, mapOf("dailyMetric" to 1), message = "ok"),
+                )
             }
         }
 
-        assertTrue(
-            "Found ViewModel init-order violation(s) where an init {} block (directly or via a helper) " +
-                "references a backing property declared after that init {} block:\n" +
-                violations.joinToString("\n"),
-            violations.isEmpty(),
-        )
+        val store1 = ViewModelStore()
+        val store2 = ViewModelStore()
+        try {
+            val vm1 = createAppViewModel(store1, app)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            // Wait for init's auto-sync to enter the single-flight runner.
+            entered.await()
+            // Duplicate tap while in flight MUST NOT start a second import!
+            vm1.syncHealthConnectIfStale(force = true)
+            assertEquals("Duplicate tap must stay single-flight", 1, invocations.get())
+
+            // Clear vm1 and recreate vm2 BEFORE the delayed failure resolves!
+            store1.clear()
+            val vm2 = createAppViewModel(store2, app)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("Recreated VM must observe in-flight process sync state", vm2.hcSyncState.value.inFlight)
+
+            // Release the delayed non-throwing failure -> hcLastSync MUST remain 0L!
+            release.complete(Unit)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (vm2.hcSyncState.value.inFlight && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(HealthConnectImporter.SyncStatus.FAILED, vm2.hcSyncState.value.lastStatus)
+            assertEquals("Non-throwing failure MUST NOT advance hcLastSync", 0L, NoopPrefs.hcLastSync(app))
+            assertEquals(0L, vm2.hcLastSync.value)
+
+            // Sample mode blocks auto-sync completely (zero additional invocations, zero hcLastSync write).
+            returnFailure = false
+            vm2.sampleSandbox.enter()
+            vm2.syncHealthConnectIfStale(force = true)
+            kotlinx.coroutines.delay(50L)
+            assertEquals("Sample mode MUST block HC auto-sync", 1, invocations.get())
+            assertEquals(0L, NoopPrefs.hcLastSync(app))
+
+            // Exit Sample and retry -> succeeds and advances hcLastSync!
+            vm2.sampleSandbox.exit()
+            vm2.syncHealthConnectIfStale(force = true)
+            val retryDeadline = System.currentTimeMillis() + 5_000L
+            while ((invocations.get() < 2 || vm2.hcSyncState.value.inFlight) && System.currentTimeMillis() < retryDeadline) {
+                kotlinx.coroutines.delay(15L)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, invocations.get())
+            assertEquals(HealthConnectImporter.SyncStatus.COMPLETE, vm2.hcSyncState.value.lastStatus)
+            assertTrue("Successful retry MUST advance hcLastSync", NoopPrefs.hcLastSync(app) > 0L)
+        } finally {
+            HealthConnectSyncCoordinator.resetForTest()
+            store1.clear()
+            store2.clear()
+            cancelBackgroundScopes(app)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `no ViewModel init block under com noop ui references a backing property declared after init`() {
+        val host = RuntimeEnvironment.getApplication()
+        val app = Instrumentation.newApplication(TestBleApplication::class.java, host) as NoopApplication
+
+        // 1. Positive: construct AppViewModel when upstream sources emit synchronously during `<init>`.
+        //    Its first public state reflects the expected startup values, and one subsequent update advances state once.
+        NoopPrefs.of(app).edit().clear().commit()
+        NoopPrefs.setHcWriteback(app, true)
+        seedMaintenanceCompletedPasses(app, 3L)
+
+        val warmStore = ViewModelStore()
+        try {
+            val vm = createAppViewModel(warmStore, app)
+            assertTrue("First synchronous state must expose persisted hcWriteback=true", vm.hcWriteback.value)
+            assertNotNull("First synchronous state must initialize hcWritebackStatus", vm.hcWritebackStatus.value)
+            assertNull("First synchronous state must initialize activeWorkout=null", vm.activeWorkout.value)
+
+            var observedTransitions = 0
+            val beforeWriteback = vm.hcWriteback.value
+            seedMaintenanceCompletedPasses(app, 4L)
+            vm.setHcWriteback(!beforeWriteback)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (vm.hcWriteback.value != beforeWriteback) observedTransitions += 1
+            assertEquals("Subsequent writeback toggle must update public state once", 1, observedTransitions)
+            assertFalse(vm.hcWriteback.value)
+        } finally {
+            warmStore.clear()
+        }
+
+        // 2. Negative control: provide empty initial preferences and zero completed passes, then deliver one delayed event.
+        //    Initial UI state stays pending/default, then transitions cleanly once instead of crashing.
+        NoopPrefs.of(app).edit().clear().commit()
+        seedMaintenanceCompletedPasses(app, 0L)
+        val coldStore = ViewModelStore()
+        try {
+            val coldVm = createAppViewModel(coldStore, app)
+            assertFalse("Cold empty state starts with hcWriteback=false", coldVm.hcWriteback.value)
+            assertEquals(0L, coldVm.hcLastSync.value)
+            assertNull(coldVm.activeWorkout.value)
+
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            coldVm.setHcWriteback(true)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("Delayed event must transition hcWriteback to true once", coldVm.hcWriteback.value)
+            assertTrue(NoopPrefs.hcWriteback(app))
+        } finally {
+            coldStore.clear()
+            cancelBackgroundScopes(app)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test
@@ -174,6 +269,32 @@ class AppViewModelInitOrderTest {
         assertFalse("Should not flag safeBefore: $violations", violations.any { "safeBefore" in it })
     }
 
+    @Test
+    fun `init guard follows ViewModel extensions across files`() {
+        val source = """
+            class SampleViewModel(app: Application) : AndroidViewModel(app) {
+                init { startCollector() }
+                private val backing = MutableStateFlow(false)
+            }
+        """.trimIndent()
+        val extensions = mapOf(
+            "SampleViewModelObserver.kt" to """
+                internal fun SampleViewModel.startCollector() {
+                    updateState()
+                }
+            """.trimIndent(),
+            "SampleViewModelState.kt" to """
+                internal fun SampleViewModel.updateState() {
+                    backing.value = true
+                }
+            """.trimIndent(),
+        )
+        val violations = findInitOrderViolations("SampleViewModel.kt", source, extensions)
+        assertTrue("Should follow the extension chain to backing: $violations", violations.any {
+            "backing " in it && "SampleViewModelObserver.kt:startCollector" in it && "SampleViewModelState.kt:updateState" in it
+        })
+    }
+
     private fun createAppViewModel(store: ViewModelStore, app: NoopApplication): AppViewModel =
         ViewModelProvider(
             store,
@@ -203,13 +324,6 @@ class AppViewModelInitOrderTest {
         }
     }
 
-    private fun repoRoot(): File {
-        val userDir = File(System.getProperty("user.dir") ?: ".")
-        val candidates = listOf(userDir, File(userDir, ".."), File(userDir, "../.."))
-        return candidates.firstOrNull { File(it, "android/app/src/main/java/com/noop/ui/AppViewModel.kt").isFile }
-            ?: error("Could not locate noop-android root from ${userDir.absolutePath}")
-    }
-
     private data class MemberDecl(
         val kind: Kind,
         val name: String,
@@ -220,7 +334,11 @@ class AppViewModelInitOrderTest {
         enum class Kind { INIT, BACKING_PROP, COMPUTED_PROP, FUN }
     }
 
-    private fun findInitOrderViolations(fileLabel: String, source: String): List<String> {
+    private fun findInitOrderViolations(
+        fileLabel: String,
+        source: String,
+        extensions: Map<String, String> = emptyMap(),
+    ): List<String> {
         val stripped = stripCommentsAndLiteralsPreservingLines(source)
         val lines = stripped.split("\n")
         val violations = mutableListOf<String>()
@@ -251,7 +369,7 @@ class AppViewModelInitOrderTest {
             }
 
             if (seenBrace) {
-                violations += analyzeClassMembers(fileLabel, className, memberIndent, classLines)
+                violations += analyzeClassMembers(fileLabel, className, memberIndent, classLines, extensions)
             }
             i++
         }
@@ -263,6 +381,7 @@ class AppViewModelInitOrderTest {
         className: String,
         memberIndent: String,
         classLines: List<Pair<Int, String>>,
+        extensions: Map<String, String>,
     ): List<String> {
         val members = mutableListOf<MemberDecl>()
         var cur: MemberDecl? = null
@@ -351,6 +470,23 @@ class AppViewModelInitOrderTest {
         }
 
         if (inits.isEmpty()) return emptyList()
+
+        val extensionRe = Regex(
+            """(?m)^(?:(?:private|internal|public|suspend|inline)\s+)*fun\s+${Regex.escape(className)}\.(\w+)\s*\(""",
+        )
+        for ((path, source) in extensions) {
+            val lines = stripCommentsAndLiteralsPreservingLines(source).lines()
+            for ((index, line) in lines.withIndex()) {
+                val match = extensionRe.find(line) ?: continue
+                val body = lines.drop(index).take(1) + lines.drop(index + 1).takeWhile {
+                    it.isBlank() || it.first().isWhitespace() || it.startsWith("}") || it.startsWith(")")
+                }
+                val name = match.groupValues[1]
+                funsByName.getOrPut(name) { mutableListOf() } += MemberDecl(
+                    MemberDecl.Kind.FUN, "$path:$name", index + 1, index + body.size, body.toMutableList(),
+                )
+            }
+        }
 
         val violations = mutableListOf<String>()
         for (ini in inits) {

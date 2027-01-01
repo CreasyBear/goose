@@ -8,17 +8,17 @@ import Foundation
 // re-derived from those per-day values each time, so a weekly result never goes stale.
 
 /// One calendar day of healthspan inputs. nil = unknown for that day (not worn, not banked), not zero.
-public struct HealthspanDay: Equatable, Sendable {
-    public let day: String                  // "yyyy-MM-dd", local
-    public var sleepHours: Double?
-    public var steps: Double?
-    public var sleepMeanHR: Double?         // mean HR of the main sleep ("rhr_primary_session")
-    public var sleepConsistencyPct: Double? // SleepTimingConsistency for the night ending this day
-    public var zone13Min: Double?           // banked activity minutes at 40–80 % HR reserve
-    public var zone45Min: Double?           // banked activity minutes at ≥ 80 % HR reserve
-    public var strengthMin: Double?         // minutes of strength-type activities
-    public var strengthSessions: Int?       // strength-type sessions starting this day, overlaps merged
-    public init(day: String, sleepHours: Double? = nil, steps: Double? = nil, sleepMeanHR: Double? = nil,
+package struct HealthspanDay: Equatable, Sendable {
+    package let day: String                  // "yyyy-MM-dd", local
+    package var sleepHours: Double?
+    package var steps: Double?
+    package var sleepMeanHR: Double?         // mean HR of the main sleep ("rhr_primary_session")
+    package var sleepConsistencyPct: Double? // SleepTimingConsistency for the night ending this day
+    package var zone13Min: Double?           // banked activity minutes at 40–80 % HR reserve
+    package var zone45Min: Double?           // banked activity minutes at ≥ 80 % HR reserve
+    package var strengthMin: Double?         // minutes of strength-type activities
+    package var strengthSessions: Int?       // strength-type sessions starting this day, overlaps merged
+    package init(day: String, sleepHours: Double? = nil, steps: Double? = nil, sleepMeanHR: Double? = nil,
                 sleepConsistencyPct: Double? = nil, zone13Min: Double? = nil, zone45Min: Double? = nil,
                 strengthMin: Double? = nil, strengthSessions: Int? = nil) {
         self.day = day; self.sleepHours = sleepHours; self.steps = steps; self.sleepMeanHR = sleepMeanHR
@@ -29,42 +29,40 @@ public struct HealthspanDay: Equatable, Sendable {
 
 public enum HealthspanWindow {
 
-    public static let ageWindowDays = 182
-    public static let paceWindowDays = 30
+    package static let ageWindowDays = 182
+    static let paceWindowDays = 30
     /// Days of raw heart rate the store keeps (about five weeks): how far back zone minutes can be banked on a
     /// first run.
-    public static let rawRetentionDays = 35
+    package static let rawRetentionDays = 35
     /// Nights of sleep data before an age is stated at all (spec S5).
-    public static let minimumNights = 30
-    /// ASSUMPTION: nights in the last 30 days before a pace is stated.
-    public static let minimumPaceNights = 14
-    /// ASSUMPTION: banked days before a weekly zone-minute rate is stated.
-    static let minimumZoneDays = 7
+    public static let minimumNights = MeanStretch.nightsBehindAge.daysNeeded
+    /// Nights in the last 30 days before a pace is stated.
+    static let minimumPaceNights = MeanStretch(days: paceWindowDays).daysNeeded
 
     /// One week's healthspan: the age result, its pace, and how much of the 182-day window had data.
-    public struct Weekly: Equatable, Sendable {
-        public let inputs: HealthspanEngine.Inputs
+    package struct Weekly: Equatable, Sendable {
+        package let inputs: HealthspanEngine.Inputs
         /// The last 30 days' inputs behind the pace; nil until there are enough nights for one.
-        public let recentInputs: HealthspanEngine.Inputs?
-        public let result: HealthspanEngine.Result
-        public let pace: Double?
-        public let coveredDays: Int
+        package let recentInputs: HealthspanEngine.Inputs?
+        package let result: HealthspanEngine.Result
+        package let pace: Double?
+        package let coveredDays: Int
         /// How much of the 182-day window stands behind each measure (`HealthspanBasis.counts`).
-        public let counts: [HealthspanEngine.Component: Int]
+        package let counts: [HealthspanEngine.Component: Int]
         /// Fewer than 182 days of data so far: the age will still move as the window fills.
-        public var isProvisional: Bool { coveredDays < HealthspanWindow.ageWindowDays }
+        package var isProvisional: Bool { coveredDays < HealthspanWindow.ageWindowDays }
     }
 
     /// The measures the band always supplies. Without all four there is no age at all; any other measure may
     /// be missing, and the screens then say how many of the nine the age stands on rather than letting a gap
     /// read as a met recommendation.
-    public static let coreComponents: [HealthspanEngine.Component] = [.sleepDuration, .sleepConsistency,
+    static let coreComponents: [HealthspanEngine.Component] = [.sleepDuration, .sleepConsistency,
                                                                       .dailySteps, .restingHR]
 
     /// The week ending on `end`; nil before `minimumNights` nights of sleep data, without one of the
     /// `coreComponents`, or without a result. `recentVO2max` is the VO₂max behind the pace (defaults to
     /// `vo2max`).
-    public static func weekly(days: [HealthspanDay], endingOn end: String, age: Double, sex: HealthspanEngine.Sex,
+    package static func weekly(days: [HealthspanDay], endingOn end: String, age: Double, sex: HealthspanEngine.Sex,
                               vo2max: Double?, recentVO2max: Double? = nil, leanMassPct: Double?) -> Weekly? {
         let ageDays = slice(days, endingOn: end, windowDays: ageWindowDays)
         guard ageDays.filter({ $0.sleepHours != nil }).count >= minimumNights,
@@ -89,7 +87,7 @@ public enum HealthspanWindow {
     public struct Gap: Equatable, Sendable {
         /// Nights of sleep data in the 182-day window.
         public let nights: Int
-        /// Core measures without a single day in the window, in `coreComponents` order.
+        /// Core measures with too few days in the window for a mean, in `coreComponents` order.
         public let missing: [HealthspanEngine.Component]
 
         public init(nights: Int, missing: [HealthspanEngine.Component]) {
@@ -98,7 +96,7 @@ public enum HealthspanWindow {
         }
 
         /// `missing` as a number for the metric store: bit i set when `coreComponents[i]` is missing.
-        public var missingMask: Double {
+        package var missingMask: Double {
             Double(coreComponents.enumerated().reduce(0) { missing.contains($1.element) ? $0 | 1 << $1.offset : $0 })
         }
 
@@ -111,40 +109,36 @@ public enum HealthspanWindow {
 
     /// Why the week ending on `end` has no age, read from the same window days `weekly` reads. Call it where
     /// `weekly` returned nil; a gap with enough nights and nothing missing means the engine itself declined.
-    public static func gap(days: [HealthspanDay], endingOn end: String) -> Gap {
+    package static func gap(days: [HealthspanDay], endingOn end: String) -> Gap {
         let ageDays = slice(days, endingOn: end, windowDays: ageWindowDays)
         let counts = HealthspanBasis.counts(ageDays)
-        return Gap(nights: ageDays.filter { $0.sleepHours != nil }.count,
-                   missing: coreComponents.filter { (counts[$0] ?? 0) == 0 })
+        let nights = ageDays.filter { $0.sleepHours != nil }.count
+        // Until there are nights enough, the nights are what is missing, and only a measure without any day is named beside them.
+        let needed = nights >= minimumNights ? MeanStretch(days: ageWindowDays).daysNeeded : 1
+        return Gap(nights: nights, missing: coreComponents.filter { (counts[$0] ?? 0) < needed })
     }
 
     /// Window inputs: per-day means for sleep, steps, sleep HR and consistency; weekly rates for zone and
-    /// strength minutes. nil when the window holds no day at all.
-    public static func inputs(days: [HealthspanDay], endingOn end: String, windowDays: Int, age: Double,
+    /// strength minutes. Each mean and the zone rates need enough days of their own (`MeanStretch`), and are nil without
+    /// them. nil when the window holds no day at all.
+    static func inputs(days: [HealthspanDay], endingOn end: String, windowDays: Int, age: Double,
                               sex: HealthspanEngine.Sex, vo2max: Double?,
                               leanMassPct: Double?) -> HealthspanEngine.Inputs? {
         let inWindow = slice(days, endingOn: end, windowDays: windowDays)
         guard !inWindow.isEmpty else { return nil }
-        func mean(_ f: (HealthspanDay) -> Double?) -> Double? {
-            let xs = inWindow.compactMap(f)
-            return xs.isEmpty ? nil : xs.reduce(0, +) / Double(xs.count)
-        }
-        func bankedWeekly(_ f: (HealthspanDay) -> Double?) -> Double? {
-            let xs = inWindow.compactMap(f)
-            return xs.count < minimumZoneDays ? nil : xs.reduce(0, +) / Double(xs.count) * 7
-        }
+        func mean(_ f: (HealthspanDay) -> Double?) -> Double? { MeanStretch(days: windowDays).mean(inWindow.compactMap(f)) }
         let strength = inWindow.compactMap(\.strengthMin)
         let spanDays = span(inWindow, endingOn: end)
         return HealthspanEngine.Inputs(
             age: age, sex: sex, sleepHours: mean(\.sleepHours), sleepConsistencyPct: mean(\.sleepConsistencyPct),
-            dailySteps: mean(\.steps), zone13MinPerWeek: bankedWeekly(\.zone13Min),
-            zone45MinPerWeek: bankedWeekly(\.zone45Min),
+            dailySteps: mean(\.steps), zone13MinPerWeek: mean(\.zone13Min).map { $0 * 7 },
+            zone45MinPerWeek: mean(\.zone45Min).map { $0 * 7 },
             strengthMinPerWeek: strength.isEmpty ? nil : strength.reduce(0, +) / Double(spanDays) * 7,
             vo2max: vo2max, restingHR: mean(\.sleepMeanHR), leanMassPct: leanMassPct)
     }
 
     /// The latest value on or before `end` and no older than `withinDays`.
-    public static func latest(_ values: [(day: String, value: Double)], onOrBefore end: String,
+    static func latest(_ values: [(day: String, value: Double)], onOrBefore end: String,
                               withinDays: Int) -> Double? {
         let start = dayKey(end, plus: -(withinDays - 1))
         return values.filter { $0.day >= start && $0.day <= end }.max { $0.day < $1.day }?.value
@@ -152,7 +146,7 @@ public enum HealthspanWindow {
 
     /// Activities that count as strength: NOOP's strength family plus a published list (yoga, pilates,
     /// barre, HIIT, functional fitness, rucking, …), which NOOP files under other families.
-    public static func countsAsStrength(storedName name: String) -> Bool {
+    package static func countsAsStrength(storedName name: String) -> Bool {
         if TrainingActivityClassifier.kind(forStoredName: name) == .strength { return true }
         let key = name.lowercased().filter { $0.isLetter || $0.isNumber }
         return ["yoga", "pilates", "barre", "hiit", "functional", "f45", "ruck", "solidcore", "barrys",

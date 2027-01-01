@@ -8,13 +8,13 @@ import Foundation
 /// channels) means WHOOP 5 sends millisecond values there too, non-compliant with the BLE
 /// spec's 1/1024-second unit.
 /// Keep this separate from WHOOP 4 decoding, whose existing millisecond contract is unchanged.
-public enum Whoop5RR {
-    public static func milliseconds(ticks: UInt16) -> Int {
+package enum Whoop5RR {
+    package static func milliseconds(ticks: UInt16) -> Int {
         Int(ticks)
     }
 
     /// Labelled wire observations resolve an unknown registry entry, but cannot override another family.
-    public static func usesCanonicalSource(model: String?, brand: String?, hasTaggedIntervals: Bool) -> Bool {
+    package static func usesCanonicalSource(model: String?, brand: String?, hasTaggedIntervals: Bool) -> Bool {
         if let brand, !brand.isEmpty, brand.caseInsensitiveCompare("WHOOP") != .orderedSame { return false }
         switch DeviceFamily.confirmedRegistryFamily(model: model, brand: brand) {
         case .whoop4: return false

@@ -155,7 +155,7 @@ class ChargeBaselinesTest {
         val own = (0 until 7).map { i -> dayKey(anchorEpochDay - 6 + i) to (50.0 + i) }
         val h = history(run(7, 0, null), own)
         assertEquals(7, h.values.count { it != null })
-        val folded = Baselines.foldHistory(h.values, h.dayKeys, hrvCfg, 0.0)
+        val folded = Baselines.History.dated(h.values, h.dayKeys, 0.0).fold(hrvCfg)
         assertTrue(folded.nValid >= Baselines.minNightsSeed)
     }
 
@@ -167,11 +167,11 @@ class ChargeBaselinesTest {
     @Test fun theBaselineFollowsTheWearerInsteadOfTheImport() {
         val imported = run(700, 181, 58.0)
         val own = run(180, 0, 52.0)
-        val oldRule = Baselines.foldHistory(imported.map { it.second } + own.takeLast(21).map { it.second }, rhrCfg)
+        val oldRule = Baselines.History.window(imported.map { it.second } + own.takeLast(21).map { it.second }).fold(rhrCfg)
         assertEquals("the pinned third: 52 + 6 x 0.5^(21/14) is about 54.1", 54.1, oldRule.baseline, 0.2)
 
         val h = history(imported, own, cfg = rhrCfg)
-        val folded = Baselines.foldHistory(h.values, h.dayKeys, rhrCfg, 0.0)
+        val folded = Baselines.History.dated(h.values, h.dayKeys, 0.0).fold(rhrCfg)
         assertEquals(52.0, folded.baseline, 1e-9)
     }
 

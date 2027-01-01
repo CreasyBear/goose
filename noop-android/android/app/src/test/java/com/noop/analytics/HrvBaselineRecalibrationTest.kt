@@ -27,10 +27,24 @@ class HrvBaselineRecalibrationTest {
     // ── 1. Early-life anti-anchoring ────────────────────────────────────────────────────────────
 
     @Test
+    fun datedHistoryKeepsItsDaysAndMissingNightsWhenTheSourceChanges() {
+        val days = mutableListOf("2026-06-14", "2026-06-15", "2026-06-16")
+        val values = mutableListOf<Double?>(92.0, 54.0, null)
+        val epoch = LocalDate.parse("2026-06-15").atStartOfDay(ZoneOffset.UTC).toEpochSecond().toDouble()
+        val history = Baselines.History.dated(values, days, epoch)
+        days.clear()
+        values.fill(100.0)
+        val answer = history.fold(hrvCfg)
+        assertEquals(54.0, answer.baseline, 0.0)
+        assertEquals(1, answer.nValid)
+        assertEquals(1, answer.nightsSinceUpdate)
+    }
+
+    @Test
     fun earlyHighSeed_convergesQuickly() {
         // 3 high cold-start nights (~90ms) then the user's true ~54ms for a week.
         val vals: List<Double?> = listOf(90.0, 92.0, 88.0) + List(7) { 54.0 }
-        val s = Baselines.foldHistory(vals, hrvCfg)
+        val s = Baselines.History.window(vals).fold(hrvCfg)
         assertTrue(
             "early-high seed should converge near the true value within ~1 week, got ${s.baseline}",
             s.baseline < 65.0,
@@ -44,9 +58,9 @@ class HrvBaselineRecalibrationTest {
 
     @Test
     fun genuineLowerNights_notRejectedDuringSeed() {
-        val seedHigh = Baselines.foldHistory(List(4) { 90.0 }, hrvCfg)
+        val seedHigh = Baselines.History.window(List(4) { 90.0 }).fold(hrvCfg)
         val vals: List<Double?> = List(4) { 90.0 } + List(5) { 55.0 }
-        val after = Baselines.foldHistory(vals, hrvCfg)
+        val after = Baselines.History.window(vals).fold(hrvCfg)
         assertTrue(
             "lower nights must be folded (baseline drops), not rejected as outliers",
             after.baseline < seedHigh.baseline - 15.0,
@@ -58,10 +72,10 @@ class HrvBaselineRecalibrationTest {
         // Enough varied nights to get past earlyAdaptNights AND lift spread off the floor.
         val vals = ArrayList<Double?>()
         for (i in 0 until 14) vals.add(50.0 + (i % 3).toDouble()) // 50/51/52 jitter
-        val stable = Baselines.foldHistory(vals, hrvCfg)
+        val stable = Baselines.History.window(vals).fold(hrvCfg)
         assertTrue(stable.nValid >= Baselines.earlyAdaptNights)
         vals.add(220.0) // wild outlier
-        val after = Baselines.foldHistory(vals, hrvCfg)
+        val after = Baselines.History.window(vals).fold(hrvCfg)
         assertEquals(
             "a settled baseline should still reject a wild outlier",
             stable.baseline, after.baseline, 2.0,
@@ -70,7 +84,7 @@ class HrvBaselineRecalibrationTest {
 
     @Test
     fun earlyPath_noOpOnConstantSeries() {
-        val s = Baselines.foldHistory(List(30) { 50.0 }, hrvCfg)
+        val s = Baselines.History.window(List(30) { 50.0 }).fold(hrvCfg)
         assertEquals(50.0, s.baseline, 1e-6)
         assertEquals(hrvCfg.floorSpread, s.spread, 1e-9)
     }
@@ -86,11 +100,11 @@ class HrvBaselineRecalibrationTest {
         val vals: List<Double?> = listOf(90.0, 91.0, 89.0, 90.0, 92.0, 88.0, 54.0, 55.0, 53.0, 54.0, 56.0, 54.0)
         val epoch = LocalDate.parse("2026-06-15").atStartOfDay(ZoneOffset.UTC).toEpochSecond().toDouble()
 
-        val recalibrated = Baselines.foldHistory(vals, days, hrvCfg, epoch)
+        val recalibrated = Baselines.History.dated(vals, days, epoch).fold(hrvCfg)
         assertEquals(6, recalibrated.nValid) // only the 6 post-epoch nights contribute
         assertEquals(54.0, recalibrated.baseline, 2.0)
 
-        val notRecalibrated = Baselines.foldHistory(vals, days, hrvCfg, 0.0)
+        val notRecalibrated = Baselines.History.dated(vals, days, 0.0).fold(hrvCfg)
         assertTrue(notRecalibrated.baseline > recalibrated.baseline + 10.0)
     }
 
@@ -98,8 +112,8 @@ class HrvBaselineRecalibrationTest {
     fun recalibrateEpoch_zeroIsNoOp() {
         val days = listOf("2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04")
         val vals: List<Double?> = listOf(60.0, 61.0, 59.0, 62.0)
-        val withZero = Baselines.foldHistory(vals, days, hrvCfg, 0.0)
-        val plain = Baselines.foldHistory(vals, hrvCfg)
+        val withZero = Baselines.History.dated(vals, days, 0.0).fold(hrvCfg)
+        val plain = Baselines.History.window(vals).fold(hrvCfg)
         assertEquals(plain.baseline, withZero.baseline, 1e-9)
         assertEquals(plain.nValid, withZero.nValid)
     }
@@ -108,7 +122,7 @@ class HrvBaselineRecalibrationTest {
     fun recalibrateEpoch_afterAllNights_resetsToColdStart() {
         val days = listOf("2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04")
         val vals: List<Double?> = listOf(60.0, 61.0, 59.0, 62.0)
-        val s = Baselines.foldHistory(vals, days, hrvCfg, 4_000_000_000.0) // far-future epoch
+        val s = Baselines.History.dated(vals, days, 4_000_000_000.0).fold(hrvCfg) // far-future epoch
         assertEquals(0, s.nValid)
         assertEquals(BaselineStatus.CALIBRATING, s.status)
     }
@@ -131,12 +145,12 @@ class HrvBaselineRecalibrationTest {
         val deepVals: List<Double?> = List(21) { 48.0 }
 
         // #201 path: fold with no recalibration epoch → usable, centered on the new deep value.
-        val refolded = Baselines.foldHistory(deepVals, days, hrvCfg, 0.0)
+        val refolded = Baselines.History.dated(deepVals, days, 0.0).fold(hrvCfg)
         assertTrue("established user keeps a usable baseline after a window switch", refolded.usable)
         assertEquals(48.0, refolded.baseline, 2.0)
 
         // Old behaviour: re-anchoring the epoch to "now" drops every re-scored night → calibrating.
-        val reset = Baselines.foldHistory(deepVals, days, hrvCfg, 4_000_000_000.0)
+        val reset = Baselines.History.dated(deepVals, days, 4_000_000_000.0).fold(hrvCfg)
         assertTrue("epoch reset drops all nights back to calibrating", !reset.usable)
         assertEquals(BaselineStatus.CALIBRATING, reset.status)
     }
@@ -183,7 +197,7 @@ class HrvBaselineRecalibrationTest {
         val vals: List<Double?> = listOf(90.0, 91.0, 89.0, 90.0, 92.0, 88.0, 54.0, 55.0, 53.0, 54.0, 56.0, 54.0)
 
         // Bad first week anchors the baseline high before any reset.
-        val before = Baselines.foldHistory(vals, days, hrvCfg, 0.0)
+        val before = Baselines.History.dated(vals, days, 0.0).fold(hrvCfg)
         assertTrue(before.baseline > 70.0)
 
         // Tap Recalibrate at the start of 2026-06-15; read the epoch back out of the editor double.
@@ -192,7 +206,7 @@ class HrvBaselineRecalibrationTest {
         Baselines.recalibrateRecoveryBaselines(editor, resetInstant)
         val epoch = editor.longs.getValue(Baselines.hrvBaselineEpochKey).toDouble()
 
-        val after = Baselines.foldHistory(vals, days, hrvCfg, epoch)
+        val after = Baselines.History.dated(vals, days, epoch).fold(hrvCfg)
         assertEquals(6, after.nValid)            // only the 6 post-reset nights contribute
         assertEquals(54.0, after.baseline, 2.0)  // re-anchored to the real value
         assertTrue(after.baseline < before.baseline - 10.0)

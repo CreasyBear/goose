@@ -1,30 +1,30 @@
 import Foundation
 
 /// How one reading sits against a range.
-public enum LabRangeStatus: String, Sendable, Equatable {
+enum LabRangeStatus: String, Sendable, Equatable {
     case low, inRange, high
 }
 
 /// A range to read a marker against, and whose range it is.
-public struct LabReferenceRange: Sendable, Equatable {
-    public enum Origin: Sendable, Equatable {
+struct LabReferenceRange: Sendable, Equatable {
+    enum Origin: Sendable, Equatable {
         /// Typed from the wearer's own lab report. It knows the lab's method, so it always wins.
         case ownReport
         /// The general adult figure below.
         case general
     }
 
-    public let lower: Double?
-    public let upper: Double?
-    public let origin: Origin
+    let lower: Double?
+    let upper: Double?
+    let origin: Origin
 
-    public init(lower: Double?, upper: Double?, origin: Origin) {
+    init(lower: Double?, upper: Double?, origin: Origin) {
         self.lower = lower
         self.upper = upper
         self.origin = origin
     }
 
-    public func status(of value: Double) -> LabRangeStatus {
+    func status(of value: Double) -> LabRangeStatus {
         if let lower, value < lower { return .low }
         if let upper, value > upper { return .high }
         return .inRange
@@ -42,7 +42,7 @@ public struct LabReferenceRange: Sendable, Equatable {
 /// Sources: ESC/EAS 2019 (LDL, total cholesterol, triglycerides), NCEP ATP III (HDL), ADA Standards of Care
 /// (fasting glucose, HbA1c), IOM 2011 (vitamin D), WHO 2011 and 2020 (haemoglobin, ferritin), KDIGO 2012
 /// (eGFR), ACC/AHA 2017 (blood pressure). The remaining markers use the common clinical laboratory intervals.
-public enum LabReferenceRanges {
+enum LabReferenceRanges {
     private static let general: [String: (lower: Double?, upper: Double?, unit: String)] = [
         "total_cholesterol": (nil, 5.2, "mmol/L"),
         "ldl": (nil, 3.0, "mmol/L"),
@@ -73,14 +73,14 @@ public enum LabReferenceRanges {
     ]
 
     /// The range this reading is read against, or nil when there is none it can honestly use.
-    public static func range(markerKey: String, unit: String, referenceText: String?) -> LabReferenceRange? {
+    static func range(markerKey: String, unit: String, referenceText: String?) -> LabReferenceRange? {
         if let own = parse(referenceText) { return own }
         guard let entry = general[markerKey], entry.unit == unit.trimmingCharacters(in: .whitespaces) else { return nil }
         return LabReferenceRange(lower: entry.lower, upper: entry.upper, origin: .general)
     }
 
     /// Reads "3.5-5.1", "3,5 – 5,1", "< 3.0" or "> 1.0" from a report's reference column; nil for anything else.
-    public static func parse(_ text: String?) -> LabReferenceRange? {
+    static func parse(_ text: String?) -> LabReferenceRange? {
         guard let text else { return nil }
         let cleaned = text.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
         guard !cleaned.isEmpty else { return nil }

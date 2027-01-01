@@ -2,15 +2,15 @@ package com.noop.data
 
 import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import com.noop.ble.ledger.LinkRestoreResult
 import com.noop.core.CoreBackup
+import com.noop.data.export.ChosenDocument
 import java.io.File
 import java.io.IOException
 
 /**
  * Whole-store EXPORT / IMPORT for device migration, for the classic Settings card and the scheduled folder backup
- * ([com.noop.ui.BackupSync]).
+ * ([com.noop.data.BackupSync]).
  *
  * Fork (DX23876), Android without Room: the store is the shared core's, so both directions go through
  * [CoreBackup] and the Swift `BackupArchive` the Apple apps use (verified write, integrity checks, the previous
@@ -44,34 +44,37 @@ object DataBackup {
         data class TooLarge(val message: String, val limitBytes: Long) : ImportResult
     }
 
-    /** What an export produced. [overRestoreCeiling] is true when restoring it will ask the wearer to confirm. */
-    data class ExportOutcome(val bytes: Long, val overRestoreCeiling: Boolean, val limitBytes: Long)
+    /**
+     * What an export produced. [overRestoreCeiling] is true when restoring it will ask the wearer to confirm. [withoutDoses] is why the
+     * doses are not in it, and null when they are.
+     */
+    data class ExportOutcome(val bytes: Long, val overRestoreCeiling: Boolean, val limitBytes: Long, val withoutDoses: String? = null)
 
-    /** Export the core's store to [uri] as a `.noopbak`. Throws on failure with the sentence to show. */
+    /** Export the core's store to [uri] as a `.noopbak`, by [ChosenDocument]. Throws on failure with the sentence to show. */
     @Throws(IOException::class)
     fun exportTo(context: Context, uri: Uri): ExportOutcome {
         val appContext = context.applicationContext
-        val resolver = appContext.contentResolver
-        val result = (resolver.openOutputStream(uri, "wt")
-            ?: throw IOException("Could not open the chosen file for writing.")).use { CoreBackup.export(appContext, it) }
-        if (result != CoreBackup.Result.Done) {
-            runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+        val result = CoreBackup.exportInto(appContext, uri)
+        if (!result.isWritten) {
             throw IOException(exportFailure((result as? CoreBackup.Result.Failed)?.why ?: result.toString()))
         }
-        val bytes = runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: 0L
+        val bytes = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: 0L
         val store = File(appContext.filesDir, "core/noop-core.sqlite").length()
-        return ExportOutcome(bytes, store > MAX_BACKUP_SQLITE_BYTES, MAX_BACKUP_SQLITE_BYTES)
+        return ExportOutcome(bytes, store > MAX_BACKUP_SQLITE_BYTES, MAX_BACKUP_SQLITE_BYTES,
+            withoutDoses = (result as? CoreBackup.Result.DoneWithoutDoses)?.why)
     }
 
     /**
      * Restore the backup at [uri] over the core's store. Restart after success or when a failure message
      * reports that replacement had already begun.
      */
-    fun importFrom(context: Context, uri: Uri, allowOversize: Boolean = false): ImportResult {
-        val appContext = context.applicationContext
-        val input = runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
-            ?: return ImportResult.Failed("Could not open the chosen file.")
-        return mapImportResult(input.use { CoreBackup.import(appContext, it, allowOversize) })
+    fun importFrom(
+        context: Context,
+        uri: Uri,
+        allowOversize: Boolean = false,
+        lease: com.noop.ProcessWriterAdmission.Lease? = null,
+    ): ImportResult {
+        return mapImportResult(CoreBackup.import(context.applicationContext, uri, allowOversize, lease))
     }
 
     internal fun mapImportResult(result: CoreBackup.Result): ImportResult = when (result) {
@@ -84,7 +87,7 @@ object DataBackup {
         is CoreBackup.Result.TooLarge ->
             ImportResult.TooLarge("The backup archive is too large to restore safely.", MAX_BACKUP_SQLITE_BYTES)
         is CoreBackup.Result.Failed -> ImportResult.Failed(importFailure(result.why))
-        CoreBackup.Result.Done -> ImportResult.Failed(importFailure("done"))
+        CoreBackup.Result.Done, is CoreBackup.Result.DoneWithoutDoses -> ImportResult.Failed(importFailure("done"))
     }
 
     internal fun linkSidecarRefusalMessage(unexportedRowCount: Int): String {
@@ -93,21 +96,24 @@ object DataBackup {
             "Export local data before retrying the link-ledger sidecar restore."
     }
 
+    /**
+     * What a page says of a failed export. [why] is a sentence of Goose's own, or a code of the core with SQLite's or the phone's text
+     * behind a colon, and that text is for the log.
+     */
     internal fun exportFailure(why: String): String = when {
+        ' ' in why.substringBefore(':') -> why
         why.startsWith("integrity") ->
             "Couldn't export: the NOOP database failed its integrity check, so a backup of it would not restore. " +
                 "Export the WHOOP-format CSV instead to save what's still readable."
-        why == "incomplete" ->
-            "Couldn't finish the backup: the file written was incomplete, so it was removed rather than left " +
-                "looking like a good backup. The destination may be out of space. Try again, or choose somewhere else."
-        why == "unverified" ->
-            "The backup was written, but couldn't be read back to check it, so it has been left in place rather " +
-                "than deleted on a guess. Open it before you rely on it, or export again somewhere else."
         why == "noCore" || why == "noSession" -> "No database to export yet."
-        else -> "Couldn't export: $why"
+        why == "storeReplaced" -> "An earlier restore replaced the data. Restart Goose before backing up again."
+        else -> CoreBackup.EXPORT_FAILURE
     }
 
+    /** For `gooseRestoreFailure`, which reads what happened in it. No page prints this one. */
     internal fun importFailure(why: String): String = when {
+        why == CoreBackup.RESTORE_IN_SAMPLE -> why
+        why == "openInput" -> "Could not open the chosen file."
         why == "notSQLite" || why == "foreignBackup" ->
             "That file is not a NOOP backup - it doesn't look like a .noopbak archive or a SQLite database."
         why == "noDatabaseEntry" -> "The backup archive doesn't contain a database file."

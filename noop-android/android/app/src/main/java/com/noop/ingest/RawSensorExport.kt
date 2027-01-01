@@ -1,5 +1,6 @@
 package com.noop.ingest
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -150,7 +151,7 @@ object RawSensorExport {
      * makes the compiler ask, which is stronger than remembering. (Ported from tanarchytan/noop e4f508f.)
      */
     suspend fun export(context: Context, repo: WhoopRepository, deviceId: String) {
-        runCatching {
+        runCatchingCancellable {
             val now = System.currentTimeMillis() / 1000
             val dir = File(context.cacheDir, "logs").apply { mkdirs() }
             val file = File(dir, "goose-raw-sensors-$now.csv")

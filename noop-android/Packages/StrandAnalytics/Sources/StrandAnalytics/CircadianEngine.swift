@@ -18,14 +18,14 @@ import Foundation
 // WELLNESS / BEHAVIOURAL AWARENESS ONLY — APPROXIMATE. Light + sleep TIMING only. The engine NEVER
 // prescribes melatonin or any supplement/drug, and never guarantees an outcome ("consider"/"aim for",
 // never "you must"). Irregular schedules get an honest "your rhythm is hard to read right now."
-public enum CircadianEngine {
+enum CircadianEngine {
 
     // MARK: - Tuning constants (pinned by test; mirror the Kotlin twin exactly)
 
     /// Minimum days with a usable activity profile before a stable cosinor fit is reported.
-    public static let minDaysForFit: Int = 7
+    static let minDaysForFit: Int = 7
     /// Days at/above which the fit reads as full-confidence.
-    public static let goodDaysForFit: Int = 14
+    static let goodDaysForFit: Int = 14
     /// A cosinor fit with amplitude below this fraction of the mesor is "arrhythmic" — too flat to phase.
     ///
     /// #982 — RELATIVE, applied to a signal (mean HR, see `ActivityBin`) whose mesor is ~45-75 bpm rather
@@ -40,7 +40,7 @@ public enum CircadianEngine {
     /// observation" before that could happen, and one arrived: 5.5 bpm on a 74.7 bpm mesor with a coherent
     /// acrophase. "Nobody is currently silenced by it" was true when written and is no longer.
     /// `CircadianEngineTests` pins what the gate costs at each mesor so the trade stays visible.
-    public static let minRelativeAmplitude: Double = 0.10
+    static let minRelativeAmplitude: Double = 0.10
     /// Absolute amplitude (bpm) that reads as rhythmic whatever the mesor — the relative bar's escape hatch.
     ///
     /// The relative test scales the requirement WITH resting HR, so the identical swing is accepted on one
@@ -55,29 +55,29 @@ public enum CircadianEngine {
     /// accepts at the bottom of the ~45-75 bpm mesor range it was described against. The rule this
     /// encodes is internal consistency — an amplitude good enough for some wearer is good enough for all
     /// — so the change is strictly more permissive and no one who reads rhythmic today stops.
-    public static let minAbsoluteAmplitudeBpm: Double = 4.5
+    static let minAbsoluteAmplitudeBpm: Double = 4.5
     /// Max clock-shift the planner steps per day (hours) — the well-established ~1 h/day re-entrainment rate.
-    public static let maxShiftPerDayHours: Double = 1.0
+    static let maxShiftPerDayHours: Double = 1.0
     /// CBTmin sits roughly this many hours before habitual wake; used to translate the activity acrophase
     /// into an estimated temperature-minimum clock time when the thermal series is thin.
-    public static let cbtMinBeforeWakeHours: Double = 2.5
+    static let cbtMinBeforeWakeHours: Double = 2.5
     /// Activity acrophase (peak activity) sits roughly this many hours after CBTmin in a typical day — the
     /// offset used to convert the cosinor acrophase into an estimated temperature-minimum time.
-    public static let acrophaseAfterCbtMinHours: Double = 12.0
+    static let acrophaseAfterCbtMinHours: Double = 12.0
     /// Population-typical wake hour, used ONLY to place the chronotype reference point.
     ///
     /// `offsetVsScheduleMinutes` compares the clock to the USER'S OWN schedule, so it cannot name a
     /// chronotype: someone reliably asleep 03:00-11:00 has an offset near zero and would read
     /// "intermediate" while being strongly evening-type. A named lean needs an ABSOLUTE phase, so it is
     /// bucketed from `tempMinHour` against a population reference instead.
-    public static let chronotypeReferenceWakeHour: Double = 7.0
+    static let chronotypeReferenceWakeHour: Double = 7.0
     /// Half-width of the "intermediate" band around the reference CBTmin, in hours.
     ///
     /// Deliberately wide. `tempMinHour` is derived from an activity cosinor (`acrophase - 12 h`) unless a
     /// measured `observedTempMinHour` is supplied, and NO production caller supplies one today — so this
     /// is a lean inferred from movement, not a thermal measurement. A one-hour band either side keeps the
     /// three buckets coarse enough to be honest about that.
-    public static let chronotypeBandHours: Double = 1.0
+    static let chronotypeBandHours: Double = 1.0
 
     // MARK: - Inputs
 
@@ -92,10 +92,10 @@ public enum CircadianEngine {
     /// The domain matters because `minRelativeAmplitude` gates on `amplitude / |mesor|`, and HR arrives
     /// with a large DC offset that motion does not have — see that constant for what the gate actually
     /// costs in bpm.
-    public struct ActivityBin: Equatable, Sendable {
-        public let hour: Double
-        public let activity: Double
-        public init(hour: Double, activity: Double) {
+    struct ActivityBin: Equatable, Sendable {
+        let hour: Double
+        let activity: Double
+        init(hour: Double, activity: Double) {
             self.hour = hour; self.activity = activity
         }
     }
@@ -103,11 +103,11 @@ public enum CircadianEngine {
     // MARK: - Cosinor
 
     /// A single-component cosinor fit: y ≈ mesor + amplitude·cos(2π(hour − acrophaseHours)/24).
-    public struct CosinorFit: Equatable, Sendable {
-        public let mesor: Double         // rhythm-adjusted mean
-        public let amplitude: Double     // half the peak-to-trough swing (≥ 0)
-        public let acrophaseHours: Double // clock hour of the activity PEAK, in [0, 24)
-        public init(mesor: Double, amplitude: Double, acrophaseHours: Double) {
+    struct CosinorFit: Equatable, Sendable {
+        let mesor: Double         // rhythm-adjusted mean
+        let amplitude: Double     // half the peak-to-trough swing (≥ 0)
+        let acrophaseHours: Double // clock hour of the activity PEAK, in [0, 24)
+        init(mesor: Double, amplitude: Double, acrophaseHours: Double) {
             self.mesor = mesor; self.amplitude = amplitude; self.acrophaseHours = acrophaseHours
         }
     }
@@ -118,7 +118,7 @@ public enum CircadianEngine {
     ///   amplitude  = √(β² + γ²)
     ///   acrophase  = atan2(γ, β) converted to a clock hour in [0, 24); this is the time of the PEAK.
     /// Returns nil with fewer than 3 distinct points or a degenerate design (zero variance).
-    public static func cosinor(_ bins: [ActivityBin]) -> CosinorFit? {
+    static func cosinor(_ bins: [ActivityBin]) -> CosinorFit? {
         guard bins.count >= 3 else { return nil }
         let w = 2.0 * Double.pi / 24.0
         let n = Double(bins.count)
@@ -171,23 +171,23 @@ public enum CircadianEngine {
 
     // MARK: - Phase estimate
 
-    public enum PhaseConfidence: String, Equatable, Sendable, Codable {
+    enum PhaseConfidence: String, Equatable, Sendable, Codable {
         case unreadable     // too few days / arrhythmic — "hard to read right now"
         case wide           // a fit, but thin data → wide band
         case solid          // a stable fit over enough days
     }
 
-    public struct PhaseEstimate: Equatable, Sendable {
+    struct PhaseEstimate: Equatable, Sendable {
         /// Estimated clock hour of the body-clock temperature minimum, in [0, 24).
-        public let tempMinHour: Double
+        let tempMinHour: Double
         /// Estimated activity acrophase (peak activity clock hour).
-        public let acrophaseHours: Double
+        let acrophaseHours: Double
         /// Signed minutes the body clock leads (−) or lags (+) the user's own sleep schedule. Positive =
         /// the clock is LATER than the schedule implies (a "night-owl lean").
-        public let offsetVsScheduleMinutes: Double
-        public let confidence: PhaseConfidence
-        public let note: String
-        public init(tempMinHour: Double, acrophaseHours: Double, offsetVsScheduleMinutes: Double,
+        let offsetVsScheduleMinutes: Double
+        let confidence: PhaseConfidence
+        let note: String
+        init(tempMinHour: Double, acrophaseHours: Double, offsetVsScheduleMinutes: Double,
                     confidence: PhaseConfidence, note: String) {
             self.tempMinHour = tempMinHour; self.acrophaseHours = acrophaseHours
             self.offsetVsScheduleMinutes = offsetVsScheduleMinutes
@@ -203,7 +203,7 @@ public enum CircadianEngine {
     ///   - habitualWakeHour: the user's typical wake clock hour (for the schedule-offset comparison).
     ///   - observedTempMinHour: optional measured nightly temp-minimum clock hour; when present it
     ///     corroborates / overrides the activity-derived estimate (the pillar's own signal).
-    public static func estimatePhase(bins: [ActivityBin],
+    static func estimatePhase(bins: [ActivityBin],
                                      daysObserved: Int,
                                      habitualWakeHour: Double,
                                      observedTempMinHour: Double? = nil) -> PhaseEstimate? {
@@ -250,7 +250,7 @@ public enum CircadianEngine {
 
     // MARK: - Jet-lag / shift planner
 
-    public enum ShiftDirection: String, Equatable, Sendable, Codable {
+    enum ShiftDirection: String, Equatable, Sendable, Codable {
         case advance   // move the clock EARLIER (eastward travel / earlier shift)
         case delay     // move the clock LATER (westward travel / later shift)
         case none      // no meaningful shift required
@@ -258,15 +258,15 @@ public enum CircadianEngine {
 
     /// One day of the re-entrainment plan: when to seek bright light, when to keep it dim, and the target
     /// sleep window — light + timing only, never a supplement.
-    public struct DayPlan: Equatable, Sendable {
-        public let dayIndex: Int               // 1-based
-        public let brightLightStartHour: Double
-        public let brightLightEndHour: Double
-        public let dimFromHour: Double
-        public let targetSleepHour: Double
-        public let targetWakeHour: Double
-        public let guidance: String
-        public init(dayIndex: Int, brightLightStartHour: Double, brightLightEndHour: Double,
+    struct DayPlan: Equatable, Sendable {
+        let dayIndex: Int               // 1-based
+        let brightLightStartHour: Double
+        let brightLightEndHour: Double
+        let dimFromHour: Double
+        let targetSleepHour: Double
+        let targetWakeHour: Double
+        let guidance: String
+        init(dayIndex: Int, brightLightStartHour: Double, brightLightEndHour: Double,
                     dimFromHour: Double, targetSleepHour: Double, targetWakeHour: Double, guidance: String) {
             self.dayIndex = dayIndex
             self.brightLightStartHour = brightLightStartHour; self.brightLightEndHour = brightLightEndHour
@@ -276,13 +276,13 @@ public enum CircadianEngine {
         }
     }
 
-    public struct JetLagPlan: Equatable, Sendable {
-        public let direction: ShiftDirection
-        public let totalShiftHours: Double     // absolute size of the shift to absorb
-        public let estimatedDays: Int          // days to close it at the stepped rate
-        public let days: [DayPlan]
-        public let note: String
-        public init(direction: ShiftDirection, totalShiftHours: Double, estimatedDays: Int,
+    struct JetLagPlan: Equatable, Sendable {
+        let direction: ShiftDirection
+        let totalShiftHours: Double     // absolute size of the shift to absorb
+        let estimatedDays: Int          // days to close it at the stepped rate
+        let days: [DayPlan]
+        let note: String
+        init(direction: ShiftDirection, totalShiftHours: Double, estimatedDays: Int,
                     days: [DayPlan], note: String) {
             self.direction = direction; self.totalShiftHours = totalShiftHours
             self.estimatedDays = estimatedDays; self.days = days; self.note = note
@@ -296,7 +296,7 @@ public enum CircadianEngine {
     ///     NEGATIVE = need to DELAY (go later; westward). For a destination time-zone, this is the
     ///     eastward(+)/westward(−) offset; for a shift-work change, the difference in target wake time.
     ///   - currentSleepHour / currentWakeHour: the user's current sleep window (clock hours).
-    public static func planShift(shiftHours: Double,
+    static func planShift(shiftHours: Double,
                                  currentSleepHour: Double,
                                  currentWakeHour: Double) -> JetLagPlan {
         let magnitude = abs(shiftHours)
@@ -372,7 +372,7 @@ public enum CircadianEngine {
     ///
     /// Three buckets, not a score: the underlying phase estimate is an activity fit, and a finer grain
     /// would imply precision it does not have.
-    public enum Chronotype: String, Equatable, Sendable, Codable {
+    enum Chronotype: String, Equatable, Sendable, Codable {
         case morning        // CBTmin earlier than the population reference
         case intermediate
         case evening        // CBTmin later than the population reference
@@ -381,7 +381,7 @@ public enum CircadianEngine {
     /// The reference CBTmin clock hour a lean is measured against: the population wake hour minus the
     /// same `cbtMinBeforeWakeHours` the phase estimator already uses, so the anchor moves with the
     /// engine's own model rather than being a second, independently-drifting constant.
-    public static var chronotypeAnchorHour: Double {
+    static var chronotypeAnchorHour: Double {
         wrap24(chronotypeReferenceWakeHour - cbtMinBeforeWakeHours)
     }
 
@@ -398,7 +398,7 @@ public enum CircadianEngine {
     ///
     /// nil for a non-positive or impossible duration; a window longer than a day cannot be placed on a
     /// 24 h ring, and silently wrapping it would draw a full circle that means nothing.
-    public static func idealSleepWindow(tempMinHour: Double,
+    static func idealSleepWindow(tempMinHour: Double,
                                         durationHours: Double) -> (bedHour: Double, wakeHour: Double)? {
         guard durationHours > 0, durationHours < 24 else { return nil }
         let wake = wrap24(tempMinHour + cbtMinBeforeWakeHours)
@@ -415,7 +415,7 @@ public enum CircadianEngine {
     ///
     /// Anchored on wake rather than bedtime because `idealSleepWindow` builds the ideal window from the
     /// wake end; comparing bedtimes would fold the night's DURATION into a phase reading.
-    public static func sleepWindowOffsetHours(tempMinHour: Double, actualWakeHour: Double) -> Double {
+    static func sleepWindowOffsetHours(tempMinHour: Double, actualWakeHour: Double) -> Double {
         signedHourDelta(from: wrap24(tempMinHour + cbtMinBeforeWakeHours), to: wrap24(actualWakeHour))
     }
 
@@ -424,7 +424,7 @@ public enum CircadianEngine {
     /// Compared CIRCULARLY. A `tempMinHour` of 23:30 is five hours BEFORE the 04:30 anchor — a strong
     /// morning lean — and a naive `23.5 > 5.5` would call it evening instead. Pure, so the boundaries are
     /// assertable without building a fit.
-    public static func chronotype(tempMinHour: Double) -> Chronotype {
+    static func chronotype(tempMinHour: Double) -> Chronotype {
         let delta = signedHourDelta(from: chronotypeAnchorHour, to: wrap24(tempMinHour))
         if delta < -chronotypeBandHours { return .morning }
         if delta > chronotypeBandHours { return .evening }
@@ -436,7 +436,7 @@ public enum CircadianEngine {
     /// Gated to `.solid` on purpose. `.wide` is a real fit on thin data and is fine for the continuous
     /// offset the card already shows, but a NAMED category reads as a fact about the person rather than a
     /// reading of the week, so it waits for the stronger tier. `.unreadable` never names one.
-    public static func chronotype(_ estimate: PhaseEstimate) -> Chronotype? {
+    static func chronotype(_ estimate: PhaseEstimate) -> Chronotype? {
         guard estimate.confidence == .solid else { return nil }
         return chronotype(tempMinHour: estimate.tempMinHour)
     }
@@ -455,6 +455,6 @@ public enum CircadianEngine {
         var hh = Int(h)
         var mm = Int(((h - Double(hh)) * 60.0).rounded())
         if mm == 60 { mm = 0; hh = (hh + 1) % 24 }
-        return String(format: "%02d:%02d", hh, mm)
+        return NightStandDown.describeSecOfDay(hh * 3600 + mm * 60)
     }
 }

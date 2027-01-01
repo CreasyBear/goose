@@ -12,14 +12,14 @@ import Foundation
 // The heights fed in are the barometer's, which are smooth to decimetres; gpx.studio applies the same
 // window to whatever elevation a file carries.
 
-public enum ElevationProfile {
+enum ElevationProfile {
 
     /// gpx.studio's slope window: 0.05 km either side of the point.
-    public static let slopeWindowM = 50.0
+    static let slopeWindowM = 50.0
 
     /// The grade at every point, a fraction. `distancesM` is the cumulative distance along the route,
     /// one per height. A window with no distance gives 0, as in gpx.studio.
-    public static func grades(distancesM: [Double], elevationsM: [Double]) -> [Double] {
+    static func grades(distancesM: [Double], elevationsM: [Double]) -> [Double] {
         let count = min(distancesM.count, elevationsM.count)
         guard count > 0 else { return [] }
         var out = Array(repeating: 0.0, count: count)
@@ -68,13 +68,13 @@ public enum ElevationProfile {
 // grade-adjusted pace divides time by. Walking cost was measured at the most economical speed for each
 // slope, so for walking the same ratio is that optimum's, which the screen says.
 
-public enum MinettiCost {
+enum MinettiCost {
 
     /// The gradients the fits were measured over; outside them the polynomials are not data.
-    public static let validGrade: ClosedRange<Double> = -0.45...0.45
+    static let validGrade: ClosedRange<Double> = -0.45...0.45
 
     /// Cw(i), J · kg⁻¹ · m⁻¹. The gradient is clamped to `validGrade`.
-    public static func walking(grade: Double) -> Double {
+    static func walking(grade: Double) -> Double {
         let i = clamp(grade)
         let i2 = i * i, i3 = i2 * i, i4 = i3 * i, i5 = i4 * i
         let high: Double = 280.5 * i5 - 58.7 * i4 - 76.8 * i3
@@ -83,7 +83,7 @@ public enum MinettiCost {
     }
 
     /// Cr(i), J · kg⁻¹ · m⁻¹. The gradient is clamped to `validGrade`.
-    public static func running(grade: Double) -> Double {
+    static func running(grade: Double) -> Double {
         let i = clamp(grade)
         let i2 = i * i, i3 = i2 * i, i4 = i3 * i, i5 = i4 * i
         let high: Double = 155.4 * i5 - 30.4 * i4 - 43.3 * i3
@@ -91,12 +91,12 @@ public enum MinettiCost {
         return high + low
     }
 
-    public static func cost(grade: Double, gait: ExerciseVO2max.Gait) -> Double {
+    static func cost(grade: Double, gait: ExerciseVO2max.Gait) -> Double {
         gait == .walking ? walking(grade: grade) : running(grade: grade)
     }
 
     /// How many flat metres one metre on `grade` costs.
-    public static func flatEquivalentFactor(grade: Double, gait: ExerciseVO2max.Gait) -> Double {
+    static func flatEquivalentFactor(grade: Double, gait: ExerciseVO2max.Gait) -> Double {
         cost(grade: grade, gait: gait) / cost(grade: 0, gait: gait)
     }
 
@@ -109,25 +109,25 @@ public enum MinettiCost {
 // MARK: - Grade-adjusted pace over a recorded route
 
 /// One measured point of a recorded route, as the grade and the grade-adjusted pace read it.
-public struct ElevationTrackPoint: Equatable, Sendable {
+struct ElevationTrackPoint: Equatable, Sendable {
     /// Cumulative distance along the route, metres.
-    public let distanceM: Double
+    let distanceM: Double
     /// Active workout seconds (pauses excluded).
-    public let seconds: Double
+    let seconds: Double
     /// Barometric height, metres; comparable only within one `segment`.
-    public let elevationM: Double?
-    public let segment: Int
+    let elevationM: Double?
+    let segment: Int
 
-    public init(distanceM: Double, seconds: Double, elevationM: Double?, segment: Int) {
+    init(distanceM: Double, seconds: Double, elevationM: Double?, segment: Int) {
         self.distanceM = distanceM; self.seconds = seconds; self.elevationM = elevationM; self.segment = segment
     }
 }
 
-public enum GradeAdjustedPace {
+enum GradeAdjustedPace {
 
     /// The grade of every point, a fraction, by gpx.studio's window run separately on each segment so no
     /// grade spans a gap. nil for a point whose segment has no height.
-    public static func grades(_ points: [ElevationTrackPoint]) -> [Double?] {
+    static func grades(_ points: [ElevationTrackPoint]) -> [Double?] {
         var out = [Double?](repeating: nil, count: points.count)
         var start = 0
         while start < points.count {
@@ -146,7 +146,7 @@ public enum GradeAdjustedPace {
 
     /// Flat-equivalent distance between two active times: every leg inside one segment counts its length
     /// times Minetti's cost ratio at the grade of its two ends. nil when a leg in range has no grade.
-    public static func flatEquivalentMeters(_ points: [ElevationTrackPoint], grades: [Double?],
+    static func flatEquivalentMeters(_ points: [ElevationTrackPoint], grades: [Double?],
                                             gait: ExerciseVO2max.Gait,
                                             from: Double, to: Double) -> Double? {
         guard points.count == grades.count, to > from else { return nil }
@@ -168,7 +168,7 @@ public enum GradeAdjustedPace {
     }
 
     /// Seconds per kilometre on the flat for the same effort, between two active times.
-    public static func paceSecPerKm(_ points: [ElevationTrackPoint], grades: [Double?],
+    static func paceSecPerKm(_ points: [ElevationTrackPoint], grades: [Double?],
                                     gait: ExerciseVO2max.Gait, from: Double, to: Double) -> Double? {
         guard let meters = flatEquivalentMeters(points, grades: grades, gait: gait, from: from, to: to),
               meters > 0 else { return nil }
@@ -176,7 +176,7 @@ public enum GradeAdjustedPace {
     }
 
     /// The steepest grade up and down over the route, fractions; nil without heights.
-    public static func extremes(_ grades: [Double?]) -> (maxUp: Double, maxDown: Double)? {
+    static func extremes(_ grades: [Double?]) -> (maxUp: Double, maxDown: Double)? {
         let known = grades.compactMap { $0 }
         guard let high = known.max(), let low = known.min() else { return nil }
         return (max(0, high), min(0, low))

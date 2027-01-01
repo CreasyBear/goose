@@ -2,12 +2,18 @@ package com.noop.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.noop.NoopApplication
+import com.noop.ProcessWriterAdmission
 import com.noop.ble.WhoopModel
-import com.noop.ui.BackgroundFillMode
+import com.noop.domain.BackgroundFillMode
+import com.noop.sample.SampleContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+/** May Goose tell the strap what it has saved? Nobody has answered, or the user said yes or no. */
+enum class StrapMemoryChoice { NOT_ASKED, ON, OFF }
 
 /** Shared accessor for the onboarding / changelog flags (the macOS @AppStorage equivalent). */
 object NoopPrefs {
@@ -19,6 +25,71 @@ object NoopPrefs {
     const val KEY_ACCEPTED_TERMS_VERSION = "noop.acceptedTermsVersion"
     /** ISO-8601 timestamp of the last terms acceptance — the on-device consent record (version + when). */
     const val KEY_ACCEPTED_TERMS_AT = "noop.acceptedTermsAt"
+
+    /** The clickwrap acceptance on record: the terms version and the ISO-8601 instant it was accepted. */
+    data class ConsentRecord(val version: String, val acceptedAt: String)
+
+    /** The consent on record, or null when no version has been accepted. */
+    fun consentRecord(prefs: SharedPreferences): ConsentRecord? {
+        val version = prefs.getString(KEY_ACCEPTED_TERMS_VERSION, null)?.takeIf { it.isNotEmpty() } ?: return null
+        return ConsentRecord(version, prefs.getString(KEY_ACCEPTED_TERMS_AT, null).orEmpty())
+    }
+
+    /** True only when the version on record is exactly [currentVersion]; a material terms change asks again. */
+    @Synchronized
+    fun consentAccepted(prefs: SharedPreferences, currentVersion: String): Boolean =
+        consentRecord(prefs)?.version == currentVersion
+
+    /**
+     * Records consent to [version] at [acceptedAt] with a synchronous `commit()`, and returns whether it reached disk.
+     * On a failed write the earlier record is put back, so a later read in this process cannot report a consent the
+     * disk does not hold. A caller moves on only on true.
+     */
+    // SharedPreferences exposes the edit in memory before commit returns.
+    // Readers must wait through a failed commit and its rollback.
+    @Synchronized
+    fun commitConsent(prefs: SharedPreferences, version: String, acceptedAt: java.time.Instant): Boolean {
+        val before = consentRecord(prefs)
+        val written = prefs.edit()
+            .putString(KEY_ACCEPTED_TERMS_VERSION, version)
+            .putString(KEY_ACCEPTED_TERMS_AT, acceptedAt.toString())
+            .commit()
+        if (!written) {
+            val restored = prefs.edit().apply {
+                if (before == null) {
+                    remove(KEY_ACCEPTED_TERMS_VERSION).remove(KEY_ACCEPTED_TERMS_AT)
+                } else {
+                    putString(KEY_ACCEPTED_TERMS_VERSION, before.version).putString(KEY_ACCEPTED_TERMS_AT, before.acceptedAt)
+                }
+            }.commit()
+            if (!restored) android.util.Log.w("NoopPrefs", "consent record could not be written or restored")
+        }
+        return written
+    }
+
+    /** Whether Setup was finished (a source connected, or skipped). */
+    fun onboardingCompleted(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_ONBOARDED, false)
+
+    /**
+     * Marks Setup finished with a synchronous `commit()` and returns whether it reached disk. [changelogVersion] is
+     * recorded as already seen, so someone who has just arrived is not also shown the release notes.
+     */
+    fun commitOnboardingCompleted(prefs: SharedPreferences, changelogVersion: String): Boolean {
+        val onboardedBefore = if (prefs.contains(KEY_ONBOARDED)) prefs.getBoolean(KEY_ONBOARDED, false) else null
+        val seenBefore = prefs.getString(KEY_LAST_SEEN_CHANGELOG, null)
+        val written = prefs.edit()
+            .putBoolean(KEY_ONBOARDED, true)
+            .putString(KEY_LAST_SEEN_CHANGELOG, changelogVersion)
+            .commit()
+        if (!written) {
+            val restored = prefs.edit().apply {
+                if (onboardedBefore == null) remove(KEY_ONBOARDED) else putBoolean(KEY_ONBOARDED, onboardedBefore)
+                if (seenBefore == null) remove(KEY_LAST_SEEN_CHANGELOG) else putString(KEY_LAST_SEEN_CHANGELOG, seenBefore)
+            }.commit()
+            if (!restored) android.util.Log.w("NoopPrefs", "setup completion could not be written or restored")
+        }
+        return written
+    }
 
     /** "Keep connected in the background", drives [com.noop.ble.WhoopConnectionService]. Default on. */
     const val KEY_BACKGROUND_CONNECTION = "noop.backgroundConnection"
@@ -108,17 +179,12 @@ object NoopPrefs {
     const val KEY_DEBUG_LOGGING = "noop.debugLogging"
     const val KEY_HISTORY_ACK = "noop.historyAckEnabled"
     const val KEY_STRAP_SETTING_WRITES = "noop.strapSettingWritesEnabled"
-    /** #205: the owner confirmed, once, that the 5/MG strap alarm may be written (66) and cleared (69). Default OFF. */
-    const val KEY_MG_STRAP_ALARM_CONFIRMED = "noop.mgStrapAlarmConfirmed"
-
     /** "Broadcast heart rate", when on, NOOP acts as a standard BLE Heart Rate peripheral (0x180D /
      *  0x2A37) and re-broadcasts the live strap HR so a gym treadmill / Zwift / Peloton can read it.
      *  LOCAL Bluetooth only, nothing leaves the device. Default OFF. Drives [com.noop.ble.HrBroadcaster]
      *  via [AppViewModel]. Distinct from the WHOOP strap's own "broadcast HR" firmware config. */
     const val KEY_HR_BROADCAST = "noop.hrBroadcast"
 
-    const val KEY_ANALYZE_WATERMARK = "noop.analyzeWatermark"
-    const val KEY_STEPS_MOTION_CACHE = "noop.stepsMotionCache.v1"
 
     /** "Power saving" (#477): when on, NOOP stretches its periodic strap-sync cadence (15 → 45 min) while
      *  the STRAP is discharging at/below [KEY_POWER_SAVING_BATTERY_PCT].
@@ -251,27 +317,6 @@ object NoopPrefs {
         of(context).edit().putBoolean(KEY_FAST_LINK_PHY, enabled).apply()
     }
 
-    /** #836, the complete raw-analysis fingerprint the last COMPLETED idle rescore scored against. The
-     *  15-min backstop tick skips when the current fingerprint equals this; any new scoring-stream row
-     *  moves it. Mirrors the Swift `analyzeWatermark` UserDefaults key. */
-    fun analyzeWatermark(context: Context): String? =
-        of(context).getString(KEY_ANALYZE_WATERMARK, null)
-
-    fun setAnalyzeWatermark(context: Context, fingerprint: String) {
-        of(context).edit().putString(KEY_ANALYZE_WATERMARK, fingerprint).apply()
-    }
-
-    /** The persisted steps-calibration motion folds (see `StepsMotionCache`). A derived cache, so a missing
-     *  or unreadable payload costs one re-fold and nothing else; versioned in the key as well as in the
-     *  payload header so a format change cannot even be read. Mirrors the Swift
-     *  `analyzeRecent.stepsMotionCache.v1` UserDefaults key. */
-    fun stepsMotionCache(context: Context): String? =
-        of(context).getString(KEY_STEPS_MOTION_CACHE, null)
-
-    fun setStepsMotionCache(context: Context, payload: String) {
-        of(context).edit().putString(KEY_STEPS_MOTION_CACHE, payload).apply()
-    }
-
     /** Whether NOOP should hold the strap connection open via a foreground service. Default true. */
     fun backgroundConnection(context: Context): Boolean =
         of(context).getBoolean(KEY_BACKGROUND_CONNECTION, true)
@@ -364,11 +409,23 @@ object NoopPrefs {
         of(context).edit().putBoolean(KEY_SPO2_CANDIDATE_DISPLAY, enabled).apply()
     }
 
-    /** Canonical Goose intraday stress lens (Bucket 2): day-relative calm hours (false). */
-    fun stressPersonalBaseline(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = false
+    // Only the live session owns this device-local choice. In particular, the dedicated
+    // sample process has its own preferences and never enters ephemeral sample mode.
+    private fun liveStressSettings(context: Context): ProcessWriterAdmission? {
+        val app = context.applicationContext as? NoopApplication ?: return null
+        if (context is SampleContext || app.isSampleProcess || app.isGoldenFixtureProcess) return null
+        return app.writerAdmission.takeUnless { it.isSampleMode }
+    }
 
-    fun setStressPersonalBaseline(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
-        // Canonical Bucket 2 collapse: day-relative stress baseline.
+    fun stressPersonalBaseline(context: Context): Boolean =
+        liveStressSettings(context) != null && of(context).getBoolean(KEY_STRESS_PERSONAL_BASELINE, false)
+
+    /** Serialize the switch with entry to Sample so a delayed tap cannot cross sessions. */
+    suspend fun setStressPersonalBaseline(context: Context, enabled: Boolean, expectedGeneration: Long): Boolean {
+        val admission = liveStressSettings(context) ?: return false
+        return admission.admit(ProcessWriterAdmission.Kind.LIVE_MUTATION, expectedGeneration) {
+            of(context).edit().putBoolean(KEY_STRESS_PERSONAL_BASELINE, enabled).apply()
+        } is ProcessWriterAdmission.AdmissionResult.Executed
     }
 
     fun setBanisterEffort(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
@@ -379,12 +436,32 @@ object NoopPrefs {
     fun debugLogging(context: Context): Boolean =
         of(context).getBoolean(KEY_DEBUG_LOGGING, false)
 
+    internal fun isSampleContext(context: Context): Boolean {
+        if (context is SampleContext || com.noop.sample.inSample() ||
+            SampleContext.isSampleProcessName(com.noop.data.GoldenFixtureBoot.currentProcessName())
+        ) return true
+        val app = context.applicationContext as? NoopApplication ?: return false
+        return app.isSampleProcess || app.isGoldenFixtureProcess || app.writerAdmission.isSampleMode
+    }
+
+    /** The one stored choice whether Goose may tell the strap what it has saved. Until somebody answers, it may not. */
+    fun strapMemoryChoice(context: Context): StrapMemoryChoice = of(context).let { prefs ->
+        when {
+            !prefs.contains(KEY_HISTORY_ACK) -> StrapMemoryChoice.NOT_ASKED
+            prefs.getBoolean(KEY_HISTORY_ACK, false) -> StrapMemoryChoice.ON
+            else -> StrapMemoryChoice.OFF
+        }
+    }
+
     /**
-     * Whether the app may acknowledge a history chunk. False until the owner confirms the risk.
-     * Acknowledgement can move the strap's trim pointer; flash reclaim is not established here.
+     * Whether Goose offers the choice at all. Production offers it (`true`, strictly default `false` / `NOT_ASKED` until
+     * the wearer answers). Twin of `GooseBleSafetyGates.historyAckOffered`; tests may override to verify withheld states.
      */
+    @Volatile internal var historyAckOffered = true
+
+    /** Whether the app may acknowledge a history chunk. Strictly false by default and always false in Sample mode. */
     fun historyAckEnabled(context: Context): Boolean =
-        of(context).getBoolean(KEY_HISTORY_ACK, false)
+        !isSampleContext(context) && historyAckOffered && strapMemoryChoice(context) == StrapMemoryChoice.ON
 
     /**
      * Whether the app may write a persistent strap setting (rename 77/140, SET_DEVICE_CONFIG 119, SET_CONFIG 120).
@@ -437,60 +514,16 @@ object NoopPrefs {
             ) null else submit()
         }
 
+    /** The user's tap. Refused in Sample mode so the sandbox never mutates live preferences; on disk before this returns. */
     fun setHistoryAckEnabled(context: Context, enabled: Boolean) = synchronized(historyAckLock) {
+        if (isSampleContext(context)) return@synchronized
         if (!enabled) historyAckRevocations += 1
-        of(context).edit().putBoolean(KEY_HISTORY_ACK, enabled).apply()
-    }
-
-    /** #205: whether the 5/MG strap alarm (66) may be written. Only the planner's owner confirm sets it; Protocol Probes never does. */
-    fun mgStrapAlarmConfirmed(context: Context): Boolean =
-        of(context).getBoolean(KEY_MG_STRAP_ALARM_CONFIRMED, false)
-
-    fun setMgStrapAlarmConfirmed(context: Context, confirmed: Boolean) {
-        of(context).edit().putBoolean(KEY_MG_STRAP_ALARM_CONFIRMED, confirmed).apply()
+        of(context).edit().putBoolean(KEY_HISTORY_ACK, enabled).commit()
+        Unit
     }
 
     fun setDebugLogging(context: Context, enabled: Boolean) {
         of(context).edit().putBoolean(KEY_DEBUG_LOGGING, enabled).apply()
-    }
-
-    /** Whether a connecting Polar strap logs the model NOOP identifies it as (+ its PMD/HRV capability
-     *  summary) to the strap log. Default off; the Test Centre only exposes it when a Polar strap is
-     *  paired. Diagnostic-only — nothing gates behaviour on it. Twin of iOS AppModel.polarDebugLoggingKey. */
-    const val KEY_POLAR_DEBUG_LOGGING = "noop.polarDebugLogging"
-
-    fun polarDebugLogging(context: Context): Boolean =
-        of(context).getBoolean(KEY_POLAR_DEBUG_LOGGING, false)
-
-    fun setPolarDebugLogging(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_POLAR_DEBUG_LOGGING, enabled).apply()
-    }
-
-    /** #1284 residual 3 (EXPERIMENTAL, default OFF): generation-side 0x49-onset keying for Oura sleep. When
-     *  on, an Oura hypnogram persist keys its startTs on the rounded 0x49 onset and a completeness guard
-     *  suppresses/replaces a duplicate re-serve BEFORE it is banked. A hardware-validation toggle; no effect
-     *  without an Oura ring. Twin of iOS AppModel.ouraOnsetKeyingKey. */
-    const val KEY_OURA_ONSET_KEYING = "noop.ouraOnsetKeying"
-
-    fun ouraOnsetKeying(context: Context): Boolean =
-        of(context).getBoolean(KEY_OURA_ONSET_KEYING, false)
-
-    fun setOuraOnsetKeying(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_OURA_ONSET_KEYING, enabled).apply()
-    }
-
-    /** Oura packed-notification A/B (EXPERIMENTAL, default OFF): send the official app's SetNotification mask
-     *  `1c 01 ff` at the next connect instead of NOOP's `3f`. The ring packs ~10 packets per notification for
-     *  the official app (9x the drain throughput) and NOOP's session never gets that shape; the mask is the
-     *  first candidate switch (OURA_PROTOCOL.md s2.3). Read once per connect, so turning it off restores `3f`
-     *  on the next session — nothing persists on the ring. Twin of iOS AppModel.ouraNotifyMaskFullKey. */
-    const val KEY_OURA_NOTIFY_MASK_FULL = "noop.ouraNotifyMaskFull"
-
-    fun ouraNotifyMaskFull(context: Context): Boolean =
-        of(context).getBoolean(KEY_OURA_NOTIFY_MASK_FULL, false)
-
-    fun setOuraNotifyMaskFull(context: Context, enabled: Boolean) {
-        of(context).edit().putBoolean(KEY_OURA_NOTIFY_MASK_FULL, enabled).apply()
     }
 
     /** #1121: whether the opt-in "detailed capture" rolling strap-log file is on. Persisted so capture
@@ -548,9 +581,6 @@ object NoopPrefs {
      *  Scaffold slot. Default ON (#1841), after the overlay was confirmed on a device. */
     const val KEY_OVERLAY_BOTTOM_BAR = "noop.overlayBottomBar"
 
-    /** #1821: Clock format ("system" / "twelveHour" / "twentyFourHour"). Shares its stored vocabulary
-     *  with the Apple @AppStorage binding via [com.noop.analytics.ClockFormatPreference]. */
-    const val KEY_CLOCK_FORMAT = com.noop.analytics.ClockFormatPreference.PREFS_KEY
 
     /** Display-only unit preferences; stored data stays SI. `units.system` remains the body preference
      *  for compatibility, while exercise distance can override it independently. */
@@ -1005,8 +1035,7 @@ object NoopPrefs {
      */
     const val KEY_COACH_SIGNALS = "noop.coachSignals"
 
-    fun coachSignals(context: Context): Boolean =
-        coachEnabled(context) && runCatching { com.noop.ai.AiKeyStore.readConsent(context) }.getOrDefault(false)
+    fun coachSignals(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = false
 
     fun setCoachSignals(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         // Bucket 2 collapse: follows Private Coach + single Data-Sharing Consent.
@@ -1018,8 +1047,7 @@ object NoopPrefs {
      */
     const val KEY_COACH_MULTIMODAL = "noop.coachMultimodal"
 
-    fun coachMultimodal(context: Context): Boolean =
-        coachEnabled(context) && runCatching { com.noop.ai.AiKeyStore.readConsent(context) }.getOrDefault(false)
+    fun coachMultimodal(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = false
 
     fun setCoachMultimodal(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         // Bucket 2 collapse: follows Private Coach + single Data-Sharing Consent.
@@ -1183,6 +1211,7 @@ object NoopPrefs {
     const val KEY_REPORT_MORNING_DAY = "noop.report.lastMorningDay"
     const val KEY_REPORT_STRAIN_TARGET = "noop.report.strainTarget"
     const val KEY_REPORT_STRAIN_TARGET_DAY = "noop.report.lastStrainTargetDay"
+    const val KEY_RUNNING_WORKOUT_TARGET_ZONE = "noop.workout.runningTargetZone"
     const val KEY_REPORT_LAST_WORKOUT_TS = "noop.report.lastWorkoutTs"
 
     /** Bucket 2 canonical OFF: Today screen is the calm morning recap (zero notification spam). */
@@ -1218,6 +1247,14 @@ object NoopPrefs {
 
     fun setReportStrainTargetDay(context: Context, day: String) {
         of(context).edit().putString(KEY_REPORT_STRAIN_TARGET_DAY, day).apply()
+    }
+
+    /** The zone the running workout aims for, 1 to 5, so that it is still there after the app was closed. */
+    fun runningWorkoutTargetZone(context: Context): Int? =
+        of(context).getInt(KEY_RUNNING_WORKOUT_TARGET_ZONE, 0).takeIf { it in 1..5 }
+
+    fun setRunningWorkoutTargetZone(context: Context, zone: Int?) {
+        of(context).edit().putInt(KEY_RUNNING_WORKOUT_TARGET_ZONE, zone ?: 0).apply()
     }
 
     fun reportLastWorkoutTs(context: Context): Long =
@@ -1258,28 +1295,29 @@ object NoopPrefs {
         }
     }
 
-    /**
-     * Pure Bucket 1 bedtime inference for caffeine cutoff:
-     * `SmartAlarmWakeTime - sleepNeedMinutes` when Smart Alarm is enabled, else
-     * `habitualMidsleepMinutes - sleepNeedMinutes / 2` when available, fallback `23:00` (`1380`).
-     */
+    /** Wall-clock compatibility for settings readers that cannot issue blocking core reads. */
     fun inferCaffeineBedtimeMinutes(
         alarmEnabled: Boolean,
         wakeMinutes: Int?,
         sleepNeedMinutes: Int = com.noop.alarm.WindDownStore.DEFAULT_SLEEP_NEED,
         habitualMidsleepMinutes: Int? = null,
-    ): Int {
-        val day = 24 * 60
-        fun wrap(raw: Int): Int = ((raw % day) + day) % day
-        return when {
-            alarmEnabled && wakeMinutes != null -> wrap(wakeMinutes - sleepNeedMinutes)
-            habitualMidsleepMinutes != null -> wrap(habitualMidsleepMinutes - sleepNeedMinutes / 2)
-            else -> DEFAULT_CAFFEINE_BEDTIME_MIN
-        }
+    ): Int = when {
+        alarmEnabled && wakeMinutes != null -> com.noop.alarm.WindDownPlan.windDownWallClock(
+            wakeMinutes, sleepNeedMinutes, com.noop.alarm.WindDownPlan.FULL, 0,
+        ).first
+        habitualMidsleepMinutes != null -> com.noop.analytics.BatteryEstimator.bedtimeSec(
+            habitualMidsleepMinutes * 60, sleepNeedMinutes / 60.0,
+        ) / 60
+        else -> DEFAULT_CAFFEINE_BEDTIME_MIN
     }
 
     /** Bedtime as minutes since midnight, auto-inferred from Smart Alarm / habitual midsleep + inferred sleep need (fallback 23:00). */
     fun caffeineBedtimeMinutes(context: Context): Int {
+        val read = com.noop.domain.GooseSessionClocks.current().capture()
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper() && !read.isSample) {
+            val resolved = com.noop.alarm.PlannedBedtime.of(context, read.logicalDay, read.zone, logged = null)
+            resolved.known?.let { return java.time.Instant.ofEpochSecond(it).atZone(read.zone).toLocalTime().toSecondOfDay() / 60 }
+        }
         val alarm = com.noop.alarm.SmartAlarmStore.from(context)
         val windDown = com.noop.alarm.WindDownStore.from(context)
         val phoneAlarmActive = alarm.enabled
@@ -1292,34 +1330,13 @@ object NoopPrefs {
         return inferCaffeineBedtimeMinutes(
             alarmEnabled = phoneAlarmActive || strapAlarmActive,
             wakeMinutes = wakeMinutes,
-            sleepNeedMinutes = windDown.sleepNeedMinutes,
+            sleepNeedMinutes = windDown.tonightMinutes,
             habitualMidsleepMinutes = habitualMidsleepMinutes(context),
         )
     }
 
     fun setCaffeineBedtimeMinutes(@Suppress("UNUSED_PARAMETER") context: Context, @Suppress("UNUSED_PARAMETER") minutes: Int) {
         // Bucket 1 auto-inferred from wake schedule & sleep need.
-    }
-
-    /** Whether the one-shot #313 full-history Effort rescore has run. Set true once it completes so the
-     *  on-upgrade pass that regenerates deep-history strain on the 0–100 axis never re-runs. */
-    const val KEY_EFFORT_RESCORE_DONE = "noop.effortRescore.v313.done"
-
-    fun effortRescoreDone(context: Context): Boolean =
-        of(context).getBoolean(KEY_EFFORT_RESCORE_DONE, false)
-
-    fun setEffortRescoreDone(context: Context) {
-        of(context).edit().putBoolean(KEY_EFFORT_RESCORE_DONE, true).apply()
-    }
-
-    /** Full-history sleep wear repair is marked only after the source rescore returns successfully. */
-    const val KEY_SLEEP_WEAR_RESCORE_DONE = "intelligence.sleepWearRescore.v1.done"
-
-    fun sleepWearRescoreDone(context: Context): Boolean =
-        of(context).getBoolean(KEY_SLEEP_WEAR_RESCORE_DONE, false)
-
-    fun setSleepWearRescoreDone(context: Context) {
-        of(context).edit().putBoolean(KEY_SLEEP_WEAR_RESCORE_DONE, true).apply()
     }
 
     /** Whether the one-shot #547 implausible-timestamp heal has run. Set true once it completes so the
@@ -1330,9 +1347,20 @@ object NoopPrefs {
     fun tsHealDone(context: Context): Boolean =
         of(context).getBoolean(KEY_TS_HEAL_DONE, false)
 
-    fun setTsHealDone(context: Context) {
-        of(context).edit().putBoolean(KEY_TS_HEAL_DONE, true).apply()
+    /**
+     * The purge is in the store, and the store syncs its own file later. A phone that dies before that brings the purged rows
+     * back, so a purge that removed something is not done yet: the first pass after another start of the phone looks again,
+     * and only a pass that finds nothing is the last. [boot] is the phone's own count of its starts.
+     */
+    fun noteTsHeal(context: Context, purged: Int, boot: Int) {
+        of(context).edit().putBoolean(KEY_TS_HEAL_DONE, purged == 0).putInt(KEY_TS_HEAL_BOOT, boot).commit()
     }
+
+    private const val KEY_TS_HEAL_BOOT = "noop.tsHeal.v547.boot"
+
+    /** Whether the purge is to run now, on the phone's start number [boot]. */
+    fun tsHealDue(context: Context, boot: Int): Boolean =
+        tsHealPending(context) || (!tsHealDone(context) && of(context).getInt(KEY_TS_HEAL_BOOT, -1) != boot)
 
     /** #547 RE-POLLUTION re-arm: set true by the BLE layer when a sync's ingest gate dropped implausible
      *  (bad-clock) records, so the next analyze tick re-runs the purge even after [KEY_TS_HEAL_DONE] is set,      *  a wandering-clock strap re-sends bad-dated records across syncs, and may have banked similar garbage
@@ -1385,10 +1413,10 @@ object NoopPrefs {
     fun lastSyncAtFor(context: Context, peripheralId: String?): Long =
         com.noop.ble.lastSyncPrefKey(peripheralId)?.let { of(context).getLong(it, 0L) } ?: 0L
 
-    /** Stamp a completed ACK-on offload against the strap it came from. */
-    fun setLastSyncAtFor(context: Context, peripheralId: String?, epochSec: Long) {
-        val key = com.noop.ble.lastSyncPrefKey(peripheralId) ?: return
-        of(context).edit().putLong(key, epochSec).apply()
+    /** Stamp a completed ACK-on offload against the strap it came from. On the disk before this returns; false when it is not. */
+    fun setLastSyncAtFor(context: Context, peripheralId: String?, epochSec: Long): Boolean {
+        val key = com.noop.ble.lastSyncPrefKey(peripheralId) ?: return false
+        return of(context).edit().putLong(key, epochSec).commit()
     }
 
     /** Move unverified legacy stamps to peek without touching the new per-strap ACK stamp. */
@@ -1408,9 +1436,9 @@ object NoopPrefs {
     fun lastPeekAtFor(context: Context, peripheralId: String?): Long =
         com.noop.ble.lastPeekPrefKey(peripheralId)?.let { of(context).getLong(it, 0L) } ?: 0L
 
-    fun setLastPeekAtFor(context: Context, peripheralId: String?, epochSec: Long) {
-        val key = com.noop.ble.lastPeekPrefKey(peripheralId) ?: return
-        of(context).edit().putLong(key, epochSec).apply()
+    fun setLastPeekAtFor(context: Context, peripheralId: String?, epochSec: Long): Boolean {
+        val key = com.noop.ble.lastPeekPrefKey(peripheralId) ?: return false
+        return of(context).edit().putLong(key, epochSec).commit()
     }
 
     /** This strap's own newest banked-record timestamp, keyed by BLE address — see
@@ -1483,6 +1511,24 @@ object NoopPrefs {
      * Defaults `true`; strictly auto-muted whenever the device ringer is silent or vibrate.
      */
     const val KEY_GOOSE_TWIN_SOUND_ENABLED = "noop.gooseTwinSoundEnabled"
+    private const val KEY_APP_LOCK = "goose.appLock"
+
+    fun appLock(context: Context): Boolean = of(context).getBoolean(KEY_APP_LOCK, false)
+
+    fun setAppLock(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_APP_LOCK, enabled).apply()
+    }
+
+    private const val KEY_VIBRATION = "goose.vibration"
+
+    fun vibrationEnabled(context: Context): Boolean = of(context).getBoolean(KEY_VIBRATION, true)
+
+    fun setVibrationEnabled(context: Context, enabled: Boolean) {
+        of(context).edit().putBoolean(KEY_VIBRATION, enabled).apply()
+    }
+
+    fun vibrationEnabledFlow(context: Context): Flow<Boolean> =
+        booleanPrefFlow(context, KEY_VIBRATION, default = true)
 
     /**
      * Pure 1-Bit Leica Monochrom palette mode for the Digital Twin porthole (`Obsidian × Bone`).
@@ -1533,6 +1579,32 @@ object NoopPrefs {
     fun pureOledFlow(context: Context): Flow<Boolean> =
         booleanPrefFlow(context, KEY_PURE_OLED, default = false)
 
+    /** Hero numeral face override (`dot_matrix` 5x7 instrument matrix default vs `tabular` sans). */
+    const val KEY_NUMERAL_STYLE = "goose.numeralStyle"
+    const val NUMERAL_STYLE_DOT_MATRIX = "dot_matrix"
+    const val NUMERAL_STYLE_TABULAR = "tabular"
+
+    fun numeralStyleTabular(context: Context): Boolean =
+        of(context).getString(KEY_NUMERAL_STYLE, NUMERAL_STYLE_DOT_MATRIX) == NUMERAL_STYLE_TABULAR
+
+    fun setNumeralStyleTabular(context: Context, tabular: Boolean) {
+        of(context).edit()
+            .putString(KEY_NUMERAL_STYLE, if (tabular) NUMERAL_STYLE_TABULAR else NUMERAL_STYLE_DOT_MATRIX)
+            .apply()
+    }
+
+    fun numeralStyleTabularFlow(context: Context): Flow<Boolean> = callbackFlow {
+        val prefs = of(context.applicationContext)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { changed, key ->
+            if (key == null || key == KEY_NUMERAL_STYLE) {
+                trySend(changed.getString(KEY_NUMERAL_STYLE, NUMERAL_STYLE_DOT_MATRIX) == NUMERAL_STYLE_TABULAR)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(prefs.getString(KEY_NUMERAL_STYLE, NUMERAL_STYLE_DOT_MATRIX) == NUMERAL_STYLE_TABULAR)
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
     /** High-contrast legibility override (stronger graticules, stroke weights, and muted labels). Default OFF. */
     const val KEY_HIGH_CONTRAST = "goose.highContrast"
 
@@ -1572,7 +1644,7 @@ object NoopPrefs {
     }.distinctUntilChanged()
 
     /** Opt-in automatic >14d cold-tier hot-row compaction during daily charging maintenance.
-     *  Default OFF (fail-closed) until Android CoreWhoopDao raw SQL readers hydrate `coldHourBlock`. */
+     *  Default OFF until all store readers hydrate `coldHourBlock`. */
     const val KEY_COLD_TIER_COMPACTION = "goose.coldTierCompactionEnabled"
 
     fun coldTierCompactionEnabled(context: Context): Boolean =
@@ -1658,4 +1730,319 @@ object NoopPrefs {
     /** True when Travel Mode is persisted and has not expired at [nowEpochMs]. */
     fun isTravelModeActive(context: Context, nowEpochMs: Long = System.currentTimeMillis()): Boolean =
         travelMode(context)?.isActive(nowEpochMs) == true
+
+    /**
+     * Durable monotonic scoring-debt generations scoped per `(deviceId, storeGeneration)` (`R1-02` / `2A` / `2B`).
+     *
+     * Every incoming history chunk persists dirty intent synchronously (`commit()`, fail-closed)
+     * BEFORE either durable sink (native core commit or Kotlin repository insert) and BEFORE ACK 23.
+     * Scored watermarks advance ONLY for the originating `(deviceId, storeGeneration)` snapshot and
+     * ONLY after `CoreAnalysis` commits cleanly, so switching to Device B can never settle Device A's
+     * debt and a chunk arriving mid-pass keeps `dirty > scored` (`BACKLOG`).
+     */
+    const val KEY_LAST_DIRTY_SENSOR_GENERATION = "noop.score.lastDirtySensorGeneration"
+    const val KEY_LAST_SCORED_SENSOR_GENERATION = "noop.score.lastScoredSensorGeneration"
+    const val KEY_SCORING_PENDING_REASON = "noop.score.pendingReason"
+    const val KEY_SCORING_STORE_GENERATION = "noop.score.storeGeneration"
+    private const val KEY_SCORING_IN_FLIGHT_PREFIX = "noop.score.inFlightGen."
+    private const val KEY_SCORING_DIRTY_PREFIX = "noop.score.dirtyGen."
+    private const val KEY_SCORING_SCORED_PREFIX = "noop.score.scoredGen."
+    private const val KEY_SCORING_REASON_PREFIX = "noop.score.pendingReason."
+    private const val KEY_SCORING_DIRTY_DEVICES = "noop.score.dirtyDevices"
+    const val DEFAULT_SCORING_DEVICE_ID = "my-whoop"
+
+    private val scoringDebtLock = Any()
+    /**
+     * Process-local safeguard (`2B`): if a `SharedPreferences` implementation mutates its in-memory
+     * cache before returning `false` from `commit()`, we still remember `(storeGen, deviceId)` as
+     * unsettled so in-process reads never falsely report `CURRENT`.
+     */
+    private val failedScoredCommitFallback = mutableSetOf<Pair<Long, String>>()
+
+    private fun normalizedScoringDeviceId(deviceId: String?): String =
+        deviceId?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_SCORING_DEVICE_ID
+
+    private fun inFlightKeyFor(deviceId: String, storeGen: Long): String =
+        "$KEY_SCORING_IN_FLIGHT_PREFIX$storeGen.${normalizedScoringDeviceId(deviceId)}"
+
+    private fun dirtyKeyFor(deviceId: String, storeGen: Long): String =
+        "$KEY_SCORING_DIRTY_PREFIX$storeGen.${normalizedScoringDeviceId(deviceId)}"
+
+    private fun scoredKeyFor(deviceId: String, storeGen: Long): String =
+        "$KEY_SCORING_SCORED_PREFIX$storeGen.${normalizedScoringDeviceId(deviceId)}"
+
+    private fun reasonKeyFor(deviceId: String, storeGen: Long): String =
+        "$KEY_SCORING_REASON_PREFIX$storeGen.${normalizedScoringDeviceId(deviceId)}"
+
+    fun scoringStoreGeneration(context: Context): Long = synchronized(scoringDebtLock) {
+        of(context).getLong(KEY_SCORING_STORE_GENERATION, 0L)
+    }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) bumps the store generation (e.g. on restore/swap) so
+     * any scoring pass started against an earlier store image cannot settle the new store's debt.
+     */
+    fun bumpScoringStoreGenerationSync(context: Context): Long = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val next = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L) + 1L
+        val committed = prefs.edit()
+            .putLong(KEY_SCORING_STORE_GENERATION, next)
+            .remove(KEY_SCORING_DIRTY_DEVICES)
+            .commit()
+        if (!committed) throw java.io.IOException("Failed to commit scoring store generation bump")
+        failedScoredCommitFallback.removeAll { it.first < next }
+        next
+    }
+
+    fun lastInFlightSensorGeneration(context: Context, deviceId: String = DEFAULT_SCORING_DEVICE_ID): Long =
+        synchronized(scoringDebtLock) {
+            val prefs = of(context)
+            val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+            prefs.getLong(inFlightKeyFor(deviceId, storeGen), 0L)
+        }
+
+    fun lastDirtySensorGeneration(context: Context, deviceId: String = DEFAULT_SCORING_DEVICE_ID): Long =
+        synchronized(scoringDebtLock) {
+            val prefs = of(context)
+            val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+            prefs.getLong(dirtyKeyFor(deviceId, storeGen), 0L)
+        }
+
+    fun lastScoredSensorGeneration(context: Context, deviceId: String = DEFAULT_SCORING_DEVICE_ID): Long =
+        synchronized(scoringDebtLock) {
+            val prefs = of(context)
+            val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+            prefs.getLong(scoredKeyFor(deviceId, storeGen), 0L)
+        }
+
+    fun hasPendingScoringDebt(context: Context, deviceId: String = DEFAULT_SCORING_DEVICE_ID): Boolean =
+        synchronized(scoringDebtLock) {
+            val prefs = of(context)
+            val dev = normalizedScoringDeviceId(deviceId)
+            val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+            val committedDirty = prefs.getLong(dirtyKeyFor(dev, storeGen), 0L)
+            val inFlight = prefs.getLong(inFlightKeyFor(dev, storeGen), 0L)
+            val scored = prefs.getLong(scoredKeyFor(dev, storeGen), 0L)
+            maxOf(committedDirty, inFlight) > scored || (storeGen to dev) in failedScoredCommitFallback
+        }
+
+    fun hasAnyPendingScoringDebt(context: Context): Boolean = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        if (failedScoredCommitFallback.any { it.first == storeGen }) return@synchronized true
+        val devices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty()
+        devices.any { dev ->
+            val committedDirty = prefs.getLong(dirtyKeyFor(dev, storeGen), 0L)
+            val inFlight = prefs.getLong(inFlightKeyFor(dev, storeGen), 0L)
+            val scored = prefs.getLong(scoredKeyFor(dev, storeGen), 0L)
+            maxOf(committedDirty, inFlight) > scored
+        }
+    }
+
+    fun scoringPendingReason(context: Context, deviceId: String = DEFAULT_SCORING_DEVICE_ID): String? =
+        synchronized(scoringDebtLock) {
+            val prefs = of(context)
+            val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+            prefs.getString(reasonKeyFor(deviceId, storeGen), null)?.takeIf { it.isNotBlank() }
+        }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) records a durable **in-flight** scoring intent BEFORE
+     * durable history sinks commit or ACK (`2A`), WITHOUT advancing the committed scoreable dirty
+     * generation yet. A concurrent scoring pass running over pre-sink rows can therefore NEVER retire
+     * this uncommitted intent; on process crash before [markSensorIntentCommittedSync], restart
+     * reconciles the unresolved intent into pending scoreable debt.
+     */
+    fun markSensorIntentInFlightSync(
+        context: Context,
+        reason: String = "pre_commit_intent",
+        deviceId: String = DEFAULT_SCORING_DEVICE_ID,
+    ): Long = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val dev = normalizedScoringDeviceId(deviceId)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        val iKey = inFlightKeyFor(dev, storeGen)
+        val dKey = dirtyKeyFor(dev, storeGen)
+        val sKey = scoredKeyFor(dev, storeGen)
+        val rKey = reasonKeyFor(dev, storeGen)
+        val currentInFlight = prefs.getLong(iKey, 0L)
+        val currentDirty = prefs.getLong(dKey, 0L)
+        val currentScored = prefs.getLong(sKey, 0L)
+        val next = maxOf(currentInFlight, currentDirty, currentScored) + 1L
+        val dirtyDevices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        dirtyDevices.add(dev)
+        val committed = prefs.edit()
+            .putLong(iKey, next)
+            .putString(rKey, reason)
+            .putStringSet(KEY_SCORING_DIRTY_DEVICES, dirtyDevices)
+            .commit()
+        if (!committed) throw java.io.IOException("Failed to durably commit in-flight scoring intent for $dev")
+        next
+    }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) promotes an in-flight intent into the committed,
+     * scoreable dirty generation AFTER the durable history sink finishes (`2A`).
+     */
+    fun markSensorIntentCommittedSync(
+        context: Context,
+        deviceId: String = DEFAULT_SCORING_DEVICE_ID,
+        reason: String = "chunk_committed",
+        intentGeneration: Long? = null,
+    ): Long = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val dev = normalizedScoringDeviceId(deviceId)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        val iKey = inFlightKeyFor(dev, storeGen)
+        val dKey = dirtyKeyFor(dev, storeGen)
+        val rKey = reasonKeyFor(dev, storeGen)
+        val currentInFlight = prefs.getLong(iKey, 0L)
+        val currentDirty = prefs.getLong(dKey, 0L)
+        val target = maxOf(currentDirty, intentGeneration ?: currentInFlight)
+        val nextInFlight = maxOf(currentInFlight, target)
+        val dirtyDevices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        dirtyDevices.add(dev)
+        val committed = prefs.edit()
+            .putLong(iKey, nextInFlight)
+            .putLong(dKey, target)
+            .putString(rKey, reason)
+            .putStringSet(KEY_SCORING_DIRTY_DEVICES, dirtyDevices)
+            .commit()
+        if (!committed) throw java.io.IOException("Failed to durably promote committed dirty generation for $dev")
+        target
+    }
+
+    /**
+     * Called on cold process start (`2A`): promotes any unresolved `inFlightIntentGeneration > committedDirtyGeneration`
+     * left behind by a kill mid-sink into scoreable dirty debt so foreground recovery scores the committed rows.
+     */
+    fun reconcileInFlightScoringIntentsSync(context: Context): Int = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        val devices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        devices.add(DEFAULT_SCORING_DEVICE_ID)
+        var promotedCount = 0
+        val editor = prefs.edit()
+        val updatedDevices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        for (dev in devices) {
+            val inFlight = prefs.getLong(inFlightKeyFor(dev, storeGen), 0L)
+            val dirty = prefs.getLong(dirtyKeyFor(dev, storeGen), 0L)
+            if (inFlight > dirty) {
+                editor.putLong(dirtyKeyFor(dev, storeGen), inFlight)
+                editor.putString(reasonKeyFor(dev, storeGen), "reconciled_in_flight_restart")
+                updatedDevices.add(dev)
+                promotedCount++
+            }
+        }
+        if (promotedCount > 0) {
+            editor.putStringSet(KEY_SCORING_DIRTY_DEVICES, updatedDevices)
+            val committed = editor.commit()
+            if (!committed) throw java.io.IOException("Failed to durably reconcile in-flight scoring intents")
+        }
+        promotedCount
+    }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) bumps the per-device monotonic committed dirty generation.
+     * Throws [java.io.IOException] if `commit()` returns `false`.
+     */
+    fun markSensorGenerationDirtySync(
+        context: Context,
+        reason: String = "chunk_committed",
+        deviceId: String = DEFAULT_SCORING_DEVICE_ID,
+    ): Long = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val dev = normalizedScoringDeviceId(deviceId)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        val iKey = inFlightKeyFor(dev, storeGen)
+        val dKey = dirtyKeyFor(dev, storeGen)
+        val sKey = scoredKeyFor(dev, storeGen)
+        val rKey = reasonKeyFor(dev, storeGen)
+        val currentInFlight = prefs.getLong(iKey, 0L)
+        val currentDirty = prefs.getLong(dKey, 0L)
+        val currentScored = prefs.getLong(sKey, 0L)
+        val next = maxOf(currentInFlight, currentDirty, currentScored) + 1L
+        val dirtyDevices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        dirtyDevices.add(dev)
+        val committed = prefs.edit()
+            .putLong(iKey, next)
+            .putLong(dKey, next)
+            .putString(rKey, reason)
+            .putStringSet(KEY_SCORING_DIRTY_DEVICES, dirtyDevices)
+            .commit()
+        if (!committed) throw java.io.IOException("Failed to durably commit dirty scoring generation for $dev")
+        next
+    }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) advances the scored generation for `(deviceId, expectedStoreGen)`
+     * up to [scoredUpToGeneration] ONLY after `CoreAnalysis` commits cleanly.
+     *
+     * Never settles a different device's debt, never settles across a [storeGeneration] mismatch, never
+     * retires an uncommitted in-flight intent (`inFlight > committedDirty`), and preserves pending debt
+     * if another chunk bumped dirty generation past [scoredUpToGeneration].
+     * Returns `true` ONLY when all pending debt (committed AND in-flight) for [deviceId] is cleared and
+     * durably committed.
+     */
+    fun markSensorGenerationScoredSync(
+        context: Context,
+        scoredUpToGeneration: Long,
+        deviceId: String = DEFAULT_SCORING_DEVICE_ID,
+        expectedStoreGeneration: Long? = null,
+    ): Boolean = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val dev = normalizedScoringDeviceId(deviceId)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        if (expectedStoreGeneration != null && storeGen != expectedStoreGeneration) {
+            return@synchronized false
+        }
+        val iKey = inFlightKeyFor(dev, storeGen)
+        val dKey = dirtyKeyFor(dev, storeGen)
+        val sKey = scoredKeyFor(dev, storeGen)
+        val rKey = reasonKeyFor(dev, storeGen)
+        val currentInFlight = prefs.getLong(iKey, 0L)
+        val currentDirty = prefs.getLong(dKey, 0L)
+        val currentScored = prefs.getLong(sKey, 0L)
+        val clampedTarget = minOf(scoredUpToGeneration, currentDirty)
+        val nextScored = maxOf(currentScored, clampedTarget)
+        val cleared = nextScored >= currentDirty && nextScored >= currentInFlight
+        val dirtyDevices = prefs.getStringSet(KEY_SCORING_DIRTY_DEVICES, emptySet()).orEmpty().toMutableSet()
+        if (cleared) dirtyDevices.remove(dev)
+        val committed = prefs.edit().apply {
+            putLong(sKey, nextScored)
+            putStringSet(KEY_SCORING_DIRTY_DEVICES, dirtyDevices)
+            if (cleared) remove(rKey)
+        }.commit()
+        if (!committed) {
+            failedScoredCommitFallback.add(storeGen to dev)
+            throw java.io.IOException("Failed to durably commit scored generation for $dev")
+        }
+        if (cleared) {
+            failedScoredCommitFallback.remove(storeGen to dev)
+        }
+        cleared
+    }
+
+    /** Test-only helper to reset the process-local failed-commit fallback between simulated process restarts. */
+    internal fun resetFailedScoredCommitFallbackForTest() = synchronized(scoringDebtLock) {
+        failedScoredCommitFallback.clear()
+    }
+
+    /**
+     * Synchronously (`commit()`, fail-closed) records why [deviceId]'s pending scoring pass was deferred
+     * (e.g. background policy refusal) without ever advancing its scored generation.
+     */
+    fun markScoringDeferredSync(
+        context: Context,
+        reason: String = "deferred_background",
+        deviceId: String = DEFAULT_SCORING_DEVICE_ID,
+    ) = synchronized(scoringDebtLock) {
+        val prefs = of(context)
+        val dev = normalizedScoringDeviceId(deviceId)
+        val storeGen = prefs.getLong(KEY_SCORING_STORE_GENERATION, 0L)
+        val committed = prefs.edit()
+            .putString(reasonKeyFor(dev, storeGen), reason)
+            .commit()
+        if (!committed) throw java.io.IOException("Failed to durably commit deferred scoring reason for $dev")
+    }
 }

@@ -192,7 +192,7 @@ final class MigrationTests: XCTestCase {
             let cols = try await store.columnNamesForTest(table: table)
             XCTAssertTrue(cols.contains("synced"), "\(table) missing synced column")
         }
-        XCTAssertEqual(WhoopStoreInfo.schemaVersion, 26)
+        XCTAssertEqual(WhoopStoreInfo.schemaVersion, 97)
     }
 
     /// v13 adds the `userEdited` flag to sleepSession (user-corrected wake times survive re-sync).
@@ -261,6 +261,35 @@ final class MigrationTests: XCTestCase {
                            "a native fraction row must never be touched")
             XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM dailyMetric WHERE day = '2026-01-01'"), 0.9)
             XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM dailyMetric WHERE day = '2026-01-02'"), 0.9)
+        }
+    }
+
+    /// v96 heals residual 0-100 percent efficiency rows written after v26 ran (e.g. by WearableImporter /
+    /// XiaomiImporter / OuraExportParser / FitbitExportParser) and clamps > 100 to 1.0 idempotently.
+    func testV96HealsPostV26PercentEfficiencyRowsIdempotently() async throws {
+        let dbQueue = try DatabaseQueue()
+        try WhoopStore.makeMigrator().migrate(dbQueue, upTo: "v95-metrology-epochs")
+        try await dbQueue.write { db in
+            try db.execute(sql: """
+                INSERT INTO sleepSession (deviceId, startTs, endTs, efficiency)
+                VALUES ('oura-import', 100, 200, 88.0), ('xiaomi-band', 300, 400, 0.91), ('fitbit-import', 500, 600, 105.0)
+                """)
+            try db.execute(sql: """
+                INSERT INTO dailyMetric (deviceId, day, efficiency)
+                VALUES ('oura-import', '2026-06-01', 92.0), ('xiaomi-band', '2026-06-02', 0.87)
+                """)
+        }
+
+        try WhoopStore.makeMigrator().migrate(dbQueue)
+        // Re-running migrate is a safe no-op.
+        try WhoopStore.makeMigrator().migrate(dbQueue)
+
+        try await dbQueue.read { db in
+            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM sleepSession WHERE startTs = 100"), 0.88)
+            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM sleepSession WHERE startTs = 300"), 0.91)
+            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM sleepSession WHERE startTs = 500"), 1.0)
+            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM dailyMetric WHERE day = '2026-06-01'"), 0.92)
+            XCTAssertEqual(try Double.fetchOne(db, sql: "SELECT efficiency FROM dailyMetric WHERE day = '2026-06-02'"), 0.87)
         }
     }
 
@@ -474,7 +503,7 @@ final class MigrationTests: XCTestCase {
         ]), deviceId: "my-whoop")
         XCTAssertEqual(replay.battery, 0)
 
-        try await store.dbWriter.read { db in
+        try await store.syncRead { db in
             let sameSec = try String.fetchAll(db, sql: """
                 SELECT source FROM battery WHERE deviceId = 'my-whoop' AND ts = 1700001000 ORDER BY source ASC
                 """)
@@ -495,9 +524,9 @@ final class MigrationTests: XCTestCase {
             BatterySample(ts: 1_700_001_000, soc: 11.0, mv: 3600, charging: false, source: BatterySample.sourceEvent),
             BatterySample(ts: 1_700_001_000, soc: 84.0, mv: nil, charging: nil, source: BatterySample.sourceCommand),
         ]), deviceId: "whoop-alias")
-        let folded = try WhoopRowFold.fold(writer: store.dbWriter, identityFrom: nil, chunkSize: 1)
+        let folded = try store.foldWhoopRows(identityFrom: nil, chunkSize: 1)
         XCTAssertEqual(folded, ["whoop-alias"])
-        try await store.dbWriter.read { db in
+        try await store.syncRead { db in
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM battery WHERE deviceId = 'whoop-alias'"), 0)
             let merged = try Row.fetchAll(db, sql: """
                 SELECT source, soc, normalizedPct FROM battery WHERE deviceId = 'my-whoop' AND ts = 1700001000 ORDER BY source ASC

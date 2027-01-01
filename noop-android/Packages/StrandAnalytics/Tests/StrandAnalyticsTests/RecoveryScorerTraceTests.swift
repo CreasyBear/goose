@@ -130,6 +130,16 @@ final class RecoveryScorerTraceTests: XCTestCase {
         XCTAssertEqual(traced, plain)
         XCTAssertEqual(
             lines.first { $0.hasPrefix("charge term skinTempDev ") },
+            "charge term skinTempDev z=-0.12 w=0.05 (dev=0.13C penalty=-|dev|/1.0)",
+            "the 0.125 C deviation is the tie; its soft-capped term, -0.1249, is not"
+        )
+        // The deviation whose soft-capped term is the next double past -0.125 rounds away from zero.
+        let (_, past) = RecoveryScorer.recoveryTrace(
+            hrv: 50, rhr: 55, resp: nil,
+            hrvBaseline: hrvB, rhrBaseline: nil, respBaseline: nil,
+            sleepPerf: nil, skinTempDev: 0.1251043231962282)
+        XCTAssertEqual(
+            past.first { $0.hasPrefix("charge term skinTempDev ") },
             "charge term skinTempDev z=-0.13 w=0.05 (dev=0.13C penalty=-|dev|/1.0)"
         )
     }
@@ -198,14 +208,14 @@ final class RecoveryScorerTraceTests: XCTestCase {
             "charge baseline hrv mean=50.0 spread=4.79 nValid=14 status=trusted",
             "charge baseline rhr mean=55.0 spread=2.39 nValid=14 status=trusted",
             "charge baseline resp mean=16.0 spread=1.6 nValid=14 status=trusted",
-            "charge term hrv z=2.0 w=0.55 (higher HRV is better)",
-            "charge term rhr z=1.33 w=0.2 (lower RHR is better)",
-            "charge term resp z=0.5 w=0.05 (lower resp is better)",
-            "charge term sleepPerf z=0.42 w=0.15 (rest=0.9 center=0.85)",
+            "charge term hrv z=1.66 w=0.5 (higher HRV is better)",
+            "charge term rhr z=1.22 w=0.2 (lower RHR is better)",
+            "charge term resp z=0.49 w=0.05 (lower resp is better)",
+            "charge term sleepPerf z=0.41 w=0.2 (rest=0.9 center=0.85)",
             "charge term skinTempDev z=-0.0 w=0.05 (dev=0.0C penalty=-|dev|/1.0)",
             "charge nilTerm dropped=[] (each dropped term renormalizes the remaining weights)",
-            "charge renorm totalWeight=1.0 compositeZ=1.45 (z = sum(z*w)/sum(w))",
-            "charge score=93.38 band=green (logistic k=1.6 z0=-0.2)",
+            "charge renorm totalWeight=1.0 compositeZ=1.18 (z = sum(z*w)/sum(w))",
+            "charge score=90.11 band=green (logistic k=1.6 z0=-0.2)",
         ])
     }
 }

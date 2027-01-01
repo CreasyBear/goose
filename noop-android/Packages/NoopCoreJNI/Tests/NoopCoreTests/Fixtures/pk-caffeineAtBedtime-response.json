@@ -1,0 +1,13 @@
+{
+  "residualMgAtBedtime": 9.359646560694186,
+  "totalDailyMg": 100.0,
+  "riskTier": "LOW",
+  "hoursSinceLastDose": 18.916666666666668,
+  "summary": "9 mg residual at bedtime · below sleep-architecture threshold",
+  "depotMgAtBedtime": 0.25,
+  "totalBodyMgAtBedtime": 9.609646560694186,
+  "clearBelowCautionEpochSec": 1772847735,
+  "hasUnknownDose": false,
+  "provenanceTier": "PEER_REVIEWED_CLINICAL",
+  "todayDoseCount": 1
+}

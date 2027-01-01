@@ -16,30 +16,52 @@
     "classification, never the export spelling."
   ],
   "coverage": {
-    "case_count": 45,
+    "case_count": 47,
     "classes": {
       "below_minimum": 4,
       "boundary": 3,
       "ecg_path": 3,
       "evaluation_order": 4,
       "header_corrupt": 5,
+      "invalid_routing": 1,
       "no_start_of_frame": 4,
       "payload_corrupt": 5,
       "trailing_bytes": 3,
       "truncated": 4,
       "valid_recorded": 9,
-      "valid_synthetic": 1
+      "valid_synthetic": 2
     },
     "reasons": {
       "belowMinimumLength": 5,
       "headerChecksumMismatch": 7,
+      "invalidRouting": 1,
       "lengthMismatch": 10,
       "noStartOfFrame": 4,
-      "none": 14,
+      "none": 15,
       "payloadCRCMismatch": 5
     }
   },
   "cases": [
+    {
+      "name": "w5_neutral_routing_replay",
+      "family": "whoop5",
+      "class": "valid_synthetic",
+      "hex": "aa011c00000022412907bd7935f1392e196b2a715ed28100000000000000000023c7d922",
+      "verdict": true,
+      "reject_reason": "none",
+      "meta": "other",
+      "ecg_path": false
+    },
+    {
+      "name": "w5_invalid_routing_with_valid_crcs",
+      "family": "whoop5",
+      "class": "invalid_routing",
+      "hex": "aa011c00abcd9ce42907bd7935f1392e196b2a715ed28100000000000000000023c7d922",
+      "verdict": false,
+      "reject_reason": "invalidRouting",
+      "meta": "other",
+      "ecg_path": false
+    },
     {
       "name": "w4_realtime_valid",
       "family": "whoop4",

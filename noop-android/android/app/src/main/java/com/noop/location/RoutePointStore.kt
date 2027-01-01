@@ -50,7 +50,7 @@ object RoutePointStore {
     /**
      * Follows an edit of a recorded workout: the route keyed by the old start and sport moves to the new key, so the
      * edited workout keeps its timed route (splits, Health Connect export) instead of reading as an untimed import.
-     * [com.noop.data.WhoopRepository.saveManualWorkout] calls it for every edit, in [dir]. The move is atomic and
+     * [com.noop.data.WhoopRepository.saveTypedWorkout] calls it for every edit, in [dir]. The move is atomic and
      * replaces a file already at the new key: that key now names this edited row, so a file there is a stale leftover.
      * No route at the old key, or an unchanged key, is a no-op. True when a route moved.
      */

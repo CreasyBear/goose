@@ -24,9 +24,12 @@ class DataBackupFacadeTest {
     }
 
     @Test
-    fun anUnknownCodeIsShownRatherThanHidden() {
-        assertEquals("Import failed: copyFailedKept:disk",
-                     DataBackup.importFailure("copyFailedKept:disk"))
-        assertEquals("Couldn't export: write:disk full", DataBackup.exportFailure("write:disk full"))
+    fun aFailedExportPrintsASentenceAndNeverWhatThePhoneSaid() {
+        for (code in listOf("write:database disk image is malformed (code 11)", "unverified", "inputMigration", "{\"error\":1}")) {
+            assertEquals(code, com.noop.core.CoreBackup.EXPORT_FAILURE, DataBackup.exportFailure(code))
+        }
+        val own = "Food changed during export. Try again."
+        assertEquals(own, DataBackup.exportFailure(own))
+        assertTrue(DataBackup.exportFailure("integrity:row 7 missing from index").contains("failed its integrity check"))
     }
 }

@@ -6,7 +6,7 @@ Matches `scripts/check provenance` 100%:
   symlinks (link target bytes, identical to `git hash-object`).
 - Discovers working-tree files via `git ls-files -co --exclude-standard -- <dir>`
   (excluding `PROVENANCE.md`, `unit-test-exclusions.txt`, `strap-test-selectors.txt`,
-  and missing/deleted paths).
+  `swift-test-quarantine.txt`, and missing/deleted paths).
 - Validates every symlink under `<dir>/` resolves to an existing manifest-listed file
   strictly inside `<dir>/`.
 - `--check`: exits 0 iff `PROVENANCE.md` matches the working tree; prints exact
@@ -28,7 +28,7 @@ from pathlib import Path
 
 DEFAULT_DIRS = ["noop-android"]
 ALL_VENDORED_DIRS = ["noop-android", "noop-relay", "third_party/whoop-rs-sim"]
-EXEMPT_FILENAMES = frozenset({"PROVENANCE.md", "unit-test-exclusions.txt", "strap-test-selectors.txt"})
+EXEMPT_FILENAMES = frozenset({"PROVENANCE.md", "unit-test-exclusions.txt", "strap-test-selectors.txt", "swift-test-quarantine.txt"})
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 

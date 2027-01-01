@@ -1,6 +1,6 @@
 package com.noop.testcentre
 
-import com.noop.analytics.AnalyticsEngine
+import com.noop.analytics.DayTimeCodec
 
 /**
  * The per-mode day/night capture accumulator (Kotlin twin of the Swift CaptureAccumulator, #965).
@@ -55,7 +55,7 @@ object CaptureAccumulator {
      * The count of DISTINCT local calendar days [domain] captured, read from [reportText]. DayKey domains
      * contribute the set of `day=` keys on their tagged lines; Epoch domains fold each `t=<unix>s` sample to
      * a local day via [tzOffsetSeconds] (seconds EAST of UTC, the same convention
-     * [AnalyticsEngine.dayString] uses). A domain with no marker, or whose trace never landed, returns 0.
+     * [DayTimeCodec.dayString] uses). A domain with no marker, or whose trace never landed, returns 0.
      */
     fun capturedDays(domain: TestDomain, reportText: String, tzOffsetSeconds: Long): Int =
         capturedDayKeys(domain, reportText, tzOffsetSeconds).size
@@ -82,7 +82,7 @@ object CaptureAccumulator {
                     dayKeyRegex.find(line)?.groupValues?.get(1)?.let { days.add(it) }
                 is DayMarker.Epoch ->
                     epochRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { unix ->
-                        days.add(AnalyticsEngine.dayString(unix, tzOffsetSeconds))
+                        days.add(DayTimeCodec.dayString(unix, tzOffsetSeconds))
                     }
             }
         }

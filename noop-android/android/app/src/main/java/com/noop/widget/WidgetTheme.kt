@@ -1,5 +1,8 @@
 package com.noop.widget
 
+import com.noop.ui.designsystem.GooseNumeralStyle
+import com.noop.ui.designsystem.WidgetSpec
+
 import android.content.Context
 import androidx.compose.ui.graphics.Color
 import com.noop.prefs.NoopPrefs
@@ -13,6 +16,28 @@ import com.noop.prefs.NoopPrefs
  * in `noop_prefs` (`theme.appearance`) is still honored.
  */
 internal object WidgetTheme {
+    /** The appearance the app itself is using: Pure OLED, high contrast and the numeral style, read once per render. */
+    fun spec(
+        context: Context,
+        family: WidgetSpec.Family,
+        snapshot: WidgetSpec.Snapshot?,
+        locked: Boolean = false,
+        hideCompounds: Boolean = false,
+    ): WidgetSpec = WidgetSpec(
+        family = family,
+        snapshot = snapshot,
+        rendering = WidgetSpec.Rendering.FullColor,
+        locked = locked,
+        hideCompounds = hideCompounds,
+        numeralStyle = if (runCatching { NoopPrefs.numeralStyleTabular(context) }.getOrDefault(false)) {
+            GooseNumeralStyle.TABULAR
+        } else {
+            GooseNumeralStyle.DOT_MATRIX
+        },
+        pureOled = runCatching { NoopPrefs.pureOled(context) }.getOrDefault(false),
+        highContrast = runCatching { NoopPrefs.highContrast(context) }.getOrDefault(false),
+    )
+
 
     fun isDark(context: Context): Boolean = runCatching {
         when (NoopPrefs.of(context).getString("theme.appearance", "dark")) {

@@ -15,11 +15,11 @@ import WhoopProtocol
 /// Everything that reads a respiration row therefore goes through one of the two entry points below —
 /// `displayValue` to show it, `forScoring` to (not) score it — so a future reader is one grep away from
 /// learning that the ring's rows are a rate, not a waveform.
-public enum OuraRespScale {
+package enum OuraRespScale {
     /// The unit tag carried on a ring-sourced `RespSample`. `respSample` persists no unit column (only
     /// `deviceId, ts, raw`), so this rides the in-memory row and documents the stored scale; the durable
     /// discriminator is the deviceId, via `isRingRateStream`.
-    public static let unitTag = "milli_bpm"
+    package static let unitTag = "milli_bpm"
 
     /// MILLI-breaths-per-minute — the scale a ring respiration row is stored at.
     ///
@@ -29,30 +29,30 @@ public enum OuraRespScale {
     /// the wire alphabet and need a rounding rule that both platforms then have to agree about forever.
     /// Sub-bpm resolution is not cosmetic here — the whole open question about this channel is a
     /// residual of about −0.30 bpm, which rounding to whole bpm would erase.
-    public static let milliBpmPerBpm: Double = 1000.0
+    package static let milliBpmPerBpm: Double = 1000.0
 
     /// Decoded breaths/min → the durable `RespSample.raw` integer. Exact for every wire value; the
     /// rounding is a floating-point safety net, never a lossy step. PARITY: the Kotlin twin returns the
     /// IDENTICAL integer (both round half-up, and the input is never negative).
-    public static func milliBpm(fromBreathsPerMin bpm: Double) -> Int {
+    package static func milliBpm(fromBreathsPerMin bpm: Double) -> Int {
         Int((bpm * milliBpmPerBpm).rounded())
     }
 
     /// Durable `raw` → breaths/min.
-    public static func breathsPerMin(raw: Int) -> Double {
+    package static func breathsPerMin(raw: Int) -> Double {
         Double(raw) / milliBpmPerBpm
     }
 
     /// True when this device's `respSample` rows are the ring's per-window RATE (milli-bpm) rather than
     /// a WHOOP raw ADC waveform.
-    public static func isRingRateStream(deviceId: String) -> Bool {
+    package static func isRingRateStream(deviceId: String) -> Bool {
         DeviceBrandCatalog.isOura(deviceId)
     }
 
     /// The number to PLOT for one stored row: breaths/min for a ring, the raw ADC count verbatim for a
     /// WHOOP. Without this the Deep Timeline's respiration track would plot a ring's 14.375 bpm as
     /// "14375" beside a WHOOP's ADC counts and call both "Respiration".
-    public static func displayValue(raw: Int, deviceId: String) -> Double {
+    package static func displayValue(raw: Int, deviceId: String) -> Double {
         isRingRateStream(deviceId: deviceId) ? breathsPerMin(raw: raw) : Double(raw)
     }
 
@@ -63,7 +63,7 @@ public enum OuraRespScale {
     ///
     /// The two functions partition the same read on the same predicate, deliberately: every caller has
     /// to say which of the two things it wants, and neither can silently take both.
-    public static func forVendorRate(_ rows: [RespSample], deviceId: String) -> [RespSample] {
+    package static func forVendorRate(_ rows: [RespSample], deviceId: String) -> [RespSample] {
         isRingRateStream(deviceId: deviceId) ? rows : []
     }
 
@@ -87,7 +87,7 @@ public enum OuraRespScale {
     /// `forVendorRate` hands them to `AnalyticsEngine`, which takes the night's median as
     /// `dailyMetric.respRateBpm`. Stager input and nightly value are separate questions, and the answer
     /// differs because the stager wants a waveform and the daily metric wants a rate.
-    public static func forScoring(_ rows: [RespSample], deviceId: String) -> [RespSample] {
+    package static func forScoring(_ rows: [RespSample], deviceId: String) -> [RespSample] {
         isRingRateStream(deviceId: deviceId) ? [] : rows
     }
 }

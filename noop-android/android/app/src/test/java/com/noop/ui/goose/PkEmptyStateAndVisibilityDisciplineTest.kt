@@ -1,6 +1,7 @@
 package com.noop.ui.goose
 
 
+import com.noop.ui.biohack.createDoseEventForSpec
 import com.noop.ui.trends.ioDispatcher
 import com.noop.ui.biohack.*
 import com.noop.biohack.InMemoryBiohackStore
@@ -10,7 +11,7 @@ import com.noop.biohack.PkTelemetrySource
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.core.CoreRead
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,7 @@ class PkEmptyStateAndVisibilityDisciplineTest {
         assertTrue("Fresh store must start with 0 logged doses", allDoses.isEmpty())
 
         // 1. 0 overlay chips (no unlogged 0 ug Tirzepatide or 0% Creatine)
-        val overlayChips = selectLoggedOverlayCompounds(PkCompoundCatalog.ALL, allDoses)
+        val overlayChips = selectLoggedOverlayCompounds(ClinicalCatalog.ALL, allDoses)
         assertTrue("Fresh store must emit 0 overlay chips, got $overlayChips", overlayChips.isEmpty())
 
         // 2. 0 honesty cards even when saturation/non-kinetic curves are supplied with 0% / 0 doses
@@ -62,19 +63,19 @@ class PkEmptyStateAndVisibilityDisciplineTest {
         assertTrue(loggedIds.isEmpty())
 
         val fakeZeroCurves = mapOf<String, PkCurveResult>(
-            PkCompoundCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
-                compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
+            ClinicalCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
+                compoundId = ClinicalCatalog.CREATINE_MONOHYDRATE.id,
                 dailySaturationFraction = listOf(day.toString() to 0.0),
                 currentSaturationPct = 0.0,
                 estimatedWashoutDays = 30,
             ),
-            PkCompoundCatalog.VITAMIN_D3.id to PkCurveResult.NonKinetic(
-                compoundId = PkCompoundCatalog.VITAMIN_D3.id,
+            ClinicalCatalog.VITAMIN_D3.id to PkCurveResult.NonKinetic(
+                compoundId = ClinicalCatalog.VITAMIN_D3.id,
                 reason = "Tissue-stored fat-soluble vitamin",
                 linkedBiomarkerKey = "Vitamin D",
             ),
-            PkCompoundCatalog.MAGNESIUM_GLYCINATE.id to PkCurveResult.NonKinetic(
-                compoundId = PkCompoundCatalog.MAGNESIUM_GLYCINATE.id,
+            ClinicalCatalog.MAGNESIUM_GLYCINATE.id to PkCurveResult.NonKinetic(
+                compoundId = ClinicalCatalog.MAGNESIUM_GLYCINATE.id,
                 reason = "Homeostatic electrolyte intake",
                 linkedTelemetry = "Nocturnal RHR",
             ),
@@ -109,24 +110,24 @@ class PkEmptyStateAndVisibilityDisciplineTest {
 
         val caffeineDose = createDoseEventForSpec(
             id = "dose_caf_1",
-            spec = PkCompoundCatalog.CAFFEINE,
+            spec = ClinicalCatalog.CAFFEINE,
             quantity = DoseQuantity(110.0, DoseUnit.MG),
             takenAtEpochSec = day.atTime(8, 0).atZone(zone).toEpochSecond(),
         )
         store.logDose(caffeineDose)
 
         val allDoses = store.listAllDoses()
-        val overlayChips = selectLoggedOverlayCompounds(PkCompoundCatalog.ALL, allDoses)
-        assertEquals(listOf(PkCompoundCatalog.CAFFEINE.id), overlayChips.map { it.id })
-        assertFalse(overlayChips.any { it.id == PkCompoundCatalog.TIRZEPATIDE_SC.id })
-        assertFalse(overlayChips.any { it.id == PkCompoundCatalog.CREATINE_MONOHYDRATE.id })
+        val overlayChips = selectLoggedOverlayCompounds(ClinicalCatalog.ALL, allDoses)
+        assertEquals(listOf(ClinicalCatalog.CAFFEINE.id), overlayChips.map { it.id })
+        assertFalse(overlayChips.any { it.id == ClinicalCatalog.TIRZEPATIDE_SC.id })
+        assertFalse(overlayChips.any { it.id == ClinicalCatalog.CREATINE_MONOHYDRATE.id })
 
-        val loggedIds = resolveLoggedCompoundIds(allDoses, PkCompoundCatalog.ALL)
+        val loggedIds = resolveLoggedCompoundIds(allDoses, ClinicalCatalog.ALL)
         val honestyCards = buildPkHonestyCards(
-            allCompounds = PkCompoundCatalog.ALL,
+            allCompounds = ClinicalCatalog.ALL,
             curvesByCompoundId = mapOf(
-                PkCompoundCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
-                    compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
+                ClinicalCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
+                    compoundId = ClinicalCatalog.CREATINE_MONOHYDRATE.id,
                     dailySaturationFraction = listOf(day.toString() to 0.0),
                     currentSaturationPct = 0.0,
                     estimatedWashoutDays = 30,
@@ -141,17 +142,17 @@ class PkEmptyStateAndVisibilityDisciplineTest {
         // Logging Creatine unlocks its saturation card; deleting it suppresses it again cleanly.
         val creatineDose = createDoseEventForSpec(
             id = "dose_cr_1",
-            spec = PkCompoundCatalog.CREATINE_MONOHYDRATE,
+            spec = ClinicalCatalog.CREATINE_MONOHYDRATE,
             quantity = DoseQuantity(5.0, DoseUnit.G),
             takenAtEpochSec = day.atTime(8, 15).atZone(zone).toEpochSecond(),
         )
         store.logDose(creatineDose)
-        val withCreatineIds = resolveLoggedCompoundIds(store.listAllDoses(), PkCompoundCatalog.ALL)
+        val withCreatineIds = resolveLoggedCompoundIds(store.listAllDoses(), ClinicalCatalog.ALL)
         val cardsWithCreatine = buildPkHonestyCards(
-            allCompounds = PkCompoundCatalog.ALL,
+            allCompounds = ClinicalCatalog.ALL,
             curvesByCompoundId = mapOf(
-                PkCompoundCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
-                    compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
+                ClinicalCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
+                    compoundId = ClinicalCatalog.CREATINE_MONOHYDRATE.id,
                     dailySaturationFraction = listOf(day.toString() to 0.12),
                     currentSaturationPct = 12.0,
                     estimatedWashoutDays = 30,
@@ -162,16 +163,16 @@ class PkEmptyStateAndVisibilityDisciplineTest {
             zone = zone,
         )
         assertEquals(1, cardsWithCreatine.size)
-        assertEquals(PkCompoundCatalog.CREATINE_MONOHYDRATE.id, cardsWithCreatine.single().compoundId)
+        assertEquals(ClinicalCatalog.CREATINE_MONOHYDRATE.id, cardsWithCreatine.single().compoundId)
 
         // Deleting Creatine returns immediately to 0 Creatine cards
         store.deleteDose(creatineDose.id)
-        val afterDeleteIds = resolveLoggedCompoundIds(store.listAllDoses(), PkCompoundCatalog.ALL)
+        val afterDeleteIds = resolveLoggedCompoundIds(store.listAllDoses(), ClinicalCatalog.ALL)
         val cardsAfterDelete = buildPkHonestyCards(
-            allCompounds = PkCompoundCatalog.ALL,
+            allCompounds = ClinicalCatalog.ALL,
             curvesByCompoundId = mapOf(
-                PkCompoundCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
-                    compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
+                ClinicalCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
+                    compoundId = ClinicalCatalog.CREATINE_MONOHYDRATE.id,
                     dailySaturationFraction = listOf(day.toString() to 0.0),
                     currentSaturationPct = 0.0,
                     estimatedWashoutDays = 30,

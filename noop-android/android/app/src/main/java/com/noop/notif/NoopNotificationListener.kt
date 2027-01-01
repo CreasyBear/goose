@@ -4,7 +4,7 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.noop.NoopApplication
-import com.noop.ui.NotifPrefs
+import com.noop.prefs.NotifPrefs
 
 /**
  * Wrist alerts — mirror selected app notifications to a strap buzz.

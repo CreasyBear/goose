@@ -18,23 +18,23 @@ import Foundation
 public struct WeightTrendSummary: Equatable, Sendable {
 
     /// The most recent plausible reading, exactly as measured.
-    public let latestKg: Double
+    package let latestKg: Double
     /// When that reading was taken.
-    public let latestAt: Date
+    package let latestAt: Date
     /// The smoothed centre — the number a goal, a rate or a comparison should be computed from.
-    public let trendKg: Double
+    package let trendKg: Double
     /// False while the EWMA is still cold-starting (fewer than `GoalMeasure.trendReliableAfter`
     /// readings). Show the number, but do not turn it into a verdict yet.
-    public let isTrendReliable: Bool
+    package let isTrendReliable: Bool
     /// Change in the TREND over the last 7 days. Nil when no reading is old enough to compare against.
-    public let change7dKg: Double?
+    let change7dKg: Double?
     /// Change in the TREND over the last 30 days. Nil when nothing that old exists.
-    public let change30dKg: Double?
+    let change30dKg: Double?
     /// Least-squares rate through the smoothed series, in kg per week. Nil until the fit has enough
     /// span and enough points to mean anything (`GoalMilestones.minimumRateDays` / `minimumRatePoints`).
-    public let ratePerWeekKg: Double?
+    let ratePerWeekKg: Double?
     /// How many readings the summary rests on.
-    public let readingCount: Int
+    let readingCount: Int
 
     public init(latestKg: Double, latestAt: Date, trendKg: Double, isTrendReliable: Bool,
                 change7dKg: Double?, change30dKg: Double?, ratePerWeekKg: Double?, readingCount: Int) {
@@ -56,7 +56,7 @@ extension WeightTrendSummary {
     ///
     /// Returns one centre per KEPT reading (implausible ones are dropped by the shared rule), paired
     /// with that reading's own date — which is why the filtering happens here and not at the call site.
-    public static func smoothedSeries(_ samples: [(date: Date, value: Double)]) -> [(date: Date, value: Double)] {
+    package static func smoothedSeries(_ samples: [(date: Date, value: Double)]) -> [(date: Date, value: Double)] {
         let usable = samples
             .filter { GoalMeasure.isPlausible($0.value, cfg: GoalMeasure.weightTrend) }
             .sorted { $0.date < $1.date }
@@ -70,7 +70,7 @@ extension WeightTrendSummary {
     /// Implausible readings (a 0 kg sample, a pounds figure mistaken for kg) are dropped with the SAME
     /// rule the fold applies (`GoalMeasure.isPlausible`), because `smoothedSeries` returns one centre
     /// per kept value: filtering here and not there would shift every centre onto the wrong date.
-    public static func summarize(_ samples: [(date: Date, value: Double)],
+    package static func summarize(_ samples: [(date: Date, value: Double)],
                                  now: Date = Date()) -> WeightTrendSummary? {
         let usable = samples
             .filter { GoalMeasure.isPlausible($0.value, cfg: GoalMeasure.weightTrend) }
@@ -84,9 +84,12 @@ extension WeightTrendSummary {
         /// The smoothed centre as it stood at or before `days` ago — the honest "what did the trend
         /// read back then?". Nil when the history does not reach that far: a 4-day history has no
         /// 30-day change, and answering 0 would claim stability nobody measured.
+        /// Nil too with fewer than two weigh-ins on either side of that day (`MeanStretch.readingsByHand`).
         func centre(daysAgo days: Int) -> Double? {
             let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-            return dated.last(where: { $0.date <= cutoff })?.centre
+            let before = dated.filter { $0.date <= cutoff }
+            guard min(before.count, dated.count - before.count) >= MeanStretch.readingsByHand else { return nil }
+            return before.last?.centre
         }
 
         let rate = GoalMilestones.observedRatePerDay(

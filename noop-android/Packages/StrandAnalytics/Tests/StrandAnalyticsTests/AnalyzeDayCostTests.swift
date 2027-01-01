@@ -341,10 +341,10 @@ extension AnalyzeDayCostTests {
             AnalyticsEngine.analyzeDay(day: Self.dayKey, hr: d.hr, rr: d.rr, gravity: d.grav,
                                        steps: d.steps, profile: Self.profile)
         }
-        time("+ sleepStagerV2") {
+        time("+ sleepStagerV3") {
             AnalyticsEngine.analyzeDay(day: Self.dayKey, hr: d.hr, rr: d.rr, gravity: d.grav,
                                        steps: d.steps, profile: Self.profile,
-                                       useSleepStagerV2: true)
+                                       method: .v3)
         }
         time("+ motionAwareWake") {
             AnalyticsEngine.analyzeDay(day: Self.dayKey, hr: d.hr, rr: d.rr, gravity: d.grav,
@@ -435,15 +435,15 @@ extension AnalyzeDayCostTests {
             skinTemp: BaselineState(baseline: 33, spread: 0.6, nValid: 30,
                                     nightsSinceUpdate: 0, status: .trusted))
 
-        for v2 in [false, true] {
+        for method in SleepStager.Method.allCases {
             let started = Date()
             let r = AnalyticsEngine.analyzeDay(day: Self.dayKey, hr: d.hr, rr: d.rr, gravity: d.grav,
                                                steps: d.steps, profile: Self.profile,
-                                               baselines: baselines, useSleepStagerV2: v2)
+                                               baselines: baselines, method: method)
             let seconds = Date().timeIntervalSince(started)
             let recovery = r.daily.recovery.map { String(format: "%.1f", $0) } ?? "nil"
-            print(String(format: "[COST] baselines v2=%@  %8.3fs  nights=%d recovery=%@",
-                         (v2 ? "yes" : "no ") as NSString, seconds,
+            print(String(format: "[COST] baselines %@  %8.3fs  nights=%d recovery=%@",
+                         method.rawValue as NSString, seconds,
                          r.sleepSessions.count, recovery as NSString))
         }
     }

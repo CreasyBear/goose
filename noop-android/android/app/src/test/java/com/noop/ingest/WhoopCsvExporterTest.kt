@@ -4,6 +4,7 @@ import com.noop.data.DailyMetric
 import com.noop.data.JournalEntry
 import com.noop.data.MetricSeriesRow
 import com.noop.data.SleepSession
+import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.InMemoryBiohackStore
@@ -90,6 +91,19 @@ class WhoopCsvExporterTest {
     }
 
     @Test
+    fun computedOxygenIsNotReimportableEvenOnAnImportedDay() {
+        val stale = DailyMetric("whoop-SYNTH01-noop", "2025-02-10", restingHr = 51, spo2Pct = 95.0)
+        val noImportedOxygen = DailyMetric("my-whoop", stale.day, recovery = 80.0)
+        val calibrated = DailyMetric("my-whoop", "2025-02-11", spo2Pct = 97.0)
+        fun rows(daily: List<DailyMetric>) = CsvTable.fromData(WhoopCsvExporter.cyclesCsv(daily, emptyMap()).toByteArray()).rows
+
+        assertEquals("", rows(listOf(stale)).single()["blood_oxygen_pct"].orEmpty())
+        val exported = rows(WhoopRepository.mergeDaily(listOf(noImportedOxygen, calibrated), listOf(stale)))
+        assertEquals(listOf("", "97"), exported.map { it["blood_oxygen_pct"].orEmpty() })
+        assertEquals("51", exported.first()["resting_heart_rate_bpm"])
+    }
+
+    @Test
     fun cyclesRoundTripThroughRealParser() {
         val daily = listOf(
             DailyMetric(
@@ -109,7 +123,7 @@ class WhoopCsvExporterTest {
         val table = CsvTable.fromData(csv.toByteArray())
         assertEquals(1, table.rows.size)
         val row = table.rows[0]
-        // The normalized keys the importer's parseCycles reads must carry the values back.
+        // The normalized keys the core's importer reads (Swift `WhoopExportImporter.parseCycles`) must carry the values back.
         assertEquals("72", row["recovery_score_pct"])
         assertEquals("52", row["resting_heart_rate_bpm"])
         assertEquals("68.4", row["heart_rate_variability_ms"])
@@ -129,12 +143,8 @@ class WhoopCsvExporterTest {
         assertEquals("92.3", row["sleep_efficiency_pct"])
         // Source column is present but ignored on import.
         assertEquals("import", row["source"])
-        // The four sleep figures re-parse as metricSeries rows under their original keys.
-        val s = WhoopCsvImporter.parseCycleSeries(table, "my-whoop").associate { it.key to it.value }
-        assertEquals(mapOf(
-            "sleep_performance" to 85.0, "sleep_consistency" to 88.0,
-            "sleep_need_min" to 480.0, "sleep_debt_min" to 60.0,
-        ), s)
+        assertEquals(listOf("85", "88", "480", "60"),
+            listOf("sleep_performance_pct", "sleep_consistency_pct", "sleep_need_min", "sleep_debt_min").map { row[it] })
     }
 
     @Test
@@ -182,7 +192,7 @@ class WhoopCsvExporterTest {
         val table = CsvTable.fromData(
             WhoopCsvExporter.sleepsCsv(
                 listOf(imported, computed),
-                cycleStart = { com.noop.analytics.AnalyticsEngine.dayString(it.endTs, 0L) + " 00:00:00" },
+                cycleStart = { com.noop.analytics.DayTimeCodec.dayString(it.endTs, 0L) + " 00:00:00" },
             ).toByteArray(),
         )
         val byStart = table.rows.sortedBy { it["sleep_onset"] }

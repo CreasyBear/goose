@@ -1,6 +1,6 @@
 import Foundation
 
-public extension OuraApiParser {
+extension OuraApiParser {
 
     /// Parse a day-keyed summary endpoint's documents. `endpoint` selects the field mapping. Writes to
     /// `WearableDailyRow` columns only where the on-device schema already has a home (skin-temp dev,

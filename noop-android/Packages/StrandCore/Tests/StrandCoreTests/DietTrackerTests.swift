@@ -102,6 +102,13 @@ final class DietTrackerTests: XCTestCase {
             else { return XCTFail("expected an estimate") }
             XCTAssertEqual(e.burnKcal, burn, accuracy: 1, "intake \(intake)")
             XCTAssertEqual(try XCTUnwrap(e.realToStrap), 1 / 1.1, accuracy: 0.001)
+            // The strap measured 13 of the 27 finished days: one short of a mean.
+            let few = strap.filter { $0.key < day(-14) }
+            guard case .estimate(let thin) = DietExpenditure.estimate(intakeByDay: h.intake, completeDays: h.complete,
+                                                                       weighIns: h.weights, strapByDay: few, today: day(0))
+            else { return XCTFail("expected an estimate") }
+            XCTAssertEqual([e.strapDays, thin.strapDays], [27, 13])
+            XCTAssertNil(thin.strapKcal)
         }
     }
 

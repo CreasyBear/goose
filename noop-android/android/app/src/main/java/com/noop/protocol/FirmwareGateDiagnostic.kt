@@ -1,8 +1,8 @@
 package com.noop.protocol
 
 /**
- * Why a WHOOP 5/MG hello carried no firmware version: the body was not the one shape [HelloDecoder] decodes
- * (107 bytes, revision 1 or 3). The line carries the body length and the decoder's own bounded window, which
+ * Why a WHOOP 5/MG hello carried no firmware version. The line carries the body length and the decoder's
+ * bounded window, which
  * is the first 14 body bytes at most and stops before the identity blocks, so a capture from an undecoded
  * strap shows the shape without a serial, address or token in it.
  *
@@ -12,7 +12,7 @@ package com.noop.protocol
  */
 fun firmwareGateDiagnostic(length: Int, hexWindow: String): String =
     "fw gate: no version decoded — hello body len=$length is not the decodable shape" +
-        " (expected ${HelloDecoder.DECODED_LENGTH}, revision 1 or 3) hex[0..<${hexWindow.length / 2}]=$hexWindow"
+        " (expected 107 or 111 bytes, revision 1 or 3) hex[0..<${hexWindow.length / 2}]=$hexWindow"
 
 /** Provenance source for unified WHOOP 5/MG firmware qualification (`GET_HELLO || DIS 0x2A26`). */
 enum class FirmwareQualificationSource(val wireTag: String) {
@@ -42,7 +42,7 @@ data class FirmwareQualificationResult(
  * Unify WHOOP 5/MG firmware qualification across [hello] and GATT DIS `0x2A26` ([disFirmware]).
  *
  * Precedence:
- * 1. Decoded 107-byte `GET_HELLO` -> qualified via `GET_HELLO` (`helloDecoded = true`).
+ * 1. Decoded `GET_HELLO` -> qualified via `GET_HELLO` (`helloDecoded = true`).
  * 2. Undecoded/pending/absent `GET_HELLO` + non-blank DIS `0x2A26` -> qualified via `DIS_0x2A26`
  *    (`helloDecoded = false`, no misleading `"no version decoded"` failure line).
  * 3. Neither available -> unqualified (`source = NONE`), preserving [firmwareGateDiagnostic] when
@@ -70,7 +70,7 @@ fun qualifyWhoop5Firmware(
                 helloDecoded = false,
                 helloLength = hello.length,
                 diagnosticLine = "fw gate: qualified via DIS_0x2A26 ($cleanDis) — hello body len=${hello.length}" +
-                    " is undecoded (expected ${HelloDecoder.DECODED_LENGTH}, revision 1 or 3)" +
+                    " is undecoded (expected 107 or 111 bytes, revision 1 or 3)" +
                     " hex[0..<${hello.hexWindow.length / 2}]=${hello.hexWindow}",
             )
         } else {

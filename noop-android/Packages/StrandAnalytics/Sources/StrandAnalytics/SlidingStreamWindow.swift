@@ -11,7 +11,7 @@ import Foundation
 /// so the tail above `to` is never asked for again, and holding it would grow the footprint across the
 /// pass instead of keeping it at one window. Rows are stored in the store's own `ts ASC` order and an
 /// extension is always strictly BELOW the buffer, so prepending preserves that order without a sort.
-public final class SlidingStreamWindow<T> {
+final class SlidingStreamWindow<T> {
 
     private let tsOf: (T) -> Int
     private let limit: Int
@@ -40,7 +40,7 @@ public final class SlidingStreamWindow<T> {
     /// bounded by `maxDays` windows of at most `limit` rows, so about 4 M on a 21-day pass, which fits
     /// even the 32-bit `Int` of `arm64_32` that this package also builds for. Stated because a width left
     /// to be inferred is how the 32-bit `pct` over-count got in (#1685).
-    public private(set) var rowsServed = 0
+    private(set) var rowsServed = 0
     /// How many reads were forced by the OWNER changing since the last one (#2073). Diagnostic only.
     ///
     /// `served` near zero already tells a reader the windows are declining, and `WindowedStreamPlan`'s own
@@ -48,7 +48,7 @@ public final class SlidingStreamWindow<T> {
     /// on the line, so counting the flips separates the remaining two instead of leaving them as one
     /// unanswerable number. A field log showed a stream reading 4,084 rows and serving none with
     /// `truncated=0`, and there was no way to tell which of the other two it was.
-    public private(set) var ownerFlips = 0
+    private(set) var ownerFlips = 0
 
     /// Reads that bypassed reuse entirely because the caller passed `allowReuse: false` (#2073).
     ///
@@ -58,10 +58,10 @@ public final class SlidingStreamWindow<T> {
     /// said `served=0 truncated=0 ownerFlips=0` and invited a reader to conclude "a gap", which is the
     /// opposite of true. The bypass also clears the buffer, so a genuine owner change on such a stream is
     /// never even seen as a flip.
-    public private(set) var reuseOffReads = 0
+    private(set) var reuseOffReads = 0
 
     /// Rows this window read from the store. Diagnostic only. Same width note as `rowsServed`.
-    public private(set) var rowsRead = 0
+    private(set) var rowsRead = 0
     /// Reads whose RESULT came back at the store's cap, so the newest rows were dropped and the day was
     /// scored on an incomplete window. Diagnostic only, but unlike its siblings this one is a correctness
     /// signal rather than a savings one: a non-zero count means a number may be wrong, not merely slow.
@@ -70,9 +70,9 @@ public final class SlidingStreamWindow<T> {
     /// splice at all, so each later window is a fresh full read and is judged on its own. The truncated-
     /// EXTENSION branch below cannot add a second count for one window either, since it only ever re-reads
     /// a SUPERSET of what already overran the cap. Pinned by `eachTruncatedWindowCountsSeparately`.
-    public private(set) var truncatedReads = 0
+    private(set) var truncatedReads = 0
 
-    public init(tsOf: @escaping (T) -> Int, limit: Int, read: @escaping (String, Int, Int) async -> [T]?) {
+    init(tsOf: @escaping (T) -> Int, limit: Int, read: @escaping (String, Int, Int) async -> [T]?) {
         self.tsOf = tsOf
         self.limit = limit
         self.read = read
@@ -82,7 +82,7 @@ public final class SlidingStreamWindow<T> {
     ///
     /// The result is byte-for-byte what a direct `read(owner, from, to)` would have returned — that is the
     /// whole contract, and the reason every case the planner cannot prove falls back to exactly that call.
-    public func rows(owner: String, from: Int, to: Int, allowReuse: Bool = true) async -> [T] {
+    func rows(owner: String, from: Int, to: Int, allowReuse: Bool = true) async -> [T] {
         // A range-dependent source choice is not composable: a slice or extension may select another
         // transport. Read the whole interval and retain no buffer, while keeping cost/truncation truthful.
         if !allowReuse {

@@ -9,7 +9,7 @@ import androidx.compose.ui.unit.dp
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.Formulation
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.Route
 import com.noop.ui.biohack.PkScheduledDoseSuggestion
 import org.junit.Assert.assertEquals
@@ -36,13 +36,15 @@ class DosesWidgetModelTest {
     private val zone = ZoneId.of("UTC")
     private val day = LocalDate.of(2026, 12, 8) // a Tuesday
     private fun at(h: Int, m: Int = 0, plusDays: Long = 0) = day.plusDays(plusDays).atTime(h, m).atZone(zone).toEpochSecond()
-    private val h24 = DoseClock(is24 = true, Locale.US, zone)
-    private val h12 = DoseClock(is24 = false, Locale.US, zone)
-    private val spec = PkCompoundCatalog.MAGNESIUM_GLYCINATE
+    private val h24 = DoseClock(Locale.US, zone)
+    private val spec = ClinicalCatalog.MAGNESIUM_GLYCINATE
 
-    private fun dose(id: String = "s1", name: String = "Creatine", dueAt: Long = at(8), compoundId: String = "creatine_test") = DueDose(
+    private fun dose(
+        id: String = "s1", name: String = "Creatine", dueAt: Long = at(8), compoundId: String = "creatine_test",
+        phase: com.noop.core.CoreBiohack.DueSlotPhase = com.noop.core.CoreBiohack.DueSlotPhase.DUE,
+    ) = DueDose(
         PkScheduledDoseSuggestion(id, compoundId, name, 0, "5 g daily", DoseQuantity(5.0, DoseUnit.G), Route.ORAL, Formulation.IMMEDIATE_RELEASE, 24.0, "Due 08:00"),
-        spec, "sched:$id:$day", dueAt, alreadyLogged = false,
+        spec, "sched:$id:$day", dueAt, phase, alreadyLogged = false,
     )
 
     private val next = PkScheduledDoseSuggestion("s9", "magnesium_test", "Magnesium", 0, "", DoseQuantity(200.0, DoseUnit.MG), Route.ORAL, Formulation.IMMEDIATE_RELEASE, 24.0, "")
@@ -70,20 +72,37 @@ class DosesWidgetModelTest {
         assertEquals("Dose due" to "08:00", m.line1 to m.line2)
         assertEquals("Due 08:00" to "1 dose", m.lineA to m.lineB)
         assertNull("no amount with names hidden", m.detail)
-        assertEquals(DosesWidgetAction.Take("s1", day.toString()), m.wideAction)
+        assertEquals("a card that hides its dose is opened", DosesWidgetAction.Open(GooseWidgetDeepLinks.LOG_DOSE), m.wideAction)
+    }
+
+    @Test fun hiddenLinksAndCommandIdentitiesNeverCarryTheCompound() {
+        val hidden = model(single())
+        assertEquals(GooseWidgetDeepLinks.LOG_DOSE, hidden.tapUri)
+        assertFalse(hidden.toString().contains("creatine", ignoreCase = true))
+        val app: Application = RuntimeEnvironment.getApplication()
+        val first = DoseOffer(1L, DoseOffer.key(single().due, 1L) + ":first", false)
+        val card = model(single(), hide = false).copy(generation = 1L, offer = first, hidden = false)
+        val action = checkNotNull(card.wideAction)
+        val a = checkNotNull(DoseWidgetCommand.intent(app, card, action))
+        val b = checkNotNull(DoseWidgetCommand.intent(app, card.copy(offer = first.copy(publication = first.publication + "2")), action))
+        assertFalse(a.filterEquals(b))
+        assertFalse(a.getStringExtra("operation")!!.contains("creatine", ignoreCase = true))
+        assertNull(DoseWidgetCommand.intent(app, hidden, checkNotNull(hidden.wideAction)))
     }
 
     @Test
     fun `names shown name the dose and amount on the 4x2 only`() {
         val m = model(single(), hide = false)
         assertEquals("Creatine" to "5 g", m.lineB to m.detail)
+        assertEquals(DosesWidgetAction.Take(dose().drawn), m.wideAction)
         assertEquals("Due 08:00", m.tight)
         assertEquals("Dose due", m.line1)
     }
 
     @Test
     fun `overdue is amber and says so in words`() {
-        val m = model(single(), nowSec = at(8) + DueDose.OVERDUE_AFTER_SEC)
+        val overdue = DoseDueState(day.toString(), listOf(dose(phase = com.noop.core.CoreBiohack.DueSlotPhase.OVERDUE)))
+        val m = model(overdue, nowSec = at(8) + 30L * 60L)
         assertEquals(DoseWidgetState.OVERDUE, m.state)
         assertEquals("Late 08:00", m.tight)
         assertEquals("Overdue", m.line1)
@@ -173,24 +192,24 @@ class DosesWidgetModelTest {
         assertNull(placeholder.wideAction)
     }
 
-    /** §3.3: the tight 2×1 uses ICU's narrow meridiem; the two-line puts AM after the digits. */
+    /** SHARED-007: every width prints the same 24 hour time. */
     @Test
-    fun `12-hour clocks use the narrow meridiem tight and AM after the digits`() {
-        val m = model(single(), clock = h12)
-        assertEquals("Due 8:00a", m.tight)
-        assertEquals("8:00" to "AM", m.line2 to m.meridiem)
-        assertEquals("Due 8:00\u00A0AM", m.lineA)
-        assertNull(model(single()).meridiem)
+    fun `every size prints the time on the 24 hour clock`() {
+        val m = model(single())
+        assertEquals("Due 08:00", m.tight)
+        assertEquals("08:00", m.line2)
+        assertEquals("Due 08:00", m.lineA)
     }
 
     /** Fixed copy never truncates: every string a state can show fits its budget at 1.3x (§3.3–3.4). */
     @Test
-    fun `every fixed string fits its character budget on both clocks`() {
+    fun `every fixed string fits its character budget`() {
         val states = listOf(
             single(), single(), multi(), quietTomorrow, quietToday, nothing,
             quietTomorrow.copy(lowSupply = low), DoseDueState(day.toString(), next = next, nextAtSec = at(8, plusDays = 20)),
         )
-        for (clock in listOf(h24, h12)) {
+        run {
+            val clock = h24
             val models = states.map { model(it, clock = clock, nowSec = at(10)) } +
                 model(single(), clock = clock, nowSec = at(8)) +
                 model(nothing, clock = clock, logged = DoseLoggedReceipt(at(9, 59) * 1_000L, null), nowSec = at(10)) +
@@ -199,7 +218,6 @@ class DosesWidgetModelTest {
                 assertTrue("tight '${m.tight}'", m.tight.length <= 10)
                 assertTrue("line 1 '${m.line1}'", m.line1.length <= 11)
                 assertTrue("line 2 '${m.line2}'", m.line2.length <= if (m.state == DoseWidgetState.LOW) 7 else 6)
-                m.meridiem?.let { assertTrue("meridiem '$it'", it.length <= 2) }
                 assertTrue("line A '${m.lineA}'", m.lineA.length <= 21)
                 assertTrue("line B '${m.lineB}'", m.lineB.length <= 13)
                 m.detail?.let { assertTrue("row C '$it'", it.length <= 21) }

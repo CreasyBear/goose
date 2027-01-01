@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.noop.sample.inSample
 import java.util.Calendar
 
 /**
@@ -34,6 +35,9 @@ object SmartAlarmScheduler {
 
     /** Stable request code so every (re)schedule + cancel addresses the SAME alarm slot. */
     private const val REQUEST_CODE = 7307
+
+    /** How long after its deadline an alarm can still be on its way to the receiver. */
+    private const val RINGING_MS = 600_000L
 
     const val ACTION_FIRE = "com.noop.alarm.action.FIRE_SMART_ALARM"
     /** Extras carried to the receiver so the fired notification can show the woken-at context. */
@@ -97,6 +101,24 @@ object SmartAlarmScheduler {
     }
 
     /**
+     * The settings are what the user chose, and the phone's alarm follows them. A change saves the setting first, so a
+     * process that dies before [arm] leaves the old alarm standing. Each start of the app and of the phone asks this: when
+     * the stored deadline is not the one that the settings give, the alarm is set again. True when it was.
+     */
+    fun followSettings(context: Context, store: SmartAlarmStore, now: Calendar = Calendar.getInstance()): Boolean {
+        if (!store.enabled) return false
+        val stored = store.scheduledDeadlineMs
+        // It rings at this moment, and its receiver sets the next one.
+        if (stored > 0L && now.timeInMillis - stored in 0..RINGING_MS) return false
+        fun due(afterFire: Boolean) =
+            nextDeadline(now, store.weekdays, store.windowMinutes, afterFire) { store.targetFor(it) }?.timeInMillis
+        // One that rang early is still ahead by the clock, and must not ring twice on one morning.
+        val hasRung = due(afterFire = false).let { it != null && it == store.lastFiredDeadlineMs }
+        if (due(hasRung) == stored) return false
+        return arm(context, store, afterFire = hasRung) != null
+    }
+
+    /**
      * Move the alarm EARLIER — the ONLY hook the sleep watcher gets. The requested time is clamped to
      * the window: never before the window-start, never after the original hard deadline. Because it
      * re-schedules the SAME PendingIntent, the deadline is preserved as the floor of safety: even a
@@ -117,16 +139,25 @@ object SmartAlarmScheduler {
         scheduleExact(context, clamped, smart = true)
     }
 
-    /** Cancel the alarm and clear the persisted edges. Only the user-disable / post-fire paths call this. */
+    /**
+     * Cancel the alarm and clear the persisted edges. Only the user-disable / post-fire paths call this. The sample clears
+     * its own edges and no more: the alarm that the phone holds is the user's.
+     */
     fun cancel(context: Context, store: SmartAlarmStore) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.cancel(firePendingIntent(context))
+        if (!inSample()) {
+            val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.cancel(firePendingIntent(context))
+        }
         store.scheduledDeadlineMs = 0L
         store.scheduledWindowStartMs = 0L
     }
 
-    /** True if the OS will honour an exact alarm right now (API 31+ gates this behind a permission). */
+    /**
+     * True if the OS will honour an exact alarm right now (API 31+ gates this behind a permission). Everything that sets the
+     * alarm asks this first, and in the sample the answer is no: one set there would take the place of the user's own.
+     */
     fun canScheduleExact(context: Context): Boolean {
+        if (inSample()) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         return am.canScheduleExactAlarms()
@@ -141,7 +172,7 @@ object SmartAlarmScheduler {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val show = PendingIntent.getActivity(
             context, REQUEST_CODE + 1,
-            com.noop.ui.appLaunchIntent(context),
+            com.noop.domain.appLaunchIntent(context),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val info = AlarmManager.AlarmClockInfo(triggerAtMs, show)

@@ -42,24 +42,6 @@ private fun sortedJsonObject(entries: List<Pair<String, Any>>): String =
         "\"$k\":$value"
     }
 
-/** The `manifest.json` entry inside a `.noopbak` — "which build produced this file" (#1410 tier 1). */
-object BackupManifest {
-    /** Canonical entry name inside the `.noopbak` ZIP. Matches the Swift exporter byte-for-byte. */
-    const val ENTRY_NAME = "manifest.json"
-
-    /** Twin of Swift `BackupManifest.json`; keys + kinds identical, values platform-specific. */
-    fun json(appVersion: String, appBuild: String, platform: String, schemaVersion: Int, exportedAtMs: Long): String =
-        sortedJsonObject(
-            listOf(
-                "appVersion" to appVersion,
-                "appBuild" to appBuild,
-                "platform" to platform,
-                "schemaVersion" to schemaVersion,
-                "exportedAt" to exportedAtMs,
-            )
-        )
-}
-
 /** The `APP_VERSION_CHANGED` event appended on an in-app version transition (#1410 tier 2). */
 object AppVersionEvent {
     /** The `event.kind` for a version transition. Rides the existing `event` table (`payloadJSON` string). */

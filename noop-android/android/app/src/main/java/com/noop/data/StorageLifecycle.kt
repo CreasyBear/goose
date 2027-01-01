@@ -1,11 +1,11 @@
 package com.noop.data
 
+import com.noop.core.runCatchingCancellable
 import com.noop.ble.ledger.LinkLedgerRedactor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 
@@ -87,8 +87,6 @@ enum class PruningStore(val wireName: String) {
             BY_WIRE[wire] ?: throw StorageLifecycleException("unknown_pruning_store")
     }
 }
-
-typealias LifecycleStore = PruningStore
 
 /**
  * Closed set of allowlisted pruning/folding reasons. No free-text overrides exist.
@@ -396,41 +394,6 @@ interface ExportPublicationDestination {
     fun deletePartialOnFailure()
 }
 
-/**
- * Real file-backed [ExportPublicationDestination] performing `flush()` + `FileDescriptor.sync()`
- * in [ExportPublicationTarget.commitDurable] before closing.
- */
-class FileExportPublicationDestination(
-    private val file: File,
-    private val onBeforeCommitDurable: (() -> Unit)? = null,
-    private val onAfterCommitDurable: (() -> Unit)? = null,
-    private val onBeforeClose: (() -> Unit)? = null,
-) : ExportPublicationDestination {
-    override fun openTarget(): ExportPublicationTarget {
-        file.parentFile?.mkdirs()
-        val fos = FileOutputStream(file)
-        return object : ExportPublicationTarget {
-            override val outputStream: OutputStream = fos
-
-            override fun commitDurable() {
-                onBeforeCommitDurable?.invoke()
-                fos.flush()
-                fos.fd.sync()
-                onAfterCommitDurable?.invoke()
-            }
-
-            override fun close() {
-                onBeforeClose?.invoke()
-                fos.close()
-            }
-        }
-    }
-
-    override fun deletePartialOnFailure() {
-        runCatching { file.delete() }
-    }
-}
-
 sealed interface ExportPublicationResult<out T> {
     data class Published<T>(
         val artifactResult: T,
@@ -573,13 +536,13 @@ object ExportPublicationSeam {
             }
         } catch (cancelled: CancellationException) {
             if (!published && openedDestination) {
-                runCatching { destination.deletePartialOnFailure() }
+                runCatchingCancellable { destination.deletePartialOnFailure() }
             }
             throw cancelled
         } catch (e: StorageLifecycleException) {
             if (!published && openedDestination) {
                 cleanupAttempted = true
-                runCatching { destination.deletePartialOnFailure() }
+                runCatchingCancellable { destination.deletePartialOnFailure() }
             }
             return ExportPublicationResult.Failed(
                 category = e.category,
@@ -588,14 +551,14 @@ object ExportPublicationSeam {
         } catch (_: Exception) {
             if (!published && openedDestination) {
                 cleanupAttempted = true
-                runCatching { destination.deletePartialOnFailure() }
+                runCatchingCancellable { destination.deletePartialOnFailure() }
             }
             return ExportPublicationResult.Failed(
                 category = "export_delivery_failed",
                 partialCleanupAttempted = cleanupAttempted,
             )
         } finally {
-            runCatching { tempFile.delete() }
+            runCatchingCancellable { tempFile.delete() }
         }
     }
 }

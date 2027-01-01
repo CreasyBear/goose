@@ -11,17 +11,21 @@ import org.json.JSONObject
 object CoreMetricDetail {
     data class Correlation(val key: String, val source: String, val title: String, val category: String,
                            val r: Double, val n: Int)
+    /** [needed] is the fewest days a mean rests on; with [notLoaded] the rest and sick days were not read. */
     data class Insights(val n: Int, val mean: Double?, val min: Double?, val max: Double?, val delta: Double?,
-                        val pctChange: Double?, val direction: Int, val correlations: List<Correlation>)
+                        val pctChange: Double?, val direction: Int, val correlations: List<Correlation>,
+                        val needed: Int = 0, val notLoaded: Boolean = false)
 
     /** [series] is the measure's whole history and [windowed] the part on screen, both ascending (day, value). */
     fun insights(catalogKey: String, catalogSource: String, series: List<Pair<String, Double>>,
-                 windowed: List<Pair<String, Double>>, isAll: Boolean, revision: Int): Insights? {
+                 windowed: List<Pair<String, Double>>, isAll: Boolean, revision: Int, windowDays: Int? = null): Insights? {
         if (!CoreRuntime.available) return null
         fun pairs(points: List<Pair<String, Double>>) =
             JSONArray().apply { points.forEach { (day, value) -> put(JSONArray().put(day).put(value)) } }
         val args = JSONObject().put("key", catalogKey).put("source", catalogSource).put("series", pairs(series))
             .put("windowed", pairs(windowed)).put("isAll", isAll).put("revision", revision)
+        // The length of the window asks the rule for how many days its mean needs.
+        windowDays?.let { args.put("windowDays", it) }
         return parse(CoreRuntime.call("metric.detailInsights", args.toString()) ?: return null)
     }
 
@@ -34,6 +38,6 @@ object CoreMetricDetail {
             (0 until rows.length()).map { rows.getJSONObject(it) }.map {
                 Correlation(it.getString("key"), it.getString("source"), it.getString("title"), it.getString("category"),
                             it.getDouble("r"), it.getInt("n"))
-            })
+            }, o.optInt("needed"), o.optBoolean("notLoaded"))
     }.getOrNull()
 }

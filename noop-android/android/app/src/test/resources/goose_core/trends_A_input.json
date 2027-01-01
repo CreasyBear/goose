@@ -1,0 +1,1017 @@
+{
+  "zone": {
+    "offsetSec": 39600,
+    "transitions": [
+      {
+        "epochSec": 1491062400,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1506787200,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1522512000,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1538841600,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1554566400,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1570291200,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1586016000,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1601740800,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1617465600,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1633190400,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1648915200,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1664640000,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1680364800,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1696089600,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1712419200,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1728144000,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1743868800,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1759593600,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1775318400,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1791043200,
+        "offsetSec": 39600
+      },
+      {
+        "epochSec": 1806768000,
+        "offsetSec": 36000
+      },
+      {
+        "epochSec": 1822492800,
+        "offsetSec": 39600
+      }
+    ]
+  },
+  "endDayIso": "2026-12-01",
+  "days": [
+    {
+      "dayIso": "2026-08-04",
+      "hrvMs": 53.48038519571109,
+      "restingHrBpm": 52.016666666666666,
+      "sleepMinutes": 422,
+      "recoveryPct": 55
+    },
+    {
+      "dayIso": "2026-08-05",
+      "hrvMs": 51.361159585996106,
+      "restingHrBpm": 57.01333333333333,
+      "sleepMinutes": 446.5,
+      "recoveryPct": 42
+    },
+    {
+      "dayIso": "2026-08-06",
+      "hrvMs": 49.009706485180025,
+      "restingHrBpm": 56.199999999999996,
+      "sleepMinutes": 471,
+      "recoveryPct": 90
+    },
+    {
+      "dayIso": "2026-08-07",
+      "hrvMs": 46.630430718757886,
+      "restingHrBpm": 55.38666666666667,
+      "sleepMinutes": 433,
+      "recoveryPct": 77
+    },
+    {
+      "dayIso": "2026-08-08",
+      "hrvMs": 44.430607272061245,
+      "restingHrBpm": 54.57333333333334,
+      "sleepMinutes": 457.5,
+      "recoveryPct": 64
+    },
+    {
+      "dayIso": "2026-08-09",
+      "hrvMs": 44.44899899905564,
+      "restingHrBpm": 53.76,
+      "sleepMinutes": 421,
+      "recoveryPct": 51
+    },
+    {
+      "dayIso": "2026-08-10",
+      "hrvMs": 43.136384025078826,
+      "restingHrBpm": 52.946666666666665,
+      "sleepMinutes": 444,
+      "recoveryPct": 38
+    },
+    {
+      "dayIso": "2026-08-11",
+      "hrvMs": 42.4400016182141,
+      "restingHrBpm": 52.13333333333333,
+      "sleepMinutes": 468.5,
+      "recoveryPct": 86
+    },
+    {
+      "dayIso": "2026-08-12",
+      "hrvMs": 42.39352107847787,
+      "restingHrBpm": 57.129999999999995,
+      "sleepMinutes": 432,
+      "recoveryPct": 73
+    },
+    {
+      "dayIso": "2026-08-13",
+      "hrvMs": 42.96356844471394,
+      "restingHrBpm": 56.31666666666666,
+      "sleepMinutes": 455,
+      "recoveryPct": 60
+    },
+    {
+      "dayIso": "2026-08-14",
+      "hrvMs": 45.903169320822094,
+      "restingHrBpm": 55.50333333333333,
+      "sleepMinutes": 418.5,
+      "recoveryPct": 47
+    },
+    {
+      "dayIso": "2026-08-15",
+      "hrvMs": 47.361752662627566,
+      "restingHrBpm": 54.690000000000005,
+      "sleepMinutes": 443,
+      "recoveryPct": 34
+    },
+    {
+      "dayIso": "2026-08-16",
+      "hrvMs": 49.00068354421105,
+      "restingHrBpm": 53.876666666666665,
+      "sleepMinutes": 466,
+      "recoveryPct": 82
+    },
+    {
+      "dayIso": "2026-08-17",
+      "hrvMs": 50.61272255823433,
+      "restingHrBpm": 53.06333333333333,
+      "sleepMinutes": 429.5,
+      "recoveryPct": 69
+    },
+    {
+      "dayIso": "2026-08-18",
+      "hrvMs": 51.99340443695082,
+      "restingHrBpm": 52.25,
+      "sleepMinutes": 454,
+      "recoveryPct": 56
+    },
+    {
+      "dayIso": "2026-08-19",
+      "hrvMs": 54.81213049560277,
+      "restingHrBpm": 57.24666666666666,
+      "sleepMinutes": 416,
+      "recoveryPct": 43
+    },
+    {
+      "dayIso": "2026-08-20",
+      "hrvMs": 55.23079902171887,
+      "restingHrBpm": 56.43333333333333,
+      "sleepMinutes": 440.5,
+      "recoveryPct": 91
+    },
+    {
+      "dayIso": "2026-08-21",
+      "hrvMs": 55.0180517169938,
+      "restingHrBpm": 55.62,
+      "sleepMinutes": 465,
+      "recoveryPct": 78
+    },
+    {
+      "dayIso": "2026-08-22",
+      "hrvMs": 54.15766654229724,
+      "restingHrBpm": 54.80666666666667,
+      "sleepMinutes": 427,
+      "recoveryPct": 65
+    },
+    {
+      "dayIso": "2026-08-23",
+      "hrvMs": 52.70023116786876,
+      "restingHrBpm": 53.99333333333333,
+      "sleepMinutes": 451.5,
+      "recoveryPct": 52
+    },
+    {
+      "dayIso": "2026-08-24",
+      "hrvMs": 52.607924397161014,
+      "restingHrBpm": 53.18,
+      "sleepMinutes": 415,
+      "recoveryPct": 39,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-08-25",
+      "hrvMs": 50.342943907706164,
+      "restingHrBpm": 52.36666666666667,
+      "sleepMinutes": 438,
+      "recoveryPct": 87,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-08-26",
+      "hrvMs": 47.950774092298516,
+      "restingHrBpm": 57.36333333333333,
+      "sleepMinutes": 462.5,
+      "recoveryPct": 74,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-08-27",
+      "hrvMs": 45.6400200741527,
+      "restingHrBpm": 56.55,
+      "sleepMinutes": 426,
+      "recoveryPct": 61,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-08-28",
+      "hrvMs": 43.6108881999365,
+      "restingHrBpm": 55.736666666666665,
+      "sleepMinutes": 449,
+      "recoveryPct": 48,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-08-29",
+      "hrvMs": 43.88453294263877,
+      "restingHrBpm": 54.92333333333333,
+      "sleepMinutes": 412.5,
+      "recoveryPct": 35,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-08-30",
+      "hrvMs": 42.88540076821497,
+      "restingHrBpm": 54.11,
+      "sleepMinutes": 437,
+      "recoveryPct": 83,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-08-31",
+      "hrvMs": 42.528392356006634,
+      "restingHrBpm": 53.29666666666667,
+      "sleepMinutes": 460,
+      "recoveryPct": 70,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-09-01",
+      "hrvMs": 42.81216750611987,
+      "restingHrBpm": 52.483333333333334,
+      "sleepMinutes": 423.5,
+      "recoveryPct": 57,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-09-02",
+      "hrvMs": 43.66928339317729,
+      "restingHrBpm": 57.48,
+      "sleepMinutes": 448,
+      "recoveryPct": 44,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-09-03",
+      "hrvMs": 46.82315190431723,
+      "restingHrBpm": 56.666666666666664,
+      "sleepMinutes": 471,
+      "recoveryPct": 92,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-09-04",
+      "restingHrBpm": 55.85333333333333,
+      "sleepMinutes": 434.5,
+      "recoveryPct": 79,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-09-05",
+      "hrvMs": 50.05217441676595,
+      "restingHrBpm": 55.04,
+      "sleepMinutes": 459,
+      "recoveryPct": 66,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-09-06",
+      "hrvMs": 51.56788781425281,
+      "restingHrBpm": 54.22666666666667,
+      "sleepMinutes": 421,
+      "recoveryPct": 53,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-09-07",
+      "hrvMs": 52.753710133138945,
+      "restingHrBpm": 53.413333333333334,
+      "sleepMinutes": 445.5,
+      "recoveryPct": 40,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-09-08",
+      "hrvMs": 55.29914421633174,
+      "restingHrBpm": 52.6,
+      "sleepMinutes": 470,
+      "recoveryPct": 88,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-09-09",
+      "hrvMs": 55.39428089274777,
+      "restingHrBpm": 57.596666666666664,
+      "sleepMinutes": 432,
+      "recoveryPct": 75,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-09-10",
+      "hrvMs": 54.8411371033204,
+      "restingHrBpm": 56.78333333333333,
+      "sleepMinutes": 456.5,
+      "recoveryPct": 62,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-09-11",
+      "hrvMs": 53.65860578793451,
+      "restingHrBpm": 55.97,
+      "sleepMinutes": 420,
+      "recoveryPct": 49,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-09-12",
+      "hrvMs": 51.93050690763903,
+      "restingHrBpm": 55.156666666666666,
+      "sleepMinutes": 443,
+      "recoveryPct": 36,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-09-13",
+      "hrvMs": 51.64694065684053,
+      "restingHrBpm": 54.34333333333333,
+      "sleepMinutes": 467.5,
+      "recoveryPct": 84,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-09-14",
+      "hrvMs": 49.28983485991945,
+      "restingHrBpm": 53.53,
+      "sleepMinutes": 431,
+      "recoveryPct": 71,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-09-15",
+      "hrvMs": 46.914177469148086,
+      "restingHrBpm": 52.71666666666667,
+      "sleepMinutes": 454,
+      "recoveryPct": 58,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-09-16",
+      "hrvMs": 44.726870201652375,
+      "restingHrBpm": 57.71333333333333,
+      "sleepMinutes": 417.5,
+      "recoveryPct": 45,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-09-17",
+      "hrvMs": 42.91538475420394,
+      "restingHrBpm": 56.9,
+      "sleepMinutes": 442,
+      "recoveryPct": 93,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-09-18",
+      "hrvMs": 43.4784234005119,
+      "restingHrBpm": 56.086666666666666,
+      "sleepMinutes": 465,
+      "recoveryPct": 80,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-09-19",
+      "hrvMs": 42.81057900548427,
+      "restingHrBpm": 55.27333333333333,
+      "sleepMinutes": 428.5,
+      "recoveryPct": 67,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-09-20",
+      "hrvMs": 42.79257691486112,
+      "restingHrBpm": 54.459999999999994,
+      "sleepMinutes": 453,
+      "recoveryPct": 54,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-09-21",
+      "hrvMs": 43.38810535764412,
+      "restingHrBpm": 53.64666666666667,
+      "sleepMinutes": 415,
+      "recoveryPct": 41,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-09-22",
+      "hrvMs": 44.49756133400639,
+      "restingHrBpm": 52.833333333333336,
+      "sleepMinutes": 439.5,
+      "recoveryPct": 89,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-09-23",
+      "hrvMs": 47.818325566433145,
+      "restingHrBpm": 57.83,
+      "sleepMinutes": 464,
+      "recoveryPct": 76,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-09-24",
+      "hrvMs": 49.46050655986371,
+      "restingHrBpm": 57.016666666666666,
+      "sleepMinutes": 426,
+      "recoveryPct": 63,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-09-25",
+      "hrvMs": 51.06652962849942,
+      "restingHrBpm": 56.20333333333333,
+      "sleepMinutes": 450.5,
+      "recoveryPct": 50,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-09-26",
+      "hrvMs": 52.43255010382289,
+      "restingHrBpm": 55.39,
+      "sleepMinutes": 414,
+      "recoveryPct": 37,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-09-27",
+      "hrvMs": 53.37948175756651,
+      "restingHrBpm": 54.57666666666666,
+      "sleepMinutes": 437,
+      "recoveryPct": 85,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-09-28",
+      "hrvMs": 55.62147116743052,
+      "restingHrBpm": 53.76333333333333,
+      "sleepMinutes": 461.5,
+      "recoveryPct": 72,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-09-29",
+      "hrvMs": 55.37991222747773,
+      "restingHrBpm": 52.95,
+      "sleepMinutes": 425,
+      "recoveryPct": 59,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-09-30",
+      "hrvMs": 54.49155507958405,
+      "restingHrBpm": 57.946666666666665,
+      "sleepMinutes": 448,
+      "recoveryPct": 46,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-10-01",
+      "hrvMs": 53.00987295625529,
+      "restingHrBpm": 57.13333333333333,
+      "sleepMinutes": 411.5,
+      "recoveryPct": 33,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-10-02",
+      "hrvMs": 51.049545932599685,
+      "restingHrBpm": 56.32,
+      "sleepMinutes": 436,
+      "recoveryPct": 81,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-10-03",
+      "hrvMs": 50.624630638378676,
+      "restingHrBpm": 55.50666666666667,
+      "sleepMinutes": 459,
+      "recoveryPct": 68,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-10-04",
+      "hrvMs": 48.23163633143834,
+      "restingHrBpm": 54.69333333333333,
+      "sleepMinutes": 422.5,
+      "recoveryPct": 55,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-10-05",
+      "hrvMs": 45.92925318875899,
+      "restingHrBpm": 53.879999999999995,
+      "sleepMinutes": 447,
+      "recoveryPct": 42,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-10-06",
+      "hrvMs": 43.91682402542228,
+      "restingHrBpm": 53.06666666666667,
+      "sleepMinutes": 470,
+      "recoveryPct": 90,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-10-07",
+      "hrvMs": 42.363780278579846,
+      "restingHrBpm": 58.06333333333333,
+      "sleepMinutes": 433.5,
+      "recoveryPct": 77,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-10-08",
+      "hrvMs": 43.2421636208439,
+      "restingHrBpm": 57.25,
+      "sleepMinutes": 458,
+      "recoveryPct": 64,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-10-09",
+      "hrvMs": 42.91403625691099,
+      "restingHrBpm": 56.43666666666667,
+      "sleepMinutes": 420,
+      "recoveryPct": 51,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-10-10",
+      "hrvMs": 43.22507864529675,
+      "restingHrBpm": 55.623333333333335,
+      "sleepMinutes": 444.5,
+      "recoveryPct": 38,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-10-11",
+      "hrvMs": 44.105035098144924,
+      "restingHrBpm": 54.809999999999995,
+      "sleepMinutes": 469,
+      "recoveryPct": 86,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-10-12",
+      "hrvMs": 45.42496129145633,
+      "restingHrBpm": 53.99666666666666,
+      "sleepMinutes": 431,
+      "recoveryPct": 73,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-10-13",
+      "hrvMs": 48.86052603944564,
+      "restingHrBpm": 53.18333333333333,
+      "sleepMinutes": 455.5,
+      "recoveryPct": 60,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-10-14",
+      "hrvMs": 50.50999513457983,
+      "restingHrBpm": 58.18,
+      "sleepMinutes": 419,
+      "recoveryPct": 47,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-10-15",
+      "hrvMs": 52.01504205739016,
+      "restingHrBpm": 57.36666666666667,
+      "sleepMinutes": 442,
+      "recoveryPct": 34,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-10-16",
+      "hrvMs": 53.18223874294077,
+      "restingHrBpm": 56.553333333333335,
+      "sleepMinutes": 466.5,
+      "recoveryPct": 82,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-10-17",
+      "hrvMs": 53.853009436836,
+      "restingHrBpm": 55.74,
+      "sleepMinutes": 430,
+      "recoveryPct": 69,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-10-18",
+      "hrvMs": 55.76998921987671,
+      "restingHrBpm": 54.92666666666666,
+      "sleepMinutes": 453,
+      "recoveryPct": 56,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-10-19",
+      "hrvMs": 55.18809967145307,
+      "restingHrBpm": 54.11333333333333,
+      "sleepMinutes": 416.5,
+      "recoveryPct": 43,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-10-20",
+      "hrvMs": 53.97919911672647,
+      "restingHrBpm": 53.3,
+      "sleepMinutes": 441,
+      "recoveryPct": 91,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-10-21",
+      "restingHrBpm": 58.29666666666667,
+      "sleepMinutes": 464,
+      "recoveryPct": 78,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-10-22",
+      "restingHrBpm": 57.483333333333334,
+      "sleepMinutes": 427.5,
+      "recoveryPct": 65,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-10-23",
+      "hrvMs": 49.569926591646265,
+      "restingHrBpm": 56.67,
+      "sleepMinutes": 452,
+      "recoveryPct": 52,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-10-24",
+      "hrvMs": 47.19829624773161,
+      "restingHrBpm": 55.85666666666667,
+      "sleepMinutes": 414,
+      "recoveryPct": 39,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-10-25",
+      "hrvMs": 45.02387545256665,
+      "restingHrBpm": 55.04333333333333,
+      "sleepMinutes": 438.5,
+      "recoveryPct": 87,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-10-26",
+      "hrvMs": 43.23280654664048,
+      "restingHrBpm": 54.23,
+      "sleepMinutes": 463,
+      "recoveryPct": 74,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-10-27",
+      "hrvMs": 41.97168565257273,
+      "restingHrBpm": 53.416666666666664,
+      "sleepMinutes": 425,
+      "recoveryPct": 61,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-10-28",
+      "hrvMs": 43.182439957926846,
+      "restingHrBpm": 58.41333333333333,
+      "sleepMinutes": 449.5,
+      "recoveryPct": 48,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-10-29",
+      "hrvMs": 43.19284459359375,
+      "restingHrBpm": 57.6,
+      "sleepMinutes": 413,
+      "recoveryPct": 35,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-10-30",
+      "hrvMs": 43.81365737759145,
+      "restingHrBpm": 56.78666666666667,
+      "sleepMinutes": 436,
+      "recoveryPct": 83,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-10-31",
+      "hrvMs": 44.94266700139697,
+      "restingHrBpm": 55.973333333333336,
+      "sleepMinutes": 460.5,
+      "recoveryPct": 70,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-11-01",
+      "hrvMs": 46.42523705174213,
+      "sleepMinutes": 424,
+      "recoveryPct": 57,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-11-02",
+      "hrvMs": 49.92025815656954,
+      "restingHrBpm": 54.346666666666664,
+      "sleepMinutes": 447,
+      "recoveryPct": 44,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-11-03",
+      "hrvMs": 51.51986264687841,
+      "restingHrBpm": 53.53333333333333,
+      "sleepMinutes": 471.5,
+      "recoveryPct": 92,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-11-04",
+      "hrvMs": 52.87086798861327,
+      "restingHrBpm": 58.529999999999994,
+      "sleepMinutes": 435,
+      "recoveryPct": 79,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-11-05",
+      "hrvMs": 53.79573690046858,
+      "restingHrBpm": 57.71666666666667,
+      "sleepMinutes": 458,
+      "recoveryPct": 66,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-11-06",
+      "hrvMs": 54.160891931704946,
+      "restingHrBpm": 56.903333333333336,
+      "sleepMinutes": 421.5,
+      "recoveryPct": 53,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-11-07",
+      "hrvMs": 55.740495185472916,
+      "restingHrBpm": 56.09,
+      "sleepMinutes": 446,
+      "recoveryPct": 40,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-11-08",
+      "hrvMs": 54.82427168443552,
+      "restingHrBpm": 55.276666666666664,
+      "sleepMinutes": 469,
+      "recoveryPct": 88,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-11-09",
+      "hrvMs": 53.31856932770017,
+      "restingHrBpm": 54.46333333333333,
+      "recoveryPct": 75,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-11-10",
+      "hrvMs": 51.34054609490672,
+      "restingHrBpm": 53.65,
+      "sleepMinutes": 457,
+      "recoveryPct": 62,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-11-11",
+      "hrvMs": 49.05608413999349,
+      "restingHrBpm": 58.64666666666666,
+      "sleepMinutes": 419,
+      "recoveryPct": 49,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-11-12",
+      "hrvMs": 48.51267754528306,
+      "restingHrBpm": 57.83333333333333,
+      "sleepMinutes": 443.5,
+      "recoveryPct": 36,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-11-13",
+      "hrvMs": 46.21905901897175,
+      "restingHrBpm": 57.02,
+      "sleepMinutes": 468,
+      "recoveryPct": 84,
+      "dayStrain": 13.25
+    },
+    {
+      "dayIso": "2026-11-14",
+      "restingHrBpm": 56.20666666666667,
+      "sleepMinutes": 430,
+      "recoveryPct": 71,
+      "dayStrain": 16.89
+    },
+    {
+      "dayIso": "2026-11-15",
+      "hrvMs": 42.69417604631244,
+      "restingHrBpm": 55.39333333333333,
+      "sleepMinutes": 454.5,
+      "recoveryPct": 58,
+      "dayStrain": 10.52
+    },
+    {
+      "dayIso": "2026-11-16",
+      "hrvMs": 41.75019749021141,
+      "restingHrBpm": 54.58,
+      "sleepMinutes": 418,
+      "recoveryPct": 45,
+      "dayStrain": 14.16
+    },
+    {
+      "dayIso": "2026-11-17",
+      "hrvMs": 43.30094264261784,
+      "restingHrBpm": 53.766666666666666,
+      "sleepMinutes": 441,
+      "recoveryPct": 93,
+      "dayStrain": 17.799999999999997
+    },
+    {
+      "dayIso": "2026-11-18",
+      "hrvMs": 43.63911350060333,
+      "restingHrBpm": 58.76333333333333,
+      "sleepMinutes": 465.5,
+      "dayStrain": 11.43
+    },
+    {
+      "dayIso": "2026-11-19",
+      "hrvMs": 44.54165582907769,
+      "restingHrBpm": 57.949999999999996,
+      "sleepMinutes": 429,
+      "dayStrain": 15.07
+    },
+    {
+      "dayIso": "2026-11-20",
+      "hrvMs": 45.87729536650037,
+      "restingHrBpm": 57.13666666666667,
+      "sleepMinutes": 452,
+      "recoveryPct": 54,
+      "dayStrain": 8.7
+    },
+    {
+      "dayIso": "2026-11-21",
+      "hrvMs": 47.470079953387675,
+      "restingHrBpm": 56.32333333333334,
+      "sleepMinutes": 415.5,
+      "recoveryPct": 41,
+      "dayStrain": 12.34
+    },
+    {
+      "dayIso": "2026-11-22",
+      "hrvMs": 50.96753059046283,
+      "restingHrBpm": 55.51,
+      "recoveryPct": 89,
+      "dayStrain": 15.98
+    },
+    {
+      "dayIso": "2026-11-23",
+      "hrvMs": 52.46152898047908,
+      "restingHrBpm": 54.696666666666665,
+      "sleepMinutes": 463,
+      "recoveryPct": 76,
+      "dayStrain": 9.61
+    },
+    {
+      "dayIso": "2026-11-24",
+      "hrvMs": 53.60978681468091,
+      "restingHrBpm": 53.88333333333333,
+      "sleepMinutes": 426.5,
+      "recoveryPct": 63
+    },
+    {
+      "dayIso": "2026-11-25",
+      "hrvMs": 54.25568205264318,
+      "restingHrBpm": 58.879999999999995,
+      "sleepMinutes": 451,
+      "recoveryPct": 50
+    },
+    {
+      "dayIso": "2026-11-26",
+      "hrvMs": 54.294415903644406,
+      "sleepMinutes": 413,
+      "recoveryPct": 37
+    },
+    {
+      "dayIso": "2026-11-27",
+      "hrvMs": 55.53382377067573,
+      "sleepMinutes": 437.5,
+      "recoveryPct": 85
+    },
+    {
+      "dayIso": "2026-11-28",
+      "sleepMinutes": 462,
+      "recoveryPct": 72
+    },
+    {
+      "dayIso": "2026-11-29",
+      "hrvMs": 52.52836210184206,
+      "sleepMinutes": 424,
+      "recoveryPct": 59
+    },
+    {
+      "dayIso": "2026-11-30",
+      "hrvMs": 50.36719544639996,
+      "recoveryPct": 46
+    },
+    {
+      "dayIso": "2026-12-01",
+      "hrvMs": 48,
+      "restingHrBpm": 54,
+      "recoveryPct": 33,
+      "dayStrain": 8.7
+    }
+  ],
+  "doses": [],
+  "mealEpochsSec": [],
+  "overlayCompoundIds": []
+}

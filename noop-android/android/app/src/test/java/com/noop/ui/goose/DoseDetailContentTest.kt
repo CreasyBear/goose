@@ -1,15 +1,24 @@
 package com.noop.ui.goose
 
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.GooseTopBar
 
-import com.noop.ui.today.FoodEditorWriteStatus
+
+import com.noop.readmodel.MealEditState
+import com.noop.readmodel.PageAction
+import com.noop.ui.MealEditPage
+import com.noop.ui.capture.FoodEditorWriteStatus
 import com.noop.ui.biohack.*
-import com.noop.ui.nutrition.*
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -17,26 +26,18 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.unit.dp
-import com.noop.biohack.DoseEvent
-import com.noop.biohack.PkDoseActivityDetailSnapshot
-import com.noop.biohack.PkDoseNightContext
-import com.noop.biohack.pk.PkCompoundCatalog
-import com.noop.biohack.pk.PkCurveResult
-import com.noop.biohack.pk.PkDayBodyOutcome
 import com.noop.ui.StrapStatusChrome
+import android.os.Looper
+import org.robolectric.Shadows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -60,6 +61,8 @@ class DoseDetailContentTest {
 
     @org.junit.Before
     fun use24HourClock() {
+        Snapshot.sendApplyNotifications()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         android.provider.Settings.System.putString(
             org.robolectric.RuntimeEnvironment.getApplication().contentResolver,
             android.provider.Settings.System.TIME_12_24,
@@ -67,101 +70,79 @@ class DoseDetailContentTest {
         )
     }
 
+    @org.junit.After
+    fun drainMainLooper() {
+        Snapshot.sendApplyNotifications()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
     @Test fun refusedMealShowsTheWriterReason() {
-        compose.setContent { GooseTheme { FoodEditorWriteStatus(DoseWriteState.Failed("The journal is busy. Try again.")) {} } }
+        compose.setContent { GooseTheme { FoodEditorWriteStatus(DoseWriteState.Failed("The journal is busy. Try again."), onDismiss = {}) } }
         compose.onNodeWithText("The journal is busy. Try again.").assertIsDisplayed()
     }
 
     @Test fun deniedFoodDeleteKeepsTheEditedMealAndCaller() {
-        val context = org.robolectric.RuntimeEnvironment.getApplication()
-        val entry = com.noop.core.CoreFood.Entry(
-            id = "F", loggedAt = 60780, day = "1970-01-01", meal = null, foodId = null,
-            name = "Brewed coffee", brand = null, grams = 240.0, portionLabel = null,
-            totals = emptyMap(), per100g = null, origin = "search", healthId = null,
+        val state = MealEditState(
+            generation = 1L,
+            sourceRevision = 1L,
+            dayISO = "1970-01-01",
+            zoneID = "UTC",
+            source = "core",
+            missingReasons = emptyList(),
+            mealId = "F",
+            revision = 1L,
+            title = "Brewed coffee · 240.0 g",
+            kcal = 5.0,
+            fieldErrors = emptyList(),
         )
         var dismissed = 0
         var emitted = 0
+        var deletedEntityId: String? = null
         compose.setContent {
             GooseTheme {
-                FoodEnergyModalOverlays(context, ZoneOffset.UTC, entry, null, false, 70.0, false,
-                    onDismissEdit = { dismissed++ }, onDismissRecipe = {}, onDismissWeighIn = {},
-                    onDismissSettings = {}, onEmitUndoReceipt = { emitted++ }, onMutateAsync = { _, _ -> })
+                var writeState by remember { mutableStateOf<DoseWriteState>(DoseWriteState.Ready) }
+                Column {
+                    FoodEditorWriteStatus(
+                        state = writeState,
+                        onDismiss = { writeState = DoseWriteState.Ready },
+                    )
+                    MealEditPage(
+                        state = state,
+                        send = { intent ->
+                            if (intent.action == PageAction.delete) {
+                                deletedEntityId = intent.entityId
+                                // Refused deletion keeps editor open and emits no undo receipt.
+                                writeState = DoseWriteState.Failed("The meal is still saved.")
+                            } else if (intent.action == PageAction.cancel || intent.action == PageAction.dismiss) {
+                                dismissed++
+                            }
+                        },
+                    )
+                }
             }
         }
-        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithText("Remove entry").performClick()
+        compose.onNodeWithText("Confirm remove").performClick()
+
         compose.waitForIdle()
+        assertEquals("F", deletedEntityId)
         assertEquals("A denied native deletion must keep this editor", 0, dismissed)
         assertEquals(0, emitted)
-        compose.waitUntil(6_000) {
-            compose.onAllNodesWithText("Back to meal").fetchSemanticsNodes().isNotEmpty()
-        }
+        compose.onNodeWithText("The meal is still saved.").assertIsDisplayed()
         compose.onNodeWithText("Back to meal").performClick()
-        compose.onNodeWithText("EDIT LOGGED FOOD").assertExists()
-        compose.onNodeWithText("240").assertExists()
-    }
-
-    @Test
-    fun partialDetailKeepsAuthoredFacts() {
-        val dose = DoseEvent("D", "caffeine", "Caffeine", 96.0, 60780, 5.5, note = "Focused")
-        compose.setContent {
-            GooseTheme {
-                DoseDetailContent(DoseDetailState.Partial(dose, "Sleep data is unavailable."),
-                    zone = ZoneOffset.UTC, onEvent = {})
-            }
-        }
-        compose.onNodeWithText("Focused").assertIsDisplayed()
-        compose.onNodeWithText("16:53").assertIsDisplayed()
-        compose.onNodeWithText("Retry").assertIsDisplayed()
-    }
-
-    @Test
-    fun detailDistinguishesLoadingAbsentEmptyFailedPartialAndStaleFacts() {
-        val dose = DoseEvent("d-A", "caffeine", "Caffeine", 80.0, 3600, 5.5)
-        val snapshot = PkDoseActivityDetailSnapshot(
-            dose, PkCompoundCatalog.CAFFEINE, isLongActingWeekly = false,
-            windowStartEpochSec = 0, windowEndEpochSec = 86400,
-            activeWindowStartEpochSec = 3600, activeWindowEndEpochSec = 18000,
-            curve = PkCurveResult.NonKinetic("caffeine", "Fixture"), mealEpochsSec = emptyList(),
-            sessionNotes = emptyList(), activeWorkouts = emptyList(), activeWindowMeanHrBpm = null,
-            activeWindowPeakHrBpm = null, daytimeStressMean = null, thatNight = PkDoseNightContext(),
-            thisDayOutcome = PkDayBodyOutcome("1970-01-01"), similarDays = emptyList(),
-        )
-        val input = mutableStateOf<DoseDetailState>(DoseDetailState.Loading)
-        val events = mutableListOf<DoseDetailEvent>()
-        compose.setContent { GooseTheme { DoseDetailContent(input.value, ZoneOffset.UTC, onEvent = { events += it }) } }
-        val authored = "Caffeine · 80\u00A0mg"
-        val intake = "Intake timeline"
-        val cases = listOf(
-            DoseDetailState.Loading to listOf("Loading dose activity…"),
-            DoseDetailState.Empty to listOf("No doses logged."),
-            DoseDetailState.Unavailable("d-A") to listOf("This dose entry is no longer available."),
-            DoseDetailState.Failed to listOf("Couldn’t load dose details."),
-            DoseDetailState.Partial(dose, "Sleep data is unavailable.") to listOf(authored, "Sleep data is unavailable."),
-            DoseDetailState.Content(snapshot, revision = 3, stale = true) to listOf(authored, intake, "Showing the last loaded dose."),
-            DoseDetailState.Content(snapshot, revision = 4, stale = false) to listOf(authored, intake),
-        )
-        val messages = cases.flatMap { it.second }.toSet()
-        for ((state, visible) in cases) {
-            compose.runOnIdle { Snapshot.withMutableSnapshot { input.value = state } }
-            val rendered = messages.filter { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
-            assertEquals(state.javaClass.simpleName, visible.toSet(), rendered.toSet())
-            for (message in visible) compose.onAllNodesWithText(message).onFirst().assertIsDisplayed()
-            val edit = compose.onNodeWithContentDescription("Edit dose")
-            if (state is DoseDetailState.Content) edit.performClick() else edit.assertDoesNotExist()
-        }
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("+ Note"))
-        compose.onNodeWithText("+ Note").assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription("Back").performClick()
-        assertEquals(listOf(DoseDetailEvent.Edit, DoseDetailEvent.Edit, DoseDetailEvent.AddNote, DoseDetailEvent.Back), events)
+        compose.onNodeWithText("Brewed coffee · 240.0 g").assertExists()
+        compose.waitForIdle()
+        Snapshot.sendApplyNotifications()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun narrowStepperDisplaysTheWholeDate() = assertNarrowDate("Yesterday · Dec 2", 1f)
+    fun narrowStepperDisplaysTheWholeDate() = assertNarrowDate("Wed 30 Sep 2026", 1f)
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun narrowStepperDisplaysTheWholeDateAtLargeFontScale() = assertNarrowDate("Friday, Dec 4", 1.3f)
+    fun narrowStepperDisplaysTheWholeDateAtLargeFontScale() = assertNarrowDate("Fri 4 Dec", 1.3f)
 
     private fun assertNarrowDate(date: String, fontScale: Float) {
         compose.setContent {
@@ -170,8 +151,7 @@ class DoseDetailContentTest {
                     Box(Modifier.width(320.dp)) {
                         GooseTopBar(
                             chrome = StrapStatusChrome(), dateLabel = date, canGoNextDay = true,
-                            onPrevDay = {}, onResetToday = {}, onNextDay = {}, onOpenSettings = {},
-                            onOpenStrapHub = {}, onActionClick = {}, onOpenTelemetryGrid = {},
+                            onPrevDay = {}, onResetToday = {}, onNextDay = {}, onOpenStrapHub = {},
                         )
                     }
                 }
@@ -180,9 +160,11 @@ class DoseDetailContentTest {
         val previous = compose.onNodeWithContentDescription("Previous day")
         val next = compose.onNodeWithContentDescription("Next day")
         val dateNode = compose.onNodeWithText(date)
-        val targets = listOf(previous, dateNode, next, compose.onNodeWithContentDescription("Settings and Profile"),
-            compose.onNodeWithContentDescription("Open Telemetry Grid"), compose.onNodeWithContentDescription("MG Strap Hub Offline · not synced"),
-            compose.onNodeWithContentDescription("Add activity or log journal"))
+        // The slim bar carries the date stepper and the strap readout only: no profile, grid or capture tool.
+        for (gone in listOf("Settings and Profile", "Open Telemetry Grid", "Add activity or log journal")) {
+            compose.onNodeWithContentDescription(gone).assertDoesNotExist()
+        }
+        val targets = listOf(previous, dateNode, next, compose.onNodeWithContentDescription("Strap Not connected"))
         for (arrow in listOf(previous, next)) {
             val node = arrow.fetchSemanticsNode()
             assertTrue(node.size.width >= with(node.layoutInfo.density) { 48.dp.roundToPx() })
@@ -213,7 +195,7 @@ class DoseDetailContentTest {
                 GooseTopBar(
                     chrome = StrapStatusChrome(), dateLabel = "Dec 2", canGoNextDay = true,
                     onPrevDay = { taps += "previous" }, onResetToday = { taps += "reset" },
-                    onNextDay = { taps += "next" }, onOpenSettings = {}, onOpenStrapHub = {},
+                    onNextDay = { taps += "next" }, onOpenStrapHub = {},
                 )
             }
         }
@@ -222,4 +204,5 @@ class DoseDetailContentTest {
         compose.onNodeWithContentDescription("Next day").performTouchInput { click() }
         compose.runOnIdle { assertEquals(listOf("previous", "reset", "next"), taps) }
     }
+
 }

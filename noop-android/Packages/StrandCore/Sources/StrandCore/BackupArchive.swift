@@ -165,7 +165,7 @@ public enum BackupArchive {
     /// against a throwaway DB (real file I/O, never the user's live store). `applySettings` receives a
     /// `settings.json` entry (#1000) only after the swap landed, so a failed or rolled-back restore never
     /// touches settings; legacy backups without one restore exactly as before. The optional preparation
-    /// hook receives a disposable database copy and the settings entry before the swap. It must checkpoint
+    /// hook receives a disposable database copy and a way to read each unpacked entry, before the swap. It must checkpoint
     /// and close its writes before returning; a thrown error leaves both the picked and live files intact.
     /// `willReplaceDatabase` runs immediately before the first byte of the database at `dbPath` moves, and only
     /// when the swap is about to happen, so a caller that holds that file open can stop trusting its writes.
@@ -175,7 +175,7 @@ public enum BackupArchive {
     public static func restore(from pickedSource: URL, toDatabaseAt dbPath: String, scratchRoot: URL,
                                allowOversize: Bool = false,
                                adoptRoomStore: ((_ roomFile: URL, _ destination: URL) throws -> Void)? = nil,
-                               prepareStagedDatabase: ((URL, Data?) throws -> Void)? = nil,
+                               prepareStagedDatabase: ((URL, _ entry: (String) throws -> Data?) throws -> Void)? = nil,
                                willReplaceDatabase: (() -> Void)? = nil,
                                wantedExtraEntries: Set<String> = [],
                                applyExtraEntry: ((String, Data) -> Void)? = nil,
@@ -200,6 +200,10 @@ public enum BackupArchive {
                 switch err {
                 case .entryTooLarge(let name):
                     return .tooLarge(name: name)
+                case .duplicateMember(let name):
+                    return .failure(.archiveUnreadable("Duplicate backup member: \(name)"))
+                case .damagedMember:
+                    return .failure(.archiveUnreadable(err.localizedDescription))
                 }
             } catch {
                 try? fm.removeItem(at: tmpExtract)
@@ -292,10 +296,10 @@ public enum BackupArchive {
                         try fm.copyItem(atPath: source.path + suffix, toPath: replacementSource.path + suffix)
                     }
                 }
-                let settings = extractedDir.flatMap {
-                    try? Data(contentsOf: $0.appendingPathComponent(BackupSettings.entryName))
+                try prepareStagedDatabase(replacementSource) { name in
+                    guard let file = extractedDir?.appendingPathComponent(name), fm.fileExists(atPath: file.path) else { return nil }
+                    return try Data(contentsOf: file)
                 }
-                try prepareStagedDatabase(replacementSource, settings)
                 if let complaint = DatabaseIntegrity.quickCheckFailure(atPath: replacementSource.path) {
                     return .failure(.damaged(complaint: complaint))
                 }
@@ -400,11 +404,17 @@ public enum BackupArchive {
 
     private enum BackupArchiveError: LocalizedError {
         case entryTooLarge(String)
+        case duplicateMember(String)
+        case damagedMember(String)
 
         var errorDescription: String? {
             switch self {
             case .entryTooLarge(let name):
                 return "\(name) is too large to restore safely."
+            case .duplicateMember(let name):
+                return "Duplicate backup member: \(name)."
+            case .damagedMember(let name):
+                return "\(name) is damaged in this backup."
             }
         }
     }
@@ -531,6 +541,7 @@ public enum BackupArchive {
                                          allowOversize: Bool = false,
                                          wantedExtraEntries: Set<String> = []) throws {
         let archive = try Archive(url: zipURL, accessMode: .read)
+        var seenNames: Set<String> = []
         for entry in archive where entry.type == .file {
             let name = (entry.path as NSString).lastPathComponent
             let limit: Int64
@@ -545,13 +556,16 @@ public enum BackupArchive {
             default:
                 continue
             }
+            guard seenNames.insert(name).inserted else {
+                throw BackupArchiveError.duplicateMember(name)
+            }
             let out = destDir.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: out.path) { try FileManager.default.removeItem(at: out) }
             FileManager.default.createFile(atPath: out.path, contents: nil)
             let handle = try FileHandle(forWritingTo: out)
             defer { try? handle.close() }
             var written: Int64 = 0
-            _ = try archive.extract(entry) { data in
+            let crc = try archive.extract(entry) { data in
                 let next = written + Int64(data.count)
                 guard next <= limit else {
                     try? handle.close()
@@ -561,6 +575,7 @@ public enum BackupArchive {
                 try handle.write(contentsOf: data)
                 written = next
             }
+            guard crc == entry.checksum else { throw BackupArchiveError.damagedMember(name) }
         }
     }
 

@@ -3,20 +3,31 @@ import StrandAnalytics
 import WhoopProtocol
 import WhoopStore
 
-/// Energy reads and corrections the daily pass runs, moved from `Repository` so the Apple and Android passes price
-/// workouts alike (Android parity plan 1.1). The app keeps its side effects (the Health rewrite, the scheduled
-/// energy refresh) around the earliest correction these return.
-public enum EnergyCorrections {
-    /// Cursor the pass lowers to the first day a re-score re-derived, so the next energy refresh covers it.
-    public static let rederivedFromCursor = "energy:rederivedFrom"
+/// Energy reads and corrections the daily pass runs, so that the Apple and Android passes price workouts alike.
+enum EnergyCorrections {
+    /// The first moment from which the energy of the days is owed. A pass lowers it to the first day it read again, and a refresh that
+    /// reached that far takes it away (`daysOwed`). `energy:rederivedFrom` was the one before, which nobody read or took away.
+    static let rederivedFromCursor = "energy:owedFrom"
+
+    /// How many days a refresh goes back from today to reach `moment`.
+    static func daysOwed(since moment: Int, now: Date = Date()) -> Int {
+        max(1, GooseDay(of: moment).date.days(to: GooseDay(of: now).date) + 1)
+    }
 
     /// The aerobic ceiling (METs) each day's energy model used, for this model generation, keyed by local day
     /// (`WorkoutEnergyDisplay.peakMET(on:in:)` reads it), including the carry window before `fromDay`.
-    public static func peakMETByDay(store: WhoopStore, deviceId: String, fromDay: String,
+    static func peakMETByDay(store: WhoopStore, deviceId: String, fromDay: String,
                                     toDay: String) async -> [String: Double] {
-        let rows = (try? await store.whoopDailyEnergy(
+        (try? await peakMETByDayChecked(store: store, deviceId: deviceId, fromDay: fromDay, toDay: toDay)) ?? [:]
+    }
+
+    /// `peakMETByDay`, throwing when the days could not be read. A figure is taken out of the store where there is no
+    /// ceiling, so a failed read must not look like one.
+    static func peakMETByDayChecked(store: WhoopStore, deviceId: String, fromDay: String,
+                                    toDay: String) async throws -> [String: Double] {
+        let rows = try await store.whoopDailyEnergy(
             deviceId: deviceId, from: WeeklyDigestEngine.addDays(fromDay, -EnergyModelRefresh.peakMETCarryDays),
-            to: toDay)) ?? []
+            to: toDay)
         var byDay: [String: Double] = [:]
         for row in rows where row.modelVersion == WhoopDailyEnergyEstimate.modelVersion {
             if let peak = row.peakMET, peak.isFinite, peak > 0 { byDay[row.day] = peak }
@@ -24,119 +35,132 @@ public enum EnergyCorrections {
         return byDay
     }
 
-    /// Records that a re-score re-derived the days from `dayStartTs` on (their sleep and workouts are energy inputs
-    /// the write sequence does not see), from the day before, since a night starts the evening before.
-    public static func noteInputsRederived(store: WhoopStore, dayStartTs: Int) async {
-        try? await store.lowerCursor(rederivedFromCursor, to: dayStartTs - 86_400)
+    /// `body` with the aerobic ceiling of the day of `now` in it, when it has none. Without a ceiling heart rate gives no
+    /// energy, and no phone knows this one.
+    static func withCeiling(_ body: WorkoutRecordingTimeline.Body, atUnixSeconds now: Double, store: WhoopStore,
+                            deviceId: String) async throws -> WorkoutRecordingTimeline.Body {
+        guard body.peakMET == nil else { return body }
+        let day = GooseDay(of: Int(now)).iso
+        var whole = body
+        whole.peakMET = EnergyModelRefresh.peakMET(
+            on: day, in: try await peakMETByDayChecked(store: store, deviceId: deviceId, fromDay: day, toDay: day))
+        return whole
     }
 
-    /// Re-prices every manual workout with energy and no recorded source whose figure reproduces an old formula on
-    /// the strap's heart rate for its window (`LegacyWorkoutEnergy.looksComputed`), using that day's weight and
-    /// resting rate; a row already recorded as computed is priced again as it stands. Rows with entered provenance
-    /// or without enough strap heart rate stay unchanged. Returns the start of the earliest corrected workout, and
-    /// hands it to `committed` even when a later read throws, so corrections already written get their follow-ups.
-    @MainActor public static func correctLegacyWorkoutEnergy(reader: StoreReader, profile base: UserProfile,
-                                                  committed: (Int) -> Void = { _ in }) async throws -> Int? {
+    /// Records that a re-score read the nights again from the one that ends on the date of `midnight`. What it read of that night lies on
+    /// the day before (`GooseDay`), and the energy is owed from there.
+    static func noteInputsRederived(store: WhoopStore, midnight: Int) async {
+        try? await store.lowerCursor(rederivedFromCursor, to: midnight)
+    }
+
+    /// What is to become of the energy that a stored workout holds.
+    enum StoredEnergy {
+        /// It stays: it came with the workout, or the wearer typed it, or its basis is written down.
+        case stays(WorkoutEnergyEstimate.Provenance)
+        /// An older build worked it out. This is what the workout comes to by the rule of now; nil when neither its heart
+        /// rate nor its pace gives a figure, and then it has none to store.
+        case again(WorkoutEnergyEstimate.Resolved?)
+        /// An older build worked it out, and the wearer's weight, height or age is missing, so nothing can yet.
+        case waits
+    }
+
+    /// THE answer to whose figure a stored energy is, for the rebuild and for every read (`CoreRead.workoutEnergy`).
+    ///
+    /// Goose's own are those marked `computed`; a detected bout, whose source says that Goose made it; and a manual workout
+    /// without a mark whose heart rate a strap measured (it has a peak, which nobody can type) and whose figure is what the
+    /// formula of the released builds gives for that heart rate, to more decimals than anybody types
+    /// (`LegacyWorkoutEnergy`). Everything else is not known to be Goose's, and stays.
+    static func storedEnergy(of row: WorkoutRow, key: WorkoutKey, mark: WorkoutEnergySource?, reader: StoreReader,
+                             weights: [CausalWeightObservation]? = nil) async throws -> StoredEnergy {
+        let kind = WorkoutSource.classify(row.source)
+        switch mark {
+        case .heartRate: return .stays(.heartRate)
+        case .pace: return .stays(.pace)
+        case .entered: return .stays(.recorded)
+        case .computed: break
+        case nil:
+            guard kind == .detected || (row.source == "manual" && row.avgHr != nil && row.maxHr != nil)
+            else { return .stays(.recorded) }
+        }
+        let body = try await CoreRead.workoutBody(at: Date(timeIntervalSince1970: TimeInterval(row.startTs)), reader: reader,
+                                                  weights: weights)
+        guard let profile = body.profile else { return mark == nil && kind == .manual ? .stays(.recorded) : .waits }
+        let trace = try await WorkoutTrace.read(of: row, key: key, reader: reader)
+        if mark == nil, kind == .manual {
+            let stored = row.energyKcal ?? 0
+            let ofTrace = LegacyWorkoutEnergy.looksComputed(stored: stored, samples: trace.samples, sport: row.sport, profile: profile,
+                                                            hrMax: body.maxHR, restingHR: body.restingHR)
+            // The builds that saved it had the live readings. Where those are not here, or came with a route and the strap's
+            // later ones differ, the average they left says the same.
+            let ofAverage = (trace.samples.count < 2 || (row.distanceM ?? 0) > 0)
+                && LegacyWorkoutEnergy.looksComputed(stored: stored, averageHR: row.avgHr, durationSeconds: row.durationS,
+                                                     profile: profile, hrMax: body.maxHR, restingHR: body.restingHR)
+            guard ofTrace || ofAverage else { return .stays(.recorded) }
+        }
+        return .again(energy(of: row, trace: trace, profile: profile, body: body))
+    }
+
+    /// The energy of a workout by its own heart rate: its readings where they cover it, else the average that was stored with it,
+    /// which prices a session as its readings would. An average of readings that are all here, and are too few, prices nothing. nil
+    /// when only the sport's table is left.
+    static func energy(of row: WorkoutRow, trace: WorkoutTrace, profile: UserProfile,
+                       body: WorkoutRecordingTimeline.Body) -> WorkoutEnergyEstimate.Resolved? {
+        let seconds = row.durationS ?? Double(row.endTs - row.startTs)
+        let found: WorkoutEnergyEstimate.Resolved?
+        if trace.isEnough {
+            found = WorkoutEnergyEstimate.bout(trace.samples, sport: row.sport, profile: profile, hrMax: body.maxHR,
+                                               restingHR: body.restingHR, peakMET: body.peakMET, distanceM: row.distanceM)
+        } else {
+            let average = trace.isWhole && !GivenFigures(of: row, mark: nil, recorded: true).averageHR ? nil : row.avgHr
+            guard average != nil || (row.distanceM ?? 0) > 0 else { return nil }
+            found = WorkoutEnergyEstimate.resolve(recordedKcal: nil, sport: row.sport, durationSeconds: seconds,
+                                                  averageHR: average, profile: profile, hrMax: body.maxHR,
+                                                  restingHR: body.restingHR, peakMET: body.peakMET, distanceM: row.distanceM)
+        }
+        return found.flatMap { ($0.kcalToStore ?? 0) > 0 ? $0 : nil }
+    }
+
+    /// The wearer's weigh-ins, for the weight that was in force on the day of a workout.
+    static func weights(reader: StoreReader) async -> [CausalWeightObservation] {
+        await WeightSeries.series(reader: reader, from: StoreReader.localDayKey(Date().addingTimeInterval(-4_000 * 86_400)),
+                                  to: StoreReader.localDayKey(Date().addingTimeInterval(86_400))).compactMap { point in
+            WeightSeries.date(forDay: point.day).map {
+                CausalWeightObservation(timestamp: Int($0.timeIntervalSince1970), weightKg: point.value,
+                                        source: point.source == .manual ? .manual : .health)
+            }
+        }
+    }
+
+    /// Works out again, once, the energy that older builds stored with a workout, for the rebuild to `target`. A figure by
+    /// heart rate or pace takes the old one's place with its basis; where there is none to store, the old one goes and a page
+    /// shows the estimate. Newest first, one workout at a time, each in one transaction, and how far it is, is written down
+    /// as it goes. True when it is through, false when `deadline` came first: the next call goes on from there.
+    ///
+    /// A second run changes nothing: what it wrote has a basis, and what it left stays for the same reason.
+    static func workOutStoredEnergyAgain(reader: StoreReader, target: Int, until deadline: TimeInterval) async throws -> Bool {
         let store = reader.store
-        let now = Int(Date().timeIntervalSince1970)
-        // Live sessions were historically saved under "my-whoop" even when the strap has a physical device id; a
-        // failed registry lookup must not silently drop an archived owner from a pass whose cursor is then committed.
-        let registered = try DeviceRegistryStore(dbQueue: store.registryWriter).all()
-            .filter { $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame }
-            .map(\.id)
-        let readIds = StoreReader.rawWhoopSourceIds(activeDeviceId: reader.activeDeviceId, registeredWhoopIds: registered)
-        var ownedRows: [(owner: String, row: WorkoutRow)] = []
-        for owner in readIds {
-            var offset = 0
-            while true {
-                let page = try await store.workouts(deviceId: owner, from: 0, to: now, limit: 500, offset: offset)
-                ownedRows += page.compactMap { row in
-                    guard row.source == "manual", row.endTs > row.startTs, (row.energyKcal ?? 0) > 0 else { return nil }
-                    return (owner, row)
-                }
-                if page.count < 500 { break }
-                offset += page.count
+        let from = AnalysisRecipe.rebuiltWorkouts(target: target,
+                                                  storedPosition: try await store.cursor(AnalysisRecipe.rebuildWorkoutsCursor))
+        let old = try await store.workoutsWithOldEnergy(from: from)
+        guard !old.isEmpty else { return true }
+        let weights = await Self.weights(reader: reader)
+        for (index, workout) in old.enumerated() {
+            try Task.checkCancellation()
+            // Again when the wearer changed the workout while its figure was worked out: that figure is of the old one.
+            while let (row, mark) = try await store.workoutAndEnergyMark(for: workout.key), row.energyKcal != nil,
+                  case .again(let found) = try await storedEnergy(of: row, key: workout.key, mark: mark, reader: reader,
+                                                                  weights: weights) {
+                let new = found.flatMap { figure in figure.provenance.mark.map { (kcal: figure.kcal, source: $0) } }
+                if try await store.replaceWorkoutEnergy(for: workout.key, read: row, marked: mark, with: new) { break }
+                try Task.checkCancellation()
             }
+            // Workouts with the same start are one piece, or a stop between them would come back to the first for good.
+            let next = index + 1 < old.count ? old[index + 1].key.startTs : nil
+            guard next != workout.key.startTs else { continue }
+            try await store.setCursor(AnalysisRecipe.rebuildWorkoutsCursor,
+                                      AnalysisRecipe.rebuiltWorkoutsPosition(target: target, before: workout.key.startTs))
+            if next != nil, ProcessInfo.processInfo.systemUptime >= deadline { return false }
         }
-        guard let first = ownedRows.map({ $0.row.startTs }).min() else { return nil }
-        var known: [WorkoutKey: WorkoutEnergySource] = [:]
-        for owner in Set(ownedRows.map(\.owner)) {
-            known.merge(try await store.workoutEnergySources(deviceId: owner, from: first, to: now)) { current, _ in current }
-        }
-        let pending: [(owner: String, row: WorkoutRow, source: WorkoutEnergySource?)] = ownedRows.compactMap { owned in
-            let source = known[WorkoutKey(deviceId: owned.owner, startTs: owned.row.startTs, sport: owned.row.sport)]
-            return source == .entered ? nil : (owned.owner, owned.row, source)
-        }
-        guard !pending.isEmpty else { return nil }
-        let firstDay = StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(first)))
-        let today = StoreReader.localDayKey(Date())
-        let restFrom = WeeklyDigestEngine.addDays(firstDay, -14)
-        var imported: [String: DailyMetric] = [:], computed: [String: DailyMetric] = [:]
-        for id in reader.importedReadIds {
-            for m in try await store.dailyMetrics(deviceId: id, from: restFrom, to: today) {
-                imported[m.day] = imported[m.day].map { StoreReader.coalesceDay($0, m) } ?? m
-            }
-        }
-        for id in reader.computedReadIds {
-            for m in try await store.dailyMetrics(deviceId: id, from: restFrom, to: today) {
-                computed[m.day] = computed[m.day].map { StoreReader.coalesceDay($0, m) } ?? m
-            }
-        }
-        var resting: [String: Double] = [:]
-        for metric in StoreReader.mergeDaily(imported: Array(imported.values), computed: Array(computed.values)) {
-            if let value = metric.restingHr, value > 0 { resting[metric.day] = Double(value) }
-        }
-        let peaks = await peakMETByDay(store: store, deviceId: reader.activeDeviceId, fromDay: firstDay, toDay: today)
-        let weightFrom = StoreReader.localDayKey(Date().addingTimeInterval(-4_000 * 86_400))
-        let weightTo = StoreReader.localDayKey(Date().addingTimeInterval(86_400))
-        let observations = await WeightSeries.series(reader: reader, from: weightFrom, to: weightTo)
-            .compactMap { point in
-                WeightSeries.date(forDay: point.day).map {
-                    CausalWeightObservation(timestamp: Int($0.timeIntervalSince1970), weightKg: point.value,
-                                            source: point.source == .manual ? .manual : .health)
-                }
-            }
-        var earliest: Int?
-        defer { if let earliest { committed(earliest) } }
-        for (owner, row, source) in pending {
-            let day = StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
-            var byTimestamp: [Int: HRSample] = [:]
-            for id in readIds {
-                for sample in try await store.hrSamples(deviceId: id, from: row.startTs, to: row.endTs, limit: 40_000)
-                    where byTimestamp[sample.ts] == nil {
-                    byTimestamp[sample.ts] = sample
-                }
-            }
-            let samples = byTimestamp.values.sorted { $0.ts < $1.ts }
-            guard samples.count >= 2, let stored = row.energyKcal else { continue }
-            var profile = base
-            if let weight = CausalWeightResolver.weight(at: row.startTs, observations: observations) {
-                profile.weightKg = weight
-            }
-            let restingHR = WorkoutHeartRateFill.carriedRestingHR(on: day, in: resting)
-            let kcal = WorkoutEnergyEstimate.boutKcal(
-                samples, sport: row.sport, profile: profile, hrMax: profile.maxHR, restingHR: restingHR,
-                peakMET: EnergyModelRefresh.peakMET(on: day, in: peaks), distanceM: row.distanceM)
-            guard kcal > 0 else { continue }
-            let key = WorkoutKey(deviceId: owner, startTs: row.startTs, sport: row.sport)
-            if source == .computed {
-                guard abs(kcal - stored) >= 0.5 else { continue }
-                if try await store.repriceComputedWorkoutEnergy(for: key, matching: stored, to: kcal) {
-                    earliest = min(earliest ?? row.startTs, row.startTs)
-                }
-                continue
-            }
-            let matchesOffloaded = LegacyWorkoutEnergy.looksComputed(
-                stored: stored, samples: samples, sport: row.sport, profile: profile,
-                hrMax: profile.maxHR, restingHR: restingHR)
-            let matchesLiveSummary = (row.distanceM ?? 0) > 0 && LegacyWorkoutEnergy.looksComputed(
-                stored: stored, averageHR: row.avgHr, durationSeconds: row.durationS,
-                profile: profile, hrMax: profile.maxHR, restingHR: restingHR)
-            guard matchesOffloaded || matchesLiveSummary else { continue }
-            if try await store.correctLegacyWorkoutEnergy(for: key, matching: stored, to: kcal) {
-                earliest = min(earliest ?? row.startTs, row.startTs)
-            }
-        }
-        return earliest
+        return true
     }
 }

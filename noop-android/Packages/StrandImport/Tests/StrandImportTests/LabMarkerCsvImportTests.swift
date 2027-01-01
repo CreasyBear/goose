@@ -209,7 +209,37 @@ final class LabMarkerCsvImportTests: XCTestCase {
         """
         let result = LabMarkerCsvImport.parse(text: csv)
         XCTAssertEqual(result.importedReadings, 1)
-        XCTAssertEqual(result.rows[0].value, 3.4)       // the later row won
+        XCTAssertEqual(result.rows[0].value, 3.4)       // legacy projection: the later row won
+        XCTAssertEqual(result.readings.map(\.value), [3.1, 3.4], "lossless stream retains both readings in encounter order")
+    }
+
+    func testReadingsRetainsReversedOrderUnitConflictsAndExactRepeatsBeforeProjection() {
+        let reversed = LabMarkerCsvImport.parse(text: """
+        date,marker,value,unit
+        2026-05-01,ldl,3.4,mmol/L
+        2026-05-01,ldl,3.1,mmol/L
+        2026-05-02,hdl,1.5,mmol/L
+        """)
+        XCTAssertEqual(reversed.rows.map(\.value), [3.1, 1.5])
+        XCTAssertEqual(reversed.readings.map(\.value), [3.4, 3.1, 1.5])
+
+        let unitConflict = LabMarkerCsvImport.parse(text: """
+        date,marker,value,unit
+        2026-05-01,ldl,120,mg/dL
+        2026-05-01,ldl,3.1,mmol/L
+        """)
+        XCTAssertEqual(unitConflict.rows.count, 1)
+        XCTAssertEqual(unitConflict.rows[0].unit, "mmol/L")
+        XCTAssertEqual(unitConflict.readings.map(\.unit), ["mg/dL", "mmol/L"])
+        XCTAssertEqual(unitConflict.readings.map(\.value), [120, 3.1])
+
+        let exactRepeat = LabMarkerCsvImport.parse(text: """
+        date,marker,value,unit
+        2026-05-01,ldl,3.1,mmol/L
+        2026-05-01,ldl,3.1,mmol/L
+        """)
+        XCTAssertEqual(exactRepeat.rows.count, 1)
+        XCTAssertEqual(exactRepeat.readings.count, 2)
     }
 
     // MARK: - Date variants

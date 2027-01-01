@@ -3,83 +3,83 @@ import Foundation
 /// A phase marker written by NOOP while a controlled WHOOP 5/MG optical experiment is running.
 /// `unixTs` deliberately shares a clock domain with each v20 frame's `baseTs`; log-arrival time does
 /// not, because the strap may deliver a buffer minutes or hours later during history offload.
-public struct OpticalExperimentMarker: Codable, Equatable, Sendable {
-    public let label: String
-    public let unixTs: Int
-    public let loggedAtMs: Int?
+package struct OpticalExperimentMarker: Codable, Equatable, Sendable {
+    package let label: String
+    package let unixTs: Int
+    package let loggedAtMs: Int?
 
-    public init(label: String, unixTs: Int, loggedAtMs: Int? = nil) {
+    package init(label: String, unixTs: Int, loggedAtMs: Int? = nil) {
         self.label = label
         self.unixTs = unixTs
         self.loggedAtMs = loggedAtMs
     }
 }
 
-public struct OpticalExperimentChannelSummary: Codable, Equatable, Sendable {
-    public let sampleCount: Int
-    public let mean: Double?
-    public let rms: Double?
-    public let standardDeviation: Double?
-    public let minimum: Int32?
-    public let maximum: Int32?
+package struct OpticalExperimentChannelSummary: Codable, Equatable, Sendable {
+    package let sampleCount: Int
+    package let mean: Double?
+    package let rms: Double?
+    package let standardDeviation: Double?
+    package let minimum: Int32?
+    package let maximum: Int32?
 }
 
-public struct OpticalExperimentBlockSummary: Codable, Equatable, Sendable {
-    public let blockIndex: Int
-    public let frameCount: Int
-    public let sampleCountHistogram: [String: Int]
-    public let uniqueHeaderCount: Int
+package struct OpticalExperimentBlockSummary: Codable, Equatable, Sendable {
+    package let blockIndex: Int
+    package let frameCount: Int
+    package let sampleCountHistogram: [String: Int]
+    package let uniqueHeaderCount: Int
     /// A 21-byte header assembled from the independently modal value at each byte offset. This stays
     /// stable when AGC makes whole-header combinations unique.
-    public let modalHeaderHex: String?
-    public let channels: [OpticalExperimentChannelSummary]
+    package let modalHeaderHex: String?
+    package let channels: [OpticalExperimentChannelSummary]
 }
 
-public struct OpticalExperimentPhaseSummary: Codable, Equatable, Sendable {
-    public let label: String
-    public let startUnixTs: Int
-    public let endUnixTs: Int?
-    public let frameCount: Int
-    public let firstFrameUnixTs: Int?
-    public let lastFrameUnixTs: Int?
-    public let blocks: [OpticalExperimentBlockSummary]
+package struct OpticalExperimentPhaseSummary: Codable, Equatable, Sendable {
+    package let label: String
+    package let startUnixTs: Int
+    package let endUnixTs: Int?
+    package let frameCount: Int
+    package let firstFrameUnixTs: Int?
+    package let lastFrameUnixTs: Int?
+    package let blocks: [OpticalExperimentBlockSummary]
 }
 
-public struct OpticalExperimentBlockComparison: Codable, Equatable, Sendable {
-    public let blockIndex: Int
-    public let frameCountDelta: Int
-    public let activationChanged: Bool
-    public let sampleCountHistogramChanged: Bool
+package struct OpticalExperimentBlockComparison: Codable, Equatable, Sendable {
+    package let blockIndex: Int
+    package let frameCountDelta: Int
+    package let activationChanged: Bool
+    package let sampleCountHistogramChanged: Bool
     /// Offsets in the 21-byte block header whose modal values differ between the two phases.
-    public let headerByteOffsetsChanged: [Int]
+    package let headerByteOffsetsChanged: [Int]
     /// `to.mean - from.mean` for the two physical channel slots; nil if either phase has no samples.
-    public let channelMeanDeltas: [Double?]
+    package let channelMeanDeltas: [Double?]
 }
 
-public struct OpticalExperimentPhaseComparison: Codable, Equatable, Sendable {
-    public let fromLabel: String
-    public let fromStartUnixTs: Int
-    public let toLabel: String
-    public let toStartUnixTs: Int
-    public let blocks: [OpticalExperimentBlockComparison]
+package struct OpticalExperimentPhaseComparison: Codable, Equatable, Sendable {
+    package let fromLabel: String
+    package let fromStartUnixTs: Int
+    package let toLabel: String
+    package let toStartUnixTs: Int
+    package let blocks: [OpticalExperimentBlockComparison]
 }
 
-public struct OpticalExperimentReport: Codable, Equatable, Sendable {
-    public let markers: [OpticalExperimentMarker]
-    public let phases: [OpticalExperimentPhaseSummary]
-    public let comparisons: [OpticalExperimentPhaseComparison]
-    public let sourceLineCount: Int
-    public let decodedBufferCount: Int
-    public let assignedBufferCount: Int
-    public let ignoredLineCount: Int
-    public let invalidLineCount: Int
+package struct OpticalExperimentReport: Codable, Equatable, Sendable {
+    package let markers: [OpticalExperimentMarker]
+    package let phases: [OpticalExperimentPhaseSummary]
+    package let comparisons: [OpticalExperimentPhaseComparison]
+    package let sourceLineCount: Int
+    package let decodedBufferCount: Int
+    package let assignedBufferCount: Int
+    package let ignoredLineCount: Int
+    package let invalidLineCount: Int
     /// Frames this many seconds after every marker were treated as transition data and not assigned.
-    public let settlingSeconds: Int
+    package let settlingSeconds: Int
 }
 
 /// Compares v20 optical blocks between user-labelled physical phases without assigning wavelengths or
 /// physiological meaning. It reports only directly observed activation, headers, and ADC statistics.
-public enum Whoop5OpticalExperimentAnalyzer {
+package enum Whoop5OpticalExperimentAnalyzer {
     private struct LogLine: Decodable {
         let kind: String?
         let label: String?
@@ -197,7 +197,7 @@ public enum Whoop5OpticalExperimentAnalyzer {
 
     /// Analyze the append-only `puffin-deepbuffers.jsonl` format. Marker lines may appear after the
     /// corresponding buffers; attribution uses `unix_ts` versus decoded frame `baseTs`, never line order.
-    public static func analyze(jsonl: String, settlingSeconds: Int = 0) -> OpticalExperimentReport {
+    package static func analyze(jsonl: String, settlingSeconds: Int = 0) -> OpticalExperimentReport {
         let settlingSeconds = max(0, settlingSeconds)
         var markers: [OpticalExperimentMarker] = []
         jsonl.enumerateLines { line, _ in

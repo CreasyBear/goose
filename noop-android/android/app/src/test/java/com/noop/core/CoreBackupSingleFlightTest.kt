@@ -11,8 +11,8 @@ import androidx.work.impl.WorkDatabase
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.impl.constraints.trackers.Trackers
 import androidx.work.impl.utils.taskexecutor.WorkManagerTaskExecutor
-import com.noop.ui.BackupSync
-import com.noop.ui.BackupSyncPrefs
+import com.noop.data.BackupSync
+import com.noop.data.BackupSyncPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals

@@ -34,7 +34,7 @@ import Foundation
 /// A measured personal step length, with the evidence it rests on.
 public struct StepLengthEstimate: Equatable, Sendable {
     /// Metres covered by ONE step.
-    public let metersPerStep: Double
+    package let metersPerStep: Double
     /// How many plausible readings the median was taken over. Carried so provenance can say what the
     /// figure rests on rather than presenting every estimate as equally settled.
     public let sampleCount: Int
@@ -46,27 +46,27 @@ public struct StepLengthEstimate: Equatable, Sendable {
 }
 
 /// Turns raw step-length readings into a personal figure, or into nothing.
-public enum StrideLength {
+enum StrideLength {
 
     /// The population average that has been in `movementMET` all along, and still the answer whenever
     /// a personal figure cannot be established. Roughly an adult's step at an ordinary walking pace.
-    public static let populationAverageM = 0.75
+    static let populationAverageM = 0.75
 
     /// The range a single reading must fall in to count. Chosen to span adult step length from a short
     /// person ambling to a tall one striding out, and to exclude what is plainly not walking. Readings
     /// outside it are dropped, not pulled to the edge.
-    public static let plausibleRangeM: ClosedRange<Double> = 0.5...1.1
+    static let plausibleRangeM: ClosedRange<Double> = 0.5...1.1
 
     /// How many plausible readings a figure needs. A median of three is already resistant to one odd
     /// bout, but three bouts is a thin basis for a number that reprices a whole day, so the bar sits
     /// higher than bare robustness requires.
-    public static let minimumSamples = 5
+    static let minimumSamples = 5
 
     /// The personal step length implied by `samples`, or nil when too few readings are plausible.
     ///
     /// Non-finite and out-of-range values are discarded before counting, so `minimumSamples` is a
     /// floor on USABLE evidence rather than on how much arrived.
-    public static func personal(from samples: [Double]) -> StepLengthEstimate? {
+    static func personal(from samples: [Double]) -> StepLengthEstimate? {
         let usable = samples.filter { $0.isFinite && plausibleRangeM.contains($0) }.sorted()
         guard usable.count >= minimumSamples else { return nil }
         return StepLengthEstimate(metersPerStep: median(usable), sampleCount: usable.count)
@@ -74,7 +74,7 @@ public enum StrideLength {
 
     /// The step length to price a bucket with: the measured one when there is one, else the population
     /// average. One place decides this, so no caller can quietly invent a third answer.
-    public static func metersPerStep(_ measured: Double?) -> Double {
+    static func metersPerStep(_ measured: Double?) -> Double {
         guard let measured, measured.isFinite, plausibleRangeM.contains(measured) else {
             return populationAverageM
         }
@@ -113,7 +113,7 @@ public struct StepLengthTimeline: Sendable {
 
     /// How long a measurement stays usable. A month of ordinary life does not change how a person
     /// walks; much beyond it, nobody should be asserting that on their behalf.
-    public static let carryForwardDays = 30
+    package static let carryForwardDays = 30
 
     /// Ascending by day. Only days that established a figure appear.
     private let points: [(day: String, estimate: StepLengthEstimate)]
@@ -151,7 +151,7 @@ public struct StepLengthTimeline: Sendable {
 
     /// The step length to price `day` with, always answerable: measured when it can be, population
     /// average otherwise.
-    public func metersPerStep(onDay day: String) -> Double {
+    package func metersPerStep(onDay day: String) -> Double {
         StrideLength.metersPerStep(estimate(onDay: day)?.metersPerStep)
     }
 }

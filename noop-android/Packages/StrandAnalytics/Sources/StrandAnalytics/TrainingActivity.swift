@@ -14,15 +14,15 @@ public enum TrainingActivityKind: String, Codable, CaseIterable, Sendable {
 
 /// One stable activity description shared by HealthKit, manual workouts and imported files.
 /// `id` and `storedName` are locale-independent; display layers localize `displayKey`.
-public struct TrainingActivityDescriptor: Equatable, Codable, Sendable {
-    public let id: String
-    public let storedName: String
-    public let displayKey: String
-    public let kind: TrainingActivityKind
-    public let supportsDistance: Bool
-    public let supportsRoute: Bool
+struct TrainingActivityDescriptor: Equatable, Codable, Sendable {
+    let id: String
+    let storedName: String
+    let displayKey: String
+    let kind: TrainingActivityKind
+    let supportsDistance: Bool
+    let supportsRoute: Bool
 
-    public init(id: String, storedName: String, displayKey: String,
+    init(id: String, storedName: String, displayKey: String,
                 kind: TrainingActivityKind, supportsDistance: Bool, supportsRoute: Bool) {
         self.id = id
         self.storedName = storedName
@@ -35,8 +35,8 @@ public struct TrainingActivityDescriptor: Equatable, Codable, Sendable {
 
 /// Locale-stable fallback classification for legacy and free-text workout names.
 /// Platform adapters should prefer their native identifier mapping and use this only when no identifier exists.
-public enum TrainingActivityClassifier {
-    public static func kind(forStoredName name: String) -> TrainingActivityKind {
+package enum TrainingActivityClassifier {
+    package static func kind(forStoredName name: String) -> TrainingActivityKind {
         let key = name.lowercased().filter { $0.isLetter || $0.isNumber }
         func has(_ values: String...) -> Bool { values.contains { key.contains($0) } }
 

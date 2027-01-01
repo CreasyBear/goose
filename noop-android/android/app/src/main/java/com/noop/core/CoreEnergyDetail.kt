@@ -16,6 +16,7 @@ object CoreEnergyDetail {
         val projectedLow: Double?, val projectedHigh: Double?, val projected: Double? = null, val source: String, val sourceLabel: String,
         val confidence: String, val confidenceLabel: String, val compactLine: String?,
     )
+    /** [start] is in unix seconds. The core counts it from the beginning of the day, 04:00, which it names (`dayStartTs`). */
     data class Point(val start: Double, val duration: Double, val kcalPerMinute: Double)
     data class Band(val start: Double, val end: Double, val sport: String)
     data class Detail(
@@ -31,8 +32,8 @@ object CoreEnergyDetail {
     fun burns(context: Context, from: String, to: String, dismissedWorkouts: List<String>): List<DailyBurn> {
         if (!CoreRuntime.available) return emptyList()
         CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val args = JSONObject().withGoalProfile(profile).withGoalHostSettings(context).put("sex", profile.sex)
+        val body = CoreWearerBody.read() ?: return emptyList()
+        val args = JSONObject().withGoalProfile(body, ProfileStore.from(context)).withGoalHostSettings(context)
             .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
             .put("from", from).put("to", to)
         val json = CoreRuntime.call("energy.burns", args.toString()) ?: return emptyList()
@@ -46,8 +47,8 @@ object CoreEnergyDetail {
     fun read(context: Context, day: String?, comparison: String, dismissedWorkouts: List<String>): Detail? {
         if (!CoreRuntime.available) return null
         CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val args = JSONObject().withGoalProfile(profile).withGoalHostSettings(context).put("sex", profile.sex)
+        val body = CoreWearerBody.read() ?: return null
+        val args = JSONObject().withGoalProfile(body, ProfileStore.from(context)).withGoalHostSettings(context)
             .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
             .put("day", day ?: "").put("comparison", comparison)
         return parse(CoreRuntime.call("energy.detail", args.toString()) ?: return null)
@@ -63,11 +64,12 @@ object CoreEnergyDetail {
             s.getString("day"), s.dbl("total"), s.dbl("active"), s.dbl("basal"), s.dbl("bmr24h"), s.dbl("projectedLow"),
             s.dbl("projectedHigh"), s.dbl("projected"), s.optString("source"), s.optString("sourceLabel"), s.optString("confidence"),
             s.optString("confidenceLabel"), s.str("compactLine"))
-        fun points(a: JSONArray?) = a.objects().map { Point(it.getDouble("start"), it.getDouble("duration"), it.getDouble("kcalPerMinute")) }
+        val dayStart = o.dbl("dayStartTs") ?: 0.0
+        fun points(a: JSONArray?) = a.objects().map { Point(dayStart + it.getDouble("start"), it.getDouble("duration"), it.getDouble("kcalPerMinute")) }
         return Detail(
             today = o.getString("today"), day = o.getString("day"), summaries = o.optJSONArray("summaries").objects().map(::summary),
             selected = o.optJSONObject("selected")?.let(::summary), points = points(o.optJSONArray("points")),
-            bands = o.optJSONArray("bands").objects().map { Band(it.getDouble("start"), it.getDouble("end"), it.optString("sport")) },
+            bands = o.optJSONArray("bands").objects().map { Band(dayStart + it.getDouble("start"), dayStart + it.getDouble("end"), it.optString("sport")) },
             trainingKcal = o.dbl("trainingKcal"), movementKcal = o.dbl("movementKcal"), comparison = o.optString("comparison"),
             comparisonPoints = points(o.optJSONArray("comparisonPoints")), comparisonCaption = o.str("comparisonCaption"),
             comparisonUnavailable = o.str("comparisonUnavailable"),

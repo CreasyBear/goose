@@ -65,7 +65,7 @@ class SystemHealthEvaluatorTest {
         val backupItem = unarmed.checks.first { it.id == HealthCheckId.BACKUP_FRESHNESS }
         assertEquals(HealthStatus.WARN, backupItem.status)
         assertEquals("Not configured", backupItem.summary)
-        assertEquals("Set Up Backup", backupItem.actionHint)
+        assertEquals("Set up backup", backupItem.actionHint)
 
         val stale = SystemHealthEvaluator.evaluate(healthyInput().copy(lastBackupMs = nowMs - 49 * hourMs))
         assertEquals(HealthStatus.WARN, statusOf(stale, HealthCheckId.BACKUP_FRESHNESS))
@@ -93,7 +93,7 @@ class SystemHealthEvaluatorTest {
         val report = SystemHealthEvaluator.evaluate(healthyInput().copy(batteryOptimizationExempt = false))
         val osItem = report.checks.first { it.id == HealthCheckId.OS_READINESS }
         assertEquals(HealthStatus.WARN, osItem.status)
-        assertEquals("Enable Unrestricted", osItem.actionHint)
+        assertEquals("Enable unrestricted", osItem.actionHint)
         assertEquals(HealthStatus.WARN, report.overall)
     }
 

@@ -236,7 +236,7 @@ class FrameRejectDiagnosticsTest {
         assertEquals(
             listOf(
                 "none", "noStartOfFrame", "belowMinimumLength", "lengthMismatch",
-                "headerChecksumMismatch", "payloadCRCMismatch",
+                "headerChecksumMismatch", "payloadCRCMismatch", "invalidRouting",
             ),
             FrameRejectReason.entries.map { it.wireName },
         )

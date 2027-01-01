@@ -17,6 +17,7 @@ enum class PacketType(val rawValue: Int) {
     PUFFIN_COMMAND(37),
     PUFFIN_COMMAND_RESPONSE(38),
     REALTIME_DATA(40),
+    LIVE_STEPS(41),
     REALTIME_RAW_DATA(43),
     HISTORICAL_DATA(47),
     EVENT(48),
@@ -133,7 +134,11 @@ enum class EventNumber(val rawValue: Int) {
     HIGH_FREQ_SYNC_PROMPT(96),
     HIGH_FREQ_SYNC_ENABLED(97),
     HIGH_FREQ_SYNC_DISABLED(98),
-    HAPTICS_TERMINATED(100);
+    HAPTICS_TERMINATED(100),
+    // Observed on fw 50.44. Payload semantics are still unverified.
+    OBSERVED_0X6E(110),
+    OBSERVED_0X74(116),
+    OBSERVED_0X78(120);
 
     companion object {
         private val byRaw = entries.associateBy { it.rawValue }
@@ -293,7 +298,8 @@ enum class CommandNumber(val rawValue: Int) {
     // caller that sends 1 meaning "on" silently stops a session it just armed.
     TOGGLE_LABRADOR_DATA_GENERATION(124),
     TOGGLE_LABRADOR_RAW_SAVE(125),
-    TOGGLE_LABRADOR_FILTERED(139);
+    TOGGLE_LABRADOR_FILTERED(139),
+    TOGGLE_REALTIME_STEPS(160);
     //
     // See `com.noop.protocol.Whoop5Ecg` for the decoder and `Whoop5EcgProbe` for the verdict rules.
 
@@ -407,6 +413,7 @@ object CommandNames {
         151 to "GET_BATTERY_PACK_INFO",
         153 to "TOGGLE_PERSISTENT_R20",
         154 to "TOGGLE_PERSISTENT_R21",
+        160 to "TOGGLE_REALTIME_STEPS",
     )
 
     /** `"NAME(raw)"` for a known opcode, else `"0xHH(raw)"` — byte-identical to Swift `Schema.enumName`. */

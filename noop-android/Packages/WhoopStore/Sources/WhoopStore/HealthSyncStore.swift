@@ -118,6 +118,14 @@ extension WhoopStore {
         }
     }
 
+    /// Of these records, those that this store has had and written. A health app can hold others of Goose's, from before a new install or a
+    /// restore, and the store cannot say of them that the user deleted them.
+    public func committedHealthExports(of ids: Set<String>) async throws -> Set<String> {
+        try syncRead { db in
+            try ids.filter { try Int.fetchOne(db, sql: "SELECT committed FROM healthExportVersion WHERE id = ?", arguments: [$0]) == 1 }
+        }
+    }
+
     /// Preserve the monotonically increasing version across delete/Undo cycles.
     public func invalidateHealthExports(ids: [String]) async throws {
         try syncWrite { db in

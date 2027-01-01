@@ -2,10 +2,7 @@ package com.noop.ble
 
 import com.noop.protocol.Crc
 import com.noop.protocol.DeviceFamily
-import com.noop.protocol.FrameRejectReason
 import com.noop.protocol.Framing
-import com.noop.protocol.HistoricalMeta
-import com.noop.protocol.classifyHistoricalMeta
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -60,64 +57,12 @@ class FrameGateTest {
 
     // MARK: - the history-metadata classifier (3b.4: the offload drain against the changed classification)
 
-    /** Control: an intact HISTORY_END still closes a chunk and still yields its trim cursor. */
-    @Test
-    fun anIntactHistoryEndStillClassifiesAsAnEnd() {
-        val meta = classifyHistoricalMeta(Framing.parseFrame(historyEndFrame(), DeviceFamily.WHOOP4))
-        assertTrue(meta is HistoricalMeta.End)
-        assertEquals(70_476L, (meta as HistoricalMeta.End).trim)
-    }
-
-    /**
-     * A HISTORY_END with a broken header checksum must NOT advance the trim. The stake is the whole
-     * change: an END the app acts on acknowledges the strap, which frees the records it just sent.
-     */
-    @Test
-    fun aHistoryEndWithABrokenHeaderChecksumClassifiesAsNothing() {
-        val frame = historyEndFrame().also { it[3] = (it[3].toInt() xor 0xFF).toByte() }
-        stillDecodesAsHistoryEnd(frame)
-        val p = Framing.parseFrame(frame, DeviceFamily.WHOOP4)
-        assertEquals(FrameRejectReason.HEADER_CHECKSUM_MISMATCH, p.rejectReason)
-        assertEquals(HistoricalMeta.Other, classifyHistoricalMeta(p))
-    }
-
-    /** The same for trailing bytes and for a cut-off CRC32 trailer: both are envelope damage. */
-    @Test
-    fun aHistoryEndWithTrailingOrMissingBytesClassifiesAsNothing() {
-        val trailing = historyEndFrame() + byteArrayOf(0)
-        stillDecodesAsHistoryEnd(trailing)
-        assertEquals(
-            HistoricalMeta.Other,
-            classifyHistoricalMeta(Framing.parseFrame(trailing, DeviceFamily.WHOOP4)),
-        )
-
-        val truncated = historyEndFrame().copyOf(24)
-        stillDecodesAsHistoryEnd(truncated)
-        assertEquals(
-            HistoricalMeta.Other,
-            classifyHistoricalMeta(Framing.parseFrame(truncated, DeviceFamily.WHOOP4)),
-        )
-    }
-
-    /**
-     * A rejected END falls into the SAME classification bucket a plain record does, so the offload keeps
-     * accumulating it into the open chunk rather than dropping it — the evidence-preserving direction
-     * (D8). What it must not do is close the chunk or acknowledge.
-     */
-    @Test
-    fun aRejectedEndIsAccumulatedRatherThanActedOn() {
-        val frame = historyEndFrame().also { it[3] = (it[3].toInt() xor 0xFF).toByte() }
-        val meta = classifyHistoricalMeta(Framing.parseFrame(frame, DeviceFamily.WHOOP4))
-        assertFalse("it must not close a chunk", meta is HistoricalMeta.End)
-        assertFalse("nor end the session", meta is HistoricalMeta.Complete)
-        assertEquals(HistoricalMeta.Other, meta)
-    }
-
     @Test
     fun realShapeWhoop4EndClosesMetadataButDoesNotAuthorizeEchoingTheCrc() {
         val frame = historyEndFrame()
         assertEquals(25, frame.size)
-        assertTrue(classifyHistoricalMeta(Framing.parseFrame(frame, DeviceFamily.WHOOP4)) is HistoricalMeta.End)
+        stillDecodesAsHistoryEnd(frame)
+        assertTrue(com.noop.protocol.HistoryMetadata.isEnd(frame, DeviceFamily.WHOOP4))
         assertNull(com.noop.ble.offload.EndToken.parse(frame, DeviceFamily.WHOOP4))
     }
 

@@ -396,8 +396,8 @@ interface HistoryOffloadLedger : HistoryOffloadLedgerReader, ExportReceiptSink {
 
     /**
      * Enqueue a composite read-modify-write block (e.g. attempt finalization + latch update)
-     * in strict FIFO order relative to prior ledger writes (RC-H6 T3-2). Synchronous
-     * implementations run [block] inline.
+     * in strict FIFO order relative to prior ledger writes (RC-H6 T3-2). What it writes is saved
+     * together or not at all. Synchronous implementations run [block] inline.
      */
     fun enqueueOrdered(block: () -> Unit) {
         block()
@@ -806,15 +806,19 @@ object HistoryOffloadLedgerExport {
     private val layoutName = Regex("v[0-9]{1,3}")
     private val triggers = setOf("periodic", "connect", "foreground", "manual", "strap", "auto_continue", "auto-continue", "backfill", "replay")
     private val recordTypes = (0..255).mapTo(mutableSetOf("short"), Framing::typeName)
-    private val causes = ImplausibleTsCause.entries.mapTo(mutableSetOf()) { it.wireName }
-    private val durabilitySteps = DurabilityStep.entries.mapTo(mutableSetOf()) { it.name }
+    // Rows of before the core alone judged a block have the first, and the names of the steps. Since then every impossible time is
+    // `unclassified`, and a held block has the core's own word (`HistoryHeldReason`).
+    private val causes = setOf("lost_rtc", "far_past", "future", "outside_session_window", "unclassified")
+    private val durabilitySteps = setOf("DECODED_ROWS", "REJECTED_ARCHIVE", "RAW_ARCHIVE", "END_CURSOR")
     private val ackDispositions = AckDisposition.entries.mapTo(mutableSetOf()) { it.wireName }
     private val withheldReasons = setOf(
         "invalid-end-token", "decoded-insert-failed", "core-not-banked", "rejected-archive-failed",
         "raw-archive-not-configured", "raw-outbox-fsync-failed", "ledger-append-failed", "cursor-store-failed",
-        "expected-count-shortfall-accepted", "raw-archive-content-conflict", "raw-archive-receipt-invalid",
+        "raw-archive-content-conflict", "raw-archive-receipt-invalid",
+        "frame-threw", "frame-broken", "frame-missed", "frame-lost",
     )
-    private val shortfallReason = Regex("expected-count-shortfall\\([0-9]{1,10}/[0-9]{1,10},attempt=[0-9]{1,10}/[0-9]{1,10}\\)")
+    /** A name of a reason and nothing else: letters alone, with none of a person or a strap. */
+    private val heldReason = Regex("[a-z]{2,16}([A-Z][a-z]{1,16}){1,4}")
 
     private fun shareFirmware(value: String?): String? = value?.takeIf(firmwareVersion::matches)
 
@@ -893,7 +897,7 @@ object HistoryOffloadLedgerExport {
         put("raw_batch_id", if (c.rawBatchId != null && digest != null) "hist-${c.trim}-${digest.take(8)}" else JSONObject.NULL)
         put("raw_sha256", digest ?: JSONObject.NULL)
         put("withheld_step", c.withheldStep?.takeIf { it in durabilitySteps } ?: JSONObject.NULL)
-        put("withheld_reason", c.withheldReason?.takeIf { it in withheldReasons || shortfallReason.matches(it) } ?: JSONObject.NULL)
+        put("withheld_reason", c.withheldReason?.takeIf { it in withheldReasons || heldReason.matches(it) } ?: JSONObject.NULL)
         put("ack_disposition", c.ackDisposition?.takeIf { it in ackDispositions } ?: JSONObject.NULL)
     }
 

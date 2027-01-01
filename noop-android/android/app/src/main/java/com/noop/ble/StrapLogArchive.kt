@@ -1,6 +1,5 @@
 package com.noop.ble
 
-import com.noop.ingest.CaptureImporter
 import com.noop.protocol.DataRangeReply
 import com.noop.protocol.DeviceConfigReadProbe
 import com.noop.protocol.DeviceFamily
@@ -568,7 +567,7 @@ class StrapLogArchive(
         /** An archived #900 dump carries no opcode label. Keep it only when its verified envelope
          * identifies another command. Prior redaction or clipping can make the bytes undecodable. */
         private fun shareableLegacyFrame(hex: String): Boolean {
-            val frame = CaptureImporter.hexToBytes(hex) ?: return false
+            val frame = com.noop.protocol.hexToBytes(hex) ?: return false
             val family = DeviceFamily.entries.firstOrNull { Framing.frameCrcOk(frame, it) } ?: return false
             val offset = DataRangeReply.commandOffset(family)
             if (offset >= frame.size - 4 || !DataRangeReply.isCommandResponsePacketType(frame[offset - 2].toInt() and 0xff, family)) return false

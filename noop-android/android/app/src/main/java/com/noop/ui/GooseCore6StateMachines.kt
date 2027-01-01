@@ -1,17 +1,23 @@
 package com.noop.ui
 
+import com.noop.data.CoreDay
+import com.noop.data.CoreHeartPoint
+import com.noop.data.CoreNight
+
+import com.noop.domain.GooseLogic
+import com.noop.domain.GooseSleepBreakdown
+import com.noop.domain.GooseSleepSummary
+import com.noop.domain.RecoveryTier
+
 import com.noop.analytics.Baselines
 import com.noop.analytics.DaytimeStress
 import com.noop.analytics.IllnessSignalEngine
 import com.noop.analytics.VitalBands
-import com.noop.biohack.JournalImpactRow
-import com.noop.biohack.JournalImpactStatus
 import com.noop.analytics.ChargeFlags
 import com.noop.analytics.ChargeProvenance
 import com.noop.analytics.ChargeReason
 import com.noop.core.CoreChargeDrivers
-import com.noop.core.CoreRead
-import com.noop.core.CoreStress
+import com.noop.data.CoreStressDay
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
 import com.noop.data.DailyMetric
@@ -22,14 +28,13 @@ import com.noop.ui.trends.GooseMetricKey
 import com.noop.vitals.Spo2HonestyGuard
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Pure, Compose-free state machines and chart geometry helpers for Goose Core-6 (`SM-16..SM-20`).
+ * Pure, Compose-free state machines and chart geometry helpers for Goose Core-6 (`SM-16..SM-19`).
  * Every reducer is deterministic and JVM unit-tested with zero Android framework dependencies.
  */
 
@@ -112,8 +117,8 @@ object RecoveryStateReducer {
     }
 
     /**
-     * Resolves `SM-17` strictly from SwiftCore's canonical `CoreRead.Day`, optional
-     * `CoreChargeDrivers.Output`, and optional W5.4 `CoreChargeProvenance.Output`.
+     * Resolves `SM-17` strictly from SwiftCore's canonical `CoreDay`, optional
+     * `CoreChargeDrivers.Output`, and optional W5.4 `ChargeProvenance` output.
      *
      * Invariant: `feverFlagged == true` NEVER blanks Recovery — when a computed score exists it
      * transitions to [RecoveryUiState.Scored] with `feverFlagged = true` so the computed Recovery
@@ -124,7 +129,7 @@ object RecoveryStateReducer {
      */
     fun reduce(
         loading: Boolean,
-        day: CoreRead.Day?,
+        day: CoreDay?,
         drivers: CoreChargeDrivers.Output? = null,
         provenance: ChargeProvenance? = null,
         temp: TemperatureUnit,
@@ -157,7 +162,8 @@ object RecoveryStateReducer {
             }
             return RecoveryUiState.Scored(
                 score = score.coerceIn(0.0, 100.0),
-                tier = GooseLogic.recoveryTier(score),
+                // The band of the number that is printed, so 66.6 is not a mid band 67.
+                tier = GooseLogic.recoveryTier(score.roundToInt().toDouble()),
                 confidence = effectiveConf,
                 baselineNights = baselineNights,
                 feverFlagged = fever,
@@ -178,8 +184,8 @@ object RecoveryStateReducer {
                 ChargeReason.NO_SLEEP -> RecoveryUiState.Unscored(UnscoredRecoveryReason.MISSING_SLEEP)
                 ChargeReason.HRV_REFUSED_OVERCOUNT -> RecoveryUiState.Unscored(UnscoredRecoveryReason.HRV_REFUSED_OVERCOUNT)
                 ChargeReason.LOW_CONFIDENCE -> RecoveryUiState.Unscored(UnscoredRecoveryReason.LOW_COVERAGE)
-                ChargeReason.HRV_MISSING -> RecoveryUiState.Unscored(UnscoredRecoveryReason.HRV_MISSING)
-                ChargeReason.RHR_MISSING -> RecoveryUiState.Unscored(UnscoredRecoveryReason.RHR_MISSING)
+                ChargeReason.HRV_MISSING, ChargeReason.HRV_TOO_FEW_BEATS, ChargeReason.WATCH_ONLY -> RecoveryUiState.Unscored(UnscoredRecoveryReason.HRV_MISSING)
+                ChargeReason.RHR_MISSING, ChargeReason.RHR_TOO_FEW_READINGS -> RecoveryUiState.Unscored(UnscoredRecoveryReason.RHR_MISSING)
                 ChargeReason.INVALID_INPUT -> RecoveryUiState.Unscored(UnscoredRecoveryReason.INVALID_INPUT)
                 ChargeReason.REFUSED_OTHER, ChargeReason.SCORED -> RecoveryUiState.Unscored(UnscoredRecoveryReason.REFUSED_OTHER)
             }
@@ -198,60 +204,7 @@ object RecoveryStateReducer {
 // SM-16 — SLEEP STATE MACHINE & PURE SLEEP SUMMARY (ZERO FORGE DEPENDENCY)
 // =============================================================================
 
-/**
- * Pure Goose stage totals summary over a [CoreRead.Night].
- */
-data class GooseSleepSummary(
-    val asleepMin: Double,
-    val inBedMin: Double,
-    val minutesByStage: Map<String, Double>,
-) {
-    companion object {
-        fun of(night: CoreRead.Night): GooseSleepSummary {
-            val byStage = linkedMapOf("wake" to 0.0, "light" to 0.0, "deep" to 0.0, "rem" to 0.0, "unknown" to 0.0)
-            if (night.minutes != null) {
-                night.minutes.forEach { (k, v) ->
-                    val key = when (k.trim().lowercase()) {
-                        "awake", "wake" -> "wake"
-                        "light" -> "light"
-                        "deep", "sws" -> "deep"
-                        "rem" -> "rem"
-                        else -> "unknown"
-                    }
-                    byStage[key] = (byStage[key] ?: 0.0) + v.coerceAtLeast(0.0)
-                }
-                // The legacy minutes DTO has no unknown bucket; recover only that bucket from timed stages.
-                byStage["unknown"] = night.stages.sumOf { stage ->
-                    if (resolveHypnogramStage(stage.stage) == HypnogramStage.UNKNOWN) {
-                        (stage.end - stage.start).coerceAtLeast(0L) / 60.0
-                    } else 0.0
-                }
-            } else if (night.stages.isNotEmpty()) {
-                night.stages.forEach { st ->
-                    val mins = (st.end - st.start).coerceAtLeast(0L) / 60.0
-                    val key = when (resolveHypnogramStage(st.stage)) {
-                        HypnogramStage.WAKE -> "wake"
-                        HypnogramStage.REM -> "rem"
-                        HypnogramStage.LIGHT -> "light"
-                        HypnogramStage.DEEP -> "deep"
-                        HypnogramStage.ASLEEP -> "asleep"
-                        HypnogramStage.UNKNOWN -> "unknown"
-                    }
-                    byStage[key] = (byStage[key] ?: 0.0) + mins
-                }
-            }
-            val asleep = (byStage["light"] ?: 0.0) + (byStage["deep"] ?: 0.0) + (byStage["rem"] ?: 0.0) + (byStage["asleep"] ?: 0.0)
-            val spanMin = ((night.endTs - night.startTs).coerceAtLeast(0L)) / 60.0
-            val sumAll = byStage.values.sum()
-            val inBed = if (spanMin > 0.0) spanMin else sumAll
-            return GooseSleepSummary(
-                asleepMin = asleep,
-                inBedMin = inBed,
-                minutesByStage = byStage,
-            )
-        }
-    }
-}
+// Sleep stage summary type lives in com.noop.domain.GooseSleepSummary.
 
 sealed interface SleepUiState {
     data object Loading : SleepUiState
@@ -262,8 +215,8 @@ sealed interface SleepUiState {
     data class Unworn(val date: LocalDate) : SleepUiState
     data class Scored(
         val date: LocalDate,
-        val day: CoreRead.Day?,
-        val night: CoreRead.Night?,
+        val day: CoreDay?,
+        val night: CoreNight?,
         val breakdown: GooseSleepBreakdown,
         val hasHypnogramEpochs: Boolean,
         val isTotalsOnlyCsv: Boolean,
@@ -276,8 +229,8 @@ object SleepStateReducer {
     fun reduce(
         loading: Boolean,
         date: LocalDate,
-        day: CoreRead.Day?,
-        night: CoreRead.Night?,
+        day: CoreDay?,
+        night: CoreNight?,
     ): SleepUiState {
         if (loading && day == null && night == null) return SleepUiState.Loading
         if (day != null && !day.sleepSettled) return SleepUiState.Settling(date = date)
@@ -331,16 +284,16 @@ object GooseTelemetryMath {
     }
 
     /**
-     * Splits time-ordered [CoreRead.HeartPoint] samples into contiguous polyline segments separated
+     * Splits time-ordered [CoreHeartPoint] samples into contiguous polyline segments separated
      * wherever `next.ts - prev.ts > maxGapSec` (default `900s` = 15 min off-wrist gap).
      */
     fun splitHeartRateByGaps(
-        points: List<CoreRead.HeartPoint>,
+        points: List<CoreHeartPoint>,
         maxGapSec: Long = OFF_WRIST_GAP_SEC,
-    ): List<List<CoreRead.HeartPoint>> {
+    ): List<List<CoreHeartPoint>> {
         if (points.isEmpty()) return emptyList()
         val sorted = points.sortedBy { it.ts }
-        val segments = ArrayList<MutableList<CoreRead.HeartPoint>>()
+        val segments = ArrayList<MutableList<CoreHeartPoint>>()
         var current = mutableListOf(sorted.first())
         for (i in 1 until sorted.size) {
             val prev = sorted[i - 1]
@@ -361,7 +314,7 @@ object GooseTelemetryMath {
      * heart-rate points are separated by `> maxGapSec`.
      */
     fun offWristGaps(
-        points: List<CoreRead.HeartPoint>,
+        points: List<CoreHeartPoint>,
         maxGapSec: Long = OFF_WRIST_GAP_SEC,
     ): List<Pair<Long, Long>> {
         if (points.size < 2) return emptyList()
@@ -432,7 +385,7 @@ sealed interface StressUiState {
     data class Empty(val date: LocalDate) : StressUiState
     data class Scored(
         val date: LocalDate,
-        val day: CoreStress.Day,
+        val day: CoreStressDay,
         val windowStartTs: Long,
         val windowEndTs: Long,
         val windowSource: String,
@@ -451,7 +404,7 @@ object StressStateReducer {
         loading: Boolean,
         date: LocalDate,
         zone: ZoneId,
-        stressDay: CoreStress.Day?,
+        stressDay: CoreStressDay?,
     ): StressUiState {
         if (loading && stressDay == null) return StressUiState.Loading
         val timeline = stressDay?.result?.timeline.orEmpty()
@@ -495,8 +448,22 @@ object StressStateReducer {
     fun maskScrubLabel(point: DaytimeStress.HourPoint): String = when (point.maskReason?.lowercase()) {
         "workout" -> "WORKOUT · MASKED"
         "post_workout", "post_workout_shadow" -> "POST-WORKOUT · MASKED"
-        "motion" -> "ACTIVITY · MASKED"
-        else -> "WORKOUT · MASKED"
+        "motion", "gravity" -> "ACTIVITY · MASKED"
+        else -> reasonWords(point.maskReason).uppercase(java.util.Locale.US)
+    }
+
+    /** Why an hour or a day has no level, in words, for each reason the core gives. */
+    fun reasonWords(reason: String?): String = when (reason) {
+        "asleep" -> "Asleep"
+        "not_worn" -> "Strap not worn"
+        "no_readings" -> "Nothing from the strap yet"
+        "not_enough_heart_rate" -> "Too little heart rate"
+        "night_hours" -> "Night hours, no sleep recorded"
+        "workout" -> "Workout"
+        "post_workout_shadow" -> "Just after a workout"
+        "gravity" -> "Moving"
+        "not_yet" -> "This day has not begun"
+        else -> "Not scored"
     }
 }
 
@@ -532,9 +499,7 @@ internal object HealthMonitorReducer {
         val eligible = days.filter { it.day <= dayKey }.sortedBy { it.day }
         val scoredVitals = vitals.filter { it.direction != VitalDirection.NO_DATA }
         val outOfRange = scoredVitals.count { it.direction == VitalDirection.ADVERSE }
-        val inRangeOrFavorable = scoredVitals.count {
-            it.direction == VitalDirection.IN_RANGE || it.direction == VitalDirection.FAVORABLE
-        }
+        val inRangeOrFavorable = scoredVitals.count { it.direction.inRangeOrBetter }
 
         // Warmup detection (< 14 nights personal baseline on HRV/RHR)
         val personalCounts = vitals
@@ -542,44 +507,18 @@ internal object HealthMonitorReducer {
             .map { it.banding.nights }
         val warmingUpNights = personalCounts.maxOrNull()?.takeIf { it < 14 }
 
-        // SpO2 6-state honesty guard (distinguishing Health Connect `HC` from WHOOP CSV `CSV`)
         val todayRow = eligible.lastOrNull { it.day == dayKey }
-        val carryCutoffKey = selectedDate.minusDays(7).toString()
-        val freshestHcEntry = hcSpo2ByDay.entries
-            .filter { (d, v) -> d in carryCutoffKey..dayKey && v.isFinite() && v in 50.0..100.0 }
-            .maxByOrNull { it.key }
-        val hcAgeDays = freshestHcEntry?.let { entry ->
-            runCatching {
-                ChronoUnit.DAYS.between(LocalDate.parse(entry.key), selectedDate).toInt().coerceAtLeast(0)
-            }.getOrNull()
-        }
-
-        // Exclude days whose non-noop spo2Pct was actually backfilled or superseded by valid Health Connect
-        val freshestCsvRow = eligible.asReversed().firstOrNull { row ->
-            val csvPct = row.spo2Pct
-            val validHcOnDay = hcSpo2ByDay[row.day]?.let { it.isFinite() && it in 50.0..100.0 } == true
-            csvPct != null &&
-                csvPct.isFinite() &&
-                csvPct in 50.0..100.0 &&
-                !row.deviceId.endsWith("-noop") &&
-                row.deviceId != GooseSpo2Data.HC_DEVICE_ID &&
-                !validHcOnDay
-        }
-        val csvAgeDays = freshestCsvRow?.let { row ->
-            runCatching {
-                ChronoUnit.DAYS.between(LocalDate.parse(row.day), selectedDate).toInt().coerceAtLeast(0)
-            }.getOrNull()
-        }
-        val preferHc = freshestHcEntry != null && (freshestCsvRow == null || freshestHcEntry.key >= freshestCsvRow.day)
+        val resolvedSpo2 = GooseSpo2Data.resolveNightSpo2(selectedDate, eligible, hcSpo2ByDay)
+        val csv = resolvedSpo2 as? GooseSpo2Data.ResolvedDaySpo2.WhoopCsv
+        val hc = resolvedSpo2 as? GooseSpo2Data.ResolvedDaySpo2.HealthConnect
         val observed = todayRow?.takeIf { it.deviceId.endsWith("-noop") }?.spo2Pct
-        val allowImportedFallback = observed == null
         val evidence = Spo2HonestyGuard.evaluateNight(
             strapSamples = emptyList(),
             spo2ToggleEnabled = spo2ToggleEnabled,
-            importedCsvSpo2Pct = if (allowImportedFallback && !preferHc && freshestCsvRow != null) freshestCsvRow.spo2Pct else null,
-            importedCsvAgeDays = if (allowImportedFallback && !preferHc && freshestCsvRow != null) csvAgeDays else null,
-            healthConnectSpo2Pct = if (allowImportedFallback && preferHc) freshestHcEntry?.value else null,
-            healthConnectAgeDays = if (allowImportedFallback && preferHc) hcAgeDays else null,
+            importedCsvSpo2Pct = csv?.spo2Pct,
+            importedCsvAgeDays = csv?.ageDays,
+            healthConnectSpo2Pct = hc?.spo2Pct,
+            healthConnectAgeDays = hc?.ageDays,
         )
         val spo2Result = if (evidence.state == Spo2HonestyGuard.Spo2NightState.ABSENT &&
             (hasRawSpo2Records || observed != null)) {
@@ -676,106 +615,5 @@ internal object HealthMonitorReducer {
             ),
             firedLabels = labels,
         )
-    }
-}
-
-// =============================================================================
-// SM-20 — JOURNAL IMPACT PRESENTATION REDUCER (RANKED >=10 vs BUILDING 1..9)
-// =============================================================================
-
-sealed interface JournalImpactItemUi {
-    val canonical: String
-    val displayName: String
-    val outcome: String
-
-    data class ImpactRanked(
-        override val canonical: String,
-        override val displayName: String,
-        override val outcome: String,
-        val effectDelta: Double,
-        val ciLow: Double,
-        val ciHigh: Double,
-        val excludesZero: Boolean,
-        val fdrSignificant: Boolean,
-        val nYes: Int,
-        val nNo: Int,
-        val lagLabel: String,
-        val isPositiveForOutcome: Boolean,
-        val balanceBadge: String? = null,
-        val correction: String? = null,
-    ) : JournalImpactItemUi
-
-    /** Silent progress state for `min(nYes, nNo) in 1..9`: zero delta, zero CI, zero prose. */
-    data class ImpactBuilding(
-        override val canonical: String,
-        override val displayName: String,
-        override val outcome: String,
-        val minGroupCount: Int,
-        val target: Int = 10,
-    ) : JournalImpactItemUi
-}
-
-object JournalImpactUiReducer {
-    fun correction(row: JournalImpactRow): String? = row.adjustedP?.let { adjusted ->
-        val verdict = if (row.byRejected) "passes" else "does not pass"
-        val value = String.format(java.util.Locale.US, "%.3g", adjusted)
-        "Multiple-check correction $verdict · adjusted p = $value"
-    }
-
-    fun balanceBadge(row: JournalImpactRow): String? {
-        val driver = row.balance.driver ?: return null
-        val direction = if (driver.smd!! > 0) "higher" else "lower"
-        return "Yes days had $direction ${driver.covariate.label} · observational"
-    }
-
-    fun lagLabel(lagDays: Int): String = when (lagDays) {
-        0 -> "same day"
-        1 -> "next morning"
-        else -> "+${lagDays}d lag"
-    }
-
-    /** Whether a positive numeric delta is physiologically favorable for [outcome]. */
-    fun isPositiveFavorable(outcome: String, delta: Double): Boolean {
-        val lower = outcome.lowercase()
-        val lowerIsBetter = lower.contains("rhr") || lower.contains("resting")
-        return if (lowerIsBetter) delta < 0.0 else delta > 0.0
-    }
-
-    fun mapRows(rows: List<JournalImpactRow>): List<JournalImpactItemUi> = rows.mapNotNull { row ->
-        val minN = minOf(row.nYes, row.nNo)
-        when (row.status) {
-            is JournalImpactStatus.Ranked -> {
-                val delta = row.effectDelta ?: return@mapNotNull null
-                val lo = row.ciLow ?: return@mapNotNull null
-                val hi = row.ciHigh ?: return@mapNotNull null
-                if (minN < 10) return@mapNotNull null
-                JournalImpactItemUi.ImpactRanked(
-                    canonical = row.canonical,
-                    displayName = row.displayName,
-                    outcome = row.outcome,
-                    effectDelta = delta,
-                    ciLow = lo,
-                    ciHigh = hi,
-                    excludesZero = row.excludesZero,
-                    fdrSignificant = row.fdrSignificant,
-                    nYes = row.nYes,
-                    nNo = row.nNo,
-                    lagLabel = lagLabel(row.lagDays),
-                    balanceBadge = balanceBadge(row),
-                    correction = correction(row),
-                    isPositiveForOutcome = isPositiveFavorable(row.outcome, delta),
-                )
-            }
-            is JournalImpactStatus.Building -> {
-                if (minN <= 0) return@mapNotNull null
-                JournalImpactItemUi.ImpactBuilding(
-                    canonical = row.canonical,
-                    displayName = row.displayName,
-                    outcome = row.outcome,
-                    minGroupCount = minN.coerceIn(1, 9),
-                    target = 10,
-                )
-            }
-        }
     }
 }

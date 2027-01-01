@@ -125,12 +125,11 @@
          computed from the strap is written — imported data is never echoed back. -->
     <uses-permission android:name="android.permission.health.WRITE_RESTING_HEART_RATE" />
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE_VARIABILITY" />
-    <uses-permission android:name="android.permission.health.WRITE_OXYGEN_SATURATION" />
     <uses-permission android:name="android.permission.health.WRITE_RESPIRATORY_RATE" />
     <!-- HR samples and sleep writeback (#528, opt-in, default OFF). Steps + active-calories are
          deliberately NOT written back (they'd double-count the phone/watch's authoritative totals — see
          HealthConnectWriter.kt; iOS #249 aligns), so their WRITE permissions are intentionally NOT
-         declared here — the writer's WRITE_RECORDS set never requests them (#659). -->
+         declared here — the writer's PERMISSIONS never requests them (#659). -->
     <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
     <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
     <!-- Exercise-session + distance writeback (GPS workouts, opt-in). MUST be declared or Health
@@ -227,6 +226,18 @@
                  Health Connect's "App permissions" entirely and permissions couldn't be granted. Android 14+
                  (HC in the platform) uses the `ViewPermissionUsageActivity` alias below instead. -->
         </activity>
+
+        <!-- The sample: the app itself on the sample person, in a process of its own, so that its files, its settings and
+             its core are never the user's (com.noop.sample.SampleContext). Only the app opens it. It has no entry of its own
+             in the recent apps: opened from the app it is in the app's own task, over MainActivity. -->
+        <activity
+            android:name="com.noop.ui.SampleActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:process=":sample"
+            android:theme="@style/Theme.NOOP" />
 
         <!--
           Launcher icon aliases. Exactly one is ever enabled (see SettingsScreen "App Icon"):
@@ -338,11 +349,6 @@
             android:name="com.noop.notif.ActivitySuggestionActionReceiver"
             android:exported="false" />
 
-        <!-- The goal notification buttons: tick off, remind in an hour (fork, GoalNoticeNotifier.kt). -->
-        <receiver
-            android:name="com.noop.notif.GoalNoticeActionReceiver"
-            android:exported="false" />
-
         <!-- Home-screen widget (today's recovery + live HR + strap battery). exported=true is
              required so the launcher can deliver APPWIDGET_UPDATE; it renders only from our own
              SharedPreferences snapshot. -->
@@ -398,33 +404,6 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/stress_widget_info" />
-        </receiver>
-
-        <!-- K10: Coach brief home-screen widget. Shows the stored morning brief (generated on a
-             schedule by CoachBriefScheduler, K5) — never live-networked. Tap → opens the app. -->
-        <receiver
-            android:name="com.noop.widget.CoachBriefWidgetReceiver"
-            android:exported="true"
-            android:label="Coach Brief">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/coach_brief_widget_info" />
-        </receiver>
-
-        <!-- Parity plan 2.3: the goals widget (iOS NOOPGoalWidget), drawn from what the app stored. -->
-        <receiver
-            android:name="com.noop.widget.GoalsWidgetReceiver"
-            android:exported="true"
-            android:label="@string/forge_goals_more_title">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/goals_widget_info" />
         </receiver>
 
         <!-- R5-04: the doses widget (next due dose, 1-tap Taken, low supply). Reads the local dose store only. -->
@@ -498,6 +477,13 @@
             <meta-data
                 android:name="androidx.emoji2.text.EmojiCompatInitializer"
                 tools:node="remove" />
+            <!-- Gate 1 P0-2: WorkManager is not started by androidx.startup before Application.onCreate. NoopApplication
+                 is a Configuration.Provider, so WorkManager starts on demand on the first WorkManager.getInstance(),
+                 and a golden-fixture process refuses that demand: it never builds WorkManagerImpl or its WorkDatabase. -->
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
         </provider>
 
         <provider
@@ -509,12 +495,6 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-
-        <receiver android:name=".core.ExerciseMediaDownloadReceiver" android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
-            </intent-filter>
-        </receiver>
     </application>
 
 </manifest>

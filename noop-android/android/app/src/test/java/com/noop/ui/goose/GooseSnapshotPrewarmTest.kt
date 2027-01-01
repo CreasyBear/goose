@@ -1,14 +1,15 @@
 package com.noop.ui.goose
 
+import com.noop.data.GOOSE_PREWARM_SETTLE_MS
+import com.noop.data.GoosePrewarmStep
+import com.noop.data.GoosePrewarmValue
+import com.noop.data.GooseScreenSnapshotCache
+import com.noop.data.GooseSnapshotKeyInputs
+import com.noop.data.GooseSnapshotKeys
+import com.noop.data.buildGoosePrewarmSteps
+import com.noop.data.runGoosePrewarm
 
-import com.noop.ui.GOOSE_PREWARM_SETTLE_MS
-import com.noop.ui.GoosePrewarmStep
-import com.noop.ui.GoosePrewarmValue
-import com.noop.ui.GooseScreenSnapshotCache
-import com.noop.ui.GooseSnapshotKeyInputs
-import com.noop.ui.GooseSnapshotKeys
-import com.noop.ui.buildGoosePrewarmSteps
-import com.noop.ui.runGoosePrewarm
+
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin

@@ -20,18 +20,18 @@ final class AnalysisRecipeTests: XCTestCase {
     }
 
     /// The tests above are written against `current`, so they stay green through a bump without ever
-    /// witnessing one. This one names AI-35 (the 2026-11-10 algorithm review: per-day Charge baselines,
-    /// per-night Rest traits, per-day local day windows) and requires every older stored recipe, AI-34
-    /// included, to request that migration.
+    /// witnessing one. This one names AI-39 and requires every older stored recipe, AI-38 included, to request that
+    /// migration. Analysis migration required: yes. The first way to stage a night is gone, a night's figures come from the main
+    /// night alone, and a mean over days needs days enough (AI-39).
     ///
     /// It is deliberately a LITERAL pin. A future bump is supposed to make this line fail, because that
     /// failure is the prompt to answer "Analysis migration required: yes/no" for whatever the bump carries.
-    func testRecipeVersionIsThirtyFiveAndOlderInstallsMigrateToIt() {
-        XCTAssertEqual(AnalysisRecipe.currentVersion, 35,
+    func testRecipeVersionIsFortyAndOlderInstallsMigrateToIt() {
+        XCTAssertEqual(AnalysisRecipe.currentVersion, 40,
                        "recipe version changed — answer 'Analysis migration required' for what moved")
-        for stored in [0, 8, 11, 15, 19, 20, 28, 29, 30, 31, 32, 33, 34] {
+        for stored in [0, 8, 11, 15, 19, 20, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39] {
             XCTAssertEqual(AnalysisRecipe.decision(storedVersion: stored),
-                           .migrate(from: stored, to: 35))
+                           .migrate(from: stored, to: 40))
         }
     }
 
@@ -42,7 +42,7 @@ final class AnalysisRecipeTests: XCTestCase {
     func testEveryBumpRunsTheSameRebuildInOrder() {
         XCTAssertEqual(AnalysisRecipe.RebuildStep.allCases,
                        [.legacyRepairs, .healthspanReset, .workoutPeaks, .dailyHistory, .weeklyScores, .stressProxy,
-                        .rhythmDays, .workoutHeartRate, .cardioLoad, .energyHistory, .publish])
+                        .rhythmDays, .workoutHeartRate, .cardioLoad, .energyHistory, .workoutEnergy, .publish])
     }
 
     /// An interrupted rebuild resumes at the step it was in, and only for the recipe it was working toward.
@@ -65,15 +65,14 @@ final class AnalysisRecipeTests: XCTestCase {
         let finished = AnalysisRecipe.rebuildPosition(target: 32, after: .publish)
         XCTAssertNil(AnalysisRecipe.firstOwedStep(target: 32, storedPosition: finished))
         let afterEnergy = AnalysisRecipe.rebuildPosition(target: 32, after: .energyHistory)
-        XCTAssertEqual(AnalysisRecipe.firstOwedStep(target: 32, storedPosition: afterEnergy), .publish)
+        XCTAssertEqual(AnalysisRecipe.firstOwedStep(target: 32, storedPosition: afterEnergy), .workoutEnergy)
     }
 
     /// The repairs of stored inputs that older recipes shipped still run for a store that predates them;
     /// everything the other old recipes derived is part of the rebuild.
     func testOnlyStoresThatPredateTheInputRepairsOweThem() {
-        XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 0), [.workoutEnergy, .healthProjections])
-        XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 14), [.workoutEnergy, .healthProjections])
-        XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 15), [.healthProjections])
+        XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 0), [.healthProjections])
+        XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 18), [.healthProjections])
         XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 19), [])
         XCTAssertEqual(AnalysisRecipe.legacyRepairs(from: 30), [])
     }

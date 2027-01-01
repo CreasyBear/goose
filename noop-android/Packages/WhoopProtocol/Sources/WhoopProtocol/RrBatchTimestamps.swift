@@ -35,14 +35,14 @@ import Foundation
 /// A single-interval array returns unchanged, so a strap whose frames arrive at about its beat rate -
 /// the 5/MG, whose nights already read coverage ~1.0 - is byte-identical through this. Only a batching
 /// frame moves, which is the only case that was ever wrong.
-public enum RrBatchTimestamps {
+package enum RrBatchTimestamps {
 
     /// The frame's intervals with a timestamp each, oldest first.
     ///
     /// Timestamps are whole seconds, so a sub-second step sometimes lands two beats in one second and
     /// sometimes in adjacent ones. That is fine and is not an approximation worth avoiding: coverage is
     /// measured across a night, where the spread's total is what counts, not any single pair.
-    public static func spread(frameTs: Int, rrMs: [Int]) -> [(ts: Int, rrMs: Int)] {
+    package static func spread(frameTs: Int, rrMs: [Int]) -> [(ts: Int, rrMs: Int)] {
         guard rrMs.count > 1 else { return rrMs.map { (ts: frameTs, rrMs: $0) } }
         var out: [(ts: Int, rrMs: Int)] = []
         out.reserveCapacity(rrMs.count)

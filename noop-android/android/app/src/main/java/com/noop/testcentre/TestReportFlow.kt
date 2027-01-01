@@ -1,5 +1,6 @@
 package com.noop.testcentre
 
+import com.noop.core.runCatchingCancellable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,7 +23,7 @@ object TestReportFlow {
         /** noop-<profile>-<platform>-v<version>-<yyMMdd-HHmm>.zip. Stamp via LogExport so the filename
          *  matches the export layer exactly (LogExport.timestamp is the Android FileExport twin). */
         fun bundleName(profile: TestDomain, platform: String, version: String,
-                       nowMs: Long = System.currentTimeMillis()): String {
+                       nowMs: Long = com.noop.domain.GooseSessionClocks.current().nowMs()): String {
             val stamp = java.text.SimpleDateFormat("yyMMdd-HHmm", java.util.Locale.US).format(nowMs)
             return "noop-${profile.id}-$platform-v$version-$stamp.zip"
         }
@@ -58,8 +59,8 @@ object TestReportFlow {
             version: String, platform: String, osVersion: String,
             gate: ReportReviewGate,
             entries: List<Pair<String, ByteArray>>) {
-        runCatching {
-            if (!shouldProceed(gate)) return@runCatching
+        runCatchingCancellable {
+            if (!shouldProceed(gate)) return@runCatchingCancellable
             val name = Plan.bundleName(profile, platform, version)
             LogExport.exportBundle(context, entries, name)              // existing ACTION_SEND chooser
             Toast.makeText(context, Plan.attachToast(name), Toast.LENGTH_LONG).show()

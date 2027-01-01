@@ -4,11 +4,9 @@ package com.noop.protocol
  * WHOOP 5/MG GET_HELLO (145) body decoder, laid out as docs/donor-facts.md F04-F07 (donor: whoop-rs
  * src/parse/responses.rs at 36e5be95e67e4f9eb78a1af062ee3fa26bdd8221, donor's own claim, never observed here).
  *
- * Only the 107-byte shape is decoded. Any other length or an unexpected revision byte is kept as evidence only:
- * length, an unknown flag and a hex window, never interpreted. A PENDING reply (F07) keeps its revision byte
- * (1 or 3) and is otherwise zero-filled. A 107-byte body with no nonzero bytes after the revision
- * outside the ignored identity block is therefore [Hello.Pending]: a wait state, not
- * evidence about the strap's hello shape. A 109-byte body is unknown to the donors (F09).
+ * Rev-1 and rev-3 share a 107-byte prefix. The lock counter needs 111 bytes. The separately
+ * observed 109-byte legacy shape (F09) remains evidence-only for firmware qualification.
+ * A result of PENDING or a recognised revision with no data outside the identity region means wait.
  *
  * This is the only reader of a GET_HELLO body, and it is total: any length and any bytes return a [Hello].
  * The identity text blocks (body offsets 14 until 91; F06) are never read and never printed: the hex window
@@ -17,8 +15,10 @@ package com.noop.protocol
  */
 object HelloDecoder {
 
-    const val DECODED_LENGTH = 107
+    const val MIN_BODY_LENGTH = 107
     const val IDENTITY_START = 14
+    private const val LOCK_COUNTER_LENGTH = 111
+    private const val LEGACY_UNKNOWN_LENGTH = 109
     private val REVISIONS = intArrayOf(1, 3)
 
     sealed class Firmware {
@@ -42,8 +42,13 @@ object HelloDecoder {
             val unixSeconds: Long,
             override val firmware: Firmware.Readable,
             val preparationBits: Long,
+            val charging: Boolean,
+            val onWrist: Boolean,
+            val lockState: HelloLockState?,
+            val lockCounter: Long?,
         ) : Hello() {
             override val unknown: Boolean get() = false
+            val batteryPercent: Double get() = batteryTenthsPercent / 10.0
             val firmwareString: String get() = firmware.string
         }
 
@@ -63,12 +68,13 @@ object HelloDecoder {
     fun decode(body: ByteArray): Hello = decode(body, 0, body.size)
 
     /** Decodes a body bounded by the verified frame, without copying the identity bytes. */
-    internal fun decode(bytes: ByteArray, start: Int, length: Int): Hello {
+    internal fun decode(bytes: ByteArray, start: Int, length: Int, result: Int? = null): Hello {
+        if (result == 2) return Hello.Pending(length)
         val revision = if (length > 0) u8(bytes, start) else -1
-        if (length != DECODED_LENGTH || revision !in REVISIONS) {
+        if (length < MIN_BODY_LENGTH || length == LEGACY_UNKNOWN_LENGTH || revision !in REVISIONS) {
             return Hello.Unknown(length, hex(bytes, start, minOf(length, IDENTITY_START)))
         }
-        if (isPending(bytes, start)) return Hello.Pending(length)
+        if (isPending(bytes, start, length)) return Hello.Pending(length)
         return Hello.Decoded(
             length = length,
             revision = revision,
@@ -76,6 +82,10 @@ object HelloDecoder {
             unixSeconds = u32(bytes, start + 6),
             firmware = Firmware.Readable(u8(bytes, start + 91), u8(bytes, start + 92), u8(bytes, start + 93), u32(bytes, start + 94)),
             preparationBits = u32(bytes, start + 103),
+            charging = u8(bytes, start + 5) != 0,
+            onWrist = u8(bytes, start + 102) == 1,
+            lockState = if (length >= LOCK_COUNTER_LENGTH) HelloLockState.fromByte(u8(bytes, start + 103)) else null,
+            lockCounter = if (length >= LOCK_COUNTER_LENGTH) u32(bytes, start + 107) else null,
         )
     }
 
@@ -106,10 +116,23 @@ object HelloDecoder {
             }
         }
 
-    private fun isPending(bytes: ByteArray, start: Int) =
+    private fun isPending(bytes: ByteArray, start: Int, length: Int) =
         (start + 1 until start + IDENTITY_START).all { bytes[it].toInt() == 0 } &&
-            (start + 91 until start + DECODED_LENGTH).all { bytes[it].toInt() == 0 }
+            (start + 91 until start + length).all { bytes[it].toInt() == 0 }
 
     private fun u8(b: ByteArray, at: Int) = b[at].toInt() and 0xFF
     private fun u32(b: ByteArray, at: Int) = (0..3).fold(0L) { acc, i -> acc or (u8(b, at + i).toLong() shl (8 * i)) }
+}
+
+/** Rev-3 GET_HELLO state byte. The uninitialised flag takes precedence. */
+enum class HelloLockState {
+    NOT_INITIALISED, LOCKED, UNLOCKED;
+
+    companion object {
+        internal fun fromByte(value: Int): HelloLockState = when {
+            (value and 0x80) != 0 -> NOT_INITIALISED
+            (value and 0x40) != 0 -> LOCKED
+            else -> UNLOCKED
+        }
+    }
 }

@@ -5,12 +5,11 @@ import com.noop.ui.strain.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Recomposer
 import androidx.compose.ui.platform.AndroidUiFrameClock
 import androidx.compose.ui.platform.compositionContext
-import com.noop.ui.strain.WorkoutDraft
-import com.noop.ui.strain.rememberWorkoutDraft
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
@@ -35,7 +34,6 @@ import com.noop.data.WorkoutRow
 import com.noop.notif.ActivitySuggestionNotifier.forSuggestion
 import com.noop.ui.device.collectCurrentSnapshot
 import com.noop.ui.device.ActivitySubmission
-import com.noop.ui.strain.WorkoutSpan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import com.noop.notif.ActivitySuggestionNotifier
@@ -56,6 +54,9 @@ import org.junit.Test
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class ActivitySuggestionsTest {
+    /** Clears the view model this test makes, so its `viewModelScope` never outlives the test. */
+    @get:org.junit.Rule val viewModels = com.noop.ui.ViewModelStoreRule()
+
     private lateinit var owner: ActivitySuggestions.Scope
 
     @org.junit.Before fun setUpDevice() = runBlocking(Dispatchers.IO) {
@@ -64,7 +65,14 @@ class ActivitySuggestionsTest {
         owner = ActivitySuggestions.Scope(snapshot.scope.activeDeviceId, snapshot.generation)
     }
 
-    @org.junit.After fun resetDevice() { CoreRuntime.resetScopeForTest() }
+    @org.junit.After fun resetDevice() {
+        viewModels.clearAll()
+        CoreRuntime.resetScopeForTest()
+        // Send pending global snapshot writes and drain the main looper after clearing ViewModelStores so no
+        // AndroidUiDispatcher dispatch outlives the test and wedges Compose for later suites (D48-2).
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
 
     private val item = CoreActivity.Item("sample", "walk", 100, 200, null, 0.0, listOf("walk"), "open", true)
 
@@ -118,6 +126,18 @@ class ActivitySuggestionsTest {
         assertEquals(listOf(item), controller().also { it.reload() }.result.value!!.rows.toAsk)
     }
 
+    private fun SQLiteDatabase.occupancy(request: WorkoutOccupiedRequest): Result<WorkoutOccupiedReply, CoreStoreError> {
+        assertEquals(owner.generation, request.generation.value)
+        val occupied = rawQuery("""
+            SELECT 1 FROM workout w WHERE w.deviceId=? AND w.startTs=? AND w.sport=?
+            AND (w.source <> 'detected-confirmed' OR NOT EXISTS (
+              SELECT 1 FROM activitySuggestionAnswer a WHERE a.track=? AND a.candidateStartTs=?
+                AND a.workoutDeviceId=w.deviceId AND a.workoutStartTs=w.startTs AND a.workoutSport=w.sport))
+        """, arrayOf(request.owner.value, request.start.value.toString(), request.sport.value,
+            request.track.wireName, request.detectedStart.value.toString())).use { it.moveToFirst() }
+        return Result.Ok(WorkoutOccupiedReply(occupied))
+    }
+
     @Test fun occupiedAdjustedKeyPreservesDraftAndOnlyItsOwnerCanRetry() = runBlocking {
         SQLiteDatabase.create(null).use { db ->
             db.execSQL("CREATE TABLE workout(deviceId TEXT,startTs INTEGER,sport TEXT,source TEXT,PRIMARY KEY(deviceId,startTs,sport))")
@@ -125,9 +145,7 @@ class ActivitySuggestionsTest {
             val row = WorkoutRow("device", 8 * 3600, 9 * 3600, "Running", "manual")
             db.execSQL("INSERT INTO workout VALUES ('device',28800,'Running','manual')")
             fun collision(owner: String, start: Long, sport: String): Boolean {
-                val (sql, args) = CoreDb.bind(CONFLICTING_WORKOUT_SQL, mapOf("owner" to owner, "start" to start,
-                    "sport" to sport, "track" to item.track, "detectedStart" to item.start))
-                return db.rawQuery(sql, args.map { it.toString() }.toTypedArray()).use { it.moveToFirst() }
+                return occupiedWorkoutKey(owner, item, start, sport) { request -> db.occupancy(request) }
             }
             assertFalse(collision("another", row.startTs, row.sport))
             assertFalse(collision(row.deviceId, row.startTs + 1, row.sport))
@@ -224,22 +242,7 @@ class ActivitySuggestionsTest {
             val c = ActivitySuggestions(read = { _, _ -> rows },
                 acknowledged = { scope, id -> ActivitySuggestionNotifier.answered(context, scope, id) },
                 conflicts = { device, candidate, from, sport ->
-                    occupiedWorkoutKey(device, candidate, from, sport) { payload ->
-                        val request = JSONObject(payload)
-                        val args = request.getJSONArray("args")
-                        val occupied = db.compileStatement(request.getString("sql")).use { statement ->
-                            for (i in 0 until args.length()) {
-                                when (val value = args.get(i)) {
-                                    is JSONObject -> statement.bindBlob(i + 1, android.util.Base64.decode(
-                                        value.getString("b64"), android.util.Base64.DEFAULT))
-                                    is Number -> statement.bindLong(i + 1, value.toLong())
-                                    is String -> statement.bindString(i + 1, value)
-                                }
-                            }
-                            statement.simpleQueryForLong()
-                        }
-                        """{"columns":["occupied"],"rows":[[$occupied]]}"""
-                    }
+                    occupiedWorkoutKey(device, candidate, from, sport, owner.generation) { db.occupancy(it) }
                 }, write = { _, _, _, _, _, _, _ -> writes++; true })
             c.reload()
             assertEquals(ActivitySuggestions.Outcome.Conflict, c.answer(owner, run, "sport", "today", "Running"))
@@ -348,7 +351,7 @@ class ActivitySuggestionsTest {
                             Thread.yield()
                         }
                         assertEquals(Thread.State.BLOCKED, switcher.state)
-                        """{"columns":["occupied"],"rows":[[0]]}"""
+                        Result.Ok(WorkoutOccupiedReply(false))
                     }
                 },
                 write = { _, _, _, _, _, _, _ ->
@@ -429,6 +432,8 @@ class ActivitySuggestionsTest {
             frame.countDown()
             host.pause().stop().destroy()
             recomposer.cancel()
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
     }
 
@@ -454,36 +459,76 @@ class ActivitySuggestionsTest {
         }
     }
 
-    @Test fun refreshedAdjustmentKeepsEditedFieldsErrorAndPendingSubmission() = runBlocking {
+    @Test fun refreshedAdjustmentKeepsEditedFields() = runBlocking {
         val host = org.robolectric.Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val recomposer = Recomposer(Dispatchers.Main)
         try {
             val row = mutableStateOf(WorkoutRow("device", 10_000, 10_500, "Running", "manual"))
-            lateinit var draft: WorkoutDraft
-            host.get().setContent {
-                val state = rememberWorkoutDraft(item.id, row.value, LocalDate.of(2025, 1, 1), "Workout")
-                SideEffect { draft = state }
+            lateinit var entry: MutableState<ActivityEntry>
+            lateinit var submission: ActivitySubmission
+            var compositions = 0
+            val clock = Dispatchers.Main + AndroidUiFrameClock(android.view.Choreographer.getInstance())
+            host.get().window.decorView.compositionContext = recomposer
+            kotlinx.coroutines.CoroutineScope(clock).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                recomposer.runRecomposeAndApplyChanges()
             }
-            fun compose() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(64, TimeUnit.MILLISECONDS)
+            host.get().setContent {
+                val day = LocalDate.of(2025, 1, 1)
+                val state = rememberActivityEdit(item.id, row.value, day, day)
+                val sub = rememberActivitySubmission(item.id, day)
+                SideEffect {
+                    compositions++
+                    entry = state
+                    submission = sub
+                }
+            }
+            fun compose() {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(64, TimeUnit.MILLISECONDS)
+            }
             compose()
-            draft.sport = "Cycling"
-            draft.span = WorkoutSpan(9_900, 10_530)
-            draft.submission.submit({ fail() }) { ActivitySuggestions.Outcome.Conflict }
+            assertEquals(1, compositions)
+            val typed = entry.value.choose("Cycling", null).copy(at = ActivityWhen.StartsAt(9_900), minutes = 10.5)
+            entry.value = typed
+            submission.submit({ fail() }) { ActivitySuggestions.Outcome.Conflict }
             row.value = row.value.copy(endTs = 10_800, avgHr = 102)
             compose()
-            assertEquals("Cycling", draft.sport)
-            assertEquals(WorkoutSpan(9_900, 10_530), draft.span)
-            assertEquals(ActivitySuggestions.Outcome.Conflict.message, draft.submission.error)
+            assertTrue(compositions >= 2)
+            assertEquals(typed, entry.value)
+            assertEquals(9_900L to 10_530L, entry.value.hours(0))
+            assertEquals(ActivitySuggestions.Outcome.Conflict.message, submission.error)
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
-            val saving = async { draft.submission.submit({}) { entered.complete(Unit); release.await(); ActivitySuggestions.Outcome.Saved } }
+            var writes = 0
+            val saving = async {
+                submission.submit({}) {
+                    writes++
+                    entered.complete(Unit)
+                    release.await()
+                    ActivitySuggestions.Outcome.Saved
+                }
+            }
             entered.await()
+            val beforeBusyRefresh = compositions
             row.value = row.value.copy(endTs = 11_000)
             compose()
-            assertTrue(draft.submission.busy)
+            assertTrue(compositions > beforeBusyRefresh)
+            assertTrue(submission.busy)
+            submission.submit({ fail("concurrent submit") }) {
+                writes++
+                ActivitySuggestions.Outcome.Saved
+            }
+            assertEquals(1, writes)
             release.complete(Unit)
             saving.await()
-            assertFalse(draft.submission.busy)
-        } finally { host.pause().stop().destroy() }
+            assertFalse(submission.busy)
+            assertNull(submission.error)
+        } finally {
+            host.pause().stop().destroy()
+            recomposer.cancel()
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
     }
 
     @Test fun secondUndoWhilePendingLeavesRestoredRowWithoutError() = runBlocking {
@@ -538,7 +583,8 @@ class ActivitySuggestionsTest {
         val intent = Intent(ActivitySuggestionNotifier.ACTION_SAVE).forSuggestion(owner, item.id)
         val notificationId = 7400 + (item.id.hashCode() and 0x7FFF)
         var writes = 0
-        for (reply in listOf("""{"rows":[]}""", """{"columns":false,"rows":[]}""",
+        assertEquals(Result.Ok(WorkoutOccupiedReply(false)), WorkoutOccupiedReply.decode("""{"value":false}"""))
+        for (reply in listOf("""{"value":0}""", """{"value":"false"}""", """{"value":null}""", """{"rows":[]}""", """{"columns":false,"rows":[]}""",
             """{"columns":[1],"rows":[]}""", """{"columns":["wrong"],"rows":[]}""",
             """{"columns":["occupied"],"rows":[[]]}""", """{"columns":["occupied"],"rows":[false]}""",
             """{"columns":["occupied"],"rows":[[0,1]]}""", """{"columns":[],"rows":[]}""",
@@ -548,7 +594,7 @@ class ActivitySuggestionsTest {
             manager.notify(intent.dataString, notificationId, Notification.Builder(context, "sample").setContentTitle("Activity").build())
             val c = ActivitySuggestions(read = { _, _ -> rows },
                 acknowledged = { scope, id -> ActivitySuggestionNotifier.answered(context, scope, id) },
-                conflicts = { device, candidate, start, sport -> occupiedWorkoutKey(device, candidate, start, sport) { reply } },
+                conflicts = { device, candidate, start, sport -> occupiedWorkoutKey(device, candidate, start, sport, owner.generation) { WorkoutOccupiedReply.decode(reply) } },
                 write = { _, _, _, _, _, _, _ -> writes++; true })
             c.reload()
             assertEquals(reply, ActivitySuggestions.Outcome.Rejected, c.answer(owner, item, "walk", "today"))
@@ -664,7 +710,7 @@ class ActivitySuggestionsTest {
         val rows = CoreActivity.Result(listOf(item), listOf(item), emptyMap())
         val oldZone = java.util.TimeZone.getDefault()
         val utcHour = java.time.Instant.now().atZone(java.time.ZoneOffset.UTC).hour
-        java.util.TimeZone.setDefault(java.util.SimpleTimeZone((12 - utcHour) * 3_600_000, "daytime"))
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(java.time.ZoneOffset.ofHours(12 - utcHour)))
         val observer = ActivitySuggestionNotifier.observeScope(app)
         try {
             ActivitySuggestionNotifier.update(app, owner, rows)
@@ -746,10 +792,16 @@ class ActivitySuggestionsTest {
         fun __constructor__(application: Application) {}
         @org.robolectric.annotation.Implementation
         fun getActiveStrapId() = "device"
-        // The sheet's overlap check reads the workout list; the constructor is skipped, so supply an empty one.
+        // The sheet's overlap and running-session checks read the view model's flows; the constructor is skipped, so supply idle ones.
         @org.robolectric.annotation.Implementation
         fun getWorkouts(): kotlinx.coroutines.flow.StateFlow<List<com.noop.data.WorkoutRow>> =
             kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        @org.robolectric.annotation.Implementation
+        fun getActiveWorkout(): kotlinx.coroutines.flow.StateFlow<AppViewModel.ActiveWorkout?> =
+            kotlinx.coroutines.flow.MutableStateFlow(null)
+        @org.robolectric.annotation.Implementation
+        fun getUnreadableWorkout(): kotlinx.coroutines.flow.StateFlow<Boolean> =
+            kotlinx.coroutines.flow.MutableStateFlow(false)
     }
 
     // The offline unit variant lacks Compose's popup and bottom-sheet accessibility strings.
@@ -765,6 +817,7 @@ class ActivitySuggestionsTest {
         instrumentedPackages = ["androidx.core.content.res"])
     @Test fun adjustedInboxOnlySuggestionKeepsItsSheetAndSubmitsEditedValues() {
         val host = org.robolectric.Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val recomposer = Recomposer(Dispatchers.Main)
         val shared = ActivitySuggestions::class.java.getDeclaredField("shared").apply { isAccessible = true }
         val previous = shared.get(null)
         try {
@@ -784,7 +837,15 @@ class ActivitySuggestionsTest {
             })
             shared.set(null, c)
             runBlocking { c.reload() }
-            val vm = AppViewModel(RuntimeEnvironment.getApplication())
+            val vm = androidx.lifecycle.ViewModelProvider(viewModels.newStore(), object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = AppViewModel(RuntimeEnvironment.getApplication()) as T
+            })[AppViewModel::class.java]
+            val clock = Dispatchers.Main + AndroidUiFrameClock(android.view.Choreographer.getInstance())
+            host.get().window.decorView.compositionContext = recomposer
+            kotlinx.coroutines.CoroutineScope(clock).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                recomposer.runRecomposeAndApplyChanges()
+            }
             host.get().setContent { ActivityConfirmation(vm, LocalDate.of(1970, 1, 1), "today") }
             fun nodes(): List<SemanticsNode> {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
@@ -798,7 +859,8 @@ class ActivitySuggestionsTest {
                 }
             }
             fun buttons(label: String) = nodes().filter { n ->
-                n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true &&
+                (n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+                    n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it == label } == true) &&
                     n.config.getOrNull(SemanticsActions.OnClick) != null
             }
             fun click(label: String) {
@@ -808,55 +870,57 @@ class ActivitySuggestionsTest {
                 checkNotNull(button) { "Missing button: $label" }
                 assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
             }
-            click("Adjust")
-            // The sheet's sports sit behind its one Sport row.
-            click("Sport")
+            click("Change the type or the times")
+            // The sheet's sports sit behind its Activity row.
+            click("Activity")
             click("Cycling")
-            assertTrue(buttons("Save changes").isNotEmpty())
+            assertTrue(buttons("Save session").isNotEmpty())
             assertTrue(CoreRuntime.applyDevicesUpdate(null, listOf(owner.owner, "second")))
             val live = runBlocking { activityReaderScopes.first() }
             assertEquals(owner.owner, live.owner)
             assertNotEquals(owner.generation, live.generation)
             try {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-                while (buttons("Save changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
-                assertTrue("Retired Adjust draft stayed mounted", buttons("Save changes").isEmpty())
+                while (buttons("Save session").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
+                assertTrue("Retired Adjust draft stayed mounted", buttons("Save session").isEmpty())
             } finally { release.complete(Unit) }
-            click("Adjust")
+            click("Change the type or the times")
             assertEquals("Fresh generation must publish without a manual reload", live, c.result.value?.scope)
-            assertTrue(buttons("Save changes").isNotEmpty())
-            // The Sport row carries the suggestion's own sport again, not the retired edit.
+            assertTrue(buttons("Save session").isNotEmpty())
+            // The Activity row carries the suggestion's own sport again, not the retired edit.
             assertTrue("Fresh sheet restored the retired sport edit", nodes().any { node ->
                 val texts = node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
-                "Sport" in texts && "Walking" in texts
+                "Activity" in texts && "Walking" in texts
             })
-            click("Sport")
+            click("Activity")
             click("Cycling")
-            click("+")
+            click("+5 min")
             prompt = false
             runBlocking { c.reload() }
-            assertTrue("Open Inbox suggestion lost its adjustment sheet", buttons("Save changes").isNotEmpty())
-            click("Save changes")
+            assertTrue("Open Inbox suggestion lost its adjustment sheet", buttons("Save session").isNotEmpty())
+            click("Save session")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-            while (buttons("Save changes").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
-            // The sheet's one stepper is Duration, in five-minute steps; the start is a date and time field.
+            while (buttons("Save session").isNotEmpty() && System.nanoTime() < deadline) Thread.yield()
+            // The sheet's ruler steps length in five-minute steps; the start stays anchored to the suggestion's start.
             assertEquals(Triple("Cycling", candidate.start, candidate.end + 300), savedRow)
-            assertTrue(buttons("Save changes").isEmpty())
+            assertTrue(buttons("Save session").isEmpty())
         } finally {
             host.pause().stop().destroy()
+            recomposer.cancel()
             shared.set(null, previous)
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
     }
 
     @Test fun adjustmentKeepsSecondsAndCrossesMidnight() {
         val row = WorkoutRow("sample", 10 * 3600 + 3 * 60 + 13, 10 * 3600 + 26 * 60 + 42, "Running", "manual")
-        val draft = WorkoutSpan(row)
-        assertEquals(row.startTs, draft.start)
-        assertEquals(row.endTs, draft.end)
-        assertEquals(draft, WorkoutSpan(row.copy(sport = "Walking")))
-        val midnight = WorkoutSpan(23 * 3600 + 55 * 60, 86400)
-        assertEquals(86400L + 10 * 60, midnight.shift(15).start)
-        assertEquals(midnight.seconds, midnight.shift(15).seconds)
-        assertEquals(midnight, midnight.shift(15).shift(-15))
+        val entry = ActivityEntry.of(row)
+        assertEquals(row.startTs to row.endTs, entry.hours(0))
+        assertEquals(entry.hours(0), entry.choose("Walking", null).hours(0))
+        // Five minutes to midnight. The end moves with the length, and the start with the end.
+        val late = ActivityEntry(ActivityWhen.StartsAt(23 * 3600 + 55 * 60), sport = "Running", minutes = 15.0)
+        assertEquals(86_400L + 10 * 60, late.hours(0)!!.second)
+        assertEquals(86_400L - 15 * 60, late.copy(at = ActivityWhen.EndsAt(86_400)).hours(0)!!.first)
     }
 }

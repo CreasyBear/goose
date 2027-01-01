@@ -95,6 +95,13 @@ class ImuPayload(file: File) : Closeable {
             return block
         }
 
+        /** When the phone got the first record. Null when there is none that can be read. */
+        fun firstReceivedMs(file: File): Long? = try {
+            DataInputStream(file.inputStream().buffered()).use { readHeader(it); readBlock(it).getLong(8) }
+        } catch (_: IOException) { null }
+        catch (_: java.util.zip.DataFormatException) { null }
+        catch (_: IllegalArgumentException) { null }
+
         /** Legacy unsealed Test Centre segments expose intact blocks before a torn tail. */
         fun legacyRecords(file: File): List<ImuRecord> {
             if (!file.isFile) return emptyList()

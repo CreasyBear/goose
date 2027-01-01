@@ -122,15 +122,6 @@
     <string name="push_state_complete">Актуально</string>
     <string name="push_state_failed">Приостановлено после ошибки</string>
     <string name="push_settings_row_detail">Экспериментальный односторонний экспорт на контролируемый вами адрес. По умолчанию выключено.</string>
-    <string name="push_endpoint_error_malformed">Введите корректный URL.</string>
-    <string name="push_endpoint_error_missing_scheme">В URL нужен http:// или https://.</string>
-    <string name="push_endpoint_error_unsupported_scheme">Поддерживаются только HTTP и HTTPS.</string>
-    <string name="push_endpoint_error_user_info">Имена пользователей и пароли в URL не допускаются.</string>
-    <string name="push_endpoint_error_fragment">Фрагменты URL не допускаются.</string>
-    <string name="push_endpoint_error_missing_host">В URL нужен хост.</string>
-    <string name="push_endpoint_error_invalid_host">Некорректный хост в URL.</string>
-    <string name="push_endpoint_error_invalid_port">Некорректный порт в URL.</string>
-    <string name="push_endpoint_error_http_requires_local">Обычный HTTP требует числовой локальный или частный IP-адрес.</string>
     <string name="push_error_enqueue_failed">Не удалось поставить отправку в очередь.</string>
     <string name="more_group_insights">Выводы</string>
     <string name="more_group_body">Тело</string>
@@ -977,7 +968,6 @@
     <string name="l10n_test_centre_screen_clear_scheduled_exports_36e93dd0">Очистить запланированные экспорты?</string>
     <string name="l10n_test_centre_screen_this_deletes_every_scheduled_strap_ea52c535">Это удалит все запланированные файлы журнала браслета и сырого захвата, сохранённые NOOP. Отменить нельзя.</string>
     <string name="l10n_test_centre_screen_heads_up_this_test_mode_is_8b82ed69">Внимание: этот тестовый режим выключен, поэтому в отчёте нет соответствующего захвата. Для useful report, turn the mode on, reproduce the problem while wearing the strap, then report again.</string>
-    <string name="l10n_test_centre_screen_hr_from_ppg_sub_lag_interpolation_a3ed1536">Пульс из PPG: интерполяция внутри задержки (заполнение пропусков v26)</string>
     <string name="l10n_test_centre_screen_hrv_readiness_experimental_924f61bc">Готовность по ВСР (эксперимент)</string>
     <string name="l10n_test_centre_screen_hrv_readiness_experimental_word_a471930e">Готовность по ВСР (эксперимент): %1$s</string>
     <string name="l10n_test_centre_screen_hrv_readiness_plews_altini_bce6578f">Готовность по ВСР (Plews/Altini)</string>
@@ -2188,12 +2178,6 @@
     <string name="today_section_menstrual_cycle">Менструальный цикл</string>
     <string name="today_section_journal">Журнал</string>
     <string name="today_section_added_cards">Добавленные карточки</string>
-    <string name="today_hr_window_today">Сегодня</string>
-    <string name="today_hr_window_24h">24ч</string>
-    <string name="today_hr_window_12h">12ч</string>
-    <string name="today_hr_window_6h">6ч</string>
-    <string name="today_hr_window_3h">3ч</string>
-    <string name="today_hr_window_1h">1ч</string>
     <string name="today_weight_latest">последнее</string>
     <string name="today_weight_from_profile">из профиля</string>
     <string name="today_source_on_device">На устройстве</string>
@@ -4926,7 +4910,7 @@
     <string name="forge_lab_strength_effort">Сила в усилии</string>
     <string name="forge_lab_strength_effort_detail">Силовые тренировки, которые вы оцениваете после занятия, добавляют к усилию сверх пульса, тем больше, чем выше оценка и длиннее тренировка. Неоценённые тренировки ничего не добавляют. Откалибровано по WHOOP при предполагаемом усилии 7 из 10.</string>
     <string name="forge_data_update_title">Обновление данных</string>
-    <string name="forge_data_update_body">NOOP переносит вашу историю в новое хранилище. Это происходит один раз и может занять несколько минут. Не закрывайте приложение.</string>
+    <string name="forge_data_update_body">Goose переносит вашу историю в новое хранилище. Это происходит один раз и может занять несколько минут. Не закрывайте приложение.</string>
     <string name="workout_export_title">Экспорт тренировки</string>
     <string name="workout_export_body">Сохрани эту тренировку с пульсом как FIT-файл для импорта в Strava, Garmin Connect или другое приложение. Файл создаётся на твоём телефоне и покидает его, только когда ты им поделишься.</string>
     <string name="forge_health_vitals_last_night">Показатели прошлой ночи</string>
@@ -6766,10 +6750,6 @@ NOOP не задаёт фиксированный порог, а берёт ег
     <string name="cx_whoop_merge_body">Если это браслеты, которые вы со временем заменяли, объедините их в одну запись WHOOP. Все показания сохранятся, а активный браслет останется подключённым. Оставьте их раздельно, если они принадлежат разным людям.</string>
     <string name="cx_whoop_merge_action">Объединить</string>
     <string name="cx_whoop_merge_keep_separate">Оставить раздельно</string>
-    <string name="cx_strap_choice_title">Рядом несколько WHOOP</string>
-    <string name="cx_strap_choice_body">NOOP пока не знает, какой браслет ваш, а первый подключённый займёт запись. Выберите свой — самый сильный сигнал вверху.</string>
-    <string name="cx_strap_choice_unnamed">Браслет без имени</string>
-    <string name="cx_strap_choice_later">Не сейчас</string>
     <string name="cx_hc_not_granted">Health Connect не предоставил доступ. Откройте Health Connect в настройках Android, разрешите NOOP читать нужные данные и повторите попытку.</string>
     <string name="cx_whoop_merge_confirm_title">Объединить записи WHOOP?</string>
     <string name="cx_whoop_merge_confirm_keeper">%1$s остаётся подключённым. Показания всех остальных записей WHOOP переносятся в него.</string>

@@ -110,7 +110,12 @@
   "v91-battery-source",
   "v92-ts-source",
   "v93-cold-tier-and-indexes",
-  "v94-rr-whoop5-sentinel"
+  "v94-rr-whoop5-sentinel",
+  "v95-metrology-epochs",
+  "v96-efficiency-heal",
+  "v97-apple-health-sdnn",
+  "v98-stream-prune-debt",
+  "v99-journal-impact-day"
  ],
  "divergenceReasons": {
   "android-orphan-synced-column": "REAL COLUMN DRIFT: `synced` exists on Android only. GRDB's v10 note is explicit that stepSample gets no `synced` column ('unused; see StreamStore'), and v12's ppgHrSample never had one either; the Room entities copied the flag from the older per-second entities. Nothing reads it on Android — the per-row upload flag belongs to an upload path that does not exist there — so it is dead width, not divergent data. Removing it needs a Room table rebuild.",
@@ -122,6 +127,47 @@
   "sqlite-text-pk-nullable": "GRDB writes `id TEXT PRIMARY KEY`; SQLite's legacy quirk leaves a non-INTEGER PRIMARY KEY column NULLable, so PRAGMA reports notnull=0. Room writes `id TEXT NOT NULL, PRIMARY KEY(id)`. Every writer on both platforms supplies a non-null id, so no stored row differs. Closing it means a GRDB table rebuild."
  },
  "tables": {
+  "streamPruneDebt": {
+   "platform": "ios_only",
+   "reason": "GRDB v98 retention accounting for decoded streams. No historical Room equivalent.",
+   "columns": [
+    {
+     "name": "deviceId",
+     "affinity": "TEXT",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "stream",
+     "affinity": "TEXT",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "changedRows",
+     "affinity": "INTEGER",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "threshold",
+     "affinity": "INTEGER",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "retention",
+     "affinity": "INTEGER",
+     "notNull": true,
+     "default": null
+    }
+   ],
+   "primaryKey": [
+    "deviceId",
+    "stream"
+   ],
+   "indices": []
+  },
   "analysisDeviceRevision": {
    "platform": "ios_only",
    "reason": "iOS analysis-cache invalidation bookmark (GRDB v40). It stores no measurement or score and can be rebuilt conservatively; Android has no per-day analysis reuse cache.",
@@ -1797,6 +1843,12 @@
      "affinity": "REAL",
      "notNull": false,
      "default": null
+    },
+    {
+     "name": "impactDay",
+     "affinity": "TEXT",
+     "notNull": false,
+     "default": null
     }
    ],
    "primaryKey": [
@@ -2020,6 +2072,77 @@
     "startTs"
    ],
    "indices": []
+  },
+  "metrologyEpoch": {
+   "platform": "ios_only",
+   "reason": "Device firmware, hardware and scoring-engine epochs are stored by the shared GRDB core; historical Room databases do not have this table.",
+   "columns": [
+    {
+     "name": "id",
+     "affinity": "INTEGER",
+     "notNull": false,
+     "default": null
+    },
+    {
+     "name": "deviceId",
+     "affinity": "TEXT",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "kind",
+     "affinity": "TEXT",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "label",
+     "affinity": "TEXT",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "previousLabel",
+     "affinity": "TEXT",
+     "notNull": false,
+     "default": null
+    },
+    {
+     "name": "effectiveTs",
+     "affinity": "INTEGER",
+     "notNull": true,
+     "default": null
+    },
+    {
+     "name": "recordedAt",
+     "affinity": "INTEGER",
+     "notNull": true,
+     "default": null
+    }
+   ],
+   "primaryKey": [
+    "id"
+   ],
+   "indices": [
+    {
+     "name": "idx_metrologyEpoch_dedupe",
+     "unique": true,
+     "columns": [
+      "deviceId",
+      "kind",
+      "label",
+      "effectiveTs"
+     ]
+    },
+    {
+     "name": "idx_metrologyEpoch_device_ts",
+     "unique": false,
+     "columns": [
+      "deviceId",
+      "effectiveTs"
+     ]
+    }
+   ]
   },
   "metricSeries": {
    "platform": "both",

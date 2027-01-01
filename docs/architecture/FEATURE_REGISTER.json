@@ -68,21 +68,21 @@
       "id": "D3",
       "name": "Health Monitor & MG Diagnostics",
       "ux_promise": "Honest 5-vital overnight baseline monitor, MG ECG inspection/DSP, stress, skin temp, respiratory rate, and zero fabricated SpO2.",
-      "dx_boundary": "com.noop.vitals + com.noop.ui.goose/GooseEcgScreen + Packages/WhoopStore",
+      "dx_boundary": "com.noop.vitals + com.noop.ui.device/EcgViewerScreen + Packages/WhoopStore",
       "ax_invariant": "Uncalibrated optical SpO2 hard-blocked from emitting %; ECG stays strictly non-diagnostic with explicit SQI."
     },
     {
       "id": "D4",
-      "name": "Biohacking Lab, Sailing Telemetry & Biomarkers",
-      "ux_promise": "High-craft N-of-1 supplement/nutrition experimentation, dedicated sailing physiology, and bloodwork vault isolated cleanly off the Today rings.",
-      "dx_boundary": ":biohack-core (com.noop.biohack engines) + :app com.noop.biohack.BiohackStore + com.noop.ui.goose/GooseLabScreen + com.noop.ui.strain/SailingScreen",
+      "name": "Biohacking Lab & Biomarkers",
+      "ux_promise": "High-craft N-of-1 supplement/nutrition experimentation and bloodwork vault isolated cleanly off the Today rings.",
+      "dx_boundary": ":biohack-core (com.noop.biohack engines) + :app com.noop.biohack.BiohackStore + com.noop.ui.biohack/ExperimentsScreen + com.noop.ui.biohack/BloodworkScreen",
       "ax_invariant": "Pre-registered E-ID/H-ID/T-ID protocol state machine; prior-30d detrended block-bootstrap CIs; negative results preserved."
     },
     {
       "id": "D5",
       "name": "Companion Shell, Mac Bio-Profile & Governance",
-      "ux_promise": "Zero-telemetry dark-craft Android shell, quarantined legacy Forge, private Mac warehouse/MCP agent, and repeatable offline CI.",
-      "dx_boundary": "com.noop.ui.goose + tools/bio-profile + tools/architecture + scripts/check + Packages/NoopLocalAccess",
+      "ux_promise": "Zero-telemetry dark-craft Android shell, Core-14 design system, private Mac warehouse/MCP agent, and repeatable offline CI.",
+      "dx_boundary": "com.noop.ui.designsystem + tools/bio-profile + tools/architecture + scripts/check + Packages/NoopLocalAccess",
       "ax_invariant": "0 0 0 0 network traffic; zero personal health data in git/GitHub/Plane-1 brain; strict PolyForm/MIT/Apache licence hygiene."
     }
   ],
@@ -142,29 +142,28 @@
     {
       "id": "SM-03",
       "domain": "D0",
-      "name": "History Offload, Drain Lease & Durability-First ACK 23 (Typed Reducer)",
+      "name": "A sync of the strap's history, as far as the phone has a part in it, and its Drain Lease",
       "kind": "EXPLICIT",
       "priority": "P2_MAINTAIN",
       "states": [
-        "Idle",
-        "DrainLeased",
-        "ChunkOpen",
-        "RawOutboxFsyncing",
-        "Ack23Decision(fsyncVerified)",
-        "PacingNextChunk",
+        "NoSync",
+        "Running",
+        "WaitingForTheCore",
+        "ToldNothingMore(a frame got lost)",
+        "Refused(the core takes no more)",
         "Complete",
-        "PersistStalled"
+        "CutOff"
       ],
-      "source": "noop-android/android/ble-offload/src/main/java/com/noop/ble/OffloadStateMachine.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ble/HistorySync.kt",
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/ble/OffloadStateMachineTest.kt",
+        "noop-android/android/app/src/test/java/com/noop/ble/HistorySyncTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/BackfillDrainGateTest.kt",
         "noop-android/android/app/src/test/java/com/noop/data/raw/RawOutboxDurabilityAckTest.kt"
       ],
       "invariants": [
-        "Backfiller.kt drives @Volatile offloadState via OffloadStateMachine.step(...).",
-        "SendAck23AndAdvanceCommitted requires Ack23Decision(fsyncVerified=true) AND ackEnabled=true; only the five-barrier CommittedChunk can reach the transport.",
-        "Durability failure latches PersistStalled. last_end_seen follows local durability; last_ack_sent requires GATT stack acceptance."
+        "The core alone reads, stores and archives a block. HistorySync hands over the frames in their order, waits for the core's answer about the block, and passes it on.",
+        "The strap is told with the eight bytes of the core's answer or not at all. No answer in ten seconds, and a sync that ended meanwhile, mean not told.",
+        "After a frame that nobody has, nothing more is told in that sync. A ledger row or a raw copy that cannot be written holds nothing back. High-rate records go to the core like all others, which keeps the newest 256 MB of them apart."
       ]
     },
     {
@@ -236,26 +235,22 @@
     {
       "id": "SM-07",
       "domain": "D1",
-      "name": "RawOutbox Durability & Deterministic Bundle Round-Trip",
+      "name": "RawOutbox Durability",
       "kind": "IMPLICIT_MEDIUM_RISK",
       "priority": "P2_MAINTAIN",
       "states": [
         "PendingBatch",
         "RawDeflateEncoded",
         "SqliteWalFsynced",
-        "CheckpointFull",
-        "BundleExported(Sha256Manifest)",
-        "VerifiedImport"
+        "CheckpointFull"
       ],
       "source": "noop-android/android/app/src/main/java/com/noop/data/raw/RawOutbox.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/data/raw/RawOutboxCodecTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/data/raw/RawOutboxStoreTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/data/raw/RawBundleExportRoundTripTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/data/raw/RawOutboxStoreTest.kt"
       ],
       "invariants": [
-        "Exact raw-DEFLATE (nowrap=true) + [count u32 LE]{[len u32 LE][bytes]} parity with Apple RawOutbox.swift.",
-        "Export -> Import -> Re-export is byte-identical; MAC/serial redaction is idempotent."
+        "Exact raw-DEFLATE (nowrap=true) + [count u32 LE]{[len u32 LE][bytes]} parity with Apple RawOutbox.swift."
       ]
     },
     {
@@ -272,7 +267,7 @@
         "BackupRestored",
         "MacWarehouseSynced"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/data/ToolsAndMoreStore.kt",
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseWhoopBridgeTest.kt"
       ],
@@ -296,7 +291,7 @@
       ],
       "source": "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/ChargeModel.swift",
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
+        "noop-android/Packages/NoopCoreJNI/Sources/NoopCoreCheck/NoopCoreCheck.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/ChargeProvenanceCsvTest.kt",
         "noop-android/android/app/src/test/java/com/noop/analytics/ChargeBaselinesTest.kt",
         "noop-android/android/app/src/test/java/com/noop/analytics/ChargeEffortRestScoringTest.kt",
@@ -304,7 +299,7 @@
       ],
       "invariants": [
         "Baselines strictly exclude current/future days (zero leakage, C01 calendar age parity, C02 fever-excluded handoff).",
-        "Frozen recovery-v1 constants & SHA-256 fingerprint, 12-code missing-Charge reason precedence, \u00b11\u03c3 finite-perturbation sensitivity, and both isolated shadow challengers are pinned by 4 dual-side Swift/Kotlin parity oracles.",
+        "Frozen recovery-v1 constants & SHA-256 fingerprint, 12-code missing-Charge reason precedence, \u00b11\u03c3 finite-perturbation sensitivity, and both isolated shadow challengers are pinned by shared-core and replay tests.",
         "Offline replay CLI opens SQLite read-only outside repo with zero dates/paths/IDs/tracebacks on stdout or stderr."
       ]
     },
@@ -324,17 +319,16 @@
       ],
       "source": "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepProvenance.swift",
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
+        "noop-android/Packages/NoopCoreJNI/Sources/NoopCoreCheck/NoopCoreCheck.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/SleepEditGuardTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/SleepStagerV2Test.kt",
+        "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/SleepStagerV2Tests.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/SleepStagedCsvTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/SleepAccuracyStatementTest.kt",
         "tools/calibration/test_sleep_bench.py"
       ],
       "invariants": [
         "User edits (trim bed/wake, reclassify nap, dismiss) persist cleanly across strap re-syncs and preserve hand-edited efficiency; uncovered extended tails render as unscored.",
         "Exact log-sum-exp HMM forward-backward posteriors mark epochs with decoded-label confidence below 0.60 as unsure without changing Viterbi labels. Signal holes of at least 20 consecutive 30-second epochs and R18/WRIST_OFF exclusions never count as wake or asleep.",
-        "Zero-migration 3-lane storage (metricSeries slp_*, capped 120-night coreHostState epoch sidecars, global metadata) + 10 dual-side Swift/Kotlin parity oracles + offline synthetic/PSG/Bland-Altman benchmark CLI."
+        "Zero-migration 3-lane storage (metricSeries slp_*, capped 120-night coreHostState epoch sidecars, global metadata) + shared-core verification + offline synthetic/PSG/Bland-Altman benchmark CLI."
       ]
     },
     {
@@ -416,10 +410,10 @@
       "states": [
         "Dock(Today|Doses|Food|Trends|More)",
         "Tab(Today|Trends|More)",
-        "SubSegment(Trends|HealthMonitor, CheckIn|Impact, Sailing|Biomarkers)",
+        "SubSegment(Trends|HealthMonitor, CheckIn|Impact, Biomarkers)",
         "QuickActionSheet(+)",
         "NativeCore6Routes(Recovery|Sleep|Strain|WorkoutDetail|LiveWorkout|Timeline|Stress|Breathe|Journal|StrapHub|Backup)",
-        "PushedSpineRoutes(SleepNight|SleepPlanner|Goals|Healthspan|WristAlerts|Diagnostics|Profile|About|BiohackLab)",
+        "PushedSpineRoutes(SleepNight|SleepPlanner|Healthspan|WristAlerts|Diagnostics|Profile|About|BiohackLab)",
         "MoreGroups(PlanAndProgress|LabAndRecords|StrapAndData|You)",
         "DeepLink(goose://open/<route>|goose://shortcut/dose-due/<compound>|goose://shortcut/<shortcut>)",
         "QuarantinedUtilityBridge(GooseLegacyBridge)"
@@ -430,14 +424,14 @@
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseTokenBoundaryTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseNoForgeBounceGuardTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseForgeSurfaceInventoryTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ui/R5SpineNavigationTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/ui/SpineNavigationTest.kt"
       ],
       "invariants": [
         "Zero raw hex literals outside GooseTheme.kt (GooseTokenBoundaryTest).",
         "Zero Core-6 Forge/Classic bounces inside com.noop.ui.goose (GooseNoForgeBounceGuardTest).",
         "Monotonic N -> 0 Forge/Classic escape-hatch burn-down against docs/architecture/forge_escape_allowlist.json (currently 8 UtilityRoute surfaces; GooseForgeSurfaceInventoryTest).",
         "R5-07: Sleep is a pushed SleepNight page from Today's Sleep row (Last night \u203a / Bed by \u203a from 18:00); dead doors HardwareLab, StrengthProgression and FoodDay decode to nothing (GooseRouteRoundTripTest, GooseSleepPlannerTest).",
-        "R5-07: every goose://open/ route round-trips through encodeRoute/decodeRoute and a forged or malformed link opens Today only (R5SpineNavigationTest)."
+        "R5-07: every goose://open/ route round-trips through encodeRoute/decodeRoute and a forged or malformed link opens Today only (SpineNavigationTest)."
       ]
     },
     {
@@ -447,8 +441,8 @@
       "kind": "EXPLICIT",
       "priority": "P2_MAINTAIN",
       "states": [
-        "Normal(recentCrashTimestampsMs, lastMaintenanceAtMs, maintenanceRunning, lastSnapshotHealthy)",
-        "SafeMode(recentCrashTimestampsMs, enteredAtMs)"
+        "Normal (CrashCapture prefs safe_mode = false; CrashLoopGuard.evaluateCrash keeps the recent crash timestamps)",
+        "SafeMode (CrashCapture prefs safe_mode = true; set by CrashCapture.recordCrashAt when CrashLoopGuard.evaluateCrash returns enterSafeMode, cleared by CrashCapture.clearSafeMode)"
       ],
       "source": "noop-android/android/app/src/main/java/com/noop/stability/CrashLoopGuard.kt",
       "tests": [
@@ -616,18 +610,16 @@
         "AckDispatched(SENT|REFUSED_GATE_OFF|REFUSED_STALE_ATTEMPT|HELD_CORE_NOT_BANKED|TRANSPORT_DECLINED)",
         "LedgerClosed(history_complete|strap_ended|app_timeout|aborted|store_failure|link_lost|no_start|orphaned)"
       ],
-      "source": "noop-android/android/app/src/main/java/com/noop/ble/offload/CommittedChunk.kt",
+      "source": "noop-android/android/app/src/main/java/com/noop/ble/offload/HistoryAck23.kt",
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/CommittedChunkTest.kt",
+        "noop-android/android/app/src/test/java/com/noop/ble/HistorySyncTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/HistoryAck23SourceGuardTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/BackfillerCursorSplitTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/BackfillerFaultInjectionTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/HistoryOffloadLedgerTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/HistoryOffloadScenarioFixturesTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/SyntheticStrapHistoryTest.kt"
       ],
       "invariants": [
-        "CommittedChunk, WithheldChunk, and Ack23Payload have private constructors and zero copy(); HistoryAck23.positive requires CommittedChunk minted only after all 5 durability barriers (DECODED_ROWS, REJECTED_ARCHIVE, RAW_ARCHIVE, LEDGER_ROW, END_CURSOR) succeed.",
+        "ToldBlock and Ack23Payload have private constructors and zero copy(); a ToldBlock is made from the core's answer about a block and from nothing else.",
         "WhoopBleClient.send(HISTORICAL_DATA_RESULT) unconditionally refuses direct calls. Only sendHistoryAck admits opcode 23, after enqueue-time and queue-drain checks of consent, attempt and link; ACK 23 defaults OFF.",
         "A queued or declined write is not SENT. lastSyncAt requires ACK-mode HISTORY_COMPLETE with no withheld chunk; peek has a separate timestamp."
       ]
@@ -764,19 +756,18 @@
         "SM-03"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ble/Backfiller.kt",
+        "noop-android/android/app/src/main/java/com/noop/ble/HistorySync.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/BackfillDrainGate.kt",
         "noop-android/android/ble-offload/src/main/java/com/noop/ble/BackfillPolicy.kt",
-        "noop-android/android/app/src/main/java/com/noop/ble/PostBackfillPacing.kt",
-        "noop-android/android/ble-offload/src/main/java/com/noop/ble/OffloadStateMachine.kt"
+        "noop-android/android/app/src/main/java/com/noop/ble/PostBackfillPacing.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ble/BackfillDrainGateTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/BackfillContinuationTest.kt",
         "noop-android/android/app/src/test/java/com/noop/data/raw/RawOutboxDurabilityAckTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/OffloadStateMachineTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/ble/HistorySyncTest.kt"
       ],
-      "notes": "ACK 23 defaults OFF (peek-only). fsync-before-ACK enforced via rawBatchSink."
+      "notes": "ACK 23 defaults OFF (peek-only). The strap is told only what the core has on the disk (HistorySync.kt)."
     },
     {
       "id": "F-D0-03",
@@ -853,26 +844,23 @@
         "noop-android/Packages/WhoopStore/Sources/WhoopStore/TimestampHeal.swift",
         "noop-android/Packages/WhoopStore/Sources/WhoopStore/RoomStoreAdoption.swift",
         "noop-android/Packages/WhoopStore/Sources/WhoopStore/StandardHRMapping.swift",
-        "noop-android/Packages/WhoopStore/Sources/WhoopStore/OuraStreamMapping.swift",
         "noop-android/Packages/WhoopProtocol/Sources/WhoopProtocol/Streams.swift",
         "noop-android/Packages/WhoopProtocol/Sources/WhoopProtocol/HistoricalStreams.swift",
         "noop-android/Packages/StrandCore/Sources/StrandCore/Collector.swift",
         "noop-android/Packages/StrandCore/Sources/StrandCore/Backfiller.swift",
         "noop-android/Packages/StrandCore/Sources/StrandCore/RawHistoryArchive.swift",
-        "noop-android/Packages/NoopCoreJNI/Sources/NoopCore/CoreDemo.swift",
+        "noop-android/Packages/StrandCore/Sources/StrandCore/CoreDemo.swift",
         "noop-android/android/app/src/main/java/com/noop/data/TsStorageSource.kt",
         "noop-android/android/app/src/main/java/com/noop/data/WhoopDao.kt",
         "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
         "noop-android/android/app/src/main/java/com/noop/data/WhoopRepository.kt",
-        "noop-android/android/app/src/main/java/com/noop/protocol/HistoricalStreams.kt",
-        "noop-android/android/app/src/main/java/com/noop/ble/OuraLiveSource.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/TimestampProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/ClockOffsetCalculator.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/RrUnitVerifier.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/ledger/LinkLedger.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt"
+        "noop-android/android/app/src/main/java/com/noop/data/ToolsAndMoreStore.kt"
       ],
       "tests": [
         "noop-android/Packages/WhoopStore/Tests/WhoopStoreTests/TimestampSourceTests.swift",
@@ -881,7 +869,7 @@
         "noop-android/android/app/src/androidTest/java/com/noop/core/CoreDaoBridgeTest.kt",
         "noop-android/android/app/src/test/java/com/noop/data/TsSourceStoreTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/LiveWriterTsSourceTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/protocol/HistoricalStreamsClockCorrectionTest.kt",
+        "noop-android/Packages/StrandCore/Tests/StrandCoreTests/StrapClockTests.swift",
         "noop-android/android/app/src/test/java/com/noop/ui/ActiveWorkoutPersistenceTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/ledger/TimestampProvenanceTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/ledger/ClockOffsetCalculatorTest.kt",
@@ -917,19 +905,14 @@
       "id": "F-D0-07",
       "domain": "D0",
       "name": "Non-WHOOP Wearable Protocols (Oura / Polar / FTMS / Huami)",
-      "status": "QUARANTINED",
+      "status": "RETIRED",
       "ux_tier": "QUARANTINED_LEGACY",
       "dx_plane": "QUARANTINED_DONOR",
       "evidence_tier": "DONOR_UNVERIFIED",
       "state_machines": [],
-      "code": [
-        "noop-android/android/protocol-oura/src/main/kotlin/com/noop/oura",
-        "noop-android/android/app/src/main/java/com/noop/polar",
-        "noop-android/Packages/OuraProtocol",
-        "noop-android/Packages/PolarProtocol"
-      ],
+      "code": [],
       "tests": [],
-      "notes": "Kept inert for upstream Swift compile parity; hidden from Goose UI (MG-only commitment)."
+      "notes": "Android :protocol-oura, Polar PMD, and Swift OuraProtocol/PolarProtocol retired in Wave-2A; generic 0x180D BLE HR (StandardHrSource) preserved."
     },
     {
       "id": "F-D0-08",
@@ -972,7 +955,7 @@
         "noop-android/android/app/src/main/java/com/noop/data/BatteryProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/BatteryModeSlope.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/BatteryEstimator.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
+        "noop-android/android/app/src/main/java/com/noop/data/ToolsAndMoreStore.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
@@ -1003,7 +986,7 @@
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
         "noop-android/android/app/src/main/java/com/noop/NoopApplication.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/AppViewModel.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt",
+        "noop-android/android/app/src/main/java/com/noop/data/ToolsAndMoreStore.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
@@ -1039,7 +1022,7 @@
     {
       "id": "F-D1-02",
       "domain": "D1",
-      "name": "Deterministic RawBundleExport (Open mHealth + SHA-256 Manifest)",
+      "name": "Columns and schema.json of the decoded sensor CSV (Open mHealth)",
       "status": "ACTIVE",
       "ux_tier": "UTILITY_AND_SAFETY",
       "dx_plane": "KOTLIN_PURE",
@@ -1051,9 +1034,9 @@
         "noop-android/android/app/src/main/java/com/noop/data/raw/RawBundleExport.kt"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/data/raw/RawBundleExportRoundTripTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/data/export/AcquisitionExportTest.kt"
       ],
-      "notes": "Emits manifest.json, frames.jsonl.gz, decoded.csv, schema.json with idempotent MAC/serial redaction."
+      "notes": "AcquisitionExport takes the columns and the schema from here. The bundle that was built around them had no caller and is gone."
     },
     {
       "id": "F-D1-03",
@@ -1149,14 +1132,13 @@
       "evidence_tier": "SYNTHETIC_CI_PROVEN",
       "state_machines": [],
       "code": [
-        "noop-android/Packages/NoopCoreJNI/Sources/NoopCore/CoreClaspCapture.swift",
+        "noop-android/Packages/StrandCore/Sources/StrandCore/CoreClaspCapture.swift",
         "noop-android/android/app/src/main/java/com/noop/ble/ClaspEcgController.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/MgPassiveRecon.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/ClaspAgreementReader.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/ClaspEcgArchive.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/ClaspEcgRawJournal.kt",
         "noop-android/android/app/src/main/java/com/noop/data/mg/MgWaveIndexStore.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/recovery/BunkMotion.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/EcgCaptureSheet.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/EcgViewerScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/MgCapabilityLadder.kt",
@@ -1249,7 +1231,6 @@
         "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/ChargeChallengers.swift",
         "noop-android/android/app/src/main/java/com/noop/analytics/ChargeModel.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/ChargeProvenance.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/ChargeChallengers.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/ChargeProvenanceCsv.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreChargeDrivers.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreChargeProvenance.kt",
@@ -1259,7 +1240,7 @@
         "tools/calibration/charge_replay.py"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
+        "noop-android/Packages/NoopCoreJNI/Sources/NoopCoreCheck/NoopCoreCheck.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/ChargeProvenanceCsvTest.kt",
         "noop-android/android/app/src/test/java/com/noop/analytics/ChargeEffortRestScoringTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt",
@@ -1292,12 +1273,12 @@
         "noop-android/android/app/src/main/java/com/noop/ui/strain/StrainDayScreen.kt"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
+        "noop-android/Packages/NoopCoreJNI/Sources/NoopCoreCheck/NoopCoreCheck.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/EffortDayCalibrationTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
       ],
-      "notes": "Canonical 0-21 Day Strain with frozen #2438 curve, Swift/Kotlin EffortScore + WorkoutTrim + strict HRR-60s parity oracles, evidence-backed R18 validity gating, read.workoutEffort/read.dayEffort RPCs, and native Goose Start/Live/Manual/Detail workout screens."
+      "notes": "Canonical 0-21 Day Strain with frozen #2438 curve, EffortScore + WorkoutTrim + strict HRR-60s checks, evidence-backed R18 validity gating, read.workoutEffort/read.dayEffort RPCs, and native Goose Start/Live/Manual/Detail workout screens."
     },
     {
       "id": "F-D2-04",
@@ -1305,7 +1286,7 @@
       "name": "Canonical Sleep Stager, Epoch Provenance/Confidence, SRI & Offline PSG/Synthetic Benchmark",
       "status": "ACTIVE",
       "ux_tier": "PRIMARY_RING",
-      "dx_plane": "DUAL_TWIN",
+      "dx_plane": "SWIFT_CANONICAL",
       "evidence_tier": "SYNTHETIC_CI_PROVEN",
       "state_machines": [
         "SM-10",
@@ -1314,27 +1295,25 @@
       "code": [
         "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepProvenance.swift",
         "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepChallengers.swift",
-        "noop-android/Packages/NoopCoreJNI/Sources/NoopCore/CoreRead+SleepProvenance.swift",
-        "noop-android/android/app/src/main/java/com/noop/analytics/SleepStager.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/SleepStagerV2.kt",
+        "noop-android/Packages/StrandCore/Sources/StrandCore/CoreRead+SleepProvenance.swift",
+        "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepStager.swift",
+        "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepStagerV2.swift",
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepStagedCsv.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/SleepAccuracyStatement.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreSleepProvenance.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/sleep/GooseSleepProvenanceText.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightScreen.kt",
         "tools/calibration/sleep_bench.py"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/SleepStagerV2Test.kt",
+        "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/SleepStagerTests.swift",
+        "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/SleepStagerV2Tests.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/SleepStagedCsvTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/SleepAccuracyStatementTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt",
         "tools/calibration/test_sleep_bench.py"
       ],
-      "notes": "W5.3 (#67): Zero-migration 3-lane sleep provenance, exact log-sum-exp HMM posteriors, unknown signal holes (at least 20 consecutive 30-second epochs), separate R18/WRIST_OFF exclusions, strap-on-table rejection, Phillips 2017 SRI + DST-safe circular midsleep, adaptive-zangle-v1 shadow challenger, STAGES|TRACKS switch, telemetry drawer, Limitations accuracy card, local SAF Staged Night CSV, 10 dual-side parity oracles, and offline sleep_bench.py."
+      "notes": "W5.3 (#67): Zero-migration 3-lane sleep provenance, exact log-sum-exp HMM posteriors, unknown signal holes (at least 20 consecutive 30-second epochs), separate R18/WRIST_OFF exclusions, strap-on-table rejection, Phillips 2017 SRI + DST-safe circular midsleep, adaptive-zangle-v1 shadow challenger, STAGES|TRACKS switch, telemetry drawer, Limitations accuracy card, local SAF Staged Night CSV, shared-core verification, and offline sleep_bench.py."
     },
     {
       "id": "F-D2-06",
@@ -1351,13 +1330,13 @@
       "code": [
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepEditGuard.kt",
         "noop-android/android/app/src/main/java/com/noop/analytics/SleepProvenance.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/SleepWindowReclip.kt",
+        "noop-android/android/app/src/main/java/com/noop/analytics/SleepEditBase.kt",
         "noop-android/android/app/src/main/java/com/noop/data/WhoopRepository.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/SleepEditGuardTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt",
+        "noop-android/Packages/NoopCoreJNI/Tests/NoopCoreTests/CoreSleepActionsTests.swift",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseUiLogicTest.kt"
       ],
@@ -1376,7 +1355,7 @@
         "SM-18"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ui/today/DayClockScreen.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/daytimeline/DayClockScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/today/TodayScreen.kt"
       ],
       "tests": [
@@ -1390,7 +1369,7 @@
       "name": "Nightly HRV/RHR Artefact & Hardware-Quality Shadow Engine",
       "status": "ACTIVE",
       "ux_tier": "HEADLESS_ENGINE",
-      "dx_plane": "DUAL_TWIN",
+      "dx_plane": "SWIFT_CANONICAL",
       "evidence_tier": "SYNTHETIC_CI_PROVEN",
       "state_machines": [
         "SM-05",
@@ -1399,17 +1378,15 @@
       "code": [
         "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/HRVArtefacts.swift",
         "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/NightlyVitals.swift",
-        "noop-android/android/app/src/main/java/com/noop/analytics/HrvArtefacts.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/NightlyVitals.kt"
+        "noop-android/android/app/src/main/java/com/noop/analytics/HrvArtefacts.kt"
       ],
       "tests": [
         "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/HRVArtefactsTests.swift",
         "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/NightlyVitalsTests.swift",
         "noop-android/android/app/src/test/java/com/noop/analytics/HrvArtefactsTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/NightlyVitalsTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/CoreParityTest.kt"
+        "noop-android/Packages/NoopCoreJNI/Sources/NoopCoreCheck/NoopCoreCheck.swift"
       ],
-      "notes": "W5.2 (#66) always-on shadow engine: clean-room Lipponen & Tarvainen (2019) artefact classifier/corrector, evidence-only R18/wear mask, anti-laundering 10% cap, unit-neutral rrScale=1.0, named decimal rhr_low5/rhr_low30, zero SQLite migrations, and dual-side parity oracle."
+      "notes": "W5.2 (#66) always-on shadow engine: clean-room Lipponen & Tarvainen (2019) artefact classifier/corrector, evidence-only R18/wear mask, anti-laundering 10% cap, unit-neutral rrScale=1.0, named decimal rhr_low5/rhr_low30, zero SQLite migrations, and independent Swift HRV/RHR checks."
     },
     {
       "id": "F-D3-01",
@@ -1469,14 +1446,12 @@
       ],
       "code": [
         "noop-android/android/app/src/main/java/com/noop/analytics/DaytimeStress.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/StressIndex.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreStress.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/recovery/BreatheScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/DaytimeStressTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/StressIndexTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseCore6StateMachinesTest.kt"
       ],
       "notes": "Native sleep-anchored GooseStressScreen consuming CoreStress.day with activity-masked bands and native GooseBreatheScreen."
@@ -1494,11 +1469,12 @@
       ],
       "code": [
         "noop-android/android/app/src/main/java/com/noop/analytics/SkinTempDisplay.kt",
-        "noop-android/android/app/src/main/java/com/noop/analytics/VitalBands.kt"
+        "noop-android/android/app/src/main/java/com/noop/analytics/VitalBands.kt",
+        "noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepStager.swift"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/analytics/SkinTempDisplayTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/analytics/RespRateGapAwareTest.kt"
+        "noop-android/Packages/StrandAnalytics/Tests/StrandAnalyticsTests/RespRateGapAwareTests.swift"
       ],
       "notes": "Canonical skin temperature scale separation and gap-aware respiratory rate."
     },
@@ -1563,7 +1539,7 @@
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/JournalImpactEngine.kt",
         "noop-android/android/app/src/main/java/com/noop/core/CoreJournal.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/JournalLog.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/today/JournalScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/journal/JournalScreen.kt"
       ],
       "tests": [
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/BlockBootstrapStatsTest.kt",
@@ -1596,21 +1572,20 @@
       "id": "F-D4-04",
       "domain": "D4",
       "name": "Dedicated Sailing Telemetry Engine (Cardiac Drift, Tack Bursts, ACWR)",
-      "status": "ACTIVE",
-      "ux_tier": "LAB_AND_PERFORMANCE",
+      "status": "RETIRED",
+      "ux_tier": "QUARANTINED_LEGACY",
       "dx_plane": "KOTLIN_PURE",
       "evidence_tier": "SYNTHETIC_CI_PROVEN",
       "state_machines": [
         "SM-14"
       ],
       "code": [
-        "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/SailingTelemetryEngine.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/strain/SailingScreen.kt"
+        "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/SailingTelemetryEngine.kt"
       ],
       "tests": [
         "noop-android/android/biohack-core/src/test/kotlin/com/noop/biohack/SailingTelemetryEngineTest.kt"
       ],
-      "notes": "Z1-Z2 isometric base %, Z4-Z5 tack/grind bursts, cardiac drift %, sodium/fluid debt, ACWR."
+      "notes": "Sailing UI screen & route retired in Wave-2C M5 per owner scope cut; pure biohack-core engine preserved."
     },
     {
       "id": "F-D4-05",
@@ -1625,7 +1600,7 @@
       ],
       "code": [
         "noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/BiomarkerVault.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/strain/SailingScreen.kt"
+        "noop-android/android/app/src/main/java/com/noop/ui/biohack/BloodworkScreen.kt"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/biohack/BiomarkerVaultTest.kt"
@@ -1651,8 +1626,8 @@
       "code": [
         "noop-android/android/app/src/main/java/com/noop/ui/GooseRoot.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/today/TodayScreen.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseComponents.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseTheme.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseCore14Controls.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseTokenDefinitions.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutDetailScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressScreen.kt",
@@ -1754,6 +1729,7 @@
       "state_machines": [],
       "code": [
         "scripts/check",
+        "scripts/check_v3_invariants.py",
         "scripts/sync_provenance.py",
         "scripts/release_rc.sh",
         "noop-android/PROVENANCE.md",
@@ -1793,7 +1769,7 @@
       "id": "F-D5-06",
       "domain": "D5",
       "name": "Quarantined Legacy NOOP Forge Sprawl (Gym/Hevy, Food, Badges, In-App Coach)",
-      "status": "QUARANTINED",
+      "status": "RETIRED",
       "ux_tier": "QUARANTINED_LEGACY",
       "dx_plane": "QUARANTINED_DONOR",
       "evidence_tier": "DONOR_UNVERIFIED",
@@ -1801,14 +1777,12 @@
         "SM-14"
       ],
       "code": [
-        "noop-android/Packages/MuscleMap",
-        "noop-android/Packages/StrandTraining",
         "docs/architecture/forge_escape_allowlist.json"
       ],
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseForgeSurfaceInventoryTest.kt"
       ],
-      "notes": "100% of Android ui/forge/ (113 files) and GooseLegacyBridge.kt amputated (N = 0 locked permanently in forge_escape_allowlist.json and GooseForgeSurfaceInventoryTest); untouched Swift donor packages remain isolated."
+      "notes": "100% of Android ui/forge/ (113 files), GooseLegacyBridge.kt, BYOK AiCoach, and Swift donor packages (Strand/, MuscleMap, StrandTraining, SemanticMemory) severed in Wave-2A (N = 0 locked in forge_escape_allowlist.json and GooseForgeSurfaceInventoryTest)."
     },
     {
       "id": "F-D5-07",
@@ -1900,31 +1874,25 @@
         "SM-22"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ble/offload/CommittedChunk.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/HistoryAck23.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/EndToken.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/RawChunkArchiveSink.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/HistoryOffloadLedger.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/SqliteHistoryOffloadLedger.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/OffloadSummary.kt",
-        "noop-android/android/app/src/main/java/com/noop/ble/offload/ImplausibleTsCause.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/OffloadEndClassifier.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/HistoryServedLatch.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/offload/ExternalTrimDetector.kt",
-        "noop-android/android/app/src/main/java/com/noop/ble/Backfiller.kt",
+        "noop-android/android/app/src/main/java/com/noop/ble/HistorySync.kt",
         "noop-android/android/app/src/main/java/com/noop/ble/WhoopBleClient.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/StrapHistory.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/device/SettingsScreen.kt"
       ],
       "tests": [
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/CommittedChunkTest.kt",
+        "noop-android/android/app/src/test/java/com/noop/ble/HistorySyncTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/HistoryAck23SourceGuardTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/HistoryAckGateTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/BackfillerCursorSplitTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/BackfillerFaultInjectionTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/EndTokenTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/ImplausibleTsCauseTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/ble/offload/ExpectedCountCheckTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/OffloadEndClassifierTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/HistoryServedLatchTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ble/offload/ExternalTrimDetectorTest.kt",
@@ -1936,24 +1904,20 @@
         "noop-android/android/app/src/test/java/com/noop/ui/goose/GooseStrapHistoryReadoutTest.kt",
         "noop-android/android/app/src/test/java/com/noop/ui/goose/PeekNeverSaysHistorySyncedTest.kt"
       ],
-      "notes": "W3.3 (#64): 100% Kotlin-only standalone offload ledger (noop_history_offload.db v1, WAL + synchronous=FULL) completely independent of noop_link_ledger.db and Packages/**. Enforces non-forgeable CommittedChunk -> HistoryAck23 -> WhoopBleClient.sendHistoryAck with ACK 23 default OFF, payloadLimit-bounded EndToken parsing, content-hashed RawOutboxChunkArchive batchIds, split last_end_seen/last_ack_sent cursors, bounded post-attempt GET_DATA_RANGE, best-effort ABORT_HISTORICAL_TRANSMITS (20) fencing, HistoryServedLatch + ExternalTrimDetector, Braun/Leica Strap Hub HISTORY panel, synthetic stateful history ring model, and 7 committed synthetic fixtures."
+      "notes": "W3.3 (#64): 100% Kotlin-only standalone offload ledger (noop_history_offload.db v1, WAL + synchronous=FULL) completely independent of noop_link_ledger.db and Packages/**. Enforces non-forgeable ToldBlock -> HistoryAck23 -> WhoopBleClient.sendHistoryAck with ACK 23 default OFF, payloadLimit-bounded EndToken parsing, content-hashed RawOutboxChunkArchive batchIds, bounded post-attempt GET_DATA_RANGE, best-effort ABORT_HISTORICAL_TRANSMITS (20) fencing, HistoryServedLatch + ExternalTrimDetector, Braun/Leica Strap Hub HISTORY panel, synthetic stateful history ring model, and 7 committed synthetic fixtures."
     },
     {
       "id": "F-D0-13",
       "domain": "D0",
       "name": "Daily Live-HR Gap Census with Cause (W2.5, #102)",
-      "status": "ACTIVE",
+      "status": "RETIRED",
       "ux_tier": "HEADLESS_ENGINE",
       "dx_plane": "KOTLIN_PURE",
       "evidence_tier": "SYNTHETIC_CI_PROVEN",
       "state_machines": [],
-      "code": [
-        "noop-android/android/app/src/main/java/com/noop/analytics/DailyGapCensus.kt"
-      ],
-      "tests": [
-        "noop-android/android/app/src/test/java/com/noop/analytics/DailyGapCensusTest.kt"
-      ],
-      "notes": "Headless pure-Kotlin W2.5 (#102, wo-gap-census): derived, unstored daily live-HR gap census over phone-receipt live HR timestamps (ts_source=phone-receipt, recv_ms>0 only), DST-safe LocalDayWindows day bounds, midnight-straddling duration conservation, exact wear/host-idle event pairing (fail-closed on unpaired tails and same-second collisions), LinkLedger disconnect attribution with connected-interval subtraction and strict reason allowlist (superseded excluded; process-death requires endedAtMs>startedAtMs), and 5-cause precedence (off-wrist > app-killed > phone-asleep > link-down > unknown). phone-asleep remains synthetic-proven only until a host Doze/device-idle emitter exists."
+      "code": [],
+      "tests": [],
+      "notes": "Android Category-A duplicate DailyGapCensus.kt retired in Wave-2A."
     },
     {
       "id": "F-D0-14",
@@ -1976,8 +1940,7 @@
       "tests": [
         "noop-android/android/app/src/test/java/com/noop/data/export/AcquisitionExportTest.kt",
         "noop-android/android/app/src/test/resources/acquisition_export/schema.json",
-        "noop-android/android/app/src/test/java/com/noop/data/TsSourceStoreTest.kt",
-        "noop-android/android/app/src/test/java/com/noop/data/raw/RawBundleExportRoundTripTest.kt"
+        "noop-android/android/app/src/test/java/com/noop/data/TsSourceStoreTest.kt"
       ],
       "notes": "W4.5 (#107 and migration-free #65): deterministic ZIP with 24 h HR/R-R timestamp provenance, redacted ledgers, schema and SHA-256 manifest (schema v2 with canonical pruning coverage array and unexported_pruned_count). Stages privately before copying to supported local SAF providers; destination cleanup is best-effort. Refuses identifier leaks before writing byte 0 and refuses page truncation. No Swift, schema, BLE or networking changes."
     },
@@ -1998,20 +1961,23 @@
         "SM-20"
       ],
       "code": [
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartModels.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartScrubMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/domain/GooseChartModels.kt",
+        "noop-android/android/app/src/main/java/com/noop/domain/GooseChartScrubMath.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricCatalog.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/sleep/GooseSleepEpochScrubMath.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutHrMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/today/DayClockMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/recovery/VitalRangeMath.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/GooseDrilldownRouter.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/daytimeline/DayClockMath.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/VitalBandsBridge.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/presenter/GooseRouter.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricSeriesLoader.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartPrimitives.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/goose/GooseChartHud.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseCore14Plot.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseCartesianPlot.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseCartesianPlotNeedle.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GoosePlotMarkLane.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/designsystem/GoosePlotScrubFeel.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/recovery/RecoveryHistory.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/sleep/SleepNightPlot.kt",
-        "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressDaySeries.kt",
+        "noop-android/android/app/src/main/java/com/noop/ui/recovery/StressScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/strain/WorkoutHrSeries.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/trends/MetricHistoryScreen.kt",
         "noop-android/android/app/src/main/java/com/noop/ui/biohack/JournalImpactDetailScreen.kt",

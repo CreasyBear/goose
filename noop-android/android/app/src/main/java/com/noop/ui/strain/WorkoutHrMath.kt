@@ -1,16 +1,16 @@
 package com.noop.ui.strain
 
+import com.noop.core.CoreHeartZones
+import com.noop.biohack.pk.GooseSeriesStats
+import com.noop.domain.EpochWindow
+import com.noop.domain.GooseLogic
+import com.noop.domain.HrZoneSlice
+import com.noop.domain.TimedDatum
+
 import org.json.JSONObject
-import androidx.compose.foundation.layout.size
-import com.noop.ui.goose.EpochWindow
-import com.noop.ui.GooseLogic
-import com.noop.ui.HrZoneSlice
-import com.noop.ui.goose.TimedDatum
-import com.noop.ui.designsystem.*
 
 import com.noop.analytics.EffortScore
 import com.noop.analytics.HeartRateRecovery
-import com.noop.analytics.StrainScorer
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -33,20 +33,19 @@ object GooseWorkoutHrMath {
         val rangeLabel: String,
         val lowBpm: Double,
         val highBpm: Double,
+        /** The first and last whole beat of the zone, as the core gives them; the limits rounded without it. */
+        val firstBpm: Int = lowBpm.roundToInt(),
+        val lastBpm: Int = highBpm.roundToInt(),
     )
 
-    data class ZoneModel(
-        val maxHr: Double,
-        val restingHr: Double? = null,
-        val scheme: EffortScore.ZoneScheme? = null,
-    ) {
-        val isHrr: Boolean
-            get() = scheme != null &&
-                restingHr != null &&
-                maxHr.isFinite() &&
-                restingHr.isFinite() &&
-                restingHr > 0.0 &&
-                maxHr > restingHr
+    /**
+     * The core's zones (`read.heartRateZones`), or none: a maximum or a resting heart rate is missing. Nothing here works a
+     * limit out. [asked] is false for sample data, which has no core.
+     */
+    data class ZoneModel(val core: CoreHeartZones.Zones? = null, val asked: Boolean = false) {
+        val known: Boolean get() = core != null
+        /** Null without zones. */
+        val maxHr: Double? get() = core?.maxHr
     }
 
     data class ResolvedZoneBreakdown(
@@ -81,70 +80,30 @@ object GooseWorkoutHrMath {
         val isMeasured: Boolean,
     )
 
-    fun zoneModelFor(
-        effort: EffortScore.EffortResult?,
-        fallbackMaxHr: Int,
-        fallbackRestingHr: Double? = null,
-    ): ZoneModel {
-        val safeFallbackMax = anchor(fallbackMaxHr)
-        if (effort != null) {
-            // The core's resolved HRmax, the yardstick its zone minutes were counted against (R5-11).
-            val hrMax = effort.hrMax.takeIf { it.isFinite() && it > 0.0 } ?: safeFallbackMax
-            val rhr = effort.restingHR.takeIf { it.isFinite() && it > 0.0 && it < hrMax }
-            val scheme = EffortScore.ZoneScheme.entries.firstOrNull {
-                it.raw.equals(effort.zoneScheme, ignoreCase = true)
-            } ?: EffortScore.ZoneScheme.HRR50
-            return ZoneModel(
-                maxHr = hrMax,
-                restingHr = rhr,
-                scheme = if (rhr != null) scheme else null,
-            )
-        }
-        val rhr = fallbackRestingHr?.takeIf { it.isFinite() && it > 0.0 && it < safeFallbackMax }
-        return ZoneModel(
-            maxHr = safeFallbackMax,
-            restingHr = rhr,
-            scheme = if (rhr != null) EffortScore.ZoneScheme.HRR50 else null,
-        )
-    }
+    /** The model of the core's zones; null zones are "no zones", never a stand-in. */
+    fun zoneModel(zones: CoreHeartZones.Zones?): ZoneModel = ZoneModel(zones, asked = true)
+
+    /** The five zones' names, zone 1 first. */
+    val ZONE_NAMES = listOf("Very Light", "Light", "Moderate", "Hard", "Max")
 
     fun zoneBands(zoneModel: ZoneModel): List<ZoneBand> {
-        if (zoneModel.isHrr) {
-            val rhr = zoneModel.restingHr!!
-            val reserve = zoneModel.maxHr - rhr
-            val t = zoneModel.scheme!!.thresholds
-            val p0 = (t[0] * 100.0).roundToInt()
-            val p1 = (t[1] * 100.0).roundToInt()
-            val p2 = (t[2] * 100.0).roundToInt()
-            val p3 = (t[3] * 100.0).roundToInt()
-            val p4 = (t[4] * 100.0).roundToInt()
-            return listOf(
-                ZoneBand(1, "Very Light", "$p0–$p1% HRR", rhr + t[0] * reserve, rhr + t[1] * reserve),
-                ZoneBand(2, "Light", "$p1–$p2% HRR", rhr + t[1] * reserve, rhr + t[2] * reserve),
-                ZoneBand(3, "Moderate", "$p2–$p3% HRR", rhr + t[2] * reserve, rhr + t[3] * reserve),
-                ZoneBand(4, "Hard", "$p3–$p4% HRR", rhr + t[3] * reserve, rhr + t[4] * reserve),
-                ZoneBand(5, "Max", "$p4–100% HRR", rhr + t[4] * reserve, zoneModel.maxHr + 0.15 * reserve),
-            )
+        val set = zoneModel.core ?: return emptyList()
+        return set.zones.map { z ->
+            val share = "${(z.lowerShare * 100).roundToInt()}–${(z.upperShare * 100).roundToInt()}% HRR"
+            // Zone 5 holds everything above the maximum, so it is drawn a little past it.
+            val top = if (z.number == 5) z.upper + 0.15 * (set.maxHr - set.restingHr) else z.upper
+            ZoneBand(z.number, ZONE_NAMES[z.number - 1], share, z.lower, top, z.firstBpm, z.lastBpm)
         }
-        val m = zoneModel.maxHr.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(130.0, 220.0) ?: 190.0
-        return listOf(
-            ZoneBand(1, "Very Light", "50–60%", m * 0.50, m * 0.60),
-            ZoneBand(2, "Light", "60–70%", m * 0.60, m * 0.70),
-            ZoneBand(3, "Moderate", "70–80%", m * 0.70, m * 0.80),
-            ZoneBand(4, "Hard", "80–90%", m * 0.80, m * 0.90),
-            ZoneBand(5, "Max", "90–100%", m * 0.90, m * 1.15),
-        )
     }
 
-    /** Panel header for a zone model: the HRR span when zones are reserve-based, else the max. */
+    /** Panel header for a zone model: the span its zones stand between. */
     fun zoneHeaderMeta(zoneModel: ZoneModel): String =
-        if (zoneModel.isHrr) "HRR ${zoneModel.restingHr!!.roundToInt()}–${zoneModel.maxHr.roundToInt()} BPM"
-        else "MAX ${zoneModel.maxHr.roundToInt()} BPM"
+        zoneModel.core?.let { "HRR ${it.restingHr.roundToInt()}–${it.maxHr.roundToInt()} BPM" } ?: "NO HEART RATE ZONES"
 
     /** The zone basis in plain words for the line under the zone list ("Zones use resting 59 to max 186 bpm"). */
     fun zoneBasisLine(zoneModel: ZoneModel): String =
-        if (zoneModel.isHrr) "Zones use resting ${zoneModel.restingHr!!.roundToInt()} to max ${zoneModel.maxHr.roundToInt()} bpm"
-        else "Zones use max ${zoneModel.maxHr.roundToInt()} bpm"
+        zoneModel.core?.let { "Zones use resting ${it.restingHr.roundToInt()} to max ${it.maxHr.roundToInt()} bpm" }
+            ?: if (zoneModel.asked) "No zones: they need a maximum and a resting heart rate" else "Sample data has no heart-rate zones"
 
     /** A zone's range for the row that opens it: the stored label with "HRR" said as what it is. */
     fun plainRangeLabel(rangeLabel: String): String = rangeLabel.replace("% HRR", "% of reserve")
@@ -152,60 +111,17 @@ object GooseWorkoutHrMath {
     /** Decision 15: a session with no heart rate at all is not counted in strain and says so. */
     fun hasHeartRate(avgHr: Int?, maxHr: Int?): Boolean = avgHr != null || maxHr != null
 
-    /** A screen's HRmax (`ProfileStore.hrMax`, the core's resolved one) used as is, so every surface's bands agree. */
-    private fun anchor(maxHr: Int): Double = (maxHr.takeIf { it > 0 } ?: StrainScorer.defaultMaxHR()).toDouble()
-
-    fun zoneBands(maxHr: Int): List<ZoneBand> = zoneBands(ZoneModel(maxHr = anchor(maxHr)))
-
-    fun percentMaxHr(bpm: Double, maxHr: Int): Int {
-        val m = anchor(maxHr)
-        return ((bpm / m) * 100.0).roundToInt().coerceAtLeast(0)
-    }
-
-    /** Formats HUD zone & intensity percentage consistent with the active [ZoneModel] (`% HRR` or `% MAX`). */
+    /** Formats the HUD's zone and share of reserve. Empty without zones. */
     fun intensityTag(bpm: Double, zoneModel: ZoneModel): String {
-        val zNum = zoneForBpm(bpm, zoneModel)
-        return if (zoneModel.isHrr) {
-            val rhr = zoneModel.restingHr!!
-            val pct = (((bpm - rhr) / (zoneModel.maxHr - rhr)) * 100.0).roundToInt().coerceAtLeast(0)
-            if (zNum != null) "Z$zNum · $pct% HRR" else "Z0 · $pct% HRR"
-        } else {
-            val pct = percentMaxHr(bpm, zoneModel.maxHr.roundToInt())
-            if (zNum != null) "Z$zNum · $pct% MAX" else "$pct% MAX"
-        }
+        val set = zoneModel.core ?: return ""
+        val pct = (((bpm - set.restingHr) / (set.maxHr - set.restingHr)) * 100.0).roundToInt().coerceAtLeast(0)
+        return "Z${set.zoneNumber(bpm) ?: 0} · $pct% HRR"
     }
 
-    /**
-     * Returns 1..5 under the exact unrounded [zoneModel] edges (`rhr + frac * (hrMax - rhr)` for HRR,
-     * matching W5.5 `StrainScorer.zoneBucket`), or null below Zone 1 (Z0).
-     */
-    fun zoneForBpm(bpm: Double, zoneModel: ZoneModel): Int? {
-        if (!bpm.isFinite()) return null
-        if (zoneModel.isHrr) {
-            val rhr = zoneModel.restingHr!!
-            val reserve = zoneModel.maxHr - rhr
-            val thresholds = zoneModel.scheme!!.thresholds
-            for (i in thresholds.lastIndex downTo 0) {
-                val edge = rhr + thresholds[i] * reserve
-                if (bpm >= edge) return i + 1
-            }
-            return null
-        }
-        val m = zoneModel.maxHr.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(130.0, 220.0) ?: 190.0
-        val pct = (bpm / m) * 100.0
-        return when {
-            pct < 50.0 -> null
-            pct >= 90.0 -> 5
-            pct >= 80.0 -> 4
-            pct >= 70.0 -> 3
-            pct >= 60.0 -> 2
-            else -> 1
-        }
-    }
+    /** 1 to 5 as the core's zones have it; null below zone 1 and without zones. */
+    fun zoneForBpm(bpm: Double, zoneModel: ZoneModel): Int? =
+        if (bpm.isFinite()) zoneModel.core?.zoneNumber(bpm) else null
 
-    /** Returns 1..5 for bpm >= 50% HRmax, or null below Zone 1. */
-    fun zoneForBpm(bpm: Double, maxHr: Int): Int? =
-        zoneForBpm(bpm, ZoneModel(maxHr = anchor(maxHr)))
 
     /** Adaptive fine bucket width policy: 5s (<90m), 10s (<3h), 30s (>=3h). */
     fun bucketSecondsForDuration(durationS: Long): Long = when {
@@ -217,23 +133,29 @@ object GooseWorkoutHrMath {
     fun effortRefusalTag(refusal: EffortScore.Refusal): String = when (refusal) {
         EffortScore.Refusal.NO_HEART_RATE -> "No heart rate"
         EffortScore.Refusal.TOO_FEW_READINGS -> "Too few readings"
+        EffortScore.Refusal.NO_MAXIMUM_HEART_RATE -> "No date of birth"
+        EffortScore.Refusal.NO_RESTING_HEART_RATE -> "No resting heart rate"
         EffortScore.Refusal.INVALID_RESERVE -> "Heart rate range not set"
         EffortScore.Refusal.NO_CREDITED_TIME -> "No time above resting"
     }
 
-    /**
-     * Authoritative W5.5 `effort.zoneMinutes` mapped directly to Z1..Z5 [HrZoneSlice]s.
-     *
-     * W5.5 emits 6 entries (Z0, Z1, Z2, Z3, Z4, Z5): indices `1..5` map explicitly to Z1..Z5.
-     * A 5-entry legacy list is handled defensively as indices `0..4`.
-     */
     /** A stored row's zones (`z1`..`z5`, or `zone1`..`zone5`) hold PERCENT of the session (WHOOP export); minutes are pct/100 x [durationMin]. The five may sum under 100 (time below zone 1), so they are never normalised; only a sum over 100 (rounding) is scaled down. Null when none are stored. */
-    fun storedZoneMinutes(zonesJSON: String?, durationMin: Double): List<Double>? {
+    fun storedZoneMinutes(zonesJSON: String?, durationMin: Double): List<Double>? =
+        importedZones(zonesJSON, durationMin)?.minutes
+
+    /** An omitted zone carries no observation. An explicit zero is a reported duration. */
+    internal data class ImportedZones(val minutes: List<Double>, val unknown: Set<Int>)
+
+    internal fun importedZones(zonesJSON: String?, durationMin: Double): ImportedZones? {
         if (zonesJSON.isNullOrBlank() || !durationMin.isFinite() || durationMin <= 0.0) return null
-        val o = runCatching { org.json.JSONObject(zonesJSON.trim()) }.getOrNull() ?: return null
-        val shares = (1..5).map { i -> listOf("z$i", "zone$i").firstNotNullOfOrNull { k -> o.optDouble(k).takeIf { it.isFinite() && it >= 0.0 } } ?: 0.0 }
-        val total = shares.sum()
-        return if (total > 0.0) shares.map { it / maxOf(total, 100.0) * durationMin } else null
+        val o = runCatching { JSONObject(zonesJSON.trim()) }.getOrNull() ?: return null
+        val shares = (1..5).associateWith { i ->
+            listOf("z$i", "zone$i").firstNotNullOfOrNull { key -> o.optDouble(key).takeIf { it.isFinite() && it >= 0.0 } }
+        }
+        val total = shares.values.filterNotNull().sum()
+        if (total <= 0.0 || !total.isFinite()) return null
+        val minutes = shares.values.map { (it ?: 0.0) / maxOf(total, 100.0) * durationMin }
+        return ImportedZones(minutes, shares.filterValues { it == null }.keys)
     }
 
     /** Header and readout avg/max: stored first for strap and imported rows; derived for a manual row with samples, or when a value is missing. */
@@ -247,7 +169,7 @@ object GooseWorkoutHrMath {
     fun windowStats(samples: List<TimedDatum>, startTs: Long, endTs: Long): HrWindowStats? {
         val values = samples.filter { it.ts in startTs..endTs }.mapNotNull { it.value?.takeIf(Double::isFinite) }
         if (values.isEmpty()) return null
-        return HrWindowStats(values.min(), values.average(), values.max(), values.size)
+        return HrWindowStats(values.min(), GooseSeriesStats.mean(values) ?: return null, values.max(), values.size)
     }
 
     /** Samples in the window decide the zones (the trace's own samples, the chart's own zone floors), even when every one sits below zone 1; [fallback] (stored or core zones) stands only without samples. */

@@ -13,18 +13,18 @@ import androidx.core.app.NotificationManagerCompat
 import com.noop.R
 import com.noop.core.CoreActivity
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
 import com.noop.core.CoreRuntime
 import com.noop.core.activityReaderScopes
 import com.noop.core.activityScope
 import com.noop.core.ActivitySuggestions
+import com.noop.sample.inSample
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.noop.core.fill
 import com.noop.core.whenLine
 import org.json.JSONObject
-import java.util.Calendar
 
 /**
  * The lock-screen side of activity detection on Android, with the same rules as iOS (`ActivitySuggestionNotifier`):
@@ -82,8 +82,10 @@ object ActivitySuggestionNotifier {
         activityReaderScopes.collect { cancelRetired(context) }
     }
 
+    /** The notices in the shade are the user's own. To the sample they all look retired, so it clears none. */
     @Synchronized
     private fun cancelRetired(context: Context) {
+        if (inSample()) return
         val manager = context.getSystemService(NotificationManager::class.java)
         val posted = manager.activeNotifications
         val active = CoreRuntime.readerScopeSnapshot().activityScope()
@@ -114,17 +116,19 @@ object ActivitySuggestionNotifier {
     internal fun update(context: Context, scope: ActivitySuggestions.Scope, result: CoreActivity.Result) {
         val next = result.toAsk.firstOrNull() ?: return
         if (CoreRuntime.readerScopeSnapshot().activityScope() != scope || !on(context)) return
-        val now = System.currentTimeMillis() / 1000
+        val reading = com.noop.domain.GooseSessionClocks.current().capture()
+        val now = reading.epochSec
+        val local = reading.instant.atZone(reading.zone)
         val prefs = NoopPrefs.of(context)
         val state = runCatching { JSONObject(prefs.getString(STATE_KEY, "{}")!!) }.getOrDefault(JSONObject())
-        val today = Calendar.getInstance().let { "${it.get(Calendar.YEAR)}-${it.get(Calendar.DAY_OF_YEAR)}" }
+        val today = "${local.year}-${local.dayOfYear}"
         if (state.optString("day") != today) { state.put("day", today); state.put("sent", 0) }
         val notified = deliveryHistory(state)
         notified.keys().asSequence().toList().forEach { if (notified.getLong(it) < now - 30 * 86_400) notified.remove(it) }
         // Untagged builds persisted only the suggestion ID. Honor those entries until expiry or answer.
         fun delivered(id: String) = notified.has(historyKey(scope.owner, id)) || notified.has(id)
         if (delivered(next.id) || now < state.optLong("pausedUntil") || state.optInt("sent") >= MAX_PER_DAY) return
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val hour = local.hour
         if (hour >= QUIET_FROM || hour < QUIET_UNTIL) return   // asked again by the next morning's update
         val open = result.toAsk.map { it.id }.toSet()
         if (open.count(::delivered) >= PAUSE_AFTER) {
@@ -147,14 +151,84 @@ object ActivitySuggestionNotifier {
         history.remove(id)
         state.put("notified", history)
         prefs.edit().putString(STATE_KEY, state.toString()).apply()
+        if (inSample()) return
         NotificationManagerCompat.from(context).cancel(scopedId(scope, id).toString(), notificationId(id))
         cancelRetired(context)
     }
 
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    /** The notification that says why a tapped action did nothing: the restart surface's own words, opening the app. */
+    internal const val RESTART_NOTICE_ID = 7399
+
+    /**
+     * A tapped action while the core's store is latched (a restore replaced it, or is replacing it: `CoreStoreLatch`) is
+     * not run, and the user is told so in the restart surface's words; tapping the notice opens the app on the surface.
+     * True when the notice went up.
+     */
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
+    internal fun tellRestartRequired(context: Context): Boolean = runCatching {
+        if (!mayNotify(context)) return false
+        val (title, body) = noticeWords(com.noop.core.CoreStoreLatch.process.state.value) ?: return false
+        // The suggestion's own channel already exists (it posted the notification whose action was tapped).
+        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_goose)
+            .setColor(com.noop.notif.gooseNotifAccentColor(context))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(PendingIntent.getActivity(context, RESTART_NOTICE_ID, appLaunchIntent(context),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(context).notify(RESTART_NOTICE_ID, n)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * The notice's title and body for a latch state: while a restore runs, that it runs and to try again after; once the
+     * store was replaced, the restart surface's own words. Null while the latch is open (no notice).
+     */
+    internal fun noticeWords(state: com.noop.core.CoreStoreLatch.State): Pair<String, String>? = when (state) {
+        com.noop.core.CoreStoreLatch.State.Open -> null
+        com.noop.core.CoreStoreLatch.State.Restoring ->
+            com.noop.ui.device.GooseArchiveCopy.RESTORING_NOTICE_TITLE to com.noop.ui.device.GooseArchiveCopy.RESTORING_NOTICE_BODY
+        is com.noop.core.CoreStoreLatch.State.Replaced -> com.noop.ui.device.coreStoreRestartCopy(state)?.let { it.title to it.body }
+    }
+
+    /**
+     * The latch reopened (a restore stopped before it touched anything): a notice from that restore would be stale. The one in
+     * the shade is the user's own, about the store of the user, so the sample leaves it.
+     */
+    internal fun cancelRestartNotice(context: Context) {
+        if (inSample()) return
+        runCatching { NotificationManagerCompat.from(context).cancel(RESTART_NOTICE_ID) }
+    }
+
+    /**
+     * Runs a tapped action off the main thread. The latch is checked again here, where the write runs (a restore may have
+     * closed it since the tap), and once more after an action that did not go through: a write the latch refused posts the
+     * notice instead of failing without a word.
+     */
+    internal suspend fun runAction(context: Context, action: suspend () -> ActivitySuggestions.Outcome?) {
+        val latch = com.noop.core.CoreStoreLatch.process
+        if (latch.refusesWrites) {
+            tellRestartRequired(context)
+            return
+        }
+        val outcome = try {
+            action()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("ActivitySuggestion", "action failed: ${e.javaClass.simpleName}")
+            null
+        }
+        if (outcome?.accepted != true && latch.refusesWrites) tellRestartRequired(context)
+    }
+
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     private fun post(context: Context, scope: ActivitySuggestions.Scope, r: CoreActivity.Result, item: CoreActivity.Item): Boolean =
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            if (!mayNotify(context)) return false
             val title = com.noop.core.titleOf(r, item)
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
@@ -206,11 +280,16 @@ object ActivitySuggestionNotifier {
 
 class ActivitySuggestionActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Answering writes to the core: while its store is latched the answer would be refused without a word. The
+        // suggestion stays where it was, and the user is told why in the restart surface's words.
+        if (com.noop.core.CoreStoreLatch.process.refusesWrites) {
+            ActivitySuggestionNotifier.tellRestartRequired(context.applicationContext)
+            return
+        }
         val pending = goAsync()
+        val app = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
-            try { ActivitySuggestionNotifier.handle(intent, ActivitySuggestions.from(context)) }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { android.util.Log.w("ActivitySuggestion", "action failed: ${e.javaClass.simpleName}") }
+            try { ActivitySuggestionNotifier.runAction(app) { ActivitySuggestionNotifier.handle(intent, ActivitySuggestions.from(context)) } }
             finally { pending.finish() }
         }
     }

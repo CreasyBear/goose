@@ -6,7 +6,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.exp
 
 class ChargeProvenanceCsvTest {
 
@@ -25,45 +24,74 @@ class ChargeProvenanceCsvTest {
         assertEquals("en_US", schema.getString("locale"))
     }
 
+    private fun provenance(
+        day: String,
+        state: String,
+        reason: String,
+        reasonDetail: ChargeReasonDetail? = null,
+        modelVersion: String? = null,
+        constantsFingerprint: String? = null,
+        scoreRaw: Double? = null,
+        displayInt: Int? = null,
+        band: String? = null,
+        anchorDay: String? = null,
+        challengers: ChargeChallengerSummary? = null,
+    ) = ChargeProvenance(
+        day = day,
+        state = state,
+        modelVersion = modelVersion,
+        modelOrdinal = null,
+        constantsFingerprint = constantsFingerprint,
+        scoreRaw = scoreRaw,
+        preCapRaw = null,
+        displayInt = displayInt,
+        band = band,
+        reason = reason,
+        reasonCode = 0,
+        reasonDetail = reasonDetail,
+        confidence = "high",
+        confidenceCode = 0,
+        lowCausesMask = 0,
+        lowCauses = emptyList(),
+        flagsMask = 0,
+        flags = emptyList(),
+        compositeZ = null,
+        anchorDay = anchorDay,
+        hrvEpochDay = null,
+        recoveryEpochDay = null,
+        evidence = ChargeEvidence.EMPTY,
+        terms = emptyList(),
+        challengers = challengers,
+    )
+
+    /**
+     * The formatter on two hand-built rows (the builder that produced them from model inputs was never called in
+     * production and is gone; `ToolsAndMoreStore.exportChargeProvenanceCsv` formats stored rows).
+     */
     @Test
     fun csvFormatsDeterministicLfRowsAndEmptyCellsForNulls() {
-        val hrvBase = TermBaseline(
-            mean = 4.0, spread = 0.10, nValid = 20, nightsSinceUpdate = 0,
-            status = BaselineStatusCode.TRUSTED, domain = BaselineDomain.LN_MS,
-        )
-        val rhrBase = TermBaseline(
-            mean = 56.0, spread = 4.0 / 1.253, nValid = 20, nightsSinceUpdate = 0,
-            status = BaselineStatusCode.TRUSTED, domain = BaselineDomain.LINEAR,
-        )
-        val scored = ChargeProvenanceBuilder.build(
-            ChargeProvenanceBuilder.Context(
-                day = "2026-04-16",
-                anchorDay = "2026-04-15",
-                inputs = ChargeInputs(
-                    hrvMs = exp(4.0),
-                    rhrBpm = 56.0,
-                    restQuality = 0.85,
-                    hrvBaseline = hrvBase,
-                    rhrBaseline = rhrBase,
-                ),
-                challengers = ChargeChallengerSummary(
-                    lnRmssd7v60 = ChargeChallengerSummary.LnRmssd7v60(0.31, "within", 0, 7, 60, 4.03, 4.00, 0.10),
-                    madDeadzone = ChargeChallengerSummary.MadDeadzone(-0.20, 56.0, 20, 20, 0),
-                ),
+        val scored = provenance(
+            day = "2026-04-16",
+            state = "scored",
+            reason = "ok",
+            modelVersion = "recovery-v1",
+            constantsFingerprint = ChargeModelConstants.V1.fingerprint,
+            scoreRaw = 58.0,
+            displayInt = 58,
+            band = "yellow",
+            anchorDay = "2026-04-15",
+            challengers = ChargeChallengerSummary(
+                lnRmssd7v60 = ChargeChallengerSummary.LnRmssd7v60(0.31, "within", 0, 7, 60, 4.03, 4.00, 0.10),
+                madDeadzone = ChargeChallengerSummary.MadDeadzone(-0.20, 56.0, 20, 20, 0),
             ),
-        ).provenance
-
-        val calibrating = ChargeProvenanceBuilder.build(
-            ChargeProvenanceBuilder.Context(
-                day = "2026-04-15",
-                anchorDay = "2026-04-14",
-                inputs = ChargeInputs(
-                    hrvMs = exp(4.0),
-                    rhrBpm = 56.0,
-                    hrvBaseline = TermBaseline(4.0, 0.10, 2, 0, BaselineStatusCode.CALIBRATING, BaselineDomain.LN_MS),
-                ),
-            ),
-        ).provenance
+        )
+        val calibrating = provenance(
+            day = "2026-04-15",
+            state = "refused",
+            reason = "hrv_baseline_calibrating",
+            reasonDetail = ChargeReasonDetail(have = 2, need = 4),
+            anchorDay = "2026-04-14",
+        )
 
         // Feed out-of-order; formatter must sort ascending by day with LF line endings and no BOM.
         val csv = ChargeProvenanceCsv.format(listOf(scored, calibrating))

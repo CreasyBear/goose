@@ -10,7 +10,7 @@ public enum SleepStageTotals {
         public var awake: Double, light: Double, deep: Double, rem: Double
         /// Binary unstaged sleep minutes (e.g. `"asleep"` from two-class nap staging).
         /// Counted in `asleep` and `inBed` without fabricating Light/Deep/REM.
-        public var unstagedAsleep: Double
+        package var unstagedAsleep: Double
         /// Unscored / abstained minutes (`"unscored"` / `"unknown"`). NEVER counted as wake or asleep.
         public var unscored: Double
         public var asleep: Double { light + deep + rem + unstagedAsleep }
@@ -32,10 +32,13 @@ public enum SleepStageTotals {
         if let arr = obj as? [[String: Any]] {                 // segment array (computed)
             var m = Minutes()
             for seg in arr {
-                guard let s = (seg["start"] as? NSNumber)?.intValue,
-                      let e = (seg["end"] as? NSNumber)?.intValue, e > s,
-                      let name = seg["stage"] as? String else { continue }
-                let mins = Double(e - s) / 60.0
+                guard let name = seg["stage"] as? String else { continue }
+                let mins: Double
+                if let s = (seg["start"] as? NSNumber)?.intValue, let e = (seg["end"] as? NSNumber)?.intValue {
+                    mins = Double(max(0, e - s)) / 60.0
+                } else {
+                    mins = max(0, (seg["min"] as? NSNumber)?.doubleValue ?? 0)   // `{stage, min}`: Android's imports
+                }
                 switch name {
                 case "wake", "awake": m.awake += mins
                 case "light": m.light += mins
@@ -64,7 +67,7 @@ public enum SleepStageTotals {
     /// already starts at/after the onset (the common, already-consistent case). The result is re-parsed by
     /// `minutes` / `dailyAggregate` on the SAME platform, so only the decoded minute totals need
     /// cross-platform parity, not the exact string. Mirrors Kotlin `clampStagesToOnset`.
-    public static func clampStagesToOnset(_ stagesJSON: String?, onsetSec: Int) -> String? {
+    package static func clampStagesToOnset(_ stagesJSON: String?, onsetSec: Int) -> String? {
         guard let stagesJSON, let data = stagesJSON.data(using: .utf8),
               let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
             return stagesJSON   // dict/imported shape or unparseable → unchanged
@@ -96,7 +99,7 @@ public enum SleepStageTotals {
         public let deepMin: Double, remMin: Double, lightMin: Double
     }
 
-    public static func dailyAggregate(_ stagesJSONs: [String?]) -> DailySleep? {
+    static func dailyAggregate(_ stagesJSONs: [String?]) -> DailySleep? {
         dailyAggregate(stagesJSONs, interFragmentAwakeSeconds: 0)
     }
 
@@ -108,7 +111,7 @@ public enum SleepStageTotals {
     /// it once (sum of gaps between consecutive fragments' effective ends and onsets) and passes it here so
     /// both the analytics rollup and the edit/recompute seam apply ONE consistent definition: gap → awake →
     /// in-bed. `interFragmentAwakeSeconds` ≤ 0 reproduces the legacy sum-of-stages behaviour. (#777/#705)
-    public static func dailyAggregate(_ stagesJSONs: [String?],
+    static func dailyAggregate(_ stagesJSONs: [String?],
                                       interFragmentAwakeSeconds: Double) -> DailySleep? {
         var total = Minutes()
         var any = false
@@ -132,16 +135,21 @@ public enum SleepStageTotals {
     /// `(start,end)` span; sorted by start, the gap after fragment i is `max(0, start[i+1] - end[i])`. Sums
     /// only positive gaps (overlapping/abutting fragments contribute 0). This is the single shared definition
     /// of "awake between fragments" both `analyzeDay` and the edit/recompute seam fold into AWAKE, so the two
-    /// paths agree (no seam double-count). Pure + deterministic; cross-platform identical. (#777/#705)
-    public static func interFragmentAwakeSeconds(_ spans: [(start: Int, end: Int)]) -> Double {
-        guard spans.count > 1 else { return 0 }
+    /// paths agree (no seam double-count). Pure + deterministic. (#777/#705)
+    /// `unread` is where the strap read nothing (`SleepEpochConfidence.unread(in:hr:gravity:)`). That time is not known, so it is
+    /// not awake.
+    static func interFragmentAwakeSeconds(_ spans: [(start: Int, end: Int)], unread: [Range<Int>] = []) -> Double {
         let sorted = spans.sorted { $0.start < $1.start }
-        var gap = 0
-        for i in 1..<sorted.count {
-            let g = sorted[i].start - sorted[i - 1].end
-            if g > 0 { gap += g }
+        guard var through = sorted.first?.end else { return 0 }
+        var awake = 0
+        for span in sorted.dropFirst() {
+            if span.start > through {
+                awake += span.start - through
+                awake -= unread.reduce(0) { $0 + max(0, min($1.upperBound, span.start) - max($1.lowerBound, through)) }
+            }
+            through = max(through, span.end)
         }
-        return Double(gap)
+        return Double(awake)
     }
 
     // MARK: - Canonical main-night selection (#525 / #547 — learned-timing scored pick)
@@ -152,34 +160,34 @@ public enum SleepStageTotals {
     /// detector's `SleepStager.isOvernightOnset` window [20:00, 11:00) so the selector and detector agree
     /// (this removes the old [10:00, 11:00) off-by-one where the detector kept a ~10:30 onset as "night"
     /// but the selector demoted it to a nap). (#547)
-    public static let overnightStartHour = 20
+    static let overnightStartHour = 20
     /// Local hour (exclusive) that closes the cold-start overnight band. Now 11 (was 10) to match the
     /// detector's [20:00, 11:00) onset window. A block onset in [`overnightEndHour`, `overnightStartHour`)
     /// is daytime; everything else is overnight.
-    public static let overnightEndHour = 11
+    static let overnightEndHour = 11
 
     /// Seconds in a day, for circular time-of-day math.
-    public static let secondsPerDay = 86_400
+    static let secondsPerDay = 86_400
 
     /// The fixed alignment credit (in MINUTES) added to a block's asleep minutes when its midpoint sits
     /// right on the user's habitual midsleep (or, cold-start, the overnight band center). This is a BONUS,
     /// not an infinite gate: a long enough off-timing block can still out-score a short well-timed one, so
     /// a genuine 7h daytime sleep beats a 1.5h overnight fragment, while a normal 4h night beats a longer
     /// daytime nap. ~90 min is one sleep-cycle's worth of credit. (#547)
-    public static let alignmentBonusMin: Double = 90.0
+    static let alignmentBonusMin: Double = 90.0
 
     /// Full alignment bonus is paid when the block midpoint is within this many seconds (circular) of the
     /// habitual midsleep; the bonus then decays LINEARLY to 0 at `alignmentZeroSec`. ±2h full, →0 by ±5h.
-    public static let alignmentFullWindowSec = 2 * 3_600
+    static let alignmentFullWindowSec = 2 * 3_600
     /// Circular distance (seconds) at/after which the alignment bonus is 0.
-    public static let alignmentZeroSec = 5 * 3_600
+    static let alignmentZeroSec = 5 * 3_600
 
     /// Adjacent sleep runs separated by a wake gap shorter than this are bridged into one block for
     /// selection, so a biphasic / briefly-interrupted main sleep is scored as a single night rather than
     /// two fragments. Matches the sleep-staging research's <60 min "same sleep period" threshold. The
     /// detector already bridges sparse-gravity gaps up to 90 min (`SleepStager.sparseBridgeGapMin`); this
     /// is the selector-side backstop for blocks that reach the selector still split. (#547)
-    public static let gapBridgeMaxMin = 60
+    static let gapBridgeMaxMin = 60
 
     /// Wider wake-gap bridge (minutes) applied ONLY to an overnight night-tail fragment, so a single
     /// overnight sleep broken by a real but longer mid-night wake (at/over `gapBridgeMaxMin`, under this) is
@@ -190,16 +198,16 @@ public enum SleepStageTotals {
     /// band (`isOvernightOnset`), so a genuine daytime nap (which is hours away AND begins in daytime)
     /// can never be folded into the night. Below `gapBridgeMaxMin` the unconditional bridge is unchanged
     /// (so `bridgeAdjacent` and its golden tests stay byte-identical). (#861)
-    public static let nightTailBridgeMaxMin = 90
+    package static let nightTailBridgeMaxMin = 90
 
     /// One candidate block for main-night selection. The `start` is the EFFECTIVE onset (a user wake/
     /// bed edit moves `end`, never the detected onset key), and `tzOffsetSeconds` turns it local so the
     /// timing test reads the user's clock, not UTC.
-    public struct NightBlock {
+    public struct NightBlock: Equatable, Sendable {
         public let start: Int, end: Int
         public init(start: Int, end: Int) { self.start = start; self.end = end }
         public var durationS: Int { end - start }
-        public var midpointSec: Int { start + (end - start) / 2 }
+        var midpointSec: Int { start + (end - start) / 2 }
     }
 
     // MARK: - Selection reason (explainability — WHY this block is the main night) (spec 2026-06-20)
@@ -207,7 +215,7 @@ public enum SleepStageTotals {
     /// Why the selector chose the block it did, derived from the EXACT signals the score used, so the UI
     /// can explain the pick in plain English without re-deriving anything. Identical cases + identical
     /// ordering as the Kotlin `MainNightReason` (cross-platform parity is mandatory). (spec 2026-06-20)
-    public enum MainNightReason: String, Equatable {
+    package enum MainNightReason: String, Equatable {
         /// The day has a single sleep block, so there is nothing to choose between.
         case onlyBlock
         /// The chosen block is the longest by asleep duration and there is no meaningful timing credit
@@ -234,23 +242,23 @@ public enum SleepStageTotals {
     /// fill {DUR} (Xh Ym) without re-decoding. `asleepSeconds`/`asleepMinutes` are the SAME duration the
     /// score used for that block (clock span for the `NightBlock` overload; decoded asleep minutes for the
     /// stages overload). Mirrors the Kotlin `MainNightSelection`. (spec 2026-06-20)
-    public struct MainNightSelection: Equatable {
-        public let index: Int
-        public let reason: MainNightReason
+    struct MainNightSelection: Equatable {
+        let index: Int
+        let reason: MainNightReason
         /// The chosen block's asleep duration in SECONDS (the figure the score ranked on).
-        public let asleepSeconds: Int
-        public init(index: Int, reason: MainNightReason, asleepSeconds: Int) {
+        let asleepSeconds: Int
+        init(index: Int, reason: MainNightReason, asleepSeconds: Int) {
             self.index = index; self.reason = reason; self.asleepSeconds = asleepSeconds
         }
         /// The chosen block's asleep duration in MINUTES, for copy that fills {DUR} as Xh Ym.
-        public var asleepMinutes: Double { Double(asleepSeconds) / 60.0 }
+        var asleepMinutes: Double { Double(asleepSeconds) / 60.0 }
     }
 
     /// True when a block's onset falls in the cold-start overnight band (≥ `overnightStartHour` or
     /// < `overnightEndHour`, local). Retained for callers/tests that still ask the binary question, but
     /// the scored selector no longer GATES on it — it only feeds the cold-start alignment bonus.
     /// Mirrors `SleepStager.isOvernightOnset`. `offsetSec` is seconds EAST of UTC. (#525 / #547)
-    public static func isOvernightOnset(_ ts: Int, offsetSec: Int) -> Bool {
+    static func isOvernightOnset(_ ts: Int, offsetSec: Int) -> Bool {
         let local = ts + offsetSec
         let secOfDay = ((local % secondsPerDay) + secondsPerDay) % secondsPerDay
         let hour = secOfDay / 3_600
@@ -302,7 +310,7 @@ public enum SleepStageTotals {
     /// blocks for selection, so a fragmented main sleep is scored as one night. Input order is preserved
     /// by sorting on `start` first (the selector is order-independent, but bridging must see neighbours).
     /// Pure + deterministic. (#547)
-    public static func bridgeAdjacent(_ blocks: [NightBlock]) -> [NightBlock] {
+    static func bridgeAdjacent(_ blocks: [NightBlock]) -> [NightBlock] {
         guard blocks.count > 1 else { return blocks }
         let sorted = blocks.sorted { $0.start < $1.start }
         let bridgeS = gapBridgeMaxMin * 60
@@ -396,34 +404,13 @@ public enum SleepStageTotals {
     /// bare `mainNightIndex` would pick — byte-identical to the old behaviour for the common case. Pure +
     /// deterministic; shares the `bridgedNightGroups` pass + `mainNightIndex` so the bridged pick stays
     /// cross-platform stable. (#561)
-    public static func mainNightGroupIndices(_ blocks: [NightBlock], offsetSec: Int,
-                                             habitualMidsleepSec: Int? = nil) -> [Int]? {
-        guard !blocks.isEmpty else { return nil }
-        let all = bridgedNightGroups(blocks, offsetSec: offsetSec)
-        // Rebuild each group's bridged span for scoring: sorted-ascending fragments make the span
-        // (first start, running-max end) — identical to the span the one-pass loop accumulated.
-        let bridgedSpans = all.map { g -> NightBlock in
-            NightBlock(start: g.indices.map { blocks[$0].start }.min() ?? 0,
-                       end: g.indices.map { blocks[$0].end }.max() ?? 0)
-        }
-        guard let winner = mainNightIndex(bridgedSpans, offsetSec: offsetSec,
-                                          habitualMidsleepSec: habitualMidsleepSec) else { return nil }
-        return all[winner].indices
-    }
+    package struct NightCandidate { package let id: String; let block: NightBlock; package let edited: Bool; package init(id: String, block: NightBlock, edited: Bool) { self.id = id; self.block = block; self.edited = edited } }
 
-    /// Index of the day's MAIN night among `blocks`, by the LEARNED-TIMING SCORE (replaces the old hard
-    /// overnight gate). score(block) = asleepMinutes + alignmentBonus, where the bonus credits a block
-    /// whose midpoint sits near the user's habitual midsleep (`habitualMidsleepSec`), or — cold-start —
-    /// near the broad overnight-band center. There is NO hard duration floor and NO overnight gate: a
-    /// short main sleep or a nap-only day still resolves to a main block, and a genuine long daytime sleep
-    /// can win on score. The highest score wins; exact ties break toward the EARLIER onset (stable across
-    /// platforms). Returns nil only for an empty list. This `NightBlock` overload has no decoded stages,
-    /// so "asleep minutes" is the block's clock span — preserving the prior duration semantics for callers
-    /// that rank by span (`analyzeDay`). Pass `habitualMidsleepSec` from `habitualMidsleepSec(...)` once
-    /// enough history exists; leave nil for the cold-start band. (#525 / #547)
-    public static func mainNightIndex(_ blocks: [NightBlock], offsetSec: Int,
-                                      habitualMidsleepSec: Int? = nil) -> Int? {
-        guard !blocks.isEmpty else { return nil }
+    /// Canonical main-night selection over bridged or staged `NightCandidate` values with distinct IDs,
+    /// returning both the winning ID and the `MainNightReason` from one shared scoring and tie-break rule.
+    package static func mainNightIndex(_ candidates: [NightCandidate], offsetSec: Int, habitualMidsleepSec: Int? = nil) -> (id: String, reason: MainNightReason)? {
+        guard !candidates.isEmpty else { return nil }
+        precondition(Set(candidates.map(\.id)).count == candidates.count, "NightCandidate IDs must be distinct")
         let target = targetMidsleepSec(habitualMidsleepSec)
         func score(_ b: NightBlock) -> Double {
             let asleepMin = Double(b.durationS) / 60.0
@@ -431,51 +418,98 @@ public enum SleepStageTotals {
             return asleepMin + alignmentBonusMinutes(blockMidSec: midSec, targetMidSec: target)
         }
         var bestIdx = 0
-        for i in 1..<blocks.count {
-            let cand = blocks[i], best = blocks[bestIdx]
-            let cs = score(cand), bs = score(best)
+        for i in 1..<candidates.count {
+            let cand = candidates[i], best = candidates[bestIdx]
+            let cs = score(cand.block), bs = score(best.block)
             let candWins: Bool
             if cs != bs {
-                candWins = cs > bs                       // higher score wins
+                candWins = cs > bs
+            } else if cand.block.start != best.block.start {
+                candWins = cand.block.start < best.block.start
+            } else if cand.edited != best.edited {
+                candWins = cand.edited
             } else {
-                candWins = cand.start < best.start       // exact tie → earlier onset (stable)
+                candWins = false
             }
             if candWins { bestIdx = i }
         }
-        return bestIdx
+        let chosen = candidates[bestIdx]
+        let asleepSecs = candidates.map(\.block.durationS)
+        let onsets = candidates.map(\.block.start)
+        let reason = mainNightReason(
+            chosenAsleepSec: chosen.block.durationS,
+            chosenOnset: chosen.block.start,
+            chosenMidLocalSec: localSecOfDay(chosen.block.midpointSec, offsetSec: offsetSec),
+            blockCount: candidates.count,
+            longestAsleepSec: asleepSecs.max() ?? chosen.block.durationS,
+            longestOnset: durationOnlyWinnerOnset(asleepSecs: asleepSecs, onsets: onsets),
+            chosenIsDurationWinnerOnset: chosen.block.start,
+            habitualMidsleepSec: habitualMidsleepSec
+        )
+        return (id: chosen.id, reason: reason)
     }
 
-    /// Main-night selection ENRICHED with the explainability reason + the chosen block's asleep duration,
-    /// for the "why this is your main sleep" UI. The `index` is byte-identical to `mainNightIndex(...)`
-    /// (same score, same earlier-onset tie-break) — this is the same pick, just annotated, so callers on
-    /// the bare `mainNightIndex` are unaffected. The reason is decided from the SAME signals the score
-    /// used (no re-derivation):
-    ///   - `onlyBlock` — a single block.
-    ///   - `alignedToUsual` — the chosen block is NOT the longest by asleep duration; the alignment bonus
-    ///     flipped the pick away from the duration-only winner toward this one.
-    ///   - `longestNearUsual` — the chosen block IS the longest by asleep duration AND a learned habitual
-    ///     midsleep exists AND the chosen block's midpoint earns a meaningful (positive) alignment bonus.
-    ///   - `longest` — otherwise (incl. cold-start with no learned habitual, or the longest block outside
-    ///     the bonus window).
-    /// The "longest" comparison ranks by the SAME duration the score adds (clock span for this overload),
-    /// tie-broken by earlier onset exactly like the score, so the duration-only winner is well-defined and
-    /// platform-stable. `asleepSeconds` is the chosen block's clock span. (spec 2026-06-20)
-    public static func mainNightSelection(_ blocks: [NightBlock], offsetSec: Int,
+    /// Bridge adjacent `NightCandidate`s and pick the winning bridged group through `mainNightIndex(_:offsetSec:habitualMidsleepSec:)`.
+    package static func mainNightGroupCandidates(_ candidates: [NightCandidate], offsetSec: Int,
+                                                 habitualMidsleepSec: Int? = nil) -> (indices: [Int], id: String, reason: MainNightReason)? {
+        guard !candidates.isEmpty else { return nil }
+        let blocks = candidates.map(\.block)
+        let all = bridgedNightGroups(blocks, offsetSec: offsetSec)
+        let bridgedCandidates = all.enumerated().map { idx, g -> NightCandidate in
+            let span = NightBlock(
+                start: g.indices.map { blocks[$0].start }.min() ?? 0,
+                end: g.indices.map { blocks[$0].end }.max() ?? 0
+            )
+            let anyEdited = g.indices.contains { candidates[$0].edited }
+            let groupId = "\(idx):\(g.indices.first.map { candidates[$0].id } ?? String(idx))"
+            return NightCandidate(id: groupId, block: span, edited: anyEdited)
+        }
+        guard let selected = mainNightIndex(bridgedCandidates, offsetSec: offsetSec,
+                                            habitualMidsleepSec: habitualMidsleepSec),
+              let winnerPrefix = selected.id.split(separator: ":", maxSplits: 1).first,
+              let winnerGroupIdx = Int(winnerPrefix),
+              all.indices.contains(winnerGroupIdx) else {
+            return nil
+        }
+        let winningIndices = all[winnerGroupIdx].indices
+        let leadId = winningIndices.first.map { candidates[$0].id } ?? selected.id
+        return (indices: winningIndices, id: leadId, reason: selected.reason)
+    }
+
+    package static func mainNightGroupIndices(_ blocks: [NightBlock], offsetSec: Int,
+                                             habitualMidsleepSec: Int? = nil) -> [Int]? {
+        let candidates = blocks.enumerated().map { idx, block in
+            NightCandidate(id: String(idx), block: block, edited: false)
+        }
+        return mainNightGroupCandidates(candidates, offsetSec: offsetSec,
+                                        habitualMidsleepSec: habitualMidsleepSec)?.indices
+    }
+
+    /// Forwarding compatibility adapter projecting the selected `NightCandidate` ID back to the original index.
+    package static func mainNightIndex(_ blocks: [NightBlock], offsetSec: Int,
+                                      habitualMidsleepSec: Int? = nil) -> Int? {
+        let candidates = blocks.enumerated().map { idx, block in
+            NightCandidate(id: String(idx), block: block, edited: false)
+        }
+        guard let selected = mainNightIndex(candidates, offsetSec: offsetSec,
+                                            habitualMidsleepSec: habitualMidsleepSec) else {
+            return nil
+        }
+        return Int(selected.id)
+    }
+
+    static func mainNightSelection(_ blocks: [NightBlock], offsetSec: Int,
                                           habitualMidsleepSec: Int? = nil) -> MainNightSelection? {
-        guard let idx = mainNightIndex(blocks, offsetSec: offsetSec,
-                                       habitualMidsleepSec: habitualMidsleepSec) else { return nil }
-        let chosen = blocks[idx]
-        let reason = mainNightReason(
-            chosenAsleepSec: chosen.durationS, chosenOnset: chosen.start,
-            chosenMidLocalSec: localSecOfDay(chosen.midpointSec, offsetSec: offsetSec),
-            blockCount: blocks.count,
-            // duration-only winner over the SAME asleep figure (clock span) + same earlier-onset tie-break.
-            longestAsleepSec: blocks.map(\.durationS).max() ?? chosen.durationS,
-            longestOnset: durationOnlyWinnerOnset(asleepSecs: blocks.map(\.durationS),
-                                                  onsets: blocks.map(\.start)),
-            chosenIsDurationWinnerOnset: chosen.start,
-            habitualMidsleepSec: habitualMidsleepSec)
-        return MainNightSelection(index: idx, reason: reason, asleepSeconds: chosen.durationS)
+        let candidates = blocks.enumerated().map { idx, block in
+            NightCandidate(id: String(idx), block: block, edited: false)
+        }
+        guard let selected = mainNightIndex(candidates, offsetSec: offsetSec,
+                                            habitualMidsleepSec: habitualMidsleepSec),
+              let idx = Int(selected.id),
+              blocks.indices.contains(idx) else {
+            return nil
+        }
+        return MainNightSelection(index: idx, reason: selected.reason, asleepSeconds: blocks[idx].durationS)
     }
 
     /// The onset of the DURATION-ONLY winner among parallel `asleepSecs`/`onsets` arrays: the block with
@@ -535,7 +569,7 @@ public enum SleepStageTotals {
     /// (so the caller only overrides the day when it did), or nil when nothing decodes. This is the
     /// integration seam between the edit and the daily recompute — kept pure so it's unit-tested with
     /// synthetic data, no store or stager needed. (#518 / #508)
-    public static func dailyAggregateHonoringEdits(
+    package static func dailyAggregateHonoringEdits(
         detected: [(startTs: Int, stagesJSON: String?)],
         edited: [Int: String?],
         manual: [(startTs: Int, stagesJSON: String?)] = [],
@@ -548,7 +582,10 @@ public enum SleepStageTotals {
         // The learned habitual midsleep (local time-of-day seconds) so the scored pick aligns to the
         // user's real bedtime, not a fixed clock band. nil = cold-start (fall back to the overnight-band
         // bonus). Existing callers compile unchanged. (#547)
-        habitualMidsleepSec: Int? = nil
+        habitualMidsleepSec: Int? = nil,
+        // When each block ended, by its startTs, and the parts between two blocks in which the strap read nothing.
+        endByStart: [Int: Int] = [:],
+        unread: [Range<Int>] = []
     ) -> (sleep: DailySleep, editApplied: Bool)? {
         // Substitute an edited block's stages ONLY when the edit has usable (non-nil) stages — an edit
         // that reshaped to nil must fall back to the detected stages, never drop the block (which would
@@ -580,201 +617,24 @@ public enum SleepStageTotals {
         // tab. Nap blocks stay their own session rows elsewhere; they are NOT summed into this figure.
         // No onsets supplied → the legacy sum-of-all-blocks total (older callers unchanged).
         if let onsetByStart {
-            // Pick by the same LEARNED-TIMING score the Sleep tab uses (asleep minutes + alignment bonus,
-            // measured by each block's decoded in-bed span). BIPHASIC GAP-BRIDGE (#561): bridge adjacent
-            // blocks split by a short wake gap into the main-night GROUP and SUM that group's stages, so the
-            // edit/recompute seam reports the SAME night `analyzeDay` does (a briefly-interrupted main sleep
-            // is one night, not the longer fragment only). Naps outside the group remain their own rows.
-            let group = mainNightGroupIndicesByStages(blocks, onsetByStart: onsetByStart, offsetSec: offsetSec,
-                                                      habitualMidsleepSec: habitualMidsleepSec)
-            // OUT-OF-BED time between the bridged fragments counts as AWAKE (#777/#705), using the SAME
-            // single definition `analyzeDay` applies so the seam can't double-count it. Each fragment's
-            // effective span is `[onset, onset + decoded in-bed]`; the gap between consecutive fragments is
-            // awake the fragments' own stages don't cover.
-            if let group {
-                // #259: trim each SELECTED block's stages to its EFFECTIVE onset before summing. A hand-edited
-                // or onset-trimmed bedtime that the raw was too sparse to re-stage (WHOOP 4.0) leaves pre-onset
-                // segments in the stored stagesJSON; summing them in full pushes asleep past time-in-bed (the
-                // impossible "6h41m asleep / 4h33m in bed" card). Selection above ran on the ORIGINAL blocks,
-                // so no #525/#547 pick regression — only the SUMMED main-night total is clamped. A block
-                // already staged from its onset (the common case) is unchanged. Mirrors Kotlin.
-                let clampedStages: [String?] = group.map { i in
-                    if let onset = onsetByStart[blocks[i].startTs] {
-                        return clampStagesToOnset(blocks[i].stagesJSON, onsetSec: onset)
-                    }
-                    return blocks[i].stagesJSON
-                }
-                let spans: [(start: Int, end: Int)] = group.enumerated().map { (gi, i) in
-                    let onset = onsetByStart[blocks[i].startTs] ?? blocks[i].startTs
-                    let inBedSec = Int((minutes(fromStagesJSON: clampedStages[gi])?.inBed ?? 0) * 60.0)
-                    return (start: onset, end: onset + inBedSec)
-                }
-                let gapAwakeS = interFragmentAwakeSeconds(spans)
-                if let agg = dailyAggregate(clampedStages, interFragmentAwakeSeconds: gapAwakeS) {
-                    return (agg, applied)
-                }
+            // #259: each block's stages from its EFFECTIVE onset on. An edited bedtime that could not be staged again leaves the
+            // time before it in the stored stages, and the night would have more sleep than time in bed.
+            let staged = blocks.map { b in clampStagesToOnset(b.stagesJSON, onsetSec: onsetByStart[b.startTs] ?? b.startTs) }
+            // The night is chosen by the hours of the blocks, where the Sleep page and a pass choose it. A block without an end is as
+            // long as its stages.
+            let spans = zip(blocks, staged).map { b, stages in
+                let onset = onsetByStart[b.startTs] ?? b.startTs, m = minutes(fromStagesJSON: stages)
+                return NightBlock(start: onset, end: endByStart[b.startTs] ?? onset + Int(((m?.inBed ?? 0) + (m?.unscored ?? 0)) * 60))
+            }
+            if let group = mainNightGroupIndices(spans, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec),
+               let agg = dailyAggregate(group.map { staged[$0] }, interFragmentAwakeSeconds: interFragmentAwakeSeconds(
+                   group.map { (start: spans[$0].start, end: spans[$0].end) }, unread: unread)) {
+                return (agg, applied)
             }
             return nil
         }
         guard let agg = dailyAggregate(blocks.map(\.stagesJSON)) else { return nil }
         return (agg, applied)
-    }
-
-    /// The original-index group (ascending) of the day's MAIN night on the STAGES path: the main night plus
-    /// any adjacent fragments bridged into it (a wake gap shorter than `gapBridgeMaxMin`), so the edit/
-    /// recompute seam SUMS the same fragments `analyzeDay` does for a biphasic night. Each block's effective
-    /// span is `[onset, onset + decoded in-bed]`; bridging tests the gap between one block's effective end and
-    /// the next block's onset. The bridged spans are then scored by `mainNightIndexByStages` (decoded asleep
-    /// minutes + alignment), and the winning group's original indices are returned. nil only for an empty list.
-    /// A day with no bridgeable gap returns the single block `mainNightIndexByStages` would pick — no #525
-    /// regression. (#561)
-    static func mainNightGroupIndicesByStages(_ blocks: [(startTs: Int, stagesJSON: String?)],
-                                              onsetByStart: [Int: Int], offsetSec: Int,
-                                              habitualMidsleepSec: Int? = nil) -> [Int]? {
-        guard !blocks.isEmpty else { return nil }
-        func onset(_ b: (startTs: Int, stagesJSON: String?)) -> Int { onsetByStart[b.startTs] ?? b.startTs }
-        func effEnd(_ b: (startTs: Int, stagesJSON: String?)) -> Int {
-            onset(b) + Int((minutes(fromStagesJSON: b.stagesJSON)?.inBed ?? 0) * 60.0)
-        }
-        // Order by effective onset so bridging sees neighbours.
-        let order = blocks.indices.sorted { onset(blocks[$0]) < onset(blocks[$1]) }
-        let bridgeS = gapBridgeMaxMin * 60
-        let nightTailBridgeS = nightTailBridgeMaxMin * 60
-        // Bridged groups of ORIGINAL indices, plus the representative (startTs, stages) the score reads.
-        var groups: [[Int]] = []
-        var groupEnd: [Int] = []     // running effective end of each bridged group
-        for idx in order {
-            let b = blocks[idx]
-            if let last = groupEnd.last {
-                let gap = onset(b) - last
-                // Same two-tier bridge as `mainNightGroupIndices` so the summed daily total folds in EXACTLY
-                // the fragments the Sleep tab folds into the main night (no nap/total divergence): the
-                // unconditional short-wake bridge (< gapBridgeMaxMin), then the wider overnight night-tail
-                // bridge ([gapBridgeMaxMin, nightTailBridgeMaxMin) only when the fragment's onset is still in
-                // the overnight band) that stops one night being split into a nap + a main sleep. (#861)
-                let bridges = gap >= 0
-                    && (gap < bridgeS
-                        || (gap < nightTailBridgeS && isOvernightOnset(onset(b), offsetSec: offsetSec)))
-                if bridges {
-                    groups[groups.count - 1].append(idx)
-                    groupEnd[groupEnd.count - 1] = max(last, effEnd(b))
-                    continue
-                }
-            }
-            groups.append([idx])
-            groupEnd.append(effEnd(b))
-        }
-        // Score each bridged group by its FIRST fragment's onset + the group's SUMMED decoded minutes, via
-        // the same per-stages scorer (asleep minutes + alignment), so the pick matches the bare path on a
-        // single-block day and prefers the well-timed, longest combined night otherwise.
-        let groupBlocks: [(startTs: Int, stagesJSON: String?)] = groups.map { g in
-            // Representative block: its startTs is the group's EARLIEST-onset fragment (so the score's
-            // midpoint anchors on the group's onset + its SUMMED in-bed span), and its stages are the group's
-            // SUMMED stages so the scorer ranks the combined night, not a single fragment.
-            let summed = SleepStageTotals.summedStagesJSON(g.map { blocks[$0].stagesJSON })
-            let anchor = g.min(by: { onset(blocks[$0]) < onset(blocks[$1]) }) ?? g[0]
-            return (startTs: blocks[anchor].startTs, stagesJSON: summed)
-        }
-        // The group's anchor onsets feed `onsetByStart` so the score reads each group's earliest onset.
-        var groupOnsets: [Int: Int] = [:]
-        for (gi, g) in groups.enumerated() {
-            let anchor = g.min(by: { onset(blocks[$0]) < onset(blocks[$1]) }) ?? g[0]
-            groupOnsets[groupBlocks[gi].startTs] = onset(blocks[anchor])
-        }
-        guard let winner = mainNightIndexByStages(groupBlocks, onsetByStart: groupOnsets, offsetSec: offsetSec,
-                                                  habitualMidsleepSec: habitualMidsleepSec) else { return nil }
-        return groups[winner].sorted()
-    }
-
-    /// A synthetic minute-dict `stagesJSON` whose per-stage minutes are the SUM of the inputs' decoded
-    /// minutes — used only to SCORE a bridged group as one block (decoded asleep minutes + in-bed span). Pure;
-    /// returns nil when nothing decodes (the group then scores 0, like an undecodable block). (#561)
-    static func summedStagesJSON(_ stagesJSONs: [String?]) -> String? {
-        var total = Minutes()
-        var any = false
-        for j in stagesJSONs {
-            if let m = minutes(fromStagesJSON: j) {
-                total.awake += m.awake; total.light += m.light
-                total.deep += m.deep; total.rem += m.rem
-                total.unstagedAsleep += m.unstagedAsleep
-                total.unscored += m.unscored
-                any = true
-            }
-        }
-        guard any else { return nil }
-        var dict: [String: Double] = ["awake": total.awake, "light": total.light,
-                                      "deep": total.deep, "rem": total.rem]
-        if total.unstagedAsleep > 0 { dict["asleep"] = total.unstagedAsleep }
-        if total.unscored > 0 { dict["unscored"] = total.unscored }
-        return (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]))
-            .flatMap { String(data: $0, encoding: .utf8) }
-    }
-
-    /// Index into `blocks` of the day's MAIN night, by the LEARNED-TIMING SCORE: score(block) =
-    /// asleepMinutes + alignmentBonus, where "asleepMinutes" is the block's decoded ASLEEP minutes (the
-    /// real restorative sleep, not in-bed) and the bonus credits a midpoint near `habitualMidsleepSec`
-    /// (or, cold-start, the overnight band). `onsetByStart` gives each block's effective onset; the
-    /// midpoint is `onset + (in-bed span)/2` from the decoded minutes (a wake/bed edit moved the end into
-    /// the stages, so this tracks the corrected span). Blocks whose stages don't decode are still
-    /// candidates with a 0-minute score, so a day of only-undecodable blocks still resolves
-    /// deterministically. Exact-score ties break toward the EARLIER onset (stable across platforms).
-    /// (#525 / #547)
-    static func mainNightIndexByStages(_ blocks: [(startTs: Int, stagesJSON: String?)],
-                                       onsetByStart: [Int: Int], offsetSec: Int,
-                                       habitualMidsleepSec: Int? = nil) -> Int? {
-        guard !blocks.isEmpty else { return nil }
-        let target = targetMidsleepSec(habitualMidsleepSec)
-        func onset(_ b: (startTs: Int, stagesJSON: String?)) -> Int { onsetByStart[b.startTs] ?? b.startTs }
-        func score(_ b: (startTs: Int, stagesJSON: String?)) -> Double {
-            let m = minutes(fromStagesJSON: b.stagesJSON)
-            let asleepMin = m?.asleep ?? 0
-            let inBedSec = Int((m?.inBed ?? 0) * 60.0)
-            let midSec = localSecOfDay(onset(b) + inBedSec / 2, offsetSec: offsetSec)
-            return asleepMin + alignmentBonusMinutes(blockMidSec: midSec, targetMidSec: target)
-        }
-        var bestIdx = 0
-        for i in 1..<blocks.count {
-            let cand = blocks[i], best = blocks[bestIdx]
-            let cs = score(cand), bs = score(best)
-            let candWins: Bool
-            if cs != bs {
-                candWins = cs > bs
-            } else {
-                candWins = onset(cand) < onset(best)
-            }
-            if candWins { bestIdx = i }
-        }
-        return bestIdx
-    }
-
-    /// Stages-path main-night selection ENRICHED with the explainability reason + the chosen block's
-    /// DECODED asleep duration, mirroring `mainNightSelection` for the seam. The `index` is byte-identical
-    /// to `mainNightIndexByStages(...)`. Here the "longest" comparison ranks by DECODED asleep seconds (the
-    /// same figure this overload's score adds), tie-broken by effective onset, so the reason matches what
-    /// the seam actually scored. Returns the chosen block's decoded asleep seconds for {DUR}; a block whose
-    /// stages don't decode contributes 0 asleep seconds (same as the score). (spec 2026-06-20)
-    static func mainNightSelectionByStages(_ blocks: [(startTs: Int, stagesJSON: String?)],
-                                           onsetByStart: [Int: Int], offsetSec: Int,
-                                           habitualMidsleepSec: Int? = nil) -> MainNightSelection? {
-        guard let idx = mainNightIndexByStages(blocks, onsetByStart: onsetByStart, offsetSec: offsetSec,
-                                               habitualMidsleepSec: habitualMidsleepSec) else { return nil }
-        func onset(_ b: (startTs: Int, stagesJSON: String?)) -> Int { onsetByStart[b.startTs] ?? b.startTs }
-        // Per-block decoded asleep seconds + local midpoint (onset + in-bed span / 2), the SAME figures the
-        // score used, so the reason is the exact truth of the pick.
-        let asleepSecs: [Int] = blocks.map { Int((minutes(fromStagesJSON: $0.stagesJSON)?.asleep ?? 0) * 60.0) }
-        let onsets: [Int] = blocks.map(onset)
-        let chosen = blocks[idx]
-        let chosenAsleepSec = asleepSecs[idx]
-        let chosenInBedSec = Int((minutes(fromStagesJSON: chosen.stagesJSON)?.inBed ?? 0) * 60.0)
-        let chosenMidLocalSec = localSecOfDay(onset(chosen) + chosenInBedSec / 2, offsetSec: offsetSec)
-        let reason = mainNightReason(
-            chosenAsleepSec: chosenAsleepSec, chosenOnset: onset(chosen),
-            chosenMidLocalSec: chosenMidLocalSec, blockCount: blocks.count,
-            longestAsleepSec: asleepSecs.max() ?? chosenAsleepSec,
-            longestOnset: durationOnlyWinnerOnset(asleepSecs: asleepSecs, onsets: onsets),
-            chosenIsDurationWinnerOnset: onset(chosen),
-            habitualMidsleepSec: habitualMidsleepSec)
-        return MainNightSelection(index: idx, reason: reason, asleepSeconds: chosenAsleepSec)
     }
 
     // MARK: - Habitual midsleep (learned timing — non-circular dependency)
@@ -788,13 +648,13 @@ public enum SleepStageTotals {
             self.start = start; self.end = end; self.dayKey = dayKey
         }
         public var durationS: Int { end - start }
-        public var midpointSec: Int { start + (end - start) / 2 }
+        var midpointSec: Int { start + (end - start) / 2 }
     }
 
     /// Minimum number of DAYS (with at least one block) needed before a habitual midsleep is trusted; a
     /// shorter history returns nil (cold-start → the scorer uses the overnight band). ~2 weeks of nights
     /// is the lower bound the sleep-timing literature uses for a stable midpoint. (#547)
-    public static let habitualMinDays = 14
+    package static let habitualMinDays = 14
 
     /// The user's habitual midsleep as a LOCAL TIME-OF-DAY (seconds in [0, 86400)), or nil when there is
     /// too little history (cold-start). Computed as the CIRCULAR MEAN of the midpoint-time-of-day of the
@@ -803,7 +663,7 @@ public enum SleepStageTotals {
     /// this has no circular dependency on main-night selection. Circular math (mean of the angle, then
     /// back to seconds) makes 23:30 and 00:30 an hour apart, not 23h, so a near-midnight sleeper's midsleep
     /// is learned correctly. `offsetSec` turns each midpoint local; `minDays` is the cold-start floor. (#547)
-    public static func habitualMidsleepSec(_ history: [HistoryBlock], offsetSec: Int,
+    package static func habitualMidsleepSec(_ history: [HistoryBlock], offsetSec: Int,
                                            minDays: Int = habitualMinDays) -> Int? {
         habitualTimeOfDay(history, minDays: minDays) {
             localSecOfDay($0.midpointSec, offsetSec: offsetSec)
@@ -817,7 +677,7 @@ public enum SleepStageTotals {
     /// be doubted rather than scored (`SleepWindowSettledness`). Wake rather than midsleep because the
     /// failure being detected is specifically a truncated END: a night cut short by an unfinished
     /// offload moves the wake a long way while barely touching the onset. (#547's learner, new question.)
-    public static func habitualWakeSec(_ history: [HistoryBlock], offsetSec: Int,
+    package static func habitualWakeSec(_ history: [HistoryBlock], offsetSec: Int,
                                        minDays: Int = habitualMinDays) -> Int? {
         habitualTimeOfDay(history, minDays: minDays) {
             localSecOfDay($0.end, offsetSec: offsetSec)
@@ -860,7 +720,7 @@ public enum SleepStageTotals {
     /// `circularMeanMinResultant` and the angle is meaningless). nil makes `habitualMidsleepSec` fall
     /// back to cold-start rather than emit a meaningless (and cross-platform-divergent) anchor. Used for
     /// the habitual-midsleep anchor so near-midnight times average correctly. (#547)
-    static func circularMeanSec(_ secs: [Int]) -> Int? {
+    package static func circularMeanSec(_ secs: [Int]) -> Int? {
         guard !secs.isEmpty else { return nil }
         var sumSin = 0.0, sumCos = 0.0
         let k = 2.0 * Double.pi / Double(secondsPerDay)
@@ -877,3 +737,5 @@ public enum SleepStageTotals {
         return (sec + secondsPerDay) % secondsPerDay
     }
 }
+
+extension SleepStageTotals.NightCandidate: Equatable, Sendable {}

@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 /// Top-level entry points for Strand's data import. Takes a `URL` (a folder,
 /// `export.zip`, `export.xml`, or a Whoop CSV `.zip`) and returns the normalized
@@ -14,11 +15,20 @@ public struct ImportCoordinator {
     private let xiaomi: XiaomiBandImporter
     private let wearable: WearableExportImporter
 
-    public init(
-        appleHealth: AppleHealthImporter = AppleHealthImporter(),
-        whoop: WhoopExportImporter = WhoopExportImporter(),
-        xiaomi: XiaomiBandImporter = XiaomiBandImporter(),
-        wearable: WearableExportImporter = WearableExportImporter()
+    public init() {
+        self.init(
+            appleHealth: AppleHealthImporter(),
+            whoop: WhoopExportImporter(),
+            xiaomi: XiaomiBandImporter(),
+            wearable: WearableExportImporter()
+        )
+    }
+
+    init(
+        appleHealth: AppleHealthImporter,
+        whoop: WhoopExportImporter,
+        xiaomi: XiaomiBandImporter,
+        wearable: WearableExportImporter
     ) {
         self.appleHealth = appleHealth
         self.whoop = whoop
@@ -54,26 +64,26 @@ public struct ImportCoordinator {
 
     /// Parse a Xiaomi / Mi Band export (the Mi Fitness sandbox folder, a `.zip` of it,
     /// or the bare `<user_id>.db`).
-    public func importXiaomiBand(from url: URL) throws -> XiaomiImportResult {
+    func importXiaomiBand(from url: URL) throws -> XiaomiImportResult {
         try xiaomi.import(from: url)
     }
 
     /// Parse a user's own Oura / Fitbit / Garmin data export (a `.json`, a folder, or a `.zip`).
     /// The brand is auto-detected by content.
-    public func importWearableExport(from url: URL) throws -> WearableImportResult {
+    package func importWearableExport(from url: URL) throws -> WearableImportResult {
         try wearable.import(from: url)
     }
 
     // MARK: - Auto-detecting entry point
 
     /// The detected kind plus exactly one of the two result payloads.
-    public enum DetectedImport: Sendable, Equatable {
+    enum DetectedImport: Sendable, Equatable {
         case appleHealth(AppleHealthImportResult)
         case whoopExport(WhoopImportResult)
         case xiaomiBand(XiaomiImportResult)
         case wearable(WearableImportResult)
 
-        public var kind: DataSourceKind {
+        var kind: DataSourceKind {
             switch self {
             case .appleHealth: return .appleHealth
             case .whoopExport: return .whoopExport
@@ -82,7 +92,7 @@ public struct ImportCoordinator {
             }
         }
 
-        public var summary: ImportSummary {
+        var summary: ImportSummary {
             switch self {
             case .appleHealth(let r): return r.summary
             case .whoopExport(let r): return r.summary
@@ -99,7 +109,7 @@ public struct ImportCoordinator {
     /// - A folder/zip containing `physiological_cycles.csv` (or any of the Whoop
     ///   CSVs) → Whoop export.
     /// - A folder/zip containing `export.xml` → Apple Health.
-    public func detectAndImport(from url: URL) throws -> DetectedImport {
+    func detectAndImport(from url: URL) throws -> DetectedImport {
         // The three first-party exports have distinctive structural markers; try them first.
         let kind: DataSourceKind
         do {
@@ -126,7 +136,7 @@ public struct ImportCoordinator {
     }
 
     /// Determine which kind of export a URL points at without parsing it fully.
-    public func detectKind(of url: URL) throws -> DataSourceKind {
+    func detectKind(of url: URL) throws -> DataSourceKind {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
@@ -140,15 +150,51 @@ public struct ImportCoordinator {
 
         let names = try entryFilenames(of: url, isDirectory: isDir.boolValue)
         if names.contains("export.xml") { return .appleHealth }
-        let whoopNames: Set<String> = [
-            "physiological_cycles.csv", "sleeps.csv", "workouts.csv", "journal_entries.csv",
-        ]
-        if !names.isDisjoint(with: whoopNames) { return .whoopExport }
+        if names.contains(where: { WhoopExportImporter.isRecognizedFilename($0) }) { return .whoopExport }
 
         // Mi Fitness sandbox: a `DataBase/<user_id>/de/<user_id>.db` somewhere inside.
         if try containsMiFitnessDB(of: url, isDirectory: isDir.boolValue) { return .xiaomiBand }
 
+        if containsSniffedWhoopCSV(of: url, isDirectory: isDir.boolValue) { return .whoopExport }
+
         throw ImportError.notAZipOrFolder(url.path)
+    }
+
+    /// Header-sniff `.csv` files in a single file, folder, or ZIP using `WhoopExportImporter.sniffKind`
+    /// so localized/renamed WHOOP CSV exports are detected consistently (#P1-8).
+    private func containsSniffedWhoopCSV(of url: URL, isDirectory: Bool) -> Bool {
+        let maxHeaderBytes = 16_384
+        if isDirectory {
+            guard let e = FileManager.default.enumerator(
+                at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+            ) else { return false }
+            for case let u as URL in e where u.pathExtension.lowercased() == "csv" {
+                if let handle = try? FileHandle(forReadingFrom: u),
+                   let head = try? handle.read(upToCount: maxHeaderBytes) {
+                    try? handle.close()
+                    if WhoopExportImporter.sniffKind(head) != nil { return true }
+                }
+            }
+            return false
+        }
+        if url.pathExtension.lowercased() == "csv" {
+            guard let handle = try? FileHandle(forReadingFrom: url),
+                  let head = try? handle.read(upToCount: maxHeaderBytes) else { return false }
+            try? handle.close()
+            return WhoopExportImporter.sniffKind(head) != nil
+        }
+        guard let archive = try? Archive(url: url, accessMode: .read) else { return false }
+        for entry in archive where entry.type == .file && entry.path.lowercased().hasSuffix(".csv") {
+            var head = Data()
+            head.reserveCapacity(min(maxHeaderBytes, Int(clamping: entry.uncompressedSize)))
+            _ = try? archive.extract(entry, skipCRC32: true) { chunk in
+                let remaining = maxHeaderBytes - head.count
+                if remaining > 0 { head.append(chunk.prefix(remaining)) }
+                if head.count >= maxHeaderBytes { throw CancellationError() }
+            }
+            if WhoopExportImporter.sniffKind(head) != nil { return true }
+        }
+        return false
     }
 
     /// True if a folder or zip holds a Mi Fitness health DB (`.../de/<…>.db`).

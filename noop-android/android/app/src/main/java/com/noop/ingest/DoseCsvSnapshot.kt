@@ -2,7 +2,7 @@ package com.noop.ingest
 
 import android.content.Context
 import com.noop.biohack.BiohackStoreProvider
-import com.noop.biohack.SqliteBiohackStore
+import com.noop.biohack.CoreBiohackStore
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.Route
@@ -41,12 +41,18 @@ internal class DoseCsvSnapshot private constructor(
 
     companion object {
         suspend fun hasDoses(context: Context): Boolean = withContext(Dispatchers.IO) {
-            context.getDatabasePath(SqliteBiohackStore.DEFAULT_DB_NAME).isFile &&
-                BiohackStoreProvider.get(context).recentDoses(1).isNotEmpty()
+            context.getDatabasePath(BiohackStoreProvider.DEFAULT_DB_NAME).isFile &&
+                BiohackStoreProvider.openOrNull(context, "the dose CSV")?.recentDoses(1)?.isNotEmpty() == true
         }
 
         suspend fun read(context: Context): DoseCsvSnapshot = withContext(Dispatchers.IO) {
-            from(BiohackStoreProvider.get(context).doseExportPayloads(), ZoneId.systemDefault())
+            val store = BiohackStoreProvider.openOrShut(context)
+            val payloads = if (store is CoreBiohackStore) {
+                store.doseExportPayloadsPaged(pageSize = 200, maxRetries = 2).first
+            } else {
+                store.doseExportPayloads()
+            }
+            from(payloads, ZoneId.systemDefault())
         }
 
         fun from(payloads: List<String>, zone: ZoneId): DoseCsvSnapshot {
@@ -62,17 +68,19 @@ internal class DoseCsvSnapshot private constructor(
                 if (first == null || day < first) first = day
                 if (last == null || day > last) last = day
 
-                val knownAmount = !row.optBoolean("doseUnknown")
+                // One whose row cannot be read has what its own columns still say.
+                val unreadable = row.optJSONObject("unreadable")
+                val knownAmount = !row.optBoolean("doseUnknown") || unreadable != null
                 val journalQuantity = row.optJSONObject("journalQuantity")
                 val legacyMg = !row.has("doseAmount") && !row.has("doseUnit") && !row.isNull("doseMg")
-                val rawAmount = row.opt(if (legacyMg) "doseMg" else "doseAmount")
+                val rawAmount = if (unreadable != null) unreadable.opt("amount") else row.opt(if (legacyMg) "doseMg" else "doseAmount")
                 val amount = when {
                     journalQuantity != null -> journalQuantity.getString("amount")
                     !knownAmount || rawAmount == null || rawAmount == JSONObject.NULL -> ""
                     rawAmount is Number -> WhoopCsvExporter.num(rawAmount.toDouble())
                     else -> rawAmount.toString()
                 }
-                val unit = value("doseUnit")
+                val unit = if (unreadable != null) unreadable.optString("unit") else value("doseUnit")
                 val route = if (journalQuantity == null) value("route") else null
                 val source = value("sourceKind")
                 val fields = listOf(

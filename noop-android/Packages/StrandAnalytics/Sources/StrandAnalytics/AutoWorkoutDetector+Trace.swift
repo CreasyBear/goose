@@ -35,7 +35,7 @@ extension AutoWorkoutDetector {
     /// - Parameters mirror `detect(...)` exactly. `minimumSustainedMinutes` defaults to the published
     ///   12-minute policy; explicit 10/15-minute values are for local shadow diagnostics only. `path` tags
     ///   the call ("autoDetect" / "manualReview") so a report shows which entry point produced it.
-    public static func detectTrace(hr: [(ts: Int, bpm: Int)],
+    static func detectTrace(hr: [(ts: Int, bpm: Int)],
                                    restingBpm: Int?,
                                    motion: [MotionPoint]? = nil,
                                    savedSpans: [SavedWorkoutSpan] = [],
@@ -49,13 +49,13 @@ extension AutoWorkoutDetector {
                              minimumSustainedMinutes: minimumSustainedMinutes)
 
         var lines: [String] = []
-        let floor = (restingBpm ?? defaultRestingHR) + elevatedMarginBPM
+        let bar = threshold(hr: hr, restingBpm: restingBpm)
         let hasMotion = !(motion?.isEmpty ?? true)
 
         // Inputs the detector saw.
         lines.append("autoDetect path=\(path) hrSamples=\(hr.count) "
-            + "restingBpm=\(restingBpm.map(String.init) ?? "default(\(defaultRestingHR))") "
-            + "elevatedFloor=\(floor)bpm motion=\(hasMotion ? "supplied" : "hrOnly") savedSpans=\(savedSpans.count)")
+            + "restingBpm=\(restingBpm.map(String.init) ?? "none") "
+            + "elevatedFloor=\(bar.map(String.init) ?? "none")bpm motion=\(hasMotion ? "supplied" : "hrOnly") savedSpans=\(savedSpans.count)")
 
         // Thresholds applied (the autoDetectThresholds capture). Stated once so a report carries the
         // calibration the windows were judged against.
@@ -67,7 +67,7 @@ extension AutoWorkoutDetector {
         // so we can name why each survived or dropped WITHOUT changing the returned `results`. This mirrors
         // detect(...)'s steps 1-4 exactly; the per-window verdict below mirrors steps 5-6.
         let seg = hr.sorted { $0.ts < $1.ts }
-        if seg.isEmpty {
+        guard let floor = bar, !seg.isEmpty else {
             lines.append("autoDetect result windows=0 (no HR samples)")
             return (results, lines)
         }
@@ -173,7 +173,7 @@ extension AutoWorkoutDetector {
     /// The caller must exclude legacy automatically detected rows from `savedSpans`: shadow mode measures
     /// against user-confirmed/imported labels, not against the detector's own prior output. This formatter is
     /// pure and returns only aggregate counts; it cannot save, dismiss, classify, or score a workout.
-    public static func shadowComparisonLine(policyMinutes: Double,
+    static func shadowComparisonLine(policyMinutes: Double,
                                             candidates: [DetectedWorkout],
                                             savedSpans: [SavedWorkoutSpan],
                                             hrForObservability: [(ts: Int, bpm: Int)]? = nil) -> String {
@@ -228,7 +228,7 @@ extension AutoWorkoutDetector {
     /// and return aggregate trace lines only. Label spans are deliberately NOT passed into `detect`: doing
     /// so would suppress every true overlap before it could be measured. No result from this function is a
     /// published suggestion.
-    public static func shadowComparisonLines(hr: [(ts: Int, bpm: Int)],
+    static func shadowComparisonLines(hr: [(ts: Int, bpm: Int)],
                                              restingBpm: Int?,
                                              motion: [MotionPoint]? = nil,
                                              savedSpans: [SavedWorkoutSpan],
@@ -381,12 +381,12 @@ extension AutoWorkoutDetector {
 /// these own the line SHAPE so both platforms read identically and a fixture pins them. WorkoutsReadout
 /// parses the `.workouts`-tagged log tail back into the `lastSessionSummary` id the panel binds. No state,
 /// no side effects, no PII (counts / seconds / sport keys only). No em-dashes. The Kotlin twin is WorkoutsTrace.
-public enum WorkoutsTrace {
+package enum WorkoutsTrace {
 
     /// A session-lifecycle line. `event` is "start" / "end" / "discarded"; the counts are the captured HR
     /// window size and (for an end) the duration + whether a GPS route landed, so the lifecycle of a missing
     /// workout is visible end to end. Sport is the normalised key, never free text.
-    public static func sessionLine(event: String,
+    static func sessionLine(event: String,
                                    sportKey: String,
                                    hrSamples: Int,
                                    durationSec: Int? = nil,
@@ -400,34 +400,34 @@ public enum WorkoutsTrace {
     /// The app moved between foreground and background while a session ran. `event` is "background" /
     /// "foreground"; `kind` is "cardio" / "strength". Lets an export show whether a gap coincides with
     /// leaving the app. Apple-only line: the fork does not carry the Kotlin twin.
-    public static func appStateLine(event: String, kind: String) -> String {
+    static func appStateLine(event: String, kind: String) -> String {
         "appState event=\(event) session=\(kind)"
     }
 
     /// Outcome of asking the system to treat a cardio session as a workout. `result` is "started" /
     /// "unavailable" (OS too old) / "notAuthorized" / "failed" / "recovered" / "ended".
-    public static func systemSessionLine(result: String) -> String {
+    static func systemSessionLine(result: String) -> String {
         "systemSession result=\(result)"
     }
 
     /// CoreLocation paused or resumed delivery on its own (not a user pause). `event` is "paused" / "resumed".
-    public static func locationDeliveryLine(event: String) -> String {
+    static func locationDeliveryLine(event: String) -> String {
         "location event=\(event) by=system"
     }
 
     /// A running session restored after the app was relaunched, with what survived the relaunch.
-    public static func restoreLine(sportKey: String, hrSamples: Int, routePoints: Int) -> String {
+    static func restoreLine(sportKey: String, hrSamples: Int, routePoints: Int) -> String {
         "session event=restored sport=\(sportKey) hrSamples=\(hrSamples) routePoints=\(routePoints)"
     }
 
     /// A gap longer than the threshold between consecutive samples of one live stream. `stream` is "hr" /
     /// "gps"; `gapSec` is whole seconds.
-    public static func gapLine(stream: String, gapSec: Int) -> String {
+    static func gapLine(stream: String, gapSec: Int) -> String {
         "gap stream=\(stream) seconds=\(gapSec)"
     }
 
     /// Which source supplies a metric for the running session. Source is a fixed label, never a device name.
-    public static func sourceLine(metric: String, source: String) -> String {
+    static func sourceLine(metric: String, source: String) -> String {
         "source metric=\(metric) from=\(source)"
     }
 
@@ -438,20 +438,9 @@ public enum WorkoutsTrace {
     /// show a true accept rate. Android's LocationTracker pre-filters upstream, so the raw count is NOT
     /// available at the GpsSession seam (every fix here is already accepted); it passes nil and the line
     /// renders `rawFixes=n/a` rather than implying an accept rate the platform cannot actually measure.
-    public static func gpsLine(rawFixes: Int?, acceptedPoints: Int, distanceM: Double) -> String {
+    static func gpsLine(rawFixes: Int?, acceptedPoints: Int, distanceM: Double) -> String {
         "gps rawFixes=\(rawFixes.map(String.init) ?? "n/a") accepted=\(acceptedPoints) "
             + "distanceM=\(Int(distanceM.rounded())) (filter: accuracy+speed gate)"
-    }
-
-    /// One raw GPS fix and what the route filter did with it: `skip` (unusable signal), `hold` (usable but
-    /// not yet movement), `join`, `bridge` (joined across an outage) or `anchor` (starts a segment). It
-    /// carries the measurement quality only, never a coordinate, so the filter thresholds can be tuned
-    /// against a walk of known length. Speed values are nil when Core Location reported them invalid.
-    public static func gpsFixLine(decision: String, accuracyM: Double, speedMps: Double?,
-                                  speedAccuracyMps: Double?, stationary: Bool) -> String {
-        func f(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "n/a" }
-        return "gpsfix decision=\(decision) accM=\(f(accuracyM)) speed=\(f(speedMps)) "
-            + "speedAcc=\(f(speedAccuracyMps)) stationary=\(stationary)"
     }
 
     /// An analytics detected-bout decision line. IntelligenceEngine derives a bout from raw HR/motion for
@@ -460,7 +449,7 @@ public enum WorkoutsTrace {
     /// `droppedOverlapBackfilled` when it supplied missing metrics, or `droppedOverlap` when that row was
     /// already complete. On an overlap, `overlapSource` names the real row. `durMin` is the whole-minute bout
     /// length. No PII (a source label + minutes + bpm only). Mirrors Kotlin `WorkoutsTrace.detectedBoutLine`.
-    public static func detectedBoutLine(verdict: String,
+    package static func detectedBoutLine(verdict: String,
                                         durMin: Int,
                                         avgBpm: Int,
                                         overlapSource: String? = nil) -> String {
@@ -472,7 +461,7 @@ public enum WorkoutsTrace {
     /// A cross-source dedup decision line: two same-activity rows from different sources were collapsed to
     /// the richer one. Reports the sources, the kept richness, and the overlap, so a "my workout shows twice"
     /// or "the richer one disappeared" report shows exactly which pair merged and which won.
-    public static func dedupLine(sportKey: String,
+    package static func dedupLine(sportKey: String,
                                  keptSource: String,
                                  droppedSource: String,
                                  keptRichness: Int,
@@ -485,12 +474,12 @@ public enum WorkoutsTrace {
 /// Pure values for the Workouts & GPS live-readout panel. Parses the `.workouts`-tagged log tail the
 /// emitters write, so the panel reflects exactly the last session without the app layer exposing new
 /// published properties. No state, no side effects, no em-dashes. The Kotlin twin is the WorkoutsReadout object.
-public enum WorkoutsReadout {
+enum WorkoutsReadout {
 
     /// The last session summary for the `lastSessionSummary` id: the most recent session-lifecycle line's
     /// fragment (event + sport + counts), or nil when none is present. So the panel reads the same outcome
     /// the lifecycle emitter wrote.
-    public static func lastSessionSummary(taggedTail: [String]) -> String? {
+    static func lastSessionSummary(taggedTail: [String]) -> String? {
         for line in taggedTail.reversed() {
             if let r = line.range(of: "session ") {
                 let frag = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)

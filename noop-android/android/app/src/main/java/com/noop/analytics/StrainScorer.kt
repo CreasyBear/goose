@@ -42,10 +42,8 @@ import kotlin.math.roundToLong
  * References: Karvonen 1957 (%HRR); Edwards 1993 (5-zone TRIMP); Banister 1991
  * (exponential TRIMP, b = 1.92 men / 1.67 women); Tanaka 2001 (HRmax = 208 − 0.7×age).
  *
- * Operates on the Room [HrSample] (ts:Long unix seconds, bpm:Int). The HRR-based
- * zone math here is INDEPENDENT of the %HRmax display zones in [HrZones]; this port
- * uses [HrZones] only where the Swift used HRZones (none in this file — strain has
- * its own Edwards %HRR thresholds).
+ * Operates on the Room [HrSample] (ts:Long unix seconds, bpm:Int). The zones a page draws are the core's; the
+ * weights here are strain's own Edwards %HRR thresholds.
  */
 object StrainScorer {
 
@@ -159,8 +157,6 @@ object StrainScorer {
     /** Fallback per-sample duration (minutes) — 1 s at 1 Hz. */
     const val fallbackSampleMin: Double = 1.0 / 60.0
 
-    const val defaultAge: Int = 30
-    const val defaultRestingHR: Double = 60.0
 
     /** Minimum HR samples before the observed high-percentile HRmax is trusted. */
     const val hrmaxMinSamples: Int = 600
@@ -218,14 +214,6 @@ object StrainScorer {
         if (sexF) BanisterCoefficients(scale = banisterScaleWomen, b = banisterBWomen)
         else BanisterCoefficients(scale = banisterScale, b = banisterBMen)
 
-    /** Edwards-STYLE zone cut-offs as (%HRR threshold, weight), highest-first.
-     *
-     *  The thresholds are %HRR, where Edwards (1993) defines its zones on %HRmax (#2835). Deliberate,
-     *  and documented at the pipeline note in this file's header rather than restated here. */
-    val edwardsZones: List<Pair<Double, Int>> = listOf(
-        90.0 to 5, 80.0 to 4, 70.0 to 3, 60.0 to 2, 50.0 to 1,
-    )
-
     /** TRIMP accumulation method. */
     enum class Method { EDWARDS, BANISTER }
 
@@ -239,9 +227,6 @@ object StrainScorer {
 
     /** Tanaka (2001): HRmax = 208 − 0.7 × age (gender-independent). */
     fun tanakaHRmax(age: Double): Double = 208.0 - 0.7 * age
-
-    /** Classic 220 − age. Last-resort fallback only. */
-    fun defaultMaxHR(age: Int = defaultAge): Int = 220 - age
 
     /** Linear-interpolated percentile of an already-sorted sequence (numpy-style). */
     fun percentile(sortedValues: List<Double>, pct: Double): Double {
@@ -286,13 +271,8 @@ object StrainScorer {
      * Edwards 5-zone weight (0–5) from %HRR (unclamped; extremes agree with
      * the clamped path at both ends).
      */
-    fun zoneWeight(bpm: Double, restingHR: Double, hrReserve: Double): Int {
-        val pct = (bpm - restingHR) / hrReserve * 100.0
-        for ((threshold, weight) in edwardsZones) {
-            if (pct >= threshold) return weight
-        }
-        return 0
-    }
+    fun zoneWeight(bpm: Double, restingHR: Double, hrReserve: Double): Int =
+        EffortScore.zoneBucket(bpm, restingHR, hrReserve, EffortScore.ZoneScheme.HRR50)
 
     // ---- TRIMP accumulation ----
 
@@ -408,7 +388,7 @@ object StrainScorer {
      * a wear-coverage floor (#2438 step 2) needs a different quantity, and summing these will not give
      * it to them.
      *
-     * The caller must pass `hrReserve > 0`: [zoneWeight] divides by it, and the refusal path reaches this
+     * The caller must pass `hrReserve > 0`: [zoneWeight] uses it to place zone edges, and the refusal path reaches this
      * line with a reserve that can be zero or negative.
      *
      * Byte-identical to the Swift twin `StrainScorer.zoneMinutes`.
@@ -687,7 +667,7 @@ object StrainScorer {
         zoneMinutes: List<Double>? = null,
     ): String =
         "effort score day=$day hr=$hrSamples enough=$enough" +
-            " hrMax=${round1(maxHR)}(${if (maxHRProvided) "provided" else "default"})" +
+            " hrMax=${round1(maxHR)}(${if (maxHRProvided) "provided" else "missing"})" +
             " rhr=${round1(restingHR)} reserve=${round1(maxHR - restingHR)}" +
             // One method since #2438 step 1; the field keeps its position for the parsers.
             " method=curve2438" +
@@ -712,13 +692,13 @@ object StrainScorer {
      * maxHR ≤ restingHR (invalid HRR).
      *
      * @param hr time-ordered [HrSample] list.
-     * @param maxHR HRmax (bpm). Defaults to 220 − defaultAge when null.
-     * @param restingHR resting HR (bpm) for the HRR denominator (default 60).
+     * @param maxHR HRmax (bpm). Null when it is not known, and then there is no score.
+     * @param restingHR resting HR (bpm) for the HRR denominator. Null likewise.
      */
     fun strain(
         hr: List<HrSample>,
         maxHR: Double? = null,
-        restingHR: Double = defaultRestingHR,
+        restingHR: Double? = null,
         diag: ((String) -> Unit)? = null,
         day: String = "",
         lowIntensity: EffortScore.LowIntensity = EffortScore.LowIntensity.CountedIn(emptyList()),
@@ -734,16 +714,15 @@ object StrainScorer {
             windowStart = null,
             windowEnd = null,
             maxHR = maxHR,
-            maxHRSource = if (maxHR != null) "provided" else "default",
+            maxHRSource = "provided",
             restingHR = restingHR,
-            restingHRSource = "default",
+            restingHRSource = if (restingHR != null) "provided" else "missing",
             lowIntensity = lowIntensity,
             strengthLoad = strengthLoad,
             validity = EffortScore.Validity.REPORT,
             zoneScheme = EffortScore.ZoneScheme.HRR50,
         )
         diag?.let { sink ->
-            val effMax = maxHR ?: defaultMaxHR().toDouble()
             val enoughData = result.samplesUsed >= minReadings ||
                 (result.samplesUsed >= minSparseReadings && run {
                     val tss = hr.map { it.ts }
@@ -754,9 +733,9 @@ object StrainScorer {
                     day = day,
                     hrSamples = hr.size,
                     enough = enoughData,
-                    maxHR = effMax,
+                    maxHR = maxHR ?: 0.0,
                     maxHRProvided = maxHR != null,
-                    restingHR = restingHR,
+                    restingHR = restingHR ?: 0.0,
                     trimp = if (result.value != null) result.load else null,
                     strain = result.value,
                     zoneMinutes = if (result.value != null) result.zoneMinutes else null,

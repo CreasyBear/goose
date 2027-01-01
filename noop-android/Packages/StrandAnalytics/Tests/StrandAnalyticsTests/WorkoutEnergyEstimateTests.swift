@@ -244,6 +244,11 @@ final class LegacyWorkoutEnergyTests: XCTestCase {
                                                         hrMax: 195, restingHR: 63))
         XCTAssertFalse(LegacyWorkoutEnergy.looksComputed(stored: 900, samples: walk, sport: "Walking",
                                                          profile: heavy, hrMax: 195, restingHR: 63))
+        for typed in [keytel.rounded(), (keytel * 100).rounded() / 100, (keytel * 10_000).rounded() / 10_000] {
+            XCTAssertFalse(LegacyWorkoutEnergy.looksComputed(stored: typed, samples: walk, sport: "Walking",
+                                                             profile: heavy, hrMax: 195, restingHR: 63),
+                           "\(typed) was written by a person, however close it is to the formula's figure")
+        }
         XCTAssertFalse(LegacyWorkoutEnergy.looksComputed(stored: keytel, samples: [], sport: "Walking",
                                                          profile: heavy, hrMax: 195, restingHR: 63))
     }
@@ -251,7 +256,7 @@ final class LegacyWorkoutEnergyTests: XCTestCase {
     func testLiveGpsSummaryCanRecogniseAStoredKeytelFigureWhenOffloadDiffers() {
         let live = Calories.estimateBoutCalories(averageHR: 147, durationSeconds: 7_794,
                                                 profile: heavy, hrmax: 195, restingHR: 58)!
-        XCTAssertTrue(LegacyWorkoutEnergy.looksComputed(stored: 2_784, averageHR: 147,
+        XCTAssertTrue(LegacyWorkoutEnergy.looksComputed(stored: live * 0.95, averageHR: 147,
                                                         durationSeconds: 7_794, profile: heavy,
                                                         hrMax: 195, restingHR: 58))
         XCTAssertEqual(live, 2_784, accuracy: 700)

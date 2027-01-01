@@ -84,12 +84,9 @@ final class HRCeilingAlertEngineTests: XCTestCase {
     }
 
     func test_profile_zone_ceiling_uses_next_profile_band_lower_edge() {
-        let zones = HRZones.zones(config: HRZoneConfig(mode: .bpm,
-                                                       bpmLowerBounds: [95, 118, 142, 168, 184]),
-                                  maxHR: 200,
-                                  autoSource: "manual")
-        XCTAssertEqual(HRCeilingAlertEngine.profileZoneCeiling(zoneSet: zones, allowedZone: 2), 142)
-        XCTAssertEqual(HRCeilingAlertEngine.profileZoneCeiling(zoneSet: zones, allowedZone: 4), 184)
+        let zones = HRZones.scheme(.reserve, profile: ValidatedHRProfile(restingHR: 60, maxHR: 160))
+        XCTAssertEqual(HRCeilingAlertEngine.profileZoneCeiling(zoneSet: zones, allowedZone: 2), 130)
+        XCTAssertEqual(HRCeilingAlertEngine.profileZoneCeiling(zoneSet: zones, allowedZone: 4), 150)
         XCTAssertNil(HRCeilingAlertEngine.profileZoneCeiling(zoneSet: zones, allowedZone: 5))
     }
 }

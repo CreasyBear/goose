@@ -1,36 +1,18 @@
 package com.noop.ui.device
 
 import android.app.Application
-import com.noop.prefs.NoopPrefs
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** B5: the Strap Hub battery forecast follows the stored pref live; B8: a refused ECG write says why. */
+/** B8: a refused ECG write says why. The battery curve breaks where nothing was read. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class StrapHubBatteryAndEcgTest {
-
-    @Test fun theForecastShowsTheStoredPrefWhenBatteryAlertsComeOnAfterStart() = runBlocking {
-        val ctx = RuntimeEnvironment.getApplication()
-        NoopPrefs.setPredictiveBatteryAlerts(ctx, true)
-        val alerts = MutableStateFlow(false)
-        val forecast = batteryForecastFlow(ctx, alerts)
-        assertEquals(BatteryForecastState(enabled = false, checked = false), forecast.first())
-        // Battery alerts turned on after the screen started: the switch shows the stored forecast, not a stale seed.
-        alerts.value = true
-        assertEquals(BatteryForecastState(enabled = true, checked = true), forecast.first())
-        NoopPrefs.setPredictiveBatteryAlerts(ctx, false)
-        assertEquals(BatteryForecastState(enabled = true, checked = false), forecast.first())
-    }
 
     @Test fun aRefusedEcgWriteSaysWhyInPlainWordsAndAWriteThatWentOutSaysNothing() {
         val marker = "===== current app session ====="
@@ -64,5 +46,12 @@ class StrapHubBatteryAndEcgTest {
             val words = ecgRefusalWords(code)
             assertFalse("$code leaked as $words", Regex("""[a-z]+-[a-z]+|:\d""").containsMatchIn(words))
         }
+    }
+
+    @Test fun theBatteryCurveBreaksWhereTheStrapWasNotRead() {
+        val h = 3_600L
+        val times = listOf(0L, 480L, 960L, 80 * h, 80 * h + 480L)
+        assertEquals(listOf(0..2, 3..4), com.noop.ui.designsystem.instruments.batterySparkRuns(times.size, times))
+        assertEquals(listOf(0..4), com.noop.ui.designsystem.instruments.batterySparkRuns(5, emptyList()))
     }
 }

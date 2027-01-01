@@ -1,20 +1,49 @@
 package com.noop.ble
 
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothProfile
+import android.os.Handler
+import android.os.Looper
+import com.noop.ble.gatt.GattOps
+import com.noop.prefs.NoopPrefs
 import com.noop.protocol.Crc
 import com.noop.protocol.DataRangeReply
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
+import com.noop.testcentre.TestCentre
+import com.noop.testcentre.TestDomain
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowLooper
 
 /**
  * Pins T1-3 (`CONSOLE_LOGS` client-side decode/mirror gate) and T1-4 (`GET_DATA_RANGE` raw hex dump
- * gate) pure policies and `Framing.parseFrame(..., decodeConsoleText = false)`.
+ * gate) pure policies and inbound `WhoopFrameDecoder.onInbound` routing.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 class ConsoleAndDataRangeGateTest {
+    private var linkClient: WhoopBleClient? = null
+
+    @org.junit.After fun shutdown() { linkClient?.shutdown() }
 
     private fun sealWhoop5ConsoleFrame(text: String): ByteArray {
         val payload = text.toByteArray(Charsets.UTF_8)
@@ -120,34 +149,106 @@ class ConsoleAndDataRangeGateTest {
         assertTrue(shouldDumpDataRangeRawFrame(structured, debugLogcat = false, captureLogActive = false, testCentreActive = true))
     }
 
-    /** H1 regression guard: `decoder.testCentre.anyActive()` must only be evaluated for `CONSOLE_LOGS`
-     *  frames in `onInbound()` (never on every inbound BLE frame) and must not be re-queried inside
-     *  the `"CONSOLE_LOGS"` arm of `handleFrameTimed()`. */
+    private class CallbackGattOps(
+        private val gatt: BluetoothGatt,
+        private val callback: BluetoothGattCallback,
+    ) : GattOps {
+        private val handler = Handler(Looper.getMainLooper())
+
+        override fun writeCharacteristicCompat(ch: BluetoothGattCharacteristic, value: ByteArray, writeType: Int): Boolean =
+            handler.post { callback.onCharacteristicWrite(gatt, ch, BluetoothGatt.GATT_SUCCESS) }
+        override fun writeDescriptorCompat(descriptor: BluetoothGattDescriptor, value: ByteArray): Boolean =
+            handler.post { callback.onDescriptorWrite(gatt, descriptor, BluetoothGatt.GATT_SUCCESS) }
+        override fun readCharacteristicCompat(ch: BluetoothGattCharacteristic) = true
+        override fun setCharacteristicNotificationCompat(ch: BluetoothGattCharacteristic, enable: Boolean) = true
+        override fun requestMtuCompat(mtu: Int): Boolean =
+            handler.post { callback.onMtuChanged(gatt, mtu, BluetoothGatt.GATT_SUCCESS) }
+        override fun readRemoteRssiCompat(): Boolean =
+            handler.post { callback.onReadRemoteRssi(gatt, -55, BluetoothGatt.GATT_SUCCESS) }
+        override fun discoverServicesCompat(): Boolean {
+            gatt.discoverServices()
+            return handler.post { callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS) }
+        }
+        override fun requestConnectionPriorityCompat(priority: Int) = true
+        override fun setPreferredPhyCompat(txPhy: Int, rxPhy: Int, phyOptions: Int) {}
+    }
+
     @Test
     fun whoopFrameDecoderGatesAnyActiveStrictlyToConsoleLogs() {
-        var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
-        var src: String? = null
-        repeat(4) {
-            val f = java.io.File(root, "android/app/src/main/java/com/noop/ble/WhoopFrameDecoder.kt")
-            if (f.isFile) src = f.readText()
-            root = root.parentFile ?: root
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+        val testCentre = TestCentre.from(ctx)
+        for (d in TestDomain.values()) testCentre.deactivate(d)
+
+        val client = WhoopBleClient(
+            ctx,
+            SyntheticStrapHistory.inMemoryWhoopRepository(),
+            deviceId = "synthetic-console-gate",
+            bleLooper = Looper.getMainLooper(),
+            writerAdmission = com.noop.ProcessWriterAdmission(),
+        ).also { linkClient = it }
+        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:50")
+        shadowOf(device).setBondState(BluetoothDevice.BOND_BONDED)
+        client.assembly.connectToDevice(device, autoConnect = false, alreadyAuthorised = true)
+        val gatt = checkNotNull(client.assembly.link.gatt)
+        val callback = shadowOf(gatt).gattCallback
+        val cccdUuid = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        val whoop5Svc = BluetoothGattService(WHOOP5_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        whoop5Svc.addCharacteristic(BluetoothGattCharacteristic(WHOOP5_CMD_WRITE_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE, 0))
+        lateinit var respChar: BluetoothGattCharacteristic
+        for (u in WHOOP5_NOTIFY_CHARS) {
+            val ch = BluetoothGattCharacteristic(u, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
+            ch.addDescriptor(BluetoothGattDescriptor(cccdUuid, 0))
+            whoop5Svc.addCharacteristic(ch)
+            if (u == SyntheticStrap.WHOOP5_RESPONSE_CHAR) respChar = ch
         }
-        val text = checkNotNull(src) { "WhoopFrameDecoder.kt not found" }
+        val hrSvc = BluetoothGattService(HEART_RATE_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        val hrChar = BluetoothGattCharacteristic(HEART_RATE_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0).apply {
+            addDescriptor(BluetoothGattDescriptor(cccdUuid, 0))
+        }
+        hrSvc.addCharacteristic(hrChar)
+        shadowOf(gatt).addDiscoverableService(whoop5Svc)
+        shadowOf(gatt).addDiscoverableService(hrSvc)
+
+        client.assembly.link.gattOps = CallbackGattOps(gatt, callback)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        callback.onMtuChanged(gatt, GATT_MTU, BluetoothGatt.GATT_SUCCESS)
+        ShadowLooper.idleMainLooper()
+        assertTrue(client.assembly.link.connectHandshakeDone)
+        assertFalse(client.assembly.commands.writeInFlight)
+        assertTrue(client.state.value.connected)
+        assertTrue(client.state.value.bonded)
+        assertTrue(client.state.value.encryptedBond)
+        assertTrue(client.state.value.linkEstablished)
+        val framesBefore = client.assembly.decoder.inboundFrames
+        val consoleBefore = client.assembly.decoder.consoleLogPacketsThisLink
+
+        // 1. Positive: enable console visibility via Test Centre Connection and deliver a CONSOLE_LOGS notification.
+        testCentre.activate(TestDomain.CONNECTION)
+        val visibleMessage = "BLE: PullStats: VisibleConsole42"
+        callback.onCharacteristicChanged(gatt, respChar, sealWhoop5ConsoleFrame(visibleMessage))
         assertTrue(
-            "onInbound must short-circuit shouldMirrorConsoleLogs behind isConsoleLog (H1)",
-            text.contains("val isConsoleLog = rawType == com.noop.protocol.PacketType.CONSOLE_LOGS.rawValue") &&
-                text.contains("val mirrorConsoleLogs = isConsoleLog && shouldMirrorConsoleLogs("),
+            "Enabled console route must emit bounded console event",
+            client.exportLogLines().any { it.contains(visibleMessage) },
         )
-        val consoleStart = text.indexOf("\"CONSOLE_LOGS\" -> {")
-        assertTrue("CONSOLE_LOGS branch must exist", consoleStart > 0)
-        val eventStart = text.indexOf("\"EVENT\" -> {", consoleStart)
-        assertTrue("EVENT branch must follow CONSOLE_LOGS", eventStart > consoleStart)
-        val consoleCode = text.substring(consoleStart, eventStart).lines()
-            .filterNot { it.trim().startsWith("//") }
-            .joinToString("\n")
+        assertEquals(framesBefore + 1, client.assembly.decoder.inboundFrames)
+
+        // 2. Negative control: disable console visibility; the identical frame shape emits zero active console text,
+        //    while a regular 0x2A37 heart-rate sensor frame still decodes and updates live HR.
+        for (d in TestDomain.values()) testCentre.deactivate(d)
+        val hiddenMessage = "BLE: PullStats: SuppressedConsole99"
+        callback.onCharacteristicChanged(gatt, respChar, sealWhoop5ConsoleFrame(hiddenMessage))
+        assertEquals(consoleBefore + 2, client.assembly.decoder.consoleLogPacketsThisLink)
         assertFalse(
-            "handleFrameTimed CONSOLE_LOGS branch must not re-scan testCentre.anyActive() (H1)",
-            consoleCode.contains("anyActive(") || consoleCode.contains("shouldMirrorConsoleLogs("),
+            "Disabled console visibility must emit no active console text",
+            client.exportLogLines().any { it.contains(hiddenMessage) },
         )
+
+        val hrFrame = byteArrayOf(0x16, 64, 0xE8.toByte(), 0x03) // 64 bpm, 1000/1024s R-R
+        callback.onCharacteristicChanged(gatt, hrChar, hrFrame)
+        assertEquals(64, client.keptHeart()?.bpm)
+        assertTrue(client.state.value.rr.isNotEmpty())
+        assertEquals(framesBefore + 3, client.assembly.decoder.inboundFrames)
     }
 }

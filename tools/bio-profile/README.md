@@ -90,7 +90,7 @@ Add to your local MCP host configuration (e.g., Claude Desktop `claude_desktop_c
       "args": [
         "/ABSOLUTE/PATH/TO/REPO/tools/bio-profile/mcp_bridge.py",
         "--db",
-        "/Users/<you>/Private/goose-bio/warehouse.sqlite"
+        "/ABSOLUTE/PATH/TO/PRIVATE/goose-bio/warehouse.sqlite"
       ]
     }
   }

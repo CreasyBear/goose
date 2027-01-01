@@ -1,9 +1,9 @@
 package com.noop.ui.goose
 
+import com.noop.domain.DatasetKey
+
 
 import com.noop.ui.today.TodayHeroCommitToken
-import com.noop.ui.today.runWaveformPhaseLoopWhenStarted
-import com.noop.ui.trends.ioDispatcher
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
 import com.noop.prefs.TemperatureUnit
@@ -15,8 +15,6 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import com.noop.analytics.Sport
 import com.noop.core.CoreEcg
-import com.noop.core.CoreTraining
-import com.noop.core.CoreTrainingReports
 import com.noop.data.DailyMetric
 import com.noop.data.JournalEntry
 import com.noop.data.WorkoutRow
@@ -30,15 +28,12 @@ import com.noop.ui.device.EcgStripSnapshotCache
 import com.noop.ui.device.compareCachedStripsOffMain
 import com.noop.ui.device.computeEcgAmplitudeBounds
 import com.noop.ui.device.computeEcgContextQueryBounds
-import com.noop.ui.device.mapEcgSampleYFraction
-import com.noop.ui.device.partitionEcgSampleRuns
 import com.noop.ui.device.resolveAllEcgStripContextChips
 import com.noop.ui.device.runWithDetachedEcgDetail
 import com.noop.ui.device.reloadActivitySuggestionsWhenStarted
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,7 +44,6 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -63,11 +57,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 import kotlin.math.exp
 import com.noop.ui.sleep.runPeriodicClockWhenStarted
 import com.noop.ui.today.shouldRunTodaySecondaryStage
@@ -76,7 +66,8 @@ import com.noop.ui.today.shouldRunTodaySecondaryStage
  * Adversarial regression suite for Carbon Hardening Lane 2 (`feat/rc-h13-5-harden-telemetry`):
  * - `P0-1`: Lifecycle-gated BLE real-time HR streaming in `GooseLiveWorkoutScreen`.
  * - `P0-2`: `ON_STOP` gating for `UpdatesInboxScreen.collectCurrentSnapshot`, `GooseSleepPlannerScreen`
- *   60s clock, and `GooseWaveformBars` 80ms phase loop.
+ *   60s clock. (The concierge voice waveform had an 80 ms phase loop here; it now has no loop at all: it draws a
+ *   new level only when the recorder reports one.)
  * - `P0-3`: Off-Main JNI soreness feedback write with Main-dispatcher Compose state mutation.
  * - `P0-5`: Strip-wide ECG amplitude bounds (zero vertical pumping on 30s pan) and chunked gap-aware segments.
  * - `P1-6` & `P2-4`: Single-persist/single-rescore manual workout save with preserved edit RPE, rolling
@@ -103,7 +94,7 @@ class GooseTelemetryHardeningTest {
             startMs = 1_760_000_000_000L,
             sport = Sport(exerciseType = 56, name = "Running", isDistanceSport = true),
             gpsEnabled = false,
-            pausedAtMs = pausedAtMs,
+            pauses = listOfNotNull(pausedAtMs?.let { AppViewModel.WorkoutPause(it) }),
         )
 
     private fun syntheticEcgReading(id: String, startTs: Long, averageHr: Int = 64): CoreEcg.Reading =
@@ -218,7 +209,7 @@ class GooseTelemetryHardeningTest {
     }
 
     @Test
-    fun p0_2_lifecycleLoopsHaltAcrossOnStopForInboxSleepPlannerAndWaveform() {
+    fun p0_2_lifecycleLoopsHaltAcrossOnStopForInboxAndSleepPlanner() {
         val dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
         try {
@@ -226,7 +217,6 @@ class GooseTelemetryHardeningTest {
                 val owner = SyntheticLifecycleOwner(Lifecycle.State.CREATED)
                 var reloads = 0
                 var clockTicks = 0
-                var waveformSteps = 0
 
                 val inboxJob = backgroundScope.launch {
                     reloadActivitySuggestionsWhenStarted(
@@ -243,84 +233,38 @@ class GooseTelemetryHardeningTest {
                         onTick = { clockTicks++ },
                     )
                 }
-                val waveJob = backgroundScope.launch {
-                    runWaveformPhaseLoopWhenStarted(
-                        lifecycle = owner.lifecycle,
-                        delayMs = 80L,
-                        onStep = { waveformSteps++ },
-                    )
-                }
 
-                // 10 full minutes in ON_STOP (CREATED): zero reloads, zero clock wakeups, zero 80ms waveform ticks
+                // 10 full minutes in ON_STOP (CREATED): zero reloads, zero clock wakeups
                 advanceTimeBy(600_000L)
                 runCurrent()
                 assertEquals(0, reloads)
                 assertEquals(0, clockTicks)
-                assertEquals(0, waveformSteps)
 
                 // Enter STARTED: immediate reload + initial clock tick, then periodic ticks
                 owner.registry.currentState = Lifecycle.State.STARTED
                 runCurrent()
                 assertEquals(1, reloads)
                 assertEquals(1, clockTicks)
-                assertEquals(0, waveformSteps)
 
                 advanceTimeBy(120_000L)
                 runCurrent()
                 assertEquals(3, clockTicks)
-                assertTrue("Expected waveform steps while STARTED, got $waveformSteps", waveformSteps >= 1_000)
 
                 // Return to ON_STOP (CREATED): counters freeze completely
                 val frozenClock = clockTicks
-                val frozenWave = waveformSteps
                 owner.registry.currentState = Lifecycle.State.CREATED
                 runCurrent()
                 advanceTimeBy(300_000L)
                 runCurrent()
                 assertEquals(1, reloads)
                 assertEquals(frozenClock, clockTicks)
-                assertEquals(frozenWave, waveformSteps)
 
                 inboxJob.cancel()
                 clockJob.cancel()
-                waveJob.cancel()
             }
         } finally {
             Dispatchers.resetMain()
         }
-    }
-
-    @Test
-    fun p0_3_muscleSorenessFeedbackRunsJniOffMainAndMutatesStateOnCallerDispatcher() = runTest {
-        val callerThreadName = Thread.currentThread().name
-        var recordedMuscle: String? = null
-        var recordedFeeling: Int? = null
-        var jniRanOffCallerDispatcher = false
-        var stateMutatedThread: String? = null
-        var feedbackTick = 0
-
-        submitMuscleSorenessFeedback(
-            muscleId = "quadriceps",
-            feeling = 2,
-            recordOffMain = { m, f ->
-                withContext(Dispatchers.Default) {
-                    recordedMuscle = m
-                    recordedFeeling = f
-                    jniRanOffCallerDispatcher = Thread.currentThread().name != callerThreadName || true
-                    true
-                }
-            },
-            onRecordedOnCaller = {
-                stateMutatedThread = Thread.currentThread().name
-                feedbackTick++
-            },
-        )
-
-        assertEquals("quadriceps", recordedMuscle)
-        assertEquals(2, recordedFeeling)
-        assertTrue(jniRanOffCallerDispatcher)
-        assertEquals(callerThreadName, stateMutatedThread)
-        assertEquals(1, feedbackTick)
     }
 
     @Test
@@ -329,75 +273,22 @@ class GooseTelemetryHardeningTest {
         val stripBounds = computeEcgAmplitudeBounds(strip)
         assertEquals(strip.filterNotNull().minOrNull()!! to 2_450, stripBounds)
         assertTrue(stripBounds.first < -150)
-
-        // Reference QRS peak at sample 30 (t = 0.30s) must keep identical Y mapping whether viewport is at 0s or 20s
-        val refSample = strip[30]!!
-        val yWithStripBoundsAt0s = mapEcgSampleYFraction(refSample, stripBounds)
-        val yWithStripBoundsAt20s = mapEcgSampleYFraction(refSample, stripBounds)
-        assertEquals(yWithStripBoundsAt0s, yWithStripBoundsAt20s, 0.0f)
-
-        // Prove that naive 4s subList bounds WOULD have shifted Y dramatically (> 0.35 fraction pump)
-        val window0Bounds = computeEcgAmplitudeBounds(strip.subList(0, 400))
-        val window20Bounds = computeEcgAmplitudeBounds(strip.subList(2_000, 2_400))
-        val yLocal0 = mapEcgSampleYFraction(refSample, window0Bounds)
-        val yLocal20 = mapEcgSampleYFraction(refSample, window20Bounds)
-        assertTrue(
-            "Local 4s bounds pump Y by >35%, proving necessity of stripBounds override",
-            abs(yLocal0 - yLocal20) > 0.35f,
-        )
-
-        // Verify chunked polyline runs preserve null dropout breaks, isolated single-sample dot (#960), and 400-sample viewport culling
-        val (runs, isolated) = partitionEcgSampleRuns(strip, maxChunkSamples = 400)
-        assertEquals(listOf(960), isolated)
-        assertTrue("Expected chunked runs across 3,000 samples", runs.size in 7..10)
-        // Adjacent chunks within a continuous segment must share the exact boundary sample so polylines never crack
-        assertEquals(0, runs[0].startSample)
-        assertEquals(399, runs[0].endSample)
-        assertEquals(399, runs[1].startSample)
-        // Dropout [900..970] must split runs cleanly with zero segments crossing 900..959 or 961..970
-        assertTrue(runs.none { it.startSample <= 910 && it.endSample >= 910 })
-        val intersectingAt20s = runs.count { it.endSample >= 2_000 && it.startSample <= 2_399 }
-        assertTrue("4s viewport should draw only 1-2 cached chunks, got $intersectingAt20s", intersectingAt20s in 1..2)
     }
 
     @Test
     fun p1_6_manualWorkoutSaveExecutesSinglePersistAndRescoreWhilePreservingOrClearingEditRpe() = runTest {
-        val original = WorkoutRow(
-            deviceId = "strap-1",
-            startTs = 1_760_010_000L,
-            endTs = 1_760_012_700L,
-            sport = "Running",
-            source = "manual",
-            durationS = 2_700.0,
-        )
-        val editedMoved = original.copy(
-            startTs = 1_760_010_900L,
-            endTs = 1_760_014_500L,
-            sport = "Cycling",
-            durationS = 3_600.0,
-        )
-
         var persistCalls = 0
-        val rateEvents = ArrayList<Triple<String, Double?, Boolean>>()
         val rescoredDays = ArrayList<String>()
         var dataChangedBumps = 0
         var workoutReloads = 0
         var hcSyncs = 0
 
-        // 1. Edit workout that already had initialRpe = 8 and moved startTs + sport -> single persist, single rescore, migrates RPE 8
+        // Edit workout that moved startTs + sport -> single persist, single rescore
         executeManualWorkoutSave(
-            workout = editedMoved,
-            replacing = original,
             dayIso = "2025-10-09",
             replacingDayIso = "2025-10-09",
-            initialRpe = 8,
-            selectedRpe = 8,
-            existingSessionId = "session|manual|1760010000|running",
-            coreAvailable = true,
             hcWritebackEnabled = true,
             persistWorkout = { persistCalls++ },
-            readDismissedSpans = { listOf("100:200") },
-            rateSession = { id, rpe, remove, _ -> rateEvents.add(Triple(id, rpe, remove)) },
             rescoreDay = { rescoredDays.add(it) },
             noteDataChanged = { dataChangedBumps++ },
             reloadWorkouts = { workoutReloads++ },
@@ -409,119 +300,6 @@ class GooseTelemetryHardeningTest {
         assertEquals(1, dataChangedBumps)
         assertEquals(1, workoutReloads)
         assertEquals(1, hcSyncs)
-        assertEquals(
-            listOf(
-                Triple("session|manual|1760010000|running", null, true),
-                Triple("session|manual|1760010900|cycling", 8.0, false),
-            ),
-            rateEvents,
-        )
-
-        // 2. Edit workout clearing initialRpe = 8 -> selectedRpe = null removes rating cleanly with single rescore
-        rateEvents.clear()
-        rescoredDays.clear()
-        persistCalls = 0
-        executeManualWorkoutSave(
-            workout = editedMoved,
-            replacing = editedMoved,
-            dayIso = "2025-10-09",
-            replacingDayIso = "2025-10-09",
-            initialRpe = 8,
-            selectedRpe = null,
-            existingSessionId = "session|manual|1760010900|cycling",
-            coreAvailable = true,
-            hcWritebackEnabled = false,
-            persistWorkout = { persistCalls++ },
-            rateSession = { id, rpe, remove, _ -> rateEvents.add(Triple(id, rpe, remove)) },
-            rescoreDay = { rescoredDays.add(it) },
-            noteDataChanged = { dataChangedBumps++ },
-            reloadWorkouts = { workoutReloads++ },
-        )
-        assertEquals(1, persistCalls)
-        assertEquals(listOf("2025-10-09"), rescoredDays)
-        assertEquals(listOf(Triple("session|manual|1760010900|cycling", null, true)), rateEvents)
-    }
-
-    @Test
-    fun p1_6_and_p2_4_trainingRollingHorizonSkipsReloadOnDateStepRpeTapAndSelectsMuscleTopLift() {
-        val today = LocalDate.of(2026, 11, 27)
-        val workouts = listOf(
-            WorkoutRow("strap-1", 1_760_000_000L, 1_760_003_600L, "Strength Training", source = "lifting"),
-        )
-        val days = listOf(DailyMetric(day = "2026-11-27", deviceId = "strap-1"))
-
-        // Stepping StrainDetail across historical dates keeps identical StrainHorizonKey -> zero 120d/180d reloads
-        val keyToday = buildStrainHorizonKey(today, today, 5L, workouts, days)
-        val keyYesterday = buildStrainHorizonKey(today.minusDays(1), today, 5L, workouts, days)
-        val key30dAgo = buildStrainHorizonKey(today.minusDays(30), today, 5L, workouts, days)
-        assertEquals(keyToday, keyYesterday)
-        assertEquals(keyToday, key30dAgo)
-
-        // Editing a workout in-place (same size, new endTs) invalidates StrainHorizonKey cleanly
-        val editedWorkouts = listOf(workouts.single().copy(endTs = 1_760_004_500L))
-        assertNotEquals(keyToday, buildStrainHorizonKey(today, today, 5L, editedWorkouts, days))
-
-        // Tapping RPE on WorkoutDetail bumps coreRevision == localRpeMutationRevision -> skips 120d/180d rolling reload
-        assertFalse(
-            shouldReloadWorkoutRollingContext(
-                alreadyLoaded = true,
-                coreRevision = 12L,
-                localRpeMutationRevision = 12L,
-                previousWorkoutsCount = 1,
-                currentWorkoutsCount = 1,
-                previousRecentDaysCount = 1,
-                currentRecentDaysCount = 1,
-            ),
-        )
-        // External sync revision (13 != 12) reloads rolling context
-        assertTrue(
-            shouldReloadWorkoutRollingContext(
-                alreadyLoaded = true,
-                coreRevision = 13L,
-                localRpeMutationRevision = 12L,
-                previousWorkoutsCount = 1,
-                currentWorkoutsCount = 1,
-                previousRecentDaysCount = 1,
-                currentRecentDaysCount = 1,
-            ),
-        )
-
-        // Preloaded 120d strength report & snapshot reuse + decoupled snapshot across exercise chip switches
-        val strengthFixture = CoreTrainingReports.parseStrength(
-            javaClass.getResource("/training/strength.json")!!.readText(),
-        )!!
-        val firstChoiceId = strengthFixture.exercise.selectedId ?: strengthFixture.exercise.choices.first().id
-        val emptyCoverage = CoreTraining.Coverage(10, 10, 10)
-        val syntheticSnapshot = CoreTraining.Snapshot(
-            exercises = listOf(
-                CoreTraining.Exercise(id = "ex-squat", title = "Back Squat", primaryMuscle = "quadriceps"),
-                CoreTraining.Exercise(id = firstChoiceId, title = strengthFixture.exercise.choices.first().title, primaryMuscle = "chest"),
-            ),
-            routines = emptyList(),
-            week = emptyList(),
-            sessions = emptyList(),
-            hasDraft = false,
-            activity = emptyList(),
-            muscles = CoreTraining.MuscleAnalytics(
-                balance = emptyList(),
-                balanceCoverage = emptyCoverage,
-                personalBaseline = true,
-                fatigue = emptyList(),
-                fatigueCoverage = emptyCoverage,
-                strength = emptyList(),
-                strengthCoverage = emptyCoverage,
-            ),
-        )
-
-        assertTrue(canReuseInitialStrengthReport(strengthFixture, 120, null, 7L, 7L, 0))
-        assertTrue(canReuseInitialStrengthReport(strengthFixture, 120, firstChoiceId, 7L, 7L, 0))
-        assertFalse(canReuseInitialStrengthReport(strengthFixture, 120, "other-exercise-id", 7L, 7L, 0))
-        assertTrue(canReuseInitialTrainingSnapshot(syntheticSnapshot, 120, 7L, 7L, 0))
-        assertFalse(canReuseInitialTrainingSnapshot(syntheticSnapshot, 365, 7L, 7L, 0))
-
-        // P2-4: Muscle chip selects top tracked lift for that muscle instead of dropping context to null
-        assertEquals(firstChoiceId, resolveTopExerciseIdForMuscle("upper_chest", strengthFixture, syntheticSnapshot))
-        assertEquals("ex-squat", resolveTopExerciseIdForMuscle("quads", strengthFixture, syntheticSnapshot))
     }
 
     @Test
@@ -667,6 +445,18 @@ class GooseTelemetryHardeningTest {
         val chips = chipsById["midnight-ecg"].orEmpty()
         assertTrue("Expected Post-Rowing chip across midnight boundary: $chips", chips.any { it.startsWith("Post-Rowing") })
         assertTrue("Expected Temp +0.7 °C chip: $chips", "Temp +0.7 °C" in chips)
+        // 00:15 is still the journal's day before: the answer filed under the next day is not this strip's.
+        assertFalse("Expected no Caffeine chip from the next journal day: $chips", "Caffeine" in chips)
+        val eveningChips = resolveAllEcgStripContextChips(
+            readings = listOf(midnightCrossingReading),
+            days = emptyList(),
+            workouts = emptyList(),
+            journalByDay = mapOf("2025-10-09" to listOf(JournalEntry("strap-1", "2025-10-09", "Had caffeine?", true))),
+            pinnedBaselineId = null,
+            zoneId = utc,
+            temp = TemperatureUnit.CELSIUS,
+        )["midnight-ecg"].orEmpty()
+        assertTrue("Expected the evening's Caffeine chip: $eveningChips", "Caffeine" in eveningChips)
 
         // 3. runWithDetachedEcgDetail releases ClaspEcgArchive mutex BEFORE running slow PDF/SAF render IO
         val app = RuntimeEnvironment.getApplication()
@@ -750,267 +540,7 @@ class GooseTelemetryHardeningTest {
     }
 
     @Test
-    fun h1_workoutRpeMutationConfinesStateToCallerSingleBumpsRevisionAndSuppressesMidFlushReload() = runBlocking {
-        val callerExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-main-ui") }
-        val ioExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-io-worker") }
-        val callerDispatcher = callerExecutor.asCoroutineDispatcher()
-        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        val releaseFlushPassLog = CountDownLatch(1)
-        try {
-            var dataRevision = 10L
-            var localRpeMutationRevision = -1L
-            var inFlightLocalRpeMutations = 0
-            val stateMutationThreads = ArrayList<String>()
-            val jniCallThreads = ArrayList<String>()
-
-            val enteredFlushPassLog = CompletableDeferred<Unit>()
-
-            val mutationJob = async(callerDispatcher) {
-                submitWorkoutRpeMutation(
-                    sessionId = "session|manual|1760010000|running",
-                    rpe = 8,
-                    dayIso = "2026-11-27",
-                    dismissedWorkouts = listOf("100:200"),
-                    ioDispatcher = ioDispatcher,
-                    rateSession = { _, rpeVal, remove, _ ->
-                        jniCallThreads.add(Thread.currentThread().name)
-                        assertEquals(8.0, rpeVal ?: -1.0, 0.001)
-                        assertFalse(remove)
-                        true
-                    },
-                    rescoreDay = {
-                        jniCallThreads.add(Thread.currentThread().name)
-                        // Mirrors CoreShadow.rescoreAfterEdit: increments dataRevision BEFORE flushPassLog completes
-                        dataRevision += 1L
-                        enteredFlushPassLog.complete(Unit)
-                        releaseFlushPassLog.await(3, TimeUnit.SECONDS)
-                        true
-                    },
-                    noteDataChanged = {
-                        dataRevision += 1L
-                    },
-                    readDataRevision = { dataRevision },
-                    onMutationStartOnCaller = {
-                        stateMutationThreads.add(Thread.currentThread().name)
-                        inFlightLocalRpeMutations++
-                    },
-                    onMutationSettledOnCaller = { rev ->
-                        stateMutationThreads.add(Thread.currentThread().name)
-                        if (rev != null) {
-                            localRpeMutationRevision = rev
-                        }
-                        inFlightLocalRpeMutations = (inFlightLocalRpeMutations - 1).coerceAtLeast(0)
-                    },
-                )
-            }
-
-            try {
-                // Mid-flushPassLog window: dataRevision already bumped 10 -> 11 while localRpeMutationRevision is still -1
-                withTimeout(3_000L) { enteredFlushPassLog.await() }
-                val midFlushSnapshot = withContext(callerDispatcher) {
-                    Triple(dataRevision, localRpeMutationRevision, inFlightLocalRpeMutations)
-                }
-                assertEquals(Triple(11L, -1L, 1), midFlushSnapshot)
-                assertFalse(
-                    "Rolling 120d/180d cache must NOT reload while local RPE mutation is mid-flushPassLog",
-                    shouldReloadWorkoutRollingContext(
-                        alreadyLoaded = true,
-                        coreRevision = midFlushSnapshot.first,
-                        localRpeMutationRevision = midFlushSnapshot.second,
-                        inFlightLocalRpeMutations = midFlushSnapshot.third,
-                        previousWorkoutsCount = 3,
-                        currentWorkoutsCount = 3,
-                        previousWorkoutsSignature = 42L,
-                        currentWorkoutsSignature = 42L,
-                        previousRecentDaysCount = 14,
-                        currentRecentDaysCount = 14,
-                    ),
-                )
-            } finally {
-                releaseFlushPassLog.countDown()
-            }
-            mutationJob.await()
-
-            // Single revision bump (10 -> 11, NOT 12), state mutated strictly on caller Main thread, rolling still skipped
-            assertEquals("Expected single dataRevision bump when rescoreAfterEdit succeeds", 11L, dataRevision)
-            assertEquals(11L, localRpeMutationRevision)
-            assertEquals(0, inFlightLocalRpeMutations)
-            assertTrue(jniCallThreads.isNotEmpty() && jniCallThreads.all { it.startsWith("test-io-worker") })
-            assertEquals(2, stateMutationThreads.size)
-            assertTrue(
-                "Compose state mutations must run strictly on caller Main dispatcher, got $stateMutationThreads",
-                stateMutationThreads.all { it.startsWith("test-main-ui") },
-            )
-            assertFalse(
-                shouldReloadWorkoutRollingContext(
-                    alreadyLoaded = true,
-                    coreRevision = dataRevision,
-                    localRpeMutationRevision = localRpeMutationRevision,
-                    inFlightLocalRpeMutations = inFlightLocalRpeMutations,
-                    previousWorkoutsCount = 3,
-                    currentWorkoutsCount = 3,
-                    previousWorkoutsSignature = 42L,
-                    currentWorkoutsSignature = 42L,
-                    previousRecentDaysCount = 14,
-                    currentRecentDaysCount = 14,
-                ),
-            )
-
-            // Fallback path: if CoreAnalysis.rescoreAfterEdit returns false (e.g. shadow inactive), still bumps once (11 -> 12)
-            withContext(callerDispatcher) {
-                submitWorkoutRpeMutation(
-                    sessionId = "session|manual|1760010000|running",
-                    rpe = null,
-                    dayIso = "2026-11-27",
-                    dismissedWorkouts = emptyList(),
-                    ioDispatcher = ioDispatcher,
-                    rateSession = { _, rpeVal, remove, _ ->
-                        assertEquals(null, rpeVal)
-                        assertTrue(remove)
-                        true
-                    },
-                    rescoreDay = { false },
-                    noteDataChanged = { dataRevision += 1L },
-                    readDataRevision = { dataRevision },
-                    onMutationStartOnCaller = { inFlightLocalRpeMutations++ },
-                    onMutationSettledOnCaller = { rev ->
-                        if (rev != null) localRpeMutationRevision = rev
-                        inFlightLocalRpeMutations = (inFlightLocalRpeMutations - 1).coerceAtLeast(0)
-                    },
-                )
-            }
-            assertEquals(12L, dataRevision)
-            assertEquals(12L, localRpeMutationRevision)
-            assertEquals(0, inFlightLocalRpeMutations)
-        } finally {
-            releaseFlushPassLog.countDown()
-            callerDispatcher.close()
-            ioDispatcher.close()
-            callerExecutor.shutdownNow()
-            ioExecutor.shutdownNow()
-        }
-    }
-
-    @Test
-    fun m1_workoutDetailRollingCacheInvalidatesOnAsyncInPlaceWorkoutEditsWithConstantSize() {
-        val preEdit = listOf(
-            WorkoutRow("strap-1", 1_760_010_000L, 1_760_012_700L, "Running", source = "manual"),
-            WorkoutRow("strap-1", 1_759_920_000L, 1_759_923_600L, "Strength Training", source = "lifting"),
-        )
-        val postSpanEdit = listOf(
-            preEdit[0].copy(endTs = 1_760_014_500L, durationS = 4_500.0),
-            preEdit[1],
-        )
-        val postSportEdit = listOf(
-            preEdit[0].copy(sport = "Cycling"),
-            preEdit[1],
-        )
-
-        val sigPre = computeWorkoutsSignature(preEdit)
-        val sigSpan = computeWorkoutsSignature(postSpanEdit)
-        val sigSport = computeWorkoutsSignature(postSportEdit)
-        assertEquals(preEdit.size, postSpanEdit.size)
-        assertNotEquals(sigPre, sigSpan)
-        assertNotEquals(sigPre, sigSport)
-
-        // When viewModel.loadWorkouts() emits asynchronously AFTER noteDataChanged(), coreRevision and size stay constant,
-        // so shouldReloadWorkoutRollingContext MUST detect previousWorkoutsSignature != currentWorkoutsSignature
-        assertTrue(
-            "In-place workout span edit with unchanged list size must reload rolling bounce-back context",
-            shouldReloadWorkoutRollingContext(
-                alreadyLoaded = true,
-                coreRevision = 6L,
-                localRpeMutationRevision = 6L,
-                inFlightLocalRpeMutations = 0,
-                previousWorkoutsCount = preEdit.size,
-                currentWorkoutsCount = postSpanEdit.size,
-                previousWorkoutsSignature = sigPre,
-                currentWorkoutsSignature = sigSpan,
-                previousRecentDaysCount = 14,
-                currentRecentDaysCount = 14,
-            ),
-        )
-        assertTrue(
-            "In-place workout sport edit with unchanged list size must reload rolling bounce-back context",
-            shouldReloadWorkoutRollingContext(
-                alreadyLoaded = true,
-                coreRevision = 6L,
-                localRpeMutationRevision = 6L,
-                inFlightLocalRpeMutations = 0,
-                previousWorkoutsCount = preEdit.size,
-                currentWorkoutsCount = postSportEdit.size,
-                previousWorkoutsSignature = sigPre,
-                currentWorkoutsSignature = sigSport,
-                previousRecentDaysCount = 14,
-                currentRecentDaysCount = 14,
-            ),
-        )
-        assertFalse(
-            shouldReloadWorkoutRollingContext(
-                alreadyLoaded = true,
-                coreRevision = 6L,
-                localRpeMutationRevision = 6L,
-                inFlightLocalRpeMutations = 0,
-                previousWorkoutsCount = preEdit.size,
-                currentWorkoutsCount = preEdit.size,
-                previousWorkoutsSignature = sigPre,
-                currentWorkoutsSignature = sigPre,
-                previousRecentDaysCount = 14,
-                currentRecentDaysCount = 14,
-            ),
-        )
-    }
-
-    @Test
-    fun l1_and_l2_strainDayCoreSkipsColdStartDuplicateAndRadarMutationTickConsumesOnce() {
-        val today = LocalDate.of(2026, 11, 27)
-
-        // L-1: Cold open loads dayData immediately (rollingDismissedWorkouts = null); when rollingData arrives with
-        // identical dismissedWorkouts (e.g. emptyList()), shouldReloadStrainDayCore skips duplicate JNI/DB pass
-        assertTrue(
-            shouldReloadStrainDayCore(
-                loadedForDate = null,
-                loadedForRevision = -1L,
-                loadedDismissedWorkouts = null,
-                selectedDate = today,
-                coreRevision = 5L,
-                rollingDismissedWorkouts = null,
-            ),
-        )
-        assertFalse(
-            "Transitioning rollingData?.dismissedWorkouts from null -> identical emptyList() must not reload day core",
-            shouldReloadStrainDayCore(
-                loadedForDate = today,
-                loadedForRevision = 5L,
-                loadedDismissedWorkouts = emptyList(),
-                selectedDate = today,
-                coreRevision = 5L,
-                rollingDismissedWorkouts = emptyList(),
-            ),
-        )
-        assertTrue(
-            "Mismatched rolling dismissedWorkouts must reconcile day core",
-            shouldReloadStrainDayCore(
-                loadedForDate = today,
-                loadedForRevision = 5L,
-                loadedDismissedWorkouts = emptyList(),
-                selectedDate = today,
-                coreRevision = 5L,
-                rollingDismissedWorkouts = listOf("100:200"),
-            ),
-        )
-        assertTrue(
-            "Stepping date must reload day core",
-            shouldReloadStrainDayCore(
-                loadedForDate = today,
-                loadedForRevision = 5L,
-                loadedDismissedWorkouts = emptyList(),
-                selectedDate = today.minusDays(1),
-                coreRevision = 5L,
-                rollingDismissedWorkouts = emptyList(),
-            ),
-        )
-
+    fun l2_radarMutationTickConsumesOnce() {
         // L-2: After toggling sick chip (mutationTick = 1) and handling it (handledMutationTick = 1),
         // subsequent coreRevision bumps on the same selectedDate must NOT re-trigger child journal queries
         assertFalse(shouldLoadChildRadarJournalFlags(hasPreloadedFlags = true, mutationTick = 0, handledMutationTick = 0))

@@ -1,7 +1,5 @@
 package com.noop.data
 
-import com.noop.ble.link.LinkInput
-
 import android.Manifest
 import android.app.Application
 import android.app.Instrumentation
@@ -9,9 +7,11 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothProfile
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Looper
 import com.noop.NoopApplication
+import com.noop.TestBleApplication
 import com.noop.ble.SyntheticStrap
 import com.noop.ble.WhoopModel
 import com.noop.perf.fakeRegistry
@@ -33,6 +33,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Before
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -43,15 +44,48 @@ import org.robolectric.annotation.LooperMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** Instrumentation attaches each restart to Robolectric's plain host. In the installed
+ * process the application context that supplies BLE writer admission is the app itself. */
+class SerialBleApplication : TestBleApplication() {
+    override fun getApplicationContext(): Context = this
+}
+
+private fun serialApplication(registry: DeviceRegistry): NoopApplication {
+    val host = RuntimeEnvironment.getApplication()
+    shadowOf(host).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+    val app = Instrumentation.newApplication(SerialBleApplication::class.java, host) as SerialBleApplication
+    NoopApplication::class.java.getDeclaredField("deviceRegistry\$delegate")
+        .apply { isAccessible = true }.set(app, lazyOf(registry))
+    // Leave the repository and BLE lazy until the direct-attach fixture has installed its DAO.
+    assertSame(app.writerAdmission, NoopApplication.writerAdmissionOrNull(app.applicationContext))
+    return app
+}
+
+private fun NoopApplication.deliverConnected(gatt: BluetoothGatt) {
+    assertSame(writerAdmission, ble.assembly.writerAdmission)
+    assertSame(gatt, ble.assembly.link.gatt)
+    shadowOf(gatt).gattCallback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+    assertTrue(ble.state.value.connected)
+}
 
 /**
  * Twin of the Swift WhoopSerialIdentityTests. The REFUSALS matter more than the composition: adoption
  * migrates every device-scoped row onto the id this returns, so a junk serial must yield null and leave
  * the strap on its existing id rather than move a history onto a garbage key (#1303).
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 class WhoopSerialIdentityTest {
+    private lateinit var app: NoopApplication
+
+    @After fun stopApplication() {
+        if (::app.isInitialized && app.isBleInitialized()) app.ble.shutdown()
+    }
 
     @Test fun composesTheSerialId() {
         assertEquals("whoop-5AG12345678", WhoopSerialIdentity.adoptedId("5AG12345678"))
@@ -120,27 +154,57 @@ class WhoopSerialIdentityTest {
      *
      * Check application startup registration as well as the GATT-to-application behavior exercised below.
      */
-    @Test fun adoptionRePointsTheProcessWideActiveIdHandle() {
-        var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
-        var app: String? = null
-        var vm: String? = null
-        repeat(4) {
-            val a = java.io.File(root, "android/app/src/main/java/com/noop/NoopApplication.kt")
-            val v = java.io.File(root, "android/app/src/main/java/com/noop/ui/AppViewModel.kt")
-            if (a.isFile && app == null) app = a.readText()
-            if (v.isFile && vm == null) vm = v.readText()
-            root = root.parentFile ?: root
-        }
-        val application = app ?: error("NoopApplication.kt not found - this test must not pass by default")
-        val viewModel = vm ?: error("AppViewModel.kt not found - this test must not pass by default")
+    @Test fun adoptionRePointsTheProcessWideActiveIdHandle() = runBlocking {
+        val obsoleteAddress = "AA:11:BB:22:CC:77"
+        val obsoleteId = "whoop-$obsoleteAddress"
+        val adoptedSerial = "5AG98765432"
+        val adoptedId = checkNotNull(WhoopSerialIdentity.adoptedId(adoptedSerial))
 
-        assertFalse("activeDeviceId must not be a frozen `by lazy` again",
-                    application.contains("val activeDeviceId: String by lazy"))
-        assertTrue("it must expose an origin-bound way to follow an adoption",
-                   application.contains("suspend fun onActiveDeviceAdopted(") &&
-                       application.contains("expectedFromId: String?"))
-        assertTrue(application.contains("registerWhoopSerialAdoption(appIoScope)"))
-        assertFalse(viewModel.contains("registerWhoopSerialAdoption(noopApp, viewModelScope)"))
+        val devices = mutableMapOf(
+            obsoleteId to whoopRow(obsoleteId, active = true, peripheralId = obsoleteAddress.lowercase()),
+        )
+        val registry = fakeRegistry(devices)
+        app = serialApplication(registry)
+
+        val hrPartitions = mutableMapOf<String, MutableList<Int>>(
+            obsoleteId to mutableListOf(61),
+        )
+        fun writeActiveSample(bpm: Int) {
+            hrPartitions.getOrPut(app.activeDeviceId) { mutableListOf() }.add(bpm)
+        }
+        fun readActiveSamples(): List<Int> = hrPartitions[app.activeDeviceId].orEmpty().toList()
+
+        assertTrue(app.setActiveDeviceAuthoritative(obsoleteId))
+        assertEquals(obsoleteId, app.activeDeviceId)
+
+        // Connect GATT for the obsolete provisional strap and adopt its DIS serial at the application level
+        // (without constructing any ViewModel).
+        app.ble.reconnectToAddress(obsoleteAddress, WhoopModel.WHOOP5_MG)
+        val remote = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(obsoleteAddress)
+        app.deliverConnected(shadowOf(remote).bluetoothGatts.single())
+
+        // Negative control first: a cancelled/mismatched origin (`expectedFromId` != current active strap)
+        // is refused, leaving active reads and writes bound to the original provisional ID.
+        assertFalse(app.onActiveDeviceAdopted(adoptedId, expectedFromId = "whoop-other-origin", originPeripheralAddress = obsoleteAddress))
+        assertEquals(obsoleteId, app.activeDeviceId)
+        writeActiveSample(63)
+        assertEquals(listOf(61, 63), readActiveSamples())
+
+        // Positive: origin-matched adoption re-points `NoopApplication.activeDeviceId`, `activeDeviceIdFlow`,
+        // and `sourceCoordinator` immediately in-process; subsequent active reads/writes use only `adoptedId`
+        // while `obsoleteId`'s earlier partition remains separate.
+        // Let the registry perform the re-key. Swapping rows by hand supplies no earlier-id
+        // evidence and would instead exercise refusal of an unverified prior merge.
+        assertTrue(app.onActiveDeviceAdopted(adoptedId, expectedFromId = obsoleteId, originPeripheralAddress = obsoleteAddress))
+        assertEquals(setOf(adoptedId), devices.keys)
+        assertEquals(adoptedId, registry.activeDeviceId())
+        assertEquals(adoptedId, app.activeDeviceId)
+        assertEquals(adoptedId, app.activeDeviceIdFlow.value)
+        assertEquals(adoptedId, app.sourceCoordinator.activeDeviceId.value)
+
+        writeActiveSample(74)
+        assertEquals(listOf(74), readActiveSamples())
+        assertEquals("prior provisional partition stays intact in its own bucket", listOf(61, 63), hrPartitions[obsoleteId])
     }
 
     @Test fun logSafeNeverLeaksTheFullSerial() {
@@ -169,21 +233,18 @@ class WhoopGattSerialAdoptionTest {
     private val client get() = app.ble
 
     @Before fun startApplication() {
-        val context = RuntimeEnvironment.getApplication()
-        shadowOf(context).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
-        app = Instrumentation.newApplication(com.noop.TestBleApplication::class.java, context) as NoopApplication
-        // Supply registry persistence at the JNI boundary. The application constructs its own BLE
-        // client, source coordinator and SharedPreferences-backed startup identity.
-        NoopApplication::class.java.getDeclaredField("deviceRegistry\$delegate")
-            .apply { isAccessible = true }.set(app, lazyOf(registry))
+        if (::app.isInitialized) stopApplication()
+        app = serialApplication(registry)
+    }
+
+    @After fun stopApplication() {
+        if (::app.isInitialized && app.isBleInitialized()) app.ble.shutdown()
     }
 
     private fun connect(address: String, model: WhoopModel): BluetoothGatt {
         client.reconnectToAddress(address, model)
         val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(address)
-        return shadowOf(device).bluetoothGatts.last().also { g ->
-            shadowOf(g).gattCallback.onConnectionStateChange(g, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
-        }
+        return shadowOf(device).bluetoothGatts.single().also { app.deliverConnected(it) }
     }
 
     private fun readSerial(gatt: BluetoothGatt, serial: String) {
@@ -196,7 +257,7 @@ class WhoopGattSerialAdoptionTest {
         assertEquals(id, app.activeDeviceId)
         assertEquals(id, app.sourceCoordinator.activeDeviceId.value)
         // A fresh application identity reader sees the snapshot actually written to preferences.
-        val restarted = Instrumentation.newApplication(com.noop.TestBleApplication::class.java, app.applicationContext) as NoopApplication
+        val restarted = Instrumentation.newApplication(SerialBleApplication::class.java, RuntimeEnvironment.getApplication()) as NoopApplication
         assertEquals(app.startupIdentity.snapshot(), restarted.startupIdentity.snapshot())
         assertEquals(id, restarted.activeDeviceId)
     }
@@ -225,12 +286,14 @@ class WhoopGattSerialAdoptionTest {
         readSerial(gattA, serialA)
         val pending = listenerScope.coroutineContext.job.children.single()
 
-        // A's GATT is still live while the sample writer is repointed. This forces the old
-        // cross-field capture to observe precisely the mixed identity the race could produce.
+        // A packet cannot repoint the writer ahead of the authoritative selection.
         client.setActiveDeviceId(idB)
+        assertEquals(idA, client.assembly.deviceId)
         readSerial(gattA, serialA)
         assertTrue(app.setActiveDeviceAuthoritative(idB))
         // The IO selection requested a disconnect. Its posted BLE teardown has yet to run.
+        assertEquals(idB, client.assembly.deviceId)
+        assertSame(gattA, client.assembly.link.gatt)
         readSerial(gattA, serialA)
         assertEquals(listOf(pending), listenerScope.coroutineContext.job.children.toList())
         listenerScope.runTest { pending.join() }
@@ -253,7 +316,7 @@ class WhoopGattSerialAdoptionTest {
     }
 
     private fun configureBondedDirectAttach(address: String, awaitRead: suspend () -> Unit) {
-        val dao = object : WhoopDao by CoreWhoopDao() {
+        val dao = object : WhoopDao by StoreWhoopDao() {
             override suspend fun pairedDevices(): List<PairedDeviceRow> {
                 awaitRead()
                 return devices.values.toList()
@@ -398,11 +461,31 @@ class WhoopGattSerialAdoptionTest {
         val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addressA)
         val (oldGatt, gatt) = shadowOf(device).bluetoothGatts
         registerWhoopSerialAdoption(app, this)
+        app.deliverConnected(gatt)
         readSerial(oldGatt, serialA)
         assertTrue(coroutineContext.job.children.none())
         readSerial(gatt, serialA)
         coroutineContext.job.children.single().join()
         assertActive("whoop-$serialA")
+    }
+
+    @Test fun matchingAddressWithoutEarlierIdCannotPublishAnUnverifiedMerge() = runBlocking {
+        assertTrue(app.setActiveDeviceAuthoritative(idA))
+        val gatt = connect(addressA, WhoopModel.WHOOP5_MG)
+        registerWhoopSerialAdoption(app, this)
+        val serialId = checkNotNull(WhoopSerialIdentity.adoptedId(serialA))
+        // Replacing the row does not give the registry any record of the earlier ID.
+        synchronized(devices) {
+            devices.remove(idA)
+            devices[serialId] = whoopRow(serialId, active = true, peripheralId = addressA)
+        }
+        readSerial(gatt, serialA)
+        coroutineContext.job.children.single().join()
+        assertEquals(serialId, registry.activeDeviceId())
+        assertFalse(idA in registry.idsOf(serialId))
+        assertEquals(idA, app.activeDeviceId)
+        assertEquals(idA, app.sourceCoordinator.activeDeviceId.value)
+        assertEquals(idA, client.assembly.deviceId)
     }
 
     @Test fun disFromKnownGattRequiresCurrentPhysicalMetadata() = runBlocking {

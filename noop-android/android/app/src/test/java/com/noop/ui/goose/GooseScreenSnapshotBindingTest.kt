@@ -1,12 +1,14 @@
 package com.noop.ui.goose
 
+import com.noop.ui.presenter.canCacheBiohackLoad
+import com.noop.ui.presenter.loadSnapshot
+import com.noop.ui.presenter.rememberGooseSnapshot
 
-import com.noop.ui.GooseScreenSnapshotCache
-import com.noop.ui.GooseSnapshotKeyInputs
-import com.noop.ui.GooseSnapshotKeys
-import com.noop.ui.canCacheBiohackLoad
-import com.noop.ui.loadSnapshot
-import com.noop.ui.rememberGooseSnapshot
+import com.noop.data.GooseScreenSnapshotCache
+import com.noop.data.GooseSnapshotKeyInputs
+import com.noop.data.GooseSnapshotKeys
+
+
 import com.noop.ui.trends.approxBytes
 import android.app.Application
 import androidx.compose.runtime.AbstractApplier

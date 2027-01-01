@@ -32,11 +32,11 @@ import Foundation
 /// dedup high-water (a re-served record is itself evidence the ring re-sent it). Every line carries
 /// its own `utc`/`iso`, and the offline reframer collapses duplicates by `(tag, ring-time)`, so a
 /// concatenation reads exactly like the longer single capture it stands in for.
-public enum OuraSidecarGenerations {
+package enum OuraSidecarGenerations {
 
     /// Bundle entry name for a sidecar kind — the ring id is dropped, because bundle redaction scrubs
     /// file CONTENT and never file NAMES.
-    public static func entryName(kind: String) -> String { "oura-\(kind).jsonl" }
+    package static func entryName(kind: String) -> String { "oura-\(kind).jsonl" }
 
     /// Classify a diagnostics filename as `(kind, generation)`, or nil when it is not one of `kinds`.
     ///
@@ -48,7 +48,7 @@ public enum OuraSidecarGenerations {
     /// Rejects anything that is not exactly the ring's shape: no suffix at all beyond `.jsonl`, or a
     /// dot followed by digits only. `oura-raw.txt`, `oura-raw-<id>.jsonl.bak` and a bare
     /// `oura-raw.jsonl` (no ring id) are all nil.
-    public static func classify(filename: String, kinds: [String]) -> (kind: String, generation: Int)? {
+    package static func classify(filename: String, kinds: [String]) -> (kind: String, generation: Int)? {
         for kind in kinds where filename.hasPrefix("oura-\(kind)-") {
             guard let range = filename.range(of: ".jsonl") else { continue }
             let tail = filename[range.upperBound...]      // "" for the live file, ".3" for a generation
@@ -62,12 +62,12 @@ public enum OuraSidecarGenerations {
     }
 
     /// One bundle entry and the files that make it up, already in concatenation order.
-    public struct Plan: Equatable {
+    package struct Plan: Equatable {
         /// Normalized bundle entry name, e.g. `oura-raw.jsonl`.
-        public let entryName: String
+        package let entryName: String
         /// Filenames to concatenate, **OLDEST → NEWEST**. Never empty.
-        public let files: [String]
-        public init(entryName: String, files: [String]) {
+        package let files: [String]
+        package init(entryName: String, files: [String]) {
             self.entryName = entryName
             self.files = files
         }
@@ -90,7 +90,7 @@ public enum OuraSidecarGenerations {
     /// kind) break on the filename so the bundle listing stays stable.
     ///
     /// Returns one `Plan` per kind, in `kinds` order, so the bundle listing is deterministic too.
-    public static func mergePlan(files: [(name: String, bytes: Int)],
+    package static func mergePlan(files: [(name: String, bytes: Int)],
                                  kinds: [String],
                                  ceilingBytes: Int) -> [Plan] {
         var byKind: [String: [(generation: Int, name: String, bytes: Int)]] = [:]

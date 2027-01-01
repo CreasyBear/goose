@@ -157,7 +157,7 @@ class BondRefusalGiveUpTest {
     fun `the held-link diagnostic reports the same verdict the predicate reaches`() {
         val cases = listOf(true to 0, false to 0, true to 6, false to 6)
         for ((acl, inbound) in cases) {
-            val expected = WhoopBleClient.heldLinkWithoutTraffic(acl, inbound)
+            val expected = heldLinkWithoutTraffic(acl, inbound)
             val line = BondRefusalGiveUp.heldLinkDiagLine(acl, inbound, expected)
             assertTrue(line, line.endsWith(if (expected) "-> held" else "-> not held"))
             assertTrue(line, line.contains("aclHeld=$acl"))

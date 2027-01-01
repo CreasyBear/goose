@@ -5,7 +5,7 @@ package com.noop.data
  * Health Connect import.
  *
  * Calibrated SpO₂ **%** is deliberately **excluded**: AnalyticsEngine nulls `spo2Pct` for every WHOOP
- * live path (see [com.noop.analytics.Spo2ReTrace] — fabricating a % from raw ADC needs WHOOP's
+ * live path (see `Spo2ReTrace` in the core — fabricating a % from raw ADC needs WHOOP's
  * proprietary curve). The registry used to advertise `spo2` on every paired WHOOP, which made an empty
  * Blood Oxygen tile look like a bug rather than import-only design (#548).
  *

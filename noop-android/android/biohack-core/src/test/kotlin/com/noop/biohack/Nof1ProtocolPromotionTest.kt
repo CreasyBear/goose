@@ -55,6 +55,11 @@ class Nof1ProtocolPromotionTest {
         assertTrue(promoted.protocol.hypothesisStatement.contains("+5.4 ms"))
         assertTrue(promoted.protocol.notes.contains("magnesium"))
         assertEquals(1, promoted.transitions.size)
+        // Nobody typed an amount. The 1 mg that older builds stored with such a trial is none either.
+        assertEquals(0.0, promoted.protocol.doseMg, 0.0)
+        assertFalse(promoted.protocol.hasDose)
+        assertFalse(promoted.protocol.copy(doseMg = 1.0).hasDose)
+        assertTrue(promoted.protocol.copy(doseMg = 1.0, notes = "").hasDose)
 
         val rankedNegative = rankedPositive.copy(
             canonical = "late_meal",

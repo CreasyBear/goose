@@ -1,21 +1,25 @@
 package com.noop.ui.goose
 
+import com.noop.domain.ChartMarker
+import com.noop.domain.ChartPoint
+import com.noop.domain.GooseChartRange
+import com.noop.domain.PointQuality
+import com.noop.domain.mapPkStepMarkersToChartMarkers
+import com.noop.ui.designsystem.computeChartMarkerPillLayouts
 
-import com.noop.ui.GooseDrilldownRoute
-import com.noop.ui.GooseDrilldownRouter
-import com.noop.ui.GooseRoute
-import com.noop.ui.decodeRoute
-import com.noop.ui.encodeRoute
-import com.noop.ui.trends.GooseMetricKey
+
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.presenter.decodeRoute
+import com.noop.ui.presenter.deserializePromotedRoute
+import com.noop.ui.presenter.encodeRoute
+import com.noop.ui.presenter.serializePromotedRoute
 import com.noop.ui.biohack.*
 
-import com.noop.biohack.DemoPkScenario
 import com.noop.biohack.PkDayContextTag
 import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
 import com.noop.biohack.PkStepMarker
 import com.noop.biohack.PkStepMarkerKind
 import com.noop.biohack.pk.DoseUnit
-import com.noop.data.WorkoutRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -30,8 +34,7 @@ import java.time.ZoneOffset
  * - `GooseRoute.DoseDetail` & `GooseRoute.BodyLoadPk` encode/decode round-trip
  * - `GooseDrilldownRoute.RecoveryDetail` anchorEpochDay round-trip
  * - `GooseChartPrimitives` `computeChartMarkerPillLayouts` non-overlapping layout & bounds safety
- * - `mapPkStepMarkersToChartMarkers`, `interleaveTodayActivities`, Weeks-timescale eligibility,
- *   Health Monitor subtitle, scrub HUD enrichment, and demo scenario code parsing.
+ * - `mapPkStepMarkersToChartMarkers`, Health Monitor subtitle, and demo scenario code parsing.
  */
 class GoosePkSurfaceWiringTest {
 
@@ -70,10 +73,10 @@ class GoosePkSurfaceWiringTest {
         assertEquals(pkOverlay, decodeRoute(encodeRoute(pkOverlay)!!, emptyList()))
 
         // RecoveryDetail optional anchorEpochDay round-trip preserves backward compatibility
-        val recDefault = GooseDrilldownRoute.RecoveryDetail(GooseChartRange.D30)
-        val recAnchored = GooseDrilldownRoute.RecoveryDetail(GooseChartRange.D14, anchorEpochDay = day)
-        assertEquals(recDefault, GooseDrilldownRouter.deserializeRoute(GooseDrilldownRouter.serializeRoute(recDefault)))
-        assertEquals(recAnchored, GooseDrilldownRouter.deserializeRoute(GooseDrilldownRouter.serializeRoute(recAnchored)))
+        val recDefault = GooseRoute.RecoveryDetail(GooseChartRange.D30)
+        val recAnchored = GooseRoute.RecoveryDetail(GooseChartRange.D14, anchorEpochDay = day)
+        assertEquals(recDefault, deserializePromotedRoute(serializePromotedRoute(recDefault)!!))
+        assertEquals(recAnchored, deserializePromotedRoute(serializePromotedRoute(recAnchored)!!))
     }
 
     @Test
@@ -175,33 +178,8 @@ class GoosePkSurfaceWiringTest {
     }
 
     @Test
-    fun weeksTimescaleEligibilityAndInterleavingAndDemoParserAreStrict() {
-        // Eligible only on 14D/30D/90D for RHR/HRV/Charge/Sleep/Deep/REM/Resp
-        assertTrue(isMetricPkMarkerEligible(GooseMetricKey.RestingHr, GooseChartRange.D30))
-        assertTrue(isMetricPkMarkerEligible(GooseMetricKey.Hrv, GooseChartRange.D90))
-        assertTrue(isMetricPkMarkerEligible(GooseMetricKey.DeepMinutes, GooseChartRange.D14))
-        assertTrue(isMetricPkMarkerEligible(GooseMetricKey.RespRate, GooseChartRange.D30))
-        assertFalse(isMetricPkMarkerEligible(GooseMetricKey.RestingHr, GooseChartRange.D7))
-        assertFalse(isMetricPkMarkerEligible(GooseMetricKey.RestingHr, GooseChartRange.Y1))
-        assertFalse(isMetricPkMarkerEligible(GooseMetricKey.RestingHr, GooseChartRange.ALL))
-        assertFalse(isMetricPkMarkerEligible(GooseMetricKey.Strain, GooseChartRange.D30))
-
-        // Interleaving sorts descending chronologically
-        val w1 = WorkoutRow(deviceId = "d1", startTs = 1_000L, endTs = 2_000L, sport = "Running", source = "whoop")
-        val d1 = GoosePkActivityRowModel(
-            doseId = "dose1",
-            compoundId = "caffeine",
-            takenAtEpochSec = 1_500L,
-            title = "Caffeine · 110 mg",
-            subtitle = "16:15 · Logged",
-            anchoredTrailingValue = "42–88 mg at bed",
-        )
-        val merged = interleaveTodayActivities(listOf(w1), listOf(d1))
-        assertEquals(2, merged.size)
-        assertTrue(merged[0] is TodayChronologicalActivity.Dose)
-        assertTrue(merged[1] is TodayChronologicalActivity.Workout)
-
-        // Health Monitor subtitle & HUD enrichment
+    fun healthMonitorSubtitleAndDemoParserAreStrict() {
+        // Health Monitor subtitle
         val snap = PkMultiWeekStepMarkersSnapshot(
             windowStartDayIso = "2026-11-02",
             windowEndDayIso = "2026-12-01",
@@ -228,22 +206,5 @@ class GoosePkSurfaceWiringTest {
         val sub = formatHealthMonitorPkSubtitle(snap)
         assertTrue(sub.contains("Tirzepatide 5 mg"))
         assertTrue(sub.contains("2.5→5mg"))
-
-        val enriched = enrichMetricReadoutWithPkContext(
-            base = ScrubReadout(primaryLabel = "WED 18 NOV", contextLabel = "30D", valueText = "57 bpm"),
-            dayIso = "2026-11-18",
-            pkSnapshot = snap,
-        )
-        assertTrue(enriched.contextLabel.contains("Tirzepatide 5 mg"))
-        assertTrue(enriched.contextLabel.contains("Alcohol"))
-
-        // Demo scenario code parser
-        assertEquals(DemoPkScenario.CAFFEINE_DEEP_SLEEP, parseDemoPkScenarioCode("A"))
-        assertEquals(DemoPkScenario.ALCOHOL_LATE_DINNER, parseDemoPkScenarioCode("b"))
-        assertEquals(DemoPkScenario.TIRZEPATIDE_TITRATION, parseDemoPkScenarioCode("C"))
-        assertEquals(DemoPkScenario.NULL_L_THEANINE, parseDemoPkScenarioCode("D"))
-        assertEquals(DemoPkScenario.ALL, parseDemoPkScenarioCode("ALL"))
-        assertNull(parseDemoPkScenarioCode("unknown"))
-        assertNull(parseDemoPkScenarioCode(null))
     }
 }

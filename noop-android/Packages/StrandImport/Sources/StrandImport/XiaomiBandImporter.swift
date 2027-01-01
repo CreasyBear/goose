@@ -16,9 +16,9 @@ import ZIPFoundation
 /// The table/field mapping and sleep-stage reconstruction are **re-derived** from the
 /// public `artyomxx/xiaomi-band-ios-export` tool and verified against a real Mi Band 10
 /// export — not copied from any GPL source.
-public struct XiaomiBandImporter {
+struct XiaomiBandImporter {
 
-    public init() {}
+    init() {}
 
     // Day-rollup tables, keyed by NOOP day. (`goal_day` is intentionally skipped —
     // it carries targets, not measurements.)
@@ -28,7 +28,7 @@ public struct XiaomiBandImporter {
     ]
 
     /// Parse a Mi Fitness export at `url` (folder, `.zip`, or `.db`).
-    public func `import`(from url: URL) throws -> XiaomiImportResult {
+    func `import`(from url: URL) throws -> XiaomiImportResult {
         let (dbURL, tempDir) = try Self.resolveDatabase(at: url)
         defer { if let tempDir { try? FileManager.default.removeItem(at: tempDir) } }
 

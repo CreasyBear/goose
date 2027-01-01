@@ -44,6 +44,26 @@ final class StrengthSessionTests: XCTestCase {
         ["T1": template("T1", primary: .chest, secondary: [.triceps, .shoulders])]
     }
 
+    // MARK: - The main lifts since a day
+
+    /// A change names the two sessions that it sets against each other. A lift with one session since that day has none.
+    func testALiftsChangeCarriesItsTwoSessions() throws {
+        func session(_ id: String, _ day: Int, _ templateId: String, kg: Double) -> HevyWorkout {
+            workout(id: id, startTs: 1_788_282_000 + day * 86_400, [exercise(0, templateId: templateId, sets: [set(0, kg: kg, reps: 1)])])
+        }
+        let sessions = [session("a", 0, "T1", kg: 90), session("b", 5, "T1", kg: 100), session("c", 9, "T1", kg: 104),
+                        session("d", 12, "T1", kg: 110), session("e", 12, "T2", kg: 60)]
+        let since = AnalyticsEngine.dayString(1_788_282_000 + 5 * 86_400, offsetSec: 0)
+        let lifts = StrengthSession.mainLiftChanges(workouts: sessions, templates: bench, since: since, tzOffsetSeconds: 0)
+        XCTAssertEqual(lifts.count, 1)
+        let lift = try XCTUnwrap(lifts.first)
+        XCTAssertEqual([lift.templateId, lift.title, lift.fromDay], ["T1", "T1", since])
+        XCTAssertEqual(lift.toDay, AnalyticsEngine.dayString(1_788_282_000 + 12 * 86_400, offsetSec: 0))
+        XCTAssertEqual([lift.fromKg, lift.toKg], [100, 110])
+        XCTAssertEqual(try XCTUnwrap(LiftChange.averagePercent(lifts)), 10, accuracy: 1e-9)
+        XCTAssertNil(LiftChange.averagePercent([]))
+    }
+
     // MARK: - e1RM
 
     /// A single rep returns the weight itself. Epley's formula gives w·1.033 at r=1, which would

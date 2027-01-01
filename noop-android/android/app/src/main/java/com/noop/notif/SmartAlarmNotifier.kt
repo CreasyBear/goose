@@ -8,8 +8,8 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
-import com.noop.ui.NotifPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.prefs.NotifPrefs
+import com.noop.domain.appLaunchIntent
 
 /** Mirrors the strap alarm without inheriting audio from the legacy shared channel. */
 object SmartAlarmNotifier {
@@ -20,7 +20,7 @@ object SmartAlarmNotifier {
     fun onFired(context: Context) {
         if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             if (mirrorChannel(context).importance == NotificationManager.IMPORTANCE_NONE) return
             val openApp = PendingIntent.getActivity(
                 context,

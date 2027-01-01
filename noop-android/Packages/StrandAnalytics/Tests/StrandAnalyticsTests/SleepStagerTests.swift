@@ -49,28 +49,6 @@ final class SleepStagerTests: XCTestCase {
         XCTAssertEqual(missing.notOnWristSeconds, 0)
     }
 
-    // MARK: - Cole–Kripke
-
-    func testColeKripkeAllStillIsSleep() {
-        // Zero activity → SI = 0 < 1 for every epoch → all sleep.
-        let flags = SleepStager.coleKripke([Double](repeating: 0, count: 20))
-        XCTAssertTrue(flags.allSatisfy { $0 })
-    }
-
-    func testColeKripkeHighActivityIsWake() {
-        // A large clipped count at the center weight (230) → SI ≥ 1 → wake.
-        // rescaled count of 300 (the clip) at A0: 0.001 * 230 * 300 = 69 ≥ 1.
-        var counts = [Double](repeating: 0, count: 9)
-        counts[4] = 300
-        let flags = SleepStager.coleKripke(counts)
-        XCTAssertFalse(flags[4])  // center epoch is wake
-    }
-
-    func testRescaleCountsDivideAndClip() {
-        XCTAssertEqual(SleepStager.rescaleCounts([200]), [2.0])
-        XCTAssertEqual(SleepStager.rescaleCounts([50000]), [300.0])  // clipped
-    }
-
     // MARK: - Gravity stillness spine
 
     /// Build a still gravity stream (constant orientation) at 1 Hz.
@@ -495,233 +473,6 @@ final class SleepStagerTests: XCTestCase {
         XCTAssertEqual(m.remLatencyS, 300, accuracy: 1e-9)
     }
 
-    // MARK: - Respiration helper
-
-    func testRespRateFromSyntheticBreathing() {
-        // Synthesize a clean 0.25 Hz breathing wave (15 br/min) over 60 s at 1 Hz.
-        let n = 60
-        let resp = (0..<n).map { i -> Double in sin(2 * Double.pi * 0.25 * Double(i)) * 10 + 100 }
-        let (rate, rrv) = SleepStager.respRateAndRRV(resp)
-        XCTAssertFalse(rate.isNaN)
-        XCTAssertEqual(rate, 15.0, accuracy: 2.0)  // ~15 breaths/min
-        XCTAssertGreaterThanOrEqual(rrv, 0)
-    }
-
-    func testRespRateTooFewSamples() {
-        let (rate, rrv) = SleepStager.respRateAndRRV([1, 2, 3])
-        XCTAssertTrue(rate.isNaN)
-        XCTAssertTrue(rrv.isNaN)
-    }
-
-    // #127 / #129: a depth-signature epoch (still, low HR, regular breathing) must be classed DEEP
-    // even when per-epoch RMSSD is missing — sparse R-R (common on BLE-offloaded nights, esp. 5/MG)
-    // used to hard-block deep, so those nights decoded 0 m of deep sleep. A MEASURABLE-but-low RMSSD
-    // must still keep the epoch out of deep (the high-tone bar applies when we can measure it).
-    private func depthEpoch(rmssd: Double) -> SleepStager.EpochFeatures {
-        SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0,   // still
-                                  ckSleep: true, hr: 50, hrVar: 0, rmssd: rmssd, sdnn: 0,
-                                  // No respiration reading: `RespEvidence.unmeasured`, which is WAIVED for
-                                  // deep (not asserted as "regular" — see SleepStagerRespEvidenceTests).
-                                  respRate: 14, rrv: .nan,
-                                  clock: 0.5)
-    }
-
-    func testMissingRmssdNoLongerBlocksDeep() {
-        // hrLo=55 (so hr=50 is "low"), rmssdHi=50, no cardiac activation.
-        let withMissingRmssd = SleepStager.classifyOne(depthEpoch(rmssd: .nan),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5)
-        XCTAssertEqual(withMissingRmssd, "deep", "a missing per-epoch RMSSD must not block deep")
-
-        let withLowRmssd = SleepStager.classifyOne(depthEpoch(rmssd: 10),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5)
-        XCTAssertNotEqual(withLowRmssd, "deep", "a measurable-but-low RMSSD epoch must still clear the high-tone bar")
-    }
-
-    // #705: a still, low-HR sleep epoch with INFLATED HR-variance (hrVar ≥ the high bar) but a normal HR
-    // (below hrHigh) and a touch of movement used to be flipped to WAKE on a WHOOP 5/MG night, because the
-    // PPG-derived HR makes per-epoch hrVar noisy and the WAKE rule trusted hrvarHigh as cardiac activation.
-    // On a sparse/PPG night the WAKE rule must vet the cardiac half by HR only (down-weight hrVar), so the
-    // epoch stays sleep. A dense 4.0 night (cardiacSparse:false) keeps the original hrHigh||hrvarHigh signal.
-    private func ppgWakeEpoch() -> SleepStager.EpochFeatures {
-        // moveFrac just over the wake bar (0.15), HR normal (60, below hrHi=90, above hrLo=55 so not deep),
-        // hrVar inflated above the high bar, missing R-R (sparse → resp also NaN → unmeasured/waived).
-        SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0.16,
-                                  ckSleep: true, hr: 60, hrVar: 200, rmssd: .nan, sdnn: 0,
-                                  respRate: 14, rrv: .nan, clock: 0.5)
-    }
-
-    func testSparseCardiacDoesNotPromoteStillSleepToWakeOnHrVarAlone_705() {
-        // Dense path: hrvarHigh alone clears the WAKE cardiac bar → this epoch reads wake (old behaviour).
-        let dense = SleepStager.classifyOne(ppgWakeEpoch(),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5,
-            cardiacSparse: false)
-        XCTAssertEqual(dense, "wake", "dense 4.0 night keeps the full hrHigh||hrvarHigh wake signal")
-
-        // Sparse/PPG path: the noisy hrVar is down-weighted for the wake promotion → no longer wake.
-        let sparse = SleepStager.classifyOne(ppgWakeEpoch(),
-            hrLo: 55, hrHi: 90, rmssdHi: 50, hrvarHi: 100, rrvHi: 1, rrvLo: 0.5,
-            cardiacSparse: true)
-        XCTAssertNotEqual(sparse, "wake", "a sparse/PPG night must not flip still low-HR sleep to wake on hrVar alone")
-    }
-
-    func testCardiacSparseFlagFiresOnMostlyMissingRmssd_705() {
-        // A night where >= half the sleep epochs carry no finite RMSSD is PPG-derived / sparse-cardiac.
-        let withRR = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true,
-            hr: 55, hrVar: 0, rmssd: 40, sdnn: 0, respRate: 14, rrv: .nan, clock: 0.5)
-        let noRR = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true,
-            hr: 55, hrVar: 0, rmssd: .nan, sdnn: 0, respRate: 14, rrv: .nan, clock: 0.5)
-        XCTAssertTrue(SleepStager.isCardiacSparse([noRR, noRR, noRR, withRR]),
-            "3/4 epochs missing R-R is sparse-cardiac")
-        XCTAssertFalse(SleepStager.isCardiacSparse([withRR, withRR, withRR, noRR]),
-            "1/4 epochs missing R-R is a dense (4.0-style) night")
-        XCTAssertFalse(SleepStager.isCardiacSparse([]), "empty session is not sparse")
-    }
-
-    // #705 (golden): a still PPG night used to score mostly WAKE because the noisy PPG-derived hrVar
-    // tripped the high hrVar bar on still, low-HR sleep epochs and the WAKE rule treated that as cardiac
-    // activation. We classify a batch of such epochs with FIXED session bars (deterministic — same shape
-    // as the #127 tests) under both rules. On the dense rule the over-wake reproduces; with the
-    // sparse-cardiac gate the WAKE share collapses while the elevated-HR awakenings still read wake.
-    func testStillPpgNightNoLongerScoresMostlyWake_705() {
-        // Fixed bars: hrLo=48, hrHi=70, hrvarHi=120. A still, low-HR (52) epoch with a touch of motion
-        // (0.16) and inflated hrVar (200) — no finite R-R/resp. 9/10 such, 1/10 a real HR-elevated wake.
-        func epoch(hr: Double, hrVar: Double) -> SleepStager.EpochFeatures {
-            SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0.16,
-                                      ckSleep: true, hr: hr, hrVar: hrVar, rmssd: .nan, sdnn: 0,
-                                      respRate: 14, rrv: .nan, clock: 0.5)
-        }
-        let night: [SleepStager.EpochFeatures] = (0..<40).map { i in
-            (i % 10 == 9) ? epoch(hr: 80, hrVar: 200)   // genuine elevated-HR awakening
-                          : epoch(hr: 52, hrVar: 200)   // still, low-HR sleep with noisy PPG hrVar
-        }
-        let bars = (hrLo: 48.0, hrHi: 70.0, rmssdHi: 50.0, hrvarHi: 120.0, rrvHi: 1.0, rrvLo: 0.5)
-
-        func wakeShare(cardiacSparse: Bool) -> Double {
-            let labels = night.map {
-                SleepStager.classifyOne($0, hrLo: bars.hrLo, hrHi: bars.hrHi, rmssdHi: bars.rmssdHi,
-                                        hrvarHi: bars.hrvarHi, rrvHi: bars.rrvHi, rrvLo: bars.rrvLo,
-                                        cardiacSparse: cardiacSparse)
-            }
-            return Double(labels.filter { $0 == "wake" }.count) / Double(labels.count)
-        }
-
-        // Dense rule reproduces the bug: almost the whole night reads wake (hrvarHigh alone promotes).
-        XCTAssertGreaterThan(wakeShare(cardiacSparse: false), 0.80,
-            "dense rule still over-reports wake on a noisy-hrVar night (reproduces #705)")
-        // Sparse-cardiac gate: only the real HR-elevated awakenings stay wake (~10%).
-        XCTAssertLessThan(wakeShare(cardiacSparse: true), 0.40,
-            "a still PPG night must not be classified as mostly wake (was 40%+ before #705)")
-    }
-
-    // #127 (follow-up): the "deep is front-loaded" re-imposition zeroed deep entirely on nights whose
-    // whole deep block lands after the first third (clock > 1/3). It must only re-impose late "deep" to
-    // light when there's deep in the first third to anchor it; otherwise keep the best estimate.
-    private func clockEpoch(_ clock: Double) -> SleepStager.EpochFeatures {
-        SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true,
-                                  hr: 50, hrVar: 0, rmssd: 60, sdnn: 0, respRate: 14, rrv: .nan, clock: clock)
-    }
-
-    func testDeepReimpositionKeepsLateDeepWhenNoEarlyDeep() {
-        let labels = ["deep", "deep", "deep", "deep"]
-        // Early deep present (clock 0.2): the later deep (> 1/3) is re-imposed to light.
-        let withEarly = SleepStager.reimposePhysiology(labels,
-            features: [clockEpoch(0.2), clockEpoch(0.5), clockEpoch(0.7), clockEpoch(0.9)],
-            onsetIdx: 0, finalWakeIdx: 3)
-        XCTAssertEqual(withEarly, ["deep", "light", "light", "light"])
-        // No early deep (all clocks > 1/3): the late deep is KEPT rather than zeroed to 0 m. (#127)
-        let allLate = SleepStager.reimposePhysiology(labels,
-            features: [clockEpoch(0.5), clockEpoch(0.6), clockEpoch(0.7), clockEpoch(0.9)],
-            onsetIdx: 0, finalWakeIdx: 3)
-        XCTAssertEqual(allLate, ["deep", "deep", "deep", "deep"])
-    }
-
-    // MARK: - Fragment merge / hypnogram smoothing (#274)
-
-    /// Expand a [(stage, epochs)] run-list into a flat per-epoch label array.
-    private func expand(_ runs: [(String, Int)]) -> [String] {
-        var out: [String] = []
-        for (s, n) in runs { out.append(contentsOf: repeatElement(s, count: n)) }
-        return out
-    }
-    /// Collapse a flat label array back into [(stage, epochs)] runs for terse assertions.
-    private func runs(_ labels: [String]) -> [(String, Int)] {
-        var out: [(String, Int)] = []
-        for s in labels {
-            if let last = out.last, last.0 == s { out[out.count - 1].1 += 1 }
-            else { out.append((s, 1)) }
-        }
-        return out
-    }
-    private func assertRuns(_ labels: [String], _ expected: [(String, Int)],
-                            _ msg: String = "", file: StaticString = #filePath, line: UInt = #line) {
-        let got = runs(labels)
-        XCTAssertEqual(got.count, expected.count, "\(msg) run count — got \(got)", file: file, line: line)
-        for i in 0..<min(got.count, expected.count) {
-            XCTAssertEqual(got[i].0, expected[i].0, "\(msg) run \(i) stage", file: file, line: line)
-            XCTAssertEqual(got[i].1, expected[i].1, "\(msg) run \(i) len", file: file, line: line)
-        }
-    }
-
-    func testMergeFragmentsAbsorbsSameStageBridge() {
-        // A 2-epoch "deep" fleck (< 6-epoch threshold) bridged by light on both sides is
-        // absorbed: the choppy light→deep→light blip becomes one continuous light block.
-        let input = expand([("light", 8), ("deep", 2), ("light", 8)])
-        let out = SleepStager.mergeFragments(input)
-        XCTAssertEqual(out.count, input.count, "length preserved")
-        assertRuns(out, [("light", 18)], "same-stage bridge")
-    }
-
-    func testMergeFragmentsPreservesGenuineTransition() {
-        // Three real multi-minute blocks (each ≥ 6 epochs = 3 min) — a genuine cycle, not
-        // noise — pass through completely untouched.
-        let input = expand([("light", 10), ("deep", 10), ("rem", 10)])
-        let out = SleepStager.mergeFragments(input)
-        assertRuns(out, [("light", 10), ("deep", 10), ("rem", 10)], "genuine transition")
-    }
-
-    func testMergeFragmentsBiasesLighterOnTie() {
-        // A 3-epoch "deep" fleck between equal-length light and rem neighbours (8 vs 8) is a
-        // tie; the lighter stage (light, rank 1 < rem rank 2) wins so smoothing never inflates
-        // deep/REM. The deep fleck must NOT survive and must NOT become rem.
-        let input = expand([("light", 8), ("deep", 3), ("rem", 8)])
-        let out = SleepStager.mergeFragments(input)
-        assertRuns(out, [("light", 11), ("rem", 8)], "tie → lighter neighbour")
-        XCTAssertFalse(out.contains("deep"), "a stray deep fleck must not survive a tie merge")
-    }
-
-    func testMergeFragmentsFoldsIntoLongerNeighbour() {
-        // A short rem fleck (2) with a longer light neighbour (8) on one side and a short deep
-        // run (4, itself sub-threshold) on the other collapses entirely into light — the longer
-        // neighbour dominates and the trailing short deep folds back too. No deep/REM inflation.
-        let input = expand([("light", 8), ("rem", 2), ("deep", 4)])
-        let out = SleepStager.mergeFragments(input)
-        assertRuns(out, [("light", 14)], "fold into longer neighbour")
-    }
-
-    func testMergeFragmentsLeadingAndTrailingFlecks() {
-        // A leading deep fleck folds forward into light; a trailing rem fleck folds back into
-        // light. Edge runs with only one neighbour are still smoothed.
-        let input = expand([("deep", 2), ("light", 10), ("rem", 2)])
-        let out = SleepStager.mergeFragments(input)
-        assertRuns(out, [("light", 14)], "leading + trailing flecks")
-    }
-
-    func testMergeFragmentsThresholdConstant() {
-        // The threshold is the named 3-min constant, i.e. 6 epochs at 30 s.
-        XCTAssertEqual(SleepStager.fragmentMergeEpochs, 6)
-        // A run exactly AT the threshold (6 epochs) is a real transition and is preserved.
-        let input = expand([("light", 10), ("deep", 6), ("light", 10)])
-        let out = SleepStager.mergeFragments(input)
-        assertRuns(out, [("light", 10), ("deep", 6), ("light", 10)], "at-threshold run kept")
-    }
-
-    func testMergeFragmentsDegenerateInputs() {
-        // Empty and single-run inputs pass through unchanged (nothing to merge into).
-        XCTAssertTrue(SleepStager.mergeFragments([]).isEmpty)
-        let single = expand([("light", 3)])  // sub-threshold but no neighbours
-        assertRuns(SleepStager.mergeFragments(single), [("light", 3)], "single run kept")
-    }
-
     // MARK: - Sparse-gravity robustness (#308)
 
     /// Still gravity sampled sparsely — one sample every `everyS` seconds (constant orientation,
@@ -992,15 +743,21 @@ final class SleepStagerTests: XCTestCase {
                        "a sub-25 bpm bin cannot win the floor under the #1943 gate")
     }
 
-    // When every bin is thin or implausible, the gate falls back to the lowest of ALL bin means
-    // (ungated), preserving the never-null-on-data behaviour. The floor is the same as before the
-    // gate existed.
-    func testSessionRestingHRAllBinsGatedFallsBackToUngatedMin() {
-        // Two bins, each with one sample: 40 and 50. Neither qualifies (both thin). The fallback
-        // is the min of all bin means = 40, the same value the ungated path produced.
+    // When every bin is thin or implausible there is no resting heart rate. Two stray readings are none.
+    func testSessionRestingHRAllBinsGatedIsMissing() {
         let hr: [HRSample] = [HRSample(ts: 0, bpm: 40), HRSample(ts: 300, bpm: 50)]
-        XCTAssertEqual(SleepStager.sessionRestingHR(start: 0, end: 600, hr: hr), 40,
-                       "when no bin qualifies, the floor falls back to the ungated min")
+        XCTAssertNil(SleepStager.sessionRestingHR(start: 0, end: 600, hr: hr))
+    }
+
+    // A night's figure needs five windows of five minutes, and says how many it had.
+    func testANightsRestingHRNeedsFiveWindows() {
+        func night(_ windows: Int) -> (restingHR: Int?, avgHRV: Double?, readings: NightReadings) {
+            SleepStager.nightFigures(start: 0, end: 28_800, hr: stride(from: 0, to: windows * 300, by: 30).map { HRSample(ts: $0, bpm: 52) }, rr: [])
+        }
+        XCTAssertNil(night(4).restingHR)
+        XCTAssertEqual(night(4).readings, NightReadings(heartRateWindows: 4, hrvWindows: nil))
+        XCTAssertEqual(night(5).restingHR, 52)
+        XCTAssertEqual(night(0).readings, .notCounted)
     }
 
     // A dense, ordinary night (every bin well-populated and plausible) is unchanged by the gate.
@@ -1081,16 +838,6 @@ final class SleepStagerTests: XCTestCase {
     }
 
     // MARK: - Helper robustness
-
-    func testConvolveReflectShortInputDoesNotCrash() {
-        // A signal far shorter than the kernel radius must not index out of bounds. The DoG sigma2
-        // kernel has radius 60; a 3-sample signal would read x[60] without the length guard. (The
-        // production caller is gated by the 60-min session floor, so this is defensive hardening.)
-        let kernel = SleepStager.gaussianKernel(sigmaS: 600)   // radius 60
-        let short = [1.0, 2.0, 3.0]
-        XCTAssertEqual(SleepStager.convolveReflect(short, kernel), short,
-                       "a signal shorter than the kernel radius returns unchanged instead of trapping")
-    }
 
     func testFindPeaksTieBreakKeepsLowestIndex() {
         // Two equal-height peaks within `distance` of each other: the greedy min-distance
@@ -1453,111 +1200,5 @@ final class SleepStagerTests: XCTestCase {
         XCTAssertEqual(SleepStager.applyBandStateWakeVeto(fixture, start: base, end: base + 960,
                                                           bandSleepState: band, enabled: true, cutoffTs: base),
                        recovered, "a night starting at/after the cutoff (inclusive) gets the veto")
-    }
-
-    // MARK: - REM-funnel diagnostic (#688)
-
-    /// A still, REM-eligible epoch (still + cardiac-activated + irregular resp). The percentile
-    /// arguments below are chosen so this epoch clears every REM gate.
-    private func remEpoch() -> SleepStager.EpochFeatures {
-        SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0,  // still
-                                  ckSleep: true, hr: 80, hrVar: 5, rmssd: 20, sdnn: 0,
-                                  respRate: 14, rrv: 2.0, clock: 0.5)          // irregular resp
-    }
-
-    func testRemRejectReasonAttributesEachGate() {
-        // Percentiles: hrLo=55, hrHi=70 (hr=80 is high), rmssdHi=50, hrvarHi=1 (hrVar=5 is high),
-        // rrvHi=1 (rrv=2 is irregular), rrvLo=0.5. The base remEpoch clears all REM gates.
-        let (hrLo, hrHi, rmssdHi, hrvarHi, rrvHi, rrvLo) =
-            (55.0, 70.0, 50.0, 1.0, 1.0, 0.5)
-        func reason(_ f: SleepStager.EpochFeatures) -> SleepStager.REMRejectReason {
-            SleepStager.remRejectReason(f, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
-                                        hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo)
-        }
-        XCTAssertEqual(reason(remEpoch()), .remEligible, "still + cardiac + irregular resp → REM")
-
-        // notStill: raise moveFrac above the wake bar — but keep cardiac LOW so it doesn't win wake.
-        // hr=60 (< hrHi 70, > hrLo 55) and hrVar=0 → not cardiac-activated, so NOT wake; rrv high but
-        // not still → the REM rule fails first on stillness.
-        let notStill = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0.5,
-                                                 ckSleep: true, hr: 60, hrVar: 0, rmssd: 60, sdnn: 0,
-                                                 respRate: 14, rrv: 2.0, clock: 0.5)
-        XCTAssertEqual(reason(notStill), .notStill, "moving body (no cardiac) → blocked notStill")
-
-        // noCardiacActivation: still, resp irregular, but HR mid + flat HR-variability.
-        let noCardiac = SleepStager.EpochFeatures(
-            index: 0, midTs: 0, count: 0, moveFrac: 0, ckSleep: true, hr: 60, hrVar: 0,
-            rmssd: 20, sdnn: 0, respRate: 14, rrv: 2.0, clock: 0.5)
-        XCTAssertEqual(reason(noCardiac), .noCardiacActivation, "still + irregular resp but no cardiac → blocked")
-
-        // respRegular: still + cardiac-activated but resp present and REGULAR (rrv below rrvLo).
-        // Keep RMSSD high so it doesn't win deep (deep needs hrLow too — hr=80 isn't low — so it's safe).
-        let respReg = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0,
-                                                ckSleep: true, hr: 80, hrVar: 5, rmssd: 20, sdnn: 0,
-                                                respRate: 14, rrv: 0.1, clock: 0.5)  // rrv ≤ rrvLo → regular
-        XCTAssertEqual(reason(respReg), .respRegular, "still + cardiac but regular resp → blocked respRegular")
-
-        // noRespFallbackBar: resp ABSENT (rrv NaN) and the stricter no-resp REM bar unmet
-        // (needs BOTH hrHigh AND hrvarHigh). Here hr high but hrVar flat → fallback bar fails.
-        let noRespBar = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0,
-                                                  ckSleep: true, hr: 80, hrVar: 0, rmssd: 20, sdnn: 0,
-                                                  respRate: .nan, rrv: .nan, clock: 0.5)
-        XCTAssertEqual(reason(noRespBar), .noRespFallbackBar, "resp absent + no-resp bar unmet → blocked")
-    }
-
-    func testRemRejectReasonNoRespFallbackIsRemEligible() {
-        // The no-resp REM fallback: still + HR-high + HR-variability-high + resp absent → REM eligible.
-        let f = SleepStager.EpochFeatures(index: 0, midTs: 0, count: 0, moveFrac: 0,
-                                          ckSleep: true, hr: 80, hrVar: 5, rmssd: 20, sdnn: 0,
-                                          respRate: .nan, rrv: .nan, clock: 0.5)
-        let r = SleepStager.remRejectReason(f, hrLo: 55, hrHi: 70, rmssdHi: 50,
-                                            hrvarHi: 1, rrvHi: 1, rrvLo: 0.5)
-        XCTAssertEqual(r, .remEligible, "no-resp fallback (high HR + high HR-var) is REM-eligible")
-    }
-
-    func testRemFunnelDiagnosticNilWhenNoGravity() {
-        XCTAssertNil(SleepStager.remFunnelDiagnostic(start: 0, end: 1800, grav: [],
-                                                     hr: [], rr: [], resp: []))
-    }
-
-    func testRemFunnelDiagnosticZeroREMNightSurfacesRespAbsent() {
-        // A WHOOP-4.0-style night: still body, low HR, NO respiration and NO R-R → the classifier
-        // can never reach REM (the no-resp fallback needs cardiac activation, which a flat low-HR
-        // still night lacks). The hypnogram is 0% REM; the diagnostic must say WHY: resp ABSENT, and
-        // every sleep epoch attributed to a concrete non-REM reason. This is a triage surface only —
-        // it asserts the diagnostic, NOT that the stager should have found REM.
-        let start = nightStart(02)
-        let dur = 90 * 60
-        let grav = stillGravity(start: start, durationS: dur)
-        let hr = hrStream(start: start, durationS: dur, bpm: 50)   // flat, low → no cardiac activation
-        let diag = SleepStager.remFunnelDiagnostic(start: start, end: start + dur,
-                                                   grav: grav, hr: hr, rr: [], resp: [])
-        XCTAssertNotNil(diag)
-        let d = diag!
-        XCTAssertTrue(d.isZeroREM, "a flat still low-HR no-resp night has 0% REM")
-        XCTAssertEqual(d.remAfterReimpose, 0)
-        XCTAssertFalse(d.respChannelPresent, "no resp and no R-R → respChannelPresent false")
-        XCTAssertGreaterThan(d.sleepEpochs, 0, "the sleep period must contain epochs to explain")
-        // Conservation: every sleep epoch is attributed to exactly one bucket at the classifier mouth.
-        let attributed = d.remAtClassify + d.wonOtherStage + d.blockedNotStill
-            + d.blockedNoCardiacActivation + d.blockedRespRegular + d.blockedNoRespFallbackBar
-        XCTAssertEqual(attributed, d.sleepEpochs, "per-epoch reasons must partition the sleep epochs")
-        // The summary line a caller would log mentions the absent resp channel.
-        XCTAssertTrue(d.summary.contains("resp=ABSENT"), "summary surfaces the absent resp channel")
-    }
-
-    func testRemFunnelDiagnosticIsReadOnly() {
-        // The diagnostic must not perturb the hypnogram stageSession produces for the same window.
-        let start = nightStart(02)
-        let dur = 90 * 60
-        let grav = stillGravity(start: start, durationS: dur)
-        let hr = hrStream(start: start, durationS: dur, bpm: 50)
-        let before = SleepStager.stageSession(start: start, end: start + dur,
-                                              grav: grav, hr: hr, rr: [], resp: [])
-        _ = SleepStager.remFunnelDiagnostic(start: start, end: start + dur,
-                                            grav: grav, hr: hr, rr: [], resp: [])
-        let after = SleepStager.stageSession(start: start, end: start + dur,
-                                             grav: grav, hr: hr, rr: [], resp: [])
-        XCTAssertEqual(before, after, "remFunnelDiagnostic must not change the staged hypnogram")
     }
 }

@@ -88,6 +88,24 @@
     <!-- Healthspan: page and major -->
     <string name="healthspan_title">Healthspan</string>
     <string name="healthspan_week_ending">Week ending %1$s</string>
+    <string name="healthspan_history_door">History ›</string>
+    <string name="healthspan_history_title">Age history</string>
+    <string name="healthspan_drawer_hint">Drivers · Rhythm</string>
+    <string name="healthspan_unavailable_status">Unavailable</string>
+    <string name="healthspan_paused_status">Paused</string>
+    <string name="healthspan_age_name">Goose Age</string>
+    <string name="healthspan_age_even">Even vs chronological</string>
+    <string name="healthspan_top_drivers">Top drivers</string>
+    <string name="healthspan_selected_week_title">Selected week</string>
+    <string name="healthspan_age_coverage">Age coverage</string>
+    <string name="healthspan_history_tab">History</string>
+    <string name="healthspan_drivers_tab">Drivers</string>
+    <string name="healthspan_rhythm_tab">Rhythm</string>
+    <string name="healthspan_dial_provisional">Provisional · %1$d/%2$d nights</string>
+    <string name="healthspan_dial_estimate">%1$d-day estimate</string>
+    <string name="healthspan_age_coverage_days">Goose Age · %1$d/%2$dd</string>
+    <string name="healthspan_age_delta_chronological">%1$s vs chronological</string>
+    <string name="healthspan_age_window">%1$d-day window</string>
     <string name="healthspan_selected_week">Selected · week ending %1$s</string>
     <string name="healthspan_latest_week">Latest · week ending %1$s</string>
     <string name="healthspan_kicker">Healthspan age</string>

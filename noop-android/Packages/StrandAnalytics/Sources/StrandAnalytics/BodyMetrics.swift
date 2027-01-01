@@ -52,7 +52,7 @@ public struct BodyReading: Equatable, Sendable {
     }
 
     /// How many days before `day` this reading was taken. Negative if it is in that day's future.
-    public func ageDays(on day: String) -> Int {
+    func ageDays(on day: String) -> Int {
         StrengthSession.daysBetween(self.day, and: day)
     }
 }
@@ -116,7 +116,7 @@ public struct BodyMetrics: Equatable, Sendable {
     }
 
     /// The keys that hold at least one reading.
-    public var measuredKeys: [String] {
+    var measuredKeys: [String] {
         readings.filter { !$0.value.isEmpty }.keys.sorted()
     }
 

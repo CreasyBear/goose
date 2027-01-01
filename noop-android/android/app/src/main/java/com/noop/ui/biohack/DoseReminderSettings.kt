@@ -6,12 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +16,14 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.biohack.BiohackMutationSignal
 import com.noop.ui.designsystem.GooseUndoSnackbar
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseButtonKind
+import com.noop.ui.designsystem.components.GooseListRow
+import com.noop.ui.designsystem.components.GooseRowKind
+import com.noop.ui.designsystem.components.GooseRows
+import com.noop.ui.designsystem.components.GooseSheet
+import com.noop.ui.designsystem.components.GooseSheetButton
+import com.noop.ui.designsystem.components.GooseSheetFooter
 import com.noop.ui.designsystem.rememberGooseDateFormats
 import java.time.ZoneId
 import kotlinx.coroutines.delay
@@ -34,11 +36,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import com.noop.R
-import com.noop.ui.designsystem.GooseModalSheet
-import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseSwitchRow
 import com.noop.widget.DoseDueLoop
+import com.noop.widget.UndoToken
+import com.noop.domain.GooseSessionClocks
 import com.noop.widget.DoseLoopPrefs
+import com.noop.widget.sayNothingDone
+import com.noop.widget.whyNot
 
 /**
  * Stores the wearer's reminder answer (first schedule, or the settings switch) and reconciles the loop. Returns true
@@ -61,34 +64,33 @@ internal fun rememberDoseReminderAnswer(): (Boolean) -> Unit {
     return { remind -> if (saveDoseReminderAnswer(context, remind)) ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
 }
 
-/** Doses › ⋯ › Reminders & widget: a settings list, no major (DESIGN-SPEC-R5 §3.6). */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The reminders of doses that are due, and whether they and the widget name the compound. Each choice acts at once. The page behind it says
+ * when the phone does not let the reminders through.
+ */
 @Composable
 internal fun DoseReminderSettings(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val answer = rememberDoseReminderAnswer()
     var reminders by remember { mutableStateOf(DoseLoopPrefs.reminders(context)) }
     var hideNames by remember { mutableStateOf(DoseLoopPrefs.hideCompoundNames(context)) }
-    GooseModalSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        title = stringResource(R.string.doses_s_title),
+    GooseSheet(
+        title = stringResource(R.string.doses_s_title), dismiss = onDismiss,
+        footer = { GooseSheetFooter(lines = emptyList(), buttons = listOf(GooseSheetButton(GooseAction("Done", run = onDismiss), GooseButtonKind.Main))) },
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) {
-            GooseSwitchRow(
-                title = stringResource(R.string.doses_s_reminders),
-                subtitle = stringResource(R.string.doses_s_reminders_sub),
-                checked = reminders,
-                onCheckedChange = { reminders = it; answer(it) },
+        GooseRows(inSheet = true) {
+            GooseListRow(
+                title = stringResource(R.string.doses_s_reminders), detail = stringResource(R.string.doses_s_reminders_sub), inSheet = true,
+                kind = GooseRowKind.Toggle(reminders) {
+                    reminders = it
+                    answer(it)
+                },
             )
-            GooseSwitchRow(
-                title = stringResource(R.string.doses_s_hide_names),
-                subtitle = stringResource(R.string.doses_s_hide_names_sub),
-                checked = hideNames,
-                onCheckedChange = {
+            GooseListRow(
+                title = stringResource(R.string.doses_s_hide_names), detail = stringResource(R.string.doses_s_hide_names_sub), inSheet = true,
+                kind = GooseRowKind.Toggle(hideNames) {
                     hideNames = it
-                    DoseLoopPrefs.setHideCompoundNames(context, it)
-                    DoseDueLoop.requestReconcile(context)
+                    DoseDueLoop.setHideNames(context, it)
                 },
             )
         }
@@ -100,7 +102,7 @@ internal fun doseTakenUndoLine(loggedAt: String): String = "Dose logged $loggedA
 
 /**
  * R5-04 §4: a Taken from the doses widget or the dose notification is undoable in the app for its 15 min window, with
- * the same [DoseDueLoop.undoLast] the widget and notification use. Re-read on resume and on every dose write, so it
+ * the same [DoseDueLoop.undo] the widget and notification use. Re-read on resume and on every dose write, so it
  * shows when the app opens after a tap outside it and goes when the window closes or the dose is undone.
  */
 @Composable
@@ -111,20 +113,32 @@ internal fun DoseTakenUndo(modifier: Modifier = Modifier) {
     val generation by BiohackMutationSignal.generation.collectAsStateWithLifecycle()
     var resumes by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
-    var receiptAt by remember { mutableStateOf<Long?>(null) }
+    var receipt by remember { mutableStateOf<UndoToken?>(null) }
     LaunchedEffect(generation, resumes) {
+        DoseDueLoop.recoverPending(context)
         // Assigned even when null: an Undo on the widget or notification clears the bar on the next resume.
-        receiptAt = DoseLoopPrefs.receipt(context, System.currentTimeMillis())?.second
-        val at = receiptAt ?: return@LaunchedEffect
-        delay((at + DoseLoopPrefs.UNDO_WINDOW_MS - System.currentTimeMillis()).coerceAtLeast(0L))
-        receiptAt = null
+        receipt = DoseLoopPrefs.issued(context, GooseSessionClocks.current().nowMs())?.token
+        val at = receipt?.atMs ?: return@LaunchedEffect
+        delay((at + DoseLoopPrefs.UNDO_WINDOW_MS - GooseSessionClocks.current().nowMs()).coerceAtLeast(0L))
+        receipt = null
     }
-    val at = receiptAt ?: return
+    val token = receipt?.takeIf { DoseLoopPrefs.issued(context, GooseSessionClocks.current().nowMs())?.token == it } ?: return
+    val at = token.atMs
+    var hasFailed by remember(token) { mutableStateOf(false) }
     GooseUndoSnackbar(
-        message = doseTakenUndoLine(dates.time(at / 1_000L, ZoneId.systemDefault())),
+        message = if (hasFailed) "Undo did not finish. The dose is still logged." else doseTakenUndoLine(dates.time(at / 1_000L, ZoneId.systemDefault())),
         onUndo = {
-            receiptAt = null
-            scope.launch { DoseDueLoop.undoLast(context) }
+            // The bar goes when the dose is gone, not before, or when it was changed since: that Undo would be refused every time.
+            scope.launch {
+                val answer = DoseDueLoop.undo(context, token)
+                if (receipt != token || com.noop.widget.widgetSourceUnavailable(context)) return@launch
+                if (answer is IntakeUndoResult.Failed && !answer.isChangedSince) {
+                    hasFailed = true
+                } else {
+                    receipt = null
+                    answer.whyNot?.let { (what, why) -> sayNothingDone(context, what, why) }
+                }
+            }
         },
         modifier = modifier,
     )

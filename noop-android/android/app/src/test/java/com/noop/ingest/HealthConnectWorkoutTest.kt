@@ -3,6 +3,7 @@ package com.noop.ingest
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** A Health Connect session's sport and heart rate as the import stores them (testers, 2026-11). */
@@ -42,5 +43,38 @@ class HealthConnectLegacyTitleTest {
         val fresh = listOf(row("Running", 100, notes = "Morning Run"))
         val stored = listOf(row("Morning Run", 100, notes = "Morning Run"), row("Trail run", 100), row("Morning Run", 200))
         assertEquals(listOf(stored[0]), HealthConnectImporter.legacyTitleRows(stored, fresh))
+    }
+
+    @Test
+    fun titleCorrectionRequiresHealthConnectOwnershipAndAnObsoleteKey() {
+        val old = row("Fixture run", 100)
+        val fresh = row("Running", 100, notes = " Fixture run ")
+        val stored = listOf(old, old.copy(source = "manual"), old.copy(deviceId = "other"))
+        assertEquals(listOf(old), HealthConnectImporter.legacyTitleRows(stored, listOf(fresh)))
+        val nonReplacements = listOf(
+            listOf(fresh, old),
+            listOf(fresh.copy(source = "manual")),
+            listOf(fresh.copy(deviceId = "other")),
+        )
+        for (incoming in nonReplacements) {
+            assertTrue(HealthConnectImporter.legacyTitleRows(stored, incoming).isEmpty())
+        }
+    }
+
+    @Test
+    fun aTitleDoesNotIdentifyAResizedConflictingOrAmbiguousSession() {
+        val old = row("Fixture run", 100, notes = "Fixture run").copy(routePolyline = "saved")
+        val fresh = row("Running", 100, notes = old.sport)
+        val ambiguous = listOf(
+            listOf(fresh.copy(endTs = fresh.endTs + 1)),
+            listOf(fresh, fresh.copy(sport = "Cycling")),
+            listOf(fresh, fresh.copy(endTs = fresh.endTs + 1, notes = "Other")),
+        )
+        for (incoming in ambiguous) {
+            assertTrue(HealthConnectImporter.legacyTitleRows(listOf(old), incoming).isEmpty())
+        }
+        assertTrue(HealthConnectImporter.legacyTitleRows(listOf(old.copy(notes = "Other")), listOf(fresh)).isEmpty())
+        val otherOwner = old.copy(sport = fresh.sport, source = "manual")
+        assertEquals(fresh, HealthConnectImporter.planWorkoutEnrichment(fresh, otherOwner).row)
     }
 }

@@ -10,7 +10,7 @@ Start with a working screen and keep its layout, data, navigation and feedback.
 | Sleep night or week | `GooseSleepScreen` and its hypnogram |
 | Recovery or health | `GooseRecoveryDetailScreen` and `GooseHealthMonitorBody` |
 | Food, energy or plan | `FoodLogTabContent`, `EnergyTabContent` or `GooseFoodPlanTab` |
-| Scheduled stacks or substances overview | `DoseStackAndCabinetBody` or `GoosePkScreen` |
+| Scheduled stacks or substances overview | `StackDetailContent` or `GoosePkScreen` |
 
 ## Page shape
 

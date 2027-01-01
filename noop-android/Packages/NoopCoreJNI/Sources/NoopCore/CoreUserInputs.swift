@@ -8,7 +8,14 @@ enum CoreUserInputs {
         let journal: [LegacyJournalInput]
         let hydration: [MetricPoint]
     }
-    struct JournalRows: Decodable { let rows: [JournalEntry] }
+    struct JournalRows: Decodable {
+        let rows: [JournalEntry]
+        /// From the control of the number itself (`WhoopStore.upsertJournal`).
+        var replacesNumber: Bool?
+    }
+    struct JournalWritten: Encodable { let ok: Bool, kept: [JournalEntry] }
+    /// `undoId` is for `undo.run`. There is none when there was no answer.
+    struct JournalDeleted: Encodable { let ok: Bool, undoId: String? }
     struct WaterRows: Decodable { let rows: [MetricPoint] }
 
     static func run(_ op: String, json: String, store: WhoopStore) async -> String {
@@ -28,15 +35,18 @@ enum CoreUserInputs {
                 return CoreRead.json(try await store.journalEntries(deviceId: string("source"),
                                                                    from: string("from"), to: string("to")))
             case "input.journalWrite":
-                let rows = try JSONDecoder().decode(JournalRows.self, from: data).rows
-                _ = try await store.upsertJournal(rows, deviceId: string("source"))
+                // `kept` are the answers that stand as they were, with the number the day has. The phone says so.
+                let given = try JSONDecoder().decode(JournalRows.self, from: data)
+                let kept = try await store.upsertJournal(given.rows, deviceId: string("source"), replacesNumber: given.replacesNumber ?? false)
+                return CoreRead.json(JournalWritten(ok: true, kept: kept))
             case "input.journalDelete":
-                _ = try await store.deleteJournal(deviceId: string("source"), day: string("day"), question: string("question"))
+                let tap = try await store.deleteJournal(deviceId: string("source"), day: string("day"), question: string("question"))
+                return CoreRead.json(JournalDeleted(ok: true, undoId: tap?.id))
             case "input.journalReplace":
                 let rows = try JSONDecoder().decode(JournalRows.self, from: data).rows
                 let from = try string("from"), to = try string("to")
                 guard from <= to, rows.allSatisfy({ $0.day >= from && $0.day <= to }) else { throw InputError.outsideWindow }
-                _ = try await store.replaceJournalRange(rows, deviceId: string("source"), from: from, to: to)
+                try await store.replaceJournalRange(rows, deviceId: string("source"), from: from, to: to)
             case "input.waterKeys": return CoreRead.json(try await store.metricKeys(deviceId: "hydration"))
             case "input.waterCount":
                 return CoreRead.json(["count": try await store.metricSeriesKeyCount(deviceId: "hydration", key: waterKey(args))])

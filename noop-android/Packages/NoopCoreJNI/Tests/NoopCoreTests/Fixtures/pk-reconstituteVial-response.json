@@ -1,0 +1,12 @@
+{
+  "presetId": "preset-1",
+  "lotId": "lot-1",
+  "compoundId": "semaglutide",
+  "label": "Vial A",
+  "concentrationMgPerMl": 2.5,
+  "drawMl": 0.1,
+  "u100SyringeUnits": 10.0,
+  "wholeDosesPerVial": 20,
+  "remainingAmountMg": 5.0,
+  "expiresAtEpochSec": 1775299200
+}

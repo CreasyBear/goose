@@ -1,10 +1,10 @@
 package com.noop.ui.glossary
 
+import com.noop.biohack.hoursMinutes
 import com.noop.biohack.DoseEvent
-import com.noop.biohack.pk.DoseQuantity
-import com.noop.biohack.pk.DoseWikiCatalogParser
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.prefs.TemperatureUnit
 import java.util.Locale
@@ -59,6 +59,12 @@ object GooseGlossary {
     const val SLEEP_ASLEEP = "Time asleep"
     const val SLEEP_IN_BED = "In bed"
     const val SLEEP_EFFICIENCY = "Efficiency"
+
+    const val CLOCK = "Clock"
+    const val SLEEP_ONSET = "Sleep Onset"
+    const val DINNER = "Dinner"
+    const val LAST_CAFFEINE = "Last Caffeine"
+    const val HR_NADIR = "HR Nadir"
 
     /** Tier word for a 0–100 Recovery score; null when there is no score to describe. */
     fun recoveryTierWord(score: Int?): String? = when {
@@ -116,44 +122,23 @@ object GooseGlossary {
             value
         }
 
-    /**Formats an estimated headline dose/level rounded to everyday glossary precision, e.g. "≈70 mg est.". */
-    fun formatRoundedEstimate(amount: Double, unitSymbol: String): String {
-        if (!amount.isFinite() || amount <= 0.0) return "0\u00A0$unitSymbol"
-        val shown = when {
-            amount >= 50.0 -> "${((amount / 5.0).roundToInt() * 5)}"
-            amount >= 10.0 -> "${amount.roundToInt()}"
-            amount >= 1.0 -> String.format(Locale.US, "%.1f", amount).trimEnd('0').trimEnd('.')
-            else -> String.format(Locale.US, "%.2f", amount).trimEnd('0').trimEnd('.')
-        }
-        return "≈$shown\u00A0$unitSymbol est."
-    }
-
     /** Resolves a compound ID or alias against [catalog] to its canonical ID. */
     fun resolveCanonicalCompoundId(
         rawId: String?,
-        catalog: List<PkCompoundSpec> = PkCompoundCatalog.ALL,
-    ): String? {
-        val trimmed = rawId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return PkCompoundCatalog.findByIdOrAlias(trimmed)?.id
-            ?: DoseWikiCatalogParser.findByIdOrAlias(catalog, trimmed)?.id
-            ?: trimmed
-    }
+        catalog: List<PkCompoundSpec> = ClinicalCatalog.ALL,
+    ): String? = com.noop.domain.resolveCanonicalCompoundId(rawId, catalog)
 
     /** Human-first compound name ("Alcohol" for Ethanol, strips parenthetical catalog qualifiers). */
-    fun formatCompoundName(compoundId: String, rawName: String): String {
-        if (compoundId.equals(PkCompoundCatalog.ETHANOL.id, ignoreCase = true) ||
-            rawName.equals("Ethanol", ignoreCase = true) ||
-            rawName.startsWith("Ethanol ", ignoreCase = true)
-        ) {
-            return "Alcohol"
-        }
-        return rawName.substringBefore(" (").trim().ifEmpty { rawName }
-    }
+    fun formatCompoundName(compoundId: String, rawName: String): String =
+        com.noop.domain.formatCompoundDisplayName(compoundId, rawName)
 
-    /** Human-first dose row title with non-breaking space between number and unit ("Tirzepatide · 5\u00A0mg"). */
+    /**
+     * A dose with its compound, amount first: `5 mg Tirzepatide`, or `Tirzepatide, amount not recorded`. [nonBreakingUnit]
+     * keeps the number and its unit on one line. A quantity in the user's own words (`2 scoops`) is no unit the formatter
+     * knows, so it is shown as it was typed.
+     */
     fun formatDoseTitle(dose: DoseEvent, spec: PkCompoundSpec? = null, nonBreakingUnit: Boolean = false): String {
         val cid = spec?.id ?: dose.compoundId
-        val sp = if (nonBreakingUnit) "\u00A0" else " "
         dose.journalQuantity?.let { jq ->
             val q = if (nonBreakingUnit) jq.toString().replace(' ', '\u00A0') else jq.toString()
             return "${dose.compoundName} · $q"
@@ -161,30 +146,28 @@ object GooseGlossary {
         val aliasMatch = EVERYDAY_DOSE_ALIASES[spec?.id]?.contains(dose.compoundName.lowercase(Locale.ROOT)) == true ||
             spec?.aliases?.any { it.equals(dose.compoundName, ignoreCase = true) } == true
         val displayName = if (aliasMatch) dose.compoundName else formatCompoundName(cid, spec?.name ?: dose.compoundName)
-        val qtyRaw = if (dose.doseUnknown) "unrecorded" else DoseQuantity(dose.doseAmount, dose.doseUnit).formatCompact()
-        val qty = if (nonBreakingUnit && !dose.doseUnknown) qtyRaw.replace(' ', '\u00A0') else qtyRaw
-        val isEthanol = cid.equals(PkCompoundCatalog.ETHANOL.id, ignoreCase = true) ||
+        val amount = GooseFormatter.amount(dose.doseAmount.takeUnless { dose.doseUnknown }, dose.doseUnit)
+        val named = GooseFormatter.dose(amount, displayName).let {
+            if (nonBreakingUnit) it.replaceFirst(amount.text, amount.text.replace(' ', '\u00A0')) else it
+        }
+        val isEthanol = cid.equals(ClinicalCatalog.ETHANOL.id, ignoreCase = true) ||
             spec?.model is KineticModel.SaturableEthanol
         val cleanNote = dose.note.trim()
         return if (isEthanol && cleanNote.isNotEmpty() && !cleanNote.equals(displayName, ignoreCase = true)) {
             val beverage = cleanNote.substringBefore(" ·").trim().take(36)
-            if (beverage.isNotEmpty()) "$displayName · $beverage ($qty)" else "$displayName · $qty"
+            if (beverage.isNotEmpty()) "$named, $beverage" else named
         } else {
-            "$displayName · $qty"
+            named
         }
     }
 
     private val EVERYDAY_DOSE_ALIASES = mapOf(
-        PkCompoundCatalog.CAFFEINE.id to setOf("coffee", "espresso", "tea", "energy drink"),
-        PkCompoundCatalog.ETHANOL.id to setOf("beer", "wine", "cider", "spirits"),
+        ClinicalCatalog.CAFFEINE.id to setOf("coffee", "espresso", "tea", "energy drink"),
+        ClinicalCatalog.ETHANOL.id to setOf("beer", "wine", "cider", "spirits"),
     )
 
     private val TRAILING_VS_7D = Regex("""(?:\s+vs\s+(?:prior\s+)?7\s*(?:d|days)(?:\s+baseline)?)+$""", RegexOption.IGNORE_CASE)
     private val PP = Regex("(?<![A-Za-z])pp(?![A-Za-z])")
 
-    private fun hoursMinutes(minutes: Int): String = when {
-        minutes < 60 -> "${minutes}m"
-        minutes % 60 == 0 -> "${minutes / 60}h"
-        else -> "${minutes / 60}h ${minutes % 60}m"
-    }
+    private fun hoursMinutes(minutes: Int): String = GooseFormatter.duration(minutes.toDouble()).text
 }

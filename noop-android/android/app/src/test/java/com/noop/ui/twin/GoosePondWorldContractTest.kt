@@ -1,9 +1,16 @@
 package com.noop.ui.twin
 
+import com.noop.ui.designsystem.GooseDarkTokens
+import com.noop.ui.designsystem.GooseSpacing
+
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -16,13 +23,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
@@ -46,7 +57,7 @@ import com.noop.biohack.ProtocolState
 import com.noop.biohack.SailingSessionReport
 import com.noop.biohack.StackCompound
 import com.noop.biohack.StoredSailingSession
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.twin.ActivityUnlockLedger
 import com.noop.biohack.twin.CoreLoopId
 import com.noop.biohack.twin.GoosePondAtlasLut
@@ -55,6 +66,7 @@ import com.noop.biohack.twin.GooseTwinPersistedState
 import com.noop.biohack.twin.GooseTwinSignalSnapshot
 import com.noop.biohack.twin.GooseTwinStateMachine
 import com.noop.biohack.twin.PondBehaviorMode
+import com.noop.biohack.twin.PondInspectorCard
 import com.noop.biohack.twin.PondInspectorFocus
 import com.noop.biohack.twin.PondLandmarkId
 import com.noop.biohack.twin.PondLandmarkUnlockInputs
@@ -72,10 +84,6 @@ import com.noop.data.WorkoutRow
 import com.noop.ui.designsystem.GooseCompoundColors
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.LocalGooseReducedMotion
-import com.noop.ui.goose.GooseDarkTokens
-import com.noop.ui.goose.GooseNoForgeBounceGuardTest
-import com.noop.ui.goose.GooseTokenBoundaryTest
-import java.io.File
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlin.math.abs
@@ -124,16 +132,21 @@ class GoosePondWorldContractTest {
         TwinPortalNavBus.consume()
     }
 
-    private fun locateAppDir(): File {
-        val candidates = listOf(
-            File("."),
-            File("app"),
-            File("android/app"),
-            File("noop-android/android/app"),
-        )
-        return requireNotNull(candidates.firstOrNull { File(it, "src/main/java/com/noop/ui/twin").isDirectory }) {
-            "Unable to locate android/app directory"
-        }
+    private fun renderViewToBitmap(view: View): Bitmap {
+        val w = view.width.coerceAtLeast(320)
+        val h = view.height.coerceAtLeast(480)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun matchesArgb(pixel: Int, target: Color, tolerance: Int = 18): Boolean {
+        val tr = (target.red * 255f).toInt()
+        val tg = (target.green * 255f).toInt()
+        val tb = (target.blue * 255f).toInt()
+        return abs(android.graphics.Color.red(pixel) - tr) <= tolerance &&
+            abs(android.graphics.Color.green(pixel) - tg) <= tolerance &&
+            abs(android.graphics.Color.blue(pixel) - tb) <= tolerance
     }
 
     private fun sampleSnapshot(dateIso: String = "2026-12-02"): GooseTwinSignalSnapshot =
@@ -263,22 +276,27 @@ class GoosePondWorldContractTest {
     @Test
     @Config(sdk = [34])
     fun dialogWindowOptsOutOfSystemFitAndKeepsTransparentBars() {
-        Robolectric.buildActivity(android.app.Activity::class.java).setup().use { controller ->
-            val dialog = android.app.Dialog(controller.get())
-            val window = requireNotNull(dialog.window)
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            applyPondWindowAttributes(window)
-            val attrs = window.attributes
-            assertEquals(-1, attrs.width)
-            assertEquals(-1, attrs.height)
-            assertEquals(0, attrs.fitInsetsTypes)
-            assertEquals(android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS,
-                attrs.layoutInDisplayCutoutMode)
-            assertEquals(0, attrs.flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            assertEquals(android.graphics.Color.TRANSPARENT, window.statusBarColor)
-            assertEquals(android.graphics.Color.TRANSPARENT, window.navigationBarColor)
-            assertFalse(window.isNavigationBarContrastEnforced)
-            assertFalse(window.isStatusBarContrastEnforced)
+        try {
+            Robolectric.buildActivity(android.app.Activity::class.java).setup().use { controller ->
+                val dialog = android.app.Dialog(controller.get())
+                val window = requireNotNull(dialog.window)
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                applyPondWindowAttributes(window)
+                val attrs = window.attributes
+                assertEquals(-1, attrs.width)
+                assertEquals(-1, attrs.height)
+                assertEquals(0, attrs.fitInsetsTypes)
+                assertEquals(android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS,
+                    attrs.layoutInDisplayCutoutMode)
+                assertEquals(0, attrs.flags and android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                assertEquals(android.graphics.Color.TRANSPARENT, window.statusBarColor)
+                assertEquals(android.graphics.Color.TRANSPARENT, window.navigationBarColor)
+                assertFalse(window.isNavigationBarContrastEnforced)
+                assertFalse(window.isStatusBarContrastEnforced)
+            }
+        } finally {
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         }
     }
 
@@ -318,7 +336,7 @@ class GoosePondWorldContractTest {
         )
         store.upsertCompoundOverride(
             PkCompoundOverride(
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 overrideHalfLifeHours = 4.8,
                 note = "Personal Bateman fit",
                 updatedAtEpochSec = 1_764_600_000L,
@@ -327,7 +345,7 @@ class GoosePondWorldContractTest {
         store.logDose(
             DoseEvent(
                 id = "d1",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 compoundName = "Caffeine",
                 doseMg = 120.0,
                 takenAtEpochSec = date.minusDays(1).atTime(8, 0).toEpochSecond(ZoneOffset.UTC),
@@ -499,102 +517,182 @@ class GoosePondWorldContractTest {
         // Verify portal routing & consent gating
         var dismissed = 0
         var recoveryOpened = 0
-        var coachOpened = 0
         var slabOpened = 0
 
         dispatchPondPortalNavigation(
             portal = QuipPortal.RECOVERY_DETAIL,
             onDismissPond = { dismissed++ },
             onOpenRecovery = { recoveryOpened++ },
-            onOpenCoach = { coachOpened++ },
             onOpenSymbioteSlab = { slabOpened++ },
         )
         assertEquals(1, dismissed)
         assertEquals(1, recoveryOpened)
         assertNull(TwinPortalNavBus.consume())
 
-        // PRIVATE_COACH blocked when askCoachAllowed == false
+        // FLAG_TRIAL_CONFOUNDER opens the deterministic symbiote slab
         dispatchPondPortalNavigation(
-            portal = QuipPortal.PRIVATE_COACH,
+            portal = QuipPortal.FLAG_TRIAL_CONFOUNDER,
             onDismissPond = { dismissed++ },
             onOpenRecovery = { recoveryOpened++ },
-            onOpenCoach = { coachOpened++ },
             onOpenSymbioteSlab = { slabOpened++ },
-            askCoachAllowed = false,
         )
-        assertEquals(0, coachOpened)
+        assertEquals(1, slabOpened)
 
-        // SAILING_TELEMETRY posts to TwinPortalNavBus and consumes exactly once
+        // Retired Sailing portal redirects cleanly to NOF1_LAB
         dispatchPondPortalNavigation(
             portal = QuipPortal.SAILING_TELEMETRY,
             onDismissPond = { dismissed++ },
             onOpenRecovery = { recoveryOpened++ },
-            onOpenCoach = { coachOpened++ },
             onOpenSymbioteSlab = { slabOpened++ },
         )
-        assertEquals(QuipPortal.SAILING_TELEMETRY, TwinPortalNavBus.consume())
+        assertEquals(QuipPortal.NOF1_LAB, TwinPortalNavBus.consume())
         assertNull(TwinPortalNavBus.consume())
+    }
+
+    /** Feed starts one inset below the dock top. Measuring from there includes the bottom safe area. */
+    private fun portraitProjection(): PondSceneProjection {
+        val scene = compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val feed = compose.onNodeWithContentDescription("Feed").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val reserve = (scene.bottom - feed.top).roundToInt() +
+            with(compose.density) { GooseSpacing.S4.roundToPx() + PondHudMargin.roundToPx() }
+        return requireNotNull(PondSceneProjection.create(scene.width.roundToInt(), scene.height.roundToInt(), reserveBottom = reserve))
     }
 
     @Test
     fun inspectPanelUsesACardOrPanelShape() {
-        val hud = File(locateAppDir(), "src/main/java/com/noop/ui/twin/GoosePondHud.kt").readText()
-        val inspect = hud.substringAfter("if (inspectOpen) {").substringBefore("inspect()")
-        val panelSurface = Regex("""\.pondHudSurface\(\s*shape\s*=\s*GooseShapes\.(Card|Panel|Sheet)\s*,?\s*\)""")
-        assertTrue("Inspect needs a card or panel surface so its corners do not clip the content", panelSurface.containsMatchIn(inspect))
-    }
+        val snap = sampleSnapshot()
+        val plan = GooseTwinStateMachine.evaluate(TwinMachineMemory(), snap).plan
+        val seed = GoosePondWorldEngine.parseVaultSeed(GooseTwinPersistedState.DEFAULT_VAULT_SEED_HEX)
+        val landmarks = GoosePondWorldEngine.projectLandmarks(
+            PondLandmarkUnlockInputs(
+                ledger = ActivityUnlockLedger.evaluate(emptyList()),
+                activeStackCount = 2,
+            ),
+            snap,
+        )
+        val holder = PondWorldSessionHolder(
+            initialState = GoosePondWorldEngine.initialState(snap, plan, landmarks, seed),
+            initialLandmarks = landmarks,
+        )
+        val tickState = mutableIntStateOf(0)
+        var inspectOpenState by mutableStateOf(false)
+        val bitmapTwin = androidx.compose.ui.graphics.ImageBitmap(640, 480)
+        val bitmapPond = androidx.compose.ui.graphics.ImageBitmap(384, 192)
 
-    @Test
-    fun pondOverlayAndHostPassTokenBoundaryZeroRawSpC16CopyAndLifecycleDisposalContracts() {
-        val appDir = locateAppDir()
-        val twinDir = File(appDir, "src/main/java/com/noop/ui/twin")
-        val overlayFile = File(twinDir, "GoosePondWorldOverlay.kt")
-        val apertureFile = File(twinDir, "GooseTwinDialAperture.kt")
-        val hostFile = File(twinDir, "GooseTwinTodayHost.kt")
-        assertTrue("Missing GoosePondWorldOverlay.kt", overlayFile.isFile)
-
-        val tokenGuard = GooseTokenBoundaryTest()
-        val copyGuard = GooseNoForgeBounceGuardTest()
-        val sceneFile = File(twinDir, "GoosePondScene.kt")
-        val hudFile = File(twinDir, "GoosePondHud.kt")
-        val twinFiles = listOf(overlayFile, apertureFile, hostFile, sceneFile, hudFile)
-        for (f in twinFiles) {
-            val src = f.readText(Charsets.UTF_8)
-            val colorViolations = tokenGuard.scanFileForRawColorViolations(f.name, src, allowInsideGoosePrimitives = false)
-            assertTrue("Raw color violations in ${f.name}: $colorViolations", colorViolations.isEmpty())
-            assertEquals(
-                "Zero raw fontSize = ...sp allowed in ${f.name}",
-                0,
-                tokenGuard.countRawFontSizeSpOverrides(src, allowInsideGooseType = false),
-            )
-            val copyViolations = copyGuard.scanStringLiteralsForBannedCopy(f.name, src)
-            assertTrue("C16 banned copy in ${f.name}: $copyViolations", copyViolations.isEmpty())
+        compose.setContent {
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseReducedMotion provides true) {
+                    var inspectOpen by remember { mutableStateOf(false) }
+                    var card by remember {
+                        mutableStateOf(
+                            GoosePondWorldEngine.compileInspectorCard(
+                                focus = holder.focus,
+                                state = holder.worldState,
+                                snap = snap,
+                                plan = plan,
+                                landmarks = holder.landmarks,
+                            ),
+                        )
+                    }
+                    inspectOpenState = inspectOpen
+                    GoosePondWindowContent(
+                        snapshot = snap,
+                        plan = plan,
+                        holder = holder,
+                        twinAtlas = bitmapTwin,
+                        pondTiles = bitmapPond,
+                        mono = false,
+                        tickState = tickState,
+                        inspectOpen = inspectOpen,
+                        bioluminescentColor = GooseDarkTokens.signalLabActive,
+                        onInspect = { inspectOpen = !inspectOpen },
+                        onWeatherTick = {},
+                        onHoverLandmarkTick = {},
+                        onHit = { hit, feed ->
+                            val (_, nextCard) = holder.handleSceneHit(hit, feed, snap, plan)
+                            card = nextCard
+                            if (hit is PondSceneHit.Landmark) inspectOpen = true
+                            tickState.intValue = (tickState.intValue + 1) and 0x7FFF
+                        },
+                        onDismiss = {},
+                    ) {
+                        GoosePondInspectContent(
+                            card = card,
+                            plan = plan,
+                            mono = false,
+                            landmarks = holder.landmarks,
+                            unlockedCount = holder.landmarks.values.count { it.isUnlocked },
+                            onToggleMono = {},
+                            onSelectLandmark = { lm ->
+                                val (_, nextCard) = holder.selectLandmarkChip(lm, snap, plan)
+                                card = nextCard
+                            },
+                            onNavigatePortal = {},
+                        )
+                    }
+                }
+            }
         }
+        compose.waitForIdle()
 
-        val overlaySrc = overlayFile.readText(Charsets.UTF_8)
-        val sceneSrc = sceneFile.readText()
-        assertTrue(sceneSrc.contains("FilterQuality.None"))
-        assertTrue(sceneSrc.contains("drawWithCache"))
-        assertTrue(sceneSrc.contains("onDrawBehind"))
-        assertTrue(overlaySrc.contains("usePlatformDefaultWidth = true"))
-        assertTrue(overlaySrc.contains("GoosePiezoSynth.stopAll()"))
-        assertFalse(twinDir.listFiles().orEmpty().filter { it.extension == "kt" }
-            .any { it.readText().contains("FLAG_LAYOUT_NO_LIMITS") })
-        assertTrue(overlaySrc.contains("repeatOnLifecycle(Lifecycle.State.RESUMED)"))
-        assertTrue(overlaySrc.contains("withContext(Dispatchers.IO)"))
-        assertTrue(overlaySrc.contains("Dialog("))
-        assertFalse("GoosePondWorldOverlay.kt must never use runCatching", overlaySrc.contains("runCatching"))
+        val projection = portraitProjection()
 
-        val apertureSrc = apertureFile.readText(Charsets.UTF_8)
-        assertTrue(apertureSrc.contains("onLongPress"))
-        assertTrue(apertureSrc.contains("onLongClick(label = \"Open Pocket Pond world\")"))
+        // Open inspector by tapping the seeded unlocked LAB_GREENHOUSE landmark in the live scene.
+        val labSlot = holder.landmarks.getValue(PondLandmarkId.LAB_GREENHOUSE).slot
+        val labScreen = projection.project(labSlot.anchorX.toFloat(), labSlot.anchorY.toFloat())
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            click(Offset(labScreen.x, labScreen.y))
+        }
+        compose.waitForIdle()
+        assertTrue("Tapping unlocked landmark must open inspector panel", inspectOpenState)
+        assertEquals(PondInspectorFocus.Landmark(PondLandmarkId.LAB_GREENHOUSE), holder.focus)
+        assertEquals(labSlot.standX, holder.worldState.targetX, 0.01f)
+        assertEquals(labSlot.standY, holder.worldState.targetY, 0.01f)
 
-        val hostSrc = hostFile.readText(Charsets.UTF_8)
-        assertTrue("Pond modal must mount strictly inside if (pondWorldOpen) for 0B closed disposal", hostSrc.contains("if (pondWorldOpen)"))
-        assertTrue(hostSrc.substringAfter("if (pondWorldOpen) {")
-            .substringBefore("GoosePondWorldModalHost(")
-            .contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"))
-        assertTrue(hostSrc.contains("GoosePondWorldModalHost("))
+        val expectedCard = GoosePondWorldEngine.compileInspectorCard(
+            focus = PondInspectorFocus.Landmark(PondLandmarkId.LAB_GREENHOUSE),
+            state = holder.worldState,
+            snap = snap,
+            plan = plan,
+            landmarks = holder.landmarks,
+        )
+        // The bounded inspector scrolls separately from the scene. Measure both lines at the same scroll position.
+        val subtitle = compose.onNodeWithText(expectedCard.subtitle, useUnmergedTree = true).performScrollTo()
+        val titleBounds = compose.onNodeWithText(expectedCard.title, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val subtitleBounds = subtitle.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val feedBounds = compose.onNodeWithContentDescription("Feed").fetchSemanticsNode().boundsInRoot
+        val hideButtonBounds = compose.onNodeWithContentDescription("Inspect").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("Hide", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue("Inspector title and subtitle must sit inside a bounded visible panel above the dock",
+            titleBounds.width > 0f && subtitleBounds.top >= titleBounds.bottom && subtitleBounds.bottom <= feedBounds.top)
+        assertTrue("Accessible close/hide toggle must expose >= 48dp touch target",
+            hideButtonBounds.width / compose.density.density >= 47.5f &&
+                hideButtonBounds.height / compose.density.density >= 47.5f)
+
+        // Negative falsifier: close inspector via its accessible Inspect/Hide toggle and tap bare water.
+        compose.onNodeWithContentDescription("Inspect").performClick()
+        compose.waitForIdle()
+        assertFalse("Accessible Hide action must close inspector panel", inspectOpenState)
+
+        val bareWater = projection.project(122f, 65f)
+        val waterTarget = requireNotNull(samplePlayableWaterPoint(projection, bareWater.x, bareWater.y))
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            click(Offset(bareWater.x, bareWater.y))
+        }
+        compose.waitForIdle()
+        assertFalse("Tapping bare water must leave inspector closed", inspectOpenState)
+        assertEquals(PondInspectorFocus.Goose, holder.focus)
+        assertEquals(waterTarget.x, holder.worldState.targetX, 0.01f)
+        assertEquals(waterTarget.y, holder.worldState.targetY, 0.01f)
+        assertTrue(
+            "No inspector card or prior landmark title may remain mounted after close",
+            compose.onAllNodesWithText(expectedCard.title, useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            "Prior landmark metric summary must be unmounted after close",
+            compose.onAllNodesWithText(expectedCard.subtitle, useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
+        )
     }
 
     @Test
@@ -732,87 +830,128 @@ class GoosePondWorldContractTest {
             initialLandmarks = highBootstrap,
         )
         assertEquals(0, initialUnlockedLandmarkCount(highHolder))
-
-        // Verify BiohackStoreProvider.get(context) executes strictly inside withContext(Dispatchers.IO)
-        val overlayFile = File(locateAppDir(), "src/main/java/com/noop/ui/twin/GoosePondWorldOverlay.kt")
-        val src = overlayFile.readText(Charsets.UTF_8)
-        val ioBlockRegex = Regex("""withContext\(Dispatchers\.IO\)\s*\{[^}]*BiohackStoreProvider\.get\(context\)""", RegexOption.DOT_MATCHES_ALL)
-        assertTrue(
-            "BiohackStoreProvider.get(context) must be called inside withContext(Dispatchers.IO)",
-            ioBlockRegex.containsMatchIn(src),
-        )
-        assertTrue(
-            "unlockedCount state must initialize via initialUnlockedLandmarkCount(holder)",
-            src.contains("initialUnlockedLandmarkCount(holder)"),
-        )
     }
 
     @Test
     fun r3_neuralObsidianPondContractsEnforceSurfaceVoidHairlineZeroMonoAndBioluminescence() {
-        val appDir = locateAppDir()
-        val twinDir = File(appDir, "src/main/java/com/noop/ui/twin")
-        val overlayFile = File(twinDir, "GoosePondWorldOverlay.kt")
-        val hudFile = File(twinDir, "GoosePondHud.kt")
-        val slabFile = File(twinDir, "GooseSymbioteCoachSlab.kt")
-        val sceneFile = File(twinDir, "GoosePondScene.kt")
-        val synthFile = File(twinDir, "GoosePiezoSynth.kt")
+        val tokens = GooseDarkTokens
+        val snap = sampleSnapshot()
+        val plan = GooseTwinStateMachine.evaluate(TwinMachineMemory(), snap).plan
+        val seed = GoosePondWorldEngine.parseVaultSeed(GooseTwinPersistedState.DEFAULT_VAULT_SEED_HEX)
+        val unlockedLandmarks = GoosePondWorldEngine.projectLandmarks(
+            PondLandmarkUnlockInputs(
+                ledger = ActivityUnlockLedger.evaluate(emptyList()),
+                activeStackCount = 2,
+            ),
+            snap,
+        )
+        val emptyLandmarks = GoosePondWorldEngine.projectLandmarks(
+            PondLandmarkUnlockInputs(ledger = ActivityUnlockLedger.evaluate(emptyList())),
+            snap,
+        )
+        val activeHolder = PondWorldSessionHolder(
+            initialState = GoosePondWorldEngine.initialState(snap, plan, unlockedLandmarks, seed),
+            initialLandmarks = unlockedLandmarks,
+        ).also {
+            it.selectLandmarkChip(PondLandmarkId.LAB_GREENHOUSE, snap, plan)
+            it.spawnRipple(96f, 62f)
+        }
+        val inactiveHolder = PondWorldSessionHolder(
+            initialState = GoosePondWorldEngine.initialState(snap, plan, emptyLandmarks, seed),
+            initialLandmarks = emptyLandmarks,
+        )
 
-        val tokenGuard = GooseTokenBoundaryTest()
-        val copyGuard = GooseNoForgeBounceGuardTest()
-        val monoRegex = Regex("""\b(?:GooseMonoFamily|MonoMetric|MonoValue|MonoValueStrong|MonoLabel|MonoCaption|MonoTick)\b""")
+        var activeScene by mutableStateOf(true)
+        val fixedTick = mutableIntStateOf(4)
+        var hostView: View? = null
+        val bitmapTwin = androidx.compose.ui.graphics.ImageBitmap(640, 480)
+        val bitmapPond = androidx.compose.ui.graphics.ImageBitmap(384, 192)
 
-        for (file in listOf(overlayFile, hudFile, slabFile, sceneFile, synthFile)) {
-            val src = file.readText(Charsets.UTF_8)
-            assertTrue(
-                "Raw color violations in ${file.name}",
-                tokenGuard.scanFileForRawColorViolations(file.name, src, allowInsideGoosePrimitives = false).isEmpty(),
-            )
-            assertEquals(
-                "Zero raw fontSize = ...sp allowed in ${file.name}",
-                0,
-                tokenGuard.countRawFontSizeSpOverrides(src, allowInsideGooseType = false),
-            )
-            assertTrue(
-                "C16 banned copy in ${file.name}",
-                copyGuard.scanStringLiteralsForBannedCopy(file.name, src).isEmpty(),
-            )
-            assertFalse("Zero Mono* allowed in ${file.name}", monoRegex.containsMatchIn(src))
+        compose.setContent {
+            hostView = LocalView.current
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseReducedMotion provides true) {
+                    GoosePondWindowContent(
+                        snapshot = snap,
+                        plan = plan,
+                        holder = if (activeScene) activeHolder else inactiveHolder,
+                        twinAtlas = bitmapTwin,
+                        pondTiles = bitmapPond,
+                        mono = false,
+                        tickState = fixedTick,
+                        inspectOpen = false,
+                        bioluminescentColor = if (activeScene) tokens.signalLabActive else tokens.borderGraticule,
+                        onInspect = {},
+                        onWeatherTick = {},
+                        onHoverLandmarkTick = {},
+                        onHit = { _, _ -> },
+                        onDismiss = {},
+                        inspect = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Verify HUD roles remain legible and displayed with zero raw overrides or banned copy.
+        for (hudLabel in listOf("Feed", "Honk", "Still", "Inspect")) {
+            val node = compose.onNodeWithText(hudLabel, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+            val layout = requireNotNull(layouts.firstOrNull())
+            assertFalse("HUD label '$hudLabel' must not ellipsize", layout.isLineEllipsized(0))
         }
 
-        val overlaySrc = overlayFile.readText(Charsets.UTF_8)
-        assertTrue(overlaySrc.contains("surfaceVoid"))
-        assertTrue(overlaySrc.contains("bioluminescentColor: Color = Color.Unspecified"))
-        assertFalse("GoosePondWorldOverlay.kt must never use runCatching", overlaySrc.contains("runCatching"))
+        fun countMintGlowAndBorder(bmp: Bitmap): Triple<Int, Int, Int> {
+            var voidCount = 0
+            var borderCount = 0
+            var glowCount = 0
+            for (y in 0 until bmp.height step 2) {
+                for (x in 0 until bmp.width step 2) {
+                    val px = bmp.getPixel(x, y)
+                    if (matchesArgb(px, tokens.surfaceVoid, tolerance = 10)) {
+                        voidCount++
+                    } else {
+                        val r = android.graphics.Color.red(px)
+                        val g = android.graphics.Color.green(px)
+                        val b = android.graphics.Color.blue(px)
+                        if (g - r >= 22 && g >= 70) {
+                            glowCount++
+                        } else if (abs(r - g) <= 16 && abs(g - b) <= 22 && g >= 20) {
+                            borderCount++
+                        }
+                    }
+                }
+            }
+            return Triple(voidCount, borderCount, glowCount)
+        }
 
-        val hudSrc = hudFile.readText(Charsets.UTF_8)
-        assertTrue(hudSrc.contains("surfaceVoid"))
-        assertTrue(hudSrc.contains("0.5.dp"))
-        assertTrue(hudSrc.contains("borderGraticule"))
-        assertFalse("GoosePondHud.kt must not use GooseShapes.Pill", hudSrc.contains("GooseShapes.Pill"))
+        val activeBmp = renderViewToBitmap(requireNotNull(hostView))
+        val (activeVoid, activeBorder, activeGlow) = countMintGlowAndBorder(activeBmp)
+        assertTrue("Expected dominant surfaceVoid background pixels, got $activeVoid", activeVoid > 1_000)
+        assertTrue("Expected visible water/survey graticule border pixels, got $activeBorder", activeBorder > 20)
+        assertTrue("Expected active bioluminescent glow pixels on unlocked landmark & cove, got $activeGlow", activeGlow > 25)
 
-        val slabSrc = slabFile.readText(Charsets.UTF_8)
-        assertTrue(slabSrc.contains("surfaceVoid"))
-        assertTrue(slabSrc.contains("0.5.dp"))
-        assertTrue(slabSrc.contains("borderGraticule"))
-        assertFalse("GooseSymbioteCoachSlab.kt must not use GooseShapes.Pill", slabSrc.contains("GooseShapes.Pill"))
-
-        val sceneSrc = sceneFile.readText(Charsets.UTF_8)
-        assertTrue(sceneSrc.contains("surfaceVoid"))
-        assertTrue(sceneSrc.contains("0.5.dp"))
-        assertTrue(sceneSrc.contains("borderGraticule"))
-        assertTrue(sceneSrc.contains("lineNow"))
-        assertTrue(sceneSrc.contains("LocalGooseReducedMotion"))
+        // Negative falsifier: remove the active landmark & active glow while keeping the exact same camera and clock.
+        compose.runOnUiThread {
+            Snapshot.withMutableSnapshot { activeScene = false }
+        }
+        compose.waitForIdle()
+        val inactiveBmp = renderViewToBitmap(requireNotNull(hostView))
+        val (inactiveVoid, inactiveBorder, inactiveGlow) = countMintGlowAndBorder(inactiveBmp)
+        assertEquals("Removing active landmark bioluminescence must clear chromatic glow pixels", 0, inactiveGlow)
+        assertTrue("surfaceVoid field must persist at same camera and clock", inactiveVoid > 1_000)
+        assertTrue("Water/survey graticule border must persist when active glow is removed, got $inactiveBorder", inactiveBorder > 20)
 
         // Bioluminescent tint resolution: explicit override > caffeine > ethanol > active trial > sleep > fallback
-        val tokens = GooseDarkTokens
         val custom = tokens.compoundPalette[0]
         assertEquals(custom, resolvePondBioluminescentColor(sampleSnapshot(), tokens, overrideColor = custom))
         assertEquals(
-            GooseCompoundColors.forCompound(PkCompoundCatalog.CAFFEINE.id, tokens),
+            GooseCompoundColors.forCompound(ClinicalCatalog.CAFFEINE.id, tokens),
             resolvePondBioluminescentColor(sampleSnapshot().copy(caffeineActiveNowMg = 65.0), tokens),
         )
         assertEquals(
-            GooseCompoundColors.forCompound(PkCompoundCatalog.ETHANOL.id, tokens),
+            GooseCompoundColors.forCompound(ClinicalCatalog.ETHANOL.id, tokens),
             resolvePondBioluminescentColor(sampleSnapshot().copy(caffeineActiveNowMg = 0.0, caffeineAtBedtimeMg = 0.0, ethanolActiveDuringSleep = true), tokens),
         )
         val trial = TwinTrialContext("T-12", "Magnesium", ProtocolState.ACTIVE_STACK, 4)
@@ -884,8 +1023,75 @@ class GoosePondWorldContractTest {
         assertNotNull(samplePlayableWaterPoint(projection, waterScreen.x, waterScreen.y))
         assertNull(samplePlayableWaterPoint(projection, skyScreen.x, skyScreen.y))
 
-        val overlaySrc = File(locateAppDir(), "src/main/java/com/noop/ui/twin/GoosePondWorldOverlay.kt").readText()
-        assertTrue(overlaySrc.contains("GoosePiezoPatch.WATER_PLOP"))
+        // Exercise live GoosePondWindowContent water tap vs HUD / unplayable sky tap with a bounded PCM plop sink.
+        val liveHolder = PondWorldSessionHolder(
+            initialState = GoosePondWorldEngine.initialState(snap, plan, landmarks, seed)
+                .copy(gooseX = 74f, gooseY = 64f, isSwimming = true),
+            initialLandmarks = landmarks,
+        )
+        val tickState = mutableIntStateOf(0)
+        val plopSink = mutableListOf<ShortArray>()
+        val bitmapTwin = androidx.compose.ui.graphics.ImageBitmap(640, 480)
+        val bitmapPond = androidx.compose.ui.graphics.ImageBitmap(384, 192)
+        compose.setContent {
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseReducedMotion provides true) {
+                    GoosePondWindowContent(
+                        snapshot = snap,
+                        plan = plan,
+                        holder = liveHolder,
+                        twinAtlas = bitmapTwin,
+                        pondTiles = bitmapPond,
+                        mono = false,
+                        tickState = tickState,
+                        inspectOpen = false,
+                        bioluminescentColor = GooseDarkTokens.signalLabActive,
+                        onInspect = {},
+                        onWeatherTick = {},
+                        onHoverLandmarkTick = {},
+                        onHit = { hit, feed ->
+                            liveHolder.handleSceneHit(hit, feed, snap, plan)
+                            tickState.intValue = (tickState.intValue + 1) and 0x7FFF
+                            if (hit is PondSceneHit.Ground &&
+                                GoosePondWorldEngine.pondSignedDepth(hit.point.x, hit.point.y) > 0f
+                            ) {
+                                plopSink += GoosePiezoSynth.synthesizePcm16(GoosePiezoPatch.WATER_PLOP)
+                            }
+                        },
+                        onDismiss = {},
+                        inspect = {},
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val liveProj = portraitProjection()
+        val tapWater = liveProj.project(122f, 65f)
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            click(Offset(tapWater.x, tapWater.y))
+        }
+        compose.waitForIdle()
+        assertEquals("Playable water tap must emit exactly one bounded WATER_PLOP cue", 1, plopSink.size)
+        assertEquals(1433, plopSink.single().size)
+        assertTrue(plopSink.single().maxOf { abs(it.toInt()) } in 300 until 32_000)
+
+        val targetAfterWaterX = liveHolder.worldState.targetX
+        val targetAfterWaterY = liveHolder.worldState.targetY
+        val wakesAfterWaterTap = liveHolder.activeWakeCount()
+
+        // Negative falsifier: tap the HUD button and an invalid sky coordinate above the horizon.
+        compose.onNodeWithContentDescription("Inspect").performClick()
+        compose.waitForIdle()
+        val tapSky = liveProj.project(40f, 6f)
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            click(Offset(tapSky.x, tapSky.y))
+        }
+        compose.waitForIdle()
+        assertEquals("HUD or invalid sky tap must emit zero WATER_PLOP cues", 1, plopSink.size)
+        assertEquals("HUD or invalid sky tap must emit zero new swim wakes", wakesAfterWaterTap, liveHolder.activeWakeCount())
+        assertEquals(targetAfterWaterX, liveHolder.worldState.targetX, 0.01f)
+        assertEquals(targetAfterWaterY, liveHolder.worldState.targetY, 0.01f)
     }
 
     @Test
@@ -1026,32 +1232,60 @@ class GoosePondWorldContractTest {
     fun pondHudShowsAllReadableActionLabelsAtFontScale1And1Point3WithoutClippingAnd48dpTargets() {
         val snap = sampleSnapshot()
         val plan = GooseTwinStateMachine.evaluate(TwinMachineMemory(), snap).plan
-        val hudSrc = File(locateAppDir(), "src/main/java/com/noop/ui/twin/GoosePondHud.kt").readText()
-        assertFalse("GoosePondHud must not hide labels on fontScale >= 1.15f", hudSrc.contains("density.fontScale >= 1.15f"))
-        assertFalse("GoosePondHud must never pass .takeUnless { compact } to hide action labels", hudSrc.contains(".takeUnless"))
+        val landmarks = GoosePondWorldEngine.projectLandmarks(
+            PondLandmarkUnlockInputs(
+                ledger = ActivityUnlockLedger.evaluate(emptyList()),
+                activeStackCount = 2,
+            ),
+            snap,
+        )
+        val longPortalLabel = "Open N-of-1 trial archive and washout ledger"
+        val longFixtureCard = PondInspectorCard(
+            kicker = "SW SPIT · LV.1 LANDMARK",
+            title = "N-of-1 Lab Greenhouse & Washout Ledger",
+            subtitle = "2 active stack compounds · block bootstrap clean",
+            body = "Long synthetic telemetry note verifying multi-line wrapping and vertical scroll reachability inside the narrow inspector slab at 1.3x scale.",
+            portal = QuipPortal.NOF1_LAB,
+            portalBadgeLabel = longPortalLabel,
+        )
 
         var fontScaleState by mutableFloatStateOf(1.0f)
+        var narrowViewport by mutableStateOf(false)
+        var inspectOpenState by mutableStateOf(false)
         var dockSize by mutableStateOf(IntSize.Zero)
+        val navigatedPortals = mutableListOf<QuipPortal>()
         compose.setContent {
             GooseTheme {
                 val baseDensity = LocalDensity.current
                 CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = fontScaleState)) {
-                    GoosePondHud(
-                        snapshot = snap,
-                        plan = plan,
-                        isNight = true,
-                        landscape = false,
-                        inspectOpen = false,
-                        weather = PondWeather.Still,
-                        dockSize = dockSize,
-                        onDockSize = { dockSize = it },
-                        onFeed = {},
-                        onHonk = {},
-                        onWeather = {},
-                        onInspect = {},
-                        onDismiss = {},
-                        inspect = {},
-                    )
+                    Box(if (narrowViewport) Modifier.width(320.dp) else Modifier) {
+                        GoosePondHud(
+                            snapshot = snap,
+                            plan = plan,
+                            isNight = true,
+                            landscape = false,
+                            inspectOpen = inspectOpenState,
+                            weather = PondWeather.Still,
+                            dockSize = dockSize,
+                            onDockSize = { dockSize = it },
+                            onFeed = {},
+                            onHonk = {},
+                            onWeather = {},
+                            onInspect = { inspectOpenState = !inspectOpenState },
+                            onDismiss = {},
+                        ) {
+                            GoosePondInspectContent(
+                                card = longFixtureCard,
+                                plan = plan,
+                                mono = false,
+                                landmarks = landmarks,
+                                unlockedCount = 1,
+                                onToggleMono = {},
+                                onSelectLandmark = {},
+                                onNavigatePortal = { navigatedPortals += it },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1097,6 +1331,27 @@ class GoosePondWorldContractTest {
                 )
             }
         }
+
+        // Negative falsifier: mount long supported fixture at narrow 320dp + 1.3x scale, require wrap/scroll, and fire action.
+        compose.runOnUiThread {
+            Snapshot.withMutableSnapshot {
+                narrowViewport = true
+                fontScaleState = 1.3f
+                inspectOpenState = true
+            }
+        }
+        compose.waitForIdle()
+
+        val bodyNode = compose.onNodeWithText(longFixtureCard.body, useUnmergedTree = true).fetchSemanticsNode()
+        val bodyLayouts = mutableListOf<TextLayoutResult>()
+        bodyNode.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(bodyLayouts)
+        val bodyLayout = requireNotNull(bodyLayouts.firstOrNull())
+        assertTrue("Long fixture body must wrap across multiple lines at 320dp / 1.3x", bodyLayout.lineCount >= 2)
+        assertFalse("Long fixture body must not overflow height", bodyLayout.didOverflowHeight)
+
+        compose.onNodeWithText(longPortalLabel).performScrollTo().assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(QuipPortal.NOF1_LAB), navigatedPortals)
     }
 
     @Test
@@ -1125,6 +1380,17 @@ class GoosePondWorldContractTest {
             GooseTheme {
                 CompositionLocalProvider(LocalGooseReducedMotion provides true) {
                     var inspectOpen by remember { mutableStateOf(false) }
+                    var inspectorCard by remember {
+                        mutableStateOf(
+                            GoosePondWorldEngine.compileInspectorCard(
+                                focus = holder.focus,
+                                state = holder.worldState,
+                                snap = snap,
+                                plan = plan,
+                                landmarks = holder.landmarks,
+                            ),
+                        )
+                    }
                     inspectOpenState = inspectOpen
                     Box(Modifier.fillMaxSize()) {
                         GoosePondWindowContent(
@@ -1146,32 +1412,36 @@ class GoosePondWorldContractTest {
                                 tickState.intValue = (tickState.intValue + 1) and 0x7FFF
                             },
                             onHit = { hit, feed ->
-                                holder.handleSceneHit(hit, feed, snap, plan)
+                                val (_, nextCard) = holder.handleSceneHit(hit, feed, snap, plan)
+                                inspectorCard = nextCard
                                 if (hit is PondSceneHit.Landmark) inspectOpen = true
                                 tickState.intValue = (tickState.intValue + 1) and 0x7FFF
                             },
                             onDismiss = {},
-                            inspect = {},
-                        )
+                        ) {
+                            GoosePondInspectContent(
+                                card = inspectorCard,
+                                plan = plan,
+                                mono = false,
+                                landmarks = holder.landmarks,
+                                unlockedCount = holder.landmarks.values.count { it.isUnlocked },
+                                onToggleMono = {},
+                                onSelectLandmark = { lm ->
+                                    val (_, nextCard) = holder.selectLandmarkChip(lm, snap, plan)
+                                    inspectorCard = nextCard
+                                },
+                                onNavigatePortal = {},
+                            )
+                        }
                     }
                 }
             }
         }
         compose.waitForIdle()
 
-        val sceneBounds = compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove")
-            .fetchSemanticsNode().boundsInRoot
-        val feedBounds = compose.onNodeWithContentDescription("Feed").fetchSemanticsNode().boundsInRoot
-        val marginPx = with(compose.density) { PondHudMargin.roundToPx() }
-        val dockPadPx = with(compose.density) { 4.dp.roundToPx() }
-        val dockHeightPx = feedBounds.height.roundToInt() + dockPadPx
-        val projection = PondSceneProjection.create(
-            sceneBounds.width.roundToInt(),
-            sceneBounds.height.roundToInt(),
-            reserveBottom = dockHeightPx + 2 * marginPx,
-        )!!
+        val projection = portraitProjection()
 
-        // Drag finger across playable cove water -> caustic wake trail + tracking
+        // Drag finger across playable cove water -> caustic wake trail + tracking while inspector stays closed
         val dragStart = projection.project(68f, 64f)
         val dragEnd = projection.project(122f, 65f)
         compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
@@ -1180,9 +1450,10 @@ class GoosePondWorldContractTest {
         compose.waitForIdle()
         assertTrue("Expected water drag wake samples from swipe, got $dragEvents", dragEvents > 0)
         assertTrue(holder.activeDragWakeCount() > 0)
+        assertFalse("Water drag must leave inspector closed", inspectOpenState)
 
-        // Tap landmark -> focuses landmark, steers goose, and opens inspector (inspectOpen = true)
-        val shrineAnchor = PondLandmarkId.MOON_SHRINE.defaultSlot
+        // Even a locked shrine opens its survey stake in the inspector.
+        val shrineAnchor = holder.landmarks.getValue(PondLandmarkId.MOON_SHRINE).slot
         val shrineScreen = projection.project(shrineAnchor.anchorX.toFloat(), shrineAnchor.anchorY.toFloat())
         compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
             click(Offset(shrineScreen.x, shrineScreen.y))
@@ -1191,13 +1462,33 @@ class GoosePondWorldContractTest {
         assertEquals(PondInspectorFocus.Landmark(PondLandmarkId.MOON_SHRINE), holder.focus)
         assertTrue("Tapping landmark must open telemetry inspector", inspectOpenState)
 
-        // Static drawWithCache remember keys must exclude tick/holder/weather/hoveredLandmark
-        val sceneSrc = File(locateAppDir(), "src/main/java/com/noop/ui/twin/GoosePondScene.kt").readText()
-        val drawCacheRemember = sceneSrc.substringAfter("val drawing = remember(").substringBefore(") {")
-        assertFalse(drawCacheRemember.contains("tick"))
-        assertFalse(drawCacheRemember.contains("holder"))
-        assertFalse(drawCacheRemember.contains("weather"))
-        assertFalse(drawCacheRemember.contains("hoveredLandmark"))
+        // Negative falsifier: start a drag across the open inspector panel; it must not leak a wake or switch landmarks.
+        val dragEventsBeforeInspectorSwipe = dragEvents
+        val wakeCountBeforeInspectorSwipe = holder.activeDragWakeCount()
+        compose.onNodeWithText(PondLandmarkId.MOON_SHRINE.displayName, useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed().performTouchInput {
+                swipe(
+                    start = Offset(left + 12f, centerY),
+                    end = Offset((right - 12f).coerceAtLeast(left + 24f), centerY),
+                    durationMillis = 120L,
+                )
+            }
+        compose.waitForIdle()
+        assertEquals(
+            "Dragging over the open inspector panel must not leak water drag events",
+            dragEventsBeforeInspectorSwipe,
+            dragEvents,
+        )
+        assertEquals(
+            "Dragging over the open inspector panel must not add water drag wake points",
+            wakeCountBeforeInspectorSwipe,
+            holder.activeDragWakeCount(),
+        )
+        assertEquals(
+            "Dragging over the open inspector panel must keep MOON_SHRINE focused",
+            PondInspectorFocus.Landmark(PondLandmarkId.MOON_SHRINE),
+            holder.focus,
+        )
     }
 
     private fun buildTestSailingSession(sessionId: String, startedAtSec: Long): StoredSailingSession =

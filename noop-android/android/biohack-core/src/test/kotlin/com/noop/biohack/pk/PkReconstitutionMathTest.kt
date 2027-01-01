@@ -23,7 +23,7 @@ class PkReconstitutionMathTest {
         assertEquals(4, res.wholeDosesPerVial)
         assertEquals(0.5, res.mgPerTenU100Units, 1e-9)
         assertEquals("5 mg/mL", res.formatConcentration())
-        assertEquals("0.50 mL", res.formatDrawMl())
+        assertEquals("0.5 mL", res.formatDrawMl())
         assertEquals("50 units", res.formatU100Units())
         assertEquals("4 doses / vial", res.formatDosesPerVial())
 
@@ -35,6 +35,7 @@ class PkReconstitutionMathTest {
         )
         assertEquals(2.0, micro.concentrationMgPerMl, 1e-9)
         assertEquals(0.125, micro.drawMl, 1e-9)
+        assertEquals("0.125 mL", micro.formatDrawMl())
         assertEquals(12.5, micro.u100SyringeUnits, 1e-9)
         assertEquals(20.0, micro.dosesPerVial, 1e-9)
         assertEquals(20, micro.wholeDosesPerVial)

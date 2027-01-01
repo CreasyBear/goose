@@ -36,16 +36,15 @@ from tools.perf import kotlin_lex as kl
 
 ANDROID_ROOT = REPO_ROOT / "noop-android" / "android"
 
-# RC-H4 Wave 3 dedicated actor thread & frozen facade ceiling (no increase from W2's 376 lines).
+# RC-H4 Wave 3 dedicated actor thread & flattened facade ceiling (ratcheted from 376 to 250).
 BLE_FACADE_REL = "app/src/main/java/com/noop/ble/WhoopBleClient.kt"
-BLE_FACADE_LINE_CEILING = 376
+BLE_FACADE_LINE_CEILING = 250
 # Round 6 anti-regression ceiling: NoopPrefs extracted to com.noop.prefs.NoopPrefs.
 MAIN_ACTIVITY_REL = "app/src/main/java/com/noop/ui/MainActivity.kt"
 MAIN_ACTIVITY_LINE_CEILING = 500
 NOOP_PREFS_REL = "app/src/main/java/com/noop/prefs/NoopPrefs.kt"
-# Round 7 monotonic ratchet ceiling: exact post-migration count of raw `runCatching` inside
-# `suspend fun` bodies across `app/src/main/**/*.kt` (down from 229 -> 93; must stay <= 100).
-SUSPEND_RUN_CATCHING_CEILING = 93
+# Round 7 monotonic ratchet ceiling: zero raw `runCatching` inside `suspend fun` bodies across `app/src/main/**/*.kt`.
+SUSPEND_RUN_CATCHING_CEILING = 0
 # Round 9 layer-boundary guards: non-UI production packages under `app/src/main/java/com/noop/`.
 NON_UI_APP_PACKAGES: Tuple[str, ...] = (
     "ble",
@@ -62,10 +61,8 @@ NON_UI_APP_PACKAGES: Tuple[str, ...] = (
     "ai",
     "prefs",
 )
-# Round 9 monotonic ratchet ceiling: exact post-R9 count of `import com.noop.ui.*` statements
-# across `NON_UI_APP_PACKAGES` (down from 68 -> 42 -> 41 -> 40: R3-00-SPINE dropped BackupSettings's HostedCardPrefs import;
-# 40 -> 38 after R5-02/R5-04 on rc-h16).
-NON_UI_TO_UI_IMPORT_CEILING = 38
+# Round 9 monotonic ratchet ceiling: zero `import com.noop.ui.*` statements across `NON_UI_APP_PACKAGES`.
+NON_UI_TO_UI_IMPORT_CEILING = 0
 BLE_PRODUCTION_SOURCE_SETS: Tuple[str, ...] = ("main", "full", "demo", "debug", "release")
 BLE_SUBPROJECTS: Tuple[str, ...] = (
     "ble-clock",
@@ -79,7 +76,6 @@ BLE_SUBPROJECTS: Tuple[str, ...] = (
 
 BLE_EXPECTED_SETTINGS_PROJECTS: Set[str] = {
     ":app",
-    ":protocol-oura",
     ":biohack-core",
     ":mg-core",
     ":ble-clock",
@@ -100,11 +96,9 @@ BLE_EXPECTED_PROJECT_EDGES: Dict[str, Set[str]] = {
     ":ble-offload": {":ble-clock", ":ble-gatt", ":ble-link", ":ble-native"},
     ":ble-control": {":ble-link", ":ble-offload", ":ble-os", ":ble-native", ":mg-core"},
     ":mg-core": set(),
-    ":protocol-oura": set(),
     ":biohack-core": set(),
     ":app": {
         ":mg-core",
-        ":protocol-oura",
         ":biohack-core",
         ":ble-clock",
         ":ble-gatt",
@@ -123,6 +117,8 @@ BLE_REQUIRED_INTERNAL_IMPLS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     "ble-os": (("class", "BluetoothRadioAndBondObserver"), ("class", "BleScanBudget")),
     "ble-link": (
         ("object", "LinkStateMachine"),
+        ("object", "UnbondedProbeStateMachine"),
+        ("object", "BondWatchdogStateMachine"),
         ("object", "CccdDrainPolicy"),
         ("class", "BondWatchdogBackoff"),
         ("object", "ReconnectPolicy"),
@@ -131,7 +127,6 @@ BLE_REQUIRED_INTERNAL_IMPLS: Dict[str, Tuple[Tuple[str, str], ...]] = {
     ),
     "ble-offload": (
         ("object", "BackfillPolicy"),
-        ("object", "OffloadStateMachine"),
         ("class", "EmptySyncTracker"),
         ("class", "Whoop5EmptyOffloadTracker"),
         ("object", "HistoryCoreEndProof"),
@@ -202,6 +197,7 @@ BLE_ALLOWED_PUBLIC_API: Dict[str, Set[str]] = {
         "CoreReaderScope",
         "CoreReaderSnapshot",
         "CoreRuntime",
+        "CoreStoreLatch",
         "StrapActiveSelection",
         "StrapFrameWriter",
         "StrapReceiptOwner",
@@ -246,7 +242,6 @@ BLE_NON_ACTOR_MAIN_OWNER_FILES: Set[str] = {
     "app/src/main/java/com/noop/ble/FtmsSource.kt",
     "app/src/main/java/com/noop/ble/HrBroadcaster.kt",
     "app/src/main/java/com/noop/ble/HuamiHrSource.kt",
-    "app/src/main/java/com/noop/ble/OuraLiveSource.kt",
     "app/src/main/java/com/noop/ble/StandardHrSource.kt",
 }
 
@@ -1382,7 +1377,12 @@ def check_ble_graph_and_visibility(
                     and idx + 2 < tn
                     and tokens[idx + 1].value == "fun"
                 ):
-                    look = [t.value for t in tokens[max(0, idx - 4) : idx] if t.kind == "IDENT"]
+                    # Only modifiers belonging to this declaration. A previous private setter ends at set.
+                    look = []
+                    for modifier in reversed(tokens[:idx]):
+                        if modifier.value not in {"public", "private", "internal", "protected", "final", "open", "override", "suspend", "actual"}:
+                            break
+                        look.append(modifier.value)
                     if "internal" in look or "private" in look:
                         violations.append(
                             kl.Violation(

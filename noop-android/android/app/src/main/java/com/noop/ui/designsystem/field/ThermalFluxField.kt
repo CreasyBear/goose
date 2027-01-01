@@ -38,7 +38,6 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.noop.ui.designsystem.GooseOdometer
 import com.noop.ui.designsystem.GooseSpacing
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
@@ -50,32 +49,10 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
-import kotlin.math.sin
 
-private const val FLUX_MIN_INTERFACE_Y = 0.12f
-private const val FLUX_MAX_INTERFACE_Y = 0.88f
 private const val FLUX_AXIS_START_HOUR = 6
 private const val FLUX_AXIS_END_HOUR = 23
 private const val FLUX_AXIS_HOURS = FLUX_AXIS_END_HOUR - FLUX_AXIS_START_HOUR
-
-/**
- * Normalised vertical collision coordinate (`0.12..0.88`) where warm intake descending from top
- * meets cool strap-burn ascending from bottom. Returns `0.5f` when both inputs are non-positive or
- * non-finite.
- */
-fun computeFluxInterfaceY(intakeKcal: Float, burnKcal: Float): Float {
-    if (!intakeKcal.isFinite() || !burnKcal.isFinite()) return 0.5f
-    val intake = intakeKcal.coerceAtLeast(0f)
-    val burn = burnKcal.coerceAtLeast(0f)
-    val total = intake + burn
-    return if (total > 0f) {
-        (intake / total).coerceIn(FLUX_MIN_INTERFACE_Y, FLUX_MAX_INTERFACE_Y)
-    } else {
-        0.5f
-    }
-}
 
 /**
  * Rounded intake-to-burn percentage pair `(inPct, outPct)` strictly summing to `100`
@@ -208,7 +185,7 @@ fun ThermalFluxField(
     val (inPct, outPct) = computeEquilibriumRatio(safeIntake, safeBurn)
 
     val tickColor = tokens.contentSecondary
-    val tickStyle = remember(tickColor) { GooseType.Coordinate.copy(color = tickColor) }
+    val tickStyle = remember(tickColor) { GooseType.AxisTabular.copy(color = tickColor) }
     val scaleMaxKcal = remember(peakIntake, peakBurn) { computeFluxScaleMaxKcal(peakIntake, peakBurn) }
     val maxTickText = remember(scaleMaxKcal) { String.format(Locale.US, "%,d", scaleMaxKcal) }
     val midTickText = remember(scaleMaxKcal) { String.format(Locale.US, "%,d", scaleMaxKcal / 2) }
@@ -484,7 +461,7 @@ fun ThermalFluxField(
         }
         Text(
             text = scrubReadout ?: restReadout,
-            style = GooseType.Coordinate.copy(
+            style = GooseType.AxisTabular.copy(
                 color = if (scrubReadout != null) tokens.contentPrimary else tokens.contentSecondary,
             ),
             maxLines = 1,
@@ -515,159 +492,6 @@ fun ThermalFluxField(
                     )
                 }
             }
-        }
-    }
-}
-
-private const val FLUX_WARM_CONTOURS = 14
-private const val FLUX_COOL_CONTOURS = 20
-internal const val FLUX_EQUILIBRIUM_FIELD_TAG = "thermal_flux_equilibrium_field"
-
-/**
- * Contour baselines (px) for the equilibrium field: [FLUX_WARM_CONTOURS] warm intake lines stacked from the top edge
- * down to the horizon, [FLUX_COOL_CONTOURS] cool burn lines from the bottom edge up to it. The last line of each set
- * sits on the horizon, so both fields meet there. Only the two day totals place the horizon; there is no time axis.
- */
-internal fun thermalFluxContourBaselines(heightPx: Float, intakeKcal: Float, burnKcal: Float): Pair<FloatArray, FloatArray> {
-    val h = heightPx.coerceAtLeast(0f)
-    val eq = h * computeFluxInterfaceY(intakeKcal, burnKcal)
-    val warm = FloatArray(FLUX_WARM_CONTOURS) { i -> eq * i / (FLUX_WARM_CONTOURS - 1f) }
-    val cool = FloatArray(FLUX_COOL_CONTOURS) { j -> h - (h - eq) * j / (FLUX_COOL_CONTOURS - 1f) }
-    return warm to cool
-}
-
-/**
- * `r206` Thermal Flux equilibrium field: a warm intake field above and a cool strap-burn field below meet at a
- * luminous horizon placed by `intake / (intake + burn)`, with the net balance figure centred on it. Driven only by
- * the day's two totals: it has no time axis, so it never invents meal times or an intraday burn ramp (timed series
- * live on the Energy tab). Paints no background of its own, so Pure OLED stays `#000000`; the wave always holds
- * still at `t = 0` (0 fps while idle).
- */
-@Composable
-fun ThermalFluxEquilibriumField(
-    intakeKcal: Float,
-    burnKcal: Float,
-    figure: String,
-    caption: String,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = GooseTheme.tokens
-    val highContrast = LocalGooseHighContrast.current
-    val textMeasurer = rememberTextMeasurer()
-    val safeIntake = if (intakeKcal.isFinite()) intakeKcal.coerceAtLeast(0f) else 0f
-    val safeBurn = if (burnKcal.isFinite()) burnKcal.coerceAtLeast(0f) else 0f
-    val (inPct, outPct) = computeEquilibriumRatio(safeIntake, safeBurn)
-
-    // Held at t = 0: a static ledger figure does not earn a per-frame contour redraw (battery).
-    val phase = rememberFieldClock(frozen = true)
-
-    val labelStyle = remember(tokens) { GooseType.Coordinate.copy(color = tokens.contentSecondary) }
-    val fieldModifier = remember(safeIntake, safeBurn, inPct, outPct, tokens, highContrast, labelStyle, textMeasurer) {
-        Modifier.drawWithCache {
-            val w = size.width.coerceAtLeast(1f)
-            val h = size.height.coerceAtLeast(1f)
-            val (warmYs, coolYs) = thermalFluxContourBaselines(h, safeIntake, safeBurn)
-            val eq = warmYs.last()
-            val unit = 1.dp.toPx()
-            val stepPx = 3.dp.toPx()
-            val alphaBoost = if (highContrast) 1.4f else 1f
-            val warm = tokens.signalFoodWarm
-            val cool = tokens.signalBurnCool
-            val glowHalf = 26.dp.toPx()
-            val glow = Brush.verticalGradient(
-                0f to warm.copy(alpha = 0f),
-                0.5f to tokens.contentPrimary.copy(alpha = 0.18f),
-                1f to cool.copy(alpha = 0f),
-                startY = eq - glowHalf,
-                endY = eq + glowHalf,
-            )
-            val intakeLayout = textMeasurer.measure("intake", style = labelStyle.copy(color = warm), maxLines = 1)
-            val burnLayout = textMeasurer.measure("burn", style = labelStyle.copy(color = cool), maxLines = 1)
-            val edge = GooseSpacing.S8.toPx()
-            val warmColors = Array(warmYs.size) { i -> warm.copy(alpha = ((0.05f + i / (FLUX_WARM_CONTOURS - 1f) * 0.35f) * alphaBoost).coerceAtMost(1f)) }
-            val warmStrokes = Array(warmYs.size) { i -> Stroke(width = (0.5f + i / (FLUX_WARM_CONTOURS - 1f) * 0.9f) * unit) }
-            val coolColors = Array(coolYs.size) { j -> cool.copy(alpha = ((0.04f + j / (FLUX_COOL_CONTOURS - 1f) * 0.30f) * alphaBoost).coerceAtMost(1f)) }
-            val coolStrokes = Array(coolYs.size) { j -> Stroke(width = (0.5f + j / (FLUX_COOL_CONTOURS - 1f) * 0.9f) * unit) }
-            val horizonColor = tokens.contentPrimary.copy(alpha = 0.9f)
-            val horizonStroke = Stroke(width = 0.8f * unit)
-            val glowSize = androidx.compose.ui.geometry.Size(w, glowHalf * 2f)
-            val path = Path()
-
-            fun contour(baseY: Float, f: Float, t: Float, phaseIndex: Int, warmSide: Boolean) {
-                path.rewind()
-                var x = 0f
-                while (true) {
-                    val xd = x / unit
-                    val a = if (warmSide) {
-                        (1.5f + f * 9f) * sin(xd / 38f + t * 0.6f + phaseIndex * 0.7f) + f * 3f * sin(xd / 17f - t * 0.9f)
-                    } else {
-                        (1.5f + f * 9f) * sin(xd / 41f - t * 0.5f + phaseIndex * 0.6f) + f * 3f * sin(xd / 19f + t * 0.8f)
-                    }
-                    val y = (baseY + a * unit).coerceIn(0f, h)
-                    if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
-                    if (x >= w) break
-                    x = (x + stepPx).coerceAtMost(w)
-                }
-            }
-
-            onDrawBehind {
-                val t = phase.value
-                warmYs.forEachIndexed { i, y0 ->
-                    contour(y0, i / (FLUX_WARM_CONTOURS - 1f), t, i, warmSide = true)
-                    drawPath(path, color = warmColors[i], style = warmStrokes[i])
-                }
-                coolYs.forEachIndexed { j, y1 ->
-                    contour(y1, j / (FLUX_COOL_CONTOURS - 1f), t, j, warmSide = false)
-                    drawPath(path, color = coolColors[j], style = coolStrokes[j])
-                }
-                drawRect(glow, topLeft = Offset(0f, eq - glowHalf), size = glowSize)
-                path.rewind()
-                var x = 0f
-                while (true) {
-                    val xd = x / unit
-                    val y = eq + 2f * unit * sin(xd / 30f + t) * sin(xd / 13f - t * 1.3f)
-                    if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
-                    if (x >= w) break
-                    x = (x + stepPx).coerceAtMost(w)
-                }
-                drawPath(path, color = horizonColor, style = horizonStroke)
-                drawText(intakeLayout, topLeft = Offset(edge, edge))
-                drawText(burnLayout, topLeft = Offset(w - burnLayout.size.width - edge, h - burnLayout.size.height - edge))
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 180.dp)
-            .testTag(FLUX_EQUILIBRIUM_FIELD_TAG)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "Energy balance $figure kcal, $inPct percent eaten to $outPct percent burned. $caption"
-            }
-            .then(fieldModifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                // The Monument figure clamps its font scale like every other Monument readout.
-                GooseOdometer(text = figure, style = GooseType.Monument, color = tokens.contentPrimary)
-                Spacer(Modifier.width(GooseSpacing.S8))
-                Text(
-                    "kcal",
-                    style = GooseType.MonumentUnit.copy(color = tokens.contentSecondary),
-                    modifier = Modifier.padding(bottom = GooseSpacing.S4),
-                    maxLines = 1,
-                )
-            }
-            // The in : out share rides the caption, never the horizon, so it cannot cross the figure (A-04).
-            Text(
-                "$caption · $inPct\u00A0:\u00A0$outPct",
-                style = GooseType.Coordinate.copy(color = tokens.contentSecondary),
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

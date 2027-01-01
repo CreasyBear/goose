@@ -1,12 +1,20 @@
 package com.noop.ui.goose
 
-import com.noop.ui.biohack.*
+import com.noop.biohack.BiohackTrialStoreOps
 import com.noop.biohack.DailyTrialObservation
 import com.noop.biohack.EffectDirection
+import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.Nof1ProtocolEngine
 import com.noop.biohack.PkCompoundOverride
 import com.noop.biohack.PrimaryMetric
+import com.noop.data.TrialProtocolDurationDraft
+import com.noop.data.formatActiveProtocolHeadline
+import com.noop.data.formatActiveSteadyStateRampNote
+import com.noop.data.formatTrialDoseMgLabel
+import com.noop.data.reconcileTrialProtocolDurationDraft
+import com.noop.data.resolveTrialCompoundPkAdvice
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -163,4 +171,94 @@ class GooseLabPkWashoutTest {
         )
         assertEquals("Semaglutide (SC Weekly) · 0.25 mg", formatActiveProtocolHeadline(semaTrial.protocol))
     }
+
+    /** DC-P3FBW-551: post-enrolment USER_OVERRIDE half-life edits update future advice while keeping enrolled protocol version frozen. */
+    @Test
+    fun `changing personal half-life override after enrolment updates new advice and preserves frozen protocol version`() {
+        val store = InMemoryBiohackStore()
+        val initialOverride = PkCompoundOverride(compoundId = "caffeine", overrideHalfLifeHours = 12.0)
+        store.upsertCompoundOverride(initialOverride)
+
+        val adviceAtEnrolment = resolveTrialCompoundPkAdvice("Caffeine", overrides = store.listCompoundOverrides().associateBy { it.compoundId })
+        assertEquals(3, adviceAtEnrolment.suggestedWashoutDays)
+        assertEquals(14, adviceAtEnrolment.suggestedActiveDays)
+
+        val activation = runCatching { BiohackTrialStoreOps.activateNewTrialResult(
+            store = store,
+            nowSec = 1_765_000_000L,
+            expectedActiveTrialId = null,
+            verifyExpectedActive = true,
+        ) { trialId, hypothesisId ->
+            val created = Nof1ProtocolEngine.createFrozenTrial(
+                trialId = trialId,
+                hypothesisId = hypothesisId,
+                hypothesisStatement = "Morning caffeine cutoff shifts HRV",
+                competingHypothesis = "H0: Baseline noise",
+                compound = "Caffeine",
+                doseMg = 100.0,
+                timingRule = "Before 10:00",
+                primaryMetric = PrimaryMetric.HRV_MS,
+                expectedDirection = EffectDirection.INCREASE,
+                baselineDaysRequired = 3,
+                activeDaysRequired = adviceAtEnrolment.suggestedActiveDays,
+                washoutDays = adviceAtEnrolment.suggestedWashoutDays,
+                frozenAtEpochSec = 1_765_000_000L,
+            )
+            Nof1ProtocolEngine.beginBaselineGate(created, 1_765_000_000L)
+        } }
+        assertFalse(activation.staleActiveVersion)
+        val enrolled = requireNotNull(activation.activated)
+        val frozenProtocolAtEnrolment = enrolled.protocol
+        assertEquals(3, frozenProtocolAtEnrolment.washoutDays)
+        assertEquals(14, frozenProtocolAtEnrolment.activeDaysRequired)
+
+        // Mutate the personal half-life override post-enrolment (12h -> 24h => 6d washout for future proposals).
+        store.upsertCompoundOverride(PkCompoundOverride(compoundId = "caffeine", overrideHalfLifeHours = 24.0))
+        val adviceAfterMutation = resolveTrialCompoundPkAdvice("Caffeine", overrides = store.listCompoundOverrides().associateBy { it.compoundId })
+        assertEquals(6, adviceAfterMutation.suggestedWashoutDays)
+
+        // Enrolled trial's frozen protocol and protocolVersion remain byte-for-byte untouched.
+        val persisted = store.listTrials().single { it.protocol.trialId == enrolled.protocol.trialId }
+        assertEquals(frozenProtocolAtEnrolment, persisted.protocol)
+        assertEquals(frozenProtocolAtEnrolment.protocolVersion, persisted.protocol.protocolVersion)
+        assertEquals(3, persisted.protocol.washoutDays)
+
+        // Stale expectedActiveTrialId is rejected without superseding or mutating the active trial.
+        val staleAttempt = runCatching { BiohackTrialStoreOps.activateNewTrialResult(
+            store = store,
+            nowSec = 1_765_001_000L,
+            expectedActiveTrialId = "T-STALE",
+            verifyExpectedActive = true,
+        ) { trialId, hypothesisId ->
+            Nof1ProtocolEngine.createFrozenTrial(
+                trialId = trialId,
+                hypothesisId = hypothesisId,
+                hypothesisStatement = "Stale override attempt",
+                competingHypothesis = "H0",
+                compound = "Magnesium",
+                doseMg = 400.0,
+                timingRule = "Evening",
+                primaryMetric = PrimaryMetric.HRV_MS,
+                expectedDirection = EffectDirection.INCREASE,
+                frozenAtEpochSec = 1_765_001_000L,
+            )
+        } }
+        assertTrue(staleAttempt.staleActiveVersion)
+        assertNull(staleAttempt.activated)
+        assertEquals(1, store.listTrials().size)
+    }
 }
+
+// A stale activation is a typed exception. Other exceptions must still fail the test.
+private val Result<com.noop.biohack.TrialActivationResult>.staleActiveVersion: Boolean
+    get() = when (val error = exceptionOrNull()) {
+        null -> false
+        is com.noop.biohack.StaleActiveTrialException -> true
+        else -> throw error
+    }
+private val Result<com.noop.biohack.TrialActivationResult>.activated get() = getOrNull()?.activated
+
+// Compare the whole frozen wire record. The current model has no separate integer version.
+private val com.noop.biohack.FrozenTrialProtocol.protocolVersion: String
+    get() = org.json.JSONObject(com.noop.biohack.BiohackJsonCodec.encodeTrial(com.noop.biohack.TrialRecord(this)))
+        .getJSONObject("protocol").toString()

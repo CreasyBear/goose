@@ -1,5 +1,7 @@
 package com.noop.concierge
 
+import com.noop.biohack.CaffeineBedtimeAssessment
+import com.noop.biohack.DoseEvent
 import com.noop.biohack.JournalCatalogDescriptor
 import com.noop.biohack.JournalProposal
 import com.noop.biohack.JournalProposalOrigin
@@ -115,6 +117,41 @@ object ConciergeIntentRouter {
     private val LABEL_CARBS_REGEX = Regex("""carb(?:ohydrate)?s?[^0-9]{0,12}(\d+(?:[.,]\d+)?)\s*g?""", RegexOption.IGNORE_CASE)
     private val LABEL_FAT_REGEX = Regex("""\bfat[^0-9]{0,12}(\d+(?:[.,]\d+)?)\s*g?""", RegexOption.IGNORE_CASE)
 
+    // Canonical starter + 13-key union + 14th late-meal catalogue descriptors (`DC-P3FBW-530`, `DC-P3FBW-531`).
+    val STARTER_CATALOG_DESCRIPTORS: List<JournalCatalogDescriptor> = listOf(
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_ALCOHOL, "Alcohol"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_LATE_CAFFEINE, "Late caffeine"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_SCREEN_IN_BED, "Screen in bed"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_LATE_MEAL, "Late meal"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_STRESSED, "Stressed"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_SAUNA, "Sauna"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_SHARE_BED, "Shared bed"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_SICK, "Sick or ill"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_MAGNESIUM, "Magnesium"),
+        JournalCatalogDescriptor(JournalSentenceParser.CANONICAL_READ_BEFORE_BED, "Read before bed"),
+        JournalCatalogDescriptor("Ate breakfast", "Ate breakfast"),
+        JournalCatalogDescriptor("Daylight before noon", "Daylight before noon"),
+        JournalCatalogDescriptor("Late meal, after 20:00", "Late meal, after 20:00"),
+    )
+
+    /** Resolves the single normalized allowlist of behaviour catalogue descriptors for one selected day (`DC-P3FBW-529`, `DC-P3FBW-530`). */
+    fun resolveAllowedCatalogDescriptors(
+        catalog: List<JournalCatalogDescriptor>,
+    ): LinkedHashMap<String, JournalCatalogDescriptor> {
+        val allowed = LinkedHashMap<String, JournalCatalogDescriptor>(STARTER_CATALOG_DESCRIPTORS.size + catalog.size)
+        for (starter in STARTER_CATALOG_DESCRIPTORS) {
+            allowed[JournalSentenceParser.normalizeKey(starter.canonical)] = starter
+        }
+        for (item in catalog) {
+            val norm = JournalSentenceParser.normalizeKey(item.canonical)
+            if (norm.isNotEmpty()) {
+                val fallbackDisplay = allowed[norm]?.displayName ?: item.canonical
+                allowed[norm] = item.copy(displayName = item.displayName.ifBlank { fallbackDisplay })
+            }
+        }
+        return allowed
+    }
+
     /**
      * Pure Tier-0 offline router (`0 0 0 0` network, `<20 ms`). Combines:
      * 1. Biometric Q&A matcher (read-only grounded answer + deep links).
@@ -127,15 +164,19 @@ object ConciergeIntentRouter {
         inputMode: ConciergeInputMode = ConciergeInputMode.VOICE,
         date: LocalDate,
         zone: ZoneId,
-        plannedBedtimeEpochSec: Long,
+        plannedBedtimeEpochSec: Long?,
         nowEpochMs: Long,
         catalog: List<JournalCatalogDescriptor> = emptyList(),
         biometricSnapshot: BiometricSnapshot? = null,
         foodLookup: FoodLookupPort? = null,
         idPrefix: String = "card",
+        caffeineAssessor: (doses: List<DoseEvent>, bedtimeEpochSec: Long) -> CaffeineBedtimeAssessment?,
     ): List<ConciergeActionCard> {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return emptyList()
+
+        // Bind resolved behaviour descriptor list once per selected day (`DC-P3FBW-529`).
+        val resolvedCatalog = resolveAllowedCatalogDescriptors(catalog).values.toList()
 
         val dayKey = date.toString()
         val provenance = when (inputMode) {
@@ -221,10 +262,11 @@ object ConciergeIntentRouter {
                 date = date,
                 zone = zone,
                 plannedBedtimeEpochSec = plannedBedtimeEpochSec,
-                catalog = catalog,
+                catalog = resolvedCatalog,
                 provenance = provenance,
                 biometricSnapshot = biometricSnapshot,
                 hasRestModeCommand = commands.any { it.command is ConciergeCommand.SetRestMode },
+                caffeineAssessor = caffeineAssessor,
             )
         } else {
             null
@@ -558,12 +600,13 @@ object ConciergeIntentRouter {
         inputMode: ConciergeInputMode = ConciergeInputMode.VOICE,
         date: LocalDate,
         zone: ZoneId,
-        plannedBedtimeEpochSec: Long,
+        plannedBedtimeEpochSec: Long?,
         nowEpochMs: Long,
         catalog: List<JournalCatalogDescriptor> = emptyList(),
         biometricSnapshot: BiometricSnapshot? = null,
         foodLookup: FoodLookupPort? = null,
         idPrefix: String = "t1",
+        caffeineAssessor: (doses: List<DoseEvent>, bedtimeEpochSec: Long) -> CaffeineBedtimeAssessment? = { _, _ -> null },
     ): List<ConciergeActionCard> {
         val dayKey = date.toString()
         val failureProvenance = when (inputMode) {
@@ -592,6 +635,7 @@ object ConciergeIntentRouter {
             biometricSnapshot = biometricSnapshot,
             foodLookup = foodLookup,
             idPrefix = "${idPrefix}_t0",
+            caffeineAssessor = caffeineAssessor,
         )
 
         if (root == null) {
@@ -611,14 +655,7 @@ object ConciergeIntentRouter {
             }
         }
 
-        val allowedDescriptorsByNorm = LinkedHashMap<String, JournalCatalogDescriptor>()
-        for (canonical in JournalSentenceParser.STARTER_CANONICALS) {
-            allowedDescriptorsByNorm[JournalSentenceParser.normalizeKey(canonical)] =
-                JournalCatalogDescriptor(canonical = canonical, displayName = starterDisplayName(canonical))
-        }
-        for (item in catalog) {
-            allowedDescriptorsByNorm[JournalSentenceParser.normalizeKey(item.canonical)] = item
-        }
+        val allowedDescriptorsByNorm = resolveAllowedCatalogDescriptors(catalog)
 
         var seq = 0
         fun nextId(kind: String): String = "${idPrefix}_${kind}_${++seq}"
@@ -1129,11 +1166,12 @@ object ConciergeIntentRouter {
         remainder: String,
         date: LocalDate,
         zone: ZoneId,
-        plannedBedtimeEpochSec: Long,
+        plannedBedtimeEpochSec: Long?,
         catalog: List<JournalCatalogDescriptor>,
         provenance: ConciergeProvenance,
         biometricSnapshot: BiometricSnapshot?,
         hasRestModeCommand: Boolean,
+        caffeineAssessor: (doses: List<DoseEvent>, bedtimeEpochSec: Long) -> CaffeineBedtimeAssessment?,
     ): ConciergeActionCard.CheckInCard? {
         val rawDraft = JournalSentenceParser.parse(
             sentence = remainder,
@@ -1141,6 +1179,7 @@ object ConciergeIntentRouter {
             zone = zone,
             plannedBedtimeEpochSec = plannedBedtimeEpochSec,
             catalog = catalog,
+            caffeineAssessor = caffeineAssessor,
         )
         val moodScore = JournalSentenceParser.extractMoodScore(remainder)
         val cleanedUnmatched = if (moodScore != null) {
@@ -1371,20 +1410,6 @@ object ConciergeIntentRouter {
         val h = total / 60
         val m = total % 60
         return if (h > 0) "${h}h ${m}m" else "${m}m"
-    }
-
-    private fun starterDisplayName(canonical: String): String = when (canonical) {
-        JournalSentenceParser.CANONICAL_ALCOHOL -> "Alcohol"
-        JournalSentenceParser.CANONICAL_LATE_CAFFEINE -> "Late caffeine"
-        JournalSentenceParser.CANONICAL_SCREEN_IN_BED -> "Screen in bed"
-        JournalSentenceParser.CANONICAL_LATE_MEAL -> "Late meal"
-        JournalSentenceParser.CANONICAL_STRESSED -> "Stressed"
-        JournalSentenceParser.CANONICAL_SAUNA -> "Sauna"
-        JournalSentenceParser.CANONICAL_SHARE_BED -> "Shared bed"
-        JournalSentenceParser.CANONICAL_SICK -> "Sick or ill"
-        JournalSentenceParser.CANONICAL_MAGNESIUM -> "Magnesium"
-        JournalSentenceParser.CANONICAL_READ_BEFORE_BED -> "Read before bed"
-        else -> canonical
     }
 
     private fun Map<*, *>.doubleOrNull(key: String): Double? = when (val v = this[key]) {

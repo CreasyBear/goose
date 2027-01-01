@@ -68,7 +68,7 @@ public enum JurcaFitness {
     ///
     /// Sex follows the paper (man 1, woman 0). Nonbinary takes the midpoint, the convention `Calories` and
     /// `BasalRate` already apply, so one wearer is treated alike by every formula in the module.
-    public static func estimateMET(sex: String, age: Double, weightKg: Double, heightCm: Double,
+    static func estimateMET(sex: String, age: Double, weightKg: Double, heightCm: Double,
                                    restingHR: Double, activityLevel: ActivityLevel) -> Double? {
         guard age > 0, weightKg > 0, heightCm > 0, restingHR > 0,
               age.isFinite, weightKg.isFinite, heightCm.isFinite, restingHR.isFinite else { return nil }
@@ -96,7 +96,7 @@ public enum JurcaFitness {
     /// `weeklyAerobicMinutes` is time in bouts of at least 20 minutes at moderate intensity or above;
     /// `lightActivityDaysPerWeek` counts days with at least ten continuous minutes of movement. The
     /// worksheet's aerobic bands take precedence; level 2 is reserved for a week with none of them.
-    public static func level(weeklyAerobicMinutes: Double, lightActivityDaysPerWeek: Double)
+    static func level(weeklyAerobicMinutes: Double, lightActivityDaysPerWeek: Double)
         -> ActivityLevel {
         if weeklyAerobicMinutes > level5Minutes { return .level5 }
         if weeklyAerobicMinutes >= level4Minutes { return .level4 }
@@ -106,12 +106,12 @@ public enum JurcaFitness {
 }
 
 /// One day's measured activity, as `WhoopEnergyModel.estimate` reports it and the store keeps it.
-public struct DailyActivityEvidence: Equatable, Sendable {
-    public let day: String
-    public let aerobicSeconds: Int
-    public let hadLightActivity: Bool
+package struct DailyActivityEvidence: Equatable, Sendable {
+    package let day: String
+    package let aerobicSeconds: Int
+    package let hadLightActivity: Bool
 
-    public init(day: String, aerobicSeconds: Int, hadLightActivity: Bool) {
+    package init(day: String, aerobicSeconds: Int, hadLightActivity: Bool) {
         self.day = day
         self.aerobicSeconds = aerobicSeconds
         self.hadLightActivity = hadLightActivity
@@ -119,35 +119,35 @@ public struct DailyActivityEvidence: Equatable, Sendable {
 }
 
 /// The aerobic ceiling for one day and where it came from.
-public struct PeakMETResolution: Equatable, Sendable {
-    public enum Source: String, Codable, Sendable {
+package struct PeakMETResolution: Equatable, Sendable {
+    package enum Source: String, Codable, Sendable {
         case manual
         case appleWatch
         case jurca
     }
 
     /// Maximal aerobic capacity in METs, bounded.
-    public let peakMET: Double
-    public let source: Source
+    package let peakMET: Double
+    package let source: Source
     /// The day the value was measured or entered. Nil for Jurca.
-    public let sourceDay: String?
+    package let sourceDay: String?
     /// The value as measured, in ml/kg/min of the body it was measured on. Nil for Jurca.
-    public let measuredVO2max: Double?
+    package let measuredVO2max: Double?
     /// The weight the measurement was per kilogram of. Nil when unknown or for Jurca.
-    public let measuredWeightKg: Double?
+    package let measuredWeightKg: Double?
     /// The category Jurca was evaluated with. Nil for a measured value.
-    public let activityLevel: JurcaFitness.ActivityLevel?
+    package let activityLevel: JurcaFitness.ActivityLevel?
 
     /// VO₂max in ml/kg/min of today's body.
-    public var vo2max: Double { peakMET * PeakMETResolver.mlPerMET }
+    package var vo2max: Double { peakMET * PeakMETResolver.mlPerMET }
 }
 
 public enum PeakMETResolver {
 
     /// One MET in ml O₂ per kg per minute, the convention every MET table and the model share.
-    public static let mlPerMET = 3.5
+    static let mlPerMET = 3.5
     /// How long a value the wearer entered stands in for a measurement.
-    public static let manualValidityDays = 183
+    static let manualValidityDays = 183
     /// How old an Apple Watch reading may be and still describe today: as long as an entered value.
     ///
     /// It was 30 days until 2026-09-30. A Watch worn rarely then left most days to Jurca, which for a
@@ -155,14 +155,14 @@ public enum PeakMETResolver {
     /// 40, and its activity score counts brisk walking at full weight. A months-old measurement of the
     /// wearer's own body, rescaled by the weight at the time, is the better estimate than a population
     /// formula applied well outside its range.
-    public static let appleFreshnessDays = manualValidityDays
+    package static let appleFreshnessDays = manualValidityDays
     /// The BMI above which the formula has no support: Jurca's cohorts end near it.
-    public static let formulaBMILimit = 40.0
+    static let formulaBMILimit = 40.0
 
     /// Whether a ceiling should carry the hint that a measurement would be more accurate: it came from
     /// the formula, for a body outside the range the formula was fitted on. For a 212 kg wearer measured
     /// at 18.9 ml/kg/min the formula read about 33. Nil source or missing body data: no hint.
-    public static func measurementAdvised(source: PeakMETResolution.Source?, weightKg: Double,
+    static func measurementAdvised(source: PeakMETResolution.Source?, weightKg: Double,
                                           heightCm: Double) -> Bool {
         guard source == .jurca, weightKg.isFinite, weightKg > 0, heightCm.isFinite, heightCm > 0 else {
             return false
@@ -172,11 +172,11 @@ public enum PeakMETResolver {
     }
 
     /// Window over which the activity category is measured, the worksheet's "past four weeks".
-    public static let activityWindowDays = 28
+    package static let activityWindowDays = 28
     /// Bounds for the formula, a coarse population estimate.
-    public static let estimateRange: ClosedRange<Double> = 3.5...16
+    static let estimateRange: ClosedRange<Double> = 3.5...16
     /// Bounds for a measured or entered value, which may belong to an endurance athlete.
-    public static let measuredRange: ClosedRange<Double> = 3.5...25
+    static let measuredRange: ClosedRange<Double> = 3.5...25
 
     /// A value the wearer entered, with the day and the weight it was entered at.
     public struct ManualEntry: Equatable, Sendable {
@@ -197,7 +197,7 @@ public enum PeakMETResolver {
     /// a strap is worn with no category at all. Days without a record in the window are not counted as
     /// inactive days; the rate is taken over the days that were observed, so a strap bought last week is
     /// judged on last week. Nil when no day in the window was observed.
-    public static func activityLevel(for day: String, evidence: [DailyActivityEvidence])
+    package static func activityLevel(for day: String, evidence: [DailyActivityEvidence])
         -> JurcaFitness.ActivityLevel? {
         let inWindow = evidence.filter {
             $0.day <= day && StrengthSession.daysBetween($0.day, and: day) < activityWindowDays
@@ -218,7 +218,7 @@ public enum PeakMETResolver {
     ///   - apple: Apple Watch VO₂max readings in ml/kg/min.
     ///   - weightOnDay: the weight in force on a past day, for rescaling a measurement to today's body.
     ///   - activityLevel: an override, or the measured category from `activityLevel(for:evidence:)`.
-    public static func resolve(day: String, profile: UserProfile, restingHR: Double?,
+    package static func resolve(day: String, profile: UserProfile, restingHR: Double?,
                                manual: ManualEntry?, apple: [VO2maxReading],
                                weightOnDay: (String) -> Double?,
                                activityLevel: JurcaFitness.ActivityLevel?) -> PeakMETResolution? {

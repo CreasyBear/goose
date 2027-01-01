@@ -1,9 +1,11 @@
 package com.noop.widget
 
+import com.noop.domain.GooseSessionClocks
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.Keep
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
@@ -20,12 +22,13 @@ import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
-import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.action.actionSendBroadcast
+import android.content.Intent
+import com.noop.notif.DoseDueActionReceiver
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -47,18 +50,23 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
+import com.noop.biohack.JournalShutException
+import com.noop.biohack.format.GooseFormatter
+import com.noop.core.CoreBiohack
 import com.noop.core.runCatchingCancellable
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.ClockPrefs
 import com.noop.ui.biohack.formatConsumerCompoundName
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal sealed interface DosesWidgetAction {
-    data class Take(val scheduleId: String, val dayKey: String) : DosesWidgetAction
+    /** [drawn] is [DueDose.drawn] of the dose that the card shows. */
+    data class Take(val drawn: String) : DosesWidgetAction
     data object Undo : DosesWidgetAction
     data class Open(val uri: String) : DosesWidgetAction
 }
@@ -66,16 +74,9 @@ internal sealed interface DosesWidgetAction {
 /** What one widget shows when several things are true: the first that applies (DESIGN-SPEC-R5 §3.2 ladder). */
 internal enum class DoseWidgetState { DUE, OVERDUE, MULTI, LOGGED, LOW, NEXT, NONE, PLACEHOLDER }
 
-/**
- * The doses surfaces' clock, in the reader's 12 / 24 hour choice ([ClockPrefs]). Three widths: [full] for the 4×2 and
- * notifications, [digits] + [meridiem] for the two-line 2×1, and [narrow] for the tight 2×1, whose 10 characters
- * cannot hold `Due 8:00 AM` (ICU's narrow meridiem gives `Due 8:00a`).
- */
-internal class DoseClock(val is24: Boolean, private val locale: Locale, val zone: ZoneId) {
-    fun digits(sec: Long): String = format(if (is24) "HH:mm" else "h:mm", sec)
-    fun meridiem(sec: Long): String? = if (is24) null else format("a", sec)
-    fun full(sec: Long): String = meridiem(sec)?.let { "${digits(sec)}\u00A0$it" } ?: digits(sec)
-    fun narrow(sec: Long): String = format(if (is24) "HH:mm" else "h:mmaaaaa", sec)
+/** The doses widget's and notifications' clock: the app's one clock ([GooseClockText]) and the days beside it. */
+internal class DoseClock(private val locale: Locale, val zone: ZoneId) {
+    fun time(sec: Long): String = com.noop.domain.GooseClockText.of(sec, zone)
     fun weekday(sec: Long): String = format("EEE", sec)
     fun dayMonth(sec: Long): String = DateTimeFormatter.ofPattern("d MMM", locale).format(Instant.ofEpochSecond(sec).atZone(zone))
 
@@ -84,7 +85,7 @@ internal class DoseClock(val is24: Boolean, private val locale: Locale, val zone
         .format(Date(sec * 1_000L))
 
     companion object {
-        fun of(context: Context, zone: ZoneId = ZoneId.systemDefault()) = DoseClock(ClockPrefs.uses24Hour(context), Locale.getDefault(), zone)
+        fun of(zone: ZoneId = com.noop.domain.GooseSessionClocks.current().zone) = DoseClock(Locale.getDefault(), zone)
     }
 }
 
@@ -99,8 +100,6 @@ internal data class DosesWidgetModel(
     val tight: String,
     val line1: String,
     val line2: String,
-    /** `AM` / `PM` after [line2]'s digits on a 12-hour clock, at line 1's size. */
-    val meridiem: String? = null,
     /** The two-line 2×1's action, drawn only at 140 dp wide or more. */
     val smallAction: DosesWidgetAction? = null,
     val lineA: String,
@@ -115,6 +114,10 @@ internal data class DosesWidgetModel(
     val tapUri: String,
     /** When this was decided, so a running session never swaps a newer model for an older one. */
     val atMs: Long = 0L,
+    val generation: Long = 0L,
+    val offer: DoseOffer? = null,
+    val undo: UndoToken? = null,
+    val hidden: Boolean = true,
 ) {
     val smallWarn: Boolean get() = state == DoseWidgetState.OVERDUE || state == DoseWidgetState.LOW
 }
@@ -127,6 +130,12 @@ internal fun dosesPlaceholder(res: Resources): DosesWidgetModel {
         lineA = doses, lineB = res.getString(R.string.doses_w_b_tap_to_open), tapUri = GooseWidgetDeepLinks.substances,
     )
 }
+
+/** The dose journal does not open: the core's words, no dose, and nothing to take. The tap opens the app. */
+internal fun dosesShut(hold: CoreBiohack.JournalHoldWire, nowMs: Long): DosesWidgetModel = DosesWidgetModel(
+    DoseWidgetState.PLACEHOLDER, tight = hold.outsideMessage, line1 = hold.outsideTitle, line2 = hold.outsideMessage,
+    lineA = hold.outsideTitle, lineB = hold.outsideMessage, tapUri = GooseWidgetDeepLinks.substances, atMs = nowMs,
+)
 
 /** The last surface Taken while it can still be undone: when, and (names shown only) what. */
 internal data class DoseLoggedReceipt(val atMs: Long, val name: String?)
@@ -150,18 +159,18 @@ internal fun dosesWidgetModel(
     if (single != null) {
         val sug = single.suggestion
         val at = single.dueAtSec
-        val overdue = single.isOverdue(nowSec)
-        val uri = GooseWidgetDeepLinks.doseDue(sug.compoundId)
-        // Taken only when the store would accept this exact slot; otherwise the action opens the logger on it.
-        val action = if (state.takeable == single) DosesWidgetAction.Take(sug.scheduleId, state.dayKey) else DosesWidgetAction.Open(uri)
+        val overdue = single.isOverdue
+        val uri = if (hideNames) GooseWidgetDeepLinks.LOG_DOSE else GooseWidgetDeepLinks.doseDue(sug.compoundId)
+        // Taken only when the store would accept this exact slot, and the card names the dose; otherwise the action opens the logger on it.
+        val action = if (state.takeable == single && !hideNames) DosesWidgetAction.Take(single.drawn) else DosesWidgetAction.Open(uri)
         return DosesWidgetModel(
             state = if (overdue) DoseWidgetState.OVERDUE else DoseWidgetState.DUE,
-            tight = res.getString(if (overdue) R.string.doses_w_tight_late else R.string.doses_w_tight_due, clock.narrow(at)),
+            tight = res.getString(if (overdue) R.string.doses_w_tight_late else R.string.doses_w_tight_due, clock.time(at)),
             line1 = res.getString(if (overdue) R.string.doses_w_overdue else R.string.doses_w_dose_due),
-            line2 = clock.digits(at), meridiem = clock.meridiem(at), smallAction = action,
-            lineA = res.getString(if (overdue) R.string.doses_w_a_overdue else R.string.doses_w_a_due, clock.full(at)), lineAWarn = overdue,
+            line2 = clock.time(at), smallAction = action,
+            lineA = res.getString(if (overdue) R.string.doses_w_a_overdue else R.string.doses_w_a_due, clock.time(at)), lineAWarn = overdue,
             lineB = if (hideNames) res.getQuantityString(R.plurals.doses_w_b_n_doses, 1, 1) else single.name,
-            detail = if (hideNames) null else sug.quantity.formatCompact(),
+            detail = if (hideNames) null else GooseFormatter.amount(sug.quantity.amount, sug.quantity.unit).text,
             lowNamed = lowNamed, lowCount = lowCount, wideAction = action, tapUri = uri, atMs = nowMs,
         )
     }
@@ -173,8 +182,8 @@ internal fun dosesWidgetModel(
             state = DoseWidgetState.MULTI,
             tight = res.getString(R.string.doses_w_tight_multi, n),
             line1 = res.getQuantityString(R.plurals.doses_w_n_doses_due, n, n),
-            line2 = clock.digits(since), meridiem = clock.meridiem(since), smallAction = open,
-            lineA = res.getString(R.string.doses_w_a_since, clock.full(since)),
+            line2 = clock.time(since), smallAction = open,
+            lineA = res.getString(R.string.doses_w_a_since, clock.time(since)),
             lineB = if (hideNames) res.getQuantityString(R.plurals.doses_w_n_doses_due, n, n)
             else res.getString(R.string.doses_w_b_more, state.due.first().name, n - 1),
             lowNamed = lowNamed, lowCount = lowCount, wideAction = open, tapUri = substances, atMs = nowMs,
@@ -188,10 +197,10 @@ internal fun dosesWidgetModel(
             state = DoseWidgetState.LOGGED,
             tight = res.getString(R.string.doses_w_tight_logged),
             line1 = res.getString(R.string.doses_w_logged),
-            line2 = clock.digits(at), meridiem = clock.meridiem(at), smallAction = DosesWidgetAction.Undo,
-            lineA = res.getString(R.string.doses_w_a_logged, clock.full(at)),
+            line2 = clock.time(at), smallAction = DosesWidgetAction.Undo,
+            lineA = res.getString(R.string.doses_w_a_logged, clock.time(at)),
             lineB = logged.name?.takeIf { !hideNames } ?: res.getString(R.string.doses_w_b_dose_logged),
-            detail = res.getString(R.string.doses_w_c_until, clock.full(until)),
+            detail = res.getString(R.string.doses_w_c_until, clock.time(until)),
             lowNamed = lowNamed, lowCount = lowCount, wideAction = DosesWidgetAction.Undo, tapUri = substances, atMs = nowMs,
         )
     }
@@ -205,23 +214,23 @@ internal fun dosesWidgetModel(
         // Clock times, never "in N hours": the widget redraws only when the due set changes, so a countdown would freeze.
         when {
             !day.isAfter(today) -> DosesWidgetModel(
-                DoseWidgetState.NEXT, tight = res.getString(R.string.doses_w_tight_next, clock.narrow(nextAt)),
-                line1 = res.getString(R.string.doses_w_next), line2 = clock.digits(nextAt), meridiem = clock.meridiem(nextAt),
-                lineA = res.getString(R.string.doses_w_a_next, clock.full(nextAt)), lineB = name,
+                DoseWidgetState.NEXT, tight = res.getString(R.string.doses_w_tight_next, clock.time(nextAt)),
+                line1 = res.getString(R.string.doses_w_next), line2 = clock.time(nextAt),
+                lineA = res.getString(R.string.doses_w_a_next, clock.time(nextAt)), lineB = name,
                 detail = res.getString(R.string.doses_w_c_nothing_due_now), tapUri = substances,
             )
             !day.isAfter(today.plusDays(7)) -> clock.weekday(nextAt).let { weekday ->
                 DosesWidgetModel(
                     DoseWidgetState.NEXT, tight = res.getString(R.string.doses_w_tight_next, weekday),
-                    line1 = res.getString(R.string.doses_w_next_day, weekday), line2 = clock.digits(nextAt), meridiem = clock.meridiem(nextAt),
-                    lineA = res.getString(R.string.doses_w_a_next, "$weekday ${clock.full(nextAt)}"), lineB = name,
+                    line1 = res.getString(R.string.doses_w_next_day, weekday), line2 = clock.time(nextAt),
+                    lineA = res.getString(R.string.doses_w_a_next, "$weekday ${clock.time(nextAt)}"), lineB = name,
                     detail = nothingElse, tapUri = substances,
                 )
             }
             else -> DosesWidgetModel(
                 DoseWidgetState.NEXT, tight = res.getString(R.string.doses_w_tight_next_later),
                 line1 = res.getString(R.string.doses_w_next), line2 = clock.dayMonth(nextAt),
-                lineA = res.getString(R.string.doses_w_a_next, "${clock.dayMonth(nextAt)} ${clock.full(nextAt)}"), lineB = name,
+                lineA = res.getString(R.string.doses_w_a_next, "${clock.dayMonth(nextAt)} ${clock.time(nextAt)}"), lineB = name,
                 detail = nothingElse, tapUri = substances,
             )
         }
@@ -239,7 +248,7 @@ internal fun dosesWidgetModel(
         state = DoseWidgetState.LOW,
         tight = res.getString(R.string.doses_w_tight_low, low.size),
         line1 = res.getString(R.string.doses_w_running_low),
-        line2 = res.getQuantityString(R.plurals.doses_w_n_items, low.size, low.size), meridiem = null, smallAction = null,
+        line2 = res.getQuantityString(R.plurals.doses_w_n_items, low.size, low.size), smallAction = null,
     )
 }
 
@@ -276,11 +285,15 @@ internal object DosesWidgetLive {
 
     /** Monotonic: a reconcile that read the store before a Taken but publishes after it cannot put the old model back. */
     fun publish(next: DosesWidgetModel) = Snapshot.withMutableSnapshot {
-        if (next.atMs >= (model.value?.atMs ?: 0L)) model.value = next
+        val previous = model.value
+        if (previous == null || next.generation > previous.generation ||
+            next.generation == previous.generation && next.atMs >= previous.atMs) model.value = next
     }
 
     /** The newer of what was last published and what this session computed when it started. */
-    fun newest(cold: DosesWidgetModel): DosesWidgetModel = model.value?.takeIf { it.atMs >= cold.atMs } ?: cold
+    fun newest(cold: DosesWidgetModel): DosesWidgetModel = model.value?.takeIf {
+        it.generation > cold.generation || it.generation == cold.generation && it.atMs >= cold.atMs
+    } ?: cold
 }
 
 /**
@@ -293,11 +306,21 @@ class DosesGlanceWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Responsive(setOf(TIGHT, TWO_LINE, TWO_LINE_ACTION, WIDE, WIDE_3X2))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val cold = runCatchingCancellable { DoseDueLoop.widgetModel(context, System.currentTimeMillis()) }.getOrNull()
-            ?: dosesPlaceholder(context.resources)
-        val dark = WidgetTheme.isDark(context)
-        val pureOled = runCatching { NoopPrefs.pureOled(context) }.getOrDefault(false)
-        provideContent { DosesWidgetContent(DosesWidgetLive.newest(cold), dark, pureOled) }
+        val read = GooseSessionClocks.current().capture()
+        val generationAtRead = DoseDueLoop.currentGeneration(context)
+        val cold = runCatchingCancellable { DoseDueLoop.widgetModel(context, read.epochMs, read.zone) }.getOrElse { failure ->
+            if (failure is JournalShutException) dosesShut(failure.hold, read.epochMs).copy(generation = generationAtRead)
+            else dosesPlaceholder(context.resources).copy(generation = generationAtRead)
+        }
+        provideContent {
+            val generation = DoseDueLoop.currentGeneration(context)
+            val model = DosesWidgetLive.newest(cold)
+            val safe = model.takeIf {
+                !DoseDueLoop.isSourceUnavailable(context) && it.generation == generation && (it.hidden || !DoseLoopPrefs.hideCompoundNames(context))
+            } ?: dosesPlaceholder(context.resources).copy(generation = generation)
+            DosesWidgetBody(WidgetState(generation, WidgetTheme.isDark(context), doses = safe,
+                pureOled = runCatchingCancellable { NoopPrefs.pureOled(context) }.getOrDefault(false)), LocalSize.current)
+        }
     }
 
     override fun onCompositionError(context: Context, glanceId: GlanceId, appWidgetId: Int, throwable: Throwable) {
@@ -316,22 +339,31 @@ class DosesGlanceWidget : GlanceAppWidget() {
     }
 }
 
-internal val SCHEDULE_ID_KEY = ActionParameters.Key<String>("scheduleId")
-internal val DAY_KEY = ActionParameters.Key<String>("dayKey")
-
-/** The widget's Taken. Writes only if that slot is still the one due dose when the tap lands. Glance builds it by
- *  reflection, and R8 full mode would otherwise drop the no-arg constructor. */
+/** Keep the reflected names for installed pre-token RemoteViews. These taps can only refresh. */
 @Keep
 class DoseTakenAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        DoseDueLoop.take(context, parameters[SCHEDULE_ID_KEY] ?: return, parameters[DAY_KEY] ?: return)
+        val deadline = DoseActionDeadline.fromBudgetMs()
+        if (DoseDueLoop.awaitActionAdmission(context, deadline) == ColdActionAdmission.Sample) return
+        DoseDueLoop.requestReconcileOrFallbackAlarm(context, deadline)
+        sayNothingDone(context, R.string.doses_n_not_logged, R.string.doses_n_out_of_date)
     }
+}
+
+/** A tap on a widget or a bar that did nothing is answered: what, and why. */
+internal suspend fun sayNothingDone(context: Context, @StringRes what: Int, @StringRes why: Int) {
+    if (DoseDueLoop.isSampleContext(context)) return
+    val said = "${context.getString(what)}. ${context.getString(why)}"
+    withContext(Dispatchers.Main.immediate) { android.widget.Toast.makeText(context, said, android.widget.Toast.LENGTH_LONG).show() }
 }
 
 @Keep
 class DoseUndoAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        DoseDueLoop.undoLast(context)
+        val deadline = DoseActionDeadline.fromBudgetMs()
+        if (DoseDueLoop.awaitActionAdmission(context, deadline) == ColdActionAdmission.Sample) return
+        DoseDueLoop.requestReconcileOrFallbackAlarm(context, deadline)
+        sayNothingDone(context, R.string.doses_n_not_undone, R.string.doses_n_not_undone_text)
     }
 }
 
@@ -343,13 +375,15 @@ private class DosesInk(dark: Boolean) {
 }
 
 @Composable
-private fun DosesWidgetContent(model: DosesWidgetModel, dark: Boolean, pureOled: Boolean) {
+internal fun DosesWidgetBody(state: WidgetState, size: DpSize) {
     val context = LocalContext.current
-    val size = LocalSize.current
+    val model = state.doses ?: dosesPlaceholder(context.resources)
+    val dark = state.dark
+    val pureOled = state.pureOled
     val ink = DosesInk(dark)
     Box(
         modifier = GlanceModifier.fillMaxSize().background(ColorProvider(WidgetTheme.surfaceColor(dark, pureOled))).cornerRadius(16.dp)
-            .clickable(GooseWidgetDeepLinks.action(context, model.tapUri)),
+            .clickable(GooseWidgetDeepLinks.action(context, model.tapUri, state.generation)),
         contentAlignment = Alignment.CenterStart,
     ) {
         when (dosesLayout(size)) {
@@ -390,23 +424,19 @@ private fun TwoLineContent(model: DosesWidgetModel, ink: DosesInk, showAction: B
             )
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(model.line2, maxLines = 1, style = TextStyle(color = ink.primary, fontSize = 16.sp, fontWeight = FontWeight.Medium))
-                model.meridiem?.let {
-                    Spacer(GlanceModifier.width(2.dp))
-                    Text(it, maxLines = 1, style = TextStyle(color = ink.primary, fontSize = 11.sp, fontWeight = FontWeight.Medium))
-                }
             }
         }
         val action = model.smallAction
-        if (showAction && action != null) SmallAction(action, ink)
+        if (showAction && action != null) SmallAction(action, model, ink)
     }
 }
 
 /** The 40 × 36 dp square-cornered action: a check, a counter-clockwise arrow, or › when the tap must open the app. */
 @Composable
-private fun SmallAction(action: DosesWidgetAction, ink: DosesInk) {
+private fun SmallAction(action: DosesWidgetAction, model: DosesWidgetModel, ink: DosesInk) {
     val context = LocalContext.current
     Box(
-        modifier = GlanceModifier.size(40.dp, 36.dp).background(ink.fill).cornerRadius(8.dp).clickable(glanceAction(context, action)),
+        modifier = GlanceModifier.size(40.dp, 36.dp).background(ink.fill).cornerRadius(8.dp).clickable(glanceAction(context, action, model)),
         contentAlignment = Alignment.Center,
     ) {
         when (action) {
@@ -451,7 +481,7 @@ private fun WideContent(model: DosesWidgetModel, ink: DosesInk, low: String?) {
                 }
                 Box(
                     modifier = GlanceModifier.height(36.dp).background(ink.fill).cornerRadius(8.dp)
-                        .padding(horizontal = 12.dp).clickable(glanceAction(context, action)),
+                        .padding(horizontal = 12.dp).clickable(glanceAction(context, action, model)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(context.getString(label), style = TextStyle(color = ink.primary, fontSize = 14.sp, fontWeight = FontWeight.Medium))
@@ -461,10 +491,108 @@ private fun WideContent(model: DosesWidgetModel, ink: DosesInk, low: String?) {
     }
 }
 
-private fun glanceAction(context: Context, action: DosesWidgetAction): Action = when (action) {
-    is DosesWidgetAction.Take -> actionRunCallback<DoseTakenAction>(
-        actionParametersOf(SCHEDULE_ID_KEY to action.scheduleId, DAY_KEY to action.dayKey),
-    )
-    DosesWidgetAction.Undo -> actionRunCallback<DoseUndoAction>()
-    is DosesWidgetAction.Open -> GooseWidgetDeepLinks.action(context, action.uri)
+/** Glance reuses a PendingIntent for the same view. Its filter identity must change with the command,
+ * even when a launcher has kept a previous RemoteViews or a callback is delivered after a restart. */
+internal object DoseWidgetCommand {
+    private const val TAKE = "com.noop.widget.TAKE"
+    private const val UNDO = "com.noop.widget.UNDO"
+
+    fun handles(intent: Intent): Boolean = intent.action == TAKE || intent.action == UNDO
+
+    fun intent(context: Context, model: DosesWidgetModel, action: DosesWidgetAction): Intent? {
+        val (verb, identity) = when (action) {
+            is DosesWidgetAction.Take -> TAKE to (model.offer?.publication ?: return null)
+            DosesWidgetAction.Undo -> UNDO to (model.undo?.wire ?: return null)
+            is DosesWidgetAction.Open -> return null
+        }
+        return Intent(context, DoseDueActionReceiver::class.java).setAction(verb)
+            .addCategory("com.noop.widget.$identity")
+            .putExtra("operation", identity).putExtra("generation", model.generation)
+    }
+
+    suspend fun handle(
+        context: Context,
+        intent: Intent,
+        admissionTimeoutMs: Long = DoseDueLoop.RECEIVER_ACTION_BUDGET_MS,
+        deadline: DoseActionDeadline = DoseActionDeadline.fromBudgetMs(admissionTimeoutMs),
+    ): Boolean {
+        if (!handles(intent)) return false
+        when (DoseDueLoop.awaitActionAdmission(context, deadline)) {
+            ColdActionAdmission.Sample -> return true
+            ColdActionAdmission.Refused,
+            ColdActionAdmission.TimedOut -> {
+                if (intent.action == TAKE) {
+                    sayNothingDone(context, R.string.doses_n_not_logged, R.string.doses_n_not_saved)
+                } else {
+                    sayNothingDone(context, R.string.doses_n_not_undone, R.string.doses_n_not_undone_text)
+                }
+                return true
+            }
+            ColdActionAdmission.Admitted -> Unit
+        }
+        val generation = intent.getLongExtra("generation", -1L)
+        val identity = intent.getStringExtra("operation")
+        if (identity == null || !intent.hasCategory("com.noop.widget.$identity") || generation != DoseDueLoop.currentGeneration(context)) {
+            DoseDueLoop.requestReconcileOrFallbackAlarm(context, deadline)
+            if (intent.action == TAKE) {
+                sayNothingDone(context, R.string.doses_n_not_logged, R.string.doses_n_out_of_date)
+            } else {
+                sayNothingDone(context, R.string.doses_n_not_undone, R.string.doses_n_out_of_date)
+            }
+            return true
+        }
+        if (intent.action == TAKE) {
+            val offer = DoseOffer(generation, identity, false)
+            suspend fun deliverWidgetTake(outcome: DoseReceiverTakeOutcome) {
+                when (outcome) {
+                    DoseReceiverTakeOutcome.Sample,
+                    DoseReceiverTakeOutcome.CommitInProgress,
+                    DoseReceiverTakeOutcome.AlreadyCommittedByOffer -> Unit
+                    DoseReceiverTakeOutcome.VerificationNeeded ->
+                        sayNothingDone(context, R.string.doses_n_check_logged, R.string.doses_n_check_logged_text)
+                    DoseReceiverTakeOutcome.TimedOut,
+                    DoseReceiverTakeOutcome.Refused ->
+                        sayNothingDone(context, R.string.doses_n_not_logged, R.string.doses_n_not_saved)
+                    is DoseReceiverTakeOutcome.Finished -> if (outcome.result == DoseTakeResult.JournalShut) {
+                        sayNothingDone(context, R.string.doses_n_not_logged, R.string.doses_n_not_saved)
+                    } else {
+                        outcome.whyNot?.let { sayNothingDone(context, R.string.doses_n_not_logged, it) }
+                    }
+                }
+            }
+            val outcome = DoseDueLoop.takeFromReceiver(context, offer, deadline) { detachedFailure ->
+                deliverWidgetTake(detachedFailure)
+            }
+            deliverWidgetTake(outcome)
+        } else {
+            val token = UndoToken.parse(identity)?.takeIf { it.generation == generation } ?: run {
+                DoseDueLoop.requestReconcileOrFallbackAlarm(context, deadline)
+                sayNothingDone(context, R.string.doses_n_not_undone, R.string.doses_n_out_of_date)
+                return true
+            }
+            suspend fun deliverWidgetUndo(outcome: DoseReceiverUndoOutcome) {
+                when (outcome) {
+                    DoseReceiverUndoOutcome.Sample,
+                    DoseReceiverUndoOutcome.CommitInProgress -> Unit
+                    is DoseReceiverUndoOutcome.TimedOut,
+                    is DoseReceiverUndoOutcome.Refused ->
+                        sayNothingDone(context, R.string.doses_n_not_undone, R.string.doses_n_not_undone_text)
+                    is DoseReceiverUndoOutcome.Completed ->
+                        outcome.result.whyNot?.let { (what, why) -> sayNothingDone(context, what, why) }
+                }
+            }
+            val outcome = DoseDueLoop.undoFromReceiver(context, token, deadline) { detachedFailure ->
+                deliverWidgetUndo(detachedFailure)
+            }
+            deliverWidgetUndo(outcome)
+        }
+        return true
+    }
+}
+
+@OptIn(androidx.glance.ExperimentalGlanceApi::class)
+private fun glanceAction(context: Context, action: DosesWidgetAction, model: DosesWidgetModel): Action {
+    val command = DoseWidgetCommand.intent(context, model, action)
+    return if (command != null) actionSendBroadcast(command)
+    else GooseWidgetDeepLinks.action(context, GooseWidgetDeepLinks.LOG_DOSE, model.generation)
 }

@@ -18,11 +18,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 
 object AppChangelog {
 
-    /**
-     * Bump this when you add a release below. The "What's New" sheet shows automatically when the
-     * stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-     */
-    const val CURRENT_VERSION = "0.2.2"
+    /** The installed release. Give each release its entry below: "What's new" opens once after an update and starts with the newest. */
+    val CURRENT_VERSION: String get() = com.noop.BuildIdentity.displayVersion
 
     data class Release(
         val version: String,
@@ -33,6 +30,26 @@ object AppChangelog {
 
     /** Newest first. */
     val releases: List<Release> = listOf(
+        Release(
+            version = "0.3.0",
+            title = "goose 0.3.0",
+            date = "December 2026",
+            items = listOf(
+                "Settings, Profile and About are new pages. Profile says where each number comes from, and when your scores did not take a change.",
+                "Doses go by one set of rules on both phones: what is due, which vial can give it, and what a vial has left.",
+                "A backup is restored whole or not at all. One that cannot be finished puts back what you had.",
+            ),
+        ),
+        Release(
+            version = "0.2.3",
+            title = "goose 0.2.3",
+            date = "December 2026",
+            items = listOf(
+                "Unified instrument views across Today, Journal, Doses, Trends, and More using the Core-14 primitives, keeping layout and interaction consistent on both phones.",
+                "Shared live focus across compounds and physiology. Selecting a substance or metric dims unrelated traces and highlights matching intervals across charts.",
+                "Single-truth PK curves, causal dose-response plots, and 36-hour exposure timelines computed identically in the shared core across Android and iOS.",
+            ),
+        ),
         Release(
             version = "0.2.2",
             title = "goose 0.2.2",
@@ -59,8 +76,8 @@ object AppChangelog {
             date = "December 2026",
             items = listOf(
                 "Your strap, read locally. WHOOP 4.0 syncs end to end over Bluetooth with no account and no cloud. On WHOOP 5.0 and MG, live heart rate works today while deeper metrics and opt-in ECG capture are still maturing.",
-                "Doses you can see working. A 24-hour Substances waterfall shows what is active in you now, and the What-If simulator shows what one more dose would do by bedtime.",
-                "Food and energy in one place. Log a meal with a snap, your voice or one tap to repeat it, and watch intake against burn on the thermal flux field.",
+                "Doses you can see working. A 24-hour Substances waterfall shows what is active in you now, and the 36-hour timeline shows what each logged dose is still doing at bedtime.",
+                "Food and energy in one place. Log a meal with a snap, your voice or a quick repeat, and watch intake against burn on the thermal flux field.",
                 "Today from 12 AM to 12 AM. The front timeline now runs midnight to midnight, with Silly Goose keeping you company.",
                 "Sleep that plans ahead. The Sleep Planner sets your bed-by, and Smart Wake wakes you inside the window you choose.",
                 "The long view. Goals, Healthspan and Trends track where you are heading, week to month.",

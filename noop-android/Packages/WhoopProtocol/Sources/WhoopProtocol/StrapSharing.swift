@@ -37,7 +37,7 @@ import Foundation
 ///
 /// Pure: no CoreBluetooth, no I/O, no preferences. Kotlin twin is `com.noop.protocol.StrapSharing` —
 /// keep them byte-identical.
-public enum StrapSharing {
+package enum StrapSharing {
 
     // MARK: - What a wish writes
 
@@ -45,13 +45,13 @@ public enum StrapSharing {
     ///
     /// `writesService` false does NOT mean "write the service off". It means this direction does not touch
     /// the service at all, which is the whole point of the split.
-    public struct Plan: Equatable, Sendable {
+    package struct Plan: Equatable, Sendable {
         /// Send `TOGGLE_GENERIC_HR_PROFILE`(14) with the requested state.
-        public let writesService: Bool
+        package let writesService: Bool
         /// Write `whoop_live_hr_in_adv_ind_pkt` to the requested state.
-        public let writesAdvertising: Bool
+        package let writesAdvertising: Bool
 
-        public init(writesService: Bool, writesAdvertising: Bool) {
+        package init(writesService: Bool, writesAdvertising: Bool) {
             self.writesService = writesService
             self.writesAdvertising = writesAdvertising
         }
@@ -61,7 +61,7 @@ public enum StrapSharing {
     ///
     /// Asked at the call site rather than inlined there, so the asymmetry is one fact in one place that a
     /// test can pin, instead of an `if on` a later edit can quietly make symmetric again.
-    public static func plan(on: Bool) -> Plan {
+    package static func plan(on: Bool) -> Plan {
         Plan(writesService: on, writesAdvertising: true)
     }
 
@@ -72,7 +72,7 @@ public enum StrapSharing {
     /// The wish is stored as the device id it was made for, because a wearer with two straps who switches
     /// sharing off on one of them must not have it cleared on the other the next time that one connects.
     /// Nil on either side means "cannot attribute it", and an unattributable write is never sent.
-    public static func pendingApplies(pendingDeviceId: String?, activeDeviceId: String?) -> Bool {
+    package static func pendingApplies(pendingDeviceId: String?, activeDeviceId: String?) -> Bool {
         guard let pending = pendingDeviceId, !pending.isEmpty else { return false }
         guard let active = activeDeviceId, !active.isEmpty else { return false }
         return pending == active
@@ -88,7 +88,7 @@ public enum StrapSharing {
     /// of values could then print two different header lines on two phones. Both halves are required:
     /// a state with no reading time, or a time with no state, is a half-written record and reads as
     /// UNKNOWN rather than as one of the two answers.
-    public static func lastKnownState(storedOn: Bool?, readAtEpochSeconds: Double) -> Bool? {
+    package static func lastKnownState(storedOn: Bool?, readAtEpochSeconds: Double) -> Bool? {
         guard readAtEpochSeconds > 0, let on = storedOn else { return nil }
         return on
     }
@@ -102,7 +102,7 @@ public enum StrapSharing {
     /// believing sharing is off is how a strap gets stranded in the first place.
     ///
     /// [age] is the caller's already-rendered "5m ago"; nil when nothing was ever heard.
-    public static func headerLine(stateOn: Bool?, age: String?) -> String {
+    package static func headerLine(stateOn: Bool?, age: String?) -> String {
         let label = "Sharing:     "
         guard let on = stateOn else {
             return label + "unknown (never read from this strap)"

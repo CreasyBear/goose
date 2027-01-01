@@ -11,9 +11,7 @@ import com.noop.data.DeviceRegistry
 import com.noop.data.DeviceRegistryDao
 import com.noop.data.DeviceStatus
 import com.noop.data.PairedDeviceRow
-import com.noop.data.SleepSession
 import com.noop.data.SourceKind
-import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
 import com.noop.ui.BackgroundFillMode
 import com.noop.ui.BackgroundImageStore
@@ -81,59 +79,6 @@ class MainThreadBoundaryTest {
         Dispatchers.resetMain()
         mainExecutor.shutdownNow()
         ioExecutor.shutdownNow()
-    }
-
-    @Test
-    fun addManualNapOffloadsRestageAndDaoOffMainThread() {
-        val inserted = AtomicReference<SleepSession?>(null)
-        val restageThread = AtomicReference<String>("")
-        val insertThread = AtomicReference<String>("")
-
-        val dao = Proxy.newProxyInstance(
-            WhoopDao::class.java.classLoader,
-            arrayOf(WhoopDao::class.java),
-        ) { _, method, args ->
-            when (method.name) {
-                "sleepSessions" -> emptyList<SleepSession>()
-                "insertSleepSession" -> {
-                    insertThread.set(Thread.currentThread().name)
-                    inserted.set(args[0] as SleepSession)
-                    Unit
-                }
-                "sleepSession" -> inserted.get()
-                else -> throw UnsupportedOperationException("Unexpected DAO call: ${method.name}")
-            }
-        } as WhoopDao
-
-        val repo = WhoopRepository(dao).apply {
-            this.ioDispatcher = this@MainThreadBoundaryTest.ioDispatcher
-            this.clockSeconds = { 1_750_100_000L }
-            this.napRestager = { _, start, end ->
-                restageThread.set(Thread.currentThread().name)
-                """[{"stage":"asleep","start":$start,"end":$end}]"""
-            }
-        }
-
-        val callerThread = AtomicReference<String>("")
-        runBlocking(Dispatchers.Main) {
-            callerThread.set(Thread.currentThread().name)
-            repo.addManualNap("my-whoop", 1_750_000_000L, 1_750_002_700L)
-        }
-
-        assertTrue(
-            "Caller must start on fake Main thread, got=${callerThread.get()}",
-            callerThread.get().startsWith("w62-fake-main"),
-        )
-        assertTrue(
-            "Restage must run on IO worker thread, not Main (got=${restageThread.get()})",
-            restageThread.get().startsWith("w62-fake-io"),
-        )
-        assertTrue(
-            "DAO insert must run on IO worker thread, not Main (got=${insertThread.get()})",
-            insertThread.get().startsWith("w62-fake-io"),
-        )
-        assertFalse(restageThread.get() == callerThread.get())
-        assertTrue(inserted.get()?.userEdited == true)
     }
 
     private class InMemoryIdentityStorage(
@@ -236,7 +181,7 @@ class MainThreadBoundaryTest {
             context = null,
             registry = registry1,
             repository = null,
-            liveSink = { _, _ -> },
+            liveSink = { _, _, _ -> },
             startWhoop = {},
             stopWhoop = {},
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -288,7 +233,7 @@ class MainThreadBoundaryTest {
             context = null,
             registry = registry2,
             repository = null,
-            liveSink = { _, _ -> },
+            liveSink = { _, _, _ -> },
             startWhoop = {},
             stopWhoop = {},
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -362,280 +307,14 @@ class MainThreadBoundaryTest {
         assertEquals("Warm A must not invoke coordinator reconcile after generation moved", 0, warmReconcileCalls.get())
         assertEquals("whoop-B", identity3.currentActiveDeviceId)
         assertEquals("whoop-B", storage3.saved?.activeDeviceId)
-
-        // --- Part 4: Oura serial adoption updates persisted startup snapshot and survives cold restart ---
-        val transientId = "oura-transient-address"
-        val stableId = "oura-S12345678"
-        val ouraDevices = linkedMapOf(
-            transientId to PairedDeviceRow(
-                id = transientId,
-                brand = "Oura",
-                model = "Oura Ring 4",
-                nickname = null,
-                sourceKind = SourceKind.oura.name,
-                capabilities = "hr",
-                status = DeviceStatus.active.name,
-                addedAt = 100L,
-                lastSeenAt = 100L,
-                peripheralId = "11:22:33:44:55:66",
-            ),
-        )
-        val ouraRegistry = fakeRegistry(ouraDevices)
-        val ouraStorage = InMemoryIdentityStorage(
-            saved = StartupDeviceIdentitySnapshot(
-                activeDeviceId = transientId,
-                whoopDerivedId = "my-whoop",
-                sourceActiveId = transientId,
-                generation = 1L,
-                activeIsWhoop = false,
-                activePeripheralId = "11:22:33:44:55:66",
-            ),
-        )
-        val ouraIdentity = StartupDeviceIdentityCoordinator(ouraStorage, defaultDeviceId = "my-whoop")
-        val ouraConnected = mutableListOf<String>()
-        val ouraStopped = mutableListOf<String>()
-        val ouraCoord = SourceCoordinator(
-            context = null,
-            registry = ouraRegistry,
-            repository = null,
-            liveSink = { _, _ -> },
-            startWhoop = {},
-            stopWhoop = {},
-            scope = CoroutineScope(Dispatchers.Unconfined),
-            migrateOuraInstallKey = { _, _ -> },
-            onSerialIdentityAdopted = { performAdoption, reconcileIfCurrent ->
-                ouraIdentity.applyAdoptedTransitionAndReconcile(
-                    adoptOrResolve = {
-                        performAdoption()?.let { adopted ->
-                            StartupDeviceIdentityCoordinator.AdoptedIdentity(
-                                activeDeviceId = adopted.activeDeviceId,
-                                isWhoop = adopted.isWhoop,
-                                peripheralId = adopted.peripheralId,
-                            )
-                        }
-                    },
-                    reconcileIfCurrent = reconcileIfCurrent,
-                )
-            },
-            sourceFactory = { id, _ -> FakeLiveHrSource(id, ouraConnected, ouraStopped) },
-        )
-
-        SourceCoordinator::class.java
-            .getDeclaredMethod("adoptOuraSerial", String::class.java, String::class.java)
-            .apply { isAccessible = true }
-            .invoke(ouraCoord, transientId, "S12345678")
-
-        assertEquals(stableId, ouraRegistry.activeDeviceId())
-        assertEquals(stableId, ouraIdentity.currentActiveDeviceId)
-        assertEquals(stableId, ouraCoord.activeDeviceId.value)
-        assertEquals(stableId, ouraStorage.saved?.activeDeviceId)
-        assertEquals(false, ouraStorage.saved?.activeIsWhoop)
-        assertEquals("my-whoop", ouraStorage.saved?.whoopDerivedId)
-        assertEquals(stableId, ouraStorage.saved?.sourceActiveId)
-        assertEquals("11:22:33:44:55:66", ouraStorage.saved?.activePeripheralId)
-        assertTrue("Real Oura ring source must connect under adopted stable id", ouraConnected.contains("$stableId:11:22:33:44:55:66"))
-
-        // Simulate process restart over persisted storage: must boot with adopted stable serial id!
-        val restartedAfterOura = StartupDeviceIdentityCoordinator(ouraStorage, defaultDeviceId = "my-whoop")
-        assertEquals(stableId, restartedAfterOura.currentActiveDeviceId)
-        assertEquals("my-whoop", restartedAfterOura.whoopStartupDeviceId())
-        assertEquals(false, restartedAfterOura.snapshot()?.activeIsWhoop)
     }
 
     @Test
-    fun ouraAndWhoopSerialAdoptionSerializeWithCompetingSelectionNoSplitBrain() = runBlocking {
-        // --- Barrier 1 (Codex Stage 4C exact interleaving): Oura adoption A -> S pauses RIGHT AFTER
-        // registry.setActive(S) inside registry.all(), while competing setActiveDevice(B) fires. ---
-        val transientOura = "oura-transient-address"
-        val stableOura = "oura-S12345678"
-        val competingB = "whoop-B"
-        val promotedStableOura = AtomicBoolean(false)
-        val pausedOuraOnce = AtomicBoolean(false)
-        val ouraPausedAtAll = CountDownLatch(1)
-        val releaseOuraAll = CountDownLatch(1)
-        val setBEnteredBeforeRelease = AtomicBoolean(false)
-        val ouraConnected1 = mutableListOf<String>()
-        val ouraStopped1 = mutableListOf<String>()
-        val whoopStarts1 = AtomicInteger(0)
-
-        val devices1 = linkedMapOf(
-            transientOura to ouraRow(transientOura, active = true, peripheralId = "11:22:33:44:55:66"),
-            competingB to whoopRow(competingB, active = false, peripheralId = "BB:BB:BB:BB:BB:02"),
-        )
-        val registry1 = fakeRegistry(
-            devices = devices1,
-            onPromote = { id -> if (id == stableOura) promotedStableOura.set(true) },
-            onPairedDevices = {
-                if (promotedStableOura.get() && pausedOuraOnce.compareAndSet(false, true)) {
-                    ouraPausedAtAll.countDown()
-                    assertTrue(releaseOuraAll.await(5, TimeUnit.SECONDS))
-                }
-            },
-        )
-        val storage1 = InMemoryIdentityStorage(
-            saved = StartupDeviceIdentitySnapshot(
-                activeDeviceId = transientOura,
-                whoopDerivedId = "my-whoop",
-                sourceActiveId = transientOura,
-                generation = 1L,
-                activeIsWhoop = false,
-                activePeripheralId = "11:22:33:44:55:66",
-            ),
-        )
-        val identity1 = StartupDeviceIdentityCoordinator(storage1, defaultDeviceId = "my-whoop")
-        val coord1 = SourceCoordinator(
-            context = null,
-            registry = registry1,
-            repository = null,
-            liveSink = { _, _ -> },
-            startWhoop = { whoopStarts1.incrementAndGet() },
-            stopWhoop = {},
-            scope = CoroutineScope(ioDispatcher),
-            migrateOuraInstallKey = { _, _ -> },
-            onSerialIdentityAdopted = { performAdoption, reconcileIfCurrent ->
-                identity1.applyAdoptedTransitionAndReconcile(
-                    adoptOrResolve = {
-                        performAdoption()?.let { adopted ->
-                            StartupDeviceIdentityCoordinator.AdoptedIdentity(
-                                activeDeviceId = adopted.activeDeviceId,
-                                isWhoop = adopted.isWhoop,
-                                peripheralId = adopted.peripheralId,
-                            )
-                        }
-                    },
-                    reconcileIfCurrent = reconcileIfCurrent,
-                )
-            },
-            sourceFactory = { id, _ -> FakeLiveHrSource(id, ouraConnected1, ouraStopped1) },
-        )
-        assertTrue(coord1.reconcileActiveDevice(transientOura))
-        assertEquals(transientOura, coord1.activeDeviceId.value)
-
-        val adoptJob1 = launch(ioDispatcher) {
-            assertTrue(coord1.adoptOuraSerialSuspending(transientOura, stableOura))
-        }
-        assertTrue("Oura adoption must reach registry.all() after registry.setActive(S)", ouraPausedAtAll.await(5, TimeUnit.SECONDS))
-
-        val setBJob1 = launch(mainDispatcher) {
-            assertTrue(
-                identity1.applyAuthoritativeActiveAndReconcile(
-                    newActiveId = competingB,
-                    beforeReconcile = {
-                        if (releaseOuraAll.count > 0L) setBEnteredBeforeRelease.set(true)
-                        registry1.setActive(competingB)
-                    },
-                    resolveMetadata = {
-                        val r = registry1.all().firstOrNull { it.id == competingB }
-                        r?.let { SourceIdentity.isWhoop(it) } to r?.peripheralId
-                    },
-                    reconcile = { id -> coord1.reconcileActiveDevice(id) },
-                ),
-            )
-        }
-        awaitExecutorDrained(mainExecutor)
-        assertFalse(
-            "Competing setActiveDevice(B) must serialize behind Oura adoption inside transitionMutex",
-            setBEnteredBeforeRelease.get(),
-        )
-
-        releaseOuraAll.countDown()
-        adoptJob1.join()
-        setBJob1.join()
-
-        assertFalse(setBEnteredBeforeRelease.get())
-        assertEquals(competingB, registry1.activeDeviceId())
-        assertEquals(competingB, identity1.currentActiveDeviceId)
-        assertEquals(competingB, storage1.saved?.activeDeviceId)
-        assertEquals(true, storage1.saved?.activeIsWhoop)
-        assertEquals("BB:BB:BB:BB:BB:02", storage1.saved?.activePeripheralId)
-        assertEquals(competingB, coord1.activeDeviceId.value)
-        assertTrue("Adopted Oura ring source must be stopped once B takes over", ouraStopped1.contains(stableOura))
-        assertTrue("WHOOP must restart when switching back from Oura to B", whoopStarts1.get() >= 1)
-
-        // --- Barrier 2 (Reverse Oura race): Competing setActiveDevice(B) holds transitionMutex first,
-        // while Oura adoption A -> S arrives concurrently. Delayed adoption MUST re-check active and abort. ---
-        val devices2 = linkedMapOf(
-            transientOura to ouraRow(transientOura, active = true, peripheralId = "11:22:33:44:55:66"),
-            competingB to whoopRow(competingB, active = false, peripheralId = "BB:BB:BB:BB:BB:02"),
-        )
-        val registry2 = fakeRegistry(devices2)
-        val storage2 = InMemoryIdentityStorage(
-            saved = StartupDeviceIdentitySnapshot(
-                activeDeviceId = transientOura,
-                whoopDerivedId = "my-whoop",
-                sourceActiveId = transientOura,
-                generation = 1L,
-                activeIsWhoop = false,
-                activePeripheralId = "11:22:33:44:55:66",
-            ),
-        )
-        val identity2 = StartupDeviceIdentityCoordinator(storage2, defaultDeviceId = "my-whoop")
-        val coord2 = SourceCoordinator(
-            context = null,
-            registry = registry2,
-            repository = null,
-            liveSink = { _, _ -> },
-            startWhoop = {},
-            stopWhoop = {},
-            scope = CoroutineScope(ioDispatcher),
-            migrateOuraInstallKey = { _, _ -> },
-            onSerialIdentityAdopted = { performAdoption, reconcileIfCurrent ->
-                identity2.applyAdoptedTransitionAndReconcile(
-                    adoptOrResolve = {
-                        performAdoption()?.let { adopted ->
-                            StartupDeviceIdentityCoordinator.AdoptedIdentity(
-                                activeDeviceId = adopted.activeDeviceId,
-                                isWhoop = adopted.isWhoop,
-                                peripheralId = adopted.peripheralId,
-                            )
-                        }
-                    },
-                    reconcileIfCurrent = reconcileIfCurrent,
-                )
-            },
-            sourceFactory = { id, _ -> FakeLiveHrSource(id) },
-        )
-        assertTrue(coord2.reconcileActiveDevice(transientOura))
-
-        val setBAtBarrier2 = CompletableDeferred<Unit>()
-        val releaseSetB2 = CompletableDeferred<Unit>()
-        val adoptResult2 = AtomicBoolean(true)
-
-        val setBJob2 = launch(mainDispatcher) {
-            assertTrue(
-                identity2.applyAuthoritativeActiveAndReconcile(
-                    newActiveId = competingB,
-                    beforeReconcile = {
-                        registry2.setActive(competingB)
-                        setBAtBarrier2.complete(Unit)
-                        releaseSetB2.await()
-                    },
-                    resolveMetadata = { true to "BB:BB:BB:BB:BB:02" },
-                    reconcile = { id -> coord2.reconcileActiveDevice(id) },
-                ),
-            )
-        }
-        setBAtBarrier2.await()
-
-        val adoptJob2 = launch(ioDispatcher) {
-            adoptResult2.set(coord2.adoptOuraSerialSuspending(transientOura, stableOura))
-        }
-        awaitExecutorDrained(ioExecutor)
-        releaseSetB2.complete(Unit)
-        setBJob2.join()
-        adoptJob2.join()
-
-        assertFalse("Delayed Oura adoption must abort when registry already moved to B", adoptResult2.get())
-        assertTrue("Transient Oura row must not be re-keyed after B won", devices2.containsKey(transientOura))
-        assertFalse("Aborted stable Oura row must not be created", devices2.containsKey(stableOura))
-        assertEquals(competingB, registry2.activeDeviceId())
-        assertEquals(competingB, identity2.currentActiveDeviceId)
-        assertEquals(competingB, storage2.saved?.activeDeviceId)
-        assertEquals(competingB, coord2.activeDeviceId.value)
-
+    fun whoopSerialAdoptionSerializesWithCompetingSelectionNoSplitBrain() = runBlocking {
         // --- Barrier 3 (WHOOP serial adoption vs competing selection B, both interleavings + restart) ---
         val transientWhoop = "whoop-AA11BB22CC33"
         val stableWhoop = "whoop-5AG12345678"
+        val competingB = "whoop-COMPETING02"
         val promotedStableWhoop = AtomicBoolean(false)
         val pausedWhoopOnce = AtomicBoolean(false)
         val whoopPausedAtAll = CountDownLatch(1)
@@ -672,7 +351,7 @@ class MainThreadBoundaryTest {
             context = null,
             registry = registry3,
             repository = null,
-            liveSink = { _, _ -> },
+            liveSink = { _, _, _ -> },
             startWhoop = {},
             stopWhoop = {},
             scope = CoroutineScope(ioDispatcher),
@@ -756,7 +435,7 @@ class MainThreadBoundaryTest {
             context = null,
             registry = registry4,
             repository = null,
-            liveSink = { _, _ -> },
+            liveSink = { _, _, _ -> },
             startWhoop = {},
             stopWhoop = {},
             scope = CoroutineScope(ioDispatcher),

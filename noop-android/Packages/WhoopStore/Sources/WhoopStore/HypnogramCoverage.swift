@@ -28,13 +28,13 @@ import Foundation
 ///
 /// PARITY: pure + deterministic, byte-identical to the Kotlin twin
 /// (`com.noop.analytics.HypnogramCoverage`). Keep the two in lockstep.
-public enum HypnogramCoverage {
+package enum HypnogramCoverage {
 
     /// Coverage at or above which a stage timeline is treated as describing its whole span.
     ///
     /// The observed split is wide: healthy nights land at 99–100%, the broken ones at 23–93%. 0.95
     /// sits in the empty middle, so the gate is not balanced on the edge of the data.
-    public static let minCoverage: Double = 0.95
+    package static let minCoverage: Double = 0.95
 
     /// The covered fraction of `spanSeconds`, or nil when the question does not apply.
     ///
@@ -43,7 +43,7 @@ public enum HypnogramCoverage {
     /// `minCoverage`. Clamped to at most 1: segments that overlap or overhang would otherwise report
     /// more than a full night, and for a completeness gate the safe direction is to read that as
     /// "complete" rather than to invent a failure out of malformed input.
-    public static func fraction(coveredSeconds: Double, spanSeconds: Double) -> Double? {
+    package static func fraction(coveredSeconds: Double, spanSeconds: Double) -> Double? {
         guard spanSeconds > 0, coveredSeconds > 0 else { return nil }
         return min(1.0, coveredSeconds / spanSeconds)
     }
@@ -66,7 +66,7 @@ public enum HypnogramCoverage {
     /// answer — the night genuinely is only partly described — but it is a real behaviour change for
     /// that importer, unvalidated against a Xiaomi export, and it is pinned by test rather than left to
     /// be discovered.
-    public static func fraction(stagesJSON: String?, spanSeconds: Double) -> Double? {
+    package static func fraction(stagesJSON: String?, spanSeconds: Double) -> Double? {
         fraction(coveredSeconds: coveredSeconds(stagesJSON: stagesJSON), spanSeconds: spanSeconds)
     }
 
@@ -83,7 +83,7 @@ public enum HypnogramCoverage {
     /// `{stage,min}` array, and an array holding any non-object element (the whole payload bails rather
     /// than measuring the remainder). Splitting it out is behaviour-preserving for that function: a 0
     /// total fails `fraction`'s `coveredSeconds > 0` guard and still yields nil.
-    public static func coveredSeconds(stagesJSON: String?) -> Double {
+    package static func coveredSeconds(stagesJSON: String?) -> Double {
         guard let json = stagesJSON?.trimmingCharacters(in: .whitespacesAndNewlines),
               !json.isEmpty, json != "[]",
               let data = json.data(using: .utf8),
@@ -116,7 +116,7 @@ public enum HypnogramCoverage {
     /// implements — entity-free, because `HypnogramCoverage` sits in `com.noop.analytics` over there and
     /// must not reach into `com.noop.data` for a row type. The session overload below is a thin adapter,
     /// so both platforms run the identical arithmetic and only the packaging differs.
-    public static func groupFraction(_ fragments: [(stagesJSON: String?, spanSeconds: Double)]) -> Double? {
+    package static func groupFraction(_ fragments: [(stagesJSON: String?, spanSeconds: Double)]) -> Double? {
         var covered = 0.0, span = 0.0
         for f in fragments {
             span += f.spanSeconds
@@ -125,14 +125,14 @@ public enum HypnogramCoverage {
         return fraction(coveredSeconds: covered, spanSeconds: span)
     }
 
-    public static func groupFraction(_ sessions: [CachedSleepSession]) -> Double? {
+    package static func groupFraction(_ sessions: [CachedSleepSession]) -> Double? {
         groupFraction(sessions.map { (stagesJSON: $0.stagesJSON,
                                       spanSeconds: Double($0.endTs - $0.startTs)) })
     }
 
     /// `isHoled` for a bridged main-night GROUP. Unknown coverage (nil) is NOT holed — same fail-open
     /// contract as every other guard here.
-    public static func isHoledGroup(_ sessions: [CachedSleepSession]) -> Bool {
+    package static func isHoledGroup(_ sessions: [CachedSleepSession]) -> Bool {
         guard let f = groupFraction(sessions) else { return false }
         return f < minCoverage
     }
@@ -141,13 +141,13 @@ public enum HypnogramCoverage {
     /// demonstrably describes only part of the night it claims. Unknown coverage (nil) is NOT holed:
     /// every guard built on this fails OPEN, so a payload shape this cannot measure keeps its existing
     /// behaviour instead of being silently downgraded.
-    public static func isHoled(stagesJSON: String?, spanSeconds: Double) -> Bool {
+    package static func isHoled(stagesJSON: String?, spanSeconds: Double) -> Bool {
         guard let f = fraction(stagesJSON: stagesJSON, spanSeconds: spanSeconds) else { return false }
         return f < minCoverage
     }
 
     /// `isHoled` for a stored session, using its own `[startTs, endTs)` as the span.
-    public static func isHoled(_ s: CachedSleepSession) -> Bool {
+    package static func isHoled(_ s: CachedSleepSession) -> Bool {
         isHoled(stagesJSON: s.stagesJSON, spanSeconds: Double(s.endTs - s.startTs))
     }
 }

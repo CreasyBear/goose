@@ -1,35 +1,39 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.today.PkStackBundleResolver
-import com.noop.ui.nutrition.*
-
+import com.noop.core.CoreFood
+import com.noop.core.Result
+import com.noop.corebridge.FoodAdapter
+import com.noop.food.FoodBarcodeAnalyzer
+import com.noop.food.FoodLabelOcr
+import com.noop.food.stopVoiceInputOnLifecycleStop
+import com.noop.readmodel.FoodCaptureRequest
 import com.noop.ui.biohack.*
+import com.noop.ui.capture.FoodCaptureEntryMode
+import com.noop.ui.capture.FoodCaptureLaunch
+import com.noop.ui.capture.FoodCaptureUndoViewModel
+import com.noop.ui.capture.OptimisticFoodSwipeTracker
+import com.noop.ui.capture.PostCommitOverlayDisposition
+import com.noop.ui.capture.resolvePostCommitOverlayDisposition
 import android.media.ExifInterface
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.lifecycle.Lifecycle
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.PkInventoryItem
-import com.noop.biohack.StackCompound
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCompoundCatalog
 import com.noop.biohack.pk.PkCompoundCategory
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkProvenance
 import com.noop.biohack.pk.PkProvenanceTier
 import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.UnitFamily
-import com.noop.core.CoreFood
-import com.noop.food.FoodBarcodeAnalyzer
-import com.noop.food.FoodLabelOcr
-import com.noop.food.FoodVoiceIntent
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,19 +52,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
-import com.noop.ui.today.ActionSheetUndoViewModel
 
 class GooseCaptureHardeningTest {
 
     private fun locateGooseDir(): File {
         val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
+            File("src/main/java/com/noop/ui"),
+            File("app/src/main/java/com/noop/ui"),
+            File("android/app/src/main/java/com/noop/ui"),
+            File("noop-android/android/app/src/main/java/com/noop/ui"),
         )
         return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
-            "Unable to locate com/noop/ui/goose directory"
+            "Unable to locate com/noop/ui directory"
         }
     }
 
@@ -305,7 +308,7 @@ class GooseCaptureHardeningTest {
                 ),
                 StagedIntakeItem.Dose(
                     key = "dose:tirz",
-                    compoundSpec = PkCompoundCatalog.TIRZEPATIDE_SC,
+                    compoundSpec = ClinicalCatalog.TIRZEPATIDE_SC,
                     label = "Tirzepatide",
                     quantity = DoseQuantity(2.5, DoseUnit.MG),
                     route = Route.SUBCUTANEOUS,
@@ -334,8 +337,11 @@ class GooseCaptureHardeningTest {
         assertEquals(4, restoredStaging.items.size)
 
         val restoredOats = restoredStaging.items[0] as StagedIntakeItem.Food
-        assertEquals(120.0, restoredOats.grams, 1e-6)
+        assertEquals(120.0, requireNotNull(restoredOats.grams), 1e-6)
         assertEquals(2, restoredOats.count)
+        val measuredWire = restoredOats.toCartLine().toWire()
+        assertEquals(240.0, measuredWire.getDouble("grams"), 1e-6)
+        assertFalse(measuredWire.has("portions"))
         assertEquals(10.1, restoredOats.item?.per100g?.get("fiber_g") ?: 0.0, 1e-6)
         assertEquals("4001234567890", restoredOats.item?.barcode)
 
@@ -344,7 +350,7 @@ class GooseCaptureHardeningTest {
         assertEquals(32.0, restoredQuick.quickProteinG ?: 0.0, 1e-6)
 
         val restoredTirz = restoredStaging.items[2] as StagedIntakeItem.Dose
-        assertEquals(PkCompoundCatalog.TIRZEPATIDE_SC.id, restoredTirz.compoundSpec.id)
+        assertEquals(ClinicalCatalog.TIRZEPATIDE_SC.id, restoredTirz.compoundSpec.id)
         assertEquals(115.0, restoredTirz.overrideHalfLifeHours ?: 0.0, 1e-6)
         assertEquals(FedState.FASTED, restoredTirz.fedState)
         assertEquals("Left abdomen", restoredTirz.note)
@@ -360,20 +366,19 @@ class GooseCaptureHardeningTest {
         assertTrue(IntakeStagingPersistence.decode(IntakeStagingPersistence.encode(committing)) is IntakeStagingState.Staging)
         assertEquals(IntakeStagingState.Empty, IntakeStagingPersistence.decode(""))
 
-        // FoodLoggerController & DoseLoggerController round-trip
-        val foodCtrl = FoodLoggerController(FoodCaptureSubView.LabelOcr, "dinner", 1_764_660_000L, true).apply {
-            query = "greek yogurt"
-            activeTab = FoodFastTab.FAVORITES
-            saveMealExpanded = true
-            saveMealName = "Evening Bowl"
-            selectedPlateKey = "food:plate:fdc:oats:search"
-        }
-        val restoredFoodCtrl = FoodLoggerController.decodeState(FoodLoggerController.encodeState(foodCtrl), 0L, false)
-        assertEquals(FoodCaptureSubView.LabelOcr, restoredFoodCtrl.subView)
-        assertEquals("dinner", restoredFoodCtrl.mealSlot)
-        assertEquals("greek yogurt", restoredFoodCtrl.query)
-        assertEquals(FoodFastTab.FAVORITES, restoredFoodCtrl.activeTab)
-        assertEquals("Evening Bowl", restoredFoodCtrl.saveMealName)
+        // FoodCaptureLaunch.Saver & DoseLoggerController round-trip across rotation
+        val foodLaunch = FoodCaptureLaunch(
+            mode = FoodCaptureEntryMode.LabelOcr,
+            mealSlot = "dinner",
+            atEpochSec = 1_764_660_000L,
+            autoStartVoice = true,
+        )
+        val savedFoodLaunch = with(FoodCaptureLaunch.Saver) { SaverScope { true }.save(foodLaunch)!! }
+        val restoredFoodLaunch = FoodCaptureLaunch.Saver.restore(savedFoodLaunch)!!
+        assertEquals(FoodCaptureEntryMode.LabelOcr, restoredFoodLaunch.mode)
+        assertEquals("dinner", restoredFoodLaunch.mealSlot)
+        assertEquals(1_764_660_000L, restoredFoodLaunch.atEpochSec)
+        assertTrue(restoredFoodLaunch.autoStartVoice)
 
         val doseCtrl = DoseLoggerController(
             initialMode = GooseDoseLoggerMode.SUPPLY_AND_VIAL,
@@ -396,7 +401,7 @@ class GooseCaptureHardeningTest {
         }
         val restoredDoseCtrl = DoseLoggerController.decodeState(
             DoseLoggerController.encodeState(doseCtrl),
-            PkCompoundCatalog.CAFFEINE,
+            ClinicalCatalog.CAFFEINE,
             0L,
         )
         assertEquals(GooseDoseLoggerMode.SUPPLY_AND_VIAL, restoredDoseCtrl.mode)
@@ -407,7 +412,7 @@ class GooseCaptureHardeningTest {
         assertEquals(setOf("stack:1"), restoredDoseCtrl.uncheckedStackItemKeys)
         assertTrue(restoredDoseCtrl.memorySeeded)
 
-        // PkSheetRequest + FoodCaptureLaunchRequest + FoodEnergyOverlayPersistence savers
+        // PkSheetRequest + FoodCaptureLaunch savers
         val editingDose = DoseEvent(
             id = "d_edit_1",
             compoundId = "caffeine",
@@ -430,138 +435,59 @@ class GooseCaptureHardeningTest {
             supplyTab = PkReconstitutionSheetTab.SUPPLY,
         )
         assertEquals(pkReq, PkSheetRequest.decode(PkSheetRequest.encode(pkReq)))
-        val launchReq = FoodCaptureLaunchRequest(mealSlot = "lunch", atEpochSec = 1_764_655_000L)
-        val savedLaunch = with(FoodCaptureLaunchRequest.Saver) { SaverScope { true }.save(launchReq)!! }
-        assertEquals(launchReq, FoodCaptureLaunchRequest.Saver.restore(savedLaunch))
-    }
-
-    @Test
-    fun p1_1_imeInsetAndPlateCompactness_eliminatesNestedImePaddingAndBoundsInspectors() {
-        assertFalse(shouldCollapsePlateMetersForIme(imeVisible = false))
-        assertTrue(shouldCollapsePlateMetersForIme(imeVisible = true))
-
-        val gooseDir = locateGooseDir()
-        val subViewsSrc = waveDSource(gooseDir, "GooseFoodSubViews.kt")
-        assertFalse(
-            "P1-1: GooseFoodSubViews must not nest duplicate .imePadding() inside GooseFoodLoggerScreen",
-            subViewsSrc.contains(".imePadding()"),
-        )
-
-        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
-        assertTrue(
-            "P1-1: GooseFoodLoggerScreen must gate statusBars/navigationBars/imePadding behind showTopChrome",
-            Regex("""if\s*\(\s*showTopChrome\s*\)\s*\{\s*Modifier\.statusBarsPadding\(\)\.navigationBarsPadding\(\)\.imePadding\(\)""").containsMatchIn(foodLoggerSrc),
-        )
-        assertTrue(
-            "P1-1: GooseFoodLoggerScreen must bound inspectedPlateFood height and scroll when IME is open",
-            foodLoggerSrc.contains(".heightIn(max = GooseSpacing.SheetListMax).verticalScroll(rememberScrollState())"),
-        )
-
-        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
-        assertTrue(
-            "P1-1: GooseDoseLoggerScreen must gate statusBars/navigationBars/imePadding behind showTopChrome",
-            Regex("""if\s*\(\s*showTopChrome\s*\)\s*\{\s*Modifier\.statusBarsPadding\(\)\.navigationBarsPadding\(\)\.imePadding\(\)""").containsMatchIn(doseLoggerSrc),
-        )
-
-        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
-        assertTrue(
-            "P1-1: IntakeStagedDoseInspector must bound heightIn with verticalScroll",
-            intakeSheetSrc.contains(".heightIn(max = GooseSpacing.SheetListMax)") && intakeSheetSrc.contains(".verticalScroll(rememberScrollState())"),
-        )
+        val launchReq = FoodCaptureLaunch(mode = FoodCaptureEntryMode.Main, mealSlot = "lunch", atEpochSec = 1_764_655_000L)
+        val savedLaunch = with(FoodCaptureLaunch.Saver) { SaverScope { true }.save(launchReq)!! }
+        assertEquals(launchReq, FoodCaptureLaunch.Saver.restore(savedLaunch))
     }
 
     @Test
     fun p1_2_stickyScannerNonceAndSnapshotSplit_consumesNonceOnceAndSkips14DayJniOnTabFlipOrStar() = runBlocking {
-        // 1. Sticky scanner nonce resets immediately on consumption so tab flips never re-hijack into Barcode
-        var openScannerNonce = 1
-        var subView = FoodCaptureSubView.Main
-        val firstTriggered = consumeScannerNonceIfPending(
-            nonce = openScannerNonce,
-            onOpenBarcode = { subView = FoodCaptureSubView.Barcode },
-            onConsumed = { openScannerNonce = 0 },
-        )
-        assertTrue(firstTriggered)
-        assertEquals(FoodCaptureSubView.Barcode, subView)
-        assertEquals(0, openScannerNonce)
+        // 1. FoodAdapter.foodCapture ranks 14-day history + favourites with revisioned projection
+        FoodAdapter.resetForTest()
+        try {
+            var starred = emptyList<String>()
+            FoodAdapter.runtimeAvailable = { true }
+            FoodAdapter.runtimeCall = { op, argsRaw ->
+                when (op) {
+                    "food.day" -> {
+                        val reqDay = JSONObject(argsRaw).optString("day")
+                        if (reqDay == "2026-11-30") {
+                            """{"day":"2026-11-30","meals":[{"kind":"breakfast","start":100,"entries":[{"id":"e1","loggedAt":100,"day":"2026-11-30","meal":"breakfast","foodId":"fdc:oats","name":"Rolled Oats","grams":85.0,"origin":"search","totals":{"energy_kcal":212.0}}],"totals":{"energy_kcal":212.0}}],"totals":{"energy_kcal":212.0}}"""
+                        } else {
+                            """{"day":"$reqDay","meals":[],"totals":{}}"""
+                        }
+                    }
+                    "food.favourites" -> {
+                        val arr = org.json.JSONArray()
+                        starred.forEach { fid ->
+                            arr.put(JSONObject().put("id", fid).put("name", fid).put("source", "usda").put("servingG", 100.0))
+                        }
+                        JSONObject().put("items", arr).toString()
+                    }
+                    else -> null
+                }
+            }
 
-        // User navigates back to Main, flips DOSE & STACK -> FOOD & DRINK: nonce is 0 so Main stays active!
-        subView = FoodCaptureSubView.Main
-        val secondTriggered = consumeScannerNonceIfPending(
-            nonce = openScannerNonce,
-            onOpenBarcode = { subView = FoodCaptureSubView.Barcode },
-            onConsumed = { openScannerNonce = 0 },
-        )
-        assertFalse(secondTriggered)
-        assertEquals(FoodCaptureSubView.Main, subView)
+            val initial = (FoodAdapter.foodCapture(
+                FoodCaptureRequest(1L, "live", 10L, 1_764_640_000L, "2026-12-01", "UTC", null, false, null, null, emptyList()),
+            ) as Result.Ok).value
+            assertEquals(listOf("fdc:oats"), initial.rankedIds)
+            assertEquals(85.0, initial.portionsG.first()!!, 1e-6)
 
-        // 2. FoodLogger snapshot split: 0 dayBase calls on tab flip or favorite star toggle!
-        val oats = makeFoodItem("fdc:oats", "usda", "Rolled Oats")
-        val berries = makeFoodItem("fdc:berries", "usda", "Blueberries")
-        val controller = FoodLoggerController(FoodCaptureSubView.Main, null, 1_764_640_000L, false)
-        var dayBaseLoads = 0
-        var catalogLoads = 0
-        var starred = emptyList<CoreFood.Item>()
-
-        suspend fun refreshFood(dayKey: String, coreRev: Long) {
-            controller.loaded = resolveFoodLoggerSnapshot(
-                controller = controller,
-                dayKey = dayKey,
-                coreRevision = coreRev,
-                listRevision = controller.listRevision,
-                loadDayBase = {
-                    dayBaseLoads++
-                    FoodLoggerDayBaseCache(
-                        dayKey = dayKey,
-                        coreRevision = coreRev,
-                        prepared = true,
-                        history14d = listOf(
-                            CoreFood.Entry("e1", 100L, "2026-11-30", "breakfast", "fdc:oats", "Rolled Oats", null, 85.0, null, mapOf("energy_kcal" to 212.0), oats.per100g, "search", null),
-                        ),
-                        eatenKcal = 640.0,
-                        targetKcal = 2_300.0,
-                    )
-                },
-                loadCatalog = {
-                    catalogLoads++
-                    FoodLoggerCatalogBundle(
-                        recents = listOf(oats to 85.0),
-                        favourites = starred,
-                        ownAll = emptyList(),
-                    )
-                },
-            )
+            starred = listOf("fdc:berries")
+            val afterStar = (FoodAdapter.foodCapture(
+                FoodCaptureRequest(1L, "live", 11L, 1_764_640_000L, "2026-12-01", "UTC", null, false, null, null, emptyList()),
+            ) as Result.Ok).value
+            assertEquals(listOf("fdc:oats", "fdc:berries"), afterStar.rankedIds)
+        } finally {
+            FoodAdapter.resetForTest()
         }
 
-        // Initial open -> 1 dayBase load + 1 catalog load
-        refreshFood("2026-12-01", coreRev = 10L)
-        assertEquals(1, dayBaseLoads)
-        assertEquals(1, catalogLoads)
-        assertTrue(controller.loaded.favourites.isEmpty())
-
-        // Tab flip back to FOOD & DRINK with hoisted controller -> 0 dayBase loads, 0 catalog loads!
-        refreshFood("2026-12-01", coreRev = 10L)
-        assertEquals(1, dayBaseLoads)
-        assertEquals(1, catalogLoads)
-
-        // Star toggle (listRevision++) -> 0 dayBase loads (skips 15 CoreFood.day + EnergyPlan JNI!), 1 fast catalog load!
-        starred = listOf(berries)
-        controller.listRevision++
-        refreshFood("2026-12-01", coreRev = 10L)
-        assertEquals("Starring a food must never re-run 14-day CoreFood.day / EnergyPlan base queries", 1, dayBaseLoads)
-        assertEquals(2, catalogLoads)
-        assertEquals(listOf("fdc:berries"), controller.loaded.favourites.map { it.id })
-        assertEquals("fdc:oats", controller.loaded.frequent.first().item.id)
-
-        // Core revision bump (e.g. meal logged) -> refreshes dayBase
-        refreshFood("2026-12-01", coreRev = 11L)
-        assertEquals(2, dayBaseLoads)
-        assertEquals(3, catalogLoads)
-
-        // 3. DoseLogger hoisted controller skips reload on tab flip
+        // 2. DoseLogger hoisted controller skips reload on tab flip
         val doseController = DoseLoggerController(
             GooseDoseLoggerMode.STACK_AND_CABINET,
             PkReconstitutionSheetTab.VIAL_U100,
-            PkCompoundCatalog.CAFFEINE,
+            ClinicalCatalog.CAFFEINE,
             "100",
             DoseUnit.MG,
             Route.ORAL,
@@ -575,7 +501,7 @@ class GooseCaptureHardeningTest {
         )
         var doseLoads = 0
         suspend fun refreshDose() {
-            doseController.loaded = resolveDoseLoggerSnapshot(
+            doseController.loaded = checkNotNull(resolveDoseLoggerSnapshot(
                 controller = doseController,
                 dayKey = "2026-12-01",
                 coreRevision = 11L,
@@ -584,7 +510,7 @@ class GooseCaptureHardeningTest {
                     doseLoads++
                     DoseLoggerLoadedSnapshot(initialized = true)
                 },
-            )
+            ))
         }
         refreshDose()
         refreshDose()
@@ -594,20 +520,15 @@ class GooseCaptureHardeningTest {
     @Test
     fun p1_3_voiceAvailabilityMemoAndSearchFocus_avoidsPerKeystrokeBinderIpcAndFocusesSearch() {
         val gooseDir = locateGooseDir()
-        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
-        assertTrue(
-            "P1-3: voiceInput.isAvailable() must be memoized via remember(voiceInput)",
-            foodLoggerSrc.contains("val voiceAvailable = remember(voiceInput) { voiceInput.isAvailable() }"),
-        )
+        val foodLoggerSrc = movedGooseSource(gooseDir, "GooseFoodLoggerScreen.kt")
         assertFalse(
-            "P1-3: FoodLoggerMainColumn must not call voiceInput.isAvailable() inline on recomposition",
+            "P1-3: FoodCapturePage and CapturePresenter must never call SpeechRecognizer / isAvailable() inline on per-keystroke recomposition",
             foodLoggerSrc.contains("voiceAvailable = voiceInput.isAvailable()"),
         )
         assertTrue(
-            "P1-3: Bottom-rail SEARCH tab must request focus on GooseSearchField",
-            foodLoggerSrc.contains("searchFocusRequester.requestFocus()") &&
-                foodLoggerSrc.contains("keyboardController?.show()") &&
-                foodLoggerSrc.contains(".focusRequester(searchFocusRequester)"),
+            "P1-3: FoodCapturePage persists search query via rememberSaveable and exposes Search foods semantics",
+            foodLoggerSrc.contains("var queryText by rememberSaveable") &&
+                foodLoggerSrc.contains("contentDescription = \"Search foods\""),
         )
     }
 
@@ -657,17 +578,6 @@ class GooseCaptureHardeningTest {
         )
         assertEquals(PostCommitOverlayDisposition.SHOW_CAPTURE_OR_MENU, reopenDisp)
         assertNull(reopenRcpt)
-
-        // 4. Both tab-level undo overlays clear GooseFloatingPillDock (bottom = 88.dp)
-        val gooseDir = locateGooseDir()
-        val actionSrc = File(requireNotNull(gooseDir.parentFile), "today/QuickLogSheet.kt").readText(Charsets.UTF_8)
-        val foodSheetSrc = waveDSource(gooseDir, "GooseFoodCaptureSheet.kt")
-        assertTrue(
-            "GooseActionUndoOverlay must clear floating dock with bottom = 88.dp",
-            actionSrc.contains("UndoOverlayBottomClearance = GooseSpacing.UndoBottomClearance") &&
-                actionSrc.contains("bottom = UndoOverlayBottomClearance"),
-        )
-        assertTrue("FoodCaptureUndoOverlay must clear floating dock with DockClearance", foodSheetSrc.contains("bottom = GooseSpacing.DockClearance"))
     }
 
     @Test
@@ -732,11 +642,10 @@ class GooseCaptureHardeningTest {
         assertEquals(PostCommitOverlayDisposition.SHOW_UNDO, inFlightDisp)
         assertEquals(expiredReceipt, inFlightRcpt)
 
-        // (e) Activity-scoped FoodCaptureUndoViewModel & ActionSheetUndoViewModel lifecycle hardening
+        // (e) Activity-scoped FoodCaptureUndoViewModel lifecycle hardening
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
             val foodVm = FoodCaptureUndoViewModel::class.java.getDeclaredConstructor().newInstance()
-            val actionVm = ActionSheetUndoViewModel::class.java.getDeclaredConstructor().newInstance()
 
             // Rotation (isChangingConfigurations = true) preserves active receipt; tab switch (false) clears immediately
             foodVm.publishReceipt(freshReceipt, expiryScope = testScope, nowEpochMs = { nowMs - 999L })
@@ -747,18 +656,14 @@ class GooseCaptureHardeningTest {
             assertNull("Tab switch disposal must immediately clear pendingReceipt", foodVm.pendingReceipt)
 
             // Orphaned receipt after non-saveable rotation is pruned immediately on fresh open (!waitingUndoFinish) or delegated caller
-            actionVm.publishReceipt(freshReceipt, expiryScope = testScope, nowEpochMs = { nowMs - 999L })
-            assertTrue(actionVm.pruneIfOrphanedOrExpired(waitingUndoFinish = false, nowEpochMs = nowMs))
-            assertNull(actionVm.pendingReceipt)
-
             foodVm.publishReceipt(freshReceipt, expiryScope = testScope, nowEpochMs = { nowMs - 999L })
             assertTrue(foodVm.pruneIfOrphanedOrExpired(waitingUndoFinish = true, delegatesReceiptToCaller = true, nowEpochMs = nowMs))
             assertNull(foodVm.pendingReceipt)
 
             // Auto-expiry clears pendingReceipt when window elapses even if sheet never re-mounts
             val quickExpire = freshReceipt.copy(committedAtEpochMs = 1_000L, undoWindowMs = 10L)
-            actionVm.publishReceipt(quickExpire, expiryScope = testScope, nowEpochMs = { 1_020L })
-            assertNull("Expired receipt must auto-clear in ViewModel scope without requiring sheet reopen", actionVm.pendingReceipt)
+            foodVm.publishReceipt(quickExpire, expiryScope = testScope, nowEpochMs = { 1_020L })
+            assertNull("Expired receipt must auto-clear in ViewModel scope without requiring sheet reopen", foodVm.pendingReceipt)
 
             // performUndo executes bound rollback, emits mutation callback, and clears pendingReceipt
             var undoNotifications = 0
@@ -766,22 +671,22 @@ class GooseCaptureHardeningTest {
                 receiptId = "rcpt_undo",
                 dayKey = "2026-12-01",
                 committedAtEpochMs = nowMs,
-                summaryLabel = "Logged Dose",
+                summaryLabel = "LoggedDose",
                 insertedDoseIds = listOf("d1"),
                 insertedFoodIds = emptyList(),
             ).also { rcpt ->
                 rcpt.boundRollback = { _, _ -> IntakeUndoResult.Undone(deletedDoseCount = 1, deletedFoodCount = 0, restoredInventoryCount = 0) }
             }
-            actionVm.publishReceipt(rollbackReceipt, expiryScope = testScope, nowEpochMs = { nowMs - 4_000L })
-            actionVm.performUndo(
+            foodVm.publishReceipt(rollbackReceipt, expiryScope = testScope, nowEpochMs = { nowMs - 4_000L })
+            foodVm.performUndo(
                 receipt = rollbackReceipt,
                 undoScope = testScope,
                 nowEpochMs = nowMs + 500L,
                 onDataMutated = { undoNotifications++ },
             )
             assertEquals(1, undoNotifications)
-            assertNull(actionVm.pendingReceipt)
-            assertFalse(actionVm.undoInFlight)
+            assertNull(foodVm.pendingReceipt)
+            assertFalse(foodVm.undoInFlight)
         } finally {
             testScope.cancel()
         }
@@ -790,7 +695,7 @@ class GooseCaptureHardeningTest {
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
     fun suspendedRollbackCompletionPreservesReplacementUndo() = runTest {
-        for (vm in listOf(FoodCaptureUndoViewModel(), ActionSheetUndoViewModel())) {
+        for (vm in listOf(FoodCaptureUndoViewModel())) {
             val resumeA = CompletableDeferred<Unit>()
             val completed = mutableListOf<String>()
             val a = UndoableCommitReceipt(
@@ -838,135 +743,45 @@ class GooseCaptureHardeningTest {
 
     @Test
     fun l1_l2_l3_subViewSaveableQuickPrefillSeededLatchAndVoiceControllerKeying() {
-        // L-1: FoodLoggerController preserves quickPrefill across rotation so voice-seeded QuickMacro keeps origin & prefillKey
-        val ctrlWithPrefill = FoodLoggerController(FoodCaptureSubView.QuickMacro, "lunch", 1_764_650_000L, false).apply {
-            quickPrefill = FoodVoiceIntent.QuickMacroIntent(
-                name = "Protein Smoothie",
-                kcal = 420.0,
-                proteinG = 38.0,
-                carbsG = 44.0,
-                fatG = 9.5,
-            )
-            voiceQueryActive = true
+        // L-1: FoodCaptureLaunch.Saver preserves every entry mode (QuickMacro, Voice, CoachPhoto) across rotation
+        for (mode in FoodCaptureEntryMode.entries) {
+            val launch = FoodCaptureLaunch(mode = mode, mealSlot = "lunch", atEpochSec = 1_764_650_000L, autoStartVoice = mode == FoodCaptureEntryMode.Voice)
+            val encoded = with(FoodCaptureLaunch.Saver) { SaverScope { true }.save(launch)!! }
+            assertEquals(launch, FoodCaptureLaunch.Saver.restore(encoded))
         }
-        val restoredCtrl = FoodLoggerController.decodeState(FoodLoggerController.encodeState(ctrlWithPrefill), 0L, false)
-        assertEquals(ctrlWithPrefill.quickPrefill, restoredCtrl.quickPrefill)
-
-        // L-1: FoodLabelOcrDraft and FoodQuickMacroDraft savers round-trip typed sub-form fields across rotation
-        val ocrDraft = FoodLabelOcrDraft(
-            initialName = "Skyr 0%",
-            initialBrand = "Nordic Dairy",
-            initialServingText = "170",
-            initialValues = mapOf("energy_kcal" to "63", "protein_g" to "11", "carbs_g" to "4", "fat_g" to "0.2"),
-        )
-        val savedOcr = with(FoodLabelOcrDraft.Saver) { SaverScope { true }.save(ocrDraft)!! }
-        val restoredOcr = FoodLabelOcrDraft.Saver.restore(savedOcr)!!
-        assertEquals("Skyr 0%", restoredOcr.name)
-        assertEquals("Nordic Dairy", restoredOcr.brand)
-        assertEquals("170", restoredOcr.servingText)
-        assertEquals("11", restoredOcr.values["protein_g"])
-
-        val quickDraft = FoodQuickMacroDraft.fromPrefill(ctrlWithPrefill.quickPrefill).apply {
-            kcalText = "455"
-        }
-        val savedQuick = with(FoodQuickMacroDraft.Saver) { SaverScope { true }.save(quickDraft)!! }
-        val restoredQuick = FoodQuickMacroDraft.Saver.restore(savedQuick)!!
-        assertEquals("Protein Smoothie", restoredQuick.name)
-        assertEquals("455", restoredQuick.kcalText)
-        assertEquals("38", restoredQuick.proteinText)
-
-        // L-2: seedInitialCompoundOnce stages initialCompoundId once, and never re-stages after user unstages & rotates
-        val (seededFirst, stagedInitial) = seedInitialCompoundOnce(
-            alreadySeeded = false,
-            stagingState = IntakeStagingState.Empty,
-            preSpec = PkCompoundCatalog.CAFFEINE,
-            lastDoseMemory = emptyMap(),
-            savedPresets = emptyList(),
-            takenAtEpochSec = 1_764_640_000L,
-        )
-        assertTrue(seededFirst)
-        assertEquals(1, stagedInitial.stagedItems.size)
-        val unstaged = IntakeStagingReducer.removeItem(stagedInitial, "dose:initial:${PkCompoundCatalog.CAFFEINE.id}")
-        assertEquals(IntakeStagingState.Empty, unstaged)
-        val (seededAfterRotate, afterRotateState) = seedInitialCompoundOnce(
-            alreadySeeded = seededFirst,
-            stagingState = unstaged,
-            preSpec = PkCompoundCatalog.CAFFEINE,
-            lastDoseMemory = emptyMap(),
-            savedPresets = emptyList(),
-            takenAtEpochSec = 1_764_640_000L,
-        )
-        assertTrue(seededAfterRotate)
-        assertEquals("Unstaged initialCompoundId must stay Empty across rotation or coreRevision refresh", IntakeStagingState.Empty, afterRotateState)
 
         val gooseDir = locateGooseDir()
-        val subViewsSrc = waveDSource(gooseDir, "GooseFoodSubViews.kt")
+        val subViewsSrc = movedGooseSource(gooseDir, "GooseFoodSubViews.kt")
         assertTrue(
-            "L-1: FoodLabelOcrSubView, FoodQuickMacroSubView, and FoodCoachPhotoSubView must persist form drafts via rememberSaveable",
-            subViewsSrc.contains("rememberSaveable(saver = FoodLabelOcrDraft.Saver)") &&
-                subViewsSrc.contains("rememberSaveable(prefillKey, saver = FoodQuickMacroDraft.Saver)") &&
-                subViewsSrc.contains("var description by rememberSaveable"),
+            "L-1: FoodCapturePage and QuickNotePage persist typed drafts across rotation via rememberSaveable",
+            subViewsSrc.contains("var queryText by rememberSaveable") &&
+                subViewsSrc.contains("var noteDraft by rememberSaveable"),
         )
 
-        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
+        val intakeSheetSrc = movedGooseSource(gooseDir, "GooseIntakeCaptureSheet.kt")
         assertTrue(
-            "L-2: GooseIntakeCaptureSheet must observe CoreReaderState.dataRevision for savedPresets and latch initialCompoundSeeded",
-            intakeSheetSrc.contains("CoreReaderState.dataRevision.collectAsStateWithLifecycle()") &&
+            "L-2: Capture host observes CoreReaderState.dataRevision and latches initialCompoundSeeded",
+            intakeSheetSrc.contains("CoreReaderState.dataRevision") &&
                 intakeSheetSrc.contains("initialCompoundSeeded"),
         )
 
-        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
+        val voiceSupportSrc = movedGooseSource(gooseDir, "FoodDayRemoval.kt")
         assertTrue(
-            "L-3: voiceInput and lifecycle DisposableEffect must key on controller so date switches never hold a stale controller",
-            foodLoggerSrc.contains("val voiceInput = remember(context, controller)") &&
-                foodLoggerSrc.contains("DisposableEffect(lifecycleOwner, voiceInput, controller)"),
+            "L-3: Host voice helper stops microphone strictly on Lifecycle.Event.ON_STOP",
+            voiceSupportSrc.contains("fun stopVoiceInputOnLifecycleStop("),
         )
     }
 
     @Test
-    fun p1_5_pkStoreMutationAndLedgerMemo_bumpsCoreReaderStateAndMemoizes443CompoundSplit() = runBlocking {
-        var coreNotifications = 0
-        var refreshBumps = 0
-
-        // Successful store mutation bumps both CoreReaderState and local refreshTick
-        executePkStoreMutation(
-            mutateOffMain = { },
-            notifyCoreDataChanged = { coreNotifications++ },
-            bumpRefreshTick = { refreshBumps++ },
-        )
-        assertEquals(1, coreNotifications)
-        assertEquals(1, refreshBumps)
-
-        // Failed store mutation does not emit false CoreReaderState bump
-        executePkStoreMutation(
-            mutateOffMain = { throw IllegalStateException("simulated db error") },
-            notifyCoreDataChanged = { coreNotifications++ },
-            bumpRefreshTick = { refreshBumps++ },
-        )
-        assertEquals(1, coreNotifications)
-        assertEquals(2, refreshBumps)
-
-        // CancellationException propagates cleanly
-        var cancelled = false
-        try {
-            executePkStoreMutation(
-                mutateOffMain = { throw CancellationException("cancelled") },
-                notifyCoreDataChanged = { coreNotifications++ },
-                bumpRefreshTick = { refreshBumps++ },
-            )
-        } catch (_: CancellationException) {
-            cancelled = true
-        }
-        assertTrue(cancelled)
-
+    fun p1_5_ledgerMemo_splitsClinicalFromDoseWiki() = runBlocking {
         // Ledger derived state splits clinical vs DoseWiki and filters only when expanded/queried
         val dwAlpha = makeDoseWikiCompound("alpha_lipoic_dw", "Alpha-Lipoic Acid")
         val dwBeta = makeDoseWikiCompound("betaine_dw", "Betaine Anhydrous")
-        val combined = PkCompoundCatalog.ALL + listOf(dwAlpha, dwBeta)
+        val combined = ClinicalCatalog.ALL + listOf(dwAlpha, dwBeta)
         val inv = listOf(PkInventoryItem("CAFFEINE", "caps", 12.0, 5.0))
 
         val collapsed = buildPkLedgerDerivedState(combined, inv, doseWikiExpanded = false, doseWikiQuery = "")
-        assertEquals(PkCompoundCatalog.ALL.size, collapsed.clinicalCompounds.size)
+        assertEquals(ClinicalCatalog.ALL.size, collapsed.clinicalCompounds.size)
         assertEquals(2, collapsed.doseWikiCompounds.size)
         assertFalse(collapsed.showDoseWikiRows)
         assertTrue(collapsed.filteredDoseWiki.isEmpty())
@@ -976,10 +791,10 @@ class GooseCaptureHardeningTest {
         assertTrue(queried.showDoseWikiRows)
         assertEquals(listOf("alpha_lipoic_dw"), queried.filteredDoseWiki.map { it.id })
 
-        val pkSrc = waveDSource(locateGooseDir(), "GoosePkScreen.kt")
+        val pkSrc = movedGooseSource(locateGooseDir(), "GoosePkScreen.kt")
         assertTrue(
-            "P1-5: GoosePkScreen must observe CoreReaderState.dataRevision with lifecycle awareness",
-            pkSrc.contains("val coreRevision by CoreReaderState.dataRevision.collectAsStateWithLifecycle()"),
+            "P1-5: GoosePkScreen must observe JournalStore.coreDataRevisions with lifecycle awareness",
+            pkSrc.contains("JournalStore.coreDataRevisions.collectAsStateWithLifecycle()"),
         )
     }
 
@@ -988,18 +803,15 @@ class GooseCaptureHardeningTest {
         val gooseDir = locateGooseDir()
 
         // P2-1: GooseFoodEnergyScreen (EnergyBalanceScreen) delegates drawing to design-system primitives (0 raw drawWithCache)
-        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
+        val foodEnergySrc = movedGooseSource(gooseDir, "GooseFoodEnergyScreen.kt")
         val totalDrawWithCache = Regex("""\.drawWithCache\s*\{""").findAll(foodEnergySrc).count()
         assertEquals("Expected 0 screen-private drawWithCache sites in EnergyBalanceScreen", 0, totalDrawWithCache)
 
-        // P2-2: Live portion grams propagate immediately for Duplicate while keeping transient blank edits safe
-        assertEquals(150.0, resolveLivePortionGrams("150", fallbackGrams = 100.0), 1e-6)
-        assertEquals(12.5, resolveLivePortionGrams("12,5", fallbackGrams = 100.0), 1e-6)
-        assertEquals(100.0, resolveLivePortionGrams("", fallbackGrams = 100.0), 1e-6)
-        val plateDockSrc = waveDSource(gooseDir, "GooseFoodPlateDock.kt")
+        // P2-2: Live portion grams propagate immediately in MealEditPage while keeping transient blank edits safe
+        val plateDockSrc = movedGooseSource(gooseDir, "GooseFoodPlateDock.kt")
         assertTrue(
-            "P2-2: GooseLoggedFoodEditor must update gramsValue live via onGramsChanged",
-            plateDockSrc.contains("onGramsChanged = { nextG, nextLbl ->"),
+            "P2-2: MealEditPage must propagate live grams edits and duplicate intent cleanly",
+            plateDockSrc.contains("\"grams:\$raw\"") && plateDockSrc.contains("\"duplicate\""),
         )
 
         // P2-3: Optimistic swipe tracker collapses immediately, reconciles on reload, and restores on null/failure or Undo
@@ -1014,23 +826,5 @@ class GooseCaptureHardeningTest {
         swiping = OptimisticFoodSwipeTracker.restoreAfterFailure(swiping, "entry_2")
         assertTrue(swiping.isEmpty())
 
-        // P2-4: Lab stack compound lookup includes full DoseWiki catalog and hoists outside displayStack.forEach
-        val doseWikiSpec = makeDoseWikiCompound("rhodiola_rosea_dw", "Rhodiola Rosea")
-        val allLabSpecs = resolveAllLabCompoundSpecs(
-            catalogSpecs = PkCompoundCatalog.ALL + doseWikiSpec,
-            customCompounds = listOf(doseWikiSpec),
-        )
-        assertEquals(PkCompoundCatalog.ALL.size + 1, allLabSpecs.size)
-        val resolvedStackSpec = PkStackBundleResolver.resolveSpecForStackCompound(
-            StackCompound("rhodiola_rosea_dw", "Rhodiola Rosea", 250.0, 4.0, "Morning"),
-            allLabSpecs,
-        )
-        assertEquals("rhodiola_rosea_dw", resolvedStackSpec.id)
-        val labSrc = File(gooseDir.parentFile, "biohack/ExperimentsDayStack.kt").readText(Charsets.UTF_8)
-        assertFalse(
-            "P2-4: the experiments day stack must not recompute allSpecs inside displayStack.forEach or omit PkCatalogRegistry",
-            Regex("""displayStack\.forEach\s*\{[\s\S]{0,200}val\s+allSpecs""").containsMatchIn(labSrc),
-        )
-        assertTrue(labSrc.contains("PkCatalogRegistry.loadAll(context)"))
     }
 }

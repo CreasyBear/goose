@@ -56,7 +56,7 @@ public struct MetricSeriesResolution: Equatable, Sendable {
 public enum MetricResolver {
     /// The canonical strap source id an imported WHOOP history is banked under.
     public static let whoopSource = "my-whoop"
-    public static let appleHealthSource = "apple-health"
+    public static let appleHealthSource = AppleHealthDay.source
     public static let healthConnectSource = "health-connect"
     /// Third-party wearable imports whose daily metrics sit under their own source id.
     public static let wearableImportSources = ["oura-import", "fitbit-import", "garmin-import", "oura-api", healthConnectSource]
@@ -172,20 +172,22 @@ public enum MetricResolver {
     /// `preferredSource`. The strap's real id is `actualWhoopSource` (`deviceId`), so the computed
     /// sibling is `actualWhoopSource + "-noop"`.
     ///  • strap-preferred → [imported strap, computed strap, compatible Apple] (Apple only for vitals
-    ///    that have a declared 1:1 mapping);
+    ///    that have a declared 1:1 mapping), and for the three scores the computed one before the imported;
     ///  • Apple-preferred → [Apple] (+ computed strap ONLY for steps/active_kcal, which the strap
     ///    estimates and Apple may not carry);
     ///  • any other source → itself only (nutrition/mood are single-source by design).
     public static func sourceCandidates(forKey key: String, preferredSource: String,
                                         actualWhoopSource: String) -> [MetricSourceCandidate] {
-        let computedSource = actualWhoopSource + "-noop"
+        let imports = StoreReader.resolveSourceIDs(for: .imported, activeDeviceId: actualWhoopSource, registeredWhoopIds: []).map(\.value)
+        let computed = StoreReader.resolveSourceIDs(for: .computed, activeDeviceId: actualWhoopSource, registeredWhoopIds: []).map(\.value)
+        let computedSource = computed.first ?? (actualWhoopSource + "-noop")
         func uniqued(_ cs: [MetricSourceCandidate]) -> [MetricSourceCandidate] {
             var seen = Set<MetricSourceCandidate>(); var out: [MetricSourceCandidate] = []
             for c in cs where !seen.contains(c) { seen.insert(c); out.append(c) }
             return out
         }
 
-        if preferredSource == whoopSource || preferredSource == actualWhoopSource {
+        if imports.contains(preferredSource) || computed.contains(preferredSource) {
             // Active strap first (live/measured wins per day), then the CANONICAL "my-whoop" import, THEN
             // the computed siblings, so history banked under the canonical id before a re-add still
             // resolves (the union model) and imports outrank computed estimates — the documented
@@ -195,12 +197,9 @@ public enum MetricResolver {
             // precedence fix). `uniqued` collapses these to one pair per source on a single-device
             // install (active == canonical), so that path is byte-identical. Apple is the final
             // cross-source fallback.
-            var candidates = [
-                MetricSourceCandidate(source: actualWhoopSource, key: key),
-                MetricSourceCandidate(source: whoopSource, key: key),
-                MetricSourceCandidate(source: computedSource, key: key),
-                MetricSourceCandidate(source: whoopSource + "-noop", key: key),
-            ]
+            // Of a score the one Goose worked out goes first (`CoreRead.shownLane`).
+            let ids = CoreRead.Metric.score(storedAs: key) == nil ? imports + computed : computed + imports
+            var candidates = ids.map { MetricSourceCandidate(source: $0, key: key) }
             if let appleKey = appleCompatibleKey(forWhoopKey: key) {
                 candidates.append(MetricSourceCandidate(source: appleHealthSource, key: appleKey))
             }
@@ -211,8 +210,9 @@ public enum MetricResolver {
             // Health Connect is an Apple-equivalent body-metric source (Android only , harmless no-op on
             // iOS/Mac, which never write a "health-connect" series). Kept here so the resolver is
             // byte-identical to Android's, where it makes a Health-Connect-only weight history resolve in
-            // Compare (#443). A real Apple export still wins per day; HC fills the rest.
-            candidates.append(MetricSourceCandidate(source: healthConnectSource, key: key))
+            // Compare (#443). A real Apple export still wins per day; HC fills the rest. Not for HRV: Apple's is an
+            // SDNN and Health Connect's an RMSSD, and one line never holds both (`AppleHealthDay`).
+            if key != "hrv" { candidates.append(MetricSourceCandidate(source: healthConnectSource, key: key)) }
             if noopComputedCanFillAppleMetric(key) {
                 candidates.append(MetricSourceCandidate(source: computedSource, key: key))
             }
@@ -223,10 +223,11 @@ public enum MetricResolver {
 
     /// The Apple-Health series key that carries the SAME physiological quantity as a WHOOP key , used
     /// only for the declared-compatible vitals; nil means "no Apple equivalent, don't fall back to it".
+    /// Its `hrv` is a watch's SDNN and the strap's is RMSSD, so there is none for HRV (`AppleHealthDay`).
     public static func appleCompatibleKey(forWhoopKey key: String) -> String? {
         switch key {
         case "rhr":              return "resting_hr"
-        case "hrv", "spo2", "resp_rate", "avg_hr", "max_hr", "in_bed_min", "active_kcal":
+        case "spo2", "resp_rate", "avg_hr", "max_hr", "in_bed_min", "active_kcal":
             return key
         case "sleep_total_min":  return "asleep_min"
         case "sleep_deep_min":   return "deep_min"

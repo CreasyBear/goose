@@ -1,5 +1,6 @@
 import Foundation
 import WhoopProtocol
+import WhoopStore
 
 // WorkoutEnergyEstimate.swift — what one session cost, and how we know.
 //
@@ -35,6 +36,15 @@ public enum WorkoutEnergyEstimate {
         /// The published activity cost for the sport's NAME. A population average, and the last
         /// resort: it knows what the activity usually costs, not what this one did.
         case metTable
+
+        /// What the store writes beside such a figure of Goose's, nil for one that is not Goose's to store.
+        public var mark: WorkoutEnergySource? {
+            switch self {
+            case .heartRate: .heartRate
+            case .pace: .pace
+            case .recorded, .strapModel, .metTable: nil
+            }
+        }
     }
 
     public struct Resolved: Equatable, Sendable {
@@ -42,6 +52,15 @@ public enum WorkoutEnergyEstimate {
         public let provenance: Provenance
 
         public var isEstimated: Bool { provenance != .recorded }
+
+        /// No heart rate went into the figure. A page says so beside it, on both phones: it is an estimate of what such
+        /// a workout costs. It goes with no strain.
+        public var withoutHeartRate: Bool { provenance == .pace || provenance == .metTable }
+
+        /// The figure as Goose stores it with the workout, nil for one from the table. That one knows the sport's name and
+        /// the time and nothing of this workout, so it is worked out when a page shows it (`CoreRead.workoutEnergy`) and
+        /// never kept. A heart rate that a later sync brings then finds no guess in its place.
+        package var kcalToStore: Double? { provenance == .metTable ? nil : kcal }
 
         public init(kcal: Double, provenance: Provenance) {
             self.kcal = kcal
@@ -64,7 +83,7 @@ public enum WorkoutEnergyEstimate {
     /// the heart-rate estimate because it is built from the same samples plus movement, with the
     /// session's own workout context — and because it is the figure the day's energy already counts,
     /// so the session tile and the day's training share cannot tell two stories about one workout.
-    public static func resolve(recordedKcal: Double?,
+    package static func resolve(recordedKcal: Double?,
                                sport: String,
                                durationSeconds: Double,
                                averageHR: Int?,
@@ -102,10 +121,8 @@ public enum WorkoutEnergyEstimate {
 
 extension WorkoutEnergyEstimate {
 
-    /// Gross energy from a session's average heart rate, or nil when it cannot be priced from heart
-    /// rate (no aerobic ceiling for the day, or no body data).
-    ///
-    /// Linear in heart rate, so the average prices a session exactly as its samples would.
+    /// Gross energy from a session's average heart rate, routed through `WhoopEnergyModel.price(.workout(...))`,
+    /// or nil when it cannot be priced from heart rate.
     static func heartRateKcal(averageHR: Int, sport: String, durationSeconds: Double,
                               profile: UserProfile, hrMax: Double?, restingHR: Double?,
                               peakMET: Double? = nil) -> Double? {
@@ -126,13 +143,21 @@ extension WorkoutEnergyEstimate {
     /// Samples are weighted by the time to the next one, capped at `WorkoutDetector.mergeGapS`, so a
     /// sparse stream is not undercounted and a wear gap cannot be inflated. Zero with fewer than two
     /// samples, or without the body data to price basal.
-    public static func boutKcal(_ samples: [HRSample], sport: String, profile: UserProfile,
+    package static func boutKcal(_ samples: [HRSample], sport: String, profile: UserProfile,
                                 hrMax: Double?, restingHR: Double?, peakMET: Double? = nil,
                                 distanceM: Double? = nil) -> Double {
+        bout(samples, sport: sport, profile: profile, hrMax: hrMax, restingHR: restingHR, peakMET: peakMET,
+             distanceM: distanceM)?.kcal ?? 0
+    }
+
+    /// `boutKcal` and what it rests on. Whoever stores the figure asks this, and stores `kcalToStore`.
+    package static func bout(_ samples: [HRSample], sport: String, profile: UserProfile,
+                            hrMax: Double?, restingHR: Double?, peakMET: Double? = nil,
+                            distanceM: Double? = nil) -> Resolved? {
         let ordered = samples.sorted { $0.ts < $1.ts }
         guard ordered.count >= 2,
               let pricer = SessionPricer(sport: sport, profile: profile, hrMax: hrMax,
-                                         restingHR: restingHR, peakMET: peakMET) else { return 0 }
+                                         restingHR: restingHR, peakMET: peakMET) else { return nil }
         var weighted: [(bpm: Double, seconds: Double)] = []
         for index in ordered.indices {
             let seconds: Double
@@ -145,28 +170,34 @@ extension WorkoutEnergyEstimate {
             weighted.append((Double(ordered[index].bpm), seconds))
         }
         let span = weighted.reduce(0.0) { $0 + $1.seconds }
-        if let pace = pricer.paceKcal(distanceM: distanceM, seconds: span) { return pace }
-        if pricer.canPriceHeartRate {
-            return weighted.reduce(0.0) { $0 + (pricer.heartRateKcal(bpm: $1.bpm, seconds: $1.seconds) ?? 0) }
+        if let pace = pricer.paceKcal(distanceM: distanceM, seconds: span) {
+            return Resolved(kcal: pace, provenance: .pace)
         }
-        return pricer.tableKcal(seconds: span)
+        if pricer.canPriceHeartRate {
+            let hrTotal = weighted.reduce(0.0) { partial, sample in
+                partial + (pricer.heartRateKcal(bpm: sample.bpm, seconds: sample.seconds) ?? 0)
+            }
+            return Resolved(kcal: hrTotal, provenance: .heartRate)
+        }
+        return Resolved(kcal: pricer.tableKcal(seconds: span), provenance: .metTable)
     }
 
     /// The part of a gross session figure above the wearer's resting rate, which is what Apple Health
     /// means by active energy. Nil without the body data to price basal.
-    public static func activeShare(grossKcal: Double, seconds: Double, profile: UserProfile) -> Double? {
+    static func activeShare(grossKcal: Double, seconds: Double, profile: UserProfile) -> Double? {
         guard grossKcal.isFinite, seconds.isFinite, seconds > 0,
               let bmr = Calories.bmrKcalPerDay(profile: profile) else { return nil }
-        return max(0, grossKcal - bmr / 86_400 * seconds)
+        let resting = WhoopEnergyModel.restingKcal(basalKcalPerDay: bmr, seconds: seconds)
+        return max(0, grossKcal - resting)
     }
 
-    /// One session's inputs, resolved once: the basal rate, the heart-rate bounds the bucket model
-    /// applies, the aerobic ceiling and the sport's curve. Nil without the body data to price basal.
+    /// One session's inputs, resolved once and routed through `WhoopEnergyModel.price(.workout(...))`.
     struct SessionPricer {
-        let basalPerSecond: Double
+        let basalKcalPerDay: Double
         let weightKg: Double
-        let resting: Double
-        let maximum: Double
+        /// The heart-rate reserve. Without a measured resting rate or a maximum there is none, and the session is
+        /// priced without its heart rate.
+        let reserve: (resting: Double, maximum: Double)?
         let peakMET: Double?
         let kind: EnergyWorkoutKind
         let onFoot: Bool
@@ -177,64 +208,92 @@ extension WorkoutEnergyEstimate {
             guard let bmr = Calories.bmrKcalPerDay(profile: profile), profile.weightKg > 0 else {
                 return nil
             }
-            basalPerSecond = bmr / 86_400
+            basalKcalPerDay = bmr
             weightKg = profile.weightKg
-            resting = min(100, max(35, restingHR ?? 60))
-            let fallbackMax = MaxHeartRate.resolve(override: nil, age: profile.age).bpm ?? 190
-            maximum = max(resting + 20, hrMax ?? profile.maxHR ?? fallbackMax)
+            reserve = restingHR.flatMap { rate -> (resting: Double, maximum: Double)? in
+                let resting = min(100, max(35, rate))
+                return profile.energyMaxHR(hrMax).map { (resting: resting, maximum: max(resting + 20, $0)) }
+            }
             self.peakMET = peakMET.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
             kind = EnergyWorkoutKind.forSport(sport)
             onFoot = EnergyWorkoutKind.isOnFoot(sport: sport)
             tableMET = ActivityMETCatalog.met(forSport: sport)
         }
 
-        var canPriceHeartRate: Bool { peakMET != nil }
+        var canPriceHeartRate: Bool { peakMET != nil && reserve != nil }
 
         /// Average speeds a session on foot can plausibly have had. Outside them the distance is taken as
         /// a failed recording, not a pace: live GPS walks in real data carry 7 m or 47 m for half an hour,
         /// which would price the session at rest.
         static let plausibleKmh: ClosedRange<Double> = 1.5...25
 
-        /// Basal plus the energy above it at the session's average speed, for a session on foot with a
-        /// plausible measured distance; nil otherwise.
+        /// Basal plus the energy above it at the session's average speed, routed through `WhoopEnergyModel.price(.workout(...))`.
         func paceKcal(distanceM: Double?, seconds: Double) -> Double? {
             guard onFoot, let distanceM, distanceM.isFinite, distanceM > 0,
                   seconds.isFinite, seconds > 0 else { return nil }
             let kmh = distanceM / 1_000 / (seconds / 3_600)
             guard Self.plausibleKmh.contains(kmh) else { return nil }
-            let met = WhoopEnergyModel.metForSpeed(kmh)
-            return basalPerSecond * seconds
-                + WhoopEnergyModel.activeKcal(met: met, seconds: seconds, weightKg: weightKg)
+            return WhoopEnergyModel.priceWorkoutSpan(
+                seconds: seconds,
+                basalKcalPerDay: basalKcalPerDay,
+                weightKg: weightKg,
+                restingHR: nil,
+                maxHR: nil,
+                peakMET: nil,
+                distanceM: distanceM,
+                kind: kind,
+                onFoot: true,
+                tableMET: tableMET
+            )?.totalKcal
         }
 
-        /// Basal plus `exerciseMET` energy for `seconds` at `bpm`; nil without an aerobic ceiling.
+        /// Basal plus `exerciseMET` energy for `seconds` at `bpm`, routed through `WhoopEnergyModel.price(.workout(...))`;
+        /// nil without an aerobic ceiling or a reserve.
         func heartRateKcal(bpm: Double, seconds: Double) -> Double? {
-            guard let peakMET, seconds.isFinite, seconds > 0 else { return nil }
-            let met = WhoopEnergyModel.exerciseMET(hr: bpm, resting: resting, maximum: maximum,
-                                                   kind: kind, peakMET: peakMET)
-            return basalPerSecond * seconds
-                + WhoopEnergyModel.activeKcal(met: met, seconds: seconds, weightKg: weightKg)
+            guard let peakMET, let reserve, bpm.isFinite, (30...240).contains(bpm),
+                  seconds.isFinite, seconds > 0 else { return nil }
+            return WhoopEnergyModel.priceWorkoutSpan(
+                seconds: seconds,
+                basalKcalPerDay: basalKcalPerDay,
+                weightKg: weightKg,
+                restingHR: reserve.resting,
+                maxHR: reserve.maximum,
+                peakMET: peakMET,
+                averageHR: bpm,
+                kind: kind,
+                onFoot: false,
+                tableMET: tableMET
+            )?.totalKcal
         }
 
-        /// Basal plus the sport's table MET above rest, the bucket model's own table branch.
+        /// Basal plus the sport's table MET above rest, routed through `WhoopEnergyModel.price(.workout(...))`.
         func tableKcal(seconds: Double) -> Double {
             guard seconds.isFinite, seconds > 0 else { return 0 }
-            return basalPerSecond * seconds
-                + WhoopEnergyModel.activeKcal(met: tableMET, seconds: seconds, weightKg: weightKg)
+            return WhoopEnergyModel.priceWorkoutSpan(
+                seconds: seconds,
+                basalKcalPerDay: basalKcalPerDay,
+                weightKg: weightKg,
+                restingHR: nil,
+                maxHR: nil,
+                peakMET: nil,
+                kind: kind,
+                onFoot: false,
+                tableMET: tableMET
+            )?.totalKcal ?? 0
         }
     }
 
     /// One stored five-minute bucket of the strap energy model, as a session window reads it.
-    public struct StrapBucket: Equatable, Sendable {
-        public let start: Int
-        public let durationSeconds: Int
-        public let basalKcal: Double
-        public let activeKcal: Double
+    struct StrapBucket: Equatable, Sendable {
+        let start: Int
+        let durationSeconds: Int
+        let basalKcal: Double
+        let activeKcal: Double
         /// Nil for a context string this build does not know; such a bucket covers the window but
         /// never counts as the model having seen the workout.
-        public let context: EnergyContext?
+        let context: EnergyContext?
 
-        public init(start: Int, durationSeconds: Int, basalKcal: Double, activeKcal: Double,
+        init(start: Int, durationSeconds: Int, basalKcal: Double, activeKcal: Double,
                     context: EnergyContext?) {
             self.start = start
             self.durationSeconds = durationSeconds
@@ -245,9 +304,9 @@ extension WorkoutEnergyEstimate {
     }
 
     /// Share of the session window the model must have priced from the strap before it may answer.
-    public static let strapMinimumCoverage = 0.8
+    static let strapMinimumCoverage = 0.8
     /// Share of those seconds the model must have priced AS the workout.
-    public static let strapMinimumWorkoutShare = 0.5
+    static let strapMinimumWorkoutShare = 0.5
 
     /// What the strap energy model charged for `[startTs, endTs)`, GROSS (basal plus active), or nil
     /// when it cannot answer for this session.
@@ -266,25 +325,30 @@ extension WorkoutEnergyEstimate {
     ///
     /// `activeFactor` is the opted-in Watch calibration, applied to active energy only, exactly as the
     /// day total and the burn-rate chart apply it.
-    public static func strapWindowKcal(buckets: [StrapBucket], startTs: Int, endTs: Int,
+    static func strapWindowKcal(buckets: [StrapBucket], startTs: Int, endTs: Int,
                                        activeFactor: Double = 1) -> Double? {
         guard endTs > startTs, activeFactor.isFinite, activeFactor > 0 else { return nil }
         var covered = 0.0
         var workout = 0.0
-        var kcal = 0.0
+        var basalSum = 0.0
+        var activeSum = 0.0
         for bucket in buckets where bucket.durationSeconds > 0 && bucket.context != .offWrist {
             let overlap = Double(min(endTs, bucket.start + bucket.durationSeconds)
                                  - max(startTs, bucket.start))
             guard overlap > 0, bucket.basalKcal.isFinite, bucket.activeKcal.isFinite else { continue }
+            let share = overlap / Double(bucket.durationSeconds)
             covered += overlap
             if bucket.context == .confirmedWorkout { workout += overlap }
-            kcal += (max(0, bucket.basalKcal) + max(0, bucket.activeKcal) * activeFactor)
-                * overlap / Double(bucket.durationSeconds)
+            basalSum += max(0, bucket.basalKcal) * share
+            activeSum += max(0, bucket.activeKcal) * activeFactor * share
         }
         let window = Double(endTs - startTs)
         guard covered > 0, covered >= window * strapMinimumCoverage,
               workout >= covered * strapMinimumWorkoutShare else { return nil }
-        let total = kcal * window / covered
+        let impliedDailyBasal = basalSum > 0 ? basalSum * (86_400.0 / covered) : 0
+        let restingCovered = WhoopEnergyModel.restingKcal(basalKcalPerDay: impliedDailyBasal, seconds: covered)
+        let grossCovered = restingCovered + activeSum
+        let total = grossCovered * window / covered
         return total.isFinite && total > 0 ? total : nil
     }
 }
@@ -297,49 +361,53 @@ extension WorkoutEnergyEstimate {
 /// rescore and the detector's backfill all wrote a computed figure, and the manual sheet stores one the
 /// wearer typed, in the same column. The one-time correction of the Keytel figures therefore recognises
 /// a computed value by reproducing it: a figure within `tolerance` of what an old formula gives on the
-/// strap's heart rate for the same window was, with near certainty, produced by that formula. A typed
-/// figure has no reason to land there, and is left alone. The tolerance absorbs what drifted since the
-/// figure was written: body weight, the resting rate of that day, the live stream against the offloaded
-/// one.
-public enum LegacyWorkoutEnergy {
+/// strap's heart rate for the same window was produced by that formula. The tolerance absorbs what drifted
+/// since the figure was written: body weight, the resting rate of that day, the live stream against the
+/// offloaded one. A typed figure can land there too, so `GivenFigures.isTyped` is asked first.
+package enum LegacyWorkoutEnergy {
 
     /// Relative distance within which a stored figure counts as reproduced.
-    public static let tolerance = 0.20
+    static let tolerance = 0.20
 
     /// The figures the old formulas give for this window: Keytel (every sport until model v8) and, for
     /// lifting, the v7 resistance curve with Uth's ceiling bounded to 7–16 MET.
-    public static func candidates(_ samples: [HRSample], sport: String, profile: UserProfile,
+    ///
+    /// `replacedResting` and the 190 below are what those builds put in for a missing rate. They stay here to
+    /// recognise a number they stored, and only here: nothing is scored with them.
+    static func candidates(_ samples: [HRSample], sport: String, profile: UserProfile,
                                   hrMax: Double?, restingHR: Double?) -> [Double] {
-        var out = [Calories.estimateBoutCalories(samples, profile: profile, hrmax: hrMax,
-                                                 restingHR: restingHR).0]
+        var out = [Calories.keytelBout(samples, profile: profile, hrmax: hrMax, restingHR: restingHR,
+                                       gate: restingHR ?? replacedResting).0]
         if EnergyWorkoutKind.forSport(sport) == .resistance {
-            let resting = min(100, max(35, restingHR ?? 60))
+            let resting = min(100, max(35, restingHR ?? replacedResting))
             let maximum = max(resting + 20, hrMax ?? 190)
             let uth = Calories.vo2maxFor(hrmax: maximum, restingHR: resting).map { $0 / 3.5 } ?? 10
             let v7Peak = min(16, max(7, uth))
             out.append(WorkoutEnergyEstimate.boutKcal(samples, sport: sport, profile: profile,
-                                                      hrMax: hrMax, restingHR: restingHR,
+                                                      hrMax: hrMax, restingHR: resting,
                                                       peakMET: v7Peak))
         }
         return out.filter { $0.isFinite && $0 > 0 }
     }
 
+    private static let replacedResting = 60.0
+
     /// True when `stored` is within `tolerance` of any old formula's figure for the window.
-    public static func looksComputed(stored: Double, samples: [HRSample], sport: String,
+    package static func looksComputed(stored: Double, samples: [HRSample], sport: String,
                                      profile: UserProfile, hrMax: Double?, restingHR: Double?) -> Bool {
-        guard stored.isFinite, stored > 0, samples.count >= 2 else { return false }
+        guard stored.isFinite, stored > 0, !GivenFigures.isTyped(stored), samples.count >= 2 else { return false }
         return candidates(samples, sport: sport, profile: profile, hrMax: hrMax, restingHR: restingHR)
             .contains { abs(stored - $0) <= tolerance * $0 }
     }
 
     /// Replays the live workout summary when a later strap offload has a different HR coverage.
     /// The live save persisted its mean HR and moving duration alongside the energy figure.
-    public static func looksComputed(stored: Double, averageHR: Int?, durationSeconds: Double?,
+    package static func looksComputed(stored: Double, averageHR: Int?, durationSeconds: Double?,
                                      profile: UserProfile, hrMax: Double?, restingHR: Double?) -> Bool {
-        guard stored.isFinite, stored > 0, let averageHR, let durationSeconds,
-              let candidate = Calories.estimateBoutCalories(
-                  averageHR: averageHR, durationSeconds: durationSeconds,
-                  profile: profile, hrmax: hrMax, restingHR: restingHR) else { return false }
+        guard stored.isFinite, stored > 0, !GivenFigures.isTyped(stored), let averageHR, let durationSeconds,
+              let candidate = Calories.keytelBout(
+                  averageHR: averageHR, durationSeconds: durationSeconds, profile: profile, hrmax: hrMax,
+                  restingHR: restingHR, gate: restingHR ?? replacedResting) else { return false }
         return candidate.isFinite && candidate > 0 && abs(stored - candidate) <= tolerance * candidate
     }
 }

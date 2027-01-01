@@ -32,46 +32,45 @@ final class EffortDayCalibrationTests: XCTestCase {
     /// this line exists to be subtracted from.
     func testMissingValuesRenderAsNilNotZero() {
         XCTAssertEqual(
-            StrainScorer.dayCalibrationLine(day: "2026-09-25", hrmax: nil, hrmaxSource: "default",
+            StrainScorer.dayCalibrationLine(day: "2026-09-25", hrmax: nil, hrmaxSource: "missing",
                                             formula: nil, observedPeak: nil, restingHR: 60.0)
                 + StrainScorer.sustainedPeakField(nil) + StrainScorer.sustainedPeakSpanField(nil),
-            "effort calib day=2026-09-25 hrmax=nil src=default formula=nil peak=nil rhr=60 sustained=nil span=nil")
+            "effort calib day=2026-09-25 hrmax=nil src=missing formula=nil peak=nil rhr=60 sustained=nil span=nil")
     }
 
     /// The four source words are disjoint, and none of them is `effort score`'s `provided` — the whole
     /// point is that the word on this line resolves the one on that line.
     func testTheSourceWordsAreDisjointAndNotProvided() {
-        let words = ["override", "measured", "gellish", "default"]
+        let words = [MaxHeartRate.Source.override, .measured, .gellish, .missing].map(\.rawValue)
         XCTAssertEqual(Set(words).count, words.count)
         XCTAssertFalse(words.contains("provided"))
     }
 
     // MARK: end to end, through the engine
+    //
+    // The hour of heart rate below holds no night, so no resting rate is measured: `rhr=nil`. 60 stood there before,
+    // which nobody had measured.
 
     /// A manual override must read as `override`, with the formula value still printed beside it. That
     /// pair is the step-0 question in one line: an override of 195 on a profile Gellish puts at 186 is a
     /// day scored 9 bpm higher than the formula would have.
     func testAnOverrideIsNamedAsOneAndStillPrintsTheFormula() {
         let line = calibLine(age: 30, maxHROverride: 195, peakBpm: 178)
-        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=195 src=override formula=186 peak=178 rhr=60 sustained=178 span=4")
+        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=195 src=override formula=186 peak=178 rhr=nil sustained=178 span=4")
     }
 
     /// With no override the day runs on the formula, and `hrmax` and `formula` are then the same number.
     /// A reader seeing them agree knows no setting was in force without having to know the profile.
     func testNoOverrideIsNamedGellishAndAgreesWithIt() {
         let line = calibLine(age: 30, maxHROverride: nil, peakBpm: 178)
-        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=186 src=gellish formula=186 peak=178 rhr=60 sustained=178 span=4")
+        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=186 src=gellish formula=186 peak=178 rhr=nil sustained=178 span=4")
     }
 
-    /// No age, no override: `strain` substitutes its own default internally, and the line reports THAT
-    /// number rather than nil, because it is the yardstick the day was really scored against. `formula`
-    /// is nil, since without an age there is no formula value, and that is the honest half.
-    ///
-    /// The nil version of this was the first draft, and it made the line contradict `effort score` about
-    /// the same day: that line prints the substituted 190 while this one claimed there was no HRmax.
-    func testAnAgelessProfileReportsTheSubstitutedDefault() {
+    /// No age, no override: there is no maximum heart rate, no number stands in for it, and the day has no Effort. Both
+    /// lines say so (`testTheCalibAndScoreLinesAgreeAboutTheSameDay`).
+    func testAnAgelessProfileReportsNoMaximum() {
         let line = calibLine(age: 0, maxHROverride: nil, peakBpm: 178)
-        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=190 src=default formula=nil peak=178 rhr=60 sustained=178 span=4")
+        XCTAssertEqual(line, "effort calib day=2026-09-25 hrmax=nil src=missing formula=nil peak=178 rhr=nil sustained=178 span=4")
     }
 
     /// The peak is the day's RAW maximum, not a percentile and not a trimmed one. The rule under
@@ -212,7 +211,7 @@ final class EffortDayCalibrationTests: XCTestCase {
         let cases: [(age: Double, override: Double?, src: String, word: String)] = [
             (30, 195, "override", "provided"),
             (30, nil, "gellish", "provided"),
-            (0, nil, "default", "default"),
+            (0, nil, "missing", "missing"),
         ]
         for c in cases {
             var emitted: [String] = []
@@ -225,12 +224,16 @@ final class EffortDayCalibrationTests: XCTestCase {
             XCTAssertTrue(score.contains("(" + c.word + ")"), score)
             // hrmax=187 on the calib line and hrMax=187.0 on the score line are the same number written
             // to different precisions, so compare the value rather than the text.
-            // No exception for the age-less case: the two lines report the same number there too, which
-            // is the whole invariant. Carving that case out was what hid the contradiction.
+            // The age-less case is no exception: the lines write a missing maximum as `nil` and as `n/a`, and
+            // neither may carry a number.
             let calibMax = field(calib, "hrmax=")
             let scoreMax = String(field(score, "hrMax=").prefix(while: { $0 != "(" }))
-            XCTAssertEqual(Double(calibMax) ?? -1, Double(scoreMax) ?? -2, accuracy: 1e-9,
-                           calib + " | " + score)
+            if c.src == "missing" {
+                XCTAssertEqual([calibMax, scoreMax], ["nil", "n/a"])
+            } else {
+                XCTAssertEqual(Double(calibMax) ?? -1, Double(scoreMax) ?? -2, accuracy: 1e-9,
+                               calib + " | " + score)
+            }
         }
     }
 

@@ -1,6 +1,5 @@
 import XCTest
 import GRDB
-import OuraProtocol
 import WhoopProtocol
 @testable import WhoopStore
 
@@ -350,10 +349,10 @@ final class TimestampSourceTests: XCTestCase {
         _ = try await store.insert(Streams(hr: [HRSample(ts: goodTs, bpm: 78)]),
                                    deviceId: "whoop-alias", clock: .strapClockCorrected)
 
-        let firstStep = try WhoopRowFold.foldStep(writer: store.registryWriter, identityFrom: nil, chunkSize: 1)
+        let firstStep = try store.foldWhoopStep(identityFrom: nil, chunkSize: 1)
         XCTAssertFalse(firstStep.done)
         XCTAssertEqual(firstStep.moved, 1)
-        try WhoopRowFold.fold(writer: store.registryWriter, identityFrom: nil, chunkSize: 1)
+        _ = try store.foldWhoopRows(identityFrom: nil, chunkSize: 1)
         let afterFold = try await store.hrDifferingSeconds(deviceId: "my-whoop", from: 0, to: goodTs + 10)
         XCTAssertEqual(afterFold, 2)
 
@@ -369,17 +368,9 @@ final class TimestampSourceTests: XCTestCase {
         }
     }
 
-    func testOuraAndStandardHrMappingsPropagateRecvMsForPhoneReceipt() async throws {
+    func testStandardHrMappingPropagatesRecvMsForPhoneReceipt() async throws {
         let store = try await WhoopStore.inMemory()
         let rxMs: Int64 = 1_750_000_000_997
-
-        let ouraStreams = OuraStreamMapping.streams(from: [
-            .hr(OuraHR(ringTimestamp: 100, bpm: 61, ibiMs: 980)),
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 980)),
-        ], atRecvMs: rxMs)
-        let ouraCounts = try await store.insert(ouraStreams, deviceId: "oura-ring", clock: .phoneReceipt)
-        XCTAssertEqual(ouraCounts.hr, 1)
-        XCTAssertEqual(ouraCounts.rr, 1)
 
         let stdStreams = StandardHRMapping.samples(fromHR: 66, rr: [910], contact: .supportedDetected, atRecvMs: rxMs)
         let stdCounts = try await store.insert(stdStreams, deviceId: "std-hr", clock: .phoneReceipt)
@@ -387,16 +378,6 @@ final class TimestampSourceTests: XCTestCase {
         XCTAssertEqual(stdCounts.rr, 1)
 
         try await store.dbWriter.read { db in
-            let ouraHr = try XCTUnwrap(Row.fetchOne(db, sql: "SELECT ts, ts_source, recv_ms FROM hrSample WHERE deviceId = 'oura-ring'"))
-            XCTAssertEqual(ouraHr["ts"] as Int, Int(rxMs / 1000))
-            XCTAssertEqual(ouraHr["ts_source"] as String, "phone-receipt")
-            XCTAssertEqual(ouraHr["recv_ms"] as Int64, rxMs)
-
-            let ouraRr = try XCTUnwrap(Row.fetchOne(db, sql: "SELECT ts, ts_source, recv_ms FROM rrInterval WHERE deviceId = 'oura-ring'"))
-            XCTAssertEqual(ouraRr["ts"] as Int, Int(rxMs / 1000))
-            XCTAssertEqual(ouraRr["ts_source"] as String, "phone-receipt")
-            XCTAssertEqual(ouraRr["recv_ms"] as Int64, rxMs)
-
             let stdHr = try XCTUnwrap(Row.fetchOne(db, sql: "SELECT ts, ts_source, recv_ms FROM hrSample WHERE deviceId = 'std-hr'"))
             XCTAssertEqual(stdHr["ts"] as Int, Int(rxMs / 1000))
             XCTAssertEqual(stdHr["ts_source"] as String, "phone-receipt")

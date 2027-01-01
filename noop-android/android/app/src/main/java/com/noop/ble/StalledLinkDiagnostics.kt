@@ -196,20 +196,6 @@ internal fun standardHrFlushSucceededLine(
         " offeredHRRows=$offeredHrRows offeredRRRows=$offeredRrRows" +
         " insertedHRRows=$insertedHrRows insertedRRRows=$insertedRrRows"
 
-/** Twin of Swift `LivePersistTrace.standardHRRebufferedForRetryLine`. */
-internal fun standardHrRebufferedForRetryLine(
-    reason: String,
-    attemptedHrRows: Int,
-    attemptedRrRows: Int,
-    pendingHrRows: Int,
-    pendingRrRows: Int,
-    consecutiveFailures: Int,
-): String =
-    "standard-hr transport rebuffered-for-retry reason=$reason" +
-        " attemptedHRRows=$attemptedHrRows attemptedRRRows=$attemptedRrRows" +
-        " pendingHRRows=$pendingHrRows pendingRRRows=$pendingRrRows" +
-        " consecutiveFailures=$consecutiveFailures"
-
 /**
  * Why a standard-HR flush ran. Twin of Swift's `LivePersistTrace.StandardHRFlushReason`, and the raw
  * values must stay identical because they are what the log line carries.

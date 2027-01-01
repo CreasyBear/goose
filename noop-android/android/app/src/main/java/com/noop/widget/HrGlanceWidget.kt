@@ -1,5 +1,8 @@
 package com.noop.widget
 
+import androidx.compose.ui.unit.DpSize
+import com.noop.design.WidgetRenderer
+
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -38,6 +41,8 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
+import com.noop.ui.designsystem.Signal
+import com.noop.ui.designsystem.WidgetSpec
 import com.noop.ui.uiString
 import java.text.DateFormat
 import java.util.Date
@@ -49,7 +54,7 @@ import java.util.Date
  * costs nothing and survives process death. Tapping opens Live HR.
  *
  * The trace is an IMAGE because Glance compiles to RemoteViews, which cannot draw. [HrTrace] decides
- * where the ink goes and [HrTraceRenderer] puts it on a Bitmap; the labels around it stay Glance `Text`
+ * where the ink goes and Core-14 `renderGooseWidgetBitmap` puts it on a Bitmap; the labels around it stay Glance `Text`
  * so they remain crisp, themed and readable to TalkBack.
  *
  * Honest-blank throughout: no reading means "—" and no chart, never a flat line at zero. A trace with a
@@ -58,10 +63,8 @@ import java.util.Date
 class HrGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val dark = WidgetTheme.isDark(context)
         provideContent {
-            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
-            HrWidgetContent(snap, dark)
+            HrWidgetBody(WidgetRevision.read { WidgetState.read(context) }, LocalSize.current)
         }
     }
 
@@ -120,8 +123,9 @@ private fun hrChartWidthDp(widthDp: Float): Float =
 private fun hrAccent(dark: Boolean) = WidgetTheme.hrAccentColor(dark)
 
 @Composable
-private fun HrWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
-    val size = LocalSize.current
+internal fun HrWidgetBody(state: WidgetState, size: DpSize) {
+    val snap = state.snapshot
+    val dark = state.dark
     val stats = HrTrace.stats(snap.hrSeries)
 
     Column(
@@ -130,7 +134,7 @@ private fun HrWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .background(hrSurface(dark))
             .cornerRadius(16.dp)
             .padding(14.dp)
-            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.liveHr)),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.liveHr, state.generation)),
     ) {
         Row(verticalAlignment = Alignment.Vertical.CenterVertically) {
             // The notification heart, reused. It is authored as a solid alpha mask for exactly this kind
@@ -266,20 +270,16 @@ private fun HrTraceImage(
     // Measured, because "the widget drains the battery" was not decidable from an export: this is the
     // only widget that ships a BITMAP rather than a few KB of text, and nothing counted what that cost.
     val startedNs = System.nanoTime()
-    val bmp = runCatching {
-        HrTraceRenderer.render(
-            points = HrTrace.points(snap.hrSeries, wPx.toFloat(), hPx.toFloat()),
-            widthPx = wPx,
-            heightPx = hPx,
-            lineColor = hrAccent(dark).toArgb(),
-            fillTopColor = hrAccent(dark).copy(alpha = 0.35f).toArgb(),
-            backgroundColor = hrSurfaceColor(dark).toArgb(),
-            strokePx = 2f * density,
-        )
+    // The trace is a Core-14 plot: the kernel's bitmap helper draws it, redaction included.
+    val rendered = runCatching {
+        val plot = HrTrace.hrPlot(snap.hrSeries, spoken = "") ?: return@runCatching null
+        val snapshot = WidgetSpec.Snapshot(title = "", value = "", spoken = "", signal = Signal.Danger, plot = plot)
+        WidgetRenderer.render(WidgetTheme.spec(context, WidgetSpec.Family.Medium, snapshot), wPx, hPx, density)
     }.getOrNull()
-    if (bmp != null) {
+    val bmp = rendered?.first
+    if (rendered != null) {
         WidgetTelemetry.noteRender(
-            bytes = wPx * hPx * HrTrace.BYTES_PER_PIXEL,
+            bytes = rendered.second,
             elapsedMs = (System.nanoTime() - startedNs) / 1_000_000,
         )
         // A push carrying no live sample appends no point, so this draw reproduced the previous bitmap

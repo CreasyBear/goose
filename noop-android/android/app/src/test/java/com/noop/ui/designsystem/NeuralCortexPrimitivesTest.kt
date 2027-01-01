@@ -1,7 +1,10 @@
 package com.noop.ui.designsystem
 
+import com.noop.ui.presenter.GooseTab
+
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,7 +15,6 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -35,6 +37,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.unit.Density
@@ -48,9 +51,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkDoseInput
-import com.noop.ui.GooseTab
 import com.noop.ui.designsystem.field.AdjustedInterferometerEffect
 import com.noop.ui.designsystem.field.CausalInterferometer
 import com.noop.ui.designsystem.field.EffectSignalTone
@@ -64,17 +66,12 @@ import com.noop.ui.designsystem.field.MetricPolarity
 import com.noop.ui.designsystem.field.PkFieldChannel
 import com.noop.ui.designsystem.field.PkFieldSeries
 import com.noop.ui.designsystem.field.PkFieldBuilder
-import com.noop.ui.designsystem.field.PulseDock
 import com.noop.ui.designsystem.field.SpectralField
-import com.noop.ui.designsystem.field.FLUX_EQUILIBRIUM_FIELD_TAG
-import com.noop.ui.designsystem.field.ThermalFluxEquilibriumField
 import com.noop.ui.designsystem.field.ThermalFluxField
 import com.noop.ui.designsystem.field.rememberFieldClock
-import com.noop.ui.designsystem.field.thermalFluxContourBaselines
 import com.noop.ui.designsystem.field.collidesWithVerticalRule
 import com.noop.ui.designsystem.field.computeAdjustedInterferometerEffects
 import com.noop.ui.designsystem.field.computeEquilibriumRatio
-import com.noop.ui.designsystem.field.computeFluxInterfaceY
 import com.noop.ui.designsystem.field.computeWelchEffect
 import com.noop.ui.designsystem.field.evaluateFluxLinearAt
 import com.noop.ui.designsystem.field.evaluateFluxStepAt
@@ -84,7 +81,6 @@ import com.noop.ui.designsystem.field.resolveFluxBurnCurve
 import com.noop.ui.designsystem.field.resolveFluxIntakeCurve
 import com.noop.ui.designsystem.field.resolveNonCollidingPeakLeft
 import com.noop.ui.designsystem.field.silvermanBandwidth
-import com.noop.ui.goose.GooseDarkTokens
 import java.time.ZoneOffset
 import java.util.Random
 import kotlin.math.sqrt
@@ -271,7 +267,7 @@ class NeuralCortexPrimitivesTest {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, 1.3f)) {
                 GooseTheme {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
                         Box(Modifier.testTag("empty_spectral_slot")) {
                             SpectralField(
                                 series = emptySeries,
@@ -289,8 +285,7 @@ class NeuralCortexPrimitivesTest {
                             withoutSamples = floatArrayOf(58f, 60f, 59f),
                             compoundColor = GooseDarkTokens.compoundPalette[1],
                         )
-                        PulseDock(onSnap = {}, onSpeak = {}, onRepeat = {})
-                        GooseWhisperDock(selected = GooseTab.Today, onSelect = {})
+                        CoreDock()
                     }
                 }
             }
@@ -298,16 +293,15 @@ class NeuralCortexPrimitivesTest {
         compose.waitForIdle()
         val emptyBounds = compose.onNodeWithTag("empty_spectral_slot").getUnclippedBoundsInRoot()
         assertEquals(0f, (emptyBounds.bottom - emptyBounds.top).value, 0.5f)
-        compose.onNodeWithText("Eaten").assertIsDisplayed()
-        compose.onNodeWithText("Burned").assertIsDisplayed()
-        compose.onNodeWithText("Eaten 1,800 · Burned 2,200 · day totals").assertIsDisplayed()
-        compose.onNodeWithText("kcal").assertIsDisplayed()
-        compose.onNodeWithText("Nights after").assertIsDisplayed()
-        compose.onNodeWithText("Nights without").assertIsDisplayed()
-        compose.onNodeWithText("Too few nights (3 of 14 needed)", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Family-wise 95% likely range", substring = true).assertIsDisplayed()
-        for (caption in listOf("Snap", "Speak", "Repeat", "Today", "Doses", "Food", "Trends", "More")) {
-            compose.onNodeWithText(caption).assertIsDisplayed()
+        compose.onNodeWithText("Eaten").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Burned").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Eaten 1,800 · Burned 2,200 · day totals").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("kcal").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Nights after").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Nights without").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("HRV · 3 vs 3", substring = true).performScrollTo().assertIsDisplayed()
+        for (caption in listOf("Today", "Journal", "Trends", "More")) {
+            compose.onNodeWithText(caption).performScrollTo().assertIsDisplayed()
         }
     }
 
@@ -331,7 +325,7 @@ class NeuralCortexPrimitivesTest {
         val active = FloatArray(FIELD_SAMPLE_COUNT) { if (it == 0) 1.5f else if (it == 1) 1.0f else 0f }
         val ghost = FloatArray(FIELD_SAMPLE_COUNT) { if (it == 0) 0.5f else 0f }
         val ch0 = PkFieldChannel(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
             label = "Caffeine",
             color = GooseDarkTokens.compoundPalette[1],
             causticPhase = 0.25f,
@@ -365,25 +359,25 @@ class NeuralCortexPrimitivesTest {
         val windowStart = 1_760_000_000L
         val smallHistoryDose = PkDoseInput(
             id = "hist-caf",
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
             quantity = DoseQuantity(100.0, DoseUnit.MG),
             takenAtEpochSec = windowStart - 3 * 86_400L,
         )
         val spikeTodayDose = PkDoseInput(
             id = "today-caf",
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
             quantity = DoseQuantity(400.0, DoseUnit.MG),
             takenAtEpochSec = windowStart + 7_200L,
         )
         val tirzDose = PkDoseInput(
             id = "today-tirz",
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
+            compoundId = ClinicalCatalog.TIRZEPATIDE_SC.id,
             quantity = DoseQuantity(5.0, DoseUnit.MG),
             takenAtEpochSec = windowStart + 3_600L,
         )
         val semaDose = PkDoseInput(
             id = "today-sema",
-            compoundId = PkCompoundCatalog.SEMAGLUTIDE_SC.id,
+            compoundId = ClinicalCatalog.SEMAGLUTIDE_SC.id,
             quantity = DoseQuantity(0.5, DoseUnit.MG),
             takenAtEpochSec = windowStart + 3_600L,
         )
@@ -395,9 +389,9 @@ class NeuralCortexPrimitivesTest {
             tokens = GooseDarkTokens,
         )
 
-        val caf = series.channels.first { it.compoundId == PkCompoundCatalog.CAFFEINE.id }
-        val tirz = series.channels.first { it.compoundId == PkCompoundCatalog.TIRZEPATIDE_SC.id }
-        val sema = series.channels.first { it.compoundId == PkCompoundCatalog.SEMAGLUTIDE_SC.id }
+        val caf = series.channels.first { it.compoundId == ClinicalCatalog.CAFFEINE.id }
+        val tirz = series.channels.first { it.compoundId == ClinicalCatalog.TIRZEPATIDE_SC.id }
+        val sema = series.channels.first { it.compoundId == ClinicalCatalog.SEMAGLUTIDE_SC.id }
 
         assertEquals(1.0f, caf.weight, 0f)
         assertEquals(FIELD_WEEKLY_WEIGHT, tirz.weight, 0f)
@@ -478,20 +472,7 @@ class NeuralCortexPrimitivesTest {
     }
 
     @Test
-    fun compoundFixedSlotsMatchNeuralCortexSlots() {
-        assertEquals(6, GooseCompoundColors.fixedSlots[PkCompoundCatalog.SEMAGLUTIDE_SC.id])
-        assertEquals(8, GooseCompoundColors.fixedSlots[PkCompoundCatalog.L_THEANINE.id])
-        assertEquals(Color(0xFF6EAC46), GooseCompoundColors.forCompound(PkCompoundCatalog.SEMAGLUTIDE_SC.id, GooseDarkTokens))
-        assertEquals(Color(0xFFB276CD), GooseCompoundColors.forCompound(PkCompoundCatalog.L_THEANINE.id, GooseDarkTokens))
-    }
-
-    @Test
     fun thermalFluxFieldEquilibriumHelpersComputeClampedInterfaceAndRatio() {
-        assertEquals(0.5f, computeFluxInterfaceY(0f, 0f), 0f)
-        assertEquals(0.5f, computeFluxInterfaceY(1000f, 1000f), 1e-4f)
-        assertEquals(0.12f, computeFluxInterfaceY(10f, 10_000f), 1e-4f)
-        assertEquals(0.88f, computeFluxInterfaceY(10_000f, 10f), 1e-4f)
-
         assertEquals(50 to 50, computeEquilibriumRatio(0f, 0f))
         assertEquals(60 to 40, computeEquilibriumRatio(1500f, 1000f))
         val (inPct, outPct) = computeEquilibriumRatio(1842f, 2317f)
@@ -536,88 +517,14 @@ class NeuralCortexPrimitivesTest {
         compose.onNodeWithText("Eaten 1,800 · Burned 2,200 · day total").assertIsDisplayed()
     }
 
-    @Test
-    fun thermalFluxEquilibriumFieldIsPlacedByRealTotalsOnlyAndStandsStillUnderCalmStatic() {
-        // Horizon at H * intake / (intake + burn); warm contours above it, cool below, both ending on it.
-        val (warm, cool) = thermalFluxContourBaselines(300f, intakeKcal = 1177f, burnKcal = 2432f)
-        val eq = 300f * 1177f / (1177f + 2432f)
-        assertEquals(0f, warm.first(), 0f)
-        assertEquals(eq, warm.last(), 0.01f)
-        assertEquals(300f, cool.first(), 0f)
-        assertEquals(eq, cool.last(), 0.01f)
-        assertTrue(warm.toList().zipWithNext().all { (a, b) -> b > a })
-        assertTrue(cool.toList().zipWithNext().all { (a, b) -> b < a })
-        // Edge cases: zero intake or zero burn clamp inside the field; nothing logged at all sits mid-field.
-        assertEquals(300f * 0.12f, thermalFluxContourBaselines(300f, 0f, 2200f).first.last(), 0.01f)
-        assertEquals(300f * 0.88f, thermalFluxContourBaselines(300f, 1800f, 0f).first.last(), 0.01f)
-        assertEquals(150f, thermalFluxContourBaselines(300f, 0f, 0f).first.last(), 0.01f)
-
-        compose.setContent {
-            GooseTheme(pureOled = true, reducedMotion = true) {
-                ThermalFluxEquilibriumField(
-                    intakeKcal = 1979f,
-                    burnKcal = 2302f,
-                    figure = "\u2212323",
-                    caption = "in 1,979 logged · out 2,302 strap, projected to midnight",
-                    modifier = Modifier.height(240.dp),
-                )
-            }
-        }
-        compose.waitForIdle()
-        compose.onNodeWithTag(FLUX_EQUILIBRIUM_FIELD_TAG).assertIsDisplayed()
-        compose.onNodeWithContentDescription("46 percent eaten to 54 percent burned", substring = true).assertExists()
-        compose.onNodeWithContentDescription("\u2212323").assertIsDisplayed()
-        compose.onNodeWithText("in 1,979 logged · out 2,302 strap, projected to midnight", substring = true).assertIsDisplayed()
+    @Composable
+    private fun CoreDock() {
+        val doors = BarMode.Destination.entries.map { BarMode.Door(it, Action(it.name, it.name)) }
+        GooseBar(BarMode.Dock(doors, "Today", Action("capture", "Log")), null, {}, {}) {}
     }
 
     @Test
-    fun equilibriumFigureAndUnitStayWholeOnOneLineAt1Point3xOnANarrowPhone() {
-        // Before the first meal the figure is a 4-digit negative: the widest case the field must hold.
-        compose.setContent {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, 1.3f)) {
-                GooseTheme {
-                    Box(Modifier.width(360.dp).testTag("narrow_phone")) {
-                        ThermalFluxEquilibriumField(
-                            intakeKcal = 0f,
-                            burnKcal = 2302f,
-                            figure = "\u22122,302",
-                            caption = "in 0 logged · out 2,302 strap, projected to midnight",
-                            modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge).height(240.dp),
-                        )
-                    }
-                }
-            }
-        }
-        compose.waitForIdle()
-        val phone = compose.onNodeWithTag("narrow_phone").getUnclippedBoundsInRoot()
-        val figureMatcher = androidx.compose.ui.test.hasContentDescription("\u22122,302") or androidx.compose.ui.test.hasText("\u22122,302")
-        val figure = compose.onNode(figureMatcher, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val unitNode = compose.onNodeWithText("kcal", useUnmergedTree = true)
-        val unit = unitNode.getUnclippedBoundsInRoot()
-        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        unitNode.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-        val unitLayout = layouts.single()
-        val figNode = compose.onNode(figureMatcher, useUnmergedTree = true).fetchSemanticsNode()
-        val figLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        figNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)?.action?.invoke(figLayouts)
-        assertEquals("kcal must stay on one line", 1, unitLayout.lineCount)
-        assertTrue(
-            "kcal must not be squeezed or clipped (${unitLayout.size}, wants ${unitLayout.multiParagraph.intrinsics.maxIntrinsicWidth})",
-            unitLayout.multiParagraph.intrinsics.maxIntrinsicWidth <= unitLayout.size.width + 0.5f && !unitLayout.isLineEllipsized(0),
-        )
-        // A plain Text figure would expose its layout; it must not overflow either (the odometer lays out per glyph).
-        for (layout in figLayouts) {
-            assertTrue("figure must not be clipped", layout.multiParagraph.intrinsics.maxIntrinsicWidth <= layout.size.width + 0.5f && layout.lineCount == 1)
-        }
-        assertTrue("figure starts inside the phone ($figure vs $phone)", figure.left >= phone.left)
-        assertTrue("figure ends before the unit ($figure vs $unit)", figure.right <= unit.left)
-        assertTrue("unit ends inside the phone ($unit vs $phone)", unit.right <= phone.right)
-        assertEquals("figure and unit share one line", figure.bottom.value, unit.bottom.value, 8f)
-    }
-
-    @Test
-    fun pulseDockFooterNeverCoversTheLastMacroRowAtEitherFontScale() {
+    fun coreDockFooterNeverCoversTheLastMacroRowAtEitherFontScale() {
         var fontScale by mutableStateOf(1.0f)
         compose.setContent {
             val base = LocalDensity.current
@@ -630,7 +537,7 @@ class NeuralCortexPrimitivesTest {
                                 androidx.compose.material3.Text(label, Modifier.height(96.dp).testTag("row_$label"))
                             }
                         }
-                        PulseDock(onSnap = {}, onSpeak = {}, onRepeat = {}, modifier = Modifier.testTag("pulse_dock"))
+                        Box(Modifier.testTag("core_dock")) { CoreDock() }
                     }
                 }
             }
@@ -639,7 +546,7 @@ class NeuralCortexPrimitivesTest {
             compose.runOnIdle { fontScale = scale }
             compose.onNodeWithTag("row_Protein").performScrollTo()
             compose.waitForIdle()
-            val dockTop = compose.onNodeWithTag("pulse_dock").getUnclippedBoundsInRoot().top
+            val dockTop = compose.onNodeWithTag("core_dock").getUnclippedBoundsInRoot().top
             compose.onNodeWithTag("row_Fat").assertIsDisplayed()
             assertTrue("Fat row must end above the dock at ${scale}x", compose.onNodeWithTag("row_Fat").getUnclippedBoundsInRoot().bottom <= dockTop)
             compose.onNodeWithTag("row_Day completely logged").performScrollTo()
@@ -652,67 +559,32 @@ class NeuralCortexPrimitivesTest {
     }
 
     @Test
-    fun scrubTrackFollowsAHorizontalDragAndTheScrollingPageDoesNotStealIt() {
-        val reported = mutableListOf<Float>()
-        var ends = 0
-        var fraction by mutableStateOf(0.5f)
-        val scroll = androidx.compose.foundation.ScrollState(0)
-        compose.setContent {
-            GooseTheme {
-                Column(Modifier.height(300.dp).verticalScroll(scroll)) {
-                    Box(Modifier.height(200.dp))
-                    GooseScrubTrack(
-                        fraction = fraction,
-                        startLabel = "8 AM",
-                        endLabel = "8 PM",
-                        accent = GooseDarkTokens.compoundPalette[1],
-                        contentDescription = "Ghost espresso time handle",
-                        onScrub = { reported += it; fraction = it },
-                        onScrubEnd = { ends++ },
-                    )
-                    Box(Modifier.height(400.dp))
-                }
-            }
-        }
-        compose.onNodeWithText("8 AM").assertIsDisplayed()
-        compose.onNodeWithText("8 PM").assertIsDisplayed()
-        // A drag that wanders a little vertically, as a thumb does: the track keeps it, the page stays put.
-        compose.onNodeWithTag(GOOSE_SCRUB_TRACK_TAG).performTouchInput {
-            swipe(start = Offset(width * 0.1f, height * 0.5f), end = Offset(width * 0.9f, height * 0.5f + 30f), durationMillis = 300)
-        }
-        compose.waitForIdle()
-        assertTrue("drag must report positions (${reported.size})", reported.size >= 3)
-        assertEquals(0.1f, reported.first(), 0.02f)
-        assertEquals(0.9f, reported.last(), 0.02f)
-        assertTrue("positions follow the finger", reported.zipWithNext().all { (a, b) -> b >= a - 1e-3f })
-        assertEquals(1, ends)
-        assertEquals("the page must not scroll under a scrub", 0, scroll.value)
-        // A tap jumps the handle too.
-        compose.onNodeWithTag(GOOSE_SCRUB_TRACK_TAG).performTouchInput { click(Offset(width * 0.25f, height * 0.5f)) }
-        compose.waitForIdle()
-        assertEquals(0.25f, fraction, 0.02f)
-    }
-
-    @Test
-    fun dockShowsTheFiveR206DoorsWholeAtLargeFontOnANarrowPhone() {
-        assertEquals(listOf("Today", "Doses", "Food", "Trends", "More"), com.noop.ui.GooseDockItem.entries.map { it.label })
-        assertEquals(com.noop.ui.GooseDockItem.Today, com.noop.ui.GooseDockItem.forTab(GooseTab.Today))
-        // B-01: every door is a root tab, one to one; Sleep is a pushed page, not a tab.
-        assertEquals(GooseTab.entries.toList(), com.noop.ui.GooseDockItem.entries.map { it.tab })
-        assertEquals(GooseTab.entries.toList(), GooseTab.entries.map { com.noop.ui.GooseDockItem.forTab(it).tab })
-        var tapped: com.noop.ui.GooseDockItem? = null
+    fun dockShowsTheFourDoorsWholeAtLargeFontOnANarrowPhone() {
+        // KS-04: every door is a root tab, one to one; Doses and Food are Journal's segments, Sleep is a pushed page.
+        assertEquals(listOf("Today", "Journal", "Trends", "More"), GooseTab.entries.map { it.label })
+        var tapped: GooseTab? = null
         compose.setContent {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, 1.3f)) {
                 GooseTheme {
                     Box(Modifier.width(360.dp)) {
-                        GooseWhisperDock(selected = GooseTab.More, onSelect = { tapped = it })
+                        val doors = BarMode.Destination.entries.map { BarMode.Door(it, Action(it.name, it.name)) }
+                        GooseBar(
+                            BarMode.Dock(doors, GooseTab.More.name, Action("capture", "Log dose")),
+                            null,
+                            {},
+                            {},
+                        ) { ev ->
+                            (ev.command as? Event.Command.Select)?.optionId?.let { id ->
+                                tapped = GooseTab.valueOf(id)
+                            }
+                        }
                     }
                 }
             }
         }
         compose.waitForIdle()
-        for (label in listOf("Today", "Doses", "Food", "Trends", "More")) {
+        for (label in listOf("Today", "Journal", "Trends", "More")) {
             val node = compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode()
             val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
             node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
@@ -723,31 +595,39 @@ class NeuralCortexPrimitivesTest {
                 layout.size.width <= layout.layoutInput.constraints.maxWidth && !layout.isLineEllipsized(0),
             )
         }
-        compose.onNodeWithText("Doses").performClick()
-        assertEquals(com.noop.ui.GooseDockItem.Doses, tapped)
+        compose.onNodeWithText("Journal").performClick()
+        assertEquals(GooseTab.Journal, tapped)
     }
 
-    /** B-01: the docked Doses and Food tabs light their own door, and their root page header has no Back door. */
+    /** KS-04: the Journal tab lights its own door for both segments, and a docked root page header has no Back door. */
     @Test
-    fun dockedDosesAndFoodLightTheirDoorAndTheirRootHeaderHasNoBack() {
-        var selected by mutableStateOf(GooseTab.Doses)
+    fun journalLightsItsDoorAndADockedRootHeaderHasNoBack() {
+        var selected by mutableStateOf(GooseTab.Journal)
         var onBack by mutableStateOf<(() -> Unit)?>(null)
         compose.setContent {
             GooseTheme {
                 Column {
-                    GoosePageHeader(title = "Doses", onBack = onBack)
-                    GooseWhisperDock(selected = selected, onSelect = {})
+                    val doors = BarMode.Destination.entries.map { BarMode.Door(it, Action(it.name, it.name)) }
+                    GooseBar(
+                        BarMode.Top(back = onBack?.let { Action("back", "Back") }),
+                        GooseType.Title("Doses"),
+                        {},
+                        {},
+                    ) { ev ->
+                        if (ev.command == Event.Command.Pop) onBack?.invoke()
+                    }
+                    GooseBar(BarMode.Dock(doors, selected.name, null), null, {}, {}) {}
                 }
             }
         }
-        compose.onNode(hasText("Doses") and hasClickAction()).assertIsSelected()
+        compose.onNode(hasText("Journal") and hasClickAction()).assertIsSelected()
         compose.onNode(hasText("Today") and hasClickAction()).assertIsNotSelected()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
-        selected = GooseTab.Food
+        selected = GooseTab.Trends
         onBack = {}
         compose.waitForIdle()
-        compose.onNode(hasText("Food") and hasClickAction()).assertIsSelected()
-        compose.onNode(hasText("Doses") and hasClickAction()).assertIsNotSelected()
+        compose.onNode(hasText("Trends") and hasClickAction()).assertIsSelected()
+        compose.onNode(hasText("Journal") and hasClickAction()).assertIsNotSelected()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed()
     }
 
@@ -769,7 +649,7 @@ class NeuralCortexPrimitivesTest {
         val epochs = LongArray(FIELD_SAMPLE_COUNT) { i -> base + i * 337L }
         val active = FloatArray(FIELD_SAMPLE_COUNT) { 0.5f }
         val ch0 = PkFieldChannel(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
             label = "Caffeine",
             color = GooseDarkTokens.compoundPalette[1],
             causticPhase = 0.25f,
@@ -782,7 +662,7 @@ class NeuralCortexPrimitivesTest {
             rawGhostCanonicalSamples = DoubleArray(FIELD_SAMPLE_COUNT),
         )
         val ch1 = ch0.copy(
-            compoundId = PkCompoundCatalog.L_THEANINE.id,
+            compoundId = ClinicalCatalog.L_THEANINE.id,
             label = "L-Theanine",
             color = GooseDarkTokens.compoundPalette[8],
         )
@@ -812,76 +692,9 @@ class NeuralCortexPrimitivesTest {
         compose.onNodeWithText("HR").assertIsDisplayed()
     }
 
-    @Test
-    fun waterfallAt130PercentFontScaleRetainsBedtimeBacCallout() {
-        val start = 1_760_000_000L
-        val end = start + 14L * 3600L
-        val steps = LongArray(((end - start) / PK_WATERFALL_STEP_SEC + 1).toInt()) { i -> start + i * PK_WATERFALL_STEP_SEC }
-        val model = PkVerticalWaterfallModel(
-            startEpochSec = start,
-            endEpochSec = end,
-            dpPerHour = 14f,
-            sampleEpochs = steps,
-            lanes = listOf(
-                PkWaterfallLaneModel(
-                    compoundId = PkCompoundCatalog.ETHANOL.id,
-                    compoundName = "Alcohol",
-                    kind = PkWaterfallLaneKind.ETHANOL_BAC,
-                    displayUnit = null,
-                    unitLabel = "g/dL",
-                    scaleMax = 0.08,
-                    low = DoubleArray(steps.size) { 0.02 },
-                    nominal = DoubleArray(steps.size) { 0.03 },
-                    high = DoubleArray(steps.size) { 0.04 },
-                    isCollapsed = false,
-                    cautionValue = 0.05,
-                    scaleChipLabel = "0.08 g/dL",
-                ),
-            ),
-            events = listOf(
-                PkWaterfallEvent("dose-1", PkWaterfallEventKind.DOSE, start + 3600L, title = "6:00 PM Alcohol 28 g", detail = "Peak 0.05 g/dL", doseId = "dose-1", compoundId = PkCompoundCatalog.ETHANOL.id),
-                PkWaterfallEvent("peak-1", PkWaterfallEventKind.PEAK, start + 5400L, title = "Peak 6:30 PM", detail = "0.05 g/dL", compoundId = PkCompoundCatalog.ETHANOL.id),
-                PkWaterfallEvent("bed-1", PkWaterfallEventKind.BEDTIME, start + 6L * 3600L, title = "Bedtime 11:00 PM", detail = "Alcohol · 0.03 g/dL"),
-                PkWaterfallEvent("nadir-1", PkWaterfallEventKind.NADIR, start + 10L * 3600L, title = "Lowest RHR 51 bpm", isMeasured = true),
-            ),
-            hourTicks = listOf(start to "6 PM", start + 6L * 3600L to "12 AM"),
-            bedtimeEpochSec = start + 6L * 3600L,
-            sleepEndEpochSec = end,
-            bedtimeIsMeasured = true,
-            nowEpochSec = start + 4L * 3600L,
-            depotLabel = null,
-            restLine = "Alcohol · 0.03 g/dL at bedtime",
-        )
-        compose.setContent {
-            val base = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(base.density, 1.3f)) {
-                GooseTheme {
-                    GooseVerticalWaterfallChart(
-                        model = model,
-                        zone = ZoneOffset.UTC,
-                        holder = GooseWaterfallStateHolder(),
-                    )
-                }
-            }
-        }
-        compose.waitForIdle()
-        compose.onNodeWithText("Bedtime 11:00 PM").assertIsDisplayed()
-        compose.onNodeWithText("Alcohol · 0.03 g/dL").assertIsDisplayed()
-        compose.onNodeWithText("Alcohol · 0.03 g/dL at bedtime").assertIsDisplayed()
-    }
-
     // ---- Battery: the shared field clock draws no frames it is not allowed to ------------------------------
 
     private val focusedWindow = object : WindowInfo { override val isWindowFocused = true }
-
-    @Test
-    fun thermalFluxEquilibriumFieldHoldsItsClockAtZero() {
-        // Robolectric runs no draw passes, so pin the wiring; the frozen clock's 0 fps is proven below.
-        val src = java.io.File("src/main/java/com/noop/ui/designsystem/field/ThermalFluxField.kt").readText()
-        val body = src.substringAfter("fun ThermalFluxEquilibriumField(").substringBefore("\n}\n")
-        assertTrue("Food Log equilibrium field must sit at 0 fps (t = 0)", body.contains("rememberFieldClock(frozen = true)"))
-        assertTrue(!body.contains("rememberFieldClock(frozen = false)"))
-    }
 
     @Test
     fun fieldClockAdvancesOnlyWhileTheScreenIsStarted() {
@@ -892,30 +705,34 @@ class NeuralCortexPrimitivesTest {
         lateinit var live: State<Float>
         lateinit var held: State<Float>
         compose.mainClock.autoAdvance = false
-        compose.setContent {
-            CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalWindowInfo provides focusedWindow) {
-                GooseTheme(reducedMotion = false) {
-                    live = rememberFieldClock(frozen = false)
-                    held = rememberFieldClock(frozen = true)
+        try {
+            compose.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalWindowInfo provides focusedWindow) {
+                    GooseTheme(reducedMotion = false) {
+                        live = rememberFieldClock(frozen = false)
+                        held = rememberFieldClock(frozen = true)
+                    }
                 }
             }
-        }
-        fun idle() = compose.mainClock.advanceTimeBy(500L)
+            fun idle() = compose.mainClock.advanceTimeBy(500L)
 
-        idle()
-        assertEquals("no frames below STARTED", 0f, live.value, 0f)
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-        idle()
-        val running = live.value
-        assertTrue("clock runs once STARTED ($running)", running > 0f)
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
-        idle()
-        val stopped = live.value
-        idle()
-        assertEquals("clock holds after STOP", stopped, live.value, 0f)
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-        idle()
-        assertTrue("clock resumes from the held phase", live.value > stopped)
-        assertEquals("frozen clock stays at t = 0", 0f, held.value, 0f)
+            idle()
+            assertEquals("no frames below STARTED", 0f, live.value, 0f)
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+            idle()
+            val running = live.value
+            assertTrue("clock runs once STARTED ($running)", running > 0f)
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+            idle()
+            val stopped = live.value
+            idle()
+            assertEquals("clock holds after STOP", stopped, live.value, 0f)
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+            idle()
+            assertTrue("clock resumes from the held phase", live.value > stopped)
+            assertEquals("frozen clock stays at t = 0", 0f, held.value, 0f)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 }

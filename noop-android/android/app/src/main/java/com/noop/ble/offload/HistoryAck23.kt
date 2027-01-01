@@ -1,5 +1,10 @@
 package com.noop.ble.offload
 
+import com.noop.core.StrapBlockAnswer
+import com.noop.protocol.DeviceFamily
+
+/** One capability per sync, retained from frame ingress to the final GATT dispatch. */
+class HistoryAttemptIdentity internal constructor(val id: Long, val generation: Int, val session: Int, val family: DeviceFamily)
 
 /**
  * Outcome of submitting an [Ack23Payload] to `WhoopBleClient.sendHistoryAck`.
@@ -8,48 +13,64 @@ enum class AckDisposition(val wireName: String) {
     SENT("sent"),
     REFUSED_GATE_OFF("refused_gate_off"),
     REFUSED_STALE_ATTEMPT("refused_stale_attempt"),
+    /** In older rows of the ledger only. The core's answer alone decides now, and without its bytes nothing is submitted. */
     HELD_CORE_NOT_BANKED("held_core_not_banked"),
     TRANSPORT_DECLINED("transport_declined"),
 }
 
-private var mintAck23Payload: ((ByteArray, Ack23Payload.Kind, HistoryAttemptIdentity) -> Ack23Payload)? = null
+/**
+ * A block that the strap may be told about: the core has all of it on the disk, and every block before it in this sync. Only the core
+ * can say so, and it does by giving the eight bytes back. So there is no other way to make one than from its answer ([of]).
+ */
+class ToldBlock private constructor(val owner: HistoryAttemptIdentity, private val bytes: ByteArray) {
+    /** The eight bytes that the strap's END had. */
+    val endData: ByteArray get() = bytes.copyOf()
+
+    companion object {
+        private val EIGHT_BYTES = Regex("[0-9a-f]{${2 * EndToken.TOKEN_BYTES}}")
+
+        /** Null for a block that the core holds, and for an answer that has anything but eight bytes. */
+        internal fun admitted(owner: HistoryAttemptIdentity, token: EndToken, grant: com.noop.core.HistoryGrant,
+                              source: String, handle: Long, block: Long, digest: String): ToldBlock? {
+            if (!token.hasSecondWord || !grant.matches(token.hex) || grant.handle != handle ||
+                grant.source != source || grant.sequence != block || grant.generation != owner.generation ||
+                grant.digest != digest) return null
+            return ToldBlock(owner, token.rawBytes)
+        }
+
+        @Deprecated("Legacy stand-in fixtures only")
+        internal fun of(owner: HistoryAttemptIdentity, answer: StrapBlockAnswer): ToldBlock? {
+            if (answer.heldBecause != null || answer.isStalled) return null
+            val hex = answer.endData?.takeIf(EIGHT_BYTES::matches) ?: return null
+            return ToldBlock(owner, hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        }
+    }
+}
+
+private var mintAck23Payload: ((ByteArray, HistoryAttemptIdentity) -> Ack23Payload)? = null
 
 /**
  * Non-forgeable wire payload for `HISTORICAL_DATA_RESULT (23)`.
  *
- * Has a `private constructor` and NO `copy()` method. The sole constructors are
- * [HistoryAck23.positive] (requiring a [CommittedChunk]) and [HistoryAck23.failure] (requiring a
- * [WithheldChunk]; codec + synthetic strap model only, with NO production caller).
+ * Has a `private constructor` and NO `copy()` method. The sole way to one is [HistoryAck23.positive], which takes a [ToldBlock].
  */
 class Ack23Payload private constructor(
     private val raw: ByteArray,
-    val kind: Kind,
     val owner: HistoryAttemptIdentity,
 ) {
     val attemptId get() = owner.id
     val generation get() = owner.generation
-    enum class Kind { POSITIVE, FAILURE }
 
     /** Defensive copy of the wire payload bytes. */
     internal val bytes: ByteArray get() = raw.copyOf()
 
     override fun equals(other: Any?): Boolean =
-        this === other || (
-            other is Ack23Payload &&
-                raw.contentEquals(other.raw) &&
-                kind == other.kind &&
-                owner === other.owner
-            )
+        this === other || (other is Ack23Payload && raw.contentEquals(other.raw) && owner === other.owner)
 
-    override fun hashCode(): Int {
-        var r = raw.contentHashCode()
-        r = 31 * r + kind.hashCode()
-        r = 31 * r + owner.hashCode()
-        return r
-    }
+    override fun hashCode(): Int = 31 * raw.contentHashCode() + owner.hashCode()
 
     override fun toString(): String =
-        "Ack23Payload(kind=$kind, len=${raw.size}, attemptId=$attemptId, generation=$generation)"
+        "Ack23Payload(len=${raw.size}, attemptId=$attemptId, generation=$generation)"
 
     companion object {
         init {
@@ -58,41 +79,12 @@ class Ack23Payload private constructor(
     }
 }
 
-/**
- * Sole factory for `HISTORICAL_DATA_RESULT (23)` payloads.
- *
- * - [positive] produces exact 9 bytes: `[0x01] + chunk.token.rawBytes`.
- * - [failure] produces exact 2 bytes: `[0x00, 0x00]` (behind the exact same opt-in gate; NO
- *   production caller in W3.3).
- */
+/** Sole factory for `HISTORICAL_DATA_RESULT (23)` payloads: exactly nine bytes, 1 and the eight of the END. */
 object HistoryAck23 {
     init {
         Ack23Payload
     }
 
-    fun positive(chunk: CommittedChunk): Ack23Payload {
-        require(chunk.token.wireTokenBytes == EndToken.TOKEN_BYTES) {
-            "HistoryAck23.positive requires an exact 8-byte END token from a confirmed ACK layout"
-        }
-        val tokenBytes = chunk.token.rawBytes
-        val payload = ByteArray(1 + tokenBytes.size)
-        payload[0] = 0x01
-        System.arraycopy(tokenBytes, 0, payload, 1, tokenBytes.size)
-        return checkNotNull(mintAck23Payload)(
-            payload,
-            Ack23Payload.Kind.POSITIVE,
-            chunk.owner,
-        )
-    }
-
-    /**
-     * Codec + synthetic strap model representation of the negative/failure form of command 23
-     * (`[0x00, 0x00]`). Must remain behind the exact same opt-in gate and has NO production caller.
-     */
-    fun failure(chunk: WithheldChunk): Ack23Payload =
-        checkNotNull(mintAck23Payload)(
-            byteArrayOf(0x00, 0x00),
-            Ack23Payload.Kind.FAILURE,
-            chunk.owner,
-        )
+    fun positive(block: ToldBlock): Ack23Payload =
+        checkNotNull(mintAck23Payload)(byteArrayOf(0x01) + block.endData, block.owner)
 }

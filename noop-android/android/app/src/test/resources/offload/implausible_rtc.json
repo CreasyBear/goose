@@ -85,7 +85,7 @@
           "crc_rejected": 0,
           "layout_rejected": 0,
           "implausible_by_cause": {
-            "lost_rtc": 2
+            "unclassified": 2
           },
           "duplicates_in_session": 0,
           "expected_count": "unavailable",

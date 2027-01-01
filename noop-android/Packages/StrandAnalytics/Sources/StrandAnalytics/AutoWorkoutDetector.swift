@@ -29,15 +29,15 @@ import WhoopProtocol
 
 /// A candidate workout window the user can accept (Save) or reject (dismiss). All fields are
 /// derived purely from the HR samples inside the window. Mirrors the Kotlin `DetectedWorkout`.
-public struct DetectedWorkout: Equatable, Sendable {
-    public let startSec: Int
-    public let endSec: Int
-    public let avgBpm: Int
-    public let peakBpm: Int
+package struct DetectedWorkout: Equatable, Sendable {
+    package let startSec: Int
+    package let endSec: Int
+    package let avgBpm: Int
+    package let peakBpm: Int
     /// Whole minutes, floor of (endSec - startSec) / 60 — what the prompt shows.
-    public let durationMin: Int
+    let durationMin: Int
 
-    public init(startSec: Int, endSec: Int, avgBpm: Int, peakBpm: Int, durationMin: Int) {
+    package init(startSec: Int, endSec: Int, avgBpm: Int, peakBpm: Int, durationMin: Int) {
         self.startSec = startSec
         self.endSec = endSec
         self.avgBpm = avgBpm
@@ -49,36 +49,44 @@ public struct DetectedWorkout: Equatable, Sendable {
 /// A [startSec, endSec] span of an already-saved workout, used to exclude windows that overlap a
 /// session the user has already logged (so we never re-suggest one). Mirrors the Kotlin
 /// `Pair<Long, Long>` saved-workout argument.
-public struct SavedWorkoutSpan: Equatable, Sendable {
-    public let startSec: Int
-    public let endSec: Int
-    public init(startSec: Int, endSec: Int) {
+package struct SavedWorkoutSpan: Equatable, Sendable {
+    package let startSec: Int
+    package let endSec: Int
+    package init(startSec: Int, endSec: Int) {
         self.startSec = startSec
         self.endSec = endSec
     }
 }
 
-public enum AutoWorkoutDetector {
+package enum AutoWorkoutDetector {
 
     // MARK: - Constants (keep byte-identical with the Kotlin twin)
 
     /// Elevated gate: bpm must be at least restingHR + this margin to count as "working".
-    public static let elevatedMarginBPM = 30
+    static let elevatedMarginBPM = 30
     /// A candidate must hold the elevated gate for a contiguous span of at least this long (12 min).
-    public static let minSustainedMin: Double = 12.0
+    package static let minSustainedMin: Double = 12.0
     /// Candidate duration policies evaluated only by local Test Centre shadow diagnostics.
     /// The published confirmation path continues to use `minSustainedMin` (12 minutes).
-    public static let shadowSustainedMinutes: [Double] = [10.0, 15.0]
+    static let shadowSustainedMinutes: [Double] = [10.0, 15.0]
     /// A dip below the gate no longer than this does NOT break the span (a red light, a sip of water).
-    public static let maxDipS = 90
+    static let maxDipS = 90
     /// Two detected windows whose gap is strictly less than this are merged into one (5 min).
-    public static let mergeGapS = 5 * 60
+    static let mergeGapS = 5 * 60
     /// When an OPTIONAL continuous motion series is supplied, a window must ALSO show elevated motion
     /// to qualify (confirmation). "Elevated motion" = the window's mean per-second motion intensity
     /// (L2 gravity-delta) is at least this. Ignored entirely in HR-only mode. Matches the Kotlin twin.
-    public static let motionConfirmMean = 0.05
-    /// Resting-HR fallback when the caller has no nightly RHR for the day.
-    public static let defaultRestingHR = 60
+    static let motionConfirmMean = 0.05
+
+    /// The bpm a sample has to reach: `elevatedMarginBPM` above the night's resting rate, or, without one, above the
+    /// quiet end of these samples (`WorkoutDetector.deriveRestingHR`). It is a bar for finding a stretch, never a
+    /// resting heart rate to score with. nil when there is neither a rate nor a sample.
+    static func threshold(hr: [(ts: Int, bpm: Int)], restingBpm: Int?) -> Int? {
+        if let restingBpm { return restingBpm + elevatedMarginBPM }
+        guard !hr.isEmpty else { return nil }
+        let quiet = WorkoutDetector.deriveRestingHR(hr.map { (ts: $0.ts, bpm: Double($0.bpm)) })
+        return Int(quiet.rounded()) + elevatedMarginBPM
+    }
 
     // MARK: - Inputs
 
@@ -86,10 +94,10 @@ public enum AutoWorkoutDetector {
     /// `intensity` is on the same L2-gravity-delta scale as `WorkoutDetector.activitySeries`.
     /// (The Kotlin twin takes raw `GravitySample`s and derives this internally; the Swift call site
     /// — `Repository.autoDetectCandidate` — has the gravity already decoded, so it passes the points.)
-    public struct MotionPoint: Equatable, Sendable {
-        public let ts: Int
-        public let intensity: Double
-        public init(ts: Int, intensity: Double) {
+    package struct MotionPoint: Equatable, Sendable {
+        package let ts: Int
+        package let intensity: Double
+        package init(ts: Int, intensity: Double) {
             self.ts = ts
             self.intensity = intensity
         }
@@ -98,7 +106,7 @@ public enum AutoWorkoutDetector {
     /// Per-second motion intensity = L2 magnitude of the gravity change vs the previous record.
     /// First row → 0. Empty input → []. Mirrors the Kotlin `motionIntensityByTs` (and
     /// `WorkoutDetector.activitySeries`) so a caller can build the optional `motion` argument.
-    public static func motionPoints(_ gravity: [GravitySample]) -> [MotionPoint] {
+    static func motionPoints(_ gravity: [GravitySample]) -> [MotionPoint] {
         if gravity.isEmpty { return [] }
         let rows = gravity.sorted { $0.ts < $1.ts }
         var out: [MotionPoint] = []
@@ -140,20 +148,18 @@ public enum AutoWorkoutDetector {
     ///
     /// - Parameters:
     ///   - hr: the day's (or last day or two's) HR samples `[(ts, bpm)]`; any order; empty → [].
-    ///   - restingBpm: the nightly resting HR for the day; nil → `defaultRestingHR` (60).
+    ///   - restingBpm: the nightly resting HR for the day; nil → the bar comes from `hr` itself (`threshold`).
     ///   - motion: OPTIONAL continuous motion series for confirmation; nil/empty → HR-only.
     ///   - savedSpans: already-saved workout windows to exclude by overlap.
     ///   - minimumSustainedMinutes: duration policy. The default is the published 12-minute policy;
     ///     callers may pass values from `shadowSustainedMinutes` only for local shadow diagnostics.
-    public static func detect(hr: [(ts: Int, bpm: Int)],
+    package static func detect(hr: [(ts: Int, bpm: Int)],
                               restingBpm: Int?,
                               motion: [MotionPoint]? = nil,
                               savedSpans: [SavedWorkoutSpan] = [],
                               minimumSustainedMinutes: Double = minSustainedMin) -> [DetectedWorkout] {
         let seg = hr.sorted { $0.ts < $1.ts }
-        if seg.isEmpty { return [] }
-
-        let floor = (restingBpm ?? defaultRestingHR) + elevatedMarginBPM
+        guard let floor = threshold(hr: seg, restingBpm: restingBpm), !seg.isEmpty else { return [] }
 
         // --- 1 + 2 + 3: grow sustained spans tolerating brief dips ---
         // A span is [spanStart, spanEnd] over ELEVATED-sample timestamps. `dipStart` marks where the

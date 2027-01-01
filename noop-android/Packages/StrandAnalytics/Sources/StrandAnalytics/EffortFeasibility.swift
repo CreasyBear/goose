@@ -25,7 +25,7 @@ import Foundation
 // deliberately NOT done by synthesising a fake HR stream and calling
 // `StrainScorer.strain`, because that path refuses anything under ~10 minutes of data — a sensible
 // guard against trusting a thin real stream, and meaningless for a hypothetical.
-public enum EffortFeasibility {
+enum EffortFeasibility {
 
     /// What a session held inside one zone would score.
     ///
@@ -33,50 +33,48 @@ public enum EffortFeasibility {
     /// weight grows exponentially across a band, so a session pinned to its bottom edge scores well
     /// below one at its top. Both are real. `typical` is what gets prescribed and `low`/`high` are there
     /// to explain the spread.
-    public struct Range: Equatable, Sendable {
+    struct Range: Equatable, Sendable {
         /// Effort if the whole session sat at the very BOTTOM of the zone.
-        public let low: Double
+        let low: Double
         /// Effort for a session spread ACROSS the band, which is how sessions are actually ridden.
         /// What a plan should target.
-        public let typical: Double
+        let typical: Double
         /// Effort if it sat at the TOP.
-        public let high: Double
+        let high: Double
 
-        public init(low: Double, typical: Double, high: Double) {
+        init(low: Double, typical: Double, high: Double) {
             self.low = low
             self.typical = typical
             self.high = high
         }
 
         /// Whether a proposed figure is physically reachable at all for this session.
-        public func contains(_ effort: Double) -> Bool { effort >= low && effort <= high }
+        func contains(_ effort: Double) -> Bool { effort >= low && effort <= high }
 
         /// The nearest reachable figure to `effort`.
-        public func clamped(_ effort: Double) -> Double { Swift.min(Swift.max(effort, low), high) }
+        func clamped(_ effort: Double) -> Double { Swift.min(Swift.max(effort, low), high) }
 
         /// How far a proposed figure sits from what the session typically scores, in Effort points.
-        public func distanceFromTypical(_ effort: Double) -> Double { abs(effort - typical) }
+        func distanceFromTypical(_ effort: Double) -> Double { abs(effort - typical) }
     }
 
     /// How far a model-supplied target may sit from `typical` before the app overrides it. Generous on
     /// purpose: the point is to catch "15 for a session worth 34", not to police a coach's judgement
     /// about a wearer riding the easy end of a band. A deliberate lean stays intact while an arithmetic
     /// impossibility does not.
-    public static let targetTolerance: Double = 5.0
+    static let targetTolerance: Double = 5.0
 
     /// The Effort a session of `minutes` spent between `zoneLowerBpm` and `zoneUpperBpm` would earn.
     ///
     /// Returns nil for a session with no duration or an unusable heart-rate reserve (max ≤ resting),
     /// so a caller can stay quiet rather than quote a number built on nothing.
     ///
-    /// The bounds come from the wearer's OWN bands (`HRZoneSet`), which is why this landed after the
-    /// custom-zones work: checking a Zone 2 prescription against textbook bands would be a different
-    /// check from the session they will actually ride.
+    /// The bounds come from the wearer's own zones (`HRZoneSet`), the ones the session is counted in afterwards.
     ///
     /// Note the range is usually wide, and honestly so — a zone is a band, not a heart rate, and where
     /// you sit inside it moves the weight considerably. Quoting a single number would be false
     /// precision.
-    public static func sessionEffortRange(zoneLowerBpm: Double,
+    static func sessionEffortRange(zoneLowerBpm: Double,
                                           zoneUpperBpm: Double,
                                           minutes: Double,
                                           restingHR: Double,
@@ -114,7 +112,7 @@ public enum EffortFeasibility {
     static let bandSamples = 256
 
     /// The same question asked in the wearer's own zone numbering. `zone` is 1...5 against `zoneSet`.
-    public static func sessionEffortRange(zone: Int,
+    static func sessionEffortRange(zone: Int,
                                           minutes: Double,
                                           zoneSet: HRZoneSet,
                                           restingHR: Double) -> Range? {
@@ -127,7 +125,7 @@ public enum EffortFeasibility {
     /// One line stating what the session is worth, for the coach's context and the tool's reply — so
     /// both quote the identical arithmetic instead of the model paraphrasing a number back. Leads with
     /// the typical figure (what to prescribe) and only mentions the spread when there is one.
-    public static func sentence(zone: Int, minutes: Double, range: Range) -> String {
+    static func sentence(zone: Int, minutes: Double, range: Range) -> String {
         let mins = minutes.rounded()
         if range.low == range.high {
             return String(format: "%.0f min in Zone %d is worth about %.0f Effort.", mins, zone, range.typical)

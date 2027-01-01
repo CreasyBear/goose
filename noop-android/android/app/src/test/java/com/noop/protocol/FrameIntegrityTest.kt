@@ -1,7 +1,5 @@
 package com.noop.protocol
 
-import com.noop.data.StreamBatch
-import com.noop.ingest.CaptureImporter
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -92,9 +90,6 @@ class FrameIntegrityTest {
         inner[9] = 0            // rr_count@13
         return whoop4Frame(inner)
     }
-
-    /** A complete, valid WHOOP 4.0 type-47 HISTORICAL_DATA v24 record (the archive's subject). */
-    private fun historicalWhoop4(): ByteArray = hexToBytes(realFrameHex("whoop4_v24_real_worn"))
 
     private fun hexToBytes(s: String): ByteArray =
         ByteArray(s.length / 2) { ((s[it * 2].digitToInt(16) shl 4) or s[it * 2 + 1].digitToInt(16)).toByte() }
@@ -280,7 +275,6 @@ class FrameIntegrityTest {
         val p = Framing.parseFrame(f, DeviceFamily.WHOOP4)
         assertFalse(p.ok)
         assertEquals(FrameRejectReason.LENGTH_MISMATCH, p.rejectReason)
-        assertTrue("no row may be derived from it", extractStreams(listOf(p), 0, 0).hr.isEmpty())
     }
 
     // MARK: - Reassembler: never emit an under-length frame
@@ -327,6 +321,70 @@ class FrameIntegrityTest {
         assertEquals(0, r4.belowMinimumLengthDrops)
     }
 
+    /** Every way in which bytes are dropped is heard, because each can be the rest of a record that nobody stores. */
+    @Test
+    fun reassembler_isOutOfStepWhereverItDropsBytes() {
+        val valid = realtimeWhoop4()
+        val rest = valid.copyOfRange(maxOf(5, valid.indexOfLast { it == 0xAA.toByte() } + 1), valid.size)
+        val cases = mapOf(
+            "a piece without a start" to rest,
+            "bytes before the next start" to rest + valid,
+            "bytes after a frame" to valid + rest,
+            "a start that declares too little" to byteArrayOf(0xAA.toByte(), 0x04, 0, 0),
+            "a start that declares too much" to byteArrayOf(0xAA.toByte(), 0x00, 0x7F, 0),
+            "a start whose checksum disagrees" to valid.copyOf().also { it[3] = (it[3].toInt() xor 0xFF).toByte() },
+        )
+        for ((case, bytes) in cases) {
+            val r = Reassembler(DeviceFamily.WHOOP4)
+            r.feed(bytes)
+            assertTrue(case, r.outOfStep > 0)
+        }
+        val r = Reassembler(DeviceFamily.WHOOP4)
+        r.feed(valid.copyOfRange(0, 5))
+        assertFalse(r.hasBroughtFrame)
+        r.feed(valid.copyOfRange(5, valid.size))
+        assertTrue(r.hasBroughtFrame)
+        r.feed(valid + valid)
+        r.feed(valid + ByteArray(3) + valid + ByteArray(2))
+        r.feed(ByteArray(20))
+        assertEquals("whole frames, in pieces and filled up with zeros, are in step", 0, r.outOfStep)
+    }
+
+    /** One piece can end a block and begin the next, so only the place of a loss says which of the two lacks a frame. */
+    @Test
+    fun reassembler_marksTheLossInItsPlace() {
+        val valid = realtimeWhoop4()
+        val rest = valid.copyOfRange(maxOf(5, valid.indexOfLast { it == 0xAA.toByte() } + 1), valid.size)
+        fun marks(vararg pieces: ByteArray): String {
+            val r = Reassembler(DeviceFamily.WHOOP4)
+            return pieces.flatMap { r.feedTimed(it, elapsedMs = 1L) }.joinToString("") { if (it.bytes.isEmpty()) "-" else "F" }
+        }
+        assertEquals("FF", marks(valid + ByteArray(3) + valid))
+        assertEquals("F-F", marks(valid + rest + valid))
+        assertEquals("-F", marks(rest + valid))
+        assertEquals("F-", marks(valid + rest))
+        assertEquals("one mark for one gap", "F-F", marks(valid + rest + byteArrayOf(0xAA.toByte(), 0x04, 0, 0) + valid))
+        assertEquals("once, and not again with the next piece", "-F", marks(rest, valid))
+        assertEquals("a reader that asks for frames gets frames", 2, Reassembler(DeviceFamily.WHOOP4).feed(valid + rest + valid).size)
+    }
+
+    /** Half a frame waits for its rest. One whose rest was lost must not swallow the frame that comes next. */
+    @Test
+    fun reassembler_tellsOfHalfAFrameAndDropsOneWhoseRestIsLost() {
+        val valid = realtimeWhoop4()
+        val r = Reassembler(DeviceFamily.WHOOP4)
+        assertFalse(r.noteHalfFrame())
+        r.feed(valid.copyOfRange(0, 6))
+        assertTrue(r.noteHalfFrame())
+        assertArrayEquals("its rest comes late", valid, r.feed(valid.copyOfRange(6, valid.size)).single())
+        assertFalse(r.noteHalfFrame())
+        r.feed(valid.copyOfRange(0, 6))
+        assertTrue(r.noteHalfFrame())
+        assertTrue("nothing more came", r.noteHalfFrame())
+        assertFalse("so it is gone", r.noteHalfFrame())
+        assertArrayEquals(valid, r.feed(valid).single())
+    }
+
     @Test
     fun reassembler_fragmentedDeliveryIsUnchanged() {
         val valid = realtimeWhoop4()
@@ -354,7 +412,7 @@ class FrameIntegrityTest {
         assertNull(p.parsed["meta_type"])
         assertNull(p.parsed["unix"])
         assertNull(p.parsed["trim_cursor"])
-        assertEquals(HistoricalMeta.Other, classifyHistoricalMeta(p))
+        assertNull(HistoryMetadata.subtype(f, DeviceFamily.WHOOP5))
     }
 
     @Test
@@ -373,9 +431,9 @@ class FrameIntegrityTest {
         assertTrue("the frame itself is intact — only its FIELDS are out of bounds", p.ok)
         assertEquals("METADATA", p.typeName)
         assertNull("meta_type@10 sits in the CRC32 trailer and must not be decoded", p.parsed["meta_type"])
-        assertEquals(
+        assertFalse(
             "and so it cannot be classified as history completion",
-            HistoricalMeta.Other, classifyHistoricalMeta(p),
+            HistoryMetadata.isComplete(f, DeviceFamily.WHOOP5),
         )
     }
 
@@ -389,7 +447,7 @@ class FrameIntegrityTest {
         val p = Framing.parseFrame(f, DeviceFamily.WHOOP5)
         assertTrue(p.ok)
         assertTrue((p.parsed["meta_type"] as String).startsWith("HISTORY_COMPLETE"))
-        assertEquals(HistoricalMeta.Complete, classifyHistoricalMeta(p))
+        assertTrue(HistoryMetadata.isComplete(f, DeviceFamily.WHOOP5))
     }
 
     @Test
@@ -404,7 +462,7 @@ class FrameIntegrityTest {
         assertEquals(11, f.size)
         val p = Framing.parseFrame(f, DeviceFamily.WHOOP4)
         assertTrue(p.ok)
-        assertEquals(HistoricalMeta.Complete, classifyHistoricalMeta(p))
+        assertTrue(HistoryMetadata.isComplete(f, DeviceFamily.WHOOP4))
     }
 
     @Test
@@ -426,130 +484,7 @@ class FrameIntegrityTest {
 
     // MARK: - State-driving gates
 
-    @Test
-    fun historicalMetaClassifier_rejectsEveryForgedShape() {
-        val end = whoop4Frame(
-            byteArrayOf(PacketType.METADATA.rawValue.toByte(), 0, MetadataType.HISTORY_END.rawValue.toByte()) +
-                ByteArray(14),
-        )
-        val good = Framing.parseFrame(end, DeviceFamily.WHOOP4)
-        assertTrue(good.ok)
-        assertTrue("the honest frame still advances the trim cursor", classifyHistoricalMeta(good) is HistoricalMeta.End)
-
-        val headerBroken = Framing.parseFrame(breakHeaderChecksum(end, DeviceFamily.WHOOP4), DeviceFamily.WHOOP4)
-        val truncated = Framing.parseFrame(end.copyOf(end.size - 1), DeviceFamily.WHOOP4)
-        val trailing = Framing.parseFrame(end + byteArrayOf(0), DeviceFamily.WHOOP4)
-        for (p in listOf(headerBroken, truncated, trailing)) {
-            assertEquals(
-                "a forged HISTORY_END must not advance the trim cursor or trigger an ack",
-                HistoricalMeta.Other, classifyHistoricalMeta(p),
-            )
-        }
-    }
-
-    @Test
-    fun streamExtraction_skipsAFrameWithABrokenHeader() {
-        val good = Framing.parseFrame(realtimeWhoop4(hr = 61), DeviceFamily.WHOOP4)
-        val bad = Framing.parseFrame(
-            breakHeaderChecksum(realtimeWhoop4(hr = 61), DeviceFamily.WHOOP4), DeviceFamily.WHOOP4,
-        )
-        assertEquals(1, extractStreams(listOf(good), 0, 0).hr.size)
-        assertTrue("no row may be derived from a broken-header frame", extractStreams(listOf(bad), 0, 0).hr.isEmpty())
-    }
-
-    @Test
-    fun historicalExtraction_skipsAFrameWithABrokenHeader() {
-        val good = historicalWhoop4()
-        val bad = breakHeaderChecksum(good, DeviceFamily.WHOOP4)
-        val fromGood: StreamBatch = extractHistoricalStreams(listOf(good), 0, 0, DeviceFamily.WHOOP4)
-        val fromBad: StreamBatch = extractHistoricalStreams(listOf(bad), 0, 0, DeviceFamily.WHOOP4)
-        assertTrue("the honest record still banks rows", fromGood.hr.isNotEmpty())
-        assertTrue("a broken-header record banks none", fromBad.hr.isEmpty())
-        assertTrue(fromBad.gravity.isEmpty())
-    }
-
-    @Test
-    fun historicalExtraction_gatesTheRawPpgWaveformToo() {
-        // A 5/MG layout-v26 record: type@8, version@9, unix@15, 24 i16 samples at [27, 75).
-        // This branch reads the record DIRECTLY instead of going through the record decoder, so it
-        // needs the verdict applied ahead of the per-type work — otherwise a forged frame banks PPG
-        // rows through the one path that never asked.
-        val payload = ByteArray(70)
-        payload[0] = PacketType.HISTORICAL_DATA.rawValue.toByte()
-        payload[1] = 26
-        putU32LE(payload, 7, 1_780_916_150L)          // unix@15
-        for (i in 0 until 24) {                        // samples@27..75
-            payload[19 + i * 2] = ((i + 1) and 0xFF).toByte()
-            payload[20 + i * 2] = 0
-        }
-        val frame = whoop5Frame(payload)
-        assertTrue(Framing.frameCrcOk(frame, DeviceFamily.WHOOP5))
-
-        val fromGood = extractHistoricalStreams(listOf(frame), 0, 0, DeviceFamily.WHOOP5)
-        assertEquals("the honest v26 record still banks its waveform", 1, fromGood.ppgWaveform.size)
-
-        val forged = breakHeaderChecksum(frame, DeviceFamily.WHOOP5)
-        val fromForged = extractHistoricalStreams(listOf(forged), 0, 0, DeviceFamily.WHOOP5)
-        assertTrue("a forged v26 record banks nothing", fromForged.ppgWaveform.isEmpty())
-        assertTrue(fromForged.ppgHr.isEmpty())
-    }
-
     // MARK: - Evidence-preserving reader (D8): a rejected record is ARCHIVED, not dropped
-
-    @Test
-    fun rejectedRecordArchive_keepsATypeFortySevenFrameWithABrokenHeader() {
-        val good = historicalWhoop4()
-        val bad = breakHeaderChecksum(good, DeviceFamily.WHOOP4)
-
-        assertTrue(
-            "a decodable record is not archived — it became rows",
-            rejectedHistoricalRecords(listOf(good), DeviceFamily.WHOOP4).isEmpty(),
-        )
-        val archived = rejectedHistoricalRecords(listOf(bad), DeviceFamily.WHOOP4)
-        assertEquals("the tightened verdict ENLARGES the archived set, it never shrinks it", 1, archived.size)
-        assertArrayEquals("archived verbatim, header bytes and all", bad, archived[0])
-    }
-
-    /** A 5/MG layout-v26 (raw PPG) record: type@8, version@9, unix@15, 24 i16 samples at [27, 75). */
-    private fun historicalWhoop5V26(): ByteArray {
-        val payload = ByteArray(70)
-        payload[0] = PacketType.HISTORICAL_DATA.rawValue.toByte()
-        payload[1] = 26
-        putU32LE(payload, 7, 1_780_916_150L)
-        for (i in 0 until 24) {
-            payload[19 + i * 2] = ((i + 1) and 0xFF).toByte()
-            payload[20 + i * 2] = 0
-        }
-        return whoop5Frame(payload)
-    }
-
-    @Test
-    fun rejectedRecordArchive_keepsAV26RecordWithABrokenHeader() {
-        // The v26 skip exists BECAUSE the extraction banks such a record in its own waveform stream.
-        // Since the integrity gate a broken v26 record banks nothing there
-        // ([historicalExtraction_gatesTheRawPpgWaveformToo]), so skipping it on the version byte alone
-        // would leave it stored nowhere while its section is acked anyway.
-        val bad = breakHeaderChecksum(historicalWhoop5V26(), DeviceFamily.WHOOP5)
-        assertEquals(26, bad[9].toInt() and 0xFF)
-        val p = Framing.parseFrame(bad, DeviceFamily.WHOOP5)
-        assertEquals(FrameRejectReason.HEADER_CHECKSUM_MISMATCH, p.rejectReason)
-        assertEquals("precondition: the PAYLOAD CRC32 still verifies", true, p.crcOk)
-        val archived = rejectedHistoricalRecords(listOf(bad), DeviceFamily.WHOOP5)
-        assertEquals("a rejected v26 record reaches no stream, so its bytes are the only copy left", 1, archived.size)
-        assertArrayEquals("archived verbatim, header bytes and all", bad, archived[0])
-    }
-
-    @Test
-    fun rejectedRecordArchive_stillSkipsAnIntactV26Record() {
-        // The other direction: binding the skip to the verdict must not grow the archive by the
-        // NORMAL case — an intact v26 record is banked as a waveform and stays out.
-        val good = historicalWhoop5V26()
-        assertTrue("precondition: the record is intact", Framing.parseFrame(good, DeviceFamily.WHOOP5).ok)
-        assertTrue(
-            "the archive must not grow by the normal case",
-            rejectedHistoricalRecords(listOf(good), DeviceFamily.WHOOP5).isEmpty(),
-        )
-    }
 
     // MARK: - the BLE seam's gate on the GET_DATA_RANGE reply (task 2.15)
 
@@ -613,46 +548,6 @@ class FrameIntegrityTest {
         val other = dataRangeReply(1_750_000_000L, 1_780_000_000L)
         other[6] = CommandNumber.GET_BATTERY_LEVEL.rawValue.toByte()
         assertFalse(DataRange.acceptsReply(other, 6, CommandNumber.GET_DATA_RANGE.rawValue) { true })
-    }
-
-    @Test
-    fun rejectedRecordArchive_losesNothingItUsedToKeep() {
-        // Every real record fixture: still decodable, so still not archived — the archive grew only
-        // by frames that used to be silently dropped.
-        val frames = oracle().getJSONArray("frames")
-        for (i in 0 until frames.length()) {
-            val f = frames.getJSONObject(i)
-            val family = if (f.getString("family") == "whoop5") DeviceFamily.WHOOP5 else DeviceFamily.WHOOP4
-            val bytes = hexToBytes(f.getString("hex"))
-            assertTrue(
-                "${f.getString("name")} must still decode into rows",
-                rejectedHistoricalRecords(listOf(bytes), family).isEmpty(),
-            )
-        }
-    }
-
-    @Test
-    fun captureImport_archivesTheRecordItCanNoLongerDecode() {
-        // The capture-import path reaches the same evidence-preserving filter as the live offload, so
-        // a record the tightened verdict now refuses is archived there too rather than lost when a
-        // user replays a file. Archiving is a side effect of forward-decoding on this platform: the
-        // importer never asks a separate reader, it keeps whatever the decoder could not turn into
-        // rows.
-        val good = historicalWhoop4()
-        val bad = breakHeaderChecksum(good, DeviceFamily.WHOOP4)
-        val char = "61080003-8d6d-82b8-614a-1c8cb0f8dcc6"   // the WHOOP 4.0 notify characteristic
-        val json = listOf(good, bad).joinToString(prefix = "[", postfix = "]") { f ->
-            """{"hex":"${f.joinToString("") { "%02x".format(it) }}","char":"$char","ts_ms":0,"hr":0}"""
-        }
-
-        val decoded = CaptureImporter.decode(CaptureImporter.parse(json))
-        val rejects = decoded.rejects[DeviceFamily.WHOOP4].orEmpty()
-        assertEquals("the broken-header record is archived, not dropped", 1, rejects.size)
-        assertArrayEquals("archived verbatim", bad, rejects[0])
-        assertTrue(
-            "and the honest record still becomes rows",
-            decoded.batches[DeviceFamily.WHOOP4]!!.hr.isNotEmpty(),
-        )
     }
 
     // MARK: - The second verifying path: the ECG payload accessor
@@ -725,21 +620,6 @@ class FrameIntegrityTest {
             DeviceConfigReadProbe.ParseFailure.CRC,
             DeviceConfigReadProbe.parse(frame + byteArrayOf(0x00), DeviceFamily.WHOOP4, cmd).failure,
         )
-    }
-
-    @Test
-    fun rawOpticalDecoder_stillAcceptsItsRealRecord() {
-        val stream = javaClass.classLoader!!.getResourceAsStream("r20_optical_oracle.json")
-        assertNotNull("r20_optical_oracle.json missing from test classpath", stream)
-        val records = JSONObject(stream!!.bufferedReader().use { it.readText() }).getJSONArray("records")
-        for (i in 0 until records.length()) {
-            val bytes = hexToBytes(records.getJSONObject(i).getString("hex"))
-            assertTrue(
-                "the real 2,140-byte v20 record must keep a positive verdict",
-                Framing.frameCrcOk(bytes, DeviceFamily.WHOOP5),
-            )
-            assertNotNull("and must still decode", Whoop5RawOptical.decode(bytes))
-        }
     }
 
     // MARK: - Regression: no real recorded frame is rejected by the new bounds

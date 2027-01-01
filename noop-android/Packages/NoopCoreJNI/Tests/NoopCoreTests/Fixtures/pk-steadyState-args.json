@@ -1,0 +1,9 @@
+{
+  "compoundId": "semaglutide",
+  "doseCanonical": 0.25,
+  "bioavailability": 0.89,
+  "halfLifeHours": 165.0,
+  "timeToPeakHours": 36.0,
+  "intervalHours": 168.0,
+  "currentCentralCanonical": 0.3
+}

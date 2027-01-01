@@ -10,7 +10,7 @@ import org.junit.Test
  * TOGGLE_REALTIME_HR should clear the realtime latch so the keep-alive re-arms live R-R (→ HRV / Autonomic).
  * A 5/MG whose toggle lost a write race would otherwise stream plain HR forever while HRV stayed dark.
  *
- * Pins the pure decision [WhoopBleClient.shouldReArmRealtimeAfterDrop] — the full drop→re-arm behaviour
+ * Pins the pure decision [shouldReArmRealtimeAfterDrop] — the full drop→re-arm behaviour
  * needs a live GATT stack the unit harness can't fake (no Robolectric; see GattCrashSafetyTest's INFRA NOTE),
  * so, matching that file's pattern, this pins the predicate the drop path is built on.
  */
@@ -18,7 +18,7 @@ class RealtimeReArmOnDropTest {
 
     @Test
     fun `dropped realtime toggle re-arms`() {
-        assertTrue(WhoopBleClient.shouldReArmRealtimeAfterDrop(CommandNumber.TOGGLE_REALTIME_HR))
+        assertTrue(shouldReArmRealtimeAfterDrop(CommandNumber.TOGGLE_REALTIME_HR))
     }
 
     @Test
@@ -32,12 +32,12 @@ class RealtimeReArmOnDropTest {
             CommandNumber.SET_ALARM_TIME,
             CommandNumber.GET_BATTERY_LEVEL,
         )) {
-            assertFalse("$cmd must not re-arm realtime", WhoopBleClient.shouldReArmRealtimeAfterDrop(cmd))
+            assertFalse("$cmd must not re-arm realtime", shouldReArmRealtimeAfterDrop(cmd))
         }
     }
 
     @Test
     fun `an untagged (null-command) dropped frame does not re-arm`() {
-        assertFalse(WhoopBleClient.shouldReArmRealtimeAfterDrop(null))
+        assertFalse(shouldReArmRealtimeAfterDrop(null))
     }
 }

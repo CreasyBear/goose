@@ -31,6 +31,38 @@ import source_guard as sg
 
 
 class SourceGuardFixturesTest(unittest.TestCase):
+    def test_app_view_model_siblings_are_scanned_as_ui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kotlin = root / "com" / "noop"
+            ui = kotlin / "ui"
+            ui.mkdir(parents=True)
+            (kotlin / "data").mkdir()
+            (kotlin / "data" / "WhoopRepository.kt").write_text("package com.noop.data\n")
+            (ui / "AppViewModel.kt").write_text("package com.noop.ui\nclass AppViewModel\n")
+            (ui / "AppViewModelSleepEdit.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CoreRead\n"
+                "internal fun AppViewModel.loadSleep() { CoreRead.nights(0L, 100L) }\n"
+            )
+            (ui / "AppViewModelWorkouts.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CoreRead\n"
+                "import kotlinx.coroutines.Dispatchers\n"
+                "import kotlinx.coroutines.withContext\n"
+                "internal suspend fun AppViewModel.loadWorkouts() {\n"
+                "    withContext(Dispatchers.IO) { CoreRead.nights(0L, 100L) }\n"
+                "}\n"
+            )
+
+            report = sg.scan_p07_targets(kotlin, repo_root=root)
+            self.assertEqual(report["status"], "FAIL")
+            self.assertIn("com/noop/ui/AppViewModelWorkouts.kt", report["scanned_files"])
+            violations = report["blocking_db_violations"]
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0]["file"], "com/noop/ui/AppViewModelSleepEdit.kt")
+            self.assertEqual(violations[0]["sink"], "CoreRead.nights")
+
     def test_negative_core_read_in_remember_fails(self) -> None:
         src = """
         import androidx.compose.runtime.*
@@ -246,7 +278,7 @@ class SourceGuardFixturesTest(unittest.TestCase):
 
     def test_p07_scans_strain_twin_and_device_ui(self) -> None:
         report = sg.scan_repository_targets()
-        for pkg in ("/ui/goose/", "/ui/strain/", "/ui/twin/", "/ui/device/"):
+        for pkg in ("/ui/strain/", "/ui/twin/", "/ui/device/"):
             self.assertTrue(any(pkg in path for path in report["scanned_files"]), pkg)
         self.assertEqual(report["blocking_db_violation_count"], 0, report["blocking_db_violations"])
 
@@ -1187,6 +1219,647 @@ class Round9LayerBoundaryGuardTest(unittest.TestCase):
             / "noop-android/android/ble-link/src/main/java/com/noop/ble/link/LinkHandshake.kt"
         )
         self.assertFalse(handshake_path.exists())
+
+
+
+class R602aGooseOpMainThreadGuardTest(unittest.TestCase):
+    """R6 §2.4: `goose.*` snapshot ops never run on main; the bench op never ships in production sources."""
+
+    def _codes(self, src: str, **kw: object) -> list:
+        return [v.code for v in sg.p07.analyze_goose_ops(src, "app/src/main/java/com/noop/ui/goose/X.kt", **kw)]
+
+    def test_negative_goose_op_in_composable_fails(self) -> None:
+        src = """
+        import com.noop.core.CoreRuntime
+        @Composable
+        fun Today() {
+            val json = CoreRuntime.call("goose.today", "{}")
+            Text(json ?: "")
+        }
+        """
+        self.assertEqual(self._codes(src), ["GOOSE_OP_ON_MAIN"])
+
+    def test_negative_goose_op_in_remember_and_with_context_main_fails(self) -> None:
+        src = """
+        import com.noop.core.CoreRuntime as CR
+        @Composable
+        fun Doses() { val s = remember { CR.call("goose.substances", "{}") } }
+        class VM {
+            suspend fun load() = withContext(Dispatchers.Main) { SwiftCore.call("goose.doseDetail", "{}") }
+            fun refresh() { viewModelScope.launch(Dispatchers.Main.immediate) { CoreRuntime.call("goose.trends", "{}") } }
+        }
+        """
+        self.assertEqual(self._codes(src), ["GOOSE_OP_ON_MAIN"] * 3)
+
+    def test_negative_helper_holding_goose_op_called_from_composable_fails(self) -> None:
+        helper = sg.kl.lex_kotlin('fun loadFood(day: String) = CoreRuntime.call("goose.food", day)\n')
+        self.assertEqual(sg.p07.goose_op_helpers(helper), {"loadFood"})
+        src = """
+        @Composable
+        fun Food(day: String) { val rows = loadFood(day) }
+        """
+        self.assertEqual(self._codes(src, helpers={"loadFood"}), ["TRANSITIVE_GOOSE_OP_ON_MAIN"])
+
+    def test_negative_bench_op_in_production_fails(self) -> None:
+        src = """
+        suspend fun bench() = withContext(Dispatchers.IO) { CoreRuntime.call("goose.benchSnapshot", "{}") }
+        """
+        self.assertEqual(self._codes(src), ["GOOSE_BENCH_OP_IN_PRODUCTION"])
+        self.assertEqual(self._codes(src, production=False), [])
+
+    def test_positive_goose_op_off_main_passes(self) -> None:
+        src = """
+        import com.noop.core.CoreRuntime
+        @Composable
+        fun Today(vm: VM) {
+            LaunchedEffect(Unit) { val s = withContext(Dispatchers.IO) { CoreRuntime.call("goose.today", "{}") } }
+            val trends by produceState(initialValue = "") {
+                value = withContext(Dispatchers.Default) { CoreRuntime.call("goose.trends", "{}") ?: "" }
+            }
+            val other = remember { CoreRuntime.call("read.sleepEpochs", "{}") }  // not a goose op: P07's own scan
+        }
+        class VM {
+            fun refresh() { ioScope.launch { CoreRuntime.call("goose.substances", "{}") } }
+            suspend fun detail() = withContext(Dispatchers.IO) { CoreRuntime.call("goose.doseDetail", "{}") }
+            fun worker() = Thread { CoreRuntime.call("goose.food", "{}") }
+        }
+        """
+        self.assertEqual(self._codes(src), [])
+
+    def test_scan_covers_every_module_main_and_skips_android_test(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main = root / "biohack-core/src/main/java/com/noop/x"
+            test = root / "app/src/androidTest/java/com/noop/core"
+            main.mkdir(parents=True)
+            test.mkdir(parents=True)
+            (main / "Leak.kt").write_text(
+                '@Composable\nfun Leak() { CoreRuntime.call("goose.today", "{}") }\n', encoding="utf-8")
+            (test / "Bench.kt").write_text(
+                'fun bench() = CoreRuntime.call("goose.benchSnapshot", "{}")\n', encoding="utf-8")
+            files, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual(files, ["biohack-core/src/main/java/com/noop/x/Leak.kt"])
+            self.assertEqual([v.code for v in violations], ["GOOSE_OP_ON_MAIN"])
+
+    def test_live_repository_has_no_goose_op_on_main_and_bench_only_in_android_test(self) -> None:
+        report = sg.scan_repository_targets()
+        self.assertEqual(report["status"], "PASS")
+        self.assertFalse(any("GOOSE" in v["code"] for v in report["blocking_db_violations"]))
+        bench = (sg.REPO_ROOT / "noop-android/android/app/src/androidTest/java/com/noop/core"
+                 / "GooseSnapshotLatencyBenchTest.kt")
+        self.assertTrue(bench.is_file())
+        self.assertIn('"goose.benchSnapshot"', bench.read_text(encoding="utf-8"))
+
+class R602bGooseOpIndirectionGuardTest(unittest.TestCase):
+    """D42-1 (review F-1): the `goose.*` guard follows the core façade idiom, op constants, suspend helpers and helper
+    chains, and still passes helpers that only ever run inside an IO/Default boundary."""
+
+    LABEL = "app/src/main/java/com/noop/ui/goose/X.kt"
+
+    def _codes(self, src: str, **kw: object) -> list:
+        return [v.code for v in sg.p07.analyze_goose_ops(src, self.LABEL, **kw)]
+
+    def test_negative_same_file_call_wrapper_fails(self) -> None:
+        src = """
+        object CoreGoose {
+            private fun call(op: String, args: String): String? = CoreRuntime.call(op, args)
+            fun today(): String? = call("goose.todayCore", "{}")
+        }
+        @Composable
+        fun Today() {
+            val a = CoreGoose.today()
+            val b = call("goose.trends", "{}")
+        }
+        """
+        self.assertEqual(self._codes(src), ["TRANSITIVE_GOOSE_OP_ON_MAIN", "GOOSE_OP_ON_MAIN"])
+
+    def test_negative_wrapper_probe_across_files_fails_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            core = root / "ble-native/src/main/java/com/noop/core"
+            ui = root / "app/src/main/java/com/noop/ui/biohack"
+            core.mkdir(parents=True)
+            ui.mkdir(parents=True)
+            (core / "CoreGooseProbe.kt").write_text(
+                "object CoreGooseProbe {\n"
+                "    private fun call(op: String, args: String) = SwiftCore.call(op, args)\n"
+                '    fun today() = call("goose.todayCore", "{}")\n'
+                "}\n", encoding="utf-8")
+            (ui / "Screen.kt").write_text(
+                "@Composable\nfun Screen() { val json = CoreGooseProbe.today() }\n", encoding="utf-8")
+            files, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertIn("app/src/main/java/com/noop/ui/biohack/Screen.kt", files)
+            self.assertEqual([(v.code, Path(v.file).name) for v in violations],
+                             [("TRANSITIVE_GOOSE_OP_ON_MAIN", "Screen.kt")])
+
+    def test_negative_const_op_through_owner_and_wrapper_fails(self) -> None:
+        src = """
+        private const val OP_TODAY = "goose.todayCore"
+        object GooseOps { const val TRENDS: String = "goose.trends" }
+        private fun call(op: String, args: String) = CoreRuntime.call(op, args)
+        @Composable
+        fun Today() {
+            val a = CoreRuntime.call(OP_TODAY, "{}")
+            val b = SwiftCore.call(GooseOps.TRENDS, "{}")
+            val c = call(OP_TODAY, "{}")
+        }
+        """
+        self.assertEqual(self._codes(src), ["GOOSE_OP_ON_MAIN"] * 3)
+        self.assertEqual(sg.p07.goose_op_constants(sg.kl.lex_kotlin(src)),
+                         {"OP_TODAY": "goose.todayCore", "TRENDS": "goose.trends"})
+
+    def test_negative_const_defined_in_another_file_fails_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pkg = root / "app/src/main/java/com/noop/ui/goose"
+            pkg.mkdir(parents=True)
+            (pkg / "GooseOps.kt").write_text('object GooseOps { const val FOOD = "goose.foodDay" }\n', encoding="utf-8")
+            (pkg / "Food.kt").write_text(
+                '@Composable\nfun Food() { val s = CoreRuntime.call(GooseOps.FOOD, "{}") }\n', encoding="utf-8")
+            _, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual([(v.code, Path(v.file).name) for v in violations], [("GOOSE_OP_ON_MAIN", "Food.kt")])
+
+    def test_negative_suspend_helper_without_dispatcher_from_launched_effect_fails(self) -> None:
+        src = """
+        suspend fun loadToday(): String? = CoreRuntime.call("goose.todayCore", "{}")
+        @Composable
+        fun Today() {
+            LaunchedEffect(Unit) { val s = loadToday() }
+        }
+        class VM { fun refresh() { viewModelScope.launch(Dispatchers.Main) { loadToday() } } }
+        @Composable
+        fun Direct() { val s = remember { loadToday() } }
+        """
+        self.assertEqual(sg.p07.goose_op_helpers(sg.kl.lex_kotlin(src)), {"loadToday"})
+        self.assertEqual(self._codes(src), ["TRANSITIVE_GOOSE_OP_ON_MAIN"] * 3)
+
+    def test_negative_two_level_helper_chain_fails(self) -> None:
+        src = """
+        fun fetchSnapshot(day: String) = CoreRuntime.call("goose.substancesCore", day)
+        fun buildScreen(day: String) = parse(fetchSnapshot(day))
+        @Composable
+        fun Substances(day: String) { val model = buildScreen(day) }
+        """
+        unit = sg.kl.lex_kotlin(src)
+        self.assertEqual(sg.p07.goose_op_helpers(unit), {"fetchSnapshot"})
+        self.assertEqual(sg.p07.goose_op_helpers(unit, {"fetchSnapshot"}), {"fetchSnapshot", "buildScreen"})
+        self.assertEqual(self._codes(src), ["TRANSITIVE_GOOSE_OP_ON_MAIN"])
+
+    def test_negative_two_level_chain_across_files_fails_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            core = root / "ble-native/src/main/java/com/noop/core"
+            ui = root / "app/src/main/java/com/noop/ui/trends"
+            core.mkdir(parents=True)
+            ui.mkdir(parents=True)
+            (core / "CoreGoose.kt").write_text('fun trendsJson() = CoreRuntime.call("goose.trends", "{}")\n',
+                                               encoding="utf-8")
+            (ui / "TrendsModel.kt").write_text("fun trendsModel() = decode(trendsJson())\n", encoding="utf-8")
+            (ui / "TrendsScreen.kt").write_text("@Composable\nfun Trends() { val m = trendsModel() }\n",
+                                                encoding="utf-8")
+            _, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual([(v.code, Path(v.file).name) for v in violations],
+                             [("TRANSITIVE_GOOSE_OP_ON_MAIN", "TrendsScreen.kt")])
+
+    def test_positive_helpers_only_inside_worker_boundaries_pass(self) -> None:
+        src = """
+        private const val OP_TODAY = "goose.todayCore"
+        private fun call(op: String, args: String) = CoreRuntime.call(op, args)
+        fun loadToday() = call(OP_TODAY, "{}")
+        fun loadTrends() = CoreRuntime.call("goose.trends", "{}")
+        fun twoLevel() = loadTrends()
+        suspend fun safeFood() = withContext(Dispatchers.IO) { CoreRuntime.call("goose.foodDay", "{}") }
+        private suspend fun safeCall(op: String) = withContext(Dispatchers.Default) { SwiftCore.call(op, "{}") }
+        @Composable
+        fun Today() {
+            LaunchedEffect(Unit) {
+                val a = withContext(Dispatchers.IO) { loadToday() }
+                val b = withContext(Dispatchers.Default) { twoLevel() }
+                val c = safeFood()
+                val d = safeCall("goose.doseDetailCore")
+            }
+            val e by produceState(initialValue = "") { value = withContext(Dispatchers.IO) { loadTrends() ?: "" } }
+        }
+        class VM { fun refresh() { ioScope.launch { loadToday(); twoLevel() } } }
+        """
+        unit = sg.kl.lex_kotlin(src)
+        self.assertEqual(sg.p07.goose_op_helpers(unit), {"loadToday", "loadTrends"})
+        self.assertEqual(self._codes(src), [])
+
+
+class SprawlGuardTest(unittest.TestCase):
+    def scan(self, rel: Path, text: str) -> list[tuple[str, str, int]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / rel
+            path.parent.mkdir(parents=True)
+            path.write_text(text, encoding="utf-8")
+            kotlin_root = root / sg.KOTLIN_ROOT.relative_to(sg.REPO_ROOT)
+            return [(v.code, v.file, v.line) for v in sg._check_sprawl(root, kotlin_root, sg.KotlinFileCache())]
+
+    def test_retired_fallback_analytics_cannot_return(self) -> None:
+        analytics = sg.KOTLIN_ROOT.relative_to(sg.REPO_ROOT) / "analytics"
+        for name in ("AnalyticsEngine.kt", "IntelligenceEngine.kt", "SleepStager.kt", "SleepStagerV2.kt", "NightlyVitals.kt"):
+            with self.subTest(file=name):
+                rel = analytics / name
+                self.assertEqual(self.scan(rel, "package com.noop.analytics\n"),
+                                 [("SPRAWL_LINE_LIMIT", rel.as_posix(), 1)])
+
+    def test_core_sql_cannot_add_one_line(self) -> None:
+        rel = sg._CORE_SQL
+        body = (sg.REPO_ROOT / rel).read_text(encoding="utf-8")
+        self.assertEqual(self.scan(rel, body), [])
+        self.assertEqual(self.scan(rel, body + "\n"),
+                         [("SPRAWL_LINE_LIMIT", rel.as_posix(), sg._CORE_SQL_LINE_CEILING + 1)])
+        self.assertEqual(self.scan(rel, body.replace("\n\n", "\n", 1)), [])
+
+    def test_core_sql_cannot_trade_a_line_for_stream_write_opcode(self) -> None:
+        rel = sg._CORE_SQL
+        body = (sg.REPO_ROOT / rel).read_text(encoding="utf-8")
+        body = body.replace("\n\n", '\nlet op = "streamWrite"\n', 1)
+        line = next(i for i, text in enumerate(body.splitlines(), 1) if 'let op = "streamWrite"' in text)
+        self.assertEqual(self.scan(rel, body), [("CORE_SQL_BYPASS", rel.as_posix(), line)])
+
+    def test_core_dao_cannot_restore_raw_hr_or_rr_inserts(self) -> None:
+        rel = sg.KOTLIN_ROOT.relative_to(sg.REPO_ROOT) / "data" / "CoreWhoopDao.kt"
+        for sql in ("INSERT INTO hrSample", "insert or ignore into `hrSampleAlt`",
+                    "INSERT INTO main.[rrInterval]", "REPLACE INTO rrInterval"):
+            with self.subTest(sql=sql):
+                self.assertEqual(self.scan(rel, f'val sql = """{sql} VALUES (?)"""\n'),
+                                 [("CORE_SQL_BYPASS", rel.as_posix(), 1)])
+        self.assertEqual(self.scan(rel, '// INSERT INTO hrSample\nval sql = "SELECT * FROM hrSample"\n'), [])
+
+
+class P1E2RecoveryReadAndPurePkCounterexampleTest(unittest.TestCase):
+    def test_recovery_read_of_protects_io_lambda_while_unprotected_direct_calls_fail(self) -> None:
+        protected_src = """
+        import com.noop.core.CoreRead
+        import com.noop.ui.recovery.RecoveryRead
+
+        @Composable
+        fun Sessions(ctx: Any, day: String, metric: Any) {
+            LaunchedEffect(day) {
+                val ok = RecoveryRead.of {
+                    CoreRead.open(ctx)
+                    val row = CoreRead.day(day)
+                    val pts = CoreRead.series(metric, "2026-09-01", day)
+                    row to pts
+                }
+            }
+        }
+        """
+        self.assertEqual(sg.analyze_kotlin_source(protected_src, "SessionsScreen.kt", assume_ui_file=True), [])
+
+        unprotected_src = """
+        import com.noop.core.CoreRead
+        import com.noop.ui.recovery.RecoveryRead
+        import kotlinx.coroutines.Dispatchers
+        import kotlinx.coroutines.withContext
+
+        @Composable
+        fun BadSessions(ctx: Any, day: String, metric: Any) {
+            LaunchedEffect(day) {
+                val ok = RecoveryRead.of { CoreRead.day(day) }
+                CoreRead.open(ctx)
+                val leakedDay = CoreRead.day(day)
+                val leakedSeries = CoreRead.series(metric, "2026-09-01", day)
+                val mainFlip = RecoveryRead.of {
+                    withContext(Dispatchers.Main) { CoreRead.day(day) }
+                }
+            }
+        }
+        """
+        v = sg.analyze_kotlin_source(unprotected_src, "BadSessionsScreen.kt", assume_ui_file=True)
+        self.assertEqual(
+            [(x.code, x.sink) for x in v],
+            [
+                ("MAIN_THREAD_BLOCKING_SINK", "CoreRead.open"),
+                ("MAIN_THREAD_BLOCKING_SINK", "CoreRead.day"),
+                ("MAIN_THREAD_BLOCKING_SINK", "CoreRead.series"),
+                ("MAIN_THREAD_BLOCKING_SINK", "CoreRead.day"),
+            ],
+        )
+
+    def test_strain_and_workout_read_helpers_pass_inside_recovery_read_of_and_fail_outside(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kotlin = root / "com" / "noop"
+            (kotlin / "data").mkdir(parents=True)
+            (kotlin / "data" / "WhoopRepository.kt").write_text("package com.noop.data\n", encoding="utf-8")
+            (kotlin / "NoopApplication.kt").write_text("package com.noop\nclass NoopApplication\n", encoding="utf-8")
+            ui_strain = kotlin / "ui" / "strain"
+            ui_strain.mkdir(parents=True)
+            (kotlin / "ui" / "MainActivity.kt").write_text("package com.noop.ui\nclass MainActivity\n", encoding="utf-8")
+            (kotlin / "ui" / "AppViewModel.kt").write_text("package com.noop.ui\nclass AppViewModel\n", encoding="utf-8")
+            (kotlin / "ui" / "AutomationsScreen.kt").write_text("package com.noop.ui\n", encoding="utf-8")
+
+            (ui_strain / "StrainDayData.kt").write_text(
+                "package com.noop.ui.strain\n"
+                "import com.noop.core.CoreRead\n"
+                "internal data class StrainDay(val d: String) {\n"
+                "    companion object {\n"
+                "        suspend fun read(ctx: Any, d: String): StrainDay {\n"
+                "            CoreRead.open(ctx)\n"
+                "            CoreRead.day(d)\n"
+                "            CoreRead.series(d, d, d)\n"
+                "            return StrainDay(d)\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ui_strain / "WorkoutDetailLoad.kt").write_text(
+                "package com.noop.ui.strain\n"
+                "import com.noop.core.CoreRead\n"
+                "internal data class WorkoutRead(val d: String) {\n"
+                "    companion object {\n"
+                "        suspend fun read(ctx: Any, d: String): WorkoutRead {\n"
+                "            CoreRead.open(ctx)\n"
+                "            CoreRead.day(d)\n"
+                "            return WorkoutRead(d)\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ui_strain / "ProtectedScreens.kt").write_text(
+                "package com.noop.ui.strain\n"
+                "import com.noop.ui.recovery.RecoveryRead\n"
+                "@Composable\n"
+                "fun ProtectedScreens(ctx: Any, d: String) {\n"
+                "    LaunchedEffect(d) {\n"
+                "        val a = RecoveryRead.of { StrainDay.read(ctx, d) }\n"
+                "        val b = RecoveryRead.of { WorkoutRead.read(ctx, d) }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            ok_report = sg.scan_p07_targets(kotlin, repo_root=root, android_root=root)
+            self.assertEqual(ok_report["status"], "PASS", ok_report["blocking_db_violations"])
+            self.assertEqual(ok_report["blocking_db_violation_count"], 0)
+
+            # Unprotected counterexample: calling StrainDay.read / WorkoutRead.read outside RecoveryRead.of MUST fail
+            (ui_strain / "UnprotectedCaller.kt").write_text(
+                "package com.noop.ui.strain\n"
+                "@Composable\n"
+                "fun UnprotectedCaller(ctx: Any, d: String) {\n"
+                "    LaunchedEffect(d) {\n"
+                "        val bad1 = StrainDay.read(ctx, d)\n"
+                "        val bad2 = WorkoutRead.read(ctx, d)\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_report = sg.scan_p07_targets(kotlin, repo_root=root, android_root=root)
+            self.assertEqual(bad_report["status"], "FAIL")
+            self.assertEqual(
+                [(v["code"], v["sink"]) for v in bad_report["blocking_db_violations"]],
+                [
+                    ("TRANSITIVE_MAIN_THREAD_BLOCKING_SINK", "StrainDay.read"),
+                    ("TRANSITIVE_MAIN_THREAD_BLOCKING_SINK", "WorkoutRead.read"),
+                ],
+            )
+
+    def test_call_pure_local_pk_consts_override_global_biohack_consts_and_isolate_helper_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            native_dir = root / "ble-native/src/main/java/com/noop/core"
+            app_core = root / "app/src/main/java/com/noop/core"
+            app_ui = root / "app/src/main/java/com/noop/ui"
+            native_dir.mkdir(parents=True)
+            app_core.mkdir(parents=True)
+            app_ui.mkdir(parents=True)
+
+            (native_dir / "CoreRuntime.kt").write_text(
+                "package com.noop.core\n"
+                "object BiohackAdmission {\n"
+                "    fun validate(op: String) = Unit\n"
+                "}\n"
+                "object CoreRuntime {\n"
+                "    fun call(op: String, args: String): String? { BiohackAdmission.validate(op); return null }\n"
+                '    fun callPure(op: String, json: String): String = "{}"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (app_core / "CoreBiohack.kt").write_text(
+                "package com.noop.core\n"
+                "object CoreBiohack {\n"
+                '    const val CAFFEINE_AT_BEDTIME = "biohack.caffeineAtBedtime"\n'
+                '    fun journalHasEntries(p: String) = CoreRuntime.call("biohack.journalHasEntries", p)\n'
+                "}\n"
+                "object DoseArchive {\n"
+                "    fun validate(p: String) = CoreBiohack.journalHasEntries(p)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (app_core / "CorePk.kt").write_text(
+                "package com.noop.core\n"
+                "object CorePk {\n"
+                '    const val CAFFEINE_AT_BEDTIME = "pk.caffeineAtBedtime"\n'
+                "    private fun ask(op: String, args: String) = CoreRuntime.callPure(op, args)\n"
+                '    fun caffeineAtBedtime() = ask(CAFFEINE_AT_BEDTIME, "{}")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (app_ui / "GoodScreen.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CorePk\n"
+                "@Composable\n"
+                "fun GoodScreen() { val c = CorePk.caffeineAtBedtime() }\n",
+                encoding="utf-8",
+            )
+
+            _, ok_violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual(ok_violations, [])
+
+            (app_ui / "BadScreen.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CoreRuntime\n"
+                "import com.noop.core.DoseArchive\n"
+                "@Composable\n"
+                "fun BadScreen() {\n"
+                '    val a = DoseArchive.validate("x")\n'
+                '    val b = CoreRuntime.callPure("biohack.caffeineAtBedtime", "{}")\n'
+                '    val c = CoreRuntime.call("pk.curve", "{}")\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            _, bad_violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual(
+                [(v.code, Path(v.file).name) for v in bad_violations],
+                [
+                    ("TRANSITIVE_GOOSE_OP_ON_MAIN", "BadScreen.kt"),
+                    ("NON_PURE_OP_IN_CALL_PURE", "BadScreen.kt"),
+                    ("PK_OP_VIA_BLOCKING_CALL_ON_MAIN", "BadScreen.kt"),
+                ],
+            )
+
+
+class P1E21ExpressionBodyFunScopeTest(unittest.TestCase):
+    """P1-E2.1 D-K21-E2: Local expression-body `fun` scope termination and local helper Main-thread detection."""
+
+    def test_protected_io_with_multiline_chained_local_expression_fun_passes(self) -> None:
+        # (a) Positive: `withContext(Dispatchers.IO)` wrapping a multiline chained `fun encode() = ...`
+        # (including `.put(...)`, `?.let { ... }`, `.apply { ... }`, and a nested IO-only local helper)
+        # followed by `timed(LEVEL_CHOICE, { encode() }, { CoreRuntime.call(LEVEL_CHOICE, it) })` -> 0 violations.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_core = root / "app/src/main/java/com/noop/core"
+            app_ui = root / "app/src/main/java/com/noop/ui"
+            app_core.mkdir(parents=True)
+            app_ui.mkdir(parents=True)
+
+            (app_core / "CoreBiohack.kt").write_text(
+                "package com.noop.core\n"
+                "import kotlinx.coroutines.Dispatchers\n"
+                "import kotlinx.coroutines.withContext\n"
+                "import org.json.JSONObject\n"
+                "object CoreBiohack {\n"
+                '    const val LEVEL_CHOICE = "biohack.levelChoice"\n'
+                "    private inline fun <T> timed(op: String, enc: () -> JSONObject, call: (String) -> String?, dec: (String?) -> T): T =\n"
+                "        dec(call(enc().toString()))\n"
+                "    suspend fun levelChoice(moment: Long?, figure: String?): String = withContext(Dispatchers.IO) {\n"
+                "        fun encode() = JSONObject()\n"
+                '            .put("a", 1)\n'
+                "            ?.let { it }\n"
+                '            .apply { moment?.let { put("momentEpochSec", it) }; figure?.let { put("figureCompoundId", it) } }\n'
+                "        fun ioOnlyWarmup() = CoreRuntime.call(LEVEL_CHOICE, \"{}\")\n"
+                "        ioOnlyWarmup()\n"
+                "        timed(LEVEL_CHOICE, { encode() }, { CoreRuntime.call(LEVEL_CHOICE, it) }) { o ->\n"
+                "            fun ids(key: String) = o.orEmpty()\n"
+                '            ids("drawn")\n'
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (app_ui / "TodayScreen.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CoreBiohack\n"
+                "@Composable\n"
+                "fun TodayScreen() {\n"
+                "    LaunchedEffect(Unit) {\n"
+                '        val c = CoreBiohack.levelChoice(100L, "caffeine")\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            _, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual(violations, [])
+
+    def test_unprotected_helper_with_local_expression_fun_fails_on_main(self) -> None:
+        # (b) Negative 1: Same helper structure WITHOUT `withContext(Dispatchers.IO)` -> FAIL!
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            app_core = root / "app/src/main/java/com/noop/core"
+            app_ui = root / "app/src/main/java/com/noop/ui"
+            app_core.mkdir(parents=True)
+            app_ui.mkdir(parents=True)
+
+            (app_core / "CoreBiohack.kt").write_text(
+                "package com.noop.core\n"
+                "import org.json.JSONObject\n"
+                "object CoreBiohack {\n"
+                '    const val LEVEL_CHOICE = "biohack.levelChoice"\n'
+                "    private inline fun <T> timed(op: String, enc: () -> JSONObject, call: (String) -> String?, dec: (String?) -> T): T =\n"
+                "        dec(call(enc().toString()))\n"
+                "    suspend fun levelChoiceUnprotected(moment: Long?): String {\n"
+                "        fun encode() = JSONObject()\n"
+                '            .put("a", 1)\n'
+                '            .apply { moment?.let { put("momentEpochSec", it) } }\n'
+                "        return timed(LEVEL_CHOICE, { encode() }, { CoreRuntime.call(LEVEL_CHOICE, it) }) { it.orEmpty() }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (app_ui / "BadScreen.kt").write_text(
+                "package com.noop.ui\n"
+                "import com.noop.core.CoreBiohack\n"
+                "@Composable\n"
+                "fun BadScreen() {\n"
+                "    LaunchedEffect(Unit) {\n"
+                "        CoreBiohack.levelChoiceUnprotected(100L)\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            _, violations = sg.p07.scan_goose_ops(root, repo_root=root)
+            self.assertEqual(
+                [(v.code, v.sink, Path(v.file).name, v.line) for v in violations],
+                [("TRANSITIVE_GOOSE_OP_ON_MAIN", "levelChoiceUnprotected()", "BadScreen.kt", 6)],
+            )
+
+    def test_sink_after_with_context_io_block_ends_fails(self) -> None:
+        # (c) Negative 2: Sink placed AFTER `withContext(Dispatchers.IO) { fun encode() = ... }` closes -> FAIL at post-IO sink!
+        src = (
+            "package com.noop.ui\n"
+            "import kotlinx.coroutines.Dispatchers\n"
+            "import kotlinx.coroutines.withContext\n"
+            "import org.json.JSONObject\n"
+            'private const val OP = "biohack.levelChoice"\n'
+            "@Composable\n"
+            "fun PostIoSinkScreen() {\n"
+            "    LaunchedEffect(Unit) {\n"
+            "        withContext(Dispatchers.IO) {\n"
+            '            fun encode() = JSONObject().put("a", 1)\n'
+            "            CoreRuntime.call(OP, encode().toString())\n"
+            "        }\n"
+            '        CoreRuntime.call(OP, "{}")\n'
+            "    }\n"
+            "}\n"
+        )
+        violations = sg.p07.analyze_goose_ops(src, "app/src/main/java/com/noop/ui/PostIoSinkScreen.kt")
+        self.assertEqual(
+            [(v.code, v.sink, v.line) for v in violations],
+            [('BIOHACK_OP_ON_MAIN', 'CoreRuntime.call("biohack.levelChoice")', 13)],
+        )
+
+    def test_local_helper_invoked_on_main_and_post_io_sink_both_reported(self) -> None:
+        # (d) Negative 3: `@Composable fun Bad() { fun local() = CoreRuntime.call(OP, "{}"); local() }`
+        # combined with a post-IO sink (Negative 2) and an IO-protected local helper -> BOTH offending Main sites reported!
+        standalone_semicolon = (
+            "package com.noop.ui\n"
+            'private const val OP = "goose.todayCore"\n'
+            "@Composable\n"
+            'fun Bad() { fun local() = CoreRuntime.call(OP, "{}"); local() }\n'
+        )
+        semi_violations = sg.p07.analyze_goose_ops(standalone_semicolon, "app/src/main/java/com/noop/ui/Bad.kt")
+        self.assertEqual(
+            [(v.code, v.sink, v.line, v.context) for v in semi_violations],
+            [("TRANSITIVE_GOOSE_OP_ON_MAIN", "local()", 4, "@Composable")],
+        )
+
+        combined_src = (
+            "package com.noop.ui\n"
+            "import kotlinx.coroutines.Dispatchers\n"
+            "import kotlinx.coroutines.withContext\n"
+            "import org.json.JSONObject\n"
+            'private const val OP = "goose.todayCore"\n'
+            "@Composable\n"
+            "fun CombinedBadScreen() {\n"
+            "    LaunchedEffect(Unit) {\n"
+            "        withContext(Dispatchers.IO) {\n"
+            '            fun encode() = JSONObject().put("a", 1)\n'
+            "            fun safeIoLocal() = CoreRuntime.call(OP, encode().toString())\n"
+            "            safeIoLocal()\n"
+            "        }\n"
+            '        CoreRuntime.call(OP, "{}")\n'
+            "    }\n"
+            '    fun local() = CoreRuntime.call(OP, "{}")\n'
+            "    local()\n"
+            "}\n"
+        )
+        combined_violations = sg.p07.analyze_goose_ops(combined_src, "app/src/main/java/com/noop/ui/CombinedBadScreen.kt")
+        self.assertEqual(
+            [(v.code, v.sink, v.line, v.context) for v in combined_violations],
+            [
+                ("GOOSE_OP_ON_MAIN", 'CoreRuntime.call("goose.todayCore")', 14, "Dispatchers.Main/compose scope"),
+                ("TRANSITIVE_GOOSE_OP_ON_MAIN", "local()", 17, "@Composable"),
+            ],
+        )
 
 
 if __name__ == "__main__":

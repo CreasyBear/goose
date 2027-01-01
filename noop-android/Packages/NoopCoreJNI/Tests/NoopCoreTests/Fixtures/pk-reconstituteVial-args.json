@@ -1,0 +1,18 @@
+{
+  "dbPath": "/data/goose_biohack.sqlite",
+  "zone": {
+    "offsetSec": 28800
+  },
+  "compoundId": "semaglutide",
+  "label": "Vial A",
+  "vialMg": 5.0,
+  "diluentMl": 2.0,
+  "targetDoseAmount": 0.25,
+  "targetDoseUnit": "MG",
+  "lowThresholdDoses": 3,
+  "shelfLifeDays": 28,
+  "route": "SUBCUTANEOUS",
+  "formulation": "IMMEDIATE_RELEASE",
+  "reconstitutedAtEpochSec": 1772880000,
+  "deactivatePreviousLots": true
+}

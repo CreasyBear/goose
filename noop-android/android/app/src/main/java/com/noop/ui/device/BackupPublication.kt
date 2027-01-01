@@ -1,13 +1,11 @@
 package com.noop.ui.device
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.provider.DocumentsContract
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noop.BuildConfig
@@ -22,12 +20,14 @@ import com.noop.data.ExportPublicationResult
 import com.noop.data.ExportPublicationTarget
 import com.noop.data.PruningCoverageRecord
 import com.noop.data.SqliteStorageLifecycle
+import com.noop.data.ToolsAndMoreStore
 import com.noop.data.export.AcquisitionExport
 import com.noop.data.export.AcquisitionExportResult
 import com.noop.data.export.AcquisitionExportSnapshot
 import com.noop.data.export.AcquisitionRows
+import com.noop.data.export.ChosenDocument
+import com.noop.export.EarlierDocumentLost
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.UUID
 
@@ -59,45 +59,34 @@ internal fun isLocalAcquisitionDocument(context: Context, uri: Uri): Boolean {
 internal const val ACQUISITION_EXPORT_OFFLOAD_LIMIT: Int = 200
 
 /**
- * Production Android SAF destination implementing mandatory durable file-descriptor sync
- * (`ParcelFileDescriptor.fileDescriptor.sync()`) prior to receipt linearization.
+ * The document of an export that gets a receipt: the raw record and a motion session. It is written by the one writer of all
+ * exports ([ChosenDocument]). The receipt comes after [ExportPublicationTarget.commitDurable], which throws unless the document
+ * is on the disk of the phone and whole. To be closed once the receipt is written or the export has failed.
  */
-internal class SafExportPublicationDestination(
-    private val context: Context,
-    private val uri: Uri,
-) : ExportPublicationDestination {
-    override fun openTarget(): ExportPublicationTarget {
-        val pfd = context.contentResolver.openFileDescriptor(uri, "wt")
-            ?: error("Acquisition export destination unavailable")
-        val fos = FileOutputStream(pfd.fileDescriptor)
-        return object : ExportPublicationTarget {
-            override val outputStream: OutputStream = fos
+internal class SafExportPublicationDestination(document: ChosenDocument) : ExportPublicationDestination, java.io.Closeable {
+    constructor(context: Context, uri: Uri) : this(ChosenDocument(context, uri))
 
-            override fun commitDurable() {
-                fos.flush()
-                pfd.fileDescriptor.sync()
-            }
+    private val steps = document.Steps()
 
-            override fun close() {
-                var firstErr: Throwable? = null
-                try {
-                    fos.close()
-                } catch (t: Throwable) {
-                    firstErr = t
-                }
-                try {
-                    pfd.close()
-                } catch (t: Throwable) {
-                    if (firstErr == null) firstErr = t else firstErr.addSuppressed(t)
-                }
-                if (firstErr != null) throw firstErr
-            }
-        }
+    /** Set when the export failed and the user's earlier file could not be put back. */
+    val lost: EarlierDocumentLost? get() = steps.lost
+
+    override fun openTarget(): ExportPublicationTarget = object : ExportPublicationTarget {
+        override val outputStream: OutputStream get() = steps.content
+
+        override fun commitDurable() = steps.finish()
+
+        override fun close() = steps.content.close()
     }
 
     override fun deletePartialOnFailure() {
-        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+        runCatching { undo() }
     }
+
+    /** After a failed export: the document is as it was, or this throws [EarlierDocumentLost]. */
+    fun undo() = steps.undo()
+
+    override fun close() = steps.close()
 }
 
 /**
@@ -139,13 +128,14 @@ internal suspend fun runProductionAcquisitionExport(
     afterSnapshotHook: (() -> Unit)? = null,
     afterLinearizationHook: (() -> Unit)? = null,
 ): ExportPublicationResult<AcquisitionExportResult> {
+    if (com.noop.sample.inSample()) return ExportPublicationResult.Failed("sample", partialCleanupAttempted = false)
     val tmpDir = File(context.noBackupFilesDir, "acquisition_export_tmp").apply { mkdirs() }
     val staleCutoffMs = exportedAtMs - 3_600_000L
     tmpDir.listFiles()?.forEach { stale ->
         if (stale.isFile && stale.name.startsWith("acq-") && stale.name.endsWith(".zip.tmp") &&
             stale.lastModified() < staleCutoffMs
         ) {
-            runCatching { stale.delete() }
+            runCatchingCancellable { stale.delete() }
         }
     }
     val tmpFile = File.createTempFile("acq-", ".zip.tmp", tmpDir)
@@ -188,14 +178,8 @@ internal suspend fun runProductionAcquisitionExport(
     )
 }
 
-private fun hasCurrentAcquisitionLedger(context: Context, name: String, expectedVersion: Int): Boolean {
-    val file = context.getDatabasePath(name)
-    if (!file.exists()) return false
-    SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use {
-        check(it.version == expectedVersion)
-    }
-    return true
-}
+private fun hasCurrentAcquisitionLedger(context: Context, name: String, expectedVersion: Int): Boolean =
+    ToolsAndMoreStore.hasCurrentAcquisitionLedger(context, name, expectedVersion)
 
 internal fun restartGooseApp(context: android.content.Context) {
     val app = context.applicationContext

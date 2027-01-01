@@ -70,17 +70,21 @@ final class StrainSampleDurationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(d, w - 1e-9)
     }
 
-    // MARK: - the clamp
+    // MARK: - dropouts
 
-    /// A dropout gap is capped: one reading before a 3 h hole may carry at most `maxSampleGapMin`, not
-    /// the whole hole — otherwise a single zone-5 sample invents hours of effort.
-    func testDropoutGapIsClampedNotCredited() {
-        let durations = StrainScorer.sampleDurationsMinutes(series(0, 3 * 3600))
-        XCTAssertEqual(durations, [StrainScorer.maxSampleGapMin, StrainScorer.maxSampleGapMin])
+    /// A gap longer than `maxSampleGapMin` is a dropout and earns nothing: the reading before a 3 h hole says
+    /// nothing about the hole. With no covered gap at all the last reading keeps the 1 s fallback.
+    func testDropoutGapIsNotCredited() {
+        XCTAssertEqual(StrainScorer.sampleDurationsMinutes(series(0, 3 * 3600)), [0, StrainScorer.fallbackSampleMin])
+        // Covered gaps around a dropout keep their own length; the last reading reuses the last covered one.
+        XCTAssertEqual(StrainScorer.sampleDurationsMinutes(series(0, 60, 60 + 3 * 3600, 90 + 3 * 3600)), [1, 0, 0.5, 0.5])
+        // The edge: exactly `maxSampleGapMin` is still cadence, one second more is a dropout.
+        XCTAssertEqual(StrainScorer.sampleDurationsMinutes(series(0, 120)), [2, 2])
+        XCTAssertEqual(StrainScorer.sampleDurationsMinutes(series(0, 121)), [0, StrainScorer.fallbackSampleMin])
     }
 
-    /// No genuine cadence is truncated: the clamp sits at 4x the sparsest real cadence (~30 s).
-    func testThirtySecondCadenceIsNotClamped() {
+    /// No genuine cadence is dropped: the limit sits at 4x the sparsest real cadence (~30 s).
+    func testThirtySecondCadenceIsCreditedInFull() {
         XCTAssertEqual(StrainScorer.sampleDurationsMinutes(uniform(3, stepS: 30)), [0.5, 0.5, 0.5])
     }
 

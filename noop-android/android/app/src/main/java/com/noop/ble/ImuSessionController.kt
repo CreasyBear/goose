@@ -21,7 +21,9 @@ import kotlinx.coroutines.sync.withLock
 
 internal data class ImuDisplay(val active: Boolean = false, val pending: Boolean = false, val elapsed: Long = 0,
     val received: Int = 0, val dropped: Int = 0, val reading: ImuReading = ImuReading.NONE,
-    val note: String? = null)
+    val note: String? = null,
+    /** The recording is open and its start went out: a marker has a place to go. */
+    val canMark: Boolean = false)
 
 /**
  * The single owner of the strap's 100 Hz IMU producer. A native session and the legacy Test Centre or
@@ -42,13 +44,14 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
     private val onStopLink: (String, () -> Boolean) -> Boolean,
     private val onStopConfirmed: (String, Int) -> Unit = { _, _ -> },
     private val onAcquired: () -> Unit = {},
+    private val rawWorld: RawRecordingWorld = RawRecordingWorld(),
     private val bleDispatcher: CoroutineDispatcher,
     private val send: (Long, Long, Int, ByteArray) -> Boolean) {
     val archive = ImuArchive({ File(context.filesDir,"imu-capture") },index)
     private val recovery = scope.async(Dispatchers.IO) {
-        // Row failures stay on their rows. An unreadable ledger fails each later call by itself, not this gate.
+        // A failure stays with its own recording. What fails for all of them fails each later call by itself, not this gate.
         try {
-            if (context.getDatabasePath(MgWaveIndexStore.DATABASE).isFile) archive.recover()
+            archive.recover()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             Log.w("ImuSession","IMU archive recovery did not run",e)
@@ -68,6 +71,10 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
         runLink == link() && fence() && if (legacy != null) legacyLink() else prefs.imuEnabled && nativeLink()
     val latch = ImuCaptureStopLatch(record != null)
     @Volatile private var owner: String? = record?.let(::strapOf)
+    /** The recording that none of the captures here asked for. */
+    val unasked = UnaskedRawStop(scope, bleDispatcher, link, free = { owner != device() },
+        carries = { legacyLink() && fence() && lease.owner == null }, world = rawWorld,
+        nowSec = { com.noop.domain.GooseSessionClocks.current().nowSec() }, send = send)
     // A stop recovered from a crash owns the link from the first moment, before any transfer can ask.
     private var token: Long? = owner?.takeIf { it == device() }?.let(lease::beginImu)
     val ownerToken get() = token
@@ -102,6 +109,8 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
     }
 
     private var stopPoll: Job? = null
+    /** The next ask, while the strap has not confirmed the last one. A tap on Stop comes before it. */
+    private var stopAgain: Job? = null
     private var preparing = false
     private var writer: Job? = null
     @Volatile private var partial = false
@@ -227,6 +236,7 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
                     stopOnActor("Start interrupted"); return@launch
                 }
                 latch.recording()
+                display.update { it.copy(canMark=true) }
                 ticker = scope.launch(bleDispatcher) {
                     var savedDrops = 0
                     while (isActive && display.value.active && !display.value.pending) {
@@ -302,12 +312,14 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
         lease.endImu(strap,token); owner = null; token = null; session = null; record = null
         if (legacy != null) legacyStatus(false,note)
         legacy = null
-        display.update { it.copy(active=false,pending=false,reading=ImuReading.NONE,note=note) }
+        unasked.captureEnded()
+        display.update { it.copy(active=false,pending=false,reading=ImuReading.NONE,note=note,canMark=false) }
         changed()
     }
 
     fun packet(raw: ByteArray, now: Long) {
         if (raw.size != Whoop5RawImu.bufferLength || raw[8].toInt() !in setOf(43,51) || !Whoop5RawImu.hasShape(raw)) return
+        unasked.packet((0..3).sumOf { (raw[15+it].toLong() and 255) shl (it*8) }, now)
         if (!blocks || owner != device()) return
         latch.packet(link(), now)
         val pipe = frames ?: return
@@ -326,8 +338,11 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
 
     fun marker(kind: Manoeuvre) {
         scope.launch(bleDispatcher) {
-            val id = session ?: return@launch
-            if (preparing || !display.value.active || display.value.pending) return@launch
+            val id = session
+            if (id == null || !display.value.canMark || !display.value.active || display.value.pending) {
+                show("Marker was not saved")
+                return@launch
+            }
             val elapsed = SystemClock.elapsedRealtime() - began
             val job = scope.launch(bleDispatcher) {
                 try { archive.mark(id, elapsed, kind); show("${kind.name} marked") }
@@ -364,6 +379,7 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
         val generation = link()
         val held = token
         val attempt = ++stopAttempt
+        stopAgain?.cancel()
         for (op in latch.stop(generation)) write(op,if (op == 82) byteArrayOf(1) else byteArrayOf(1,0),attempt)
         stopPoll = scope.launch(bleDispatcher) {
             val deadline = SystemClock.elapsedRealtime()+STOP_WAIT_MS
@@ -385,7 +401,14 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
                 return@launch
             }
             if (!current() || !display.value.pending) return@launch
-            if (!linked(strap) || link() != generation) linkLost(strap) else show("Stop not confirmed · tap Stop to retry")
+            if (!linked(strap) || link() != generation) { linkLost(strap); return@launch }
+            // A strap can refuse several times before it stops, and until it has, the capture holds the sync back.
+            show("Stop not confirmed · tap Stop to retry")
+            rawWorld.log("Raw recording: the strap did not confirm the stop. It is asked again in ${STOP_AGAIN_MS / 60_000} min")
+            stopAgain = scope.launch(bleDispatcher) {
+                delay(STOP_AGAIN_MS)
+                if (current() && display.value.pending && linked(strap) && link() == generation) stopOnActor("Asking the strap again to stop")
+            }
         }
     }
     /** A legacy capture holds no crash record, and its producer does not outlive the link that carried it. */
@@ -401,7 +424,8 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
         val strap = owner ?: return
         when {
             !display.value.pending -> if (legacy != null && !up) legacyStatus(true,"Link lost; capture re-arms on reconnect")
-            legacy != null || !up -> linkLost(strap)
+            // Another strap than the one that records has come: that says nothing about the stop.
+            legacy != null || !up || strap != device() -> linkLost(strap)
             else -> show("Strap reconnected · tap Stop to confirm")
         }
     }
@@ -411,22 +435,29 @@ internal class ImuSessionController(context: Context, private val scope: Corouti
      */
     fun mayDispatch(writeToken: Long, attempt: Long, off: Boolean) = when {
         writeToken == 0L -> false
+        writeToken == UnaskedRawStop.TOKEN -> off && unasked.mayDispatch(attempt)
         writeToken != token || owner?.let { it == device() && lease.holdsImu(it,writeToken) } != true -> false
         attempt != 0L -> attempt == stopAttempt && owner?.let(::linked) == true
         else -> off || canDispatchStart
     }
     fun accepted(writeToken: Long, gen: Int, op: Int, seq: Int) {
-        if (writeToken == token && owner == device()) latch.dispatched(gen,op,seq)
+        if (writeToken == UnaskedRawStop.TOKEN) unasked.accepted(gen,op,seq)
+        else if (writeToken == token && owner == device()) latch.dispatched(gen,op,seq)
     }
     fun reply(frame: ByteArray, now: Long) {
         // The status byte must lie inside the CRC-excluded payload. A short envelope has none, and the byte at
         // its offset is the first byte of the CRC trailer.
-        if (!display.value.pending || owner?.let(::linked) != true || Framing.payloadLimit(frame,DeviceFamily.WHOOP5) <= 12) return
-        latch.reply(link(),frame[10].toInt() and 255,frame[11].toInt() and 255,frame[12].toInt()==1,now)
+        if (Framing.payloadLimit(frame,DeviceFamily.WHOOP5) <= 12) return
+        val op = frame[10].toInt() and 255
+        val seq = frame[11].toInt() and 255
+        unasked.reply(op,seq,frame[12].toInt() and 255,now)
+        if (!display.value.pending || owner?.let(::linked) != true) return
+        latch.reply(link(),op,seq,frame[12].toInt()==1,now)
     }
 
     companion object {
         const val STOP_WAIT_MS = 10_000L
+        const val STOP_AGAIN_MS = 60_000L
         private const val RECORD_SEPARATOR = '#'
         private const val SESSION_ID_LENGTH = 36
         /** The strap a crash record names. A record from before records carried a session id is the strap. */

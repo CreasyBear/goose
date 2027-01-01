@@ -262,11 +262,11 @@ enum RRTransportReconciler {
 }
 
 /// Strap-log readouts of the delivery-path choice made by `RRTransportReconciler` (#1118).
-public enum RRDeliveryPaths {
+package enum RRDeliveryPaths {
     /// How many five-minute segments of `rows` read each path (a segment filled from two paths counts for
     /// both), and how many seams the scored train carries: consecutive beats from different paths. `rows`
     /// are what `rrIntervals` returned.
-    public static func segmentCensus(_ rows: [RRInterval]) -> String {
+    package static func segmentCensus(_ rows: [RRInterval]) -> String {
         var segmentsByPath: [RRTransportReconciler.Path: Set<Int>] = [:]
         var seams = 0
         var lastPath: RRTransportReconciler.Path?
@@ -289,7 +289,7 @@ public enum RRDeliveryPaths {
     /// found a twin there. This measures the clock offset that decides whether a per-beat match could
     /// pair the copies. A coincidental equal value elsewhere adds to the count, which is why it reports
     /// the distribution's peak rather than a mean. nil when either path is absent.
-    public static func standardMinusHistoryOffset(_ rows: [RRInterval], whoop5: Bool,
+    package static func standardMinusHistoryOffset(_ rows: [RRInterval], whoop5: Bool,
                                                   window: Int = 10) -> String? {
         var history: [Int: [Int]] = [:]
         var standard: [RRInterval] = []

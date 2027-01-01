@@ -1,0 +1,26 @@
+{
+  "dbPath": "/data/goose_biohack.sqlite",
+  "zone": {
+    "offsetSec": 28800
+  },
+  "nowEpochSec": 1772827500,
+  "draft": {
+    "id": "draft-1",
+    "compoundId": "caffeine",
+    "amount": 100.0,
+    "unit": "MG",
+    "takenAtEpochSec": 1772827500,
+    "route": "ORAL",
+    "formulation": "IMMEDIATE_RELEASE",
+    "fedState": "AUTO",
+    "doseUnknown": false
+  },
+  "mealEpochsSec": [
+    1772820000
+  ],
+  "bedtimeEpochSec": 1772895600,
+  "displayUnit": "MG",
+  "steps": 48,
+  "bodyWeightKg": 92.0,
+  "bodySex": "male"
+}

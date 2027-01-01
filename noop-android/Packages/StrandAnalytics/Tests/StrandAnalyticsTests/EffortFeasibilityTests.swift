@@ -6,12 +6,12 @@ import WhoopProtocol
 /// cannot produce. These pin the arithmetic that makes such a target impossible to record.
 final class EffortFeasibilityTests: XCTestCase {
 
-    /// A representative wearer: HRmax 190, resting 50. Standard display bands.
-    private let zoneSet = HRZones.zones(maxHR: 190)
+    /// A representative wearer: HRmax 190, resting 50.
+    private let zoneSet = HRZones.scheme(.reserve, profile: ValidatedHRProfile(restingHR: 50, maxHR: 190))
     private let restingHR: Double = 50
 
     /// THE reported case: the coach offered 15 for a 20-minute Zone 2 ride. Under the curve of #2438 the
-    /// session is TYPICALLY worth about 23 (about 4.8 on WHOOP's 0–21 axis), and 15 is far enough away
+    /// session is TYPICALLY worth more than 30 on the 0–100 axis, and 15 is far enough away
     /// that the app must override it rather than record it.
     func testTwentyMinutesInZoneTwoIsWorthFarMoreThanFifteen() throws {
         let range = try XCTUnwrap(
@@ -21,8 +21,8 @@ final class EffortFeasibilityTests: XCTestCase {
                              "15 must be far enough from \(range.typical) to be overridden")
     }
 
-    /// The floor of a DISPLAY band scores well below its middle, because the weight grows exponentially
-    /// with intensity: 46 % HRR at the bottom of Zone 2 weighs about half of 59 % at its top. That is the
+    /// The floor of a zone scores well below its middle, because the weight grows exponentially with
+    /// intensity from 60 % HRR at the bottom of Zone 2 to 70 % at its top. That is the
     /// reason `typical` exists: prescribing against the floor would be its own kind of nonsense.
     func testTheBandFloorScoresWellBelowTypicalWhichIsWhyTypicalExists() throws {
         let range = try XCTUnwrap(
@@ -85,20 +85,6 @@ final class EffortFeasibilityTests: XCTestCase {
                                     "the real scorer produced \(scored), below the predicted floor \(range.low)")
         XCTAssertLessThanOrEqual(scored, range.high + 0.01,
                                  "the real scorer produced \(scored), above the predicted ceiling \(range.high)")
-    }
-
-    /// Custom bands change the answer — which is the whole reason this reads the wearer's zone set
-    /// rather than the textbook one. A Zone 2 that starts higher is worth more.
-    func testCustomBandsChangeWhatAZoneIsWorth() throws {
-        let raised = HRZones.zones(
-            config: HRZoneConfig(mode: .percent, percentLowerBounds: [0.60, 0.72, 0.80, 0.88, 0.94]),
-            maxHR: 190)
-        let standard = try XCTUnwrap(
-            EffortFeasibility.sessionEffortRange(zone: 2, minutes: 30, zoneSet: zoneSet, restingHR: restingHR))
-        let custom = try XCTUnwrap(
-            EffortFeasibility.sessionEffortRange(zone: 2, minutes: 30, zoneSet: raised, restingHR: restingHR))
-        XCTAssertGreaterThan(custom.typical, standard.typical,
-                             "a Zone 2 that starts higher must be worth more, not the same")
     }
 
     /// Nothing to say rather than a number built on nothing.

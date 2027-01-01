@@ -45,15 +45,20 @@ public enum RoomStoreAdoption {
         "liftExercise", "liftProgram", "liftProgramItem", "liftSession", "liftSet",
     ]
 
-    /// Tables keyed by an autoincrement id that other rows point at. Copying them into a store that already
-    /// has its own rows could pair a Room row with a core row under one id, so they are copied only into an
-    /// empty table (a restore, or an install that never logged a lift in the core).
-    static let idLinkedTables: Set<String> = ["liftExercise", "liftProgram", "liftProgramItem", "liftSession", "liftSet"]
+    /// What the strap read, second by second: nearly all of the store, and nothing that the wearer made.
+    static let rawTables: Set<String> = [
+        "hrSample", "hrSampleAlt", "rrInterval", "gravitySample", "stepSample", "respSample", "skinTempSample", "spo2Sample",
+        "sleepStateSample", "battery", "event", "ppgHrSample", "ppgWaveformSample", "ecgWaveformSample", "v18AuxSample",
+    ]
 
-    /// The time each computed table is keyed by: an epoch second, or a `yyyy-MM-dd` day.
+    /// What a row says by not having a column, where that is not a zero.
+    static let whenMissing = ["dismissedSleep.managementVisible": "1"]
+
+    /// The time each table that the core computes again is keyed by: an epoch second, or a `yyyy-MM-dd` day. Workouts are not among
+    /// them: the core makes no detected workout any more, so the ones that are there are the only ones.
     static let computedTime: [String: (column: String, isDay: Bool)] = [
         "dailyMetric": ("day", true), "metricSeries": ("day", true), "scoreInputProvenance": ("day", true),
-        "sleepSession": ("startTs", false), "workout": ("startTs", false), "liveSession": ("startTs", false),
+        "sleepSession": ("startTs", false), "liveSession": ("startTs", false),
     ]
 
     static let chunkRows: Int64 = 200_000
@@ -76,9 +81,12 @@ extension RoomStoreAdoption {
     }
 
     /// Copies the Room store at `roomPath` into `writer` and sets the analysis recipe back to 0, so the next
-    /// daily pass rebuilds every derived table from the adopted inputs. The Room file is only read. Chunked
-    /// transactions, so a large history never grows one write-ahead log the size of the store.
-    public static func adopt(roomPath: String, into writer: any DatabaseWriter) throws -> Report {
+    /// daily pass rebuilds every derived table from the adopted inputs. The Room file is only read.
+    ///
+    /// All but the raw readings are one write, and the first. So a phone that runs out of space on the way has every night, workout and
+    /// lift, or an untouched store, and never some of them. The next start does the rest. The readings go in chunks, so a large history
+    /// never grows one write-ahead log the size of the store.
+    package static func adopt(roomPath: String, into writer: any DatabaseWriter) throws -> Report {
         let report = try writer.writeWithoutTransaction { db -> Report in
             var report = Report()
             try db.execute(sql: "ATTACH DATABASE ? AS room", arguments: [roomPath])
@@ -91,13 +99,16 @@ extension RoomStoreAdoption {
             let mainTables = Set(try String.fetchAll(db, sql: "SELECT name FROM main.sqlite_master WHERE type = 'table'"))
             let rawStart = try rawStartByStrap(db, roomTables: roomTables)
 
-            for table in sharedTables where roomTables.contains(table) {
-                guard mainTables.contains(table) else { report.skipped[table] = "noCoreTable"; continue }
-                if idLinkedTables.contains(table),
-                   try Int.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM main.\"\(table)\")") == 1 {
-                    report.skipped[table] = "coreHasRows"
-                    continue
+            for table in sharedTables where roomTables.contains(table) && !mainTables.contains(table) { report.skipped[table] = "noCoreTable" }
+            let both = sharedTables.filter { roomTables.contains($0) && mainTables.contains($0) }
+            try db.inTransaction {
+                for table in both where !rawTables.contains(table) {
+                    report.copiedRows[table] = try copyRoomTable(table, db: db, rawStart: rawStart)
                 }
+                try startRecipeOver(db)
+                return .commit
+            }
+            for table in both where rawTables.contains(table) {
                 report.copiedRows[table] = try copyRoomTable(table, db: db, rawStart: rawStart)
             }
             report.dismissedSleepTokens = try tombstones(db, table: "dismissedSleep", roomTables: roomTables)
@@ -108,22 +119,26 @@ extension RoomStoreAdoption {
             where !table.hasPrefix("sqlite_") && !["room_master_table", "android_metadata"].contains(table) {
                 report.skipped[table] = "androidOnly"
             }
-            // Derived tables now hold Kotlin's rows from before the raw history and nothing after it: the
-            // recipe starts over, and its rebuild resumes from the first step.
             try db.inTransaction {
-                try db.execute(sql: """
-                    INSERT INTO cursors (name, value) VALUES ('noopai:analysisRecipeVersion', 0)
-                    ON CONFLICT(name) DO UPDATE SET value = 0
-                    """)
-                try db.execute(sql: "DELETE FROM cursors WHERE name = 'noopai:analysisRebuildPosition'")
+                try startRecipeOver(db)
                 return .commit
             }
             return report
         }
         if let pool = writer as? DatabasePool {
-            try? pool.writeWithoutTransaction { db in try db.checkpoint(.truncate) }
+            _ = try? pool.writeWithoutTransaction { db in try db.checkpoint(.truncate) }
         }
         return report
+    }
+
+    /// Derived tables hold Kotlin's rows from before the raw history and nothing after it: the recipe starts over, and its rebuild
+    /// resumes from the first step.
+    private static func startRecipeOver(_ db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO cursors (name, value) VALUES ('noopai:analysisRecipeVersion', 0)
+            ON CONFLICT(name) DO UPDATE SET value = 0
+            """)
+        try db.execute(sql: "DELETE FROM cursors WHERE name = 'noopai:analysisRebuildPosition'")
     }
 
     /// Each strap's first raw heart-rate second in the Room store, keyed by the strap id.
@@ -148,7 +163,7 @@ extension RoomStoreAdoption {
         }
     }
 
-    /// Copies one table in rowid chunks, each its own transaction. Returns the rows inserted.
+    /// Copies one table: whole inside a transaction, else in rowid chunks, each its own transaction. Returns the rows inserted.
     private static func copyRoomTable(_ table: String, db: Database, rawStart: [String: Int64]) throws -> Int {
         let main = try columns(db, schema: "main", table: table)
         let roomNames = Set(try columns(db, schema: "room", table: table).map(\.name))
@@ -173,7 +188,8 @@ extension RoomStoreAdoption {
             } else if column.notNull && !column.hasDefault {
                 // A column a later version added without a default: the zero of its affinity.
                 targets.append("\"\(column.name)\"")
-                sources.append(column.type.contains("TEXT") || column.type.contains("CHAR") ? "''" : "0")
+                sources.append(whenMissing["\(table).\(column.name)"]
+                    ?? (column.type.contains("TEXT") || column.type.contains("CHAR") ? "''" : "0"))
             }
         }
         guard !targets.isEmpty else { return 0 }
@@ -188,9 +204,20 @@ extension RoomStoreAdoption {
             let keepComputed = cutoffs.isEmpty ? "1" : "CASE r.deviceId \(cutoffs.joined(separator: " ")) ELSE 1 END"
             filter = "(r.deviceId NOT LIKE '%-noop'\(edited) OR \(keepComputed))"
         }
+        if table == "sleepSession", roomNames.contains("userEdited") {
+            // The core can have found this night itself since a move that did not get this far. The wearer's own times go before that.
+            try db.execute(sql: """
+                DELETE FROM main.sleepSession WHERE userEdited = 0 AND (deviceId, startTs) IN
+                    (SELECT deviceId, startTs FROM room.sleepSession WHERE userEdited = 1)
+                """)
+        }
         let conflict = timestampKey.map { " ON CONFLICT(\($0)) DO NOTHING" } ?? ""
         let insert = "\(timestampKey == nil ? "INSERT OR IGNORE" : "INSERT") INTO main.\"\(table)\" (\(targets.joined(separator: ", "))) "
             + "SELECT \(sources.joined(separator: ", ")) FROM room.\"\(table)\" r WHERE \(filter)"
+        if db.isInsideTransaction {
+            try db.execute(sql: insert + conflict)
+            return db.changesCount
+        }
         guard let maxRowid = try? Int64.fetchOne(db, sql: "SELECT MAX(rowid) FROM room.\"\(table)\"") else {
             // WITHOUT ROWID: one statement.
             try db.inTransaction { try db.execute(sql: insert + conflict); return .commit }
@@ -226,6 +253,7 @@ extension WhoopStore {
     /// `RoomStoreAdoption.adopt` into this store: an Android install moving its Room history into the core.
     /// Runs outside the store actor, so a large history does not hold the collector's executor.
     public nonisolated func adoptRoomStore(atPath roomPath: String) async throws -> RoomStoreAdoption.Report {
-        try RoomStoreAdoption.adopt(roomPath: roomPath, into: dbWriter)
+        try checkAdmissible()
+        return try RoomStoreAdoption.adopt(roomPath: roomPath, into: dbWriter)
     }
 }

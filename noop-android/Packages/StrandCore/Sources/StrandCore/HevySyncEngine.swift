@@ -4,42 +4,42 @@ import StrandImport
 import StrandAnalytics
 
 /// How far along a running sync is, for the Data Sources card.
-public struct HevyImportProgress: Equatable, Sendable {
-    public enum Phase: String, Equatable, Sendable {
+package struct HevyImportProgress: Equatable, Sendable {
+    package enum Phase: String, Equatable, Sendable {
         case catalogue          // pulling the exercise templates
         case backfill           // first run: walking the whole workout history
         case incremental        // steady state: only what changed
         case routines
         case writing
     }
-    public var phase: Phase
-    public var page: Int
-    public var totalPages: Int
+    package var phase: Phase
+    package var page: Int
+    package var totalPages: Int
 }
 
 /// What one run did.
-public struct HevyImportSummary: Equatable, Codable, Sendable {
-    public var fetchedWorkouts = 0
-    public var deletedWorkouts = 0
-    public var templates = 0
-    public var routines = 0
-    public var skipped = 0
+package struct HevyImportSummary: Equatable, Codable, Sendable {
+    package var fetchedWorkouts = 0
+    package var deletedWorkouts = 0
+    package var templates = 0
+    package var routines = 0
+    package var skipped = 0
     /// True when this run walked the whole history rather than the incremental feed.
-    public var wasBackfill = false
-    public init() {}
+    package var wasBackfill = false
+    package init() {}
 }
 
 /// The transport seam for both the Apple host and the Android JNI host.
-public protocol HevyReadFetching {
+package protocol HevyReadFetching: Sendable {
     func get(path: String, query: [String: String]) async throws -> Data
 }
 
-public enum HevyImportError: String, Error, Sendable {
+package enum HevyImportError: String, Error, Sendable {
     case notConnected, unauthorized, notPro, rateLimited, network, decode, limitExceeded, busy
 }
 
 /// Shared import orchestration. Only fully read pages advance the persistent sync frontier.
-public actor HevySyncEngine {
+package actor HevySyncEngine {
 
     private let fetcher: HevyReadFetching
     private let store: WhoopStore
@@ -49,7 +49,7 @@ public actor HevySyncEngine {
     private var seenWorkoutIds: Set<String> = []
     private let note: (HevyWorkout, [String: HevyExerciseTemplate]) -> String
 
-    public init(fetcher: HevyReadFetching, store: WhoopStore,
+    package init(fetcher: HevyReadFetching, store: WhoopStore,
          pageSize: Int = 10,
          templatePageSize: Int = 100,
                 note: @escaping (HevyWorkout, [String: HevyExerciseTemplate]) -> String = HevyImportNote.note) {
@@ -63,7 +63,7 @@ public actor HevySyncEngine {
     // MARK: - The run
 
     /// Backfill until a complete run is banked, then consume events from the last complete frontier.
-    public func run(onProgress: @Sendable (HevyImportProgress) -> Void = { _ in }) async throws -> HevyImportSummary {
+    package func run(onProgress: @Sendable (HevyImportProgress) -> Void = { _ in }) async throws -> HevyImportSummary {
         let key = ObjectIdentifier(store)
         guard await HevyImportLease.shared.acquire(key) else { throw HevyImportError.busy }
         do {
@@ -238,7 +238,7 @@ public actor HevySyncEngine {
     /// Pulls the routines alone, for a routine import the wearer asked for: the regular run fetches them
     /// only on a backfill or a catalogue refresh. Returns the ids Hevy holds now, since a routine deleted
     /// in Hevy stays in the store and must not be offered again.
-    public func refreshRoutines() async throws -> Set<String> {
+    package func refreshRoutines() async throws -> Set<String> {
         let key = ObjectIdentifier(store)
         guard await HevyImportLease.shared.acquire(key) else { throw HevyImportError.busy }
         do {
@@ -396,8 +396,8 @@ private actor HevyImportLease {
 }
 
 /// English fallback for the Android source note; Apple supplies its existing localized formatter.
-public enum HevyImportNote {
-    public static func note(_ workout: HevyWorkout, _ templates: [String: HevyExerciseTemplate]) -> String {
+package enum HevyImportNote {
+    package static func note(_ workout: HevyWorkout, _ templates: [String: HevyExerciseTemplate]) -> String {
         let summary = StrengthSession.summarize(workout, templates: templates)
         var parts: [String] = []
         if summary.volumeLoadKg.isFinite, summary.volumeLoadKg > 0, summary.volumeLoadKg < 1e12 {

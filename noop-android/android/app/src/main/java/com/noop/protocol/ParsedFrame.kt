@@ -19,7 +19,7 @@ package com.noop.protocol
  *    "METADATA"), or "type{N}" / "INVALID/FRAGMENT" when unmapped/invalid.
  *  - [parsed]: a flat map of decoded fields. Values are plain Kotlin types (Int, Double, String,
  *    Boolean, or List<Int> for `rr_intervals`). Keys match the Swift parsed-dict keys exactly so
- *    higher layers (Streams, HistoricalMeta) port without renames.
+ *    higher layers (Streams) port without renames.
  */
 data class ParsedFrame(
     val ok: Boolean,

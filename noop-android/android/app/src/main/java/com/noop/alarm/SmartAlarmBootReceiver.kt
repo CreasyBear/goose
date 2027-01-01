@@ -19,19 +19,22 @@ class SmartAlarmBootReceiver : BroadcastReceiver() {
         when (intent?.action) {
             // A9: before the first unlock only the alarm, which lives in device-protected storage, can re-arm.
             // Re-arming again on BOOT_COMPLETED replaces the same PendingIntent, so the alarm is never doubled.
-            Intent.ACTION_LOCKED_BOOT_COMPLETED -> runCatching {
-                SmartAlarmScheduler.rearmPersisted(context, SmartAlarmStore.from(context))
-            }
+            Intent.ACTION_LOCKED_BOOT_COMPLETED -> runCatching { rearm(context) }
             Intent.ACTION_BOOT_COMPLETED,
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON" -> {
-                runCatching {
-                    SmartAlarmScheduler.rearmPersisted(context, SmartAlarmStore.from(context))
-                }
+                runCatching { rearm(context) }
                 // Re-schedule the (non-critical) wind-down nudge too — inexact repeating alarms are
                 // cleared by a reboot on many OEMs, so re-arm from the user's earliest wake time.
                 runCatching { WindDownScheduler.reschedule(context) }
             }
         }
+    }
+
+    /** The stored alarm first, which needs nothing worked out, and then the one by the settings if they say another. */
+    private fun rearm(context: Context) {
+        val store = SmartAlarmStore.from(context)
+        SmartAlarmScheduler.rearmPersisted(context, store)
+        if (SmartAlarmScheduler.followSettings(context, store)) store.markRearmedAfterBoot(store.scheduledDeadlineMs)
     }
 }

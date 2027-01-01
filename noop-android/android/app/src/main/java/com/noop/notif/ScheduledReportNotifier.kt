@@ -10,7 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
 import kotlin.math.roundToInt
 
 // MARK: - Scheduled report notifications (#517)
@@ -141,7 +141,7 @@ object ScheduledReportNotifier {
      * just-computed Charge/Rest for the night (either may be null). No-op on every path that fails the
      * policy, so the caller can fire it freely each time the days collector republishes.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onMorning(context: Context, reportDay: String, chargePct: Int?, restPct: Int?) {
         // reportDay is the banked night's day (the resolved today-row's `day`), NOT LocalDate.now() — the
         // calendar day rolls at midnight while the row still resolves to last night's until a new night is
@@ -158,7 +158,7 @@ object ScheduledReportNotifier {
         ) return
         val copy = ScheduledReportPolicy.morningCopy(chargePct, restPct) ?: return
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             post(context, MORNING_NOTIF_ID, copy.first, copy.second)
             // Mark fired only after a successful post, so a notifications-disabled night still notifies
@@ -186,7 +186,7 @@ object ScheduledReportNotifier {
             )
         ) return
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             post(context, WORKOUT_NOTIF_ID, title, body)
             newestWorkoutTs?.let { NoopPrefs.setReportLastWorkoutTs(context, it) }

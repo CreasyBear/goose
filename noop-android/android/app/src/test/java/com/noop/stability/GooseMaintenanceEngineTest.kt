@@ -2,7 +2,7 @@ package com.noop.stability
 
 import android.app.Application
 import com.noop.biohack.InMemoryBiohackStore
-import com.noop.biohack.SqliteBiohackStore
+import com.noop.biohack.FakeCoreBiohackSeam
 import com.noop.ble.ClockRef
 import com.noop.ble.ledger.InMemoryLinkLedger
 import com.noop.ble.ledger.LinkLedgerRecord
@@ -13,6 +13,7 @@ import com.noop.data.raw.InMemoryRawOutbox
 import com.noop.data.raw.RawBatchMeta
 import com.noop.data.raw.SqliteRawOutbox
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -187,7 +188,7 @@ class GooseMaintenanceEngineTest {
         val ctx = RuntimeEnvironment.getApplication()
         val raw = SqliteRawOutbox(ctx, "maint_raw_${UUID.randomUUID()}.db")
         val ledger = SqliteLinkLedger(ctx, "maint_ledger_${UUID.randomUUID()}.db")
-        val biohack = SqliteBiohackStore(ctx, "maint_biohack_${UUID.randomUUID()}.db")
+        val biohack = FakeCoreBiohackSeam.openStore(ctx, "maint_biohack_${UUID.randomUUID()}.db")
         try {
             val frame = listOf(byteArrayOf(0x0A, 0x0B))
             raw.enqueueRawBatch(sampleBatch("b1", nowSec - 100, 16), frame)
@@ -452,4 +453,9 @@ class GooseMaintenanceEngineTest {
                 com.noop.CrashCapture.clearSafeMode(ctx)
             }
         }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
+    }
 }

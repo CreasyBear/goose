@@ -15,20 +15,20 @@ import Foundation
 // Both produce a `BaselineState` so RecoveryScorer can consume either uniformly.
 
 /// Per-metric configuration for the baseline model.
-public struct MetricCfg: Equatable, Sendable {
-    public let minVal: Double       // physiological lower bound (hard reject below)
-    public let maxVal: Double       // physiological upper bound (hard reject above)
-    public let floorSpread: Double  // σ_floor: minimum dispersion
-    public let halfLifeB: Double    // baseline-center half-life (nights)
-    public let halfLifeS: Double    // spread half-life (nights, slower than center)
+package struct MetricCfg: Equatable, Sendable {
+    let minVal: Double       // physiological lower bound (hard reject below)
+    let maxVal: Double       // physiological upper bound (hard reject above)
+    let floorSpread: Double  // σ_floor: minimum dispersion
+    let halfLifeB: Double    // baseline-center half-life (nights)
+    let halfLifeS: Double    // spread half-life (nights, slower than center)
     /// Spread half-life (nights) while the baseline is young (`Baselines.earlyAdaptNights`), the spread
     /// twin of `Baselines.earlyHalfLifeB`. nil keeps `halfLifeS` throughout, which is every config except
     /// Charge's (`ChargeBaselines.cfg(_:)`): the spread starts at `floorSpread`, and at a 21-night
     /// half-life it needs about two months to leave it, so a short history read every deviation as larger
     /// than it was (AI-34, real-data check in docs/fork/decisions.md).
-    public let earlyHalfLifeS: Double?
+    let earlyHalfLifeS: Double?
 
-    public init(minVal: Double, maxVal: Double, floorSpread: Double,
+    package init(minVal: Double, maxVal: Double, floorSpread: Double,
                 halfLifeB: Double, halfLifeS: Double, earlyHalfLifeS: Double? = nil) {
         self.minVal = minVal
         self.maxVal = maxVal
@@ -55,9 +55,9 @@ public struct BaselineState: Equatable, Sendable {
     /// to approximate Gaussian σ.
     public let spread: Double
     /// Count of valid nights contributing to the state.
-    public let nValid: Int
+    package let nValid: Int
     /// Consecutive nights with no valid value (staleness tracking).
-    public let nightsSinceUpdate: Int
+    package let nightsSinceUpdate: Int
     /// Cold-start / staleness status.
     public let status: BaselineStatus
 
@@ -77,17 +77,17 @@ public struct BaselineState: Equatable, Sendable {
 }
 
 /// Three forms of deviation from a personal baseline.
-public struct Deviation: Equatable, Sendable {
+package struct Deviation: Equatable, Sendable {
     /// Robust z-score: (value − baseline) / (1.253 × spread).
-    public let z: Double
+    package let z: Double
     /// Signed physical-units delta: value − baseline.
-    public let delta: Double
+    package let delta: Double
     /// Fractional deviation: value / baseline − 1.
-    public let ratio: Double
+    package let ratio: Double
     /// True iff |z| ≤ 1.0.
-    public let inNormalRange: Bool
+    let inNormalRange: Bool
 
-    public init(z: Double, delta: Double, ratio: Double, inNormalRange: Bool) {
+    package init(z: Double, delta: Double, ratio: Double, inNormalRange: Bool) {
         self.z = z; self.delta = delta; self.ratio = ratio
         self.inNormalRange = inNormalRange
     }
@@ -98,15 +98,15 @@ public enum Baselines {
     // MARK: - Constants (baselines.py)
 
     /// Winsorization clamp: fold only within ±WINSOR_K × spread.
-    public static let winsorK: Double = 3.0
+    static let winsorK: Double = 3.0
     /// Hard-reject gate: drop the night if > HARD_OUTLIER_K × spread away.
-    public static let hardOutlierK: Double = 5.0
+    static let hardOutlierK: Double = 5.0
     /// Minimum valid nights before "provisionally" trusted.
-    public static let minNightsSeed: Int = 4
+    package static let minNightsSeed: Int = 4
     /// Minimum valid nights before fully trusted.
-    public static let minNightsTrust: Int = 14
+    package static let minNightsTrust: Int = 14
     /// Missing-night count after which a baseline is marked stale.
-    public static let staleDays: Int = 14
+    static let staleDays: Int = 14
     /// How many days a nightly VITAL may be carried forward and still be presented as the "latest"
     /// reading. A carry exists so one missed night doesn't blank a tile — not so a months-old value
     /// reads as tonight's measurement. Past this age the tile must show "—": a silent stale number is
@@ -115,7 +115,7 @@ public enum Baselines {
     /// tab's Night detail with no date beside it). A week comfortably covers a missed night or a
     /// weekend off-strap while staying decisively short of `staleDays`, past which the personal
     /// baseline that judges the value is itself stale. Byte-twin of the Android `vitalCarryDays`.
-    public static let vitalCarryDays: Int = 7
+    static let vitalCarryDays: Int = 7
 
     /// The freshest `(day, value)` pair that is still fresh enough to present as "latest", or nil when
     /// the newest one is older than `vitalCarryDays` relative to `todayKey`. Both keys are `yyyy-MM-dd`,
@@ -123,7 +123,7 @@ public enum Baselines {
     /// `points` need only be sorted oldest→newest. Shared by every "latest vital" resolver so the Sleep
     /// tab's Night detail, the Health tab's Vital Signs and the Android twin cannot disagree about when
     /// a carried value has gone stale.
-    public static func freshestCarried<T>(_ points: [(day: String, value: T)],
+    static func freshestCarried<T>(_ points: [(day: String, value: T)],
                                           todayKey: String,
                                           carryDays: Int = vitalCarryDays) -> (day: String, value: T)? {
         guard let newest = points.last else { return nil }
@@ -134,7 +134,7 @@ public enum Baselines {
     /// calendar and the format all pin UTC, so the arithmetic is pure key math and never shifts a day
     /// under a local time zone or a DST edge. An unparseable key yields `todayKey`, which admits only
     /// today — fail closed, never carry.
-    public static func cutoffKey(todayKey: String, carryDays: Int = vitalCarryDays) -> String {
+    static func cutoffKey(todayKey: String, carryDays: Int = vitalCarryDays) -> String {
         guard let today = dayKeyFormatter.date(from: todayKey),
               let cutoff = utcCalendar.date(byAdding: .day, value: -carryDays, to: today)
         else { return todayKey }
@@ -176,17 +176,17 @@ public enum Baselines {
 
     /// Valid-night count below which the baseline is treated as "young": fast center adaptation
     /// and a suspended hard-outlier gate. Chosen so convergence happens in days, not weeks.
-    public static let earlyAdaptNights: Int = 8
+    static let earlyAdaptNights: Int = 8
     /// Center half-life (nights) used while the baseline is young — much faster than halfLifeB so a
     /// high seed is pulled toward reality within days.
-    public static let earlyHalfLifeB: Double = 3.0
+    static let earlyHalfLifeB: Double = 3.0
     /// Multiplier on spread for the Winsor clamp while young, so an honest lower night isn't clamped
     /// flat against a floor-tight band before the spread has had a chance to widen.
-    public static let earlySpreadInflate: Double = 2.5
+    static let earlySpreadInflate: Double = 2.5
 
     /// UserDefaults key for the manual HRV-baseline recalibration epoch (epoch SECONDS).
     /// 0 / absent = no recalibration. Written by the Settings "Recalibrate HRV baseline" button.
-    public static let hrvBaselineEpochKey: String = "noop.hrvBaselineEpoch"
+    package static let hrvBaselineEpochKey: String = "noop.hrvBaselineEpoch"
 
     /// UserDefaults key for the manual RECOVERY-baseline recalibration epoch (epoch SECONDS).
     /// 0 / absent = no recalibration. This is the Charge-wide sibling of `hrvBaselineEpochKey`: HRV is
@@ -194,7 +194,7 @@ public enum Baselines {
     /// respiration / skin-temp baselines that also feed Charge re-anchor on THIS epoch. The Settings
     /// "Recalibrate Charge baseline" button writes BOTH keys to now (see `recalibrateRecoveryBaselines`)
     /// so the whole Charge build-up restarts cleanly. Same string on iOS UserDefaults + Android prefs.
-    public static let recoveryBaselineEpochKey: String = "noop.recoveryBaselineEpoch"
+    package static let recoveryBaselineEpochKey: String = "noop.recoveryBaselineEpoch"
 
     /// Default per-metric configurations (HRV, resting HR, respiration, skin temp, daily
     /// Effort/strain).
@@ -208,11 +208,11 @@ public enum Baselines {
     /// The nightly skin-temperature DEVIATION (°C from the person's usual), centred on zero. The absolute
     /// `skin_temp` bounds (20 to 42 °C) reject every deviation as a hard outlier, so a fold over deviations
     /// needs its own: ±5 °C is far outside any real night, with the same floor and half-lives.
-    public static let skinTempDeviationCfg = MetricCfg(minVal: -5.0, maxVal: 5.0, floorSpread: 0.3,
+    package static let skinTempDeviationCfg = MetricCfg(minVal: -5.0, maxVal: 5.0, floorSpread: 0.3,
                                                        halfLifeB: 14.0, halfLifeS: 21.0)
 
     /// half-lives as the other metrics for consistency.
-    public static let metricCfg: [String: MetricCfg] = [
+    package static let metricCfg: [String: MetricCfg] = [
         "hrv": MetricCfg(minVal: 5.0, maxVal: 250.0, floorSpread: 5.0,
                          halfLifeB: 14.0, halfLifeS: 21.0),
         "resting_hr": MetricCfg(minVal: 30.0, maxVal: 120.0, floorSpread: 2.0,
@@ -258,32 +258,32 @@ public enum Baselines {
     ]
 
     /// Convenience accessors for the standard configs.
-    public static var hrvCfg: MetricCfg { metricCfg["hrv"]! }
-    public static var restingHRCfg: MetricCfg { metricCfg["resting_hr"]! }
-    public static var respCfg: MetricCfg { metricCfg["resp"]! }
+    static var hrvCfg: MetricCfg { metricCfg["hrv"]! }
+    package static var restingHRCfg: MetricCfg { metricCfg["resting_hr"]! }
+    package static var respCfg: MetricCfg { metricCfg["resp"]! }
     /// Readiness HRV baseline config — folded in the LOG domain (ln ms) with hard-outlier rejection
     /// OFF. See the `readiness_hrv_ln` comment above; distinct from the raw-ms `hrvCfg`.
-    public static var readinessHRVLnCfg: MetricCfg { metricCfg["readiness_hrv_ln"]! }
+    static var readinessHRVLnCfg: MetricCfg { metricCfg["readiness_hrv_ln"]! }
     /// Charge/Recovery HRV baseline config in `ln(RMSSD)` space (`minVal = ln(8) ≈ 2.079`,
     /// `maxVal = ln(250) ≈ 5.521`, `floorSpread = 0.08`, `halfLifeB = 14`, `halfLifeS = 21`,
     /// `earlyHalfLifeS = 7`). Fold with `rejectHardOutliers: false`.
-    public static let hrvLnCfg = MetricCfg(minVal: 2.079, maxVal: 5.521, floorSpread: 0.08,
+    package static let hrvLnCfg = MetricCfg(minVal: 2.079, maxVal: 5.521, floorSpread: 0.08,
                                            halfLifeB: 14.0, halfLifeS: 21.0, earlyHalfLifeS: 7.0)
     /// Convert raw RMSSD (ms) to `ln(ms)`; nil for non-positive or non-finite values.
-    public static func hrvLn(ms: Double) -> Double? {
+    package static func hrvLn(ms: Double) -> Double? {
         guard ms.isFinite, ms > 0 else { return nil }
         return log(ms)
     }
     /// Convert an `ln(RMSSD)` center back to milliseconds (`exp(mu_ln)`) for display.
-    public static func hrvMs(fromLn lnVal: Double) -> Double {
+    package static func hrvMs(fromLn lnVal: Double) -> Double {
         exp(lnVal)
     }
     /// Baseline config for the RecoveryScorer Activity-Balance / previous-day-Effort term.
-    public static var strainCfg: MetricCfg { metricCfg["strain"]! }
+    static var strainCfg: MetricCfg { metricCfg["strain"]! }
     /// Personal daytime/waking HR baseline config — see the `daytime_hr` comment above.
-    public static var daytimeHRCfg: MetricCfg { metricCfg["daytime_hr"]! }
+    static var daytimeHRCfg: MetricCfg { metricCfg["daytime_hr"]! }
     /// Personal daytime/waking RMSSD baseline config — see the `daytime_rmssd` comment above.
-    public static var daytimeRMSSDCfg: MetricCfg { metricCfg["daytime_rmssd"]! }
+    static var daytimeRMSSDCfg: MetricCfg { metricCfg["daytime_rmssd"]! }
 
     /// Convert a half-life in nights to an EWMA smoothing factor.
     static func lambda(halfLife: Double) -> Double {
@@ -314,7 +314,7 @@ public enum Baselines {
     ///
     /// Counts only days the app has a row for, so a new install is not charged for nights before it owned
     /// the strap. Pure and TZ-free (civil-day arithmetic); mirror EXACTLY in the Kotlin twin.
-    public static func recentHrvCoverage(dayKeys: [String], nightlyHrv: [Double?], today: String,
+    static func recentHrvCoverage(dayKeys: [String], nightlyHrv: [Double?], today: String,
                                          window: Int = staleDays) -> (observed: Int, missing: Int) {
         guard let t = isoEpochDay(today) else { return (0, 0) }
         var observed = 0, missing = 0
@@ -326,7 +326,7 @@ public enum Baselines {
         return (observed, missing)
     }
 
-    public static func nightsSinceNewestValidNight(dayKeys: [String], nightlyHrv: [Double?], today: String) -> Int? {
+    static func nightsSinceNewestValidNight(dayKeys: [String], nightlyHrv: [Double?], today: String) -> Int? {
         var newest: String? = nil
         for i in 0..<Swift.min(dayKeys.count, nightlyHrv.count) where nightlyHrv[i] != nil {
             let k = dayKeys[i]
@@ -358,7 +358,7 @@ public enum Baselines {
     /// - `value == nil` or out-of-range: skip-and-hold (carry forward).
     /// - hard outlier (> HARD_OUTLIER_K × spread): seen but not folded.
     /// - otherwise: Winsorized EWMA center + EWMA-abs-dev spread update.
-    public static func update(_ state: BaselineState?, value: Double?, cfg: MetricCfg,
+    package static func update(_ state: BaselineState?, value: Double?, cfg: MetricCfg,
                               rejectHardOutliers: Bool = true) -> BaselineState {
         let lb = lambda(halfLife: cfg.halfLifeB)
         let ls = lambda(halfLife: cfg.halfLifeS)
@@ -447,21 +447,249 @@ public enum Baselines {
                              status: computeStatus(nValid: newN, nightsSinceUpdate: 0))
     }
 
-    /// Replay an ordered sequence of nightly values (oldest first) to build state.
-    /// `nil` entries are treated as missing nights (skip-and-hold).
-    public static func foldHistory(_ values: [Double?], cfg: MetricCfg,
-                                   rejectHardOutliers: Bool = true) -> BaselineState {
+    package struct DatedFold: Sendable {
+        package let state: BaselineState
+        package let included: [String]
+        package let excluded: [String]
+        package let sampleCount: Int
+        package let missingReason: String?
+        package init(state: BaselineState, included: [String], excluded: [String], sampleCount: Int, missingReason: String?) {
+            self.state = state
+            self.included = included
+            self.excluded = excluded
+            self.sampleCount = sampleCount
+            self.missingReason = missingReason
+        }
+    }
+
+    internal struct EligibleHistory: Sendable { let values: [Double?] }
+
+    internal static func foldHistory(_ input: EligibleHistory, cfg: MetricCfg, rejectHardOutliers: Bool) -> BaselineState {
         var state: BaselineState? = nil
-        for v in values { state = update(state, value: v, cfg: cfg, rejectHardOutliers: rejectHardOutliers) }
+        for v in input.values {
+            state = update(state, value: v, cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+        }
         if let s = state { return s }
         let seed = (cfg.minVal + cfg.maxVal) / 2.0
         return BaselineState(baseline: seed, spread: cfg.floorSpread, nValid: 0,
                              nightsSinceUpdate: 0, status: .calibrating)
     }
 
+    /// Strict 4-digit Gregorian `yyyy-MM-dd` validation returning the proleptic epoch day.
+    package static func parseStrictCivilDay(_ iso: String) -> LocalCalendarDate? {
+        let utf8 = Array(iso.utf8)
+        guard utf8.count == 10, utf8[4] == 45, utf8[7] == 45 else { return nil }
+        func digits(_ range: Range<Int>) -> Int? {
+            var out = 0
+            for idx in range {
+                let b = utf8[idx]
+                guard b >= 48 && b <= 57 else { return nil }
+                out = out * 10 + Int(b - 48)
+            }
+            return out
+        }
+        guard let y = digits(0..<4),
+              let m = digits(5..<7), (1...12).contains(m),
+              let d = digits(8..<10), (1...31).contains(d) else { return nil }
+        let candidate = LocalCalendarDate(year: y, month: m, day: d)
+        guard LocalCalendarDate(daysSinceEpoch: candidate.daysSinceEpoch) == candidate else { return nil }
+        return candidate
+    }
+
+    /// Unbounded finite admission configuration for metric-specific statistics (quantiles, load trends, etc.)
+    /// whose callers enforce their own downstream spread/quantile formulas after dated eligibility admission.
+    package static let finiteAdmissionCfg = MetricCfg(
+        minVal: -Double.greatestFiniteMagnitude,
+        maxVal: Double.greatestFiniteMagnitude,
+        floorSpread: 1.0,
+        halfLifeB: 14.0,
+        halfLifeS: 21.0
+    )
+
+    /// Canonical dated eligibility and fold entry. Validates equal parallel array length and strictly ordered
+    /// civil dates, anchors strictly before `through` (through yesterday), honours `baselineEpoch`, and
+    /// returns dated inclusion, exclusion, sample count, and missing reason.
+    package static func foldHistory(_ values: [Double?], dayKeys: [String], through: String, cfg: MetricCfg, baselineEpoch: Double? = nil, rejectHardOutliers: Bool = true) -> DatedFold {
+        let seedVal = (cfg.minVal.isFinite && cfg.maxVal.isFinite) ? (cfg.minVal + cfg.maxVal) / 2.0 : 0.0
+        let emptyState = BaselineState(baseline: seedVal, spread: cfg.floorSpread, nValid: 0,
+                                       nightsSinceUpdate: 0, status: .calibrating)
+        guard values.count == dayKeys.count else {
+            return DatedFold(state: emptyState, included: [], excluded: dayKeys,
+                             sampleCount: 0, missingReason: "mismatched_day_keys")
+        }
+        guard parseStrictCivilDay(through) != nil else {
+            return DatedFold(state: emptyState, included: [], excluded: dayKeys,
+                             sampleCount: 0, missingReason: "invalid_anchor_day")
+        }
+        guard !values.isEmpty else {
+            return DatedFold(state: emptyState, included: [], excluded: [],
+                             sampleCount: 0, missingReason: "no_history")
+        }
+
+        var prevDate: LocalCalendarDate?
+        var parsedDays: [LocalCalendarDate] = []
+        parsedDays.reserveCapacity(dayKeys.count)
+        for key in dayKeys {
+            guard let parsed = parseStrictCivilDay(key) else {
+                return DatedFold(state: emptyState, included: [], excluded: dayKeys,
+                                 sampleCount: 0, missingReason: "invalid_day_key")
+            }
+            if let prevDate, !(prevDate < parsed) {
+                return DatedFold(state: emptyState, included: [], excluded: dayKeys,
+                                 sampleCount: 0, missingReason: "unordered_or_duplicate_days")
+            }
+            prevDate = parsed
+            parsedDays.append(parsed)
+        }
+
+        let epoch = baselineEpoch ?? hrvBaselineEpoch()
+        var included: [String] = []
+        var excluded: [String] = []
+        var eligibleValues: [Double?] = []
+        var runningState: BaselineState? = nil
+
+        for idx in values.indices {
+            let key = dayKeys[idx]
+            let parsed = parsedDays[idx]
+            if key >= through {
+                excluded.append(key)
+                continue
+            }
+            if epoch > 0, Double(parsed.daysSinceEpoch * 86_400) < epoch {
+                excluded.append(key)
+                continue
+            }
+            let rawValue = values[idx]
+            let cleanValue = rawValue.flatMap { $0.isFinite ? $0 : nil }
+            eligibleValues.append(cleanValue)
+            let beforeCount = runningState?.nValid ?? 0
+            let nextState = update(runningState, value: cleanValue, cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+            runningState = nextState
+            if nextState.nValid > beforeCount {
+                included.append(key)
+            } else {
+                excluded.append(key)
+            }
+        }
+
+        let finalState = foldHistory(EligibleHistory(values: eligibleValues), cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+        let count = included.count
+        let reason: String?
+        if eligibleValues.isEmpty {
+            reason = "no_eligible_window"
+        } else if count == 0 {
+            reason = "no_valid_samples"
+        } else if count < minNightsSeed {
+            reason = "insufficient_samples"
+        } else {
+            reason = nil
+        }
+        return DatedFold(state: finalState, included: included, excluded: excluded,
+                         sampleCount: count, missingReason: reason)
+    }
+
+    /// Admit dated samples through `foldHistory`, applying explicit exclusion days and caller-specific minimum sample count.
+    package static func admitDatedSamples(
+        _ entries: [(day: String, value: Double?)],
+        through: String,
+        cfg: MetricCfg = finiteAdmissionCfg,
+        leavingOut: Set<String> = [],
+        minimumCount: Int = minNightsSeed,
+        baselineEpoch: Double = 0,
+        rejectHardOutliers: Bool = false
+    ) -> (fold: DatedFold, samples: [(day: String, value: Double)], missingReason: String?) {
+        // Deduplicate by valid civil day (last write wins) and sort strictly ascending before folding.
+        var byDay: [String: Double?] = [:]
+        var invalidKeys: [String] = []
+        for entry in entries {
+            if parseStrictCivilDay(entry.day) != nil {
+                byDay[entry.day] = leavingOut.contains(entry.day) ? nil : entry.value
+            } else {
+                invalidKeys.append(entry.day)
+            }
+        }
+        let orderedKeys = byDay.keys.sorted()
+        let orderedValues = orderedKeys.map { byDay[$0] ?? nil }
+        let fold = foldHistory(orderedValues, dayKeys: orderedKeys, through: through, cfg: cfg,
+                               baselineEpoch: baselineEpoch, rejectHardOutliers: rejectHardOutliers)
+        let includedSet = Set(fold.included)
+        var samples: [(day: String, value: Double)] = []
+        samples.reserveCapacity(fold.sampleCount)
+        for key in orderedKeys where includedSet.contains(key) {
+            if let v = byDay[key] ?? nil, v.isFinite {
+                samples.append((day: key, value: v))
+            }
+        }
+        let reason: String?
+        if parseStrictCivilDay(through) == nil {
+            reason = "invalid_anchor_day"
+        } else if samples.isEmpty {
+            reason = orderedKeys.isEmpty && invalidKeys.isEmpty ? "no_history" : "no_valid_samples"
+        } else if samples.count < minimumCount {
+            reason = "insufficient_samples"
+        } else {
+            reason = nil
+        }
+        let mergedFold = DatedFold(
+            state: fold.state,
+            included: fold.included,
+            excluded: fold.excluded + invalidKeys,
+            sampleCount: samples.count,
+            missingReason: reason
+        )
+        return (fold: mergedFold, samples: samples, missingReason: reason)
+    }
+
+    /// Admit sequential samples (for legacy array overloads) through `foldHistory` using synthetic strictly ordered civil dates.
+    package static func admitSequentialSamples(
+        _ values: [Double?],
+        cfg: MetricCfg = finiteAdmissionCfg,
+        minimumCount: Int = 1,
+        rejectHardOutliers: Bool = false
+    ) -> (fold: DatedFold, values: [Double], missingReason: String?) {
+        let baseEpochDay = 10_957 // 2000-01-01
+        let dayKeys = values.indices.map { LocalCalendarDate(daysSinceEpoch: baseEpochDay + $0).key }
+        let through = LocalCalendarDate(daysSinceEpoch: baseEpochDay + values.count).key
+        let fold = foldHistory(values, dayKeys: dayKeys, through: through, cfg: cfg,
+                               baselineEpoch: 0, rejectHardOutliers: rejectHardOutliers)
+        let includedSet = Set(fold.included)
+        var admitted: [Double] = []
+        admitted.reserveCapacity(fold.sampleCount)
+        for (idx, key) in dayKeys.enumerated() where includedSet.contains(key) {
+            if let v = values[idx], v.isFinite {
+                admitted.append(v)
+            }
+        }
+        let reason: String?
+        if values.isEmpty {
+            reason = "no_history"
+        } else if admitted.isEmpty {
+            reason = "no_valid_samples"
+        } else if admitted.count < minimumCount {
+            reason = "insufficient_samples"
+        } else {
+            reason = nil
+        }
+        let adjusted = DatedFold(
+            state: fold.state,
+            included: fold.included,
+            excluded: fold.excluded,
+            sampleCount: admitted.count,
+            missingReason: reason
+        )
+        return (fold: adjusted, values: admitted, missingReason: reason)
+    }
+
+    /// Replay an ordered sequence of nightly values (oldest first) to build state.
+    /// Forwarding compatibility boundary over internal `EligibleHistory`.
+    package static func foldHistory(_ values: [Double?], cfg: MetricCfg,
+                                   rejectHardOutliers: Bool = true) -> BaselineState {
+        foldHistory(EligibleHistory(values: values), cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+    }
+
     /// Read the persisted manual-recalibration epoch (epoch SECONDS) for the HRV baseline.
     /// 0 = no recalibration. The Settings "Recalibrate HRV baseline" button writes now-seconds here.
-    public static func hrvBaselineEpoch(_ defaults: UserDefaults = .standard) -> Double {
+    package static func hrvBaselineEpoch(_ defaults: UserDefaults = .standard) -> Double {
         defaults.double(forKey: hrvBaselineEpochKey)
     }
 
@@ -469,7 +697,7 @@ public enum Baselines {
     /// (resting HR / respiration / skin temp). 0 = no recalibration. Written alongside the HRV epoch by
     /// `recalibrateRecoveryBaselines`. A fold that wants to honour this passes it through the day-keyed
     /// `foldHistory(_:dayKeys:cfg:baselineEpoch:)` overload exactly like the HRV path.
-    public static func recoveryBaselineEpoch(_ defaults: UserDefaults = .standard) -> Double {
+    package static func recoveryBaselineEpoch(_ defaults: UserDefaults = .standard) -> Double {
         defaults.double(forKey: recoveryBaselineEpochKey)
     }
 
@@ -480,7 +708,7 @@ public enum Baselines {
     /// the Key Metrics "vs. your usual"): a night counts iff `night >= firstNight`. It is the same cut the
     /// epoch-aware `foldHistory` makes (a night whose UTC day STARTS before the epoch is dropped), as a
     /// plain key so a filter over day rows needs no date parsing.
-    public static func firstNightAfterRecalibration(epoch: Double) -> String? {
+    package static func firstNightAfterRecalibration(epoch: Double) -> String? {
         guard epoch > 0 else { return nil }
         let dayStart = (epoch / 86_400).rounded(.down) * 86_400
         let first = dayStart == epoch ? dayStart : dayStart + 86_400
@@ -502,7 +730,7 @@ public enum Baselines {
     /// - Parameters:
     ///   - now: the anchor instant (epoch SECONDS). Defaults to the current time.
     ///   - defaults: the store to write to (overridable for tests).
-    public static func recalibrateRecoveryBaselines(now: Double = Date().timeIntervalSince1970,
+    static func recalibrateRecoveryBaselines(now: Double = Date().timeIntervalSince1970,
                                                     defaults: UserDefaults = .standard) {
         defaults.set(now, forKey: hrvBaselineEpochKey)
         defaults.set(now, forKey: recoveryBaselineEpochKey)
@@ -529,7 +757,7 @@ public enum Baselines {
     /// HRV nights on file, but `nValid=3` and no Charge — and nothing in the log said the epoch was why.
     /// Mirrors the fold's drop rule EXACTLY (same UTC day-start parse, same strict `<` comparison), so the
     /// number reported is the number actually dropped.
-    public static func epochDropDiagnostic(dayKeys: [String],
+    static func epochDropDiagnostic(dayKeys: [String],
                                            baselineEpoch: Double? = nil) -> (dropped: Int, epochDay: String?) {
         let epoch = baselineEpoch ?? hrvBaselineEpoch()
         guard epoch > 0 else { return (0, nil) }
@@ -543,31 +771,47 @@ public enum Baselines {
         return (dropped, fmt.string(from: Date(timeIntervalSince1970: epoch)))
     }
 
-    public static func foldHistory(_ values: [Double?], dayKeys: [String], cfg: MetricCfg,
+    package static func foldHistory(_ values: [Double?], dayKeys: [String], cfg: MetricCfg,
                                    baselineEpoch: Double? = nil,
                                    rejectHardOutliers: Bool = true) -> BaselineState {
+        if values.count == dayKeys.count {
+            if values.isEmpty {
+                return foldHistory(EligibleHistory(values: []), cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+            }
+            var strictlyOrdered = true
+            var lastParsed: LocalCalendarDate?
+            for key in dayKeys {
+                guard let parsed = parseStrictCivilDay(key) else {
+                    strictlyOrdered = false
+                    break
+                }
+                if let prev = lastParsed, !(prev < parsed) {
+                    strictlyOrdered = false
+                    break
+                }
+                lastParsed = parsed
+            }
+            if strictlyOrdered, let lastParsed {
+                let through = lastParsed.adding(days: 1).key
+                return foldHistory(values, dayKeys: dayKeys, through: through, cfg: cfg,
+                                   baselineEpoch: baselineEpoch, rejectHardOutliers: rejectHardOutliers).state
+            }
+        }
+
         let epoch = baselineEpoch ?? hrvBaselineEpoch()
-        guard epoch > 0 else { return foldHistory(values, cfg: cfg, rejectHardOutliers: rejectHardOutliers) }
-
-        // Pre-build the day-start epoch (UTC) for each "yyyy-MM-dd" key once.
-        let fmt = DateFormatter()
-        fmt.calendar = Calendar(identifier: .gregorian)
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        fmt.dateFormat = "yyyy-MM-dd"
-
-        var state: BaselineState? = nil
+        guard epoch > 0 else {
+            return foldHistory(EligibleHistory(values: values), cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+        }
+        var filtered: [Double?] = []
+        filtered.reserveCapacity(values.count)
         for (i, v) in values.enumerated() {
-            // Drop (not skip-and-hold) any night dated before the recalibration epoch.
-            if i < dayKeys.count, let d = fmt.date(from: dayKeys[i]),
-               d.timeIntervalSince1970 < epoch {
+            if i < dayKeys.count, let d = parseStrictCivilDay(dayKeys[i]),
+               Double(d.daysSinceEpoch * 86_400) < epoch {
                 continue
             }
-            state = update(state, value: v, cfg: cfg, rejectHardOutliers: rejectHardOutliers)
+            filtered.append(v)
         }
-        if let s = state { return s }
-        let seed = (cfg.minVal + cfg.maxVal) / 2.0
-        return BaselineState(baseline: seed, spread: cfg.floorSpread, nValid: 0,
-                             nightsSinceUpdate: 0, status: .calibrating)
+        return foldHistory(EligibleHistory(values: filtered), cfg: cfg, rejectHardOutliers: rejectHardOutliers)
     }
 
     // MARK: - Device-era boundary (#459)
@@ -599,7 +843,7 @@ public enum Baselines {
     /// each wearable-export brand (oura/fitbit/garmin) is its own. Pure + unit-pinned; the caller
     /// assembles `sourceDays` from the ORIGINAL per-source reads (brand is lost once a wearable day is
     /// re-homed under the computed WHOOP id, so detection must precede the merge). Mirrors the Kotlin twin.
-    public static func deviceEraEpoch(_ sourceDays: [(day: String, sourceId: String)]) -> Double {
+    package static func deviceEraEpoch(_ sourceDays: [(day: String, sourceId: String)]) -> Double {
         if sourceDays.isEmpty { return 0.0 }
         // Total order by (day, sourceId) — a same-day mixed-brand row (an overlap night) must break the
         // tie IDENTICALLY to the Kotlin twin, so a plain by-day sort (Swift's is not stable) can't
@@ -644,20 +888,20 @@ public enum Baselines {
     /// (E[|X−μ|] ≈ σ/1.253 for a Gaussian). Shared by `deviation()` below and by any other
     /// z-scoring caller (e.g. `DaytimeStress`'s baseline-relative mode) so the conversion has
     /// exactly one definition.
-    public static func sigma(_ state: BaselineState) -> Double {
+    package static func sigma(_ state: BaselineState) -> Double {
         max(1.253 * state.spread, 1e-9)
     }
 
     /// `deviation`'s `delta` rounded to 2 dp, ties away from zero (`Double.rounded()`): the stored skin-temp
     /// deviation. One helper so the computed and the imported deviation cannot round differently. Twin of
     /// Kotlin `Baselines.roundedDelta2dp`, which spells out the half-away-from-zero form `Math.round` lacks.
-    public static func roundedDelta2dp(_ value: Double, state: BaselineState) -> Double {
+    package static func roundedDelta2dp(_ value: Double, state: BaselineState) -> Double {
         (deviation(value, state: state).delta * 100.0).rounded() / 100.0
     }
 
     /// Compute z / delta / ratio / in-normal-range for a value vs a baseline.
     /// z uses (value − baseline) / sigma(state); see `sigma(_:)` for the 1.253 conversion.
-    public static func deviation(_ value: Double, state: BaselineState) -> Deviation {
+    package static func deviation(_ value: Double, state: BaselineState) -> Deviation {
         let sig = sigma(state)
         let z = (value - state.baseline) / sig
         let delta = value - state.baseline
@@ -680,7 +924,7 @@ public enum Baselines {
     ///   - values: ordered nightly values (oldest → newest); nils allowed.
     ///   - cfg: metric config (bounds + floor spread).
     ///   - window: number of trailing valid nights to use (default 30).
-    public static func rollingMeanSD(_ values: [Double?], cfg: MetricCfg, window: Int = 30) -> BaselineState {
+    static func rollingMeanSD(_ values: [Double?], cfg: MetricCfg, window: Int = 30) -> BaselineState {
         let valid = values.compactMap { v -> Double? in
             guard let v = v, cfg.minVal <= v && v <= cfg.maxVal else { return nil }
             return v

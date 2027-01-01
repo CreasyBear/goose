@@ -10,9 +10,9 @@ import Foundation
 /// **movement-feature** record — the step-count question is CLOSED (ground truth: no field is a count,
 /// they are the inputs to Oura's step model), so nothing here may ever be turned into steps. It never
 /// feeds scoring and is safe to delete. Parallels `OuraActivityDumpLine` / `OuraCvaPpgDumpLine`.
-public enum OuraRealStepsDumpLine {
+package enum OuraRealStepsDumpLine {
     /// Bump when the record shape changes so a downstream reader can branch on `schema`.
-    public static let schema = 1
+    package static let schema = 1
 
     /// One JSONL record (NO trailing newline — the writer adds it). `deviceId` is a controlled registry id
     /// (e.g. `oura-<serial>`) and `iso`/`tag` are app-generated, so none need JSON string-escaping here.
@@ -21,7 +21,7 @@ public enum OuraRealStepsDumpLine {
     ///   - utc:    the anchored wall-clock (unix seconds) for the record envelope.
     ///   - iso:    human-readable UTC of `utc` (convenience for eyeballing).
     ///   - fields: the 14 decoded fields this ONE record contributed, verbatim, in the source's own order.
-    public static func encode(deviceId: String, tag: String, ringTs: UInt32, utc: Int, iso: String,
+    package static func encode(deviceId: String, tag: String, ringTs: UInt32, utc: Int, iso: String,
                               fields: [Int]) -> String {
         let fieldsStr = fields.map { String($0) }.joined(separator: ",")
         return "{\"schema\":\(schema),\"deviceId\":\"\(deviceId)\",\"tag\":\"\(tag)\",\"ringTs\":\(ringTs),"

@@ -704,6 +704,20 @@ object Calories {
         return maxOf(0.0, eeKjMin) / workoutDivisor
     }
 
+    /** The local HR estimator has one body and one set of rates for both coverage policies. */
+    private class Rates(profile: UserProfile, hrmax: Double?, restingHR: Double?, activeFraction: Double) {
+        private val weight = profile.weightKg.takeIf { it > 0 } ?: 70.0
+        private val height = profile.heightCm.takeIf { it > 0 } ?: 170.0
+        private val age = profile.age.takeIf { it > 0 } ?: 30.0
+        private val coeffs = resolveCoeffs(profile.sex)
+        private val maximum = hrmax ?: 220.0
+        private val rest = restingHR ?: 60.0
+        private val vo2 = vo2maxFor(maximum, restingHR)
+        val activeThreshold = rest + activeFraction * (maximum - rest)
+        val restingRate = restingKcalPerS(coeffs, weight, height, age)
+        fun grossRate(bpm: Double) = activeKcalPerS(coeffs, bpm, maximum, weight, age, vo2)
+    }
+
     /**
      * Estimate (kcal, kJ) for a workout bout. Each sample is weighted by the ELAPSED time to
      * the next sample (capped at [mergeGapS]), so a sparse, non-1 Hz stream is counted over
@@ -728,22 +742,10 @@ object Calories {
     ): Pair<Double, Double> {
         // Android without Room: the shared core's estimate, as iOS; this copy is for a build without the core.
         com.noop.core.CoreMath.boutCalories(hrSamples, profile, hrmax, restingHR)?.let { return it }
-        val weightKg = if (profile.weightKg > 0) profile.weightKg else 70.0
-        val heightCm = if (profile.heightCm > 0) profile.heightCm else 170.0
-        val age = if (profile.age > 0) profile.age else 30.0
-        val coeffs = resolveCoeffs(profile.sex)
-
-        val effHRmax = hrmax ?: 220.0
-        val effResting = restingHR ?: 60.0
-        val activeThreshold = effResting + activeHRRFraction * (effHRmax - effResting)
-
-        val restingRate = restingKcalPerS(coeffs, weightKg, heightCm, age)
-        // Fitness anchor (Uth VO2max) when a resting HR is known → the Keytel fitness-adjusted rate;
-        // null restingHR → base model, unchanged. Computed once (constant across the bout).
-        val vo2max = vo2maxFor(effHRmax, restingHR)
+        val rates = Rates(profile, hrmax, restingHR, activeHRRFraction)
 
         // Weight each sample by the ACTUAL elapsed time to the next sample, not a flat 1 s.
-        // restingRate / activeKcalPerS are per-SECOND rates, so summing one per sample only
+        // rates.restingRate / activeKcalPerS are per-SECOND rates, so summing one per sample only
         // equals real energy when the stream is exactly 1 Hz. A sparse WHOOP 5/MG bout can run
         // far below 1 sample/s, which previously undercounted energy roughly in proportion to
         // the coverage gap (calories collapsing toward ~1 kcal, #137). Each interval is capped
@@ -760,10 +762,10 @@ object Calories {
             } else {
                 1.0 // last sample carries one representative second
             }
-            totalKcal += if (bpm < activeThreshold) {
-                restingRate * dur
+            totalKcal += if (bpm < rates.activeThreshold) {
+                rates.restingRate * dur
             } else {
-                activeKcalPerS(coeffs, bpm, effHRmax, weightKg, age, vo2max) * dur
+                rates.grossRate(bpm) * dur
             }
         }
         return totalKcal to (totalKcal * 4.184)
@@ -807,21 +809,7 @@ object Calories {
     ): DayEnergyEstimate {
         if (hrSamples.isEmpty()) return DayEnergyEstimate(0.0, 0.0, 0.0)
 
-        val weightKg = if (profile.weightKg > 0) profile.weightKg else 70.0
-        val heightCm = if (profile.heightCm > 0) profile.heightCm else 170.0
-        val age = if (profile.age > 0) profile.age else 30.0
-        val coeffs = resolveCoeffs(profile.sex)
-
-        val effHRmax = hrmax ?: 220.0
-        val effResting = restingHR ?: 60.0
-        // Day-path gate is HIGHER than the bout detector's: only genuine exercise-level HR
-        // gets the Keytel gross rate (see [dayActiveHRRFraction]).
-        val activeThreshold = effResting + dayActiveHRRFraction * (effHRmax - effResting)
-
-        val restingRate = restingKcalPerS(coeffs, weightKg, heightCm, age)
-        // Fitness anchor (Uth VO2max) when a resting HR is known → Keytel fitness-adjusted rate; null
-        // restingHR → base model, unchanged. Constant across the day.
-        val vo2max = vo2maxFor(effHRmax, restingHR)
+        val rates = Rates(profile, hrmax, restingHR, dayActiveHRRFraction)
 
         // Ties are REACHABLE: hrSample is keyed (deviceId, ts) and the day feed unions devices, so a
         // two-strap day carries two readings for the same second. Only the LAST of a tied run gets the
@@ -850,7 +838,7 @@ object Calories {
                 total + minOf(gap, dayMaxObservedGapS)
             },
         )
-        val restingKcal = restingRate * observedSeconds
+        val restingKcal = rates.restingRate * observedSeconds
 
         var activeKcal = 0.0
         for (i in ordered.indices) {
@@ -867,9 +855,9 @@ object Calories {
                 nominalSampleS
             }
             val bpm = ordered[i].bpm.toDouble()
-            if (bpm < activeThreshold) continue
-            val grossRate = activeKcalPerS(coeffs, bpm, effHRmax, weightKg, age, vo2max)
-            activeKcal += maxOf(0.0, grossRate - restingRate) * durationS
+            if (bpm < rates.activeThreshold) continue
+            val grossRate = rates.grossRate(bpm)
+            activeKcal += maxOf(0.0, grossRate - rates.restingRate) * durationS
         }
         return DayEnergyEstimate(restingKcal, activeKcal, observedSeconds)
     }

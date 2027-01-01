@@ -79,7 +79,14 @@ object HealthExportPlan {
     /** One stored fragment as the export sees it: [keyStartTs] is the immutable detected onset (the
      *  dedup identity — a user edit must never change it), [startTs] the EFFECTIVE onset that drives
      *  the exported span (`startTsAdjusted ?: startTs`, iOS parity #318). */
-    data class SleepInput(val keyStartTs: Long, val startTs: Long, val endTs: Long, val stagesJSON: String?)
+    data class SleepInput(
+        val keyStartTs: Long,
+        val startTs: Long,
+        val endTs: Long,
+        val stagesJSON: String?,
+        /** Epoch seconds without a reading before this fragment. LongRange includes its last second. */
+        val unreadBefore: List<LongRange> = emptyList(),
+    )
     enum class StageKind { AWAKE, SLEEPING, LIGHT, DEEP, REM }
     data class StagePlan(val startSec: Long, val endSec: Long, val kind: StageKind)
     data class SleepPlan(
@@ -116,7 +123,7 @@ object HealthExportPlan {
     /** Finalized sessions (endTs <= [nowSec]) only; never the currently-open night. Fragments are
      *  grouped into BRIDGED NIGHTS (#364) via [SleepStageTotals.bridgedNightGroups] — the SAME
      *  two-tier bridge the daily totals score with (#561/#861) — so a night the detector split on a
-     *  brief mid-night wake exports as ONE session whose gap is an explicit AWAKE stage; naps never
+     *  brief mid-night wake exports as ONE session with only measured wake between blocks; naps never
      *  bridge and stay their own records. The clientRecordId keys off the group's EARLIEST fragment's
      *  immutable detected onset. [offsetSec] is seconds EAST of UTC (the night-tail bridge reads the
      *  local clock). */
@@ -131,9 +138,11 @@ object HealthExportPlan {
             var prevEnd: Long? = null
             for (f in frags) {
                 val p = prevEnd
-                // The inter-fragment seam is time the user was demonstrably awake — export it as an
-                // explicit AWAKE stage so the merged night carries the wake instead of a silent hole.
-                if (p != null && f.startTs > p) stages.add(StagePlan(p, f.startTs, StageKind.AWAKE))
+                if (p != null && f.startTs > p) {
+                    for (part in readParts(p until f.startTs, f.unreadBefore)) {
+                        stages.add(StagePlan(part.first, part.last + 1, StageKind.AWAKE))
+                    }
+                }
                 stages.addAll(parseStages(f.stagesJSON))
                 prevEnd = maxOf(prevEnd ?: f.endTs, f.endTs)
             }
@@ -148,6 +157,19 @@ object HealthExportPlan {
             ))
         }
         return out
+    }
+
+    /** Subtract overlapping or out-of-order intervals, clipped to the gap. */
+    internal fun readParts(gap: LongRange, unread: List<LongRange>): List<LongRange> = buildList {
+        var cursor = gap.first
+        for (hole in unread.sortedBy { it.first }) {
+            if (hole.isEmpty() || hole.last < cursor) continue
+            if (hole.first > gap.last) break
+            if (cursor < hole.first) add(cursor until hole.first)
+            if (hole.last >= gap.last) return@buildList
+            cursor = hole.last + 1
+        }
+        if (cursor <= gap.last) add(cursor..gap.last)
     }
 
     /** Parse the `{start,end,stage}` segment array and preserve stages Health Connect can represent.

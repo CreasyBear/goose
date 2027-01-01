@@ -14,9 +14,9 @@ import Foundation
 /// array because appends never rewrite the file, a torn write loses only the last line, and every line
 /// loads directly into pandas/`jq`/DuckDB. The line is hand-built in a FIXED key order so it is stable and
 /// testable byte-for-byte; `met` uses Swift's shortest round-trip `Double` description (lossless, compact).
-public enum OuraActivityDumpLine {
+package enum OuraActivityDumpLine {
     /// Bump when the record shape changes so a downstream reader can branch on `schema`.
-    public static let schema = 1
+    package static let schema = 1
 
     /// One JSONL record (NO trailing newline — the writer adds it). `deviceId` is a controlled registry id
     /// (e.g. `oura-<uuid>`) and `iso` is app-generated, so neither needs JSON string-escaping here.
@@ -27,7 +27,7 @@ public enum OuraActivityDumpLine {
     ///   - secPerSample: the ASSUMED per-sample cadence (60 s); downstream can recompute real spacing from
     ///                   consecutive `utc` deltas.
     ///   - met:          the decoded per-sample MET series (Tier-B formula output, verbatim).
-    public static func encode(deviceId: String, ringTs: UInt32, utc: Int, iso: String,
+    package static func encode(deviceId: String, ringTs: UInt32, utc: Int, iso: String,
                               state: Int, secPerSample: Int, met: [Double]) -> String {
         let metStr = met.map { String($0) }.joined(separator: ",")
         return "{\"schema\":\(schema),\"deviceId\":\"\(deviceId)\",\"ringTs\":\(ringTs),"

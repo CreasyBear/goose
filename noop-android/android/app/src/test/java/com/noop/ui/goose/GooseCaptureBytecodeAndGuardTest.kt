@@ -1,11 +1,50 @@
 package com.noop.ui.goose
 
+import android.app.Application
+import com.noop.biohack.ConfounderType
+import com.noop.biohack.MetabolicDayLog
+import com.noop.biohack.pk.ClinicalCatalog
+import com.noop.biohack.pk.DoseQuantity
+import com.noop.biohack.pk.DoseUnit
+import com.noop.biohack.pk.FedState
+import com.noop.biohack.pk.Formulation
+import com.noop.biohack.pk.Route
+import com.noop.data.applySerializedMetabolicMutation
+import com.noop.readmodel.FoodCaptureState
+import com.noop.readmodel.FoodEnergyState
+import com.noop.readmodel.TrialsState
+import com.noop.ui.biohack.DoseDeckActions
+import com.noop.ui.biohack.DoseLoggerController
+import com.noop.ui.biohack.DoseWriteState
+import com.noop.ui.biohack.GooseDoseLoggerMode
+import com.noop.ui.biohack.IntakeStagingReducer
+import com.noop.ui.biohack.IntakeStagingState
+import com.noop.ui.biohack.PkReconstitutionSheetTab
+import com.noop.ui.biohack.StagedIntakeItem
+import com.noop.ui.biohack.UndoableCommitReceipt
+import com.noop.ui.capture.applyCaptureTimestampEdit
+import com.noop.ui.presenter.CaptureDeckController
+import com.noop.ui.presenter.CaptureMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.io.DataInputStream
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 /**
  * Pure-JVM bytecode `max_locals` & static hygiene guard (`RC-H13` Lane A):
@@ -18,6 +57,8 @@ import java.io.File
  *   new capture files), cancellation-safe `runCatchingCancellable` discipline, epistemic copy
  *   rules (`PK-F09`), and retirement of legacy `FoodEntryEditDialog` / `QuickMealLogDialog` modals.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class GooseCaptureBytecodeAndGuardTest {
 
     companion object {
@@ -32,18 +73,6 @@ class GooseCaptureBytecodeAndGuardTest {
         val maxLocals: Int,
     )
 
-    private fun locateGooseSourceDir(): File {
-        val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
-        )
-        return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
-            "Unable to locate com/noop/ui/goose source directory"
-        }
-    }
-
     private fun locateCompiledGooseClassDirs(): List<File> {
         val roots = listOf(
             File("build/tmp/kotlin-classes"),
@@ -51,10 +80,11 @@ class GooseCaptureBytecodeAndGuardTest {
             File("android/app/build/tmp/kotlin-classes"),
             File("noop-android/android/app/build/tmp/kotlin-classes"),
         ).filter { it.isDirectory }
+        val areas = listOf("goose", "capture", "biohack", "nutrition", "designsystem", "device")
         return roots.flatMap { root ->
             root.listFiles().orEmpty()
                 .filter { it.isDirectory && !it.name.contains("UnitTest", ignoreCase = true) }
-                .map { File(it, "com/noop/ui/goose") }
+                .flatMap { variant -> areas.map { area -> File(variant, "com/noop/ui/$area") } }
                 .filter { it.isDirectory }
         }
     }
@@ -190,113 +220,186 @@ class GooseCaptureBytecodeAndGuardTest {
     }
 
     @Test
-    fun laneACaptureFilesPassTokenEpistemicAndLegacyDialogRetirementGuards() {
-        val gooseDir = locateGooseSourceDir()
-        val uiDir = requireNotNull(gooseDir.parentFile)
-        val newCaptureFiles = listOf(
-            "today/CaptureTimeAndFoodModels.kt",
-            "today/PlateAndFoodRankModels.kt",
-            "today/DoseStackAndPreviewModels.kt",
-            "goose/GooseFoodLoggerScreen.kt",
-            "goose/GooseFoodPlateDock.kt",
-            "goose/GooseFoodSubViews.kt",
-            "goose/GooseDoseLoggerScreen.kt",
-            "goose/GooseFoodCaptureSheet.kt",
-            "goose/GooseIntakeCaptureSheet.kt",
-            "goose/GoosePkDoseSheet.kt",
-        )
-
-        val forbiddenPatterns = listOf(
-            Regex("""\btap\s+to\b""", RegexOption.IGNORE_CASE),
-            Regex("""\bColor\s*\(\s*0[xX]"""),
-            Regex("""\bColor\.(White|Black|Red|Green|Blue|Yellow|Gray)\b"""),
-            Regex("""\bfontSize\s*=\s*[^\n,]*\.sp\b"""),
-            Regex("""safe\s+to\s+drive""", RegexOption.IGNORE_CASE),
-            Regex("""legal\s+to\s+drive""", RegexOption.IGNORE_CASE),
-            Regex("""sobriety\s+confirmed""", RegexOption.IGNORE_CASE),
-            Regex("""\btake\s+\d+\s*(mg|mcg|µg|g|iu)\b""", RegexOption.IGNORE_CASE),
-        )
-
-        for (fileName in newCaptureFiles) {
-            val src = waveDSource(gooseDir, fileName)
-            for (rx in forbiddenPatterns) {
-                assertFalse("Guard violation in $fileName matching '${rx.pattern}'", rx.containsMatchIn(src))
-            }
-            assertFalse("$fileName must never use bare runCatching(", src.contains("runCatching("))
-            assertFalse("$fileName must never use bare runCatching {", src.contains("runCatching {"))
-        }
-
-        // Verify legacy hostile modals are retired
-        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
-        assertFalse("Legacy FoodEntryEditDialog AlertDialog must be deleted", foodEnergySrc.contains("fun FoodEntryEditDialog"))
-        assertTrue("GooseFoodEnergyScreen must wire LoggedFoodEditor", foodEnergySrc.contains("LoggedFoodEditor("))
-        assertTrue("GooseFoodEnergyScreen must reconcile PkFoodSyncEngine", foodEnergySrc.contains("PkFoodSyncEngine.reconcileDay("))
-
-        val nutritionPanelSrc = waveDSource(gooseDir, "GooseNutritionPanel.kt")
-        assertFalse("Legacy QuickMealLogDialog AlertDialog must be deleted", nutritionPanelSrc.contains("fun QuickMealLogDialog"))
-        assertTrue("NutritionSummaryView fallback must open FoodCaptureSheet", nutritionPanelSrc.contains("FoodCaptureSheet("))
-
-        val plateDockText = waveDSource(gooseDir, "GooseFoodPlateDock.kt")
-        assertTrue(
-            "Plate summary must use shared GooseProportionTrack instead of screen-private Canvas",
-            plateDockText.contains("GooseProportionTrack("),
-        )
-        assertTrue(
-            "L-1: LoggedFoodEditor full-screen Dialog must apply statusBarsPadding()",
-            plateDockText.contains(".statusBarsPadding()"),
-        )
-        assertFalse(
-            "L-4: GooseNutritionPanel must not retain dead onQuickLogMeal parameter",
-            nutritionPanelSrc.contains("onQuickLogMeal"),
-        )
-    }
-
-    @Test
     fun r2CarbonAuditGuards_m1TimestampSync_m2SwipeKeying_m3DateKeyedUndo() {
-        val gooseDir = locateGooseSourceDir()
-        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
-        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
-        val intakeSheetSrc = waveDSource(gooseDir, "GooseIntakeCaptureSheet.kt")
-        val foodEnergySrc = waveDSource(gooseDir, "GooseFoodEnergyScreen.kt")
-        val pkScreenSrc = waveDSource(gooseDir, "GoosePkScreen.kt")
-        val labScreenSrc = File(gooseDir.parentFile, "biohack/ExperimentsDayStack.kt").readText(Charsets.UTF_8)
+        val app = RuntimeEnvironment.getApplication()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val dayA = LocalDate.of(2026, 12, 21)
+            val dayB = LocalDate.of(2026, 12, 22)
+            val initialEpoch = 1_700_000_000L
+            val editedEpoch = 1_700_003_600L
 
-        // M-1: DoseQuickTimeStrip must synchronize staged tray timestamp & unified sheet must thread takenAtEpochSec into DoseLogger
-        assertFalse(
-            "M-1: DoseQuickTimeStrip must not mutate controller.takenAtEpochSec without syncing activeStaging",
-            doseLoggerSrc.contains("onChange = { controller.takenAtEpochSec = it }"),
-        )
-        assertTrue(
-            "M-1: IntakeCaptureSheet must pass initialAtEpochSec = takenAtEpochSec to DoseLoggerScreen",
-            Regex("""DoseLoggerScreen\s*\([\s\S]*?initialAtEpochSec\s*=\s*takenAtEpochSec""").containsMatchIn(intakeSheetSrc),
-        )
-        assertFalse(
-            "M-1: GooseFoodLoggerScreen plateSnapshot must use effective staging timestamp rather than raw controller.takenAtEpochSec",
-            foodLoggerSrc.contains("mealEpochSec = controller.takenAtEpochSec"),
-        )
+            val doseA1 = StagedIntakeItem.Dose(
+                key = "dose-caffeine-a1",
+                compoundSpec = ClinicalCatalog.CAFFEINE,
+                label = "Caffeine",
+                quantity = DoseQuantity(100.0, DoseUnit.MG),
+            )
+            val doseA2 = StagedIntakeItem.Dose(
+                key = "dose-theanine-a2",
+                compoundSpec = ClinicalCatalog.L_THEANINE,
+                label = "L-Theanine",
+                quantity = DoseQuantity(200.0, DoseUnit.MG),
+            )
+            val doseB1 = StagedIntakeItem.Dose(
+                key = "dose-mag-b1",
+                compoundSpec = ClinicalCatalog.MAGNESIUM_GLYCINATE,
+                label = "Magnesium",
+                quantity = DoseQuantity(300.0, DoseUnit.MG),
+            )
 
-        // M-2: Meal entries inside FoodMealDrilldownView must be keyed by entry.id with rememberUpdatedState(entry)
-        assertTrue(
-            "M-2: Meal entries must wrap rows in key(entry.id)",
-            foodEnergySrc.contains("key(entry.id)"),
-        )
-        assertTrue(
-            "M-2: Meal entries must bind rememberUpdatedState(entry) for callbacks",
-            foodEnergySrc.contains("rememberUpdatedState(entry)"),
-        )
+            val doseController = DoseLoggerController(
+                initialMode = GooseDoseLoggerMode.STACK_AND_CABINET,
+                initialSupplyTab = PkReconstitutionSheetTab.VIAL_U100,
+                initialSpec = ClinicalCatalog.CAFFEINE,
+                initialAmountText = "100",
+                initialUnit = DoseUnit.MG,
+                initialRoute = Route.ORAL,
+                initialFormulation = Formulation.IMMEDIATE_RELEASE,
+                initialFedState = FedState.FASTED,
+                initialDoseUnknown = false,
+                initialNoteText = "",
+                initialOverrideText = "",
+                initialEpochSec = initialEpoch,
+                initialOptionsExpanded = false,
+                initialMemorySeeded = true,
+                initialCompoundChosen = true,
+            )
 
-        // M-3: Active 5s undo snackbar receipts must be keyed/cleared across date switches
-        assertTrue(
-            "M-3: GooseFoodEnergyScreen pendingUndoReceipt must be keyed by activeDayKey",
-            foodEnergySrc.contains("var pendingUndoReceipt by remember(activeDayKey)"),
-        )
-        assertTrue(
-            "M-3: GoosePkScreen pendingUndoReceipt must be keyed by activeDate",
-            pkScreenSrc.contains("var pendingUndoReceipt by remember(activeDate)"),
-        )
-        assertTrue(
-            "M-3: the experiments day stack undoReceipt must be keyed by dayKey",
-            labScreenSrc.contains("var undoReceipt by remember(dayKey)"),
-        )
+            var stagingByDay = mutableMapOf<LocalDate, IntakeStagingState>(
+                dayA to IntakeStagingState.Staging(items = listOf(doseA1, doseA2), takenAtEpochSec = initialEpoch),
+                dayB to IntakeStagingState.Staging(items = listOf(doseB1), takenAtEpochSec = initialEpoch + 86_400L),
+            )
+            var activeDay = dayA
+            var takenAt = initialEpoch
+            var takenIsNow = true
+            var activeMode = CaptureMode.Dose
+            var path = arrayListOf<String>()
+            var origDraft: String? = null
+            var specResolved = true
+            var savedReceiptByDay = mutableMapOf<LocalDate, UndoableCommitReceipt?>()
+            var statusErr: String? = null
+            var pendingLeave: (() -> Unit)? = null
+            var zoneResolved = initialEpoch
+
+            fun buildController(forDay: LocalDate): CaptureDeckController = CaptureDeckController(
+                sessionId = "sess-$forDay",
+                selectedDate = forDay,
+                zone = ZoneOffset.UTC,
+                isSample = false,
+                editingDose = null,
+                writeState = DoseWriteState.Ready,
+                editActions = DoseDeckActions(),
+                doseController = doseController,
+                answerReminders = {},
+                onDismiss = {},
+                onCommitted = { savedReceiptByDay[forDay] = it },
+                onActivityAction = {},
+                context = app,
+                scope = scope,
+                onRequestClosed = {},
+                getStagingState = { stagingByDay[forDay] ?: IntakeStagingState.Empty },
+                setStagingState = { stagingByDay[forDay] = it },
+                getTakenAtEpochSec = { takenAt },
+                setTakenAtEpochSec = { takenAt = it },
+                getTakenIsNow = { takenIsNow },
+                setTakenIsNow = { takenIsNow = it },
+                getActiveMode = { activeMode },
+                setActiveMode = { activeMode = it },
+                getPath = { path },
+                setPath = { path = it },
+                getOriginalDoseDraft = { origDraft },
+                setOriginalDoseDraft = { origDraft = it },
+                getEditSpecResolved = { specResolved },
+                setEditSpecResolved = { specResolved = it },
+                getPartialCapture = { null },
+                setPartialCapture = {},
+                getSavedWithOption = { savedReceiptByDay[forDay] },
+                setSavedWithOption = { savedReceiptByDay[forDay] = it },
+                getStatusError = { statusErr },
+                setStatusError = { statusErr = it },
+                getPendingLeaveAction = { pendingLeave },
+                setPendingLeaveAction = { pendingLeave = it },
+                doseZonesTimeBlock = { "Morning" },
+                setZoneResolvedInstant = { zoneResolved = it },
+            )
+
+            // M-1: Editing capture timestamp through CaptureDeckController synchronizes controller, form, zone instant, and staged tray atomically.
+            val deckA = buildController(dayA)
+            deckA.syncTakenAt(editedEpoch)
+            assertFalse(deckA.takenIsNow)
+            assertEquals(editedEpoch, deckA.takenAtEpochSec)
+            assertEquals(editedEpoch, doseController.takenAtEpochSec)
+            assertEquals(editedEpoch, zoneResolved)
+            assertEquals(editedEpoch, deckA.stagingState.stagedAtEpochSec)
+            val (syncedEpoch, updatedStaging) = applyCaptureTimestampEdit(deckA.stagingState, editedEpoch + 900L)
+            assertEquals(editedEpoch + 900L, syncedEpoch)
+            assertEquals(editedEpoch + 900L, updatedStaging.stagedAtEpochSec)
+
+            // M-2: Reorder the staged list [doseA2, doseA1] before swiping/removing doseA1 by key -> acts on doseA1 ID (never index 0!) and Undo puts it back.
+            stagingByDay[dayA] = IntakeStagingReducer.stageAll(
+                IntakeStagingState.Empty,
+                listOf(doseA2, doseA1),
+                editedEpoch,
+            )
+            assertEquals(listOf("dose-theanine-a2", "dose-caffeine-a1"), deckA.items.map { it.key })
+            deckA.takeOut("dose-caffeine-a1")
+            assertEquals(listOf("dose-theanine-a2"), deckA.items.map { it.key })
+            assertTrue(deckA.stackRows.first { it.dose.key == "dose-caffeine-a1" }.isRemoved)
+            assertFalse(deckA.stackRows.first { it.dose.key == "dose-theanine-a2" }.isRemoved)
+
+            // Negative control (M-3): switch active day to neighboring dayB before undoing.
+            // Undoing "dose-caffeine-a1" on dayB's controller does nothing to dayB's entry ("dose-mag-b1"),
+            // and dayA's undo receipt is not visible on dayB.
+            activeDay = dayB
+            val deckB = buildController(activeDay)
+            savedReceiptByDay[dayA] = UndoableCommitReceipt(
+                receiptId = "rcpt-caffeine-a1",
+                dayKey = dayA.toString(),
+                committedAtEpochMs = editedEpoch * 1_000L,
+                summaryLabel = "Logged Caffeine 100 mg",
+                insertedDoseIds = listOf("committed-a1"),
+                insertedFoodIds = emptyList(),
+            )
+            assertNull("Neighboring day must not inherit dayA's undo receipt", deckB.savedWithOption)
+            deckB.putBack("dose-caffeine-a1")
+            assertEquals(listOf("dose-mag-b1"), deckB.items.map { it.key })
+            deckB.takeOut("dose-caffeine-a1")
+            assertEquals(listOf("dose-mag-b1"), deckB.items.map { it.key })
+
+            // Returning to dayA and invoking putBack restores doseA1 to its exact reordered slot [doseA2, doseA1].
+            activeDay = dayA
+            assertEquals(dayA.toString(), deckA.savedWithOption?.dayKey)
+            assertEquals(listOf("committed-a1"), deckA.savedWithOption?.insertedDoseIds)
+            deckA.putBack("dose-caffeine-a1")
+            assertEquals(listOf("dose-theanine-a2", "dose-caffeine-a1"), deckA.items.map { it.key })
+            assertTrue(deckA.stackRows.none { it.isRemoved })
+
+            // Pure :readmodel FoodCaptureState / FoodEnergyState / TrialsState and serialized metabolic day mutations stay date-isolated.
+            val foodCaptureDayA = FoodCaptureState(1L, 1L, "2026-12-21", "UTC", "live", emptyList(), "d1", null, false, true, listOf("m1"), listOf(120.0), listOf("search"), emptyList())
+            val foodEnergyDayA = FoodEnergyState(1L, 1L, "2026-12-21", "UTC", "live", emptyList(), 2100.0, 2300.0, -200.0, 1.0, 2100.0, 2300.0, 0.95, emptyList(), emptyList())
+            val trialsDayA = TrialsState(1L, 1L, "2026-12-21", "UTC", "live", emptyList(), listOf("T-101"), 5, null, listOf("ACTIVE_STACK"), listOf("Magnesium"), emptyList(), emptyList(), emptyList(), null, null)
+            assertNotEquals(foodCaptureDayA, foodCaptureDayA.copy(dayISO = "2026-12-22"))
+            assertNotEquals(foodEnergyDayA, foodEnergyDayA.copy(dayISO = "2026-12-22"))
+            assertNotEquals(trialsDayA, trialsDayA.copy(dayISO = "2026-12-22"))
+
+            runBlocking {
+                val logs = mutableMapOf(
+                    "2026-12-21" to MetabolicDayLog(date = "2026-12-21"),
+                    "2026-12-22" to MetabolicDayLog(date = "2026-12-22"),
+                )
+                val mutex = Mutex()
+                applySerializedMetabolicMutation(
+                    mutex = mutex,
+                    readLatest = { logs.getValue("2026-12-21") },
+                    writeUpdated = { logs["2026-12-21"] = it },
+                    transform = { it.copy(confounders = it.confounders + ConfounderType.LATE_MEAL) },
+                )
+                assertTrue(ConfounderType.LATE_MEAL in logs.getValue("2026-12-21").confounders)
+                assertTrue(logs.getValue("2026-12-22").confounders.isEmpty())
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 }

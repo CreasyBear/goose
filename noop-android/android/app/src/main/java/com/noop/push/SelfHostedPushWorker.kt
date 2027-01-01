@@ -1,5 +1,6 @@
 package com.noop.push
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -164,7 +165,7 @@ class SelfHostedPushWorker(
             // be left BLOCKED behind a terminal failure from the snapshot that preceded that trigger.
             return resultAfterScheduledContinuation(decision.result, scheduled = needsContinuation)
         } finally {
-            if (!ownerFinished) runCatching {
+            if (!ownerFinished) runCatchingCancellable {
                 PushRunSignal.finish(applicationContext, requestId, willRetry = false)
             }
         }
@@ -197,7 +198,7 @@ class SelfHostedPushWorker(
                 }
             }
         }
-        runCatching { settings.recordCapabilities(endpoint, capabilities) }
+        runCatchingCancellable { settings.recordCapabilities(endpoint, capabilities) }
         val namespace = settings.progressNamespace(
             sourceId,
             endpoint,

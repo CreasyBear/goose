@@ -191,9 +191,41 @@ extension WhoopStore {
         }
     }
 
-    public func deleteEcgReading(id: String) async throws {
+    /// Its trace goes with it. The tap that can be undone, nil when there was no such reading.
+    @discardableResult
+    public func deleteEcgReading(id: String, nowMs: Int64 = UndoTap.nowMs) async throws -> UndoTap? {
         try syncWrite { db in
-            try db.execute(sql: "DELETE FROM ecgReading WHERE id = ?", arguments: [id])
+            _ = try Self.delete(db: db, key: Self.putBackNote + id)
+            guard let start = try Int.fetchOne(db, sql: "SELECT startTs FROM ecgReading WHERE id = ?", arguments: [id]) else { return nil }
+            let tap = UndoTap(.recording, .deleted, moment: start, nowMs: nowMs)
+            return try UndoCopies.change(db, tap, [UndoRows("ecgReading", where: "id = ?", [id]),
+                                                   UndoRows("ecgReadingPacket", where: "readingId = ?", [id])]) {
+                try db.execute(sql: "DELETE FROM ecgReading WHERE id = ?", arguments: [id])
+                return tap
+            }
         }
+    }
+
+    /// Before the id of a reading that was deleted and put back, until it is deleted again. Android keeps files of its own beside a reading,
+    /// with a mark of which are deleted.
+    private static let putBackNote = "ecg.putBack.v1:"
+
+    /// What is to become of the phone's own files of a reading that it has marked as deleted.
+    public enum EcgFiles: String, Codable, Sendable {
+        /// The delete can still be undone, so they stay.
+        case held
+        /// They go.
+        case gone
+        /// The reading was put back, so they stay and their mark goes.
+        case back
+    }
+
+    static func noteEcgPutBack(_ db: Database, _ id: String) throws { try set(db: db, key: putBackNote + id, value: "1") }
+
+    /// For a phone that finds its mark: a reading that is still here was marked and the app died, so it is deleted now.
+    public func finishEcgDelete(id: String, nowMs: Int64 = UndoTap.nowMs) async throws -> EcgFiles {
+        if try syncRead({ db in try Self.get(db: db, key: Self.putBackNote + id) }) != nil { return .back }
+        try await deleteEcgReading(id: id, nowMs: nowMs)
+        return try syncRead { db in try UndoCopies.isHeld(db, "ecgReading", ["id": id.databaseValue], nowMs: nowMs) } ? .held : .gone
     }
 }

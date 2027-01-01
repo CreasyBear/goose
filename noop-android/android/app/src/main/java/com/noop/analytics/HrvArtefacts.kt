@@ -45,6 +45,10 @@ object HrvArtefacts {
     const val GROSS_MAX_MS: Double = 4000.0
     const val NN_MIN_MS: Double = 300.0
     const val NN_MAX_MS: Double = 2000.0
+    const val MIN_BEATS: Int = 20
+    const val ECTOPIC_THRESHOLD: Double = 0.20
+    const val ECTOPIC_WINDOW_RADIUS: Int = 2
+    const val DEFAULT_SPOT_MAX_REJECTED_FRACTION: Double = 0.35
     const val MIN_RUN_LENGTH: Int = 5
     const val MEDIAN_RADIUS: Int = 5
     const val THRESHOLD_RADIUS: Int = 45
@@ -84,9 +88,25 @@ object HrvArtefacts {
         val affectedOriginalCount: Int,
     )
 
-    /** Output of [correct] / [clean], reusing [HrvAnalyzer.CleanSeries]. */
+    data class CleanSeries(val nn: List<Double>, val contiguous: List<Boolean>)
+
+    data class HrvResult(
+        val rmssd: Double?,
+        val sdnn: Double?,
+        val meanNN: Double?,
+        val pnn50: Double?,
+        val nInput: Int,
+        val nClean: Int,
+    ) {
+        companion object {
+            fun empty(nInput: Int): HrvResult =
+                HrvResult(rmssd = null, sdnn = null, meanNN = null, pnn50 = null, nInput = nInput, nClean = 0)
+        }
+    }
+
+    /** Output of [correct] / [clean]. */
     data class CleanResult(
-        val series: HrvAnalyzer.CleanSeries,
+        val series: CleanSeries,
         val originalIndices: List<Int>,
         val isObserved: List<Boolean>,
         val classes: List<BeatClass>,
@@ -351,7 +371,7 @@ object HrvArtefacts {
         val n = rr.size
         if (n == 0) {
             return CleanResult(
-                series = HrvAnalyzer.CleanSeries(emptyList(), emptyList()),
+                series = CleanSeries(emptyList(), emptyList()),
                 originalIndices = emptyList(),
                 isObserved = emptyList(),
                 classes = emptyList(),
@@ -522,7 +542,7 @@ object HrvArtefacts {
 
         val affectedCount = affected.count { it }
         return CleanResult(
-            series = HrvAnalyzer.CleanSeries(outNN, outContig),
+            series = CleanSeries(outNN, outContig),
             originalIndices = outOrigIdx,
             isObserved = outObserved,
             classes = effectiveClasses.toList(),
@@ -581,5 +601,135 @@ object HrvArtefacts {
         val denom = sqrt(varX * varY)
         if (!(denom > 0.0) || !denom.isFinite()) return null
         return cov / denom
+    }
+
+    fun rmssdRaw(nn: List<Double>): Double? {
+        if (nn.size < 2) return null
+        var sumSq = 0.0
+        for (i in 1 until nn.size) {
+            val d = nn[i] - nn[i - 1]
+            sumSq += d * d
+        }
+        return sqrt(sumSq / (nn.size - 1).toDouble())
+    }
+
+    fun sdnnRaw(nn: List<Double>): Double? {
+        if (nn.size < 2) return null
+        val mean = nn.sum() / nn.size.toDouble()
+        var ss = 0.0
+        for (v in nn) {
+            val d = v - mean
+            ss += d * d
+        }
+        return sqrt(ss / (nn.size - 1).toDouble())
+    }
+
+    fun rangeFilter(rr: List<Double>): List<Double> = rr.filter { it >= NN_MIN_MS && it <= NN_MAX_MS }
+
+    fun rejectEctopic(nn: List<Double>): List<Double> {
+        if (nn.size <= ECTOPIC_WINDOW_RADIUS) return nn
+        val kept = ArrayList<Double>(nn.size)
+        val neighbours = ArrayList<Double>(2 * ECTOPIC_WINDOW_RADIUS)
+        for (i in nn.indices) {
+            val lo = maxOf(0, i - ECTOPIC_WINDOW_RADIUS)
+            val hi = minOf(nn.size - 1, i + ECTOPIC_WINDOW_RADIUS)
+            neighbours.clear()
+            for (j in lo..hi) {
+                if (j != i) neighbours.add(nn[j])
+            }
+            if (neighbours.size < 2) {
+                kept.add(nn[i])
+                continue
+            }
+            val med = linearQuantile(neighbours.sorted(), 0.5)
+            if (med <= 0 || abs(nn[i] - med) / med <= ECTOPIC_THRESHOLD) {
+                kept.add(nn[i])
+            }
+        }
+        return kept
+    }
+
+    fun cleanRR(rr: List<Double>): List<Double> = rejectEctopic(rangeFilter(rr))
+
+    fun cleanRRGapAware(rr: List<Double>): CleanSeries {
+        val rangedIdx = ArrayList<Int>(rr.size)
+        val rangedVal = ArrayList<Double>(rr.size)
+        for (i in rr.indices) {
+            val v = rr[i]
+            if (v >= NN_MIN_MS && v <= NN_MAX_MS) {
+                rangedIdx.add(i)
+                rangedVal.add(v)
+            }
+        }
+        val keptOrig = ArrayList<Int>(rangedVal.size)
+        val keptVal = ArrayList<Double>(rangedVal.size)
+        if (rangedVal.size <= ECTOPIC_WINDOW_RADIUS) {
+            for (k in rangedVal.indices) {
+                keptOrig.add(rangedIdx[k])
+                keptVal.add(rangedVal[k])
+            }
+        } else {
+            val neighbours = ArrayList<Double>(2 * ECTOPIC_WINDOW_RADIUS)
+            for (i in rangedVal.indices) {
+                val lo = maxOf(0, i - ECTOPIC_WINDOW_RADIUS)
+                val hi = minOf(rangedVal.size - 1, i + ECTOPIC_WINDOW_RADIUS)
+                neighbours.clear()
+                for (j in lo..hi) if (j != i) neighbours.add(rangedVal[j])
+                val keep = when {
+                    neighbours.size < 2 -> true
+                    else -> {
+                        val med = linearQuantile(neighbours.sorted(), 0.5)
+                        med <= 0 || abs(rangedVal[i] - med) / med <= ECTOPIC_THRESHOLD
+                    }
+                }
+                if (keep) {
+                    keptOrig.add(rangedIdx[i])
+                    keptVal.add(rangedVal[i])
+                }
+            }
+        }
+        val contiguous = ArrayList<Boolean>(keptVal.size)
+        for (i in keptVal.indices) contiguous.add(i > 0 && keptOrig[i] == keptOrig[i - 1] + 1)
+        return CleanSeries(keptVal, contiguous)
+    }
+
+    fun rmssdGapAware(nn: List<Double>, contiguous: List<Boolean>): Double? {
+        require(nn.size == contiguous.size) { "nn and contiguous must be the same length" }
+        var sumSq = 0.0
+        var count = 0
+        for (i in 1 until nn.size) {
+            if (!contiguous[i]) continue
+            val d = nn[i] - nn[i - 1]
+            sumSq += d * d
+            count += 1
+        }
+        return if (count < 1) null else sqrt(sumSq / count.toDouble())
+    }
+
+    fun pnn50GapAware(nn: List<Double>, contiguous: List<Boolean>): Double? {
+        require(nn.size == contiguous.size) { "nn and contiguous must be the same length" }
+        var nn50 = 0
+        var pairs = 0
+        for (i in 1 until nn.size) {
+            if (!contiguous[i]) continue
+            if (abs(nn[i] - nn[i - 1]) > 50.0) nn50 += 1
+            pairs += 1
+        }
+        return if (pairs < 1) null else nn50.toDouble() / pairs.toDouble() * 100.0
+    }
+
+    fun analyzeRaw(rawRR: List<Double>, maxRejectedFraction: Double? = null): HrvResult {
+        val nInput = rawRR.size
+        val cleaned = cleanRRGapAware(rawRR)
+        val clean = cleaned.nn
+        if (clean.size < MIN_BEATS) return HrvResult.empty(nInput)
+        if (maxRejectedFraction != null && nInput > 0 && 1.0 - clean.size.toDouble() / nInput.toDouble() > maxRejectedFraction) {
+            return HrvResult.empty(nInput)
+        }
+        val rmssd = rmssdGapAware(cleaned.nn, cleaned.contiguous)
+        val sdnn = sdnnRaw(clean)
+        val mean = clean.sum() / clean.size.toDouble()
+        val pnn50 = pnn50GapAware(cleaned.nn, cleaned.contiguous)
+        return HrvResult(rmssd = rmssd, sdnn = sdnn, meanNN = mean, pnn50 = pnn50, nInput = nInput, nClean = clean.size)
     }
 }

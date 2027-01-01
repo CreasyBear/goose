@@ -59,7 +59,8 @@ object CoreDietPlan {
         }
     }
 
-    data class Person(val weightKg: Double, val heightCm: Double?, val age: Int?, val sex: String)
+    /** What is known of the wearer. A detail that is missing is not sent. */
+    data class Person(val weightKg: Double?, val heightCm: Double?, val age: Int?, val sex: String)
 
     data class Week(val week: Int, val lowKg: Double, val midKg: Double, val highKg: Double, val holding: Boolean)
     data class Resolved(
@@ -92,7 +93,7 @@ object CoreDietPlan {
     }
 
     private fun base(person: Person, burnKcal: Double?, kcalPerKg: Double?) = JSONObject().apply {
-        put("weightKg", person.weightKg); person.heightCm?.let { put("heightCm", it) }; person.age?.let { put("age", it) }
+        person.weightKg?.let { put("weightKg", it) }; person.heightCm?.let { put("heightCm", it) }; person.age?.let { put("age", it) }
         put("sex", person.sex); burnKcal?.let { put("burnKcal", it) }; kcalPerKg?.let { put("kcalPerKg", it) }
     }
 

@@ -4,7 +4,7 @@ import Crypto
 import ZIPFoundation
 
 /// One food the add sheet can offer: from the bundled BLS table, the curated USDA-grounded English catalog,
-/// an installed country pack, the wearer's own foods or an online result. Nutrients are per 100 g.
+/// an installed country pack, the wearer's own foods or an online result.
 public struct FoodItem: Equatable, Sendable, Identifiable, Codable {
     public enum Source: String, Sendable, Codable { case bls, usda, off, own, online, recipe }
 
@@ -18,6 +18,10 @@ public struct FoodItem: Equatable, Sendable, Identifiable, Codable {
     public var servingG: Double?
     public var servingLabel: String?
     public var per100g: NutrientAmounts
+    /// A recipe with any unweighed ingredient has totals for one serving and no density.
+    public var portionTotals: [String: Double]?
+    public var captureKcal: Double? { portionTotals?["energy_kcal"] ?? per100g[.energyKcal] }
+    public var defaultGrams: Double? { portionTotals == nil ? servingG ?? 100 : nil }
     /// The product barcode, for packs, online results and the wearer's scanned foods.
     public var barcode: String?
     /// The BLS food whose values filled this one's gaps, and which nutrients they are (`FoodEstimate`).
@@ -179,13 +183,64 @@ public actor FoodCatalog {
     /// Format of the SQLite files built here; bumping rebuilds them automatically from their source (0 WhoopStore migrations).
     static let fileFormat = 2
 
+    private final class StaticConfigBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _resourceDirectory: URL?
+        private var _nameLanguage = "en"
+        private var _generation: UInt64 = 0
+
+        func getResourceDirectory() -> URL? {
+            lock.lock()
+            defer { lock.unlock() }
+            return _resourceDirectory
+        }
+
+        func setResourceDirectory(_ url: URL?) {
+            lock.lock()
+            if _resourceDirectory != url {
+                _resourceDirectory = url
+                _generation &+= 1
+            }
+            lock.unlock()
+        }
+
+        func getNameLanguage() -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return _nameLanguage
+        }
+
+        func setNameLanguage(_ language: String) {
+            lock.lock()
+            if _nameLanguage != language {
+                _nameLanguage = language
+                _generation &+= 1
+            }
+            lock.unlock()
+        }
+
+        func snapshot() -> (resourceDirectory: URL?, nameLanguage: String, generation: UInt64) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (_resourceDirectory, _nameLanguage, _generation)
+        }
+    }
+
+    private static let staticConfig = StaticConfigBox()
+
     /// Folder holding `food-bls.tsv` and `food-bls.json`. Android ships them as assets and sets this before the
     /// first read; nil on Apple, where the package bundle has them.
-    nonisolated(unsafe) public static var resourceDirectory: URL?
+    public static var resourceDirectory: URL? {
+        get { staticConfig.getResourceDirectory() }
+        set { staticConfig.setResourceDirectory(newValue) }
+    }
     /// The app language the catalogue names & searches its foods in (`FoodItem.displayName`). Defaults to English
     /// (`"en"`) so non-German users never see German food names or German suffix pollution; Android/Apple pass `"de"`
     /// only when German is selected.
-    nonisolated(unsafe) public static var nameLanguage = "en"
+    public static var nameLanguage: String {
+        get { staticConfig.getNameLanguage() }
+        set { staticConfig.setNameLanguage(newValue) }
+    }
 
     public enum Failure: String, Error {
         case bundledTableMissing, invalidArchive, unsafeArchive, checksumMismatch, unknownFormat, packTooLarge,
@@ -195,12 +250,19 @@ public actor FoodCatalog {
     private let directoryOverride: URL?
     private var queues: [String: DatabaseQueue] = [:]
     private var bundledPrepared = false
+    private var observedConfigGeneration: UInt64 = 0
+    private var observedResourceDirectory: URL?
+    private var observedNameLanguage = "en"
     /// The BLS rows held for composition matching; 7,140 foods, read once.
     private var blsRows: [FoodItem]?
     private var blsMaxima: [FoodNutrient: Double]?
 
     public init(directory: URL? = nil) {
         self.directoryOverride = directory
+        let snap = Self.staticConfig.snapshot()
+        self.observedConfigGeneration = snap.generation
+        self.observedResourceDirectory = snap.resourceDirectory
+        self.observedNameLanguage = snap.nameLanguage
     }
 
     public var directory: URL {
@@ -210,13 +272,29 @@ public actor FoodCatalog {
         return base.appendingPathComponent("FoodCatalog", isDirectory: true)
     }
 
-    /// Clears cached localized names when the user switches app language at runtime.
+    /// Clears cached localized names and BLS composition rows when language or resource directory changes.
     public func invalidateNameCache() {
         nameCache.removeAll()
         blsRows = nil
+        blsMaxima = nil
+    }
+
+    private func syncConfigIfChanged() {
+        let snap = Self.staticConfig.snapshot()
+        guard snap.generation != observedConfigGeneration else { return }
+        let dirChanged = snap.resourceDirectory != observedResourceDirectory
+        observedConfigGeneration = snap.generation
+        observedResourceDirectory = snap.resourceDirectory
+        observedNameLanguage = snap.nameLanguage
+        invalidateNameCache()
+        if dirChanged {
+            bundledPrepared = false
+            queues.removeAll()
+        }
     }
 
     private func ensureBundledIfShared() {
+        syncConfigIfChanged()
         guard directoryOverride == nil, !bundledPrepared else { return }
         try? prepareBundled()
     }
@@ -258,6 +336,7 @@ public actor FoodCatalog {
     /// Builds the bundled USDA (primary English) and BLS (German & legacy `bls:*` compatibility) search files when
     /// missing or older than their bundled tables. Cheap when current.
     public func prepareBundled() throws {
+        syncConfigIfChanged()
         guard let blsTable = Self.bundledURL("food-bls", "tsv"), let blsMeta = Self.bundledMeta(),
               blsMeta.tableFormat == Self.tableFormat else { throw Failure.bundledTableMissing }
         try prepareBundledTable(key: "bls", table: blsTable, meta: blsMeta, indexSuffixes: true)
@@ -363,6 +442,17 @@ public actor FoodCatalog {
         let key = "off-\(country)"
         queues[key] = nil
         try? FileManager.default.removeItem(at: fileURL(key))
+    }
+
+    /// Truthful food-catalogue row counts and installed country order for `foodSettings` (`DC-P3FBW-123`).
+    public func catalogSummary() -> (packCounts: [Int32], countries: [String]) {
+        let usdaRows = Int32(Self.bundledUsdaMeta()?.rows ?? 0)
+        let blsRowsCount = Int32(Self.bundledMeta()?.rows ?? 0)
+        let curatedRows = Int32(includeCuratedEnglish() ? FoodEverydayCatalog.entries.count : 0)
+        let packs = installedPacks()
+        let packRows = packs.map { Int32(max(0, $0.rows)) }
+        let countries = packs.map { $0.iso.isEmpty ? $0.country : $0.iso }
+        return ([usdaRows + blsRowsCount + curatedRows] + packRows, countries)
     }
 
     // MARK: Search
@@ -500,6 +590,7 @@ public actor FoodCatalog {
 
     /// The BLS rows, read once and held for composition matching.
     private func loadBLSRows() -> [FoodItem] {
+        syncConfigIfChanged()
         if let blsRows { return blsRows }
         let rows = (try? queue(for: "bls").read { db in try Row.fetchAll(db, sql: "SELECT * FROM food").compactMap(Self.item) }) ?? []
         if !rows.isEmpty { blsRows = rows }

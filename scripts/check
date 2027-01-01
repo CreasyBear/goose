@@ -22,7 +22,6 @@ GRADLE_BLE_TEST_TASKS=(
   :ble-control:testDebugUnitTest
 )
 GRADLE_UNIT_TEST_TASKS=(
-  :protocol-oura:test
   :biohack-core:test
   :mg-core:test
   "${GRADLE_BLE_TEST_TASKS[@]}"
@@ -53,7 +52,7 @@ newest_apk() {
       newest_mtime=$mtime
       newest=$apk
     fi
-  done < <(find noop-android -path '*/build/outputs/apk/*' -name '*.apk' -ipath "*${flavor}*debug*" -print0 2>/dev/null)
+  done < <(find noop-android -path '*/build/outputs/apk/*' ! -ipath '*/androidtest/*' -name '*.apk' -ipath "*${flavor}*debug*" -print0 2>/dev/null)
   [ -n "$newest" ] && printf '%s\n' "$newest" || true
 }
 
@@ -103,7 +102,31 @@ step_register() {
 
 # W6.2 P07 main-thread blocking-sink & RC-H4 BLE module/visibility/facade/actor static guard.
 step_source-guard() {
-  python3 tools/perf/source_guard.py
+  python3 tools/perf/source_guard.py || return 1
+  python3 scripts/check_v3_invariants.py || return 1
+  step_ios-guard
+}
+
+# R6 iOS guard (§6.0 of the R6 iOS architecture): off-main GRDB, paused TimelineView, lowercase SideStore ids,
+# pure-Swift GooseBiohack/GooseAppState, Release-only IPA packaging; plus its self-test.
+step_ios-guard() {
+  python3 tools/perf/ios_source_guard.py || return 1
+  python3 -m unittest discover -s tools/perf -p 'test_ios_source_guard.py' || return 1
+  step_compounds-catalog || return 1
+  step_design-tokens
+}
+
+# R6-01b-2: GooseBiohack's compiled-in CompoundsJSON.swift carries exactly the bytes of noop-android/Tools/compounds.json,
+# the clinical catalog Kotlin :biohack-core loads (sha256 of both equal).
+step_compounds-catalog() {
+  python3 tools/gen_compounds_swift.py --check
+}
+
+# R6-03a: noop-android/spec/design-tokens.json, GooseAppState's generated GooseDesignTokens.swift and the 1,000-name
+# compound-slot fixture are exactly what the Kotlin design sources produce (DesignTokensParityTest /
+# DesignTokensParityTests then pin the live values on each platform).
+step_design-tokens() {
+  python3 tools/gen_design_tokens.py --check
 }
 
 # Offline stdlib Python test suites across tools/architecture, tools/bio-profile/tests, and tools/perf (non-benchmark).
@@ -191,16 +214,18 @@ donor_facts_ok() {
   local hits
   hits=$(grep -nE '@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' "$f" 2>/dev/null || true)
   [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in $f:"; echo "$hits"; bad=1; }
-  hits=$(grep -rnE '[A-Za-z0-9._-]+@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' noop-android/android/app/src/main/java/ noop-android/android/protocol-oura/src/main/ noop-android/android/biohack-core/src/main/ 2>/dev/null || true)
+  hits=$(grep -rnE '[A-Za-z0-9._-]+@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' noop-android/android/app/src/main/java/ noop-android/android/biohack-core/src/main/ 2>/dev/null || true)
   [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in the Android main sources:"; echo "$hits"; bad=1; }
   [ "$bad" = 0 ]
 }
 
-# Assemble the demo debug APK without the Swift core, from the private toolchain env (JDK 21 running, JDK 17 target).
+# Assemble the demo debug APK without the Swift core, from the private toolchain env (JDK 21 running, JDK 17 target),
+# then fail unless the APK carries Tools/compounds.json byte for byte (D48-3, :app:verifyDemoDebugApkCompoundCatalog).
 step_build() {
   local apk
   source_toolchain_env || return 1
-  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleDemoDebug) || return 1
+  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleDemoDebug \
+    && ./gradlew --offline -Pnoop.swiftCore=false :app:verifyDemoDebugApkCompoundCatalog) || return 1
   apk=$(newest_apk demo)
   [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
   echo "built: $apk"
@@ -209,22 +234,23 @@ step_build() {
 # The demo debug APK of the last build-core, newest first.
 demo_apk() { newest_apk demo; }
 
-# Fail unless the newest demo debug APK is a core-on build: it holds lib/arm64-v8a/libNoopCore.so. The core-dependent steps run against it.
+# Fail unless the newest demo debug APK is a core-on build: it holds lib/arm64-v8a/libgoose_core.so. The core-dependent steps run against it.
 core_apk_ready() {
   local apk; apk=$(demo_apk)
-  [ -n "$apk" ] && unzip -l "$apk" | grep -q 'lib/arm64-v8a/libNoopCore\.so$' || { echo "no core-on demo APK: run scripts/check build-core first"; return 1; }
+  [ -n "$apk" ] && unzip -l "$apk" | grep -q 'lib/arm64-v8a/libgoose_core\.so$' || { echo "no core-on demo APK: run scripts/check build-core first"; return 1; }
 }
 
 # Assemble the demo debug APK with the Swift core on (the donor's default; its Gradle build runs swift-core/build-swift-core.sh)
-# and require libNoopCore.so in it. First run fetches SwiftPM dependencies, so no --offline.
+# and require libgoose_core.so and the byte-exact Tools/compounds.json in it. First run fetches SwiftPM dependencies, so no --offline.
 step_build-core() {
   local apk
   source_toolchain_env || return 1
   [ -n "${NOOP_NDK_HOME:-}" ] && [ -n "${NOOP_SWIFT:-}" ] || { echo "env lacks NOOP_NDK_HOME/NOOP_SWIFT"; return 1; }
-  (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew :app:assembleDemoDebug) || return 1
+  (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew :app:assembleDemoDebug \
+    && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew --offline :app:verifyDemoDebugApkCompoundCatalog) || return 1
   apk=$(demo_apk)
   [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
-  unzip -l "$apk" | grep -q 'lib/arm64-v8a/libNoopCore\.so$' || { echo "$apk lacks lib/arm64-v8a/libNoopCore.so"; return 1; }
+  unzip -l "$apk" | grep -q 'lib/arm64-v8a/libgoose_core\.so$' || { echo "$apk lacks lib/arm64-v8a/libgoose_core.so"; return 1; }
   identity_check_apk "demo (core)" "$apk" io.github.creasybear.goose.demo.debug || return 1
   echo "built: $apk"
 }
@@ -236,7 +262,512 @@ step_swift-core() {
   swift_bin=${NOOP_SWIFT:-$(command -v swift 2>/dev/null || true)}
   [ -n "$swift_bin" ] && [ -x "$swift_bin" ] || { echo "missing swift toolchain (NOOP_SWIFT or swift on PATH)"; return 1; }
   mkdir -p "$scratch"
-  "$swift_bin" run --package-path noop-android/Packages/NoopCoreJNI --scratch-path "$scratch" --disable-automatic-resolution NoopCoreCheck
+  "$swift_bin" run --package-path noop-android/Packages --scratch-path "$scratch" --disable-automatic-resolution NoopCoreCheck || return 1
+  # R6-01b-5: the 1,000-trace Kotlin->Swift biohack parity pack, inside the same NoopCoreCheck binary.
+  "$swift_bin" run --package-path noop-android/Packages --scratch-path "$scratch" --disable-automatic-resolution --skip-build NoopCoreCheck biohack
+}
+
+# Recorded HEAD test-count floors (shrink-only; env overrides may only raise the floor).
+# Two test-bearing SwiftPM roots (the unified mobile GooseCore aggregate + separate macOS NoopLocalAccess)
+# preserve all nine original test target memberships; probe/presentation packages are never counted as product suites.
+SWIFT_TEST_MIN_PACKAGES=2
+SWIFT_TEST_MIN_TARGETS=9
+SWIFT_TEST_HEAD_FLOOR=6901
+IOS_UNIT_HEAD_FLOOR=665
+SWIFT_TEST_QUARANTINE=noop-android/swift-test-quarantine.txt
+SWIFT_TEST_MEMBERSHIPS=(
+  "noop-android/Packages:WhoopProtocolTests:WhoopProtocol/Tests/WhoopProtocolTests"
+  "noop-android/Packages:WhoopStoreTests:WhoopStore/Tests/WhoopStoreTests"
+  "noop-android/Packages:StrandAnalyticsTests:StrandAnalytics/Tests/StrandAnalyticsTests"
+  "noop-android/Packages:StrandImportTests:StrandImport/Tests/StrandImportTests"
+  "noop-android/Packages:StrandCoreTests:StrandCore/Tests/StrandCoreTests"
+  "noop-android/Packages:GooseBiohackTests:GooseBiohack/Tests/GooseBiohackTests"
+  "noop-android/Packages:GooseAppStateTests:GooseAppState/Tests/GooseAppStateTests"
+  "noop-android/Packages:NoopCoreTests:NoopCoreJNI/Tests/NoopCoreTests"
+  "noop-android/Packages/NoopLocalAccess:NoopLocalAccessCoreTests:Tests/NoopLocalAccessCoreTests"
+)
+
+# Run `swift test` across the unified mobile GooseCore package and separate macOS NoopLocalAccess package once each,
+# verifying all nine original test memberships, parsing both XCTest and Swift Testing summaries, applying shrink-only
+# noop-android/swift-test-quarantine.txt with per-target boundaries, and enforcing the recorded HEAD executed-count floor.
+step_swift-test() {
+  local swift_bin scratch=noop-android/android/app/build/swift-test-host quarantine="$SWIFT_TEST_QUARANTINE"
+  local -a pkgs=(
+    noop-android/Packages
+    noop-android/Packages/NoopLocalAccess
+  )
+  local p name pkg_scratch tmpdir log failed=0 membership m_pkg m_target m_dir verified_targets=0
+  local head_floor="$SWIFT_TEST_HEAD_FLOOR" min_total req_floor
+  if [ -x /usr/bin/swift ]; then
+    swift_bin=${SWIFT_TEST_BIN:-/usr/bin/swift}
+  else
+    source_toolchain_env optional || return 1
+    swift_bin=${SWIFT_TEST_BIN:-${NOOP_SWIFT:-$(command -v swift 2>/dev/null || true)}}
+  fi
+  [ -n "$swift_bin" ] && [ -x "$swift_bin" ] || { echo "missing swift toolchain (SWIFT_TEST_BIN, /usr/bin/swift, or swift on PATH)"; return 1; }
+  [ -f "$quarantine" ] || { echo "missing $quarantine"; return 1; }
+
+  for p in "${pkgs[@]}"; do
+    [ -f "$p/Package.swift" ] || { echo "missing SwiftPM manifest: $p/Package.swift"; return 1; }
+    [ -f "$p/Package.resolved" ] || { echo "missing SwiftPM lockfile: $p/Package.resolved"; return 1; }
+  done
+  if [ "${#pkgs[@]}" -ne "$SWIFT_TEST_MIN_PACKAGES" ]; then
+    echo "expected exactly $SWIFT_TEST_MIN_PACKAGES test-bearing SwiftPM packages, found ${#pkgs[@]}"
+    return 1
+  fi
+  for membership in "${SWIFT_TEST_MEMBERSHIPS[@]}"; do
+    IFS=: read -r m_pkg m_target m_dir <<<"$membership"
+    [ -d "$m_pkg/$m_dir" ] || { echo "missing Swift test directory: $m_pkg/$m_dir"; return 1; }
+    grep -q "\"$m_target\"" "$m_pkg/Package.swift" || { echo "missing testTarget $m_target in $m_pkg/Package.swift"; return 1; }
+    verified_targets=$((verified_targets + 1))
+  done
+  if [ "$verified_targets" -lt "$SWIFT_TEST_MIN_TARGETS" ]; then
+    echo "expected at least $SWIFT_TEST_MIN_TARGETS Swift test memberships, verified $verified_targets"
+    return 1
+  fi
+
+  req_floor=${SWIFT_TEST_FLOOR:-$head_floor}
+  [[ "$req_floor" =~ ^[0-9]+$ ]] || { echo "invalid SWIFT_TEST_FLOOR: $req_floor"; return 1; }
+  min_total=$(( req_floor > head_floor ? req_floor : head_floor ))
+
+  mkdir -p "$scratch"
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/goose-swift-test.XXXXXX")
+  trap 'rm -rf "${tmpdir:-}"; trap - RETURN' RETURN
+
+  local total_exec=0 total_pass=0 total_skip=0 total_fail=0 total_quar=0
+  local parsed_line pkg_rc
+  for p in "${pkgs[@]}"; do
+    if [ "$p" = "noop-android/Packages" ]; then
+      name="GooseCore"
+    else
+      name=$(basename "$p")
+    fi
+    pkg_scratch="$scratch/$name"
+    log="$tmpdir/$name.log"
+    mkdir -p "$pkg_scratch"
+    "$swift_bin" test --package-path "$p" --scratch-path "$pkg_scratch" --disable-automatic-resolution >"$log" 2>&1
+    pkg_rc=$?
+    parsed_line=$(python3 - "$name" "$pkg_rc" "$log" "$quarantine" <<'PY'
+import re, sys
+pkg, rc_s, log_path, q_path = sys.argv[1:5]
+rc = int(rc_s)
+
+MEMBER_TARGETS = {
+    "WhoopProtocol": "WhoopProtocolTests",
+    "WhoopStore": "WhoopStoreTests",
+    "StrandAnalytics": "StrandAnalyticsTests",
+    "StrandImport": "StrandImportTests",
+    "StrandCore": "StrandCoreTests",
+    "GooseBiohack": "GooseBiohackTests",
+    "GooseAppState": "GooseAppStateTests",
+    "NoopCoreJNI": "NoopCoreTests",
+}
+
+# Load quarantine entries matching this package: <package>/<Suite>.<test> # <reason> | owner=W...
+# Enforce strict package/target boundaries so NoopLocalAccess, ios, and individual aggregate targets cannot bleed.
+quar_any_module = set()
+quar_by_module = {}
+with open(q_path, encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key = re.split(r"[#|]", line, maxsplit=1)[0].strip()
+        if "/" not in key:
+            continue
+        qpkg, qtest = key.split("/", 1)
+        variants = (qtest, qtest.replace("()", ""))
+        if pkg == "NoopLocalAccess":
+            if qpkg == "NoopLocalAccess":
+                quar_by_module.setdefault("NoopLocalAccessCoreTests", set()).update(variants)
+                quar_any_module.update(variants)
+        elif pkg == "GooseCore":
+            if qpkg in ("GooseCore", "Packages"):
+                quar_any_module.update(variants)
+            elif qpkg in MEMBER_TARGETS:
+                quar_by_module.setdefault(MEMBER_TARGETS[qpkg], set()).update(variants)
+
+text = open(log_path, encoding="utf-8", errors="replace").read()
+
+# Parse XCTest summaries (one per test suite/target run).
+# Avoid double-counting: SwiftPM prints `Test Suite 'All tests'` / `Test Suite '<Target>Tests.xctest'` summaries.
+xc_exec = 0
+xc_skip = 0
+xc_fail = 0
+xc_summaries = []
+xc_sum_re = re.compile(r"^\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures?", re.M)
+lines = text.splitlines()
+for i, ln in enumerate(lines):
+    m = re.match(r"^Test Suite '([^']+)' (?:passed|failed)", ln)
+    if m and i + 1 < len(lines):
+        sm = xc_sum_re.match(lines[i + 1])
+        if sm:
+            xc_summaries.append((m.group(1), int(sm.group(1)), int(sm.group(2) or 0), int(sm.group(3))))
+
+if any(s[0] == "All tests" for s in xc_summaries):
+    for sn, ex, sk, fl in xc_summaries:
+        if sn == "All tests":
+            xc_exec += ex
+            xc_skip += sk
+            xc_fail += fl
+elif any(s[0].endswith(".xctest") or s[0].endswith(".xctest'") or s[0] == "Selected tests" for s in xc_summaries):
+    for sn, ex, sk, fl in xc_summaries:
+        if sn.endswith(".xctest") or sn == "Selected tests":
+            xc_exec += ex
+            xc_skip += sk
+            xc_fail += fl
+else:
+    seen = set()
+    for sn, ex, sk, fl in xc_summaries:
+        if sn not in seen and sn.endswith("Tests"):
+            seen.add(sn)
+            xc_exec += ex
+            xc_skip += sk
+            xc_fail += fl
+
+# Parse XCTest individual failures along with optional module qualifier.
+failed_entries = []
+for m in re.finditer(r"Test Case '-\[([^\s\]]+)\s+([^\]]+)\]' failed", text):
+    mod_cls, method = m.group(1), m.group(2)
+    parts = mod_cls.split(".")
+    mod = parts[0] if len(parts) > 1 else None
+    cls = parts[-1]
+    failed_entries.append((mod, f"{cls}.{method}"))
+for m in re.finditer(r"Test Case '([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)' failed", text):
+    failed_entries.append((None, f"{m.group(1)}.{m.group(2)}"))
+
+# Parse Swift Testing summary and failures.
+st_exec = 0
+st_skip = 0
+st_fail_events = []
+for m in re.finditer(r"Test run with (\d+) tests? in \d+ suites? (passed|failed)", text):
+    st_exec += int(m.group(1))
+st_skip_names = set()
+for m in re.finditer(r"➜\s+Test\s+(?:\"([^\"]+)\"|([A-Za-z0-9_]+(?:\([^)]*\))?))\s+skipped", text):
+    st_skip_names.add(m.group(1) or m.group(2))
+st_skip = len(st_skip_names)
+
+st_fail_seen = set()
+for m in re.finditer(r"✘\s+Test\s+(?:\"([^\"]+)\"|([A-Za-z0-9_]+(?:\([^)]*\))?))\s+(?:with \d+ test cases? )?failed after", text):
+    tname = (m.group(1) or m.group(2)).strip()
+    if tname not in st_fail_seen:
+        st_fail_seen.add(tname)
+        st_fail_events.append((None, tname))
+
+if not st_fail_events:
+    for m in re.finditer(r"✘\s+Test\s+(?:\"([^\"]+)\"|([A-Za-z0-9_]+(?:\([^)]*\))?))\s+recorded an issue", text):
+        tname = (m.group(1) or m.group(2)).strip()
+        if tname not in st_fail_seen:
+            st_fail_seen.add(tname)
+            st_fail_events.append((None, tname))
+
+def matches_set(tid, qset):
+    norm = tid.replace("()", "")
+    if tid in qset or norm in qset:
+        return True
+    for q in qset:
+        qnorm = q.replace("()", "")
+        if "." in qnorm and qnorm.split(".", 1)[1] == norm:
+            return True
+    return False
+
+def is_quarantined(mod, tid):
+    if matches_set(tid, quar_any_module):
+        return True
+    if mod is not None:
+        return matches_set(tid, quar_by_module.get(mod, set()))
+    return any(matches_set(tid, qset) for qset in quar_by_module.values())
+
+all_fail_entries = []
+seen_f = set()
+for mod, fid in failed_entries + st_fail_events:
+    key = (mod or "", fid)
+    if key not in seen_f:
+        seen_f.add(key)
+        all_fail_entries.append((mod, fid))
+
+unquar = [fid for mod, fid in all_fail_entries if not is_quarantined(mod, fid)]
+quar_hit = [fid for mod, fid in all_fail_entries if is_quarantined(mod, fid)]
+
+executed = xc_exec + st_exec
+skipped = xc_skip + st_skip
+failed_count = max(xc_fail, len(failed_entries)) + len(st_fail_events)
+if rc != 0 and failed_count == 0:
+    # Build error, crash, or unparsed failure.
+    failed_count = 0
+passed = max(0, executed - skipped - failed_count)
+
+if executed == 0:
+    status = "FAIL_ZERO"
+elif unquar:
+    status = "FAIL"
+elif rc != 0 and not quar_hit:
+    status = "FAIL_RC"
+elif rc != 0 and len(quar_hit) < xc_fail + len(st_fail_events):
+    status = "FAIL"
+elif quar_hit:
+    status = "QUAR"
+else:
+    status = "PASS"
+
+print(f"{status}\t{executed}\t{passed}\t{skipped}\t{failed_count}\t{len(quar_hit)}\t{','.join(unquar)}\t{','.join(quar_hit)}")
+PY
+)
+    local st ex pa sk fl qh unquar_list quar_list
+    IFS=$'\t' read -r st ex pa sk fl qh unquar_list quar_list <<<"$parsed_line"
+    total_exec=$((total_exec + ex))
+    total_pass=$((total_pass + pa))
+    total_skip=$((total_skip + sk))
+    total_fail=$((total_fail + fl))
+    total_quar=$((total_quar + qh))
+    case "$st" in
+      PASS)
+        echo "  [PASS] $name: executed=$ex passed=$pa skipped=$sk failed=$fl" ;;
+      QUAR)
+        echo "  [QUAR] $name: executed=$ex passed=$pa skipped=$sk failed=$fl quarantined=$qh ($quar_list)" ;;
+      FAIL_ZERO)
+        echo "  [FAIL] $name: executed=0 tests (rc=$pkg_rc)"
+        tail -n 40 "$log" | sed 's/^/    /'
+        failed=1 ;;
+      FAIL_RC)
+        echo "  [FAIL] $name: swift test exited $pkg_rc with no parsed test failures"
+        tail -n 40 "$log" | sed 's/^/    /'
+        failed=1 ;;
+      *)
+        echo "  [FAIL] $name: executed=$ex passed=$pa skipped=$sk failed=$fl quarantined=$qh unquarantined=$unquar_list"
+        grep -E "failed|recorded an issue|error:" "$log" | head -n 30 | sed 's/^/    /'
+        failed=1 ;;
+    esac
+  done
+
+  echo "TOTAL swift-test: packages=${#pkgs[@]} executed=$total_exec passed=$total_pass skipped=$total_skip failed=$total_fail quarantined=$total_quar floor=$min_total"
+  if [ "$total_exec" -eq 0 ]; then
+    echo "FAIL: swift-test executed 0 total tests"
+    failed=1
+  elif [ "$total_exec" -lt "$min_total" ]; then
+    echo "FAIL: swift-test executed $total_exec tests, below floor $min_total"
+    failed=1
+  fi
+  return "$failed"
+}
+
+# Run GooseiOSTests on a dedicated iOS Simulator (never touches an already-booted simulator belonging to someone else).
+# Excluded from default `scripts/check` so Android release_rc.sh never invokes Xcode.
+step_ios-unit() {
+  local quarantine="$SWIFT_TEST_QUARANTINE" head_floor="$IOS_UNIT_HEAD_FLOOR" req_floor min_total
+  local udid="" sim_name="goose-ios-gate" booted_by_us=0 created_proj=0
+  local tmpdir xcresult dd rc parsed_line st ex pa sk fl qh unquar_list quar_list
+
+  command -v xcodegen >/dev/null 2>&1 || { echo "missing xcodegen"; return 1; }
+  command -v xcodebuild >/dev/null 2>&1 || { echo "missing xcodebuild"; return 1; }
+  [ -f "$quarantine" ] || { echo "missing $quarantine"; return 1; }
+
+  req_floor=${IOS_UNIT_FLOOR:-$head_floor}
+  [[ "$req_floor" =~ ^[0-9]+$ ]] || { echo "invalid IOS_UNIT_FLOOR: $req_floor"; return 1; }
+  min_total=$(( req_floor > head_floor ? req_floor : head_floor ))
+
+  if [ -n "${GOOSE_IOS_SIM_UDID:-}" ]; then
+    udid=$GOOSE_IOS_SIM_UDID
+  else
+    udid=$(python3 - "$sim_name" <<'PY'
+import json, subprocess, sys
+target = sys.argv[1]
+data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+def rank(rt):
+    parts = rt.rsplit("iOS-", 1)[1].split("-")
+    digits = len(parts) if all(p.isdigit() for p in parts) else next(i for i, p in enumerate(parts) if not p.isdigit())
+    return [int(p) for p in parts[:digits]], digits == len(parts)
+for rt in sorted((r for r in data if ".SimRuntime.iOS-" in r), key=rank, reverse=True):
+    for d in data[rt]:
+        if d.get("name") == target and d.get("isAvailable", True):
+            print(d["udid"])
+            sys.exit(0)
+PY
+)
+    if [ -z "$udid" ]; then
+      local create_args rt_id dt_id
+      create_args=$(python3 - <<'PY'
+import json, subprocess, sys
+rts = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "-j"]))["runtimes"]
+def rank(rt):
+    parts = rt["identifier"].rsplit("iOS-", 1)[1].split("-")
+    digits = len(parts) if all(p.isdigit() for p in parts) else next(i for i, p in enumerate(parts) if not p.isdigit())
+    return [int(p) for p in parts[:digits]], digits == len(parts)
+ios_rts = sorted((r for r in rts if ".SimRuntime.iOS-" in r["identifier"] and r.get("isAvailable")), key=rank, reverse=True)
+if not ios_rts:
+    sys.exit("no available iOS simulator runtime")
+rt = ios_rts[0]["identifier"]
+dts = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devicetypes", "-j"]))["devicetypes"]
+phones = [d for d in dts if d.get("productFamily") == "iPhone" and "Pro" in d.get("name", "")]
+pick = next((d for d in phones if "iPhone 16 Pro" in d["name"]), phones[0] if phones else None)
+if not pick:
+    phones = [d for d in dts if d.get("productFamily") == "iPhone"]
+    pick = phones[0] if phones else None
+if not pick:
+    sys.exit("no available iPhone simulator device type")
+print(f"{pick['identifier']}\t{rt}")
+PY
+) || return 1
+      IFS=$'\t' read -r dt_id rt_id <<<"$create_args"
+      udid=$(xcrun simctl create "$sim_name" "$dt_id" "$rt_id") || { echo "failed to create simulator $sim_name"; return 1; }
+      echo "created dedicated gate simulator: $sim_name ($udid, $rt_id)"
+    fi
+  fi
+
+  local sim_state
+  sim_state=$(python3 - "$udid" <<'PY'
+import json, subprocess, sys
+udid = sys.argv[1]
+for devs in json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "-j"]))["devices"].values():
+    for d in devs:
+        if d.get("udid") == udid:
+            print(d.get("state", ""))
+            sys.exit(0)
+sys.exit(1)
+PY
+) || { echo "simulator UDID not found: $udid"; return 1; }
+
+  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/goose-ios-unit.XXXXXX")
+  xcresult="$tmpdir/GooseiOSTests.xcresult"
+  dd="noop-android/android/app/build/ios-unit-dd"
+  cleanup_ios_unit() {
+    if [ "${booted_by_us:-0}" -eq 1 ] && [ -n "${udid:-}" ]; then
+      xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+    fi
+    if [ "${created_proj:-0}" -eq 1 ]; then
+      rm -rf noop-android/Goose.xcodeproj
+    fi
+    [ -n "${tmpdir:-}" ] && rm -rf "$tmpdir"
+    trap - RETURN
+  }
+  trap cleanup_ios_unit RETURN
+
+  if [ "$sim_state" != "Booted" ]; then
+    xcrun simctl boot "$udid" || { echo "failed to boot simulator $udid"; return 1; }
+    booted_by_us=1
+    xcrun simctl bootstatus "$udid" -b >/dev/null || { echo "simulator $udid failed to finish booting"; return 1; }
+  fi
+
+  if [ ! -d noop-android/Goose.xcodeproj ]; then
+    (cd noop-android && xcodegen generate --spec GooseiOS.yml) || return 1
+    created_proj=1
+  fi
+
+  mkdir -p "$dd"
+  echo "running GooseiOSTests on simulator $udid (xcresult=$xcresult)"
+  xcodebuild test -project noop-android/Goose.xcodeproj -scheme GooseiOS \
+    -destination "platform=iOS Simulator,id=$udid" \
+    -derivedDataPath "$dd" \
+    -resultBundlePath "$xcresult" \
+    -only-testing:GooseiOSTests >"$tmpdir/xcodebuild.log" 2>&1
+  rc=$?
+
+  if [ ! -d "$xcresult" ]; then
+    echo "FAIL: ios-unit produced no .xcresult bundle (rc=$rc)"
+    tail -n 60 "$tmpdir/xcodebuild.log" | sed 's/^/  /'
+    return 1
+  fi
+
+  xcrun xcresulttool get test-results summary --path "$xcresult" >"$tmpdir/summary.json" 2>&1 || {
+    echo "FAIL: xcresulttool could not read $xcresult"
+    cat "$tmpdir/summary.json"
+    return 1
+  }
+
+  parsed_line=$(python3 - "$tmpdir/summary.json" "$quarantine" "$rc" <<'PY'
+import json, re, sys
+summary_path, q_path, rc_s = sys.argv[1:4]
+rc = int(rc_s)
+data = json.load(open(summary_path, encoding="utf-8"))
+
+quar = set()
+with open(q_path, encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key = re.split(r"[#|]", line, maxsplit=1)[0].strip()
+        if "/" in key:
+            qpkg, qtest = key.split("/", 1)
+            if qpkg == "ios":
+                quar.add(qtest)
+                quar.add(qtest.replace("()", ""))
+
+total = int(data.get("totalTestCount", 0))
+passed = int(data.get("passedTests", 0))
+failed = int(data.get("failedTests", 0))
+skipped = int(data.get("skippedTests", 0))
+failures = data.get("testFailures") or []
+
+def fail_id(item):
+    tid = item.get("testIdentifierString") or item.get("testIdentifier") or ""
+    # Strip leading bundle name like GooseiOSTests/Suite/testMethod()
+    parts = [p for p in tid.split("/") if p]
+    if len(parts) >= 3:
+        return f"{parts[-2]}.{parts[-1]}"
+    if len(parts) == 2:
+        return f"{parts[0]}.{parts[1]}"
+    return item.get("testName") or tid
+
+def is_quar(fid):
+    norm = fid.replace("()", "")
+    if fid in quar or norm in quar:
+        return True
+    for q in quar:
+        qn = q.replace("()", "")
+        if "." in qn and qn.split(".", 1)[1] == norm:
+            return True
+    return False
+
+fids = [fail_id(x) for x in failures]
+unquar = [x for x in fids if not is_quar(x)]
+quar_hit = [x for x in fids if is_quar(x)]
+
+if total == 0:
+    status = "FAIL_ZERO"
+elif unquar:
+    status = "FAIL"
+elif rc != 0 and not quar_hit:
+    status = "FAIL_RC"
+elif failed > len(quar_hit):
+    status = "FAIL"
+elif quar_hit:
+    status = "QUAR"
+else:
+    status = "PASS"
+
+print(f"{status}\t{total}\t{passed}\t{skipped}\t{failed}\t{len(quar_hit)}\t{','.join(unquar)}\t{','.join(quar_hit)}")
+PY
+)
+  IFS=$'\t' read -r st ex pa sk fl qh unquar_list quar_list <<<"$parsed_line"
+  echo "TOTAL ios-unit (udid=$udid): executed=$ex passed=$pa skipped=$sk failed=$fl quarantined=$qh floor=$min_total"
+  case "$st" in
+    PASS)
+      if [ "$ex" -lt "$min_total" ]; then
+        echo "FAIL: ios-unit executed $ex tests, below floor $min_total"
+        return 1
+      fi
+      return 0 ;;
+    QUAR)
+      echo "  quarantined: $quar_list"
+      if [ "$ex" -lt "$min_total" ]; then
+        echo "FAIL: ios-unit executed $ex tests, below floor $min_total"
+        return 1
+      fi
+      return 0 ;;
+    FAIL_ZERO)
+      echo "FAIL: ios-unit executed 0 tests (rc=$rc)"
+      tail -n 40 "$tmpdir/xcodebuild.log" | sed 's/^/  /'
+      return 1 ;;
+    FAIL_RC)
+      echo "FAIL: xcodebuild test exited $rc with no parsed test failures"
+      tail -n 40 "$tmpdir/xcodebuild.log" | sed 's/^/  /'
+      return 1 ;;
+    *)
+      echo "FAIL: ios-unit unquarantined failure(s): $unquar_list"
+      grep -E "failed|error:|Test Case .* failed|✘" "$tmpdir/xcodebuild.log" | head -n 40 | sed 's/^/  /'
+      return 1 ;;
+  esac
 }
 
 # Run the offline Python calibration harness self-tests (effort_compare, charge_replay, sleep_bench; 100% synthetic, stdlib only)
@@ -308,14 +839,15 @@ emu_first_run() {
   local i xy
   for i in $(seq 1 30); do
     dump; ui has Today && (ui has '(?s).*Recovery.*' || ui has 'Day strain') && break
-    if ui has 'Accept & Continue' || ui has 'Enter Without Strap'; then
+    if ui has 'Accept & Continue' || ui has 'Enter Without Strap' || ui has 'I accept the Terms of Use' || ui has 'Connect a source'; then
       for xy in $(ui boxes | tr ' ' ,); do
         adb shell input tap "${xy%,*}" "${xy#*,}"; sleep 1
         dump; [ -n "$(ui boxes)" ] || break
       done
       dump
     fi
-    xy=$(ui tap 'Enter Without Strap')
+    xy=$(ui tap 'Skip')
+    [ -n "$xy" ] || xy=$(ui tap 'Enter Without Strap')
     [ -n "$xy" ] || xy=$(ui primary)
     [ -z "$xy" ] || adb shell input tap $xy
     sleep 3
@@ -334,14 +866,25 @@ emu_screens() {
     xy=$(ui tap 'Previous day')
     if [ -n "$xy" ]; then adb shell input tap $xy; sleep 4; dump; fi
   fi
-  for name in "Today|(?s).*Recovery.*|(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*" "Open Sleep|SLEEP VS NEED|(?s)Asleep\s[0-9]+h\s[0-9]+m\sof\s.*" "Trends|(?s).*This week.*|(?s).*Recovery.*"; do
+  for name in "Today|(?s).*Recovery.*|(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*" "Sleep|SLEEP VS NEED|(?s)Asleep\s[0-9]+h\s[0-9]+m\sof\s.*" "Trends|(?s).*Exposure.*physiology.*|(?s).*([0-9]+\s*/\s*[0-9]+\sevents|This week).*"; do
     IFS="|" read -r name pat tmpl <<<"$name"
     if [ "$name" != Today ]; then
-      dump; xy=$(ui tap "$name"); [ -n "$xy" ] || { echo "no $name tab"; bad=1; continue; }
+      dump
+      xy=$(ui tap "$name")
+      if [ -z "$xy" ] && [ "$name" = Sleep ]; then
+        xy=$(ui tap 'Open Sleep')
+      fi
+      if [ -z "$xy" ] && [ "$name" = Sleep ]; then
+        # In v0.3 Today, the Sleep tile sits below the hero dial; scroll down once to reveal it.
+        adb shell input swipe 540 1800 540 700 350; sleep 2; dump
+        xy=$(ui tap 'Sleep')
+        [ -n "$xy" ] || xy=$(ui tap 'Open Sleep')
+      fi
+      [ -n "$xy" ] || { echo "no $name tab"; bad=1; continue; }
       adb shell input tap $xy; sleep 4
       dump
       # The night page is pushed over Today; the checks below read this dump, so go back for the dock now.
-      [ "$name" != "Open Sleep" ] || { adb shell input keyevent 4; sleep 2; }
+      [ "$name" != "Sleep" ] || { adb shell input keyevent 4; sleep 2; }
     fi
     if [ "${1:-}" != check ]; then continue; fi
     if ui has "$pat" && ui has "$tmpl"; then echo "ok: $name screen shows demo data ($pat, $tmpl)"
@@ -402,7 +945,7 @@ step_unit() {
 # Structured 65-byte GET_DATA_RANGE backlog parsing (W3.2) rides alongside its legacy scan parity and Goose sync-strip formatter tests.
 # Clock offset readback (#95) and tumbling 300 s R-R unit ratio verification (#96) ride here too: accepted-write monotonic RTT, resp_seq correlation, zero-clock invalid status, missing-beat / wear-boundary invalidation, and report-only Strap Hub TIME BASE formatting with zero extra BLE writes.
 # Selective stream re-arm (#104) and realtime-armed intervals beside sleep (#105) ride here too: stack-accepted stream tracking, pre-arm fragment fencing, queue-collapse hygiene, schema v5 streamArmJson, UTC DST overlap math, and zero send-decision coupling.
-# Peek mode vs opt-in ACK 23 standalone drain (#64, W3.3): non-forgeable CommittedChunk -> HistoryAck23 -> sendHistoryAck boundary, split last_end_seen/last_ack_sent cursors, 5-barrier fault injection, payloadLimit-bounded EndToken, noop_history_offload.db v1 ledger & 7 synthetic fixtures, stateful synthetic strap history ring, and honest Strap Hub HISTORY readout.
+# Peek mode vs opt-in ACK 23 standalone drain (#64, W3.3): non-forgeable ToldBlock -> HistoryAck23 -> sendHistoryAck boundary, payloadLimit-bounded EndToken, noop_history_offload.db v1 ledger & 7 synthetic fixtures, stateful synthetic strap history ring, and honest Strap Hub HISTORY readout.
 # Daily live-HR gap census with cause (#102, W2.5): pure Kotlin phone-receipt gap detection, DST-safe LocalDayWindows bounds, midnight duration conservation, fail-closed wear/idle pairing, connected-interval-subtracted link-ledger attribution, and 5-cause precedence.
 # Hardware-gated nightly HRV & decimal RHR shadow engine (#66, W5.2): clean-room Lipponen & Tarvainen (2019) artefact classifier/corrector, evidence-only R18/wear mask, 10% anti-laundering cap, unit-neutral rrScale, named low-5m/low-30m decimal RHR, and dual-side Swift/Kotlin CoreParityTest verification.
 # Strain validity gating, Swift/Kotlin #2438 parity oracles, strict HRR-60s, and analytics-only workout trim (#69, W5.5): CoreParityTest + GooseUiLogicTest run alongside NoopCoreCheck.
@@ -559,6 +1102,9 @@ network_emulator_run() {
 
 # Static scan of noop-android/: no keystore or key files, no signingConfigs block or keystore/store-password settings, and no
 # maven-publish, publish/upload task or store/CI deploy hook, so nothing built here can be release-signed or distributed.
+# R6-05c: the AltStore source matches the app it describes, and the public export, the source tool and the manual
+# ios-release workflow pass their self-tests (export dry runs and negative controls in a temp dir outside the repo).
+# R6-04c-prep: the unsigned IPA packager, the screenshot extractor and the manual-only ios.yml pass theirs.
 step_distribution() {
   local bad=0 files hits
   files=$(git ls-files -co --exclude-standard noop-android | grep -iE '\.(jks|keystore|p12|pfx|pem|p8|mobileprovision)$|(^|/)keystore\.properties$|(^|/)\.github/workflows/|(^|/)(fastlane|Fastfile|Appfile|Jenkinsfile|\.gitlab-ci\.yml|bitrise\.yml|codemagic\.ya?ml|azure-pipelines\.yml|appcenter[^/]*)$|(^|/)\.circleci/')
@@ -567,6 +1113,13 @@ step_distribution() {
     | xargs grep -nE 'signingConfigs?\b|storePassword|keyPassword|storeFile|keystore\.properties|maven-publish|PublishToMavenRepository|publishing[[:space:]]*\{|gradle-play-publisher|com\.github\.triplet|publishReleaseBundle|firebase-appdistribution|appDistributionUpload|uploadArchives|bintray|nexus|tasks\.(register|create)[^(]*\([[:space:]]*"[^"]*([Pp]ublish|[Uu]pload|[Dd]eploy|[Dd]istribut)|(^|[[:space:]])task[[:space:]]*(<[^>]*>)?[[:space:]]*\(?[[:space:]]*["'\'']?[A-Za-z]*([Pp]ublish|[Uu]pload|[Dd]eploy)' 2>/dev/null \
     | grep -v -e '^noop-android/android/swift-core/') || true
   [ -z "$hits" ] || { echo "signing or publish configuration:"; echo "$hits"; bad=1; }
+  bash -n scripts/export_public.sh || bad=1
+  python3 scripts/update_altstore_source.py --check || bad=1
+  python3 -m unittest tools/perf/test_export_and_altstore.py || bad=1
+  # R6-04c-prep: the iOS CI scripts and the manual-only ios.yml, exercised locally (no Simulator or Xcode needed).
+  bash -n scripts/ios_package_unsigned.sh scripts/ios_screenshots.sh || bad=1
+  python3 scripts/extract_xcresult_shots.py --help >/dev/null || bad=1
+  python3 -m unittest tools/perf/test_ios_ci_scripts.py || bad=1
   [ "$bad" = 0 ]
 }
 
@@ -644,6 +1197,14 @@ step_fast() {
   run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt --no-ndk -Pnoop.swiftCore=false "${GRADLE_UNIT_TEST_TASKS[@]}"
 }
 
+# Offline PR gate. source-guard already runs ios-guard, including its self-tests and parity checks.
+step_pr() {
+  local name
+  for name in source-guard register python-tools ignored provenance licence; do
+    run "$name" || return 1
+  done
+}
+
 steps() { declare -F | awk '{print $3}' | sed -n 's/^step_//p'; }
 
 run() {
@@ -659,7 +1220,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     done
     failed=0; for name in "$@"; do run "$name" || failed=1; done; exit $failed
   fi
-  # `build` needs the private toolchain, absent where the engine and hosted runners run the gate: run fast, build, build-core, identity, unit, strap, network and emulator-demo by name.
-  failed=0; for name in $(steps | grep -vx -e fast -e lint -e build -e build-core -e identity -e unit -e strap -e network -e emulator-demo); do run "$name" || failed=1; done
+  # `build` needs the private toolchain, absent where the engine and hosted runners run the gate: run fast, build, build-core, identity, unit, strap, network, emulator-demo and ios-unit by name.
+  failed=0; for name in $(steps | grep -vx -e fast -e pr -e lint -e build -e build-core -e identity -e unit -e strap -e network -e emulator-demo -e ios-unit); do run "$name" || failed=1; done
   exit $failed
 fi

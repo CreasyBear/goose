@@ -444,63 +444,68 @@ object Baselines {
         )
     }
 
-    /**
-     * Replay an ordered sequence of nightly values (oldest first) to build state.
-     * `null` entries are treated as missing nights (skip-and-hold).
-     */
-    fun foldHistory(values: List<Double?>, cfg: MetricCfg,
-                    rejectHardOutliers: Boolean = true): BaselineState {
-        var state: BaselineState? = null
-        for (v in values) state = update(state, v, cfg, rejectHardOutliers)
-        state?.let { return it }
-        val seed = (cfg.minVal + cfg.maxVal) / 2.0
-        return BaselineState(
-            baseline = seed, spread = cfg.floorSpread, nValid = 0,
-            nightsSinceUpdate = 0, status = BaselineStatus.CALIBRATING,
-        )
-    }
+    /** Keep each observation attached to its calendar key, including nights with no measurement. */
+    private data class Night(val day: java.time.LocalDate?, val value: Double?)
 
-    /**
-     * Replay an ordered sequence of nightly values (oldest first) to build state, honouring a manual
-     * recalibration [baselineEpoch] (epoch SECONDS; 0 = no recalibration).
-     *
-     * [dayKeys] runs parallel to [values] ("yyyy-MM-dd", same order/length). Any night whose day
-     * STARTS (UTC) before [baselineEpoch] is ignored entirely (NOT a skip-and-hold — it is dropped,
-     * so the baseline re-seeds from the first on-or-after-epoch night). This lets the user reset a
-     * baseline that anchored too high: tap "Recalibrate HRV baseline" in Settings (which writes
-     * `now-seconds` to the [hrvBaselineEpochKey] pref) and the Charge baseline re-learns from tonight.
-     *
-     * When [baselineEpoch] <= 0 (the default / no recalibration) this is byte-identical to the plain
-     * [foldHistory]. The caller reads the persisted epoch from SharedPreferences (the analytics layer
-     * is Context-free) — exact same key string as the iOS UserDefaults key. Mirrors the Swift overload.
-     */
-    fun foldHistory(
-        values: List<Double?>,
-        dayKeys: List<String>,
-        cfg: MetricCfg,
-        baselineEpoch: Double,
-    ): BaselineState {
-        if (baselineEpoch <= 0.0) return foldHistory(values, cfg)
+    class History private constructor(
+        private val nights: List<Night>,
+        private val baselineEpoch: Double,
+        private val rejectHardOutliers: Boolean,
+    ) {
+        companion object {
+            /** Missing keys on an older store retain the value, as before recalibration. */
+            fun dated(
+                values: List<Double?>, dayKeys: List<String>, baselineEpoch: Double,
+                rejectHardOutliers: Boolean = true,
+            ): History = History(values.mapIndexed { i, value ->
+                val day = dayKeys.getOrNull(i)?.let {
+                    try {
+                        java.time.LocalDate.parse(it)
+                    } catch (_: java.time.format.DateTimeParseException) {
+                        null
+                    }
+                }
+                Night(day, value)
+            }, baselineEpoch, rejectHardOutliers)
 
-        var state: BaselineState? = null
-        for (i in values.indices) {
-            // Drop (not skip-and-hold) any night dated before the recalibration epoch.
-            if (i < dayKeys.size) {
-                val dayStart = runCatching {
-                    java.time.LocalDate.parse(dayKeys[i])
-                        .atStartOfDay(java.time.ZoneOffset.UTC).toEpochSecond().toDouble()
-                }.getOrNull()
-                if (dayStart != null && dayStart < baselineEpoch) continue
-            }
-            state = update(state, values[i], cfg)
+            /** An ordered sample window with no calendar exclusion. Never invent dates for these readings. */
+            fun window(values: List<Double?>, rejectHardOutliers: Boolean = true) =
+                History(values.map { Night(null, it) }, 0.0, rejectHardOutliers)
         }
-        state?.let { return it }
-        val seed = (cfg.minVal + cfg.maxVal) / 2.0
-        return BaselineState(
-            baseline = seed, spread = cfg.floorSpread, nValid = 0,
-            nightsSinceUpdate = 0, status = BaselineStatus.CALIBRATING,
-        )
+
+        fun fold(cfg: MetricCfg): BaselineState {
+            var state: BaselineState? = null
+            for (night in nights) {
+                // Drop prior eras entirely. In-era nulls still advance staleness.
+                if (baselineEpoch > 0.0 && night.day != null &&
+                    night.day.atStartOfDay(java.time.ZoneOffset.UTC).toEpochSecond() < baselineEpoch
+                ) continue
+                state = update(state, night.value, cfg, rejectHardOutliers)
+            }
+            return state ?: coldStart(cfg)
+        }
     }
+
+    private fun coldStart(cfg: MetricCfg) = BaselineState(
+        baseline = (cfg.minVal + cfg.maxVal) / 2.0,
+        spread = cfg.floorSpread, nValid = 0, nightsSinceUpdate = 0, status = BaselineStatus.CALIBRATING,
+    )
+
+    internal fun eligible(values: List<Double?>, cfg: MetricCfg): List<Double> =
+        values.mapNotNull { it?.takeIf { value -> value in cfg.minVal..cfg.maxVal } }
+
+    /** Preserve the metric's own statistic. A missing reading cannot lend confidence to another signal. */
+    internal inline fun <T> eligibleWindow(
+        rows: List<T>, minimum: Int, selector: (T) -> Double?,
+    ): List<Double>? = rows.mapNotNull { selector(it)?.takeIf(Double::isFinite) }.takeIf { it.size >= minimum }
+
+    /** Entry points for analytics and chart callers that still supply parallel arrays. */
+    fun foldHistory(values: List<Double?>, cfg: MetricCfg, rejectHardOutliers: Boolean = true): BaselineState =
+        History.window(values, rejectHardOutliers).fold(cfg)
+
+    fun foldHistory(
+        values: List<Double?>, dayKeys: List<String>, cfg: MetricCfg, baselineEpoch: Double,
+    ): BaselineState = History.dated(values, dayKeys, baselineEpoch).fold(cfg)
 
     // ─────────────────────────────────────────────────────────────────────────
     // Device-era boundary (#459)
@@ -628,16 +633,8 @@ object Baselines {
      * @param window number of trailing valid nights to use (default 30).
      */
     fun rollingMeanSD(values: List<Double?>, cfg: MetricCfg, window: Int = 30): BaselineState {
-        val valid = values.mapNotNull { v ->
-            if (v != null && cfg.minVal <= v && v <= cfg.maxVal) v else null
-        }
-        if (valid.isEmpty()) {
-            val seed = (cfg.minVal + cfg.maxVal) / 2.0
-            return BaselineState(
-                baseline = seed, spread = cfg.floorSpread, nValid = 0,
-                nightsSinceUpdate = 0, status = BaselineStatus.CALIBRATING,
-            )
-        }
+        val valid = eligible(values, cfg)
+        if (valid.isEmpty()) return coldStart(cfg)
         val trailing = valid.takeLast(window)
         val n = trailing.size
         val mean = trailing.sum() / n.toDouble()

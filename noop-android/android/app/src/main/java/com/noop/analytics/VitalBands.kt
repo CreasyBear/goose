@@ -35,6 +35,49 @@ object VitalBands {
     const val sigmaK: Double = 2.0
 
     /**
+     * A trusted personal band read in display units: [evalLow]/[evalHigh] are `baseline ± sigmaK · sigma` in the
+     * baseline's own domain (log for HRV), and [low]/[high]/[center] are the same edges back in display units.
+     */
+    data class DisplayBand(
+        val evalLow: Double,
+        val evalHigh: Double,
+        val low: Double,
+        val high: Double,
+        val center: Double,
+    )
+
+    /**
+     * The personal band a vitals row draws, from the baseline engine's centre and sigma. HRV's baseline is built on
+     * `ln(ms)`, so its edges are exponentiated back; the Compose file used to do that itself (Gate 1 R3 P0-1).
+     */
+    fun personalDisplayBand(baseline: Double, sigma: Double, logDomain: Boolean): DisplayBand {
+        val evalLow = baseline - sigmaK * sigma
+        val evalHigh = baseline + sigmaK * sigma
+        return if (logDomain) {
+            DisplayBand(evalLow, evalHigh, kotlin.math.exp(evalLow), kotlin.math.exp(evalHigh), kotlin.math.exp(baseline))
+        } else {
+            DisplayBand(evalLow, evalHigh, evalLow, evalHigh, baseline)
+        }
+    }
+
+    /** The middle of a population range or a metric's bounds. */
+    fun midpoint(low: Double, high: Double): Double = (low + high) * 0.5
+
+    /**
+     * Where [value] sits against a personal band, in sigmas from [center]. The band's own half-width is the spread it
+     * was drawn with (`sigmaK` sigmas each side), read in the log domain for HRV. `0` where any edge is unusable.
+     */
+    fun personalZPosition(value: Double, lowerEdge: Double, upperEdge: Double, center: Double, isLogDomain: Boolean): Double {
+        fun domain(x: Double): Double = if (isLogDomain) kotlin.math.ln(x.coerceAtLeast(1.0)) else x
+        val spread = ((domain(upperEdge) - domain(lowerEdge)) / (2.0 * sigmaK)).coerceAtLeast(1e-6)
+        return com.noop.biohack.pk.GooseSeriesStats.zScore(domain(value), domain(center), spread) ?: 0.0
+    }
+
+    /** Where [value] sits across a population band: 0 at the lower edge and 1 at the upper. */
+    fun populationPosition(value: Double, lowerEdge: Double, upperEdge: Double): Double =
+        (value - lowerEdge) / (upperEdge - lowerEdge).coerceAtLeast(1e-6)
+
+    /**
      * Band a single vital [value].
      *
      * [history] is nightly values oldest→newest EXCLUDING the displayed day (null = missing
@@ -71,7 +114,7 @@ object VitalBands {
             evalHistory = history
             rejectOutliers = true
         }
-        val state = Baselines.foldHistory(evalHistory, cfg, rejectHardOutliers = rejectOutliers)
+        val state = Baselines.History.window(evalHistory, rejectHardOutliers = rejectOutliers).fold(cfg)
         // Absolute-plausibility outer guard: a value outside the physiological bounds is
         // out-of-range no matter how wide the personal spread happens to be.
         if (!(cfg.minVal <= evalValue && evalValue <= cfg.maxVal)) {
@@ -97,7 +140,7 @@ object VitalBands {
      */
     fun hrvBaselineCenterMs(history: List<Double?>): Double? {
         val lnHistory = history.map { it?.let(Baselines::hrvLn) }
-        val state = Baselines.foldHistory(lnHistory, Baselines.hrvLnCfg, rejectHardOutliers = false)
+        val state = Baselines.History.window(lnHistory, rejectHardOutliers = false).fold(Baselines.hrvLnCfg)
         return if (state.nValid > 0) Baselines.hrvMsFromLn(state.baseline) else null
     }
 

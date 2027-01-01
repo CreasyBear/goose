@@ -18,23 +18,23 @@ import Foundation
 // emits.
 
 /// Summary statistics for one slice of a daily series.
-public struct SeriesStat: Equatable, Sendable {
+package struct SeriesStat: Equatable, Sendable {
     /// Arithmetic mean of the values (0 when empty).
-    public let mean: Double
+    package let mean: Double
     /// Median of the values (0 when empty).
-    public let median: Double
+    package let median: Double
     /// Minimum value (0 when empty).
-    public let min: Double
+    package let min: Double
     /// Maximum value (0 when empty).
-    public let max: Double
+    package let max: Double
     /// Sample standard deviation, ddof = 1 (0 when fewer than 2 values).
-    public let stdev: Double
+    let stdev: Double
     /// Number of values in the slice.
-    public let n: Int
+    package let n: Int
     /// Least-squares slope of value vs 0-based day index (0 when n < 2).
-    public let slopePerDay: Double
+    package let slopePerDay: Double
 
-    public init(mean: Double, median: Double, min: Double, max: Double,
+    package init(mean: Double, median: Double, min: Double, max: Double,
                 stdev: Double, n: Int, slopePerDay: Double) {
         self.mean = mean
         self.median = median
@@ -46,25 +46,25 @@ public struct SeriesStat: Equatable, Sendable {
     }
 
     /// An empty stat (all zeros, n = 0).
-    public static let empty = SeriesStat(mean: 0, median: 0, min: 0, max: 0,
+    package static let empty = SeriesStat(mean: 0, median: 0, min: 0, max: 0,
                                          stdev: 0, n: 0, slopePerDay: 0)
 }
 
 /// The comparison of a `current` period against a `previous` one.
-public struct PeriodComparison: Equatable, Sendable {
+package struct PeriodComparison: Equatable, Sendable {
     /// Stats for the current period.
-    public let current: SeriesStat
+    package let current: SeriesStat
     /// Stats for the previous period.
-    public let previous: SeriesStat
+    package let previous: SeriesStat
     /// Signed change in mean: current.mean − previous.mean.
-    public let delta: Double
+    package let delta: Double
     /// Percent change in mean relative to previous.mean, or nil when previous.mean
     /// is 0 (or the previous period is empty) so a ratio is undefined.
-    public let pctChange: Double?
+    package let pctChange: Double?
     /// Direction of the change: -1 (down), 0 (flat), +1 (up).
-    public let direction: Int
+    package let direction: Int
 
-    public init(current: SeriesStat, previous: SeriesStat, delta: Double,
+    package init(current: SeriesStat, previous: SeriesStat, delta: Double,
                 pctChange: Double?, direction: Int) {
         self.current = current
         self.previous = previous
@@ -74,14 +74,14 @@ public struct PeriodComparison: Equatable, Sendable {
     }
 }
 
-public enum ComparisonEngine {
+package enum ComparisonEngine {
 
     // MARK: - Single-slice statistics
 
     /// Summarise a slice of values into a `SeriesStat`. The slope is the OLS slope
     /// of value against the 0-based position index (the order in which values are
     /// supplied). Returns `.empty` for an empty input.
-    public static func stat(_ values: [Double]) -> SeriesStat {
+    package static func stat(_ values: [Double]) -> SeriesStat {
         let n = values.count
         guard n > 0 else { return .empty }
 
@@ -109,7 +109,7 @@ public enum ComparisonEngine {
 
     /// Compare a current slice to a previous slice. The delta and direction are on
     /// the means; pctChange is nil when the previous mean is 0 / empty.
-    public static func compare(current: [Double], previous: [Double]) -> PeriodComparison {
+    package static func compare(current: [Double], previous: [Double]) -> PeriodComparison {
         let cur = stat(current)
         let prev = stat(previous)
 
@@ -147,7 +147,7 @@ public enum ComparisonEngine {
     ///
     /// `referenceDay` must start with a "yyyy-MM" prefix; if it cannot be parsed
     /// both periods come back empty.
-    public static func monthOverMonth(byDay: [(day: String, value: Double)],
+    static func monthOverMonth(byDay: [(day: String, value: Double)],
                                       referenceDay: String) -> PeriodComparison {
         guard let (curYear, curMonth) = yearMonth(of: referenceDay) else {
             return compare(current: [], previous: [])

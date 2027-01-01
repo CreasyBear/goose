@@ -12,7 +12,68 @@ import Foundation
 /// Honest about the limits: battery drain is non-linear (faster near full and near empty) and the strap
 /// reports SoC sparsely, so this is an estimate, not a guarantee. Pure value type with no I/O. The Kotlin
 /// twin is BatteryEstimator.kt, kept behaviour-identical (same fixtures, same numbers).
+public struct BatteryTimeline: Equatable, Sendable {
+    public struct Point: Equatable, Sendable {
+        public let ts: Int
+        public let soc: Double
+    }
+
+    public let last: Point
+    public let trough: Point?
+    public let peak: Point?
+    package let isCharging: Bool
+    public let estimate: BatteryEstimator.Estimate?
+    public let readings: [Point]
+    public let estimatedTail: [Point]
+    public let start: Int
+    public let end: Int
+    public static let longestSilence = 14 * 86_400
+    package let silent: Bool
+}
+
 public enum BatteryEstimator {
+    /// Epoch seconds throughout. A later correction at the same second supersedes the earlier sample.
+    /// Never extend a charging curve, a future reading or a gap longer than the retained history.
+    public static func timeline(samples: [(ts: Int, soc: Double)], ratedHours: Double, now: Int,
+                                isCharging: Bool) -> BatteryTimeline? {
+        guard ratedHours.isFinite, ratedHours > 0, now >= 0, now < Int.max / 4 else { return nil }
+        var levels: [Int: Double] = [:]
+        for sample in samples where sample.ts >= 0 && sample.ts <= now && (0...100).contains(sample.soc) {
+            levels[sample.ts] = sample.soc
+        }
+        let points = levels.map { BatteryTimeline.Point(ts: $0.key, soc: $0.value) }.sorted { $0.ts < $1.ts }
+        guard let last = points.last else { return nil }
+        var bottom = 0
+        var partial: (Int, Int)?, full: (Int, Int)?
+        for i in points.indices.dropFirst() {
+            let level = points[i].soc
+            if level < points[i - 1].soc { bottom = i }
+            if level > points[i - 1].soc, level - points[bottom].soc > chargeStepPct {
+                partial = (bottom, i)
+                if level >= nearFullPct { full = partial }
+            }
+        }
+        let charge = full ?? partial
+        let top = charge?.1 ?? 0
+        let start = points[top].ts
+        let silent = now - last.ts > BatteryTimeline.longestSilence
+        let estimate = isCharging || silent ? nil : Self.estimate(samples: points.map { ($0.ts, $0.soc) }, ratedHours: ratedHours)
+        let seconds = min(Double(Int.max / 4), (estimate?.remainingHours ?? 0) * 3600)
+        let empty = last.ts + Int(seconds)
+        let end = max(now + 3600, min(empty, now + max(86_400, 2 * (now - start))))
+        var tail: [BatteryTimeline.Point] = []
+        if empty > last.ts {
+            for ts in Set([now, min(empty, end)]).sorted() where ts > last.ts {
+                let fraction = max(0, 1 - Double(ts - last.ts) / Double(empty - last.ts))
+                tail.append(.init(ts: ts, soc: last.soc * fraction))
+            }
+        }
+        return BatteryTimeline(last: last, trough: charge.map { points[$0.0] },
+                               peak: charge != nil || points[0].soc == 100 ? points[top] : nil,
+                               isCharging: isCharging, estimate: estimate, readings: Array(points[top...]),
+                               estimatedTail: tail, start: start, end: end, silent: silent)
+    }
+
 
     // MARK: - Rated full-charge life (the cold-start fallback)
 
@@ -24,19 +85,19 @@ public enum BatteryEstimator {
 
     /// A discharge run has to span at least this long AND drop at least this much before its measured
     /// slope is trusted over the rated fallback. Short or noisy spans produce wild rates.
-    public static let minSpanHours: Double = 2.0
-    public static let minDropPct: Double = 2.0
+    static let minSpanHours: Double = 2.0
+    static let minDropPct: Double = 2.0
 
     /// A SoC rise larger than this (percentage points) between two consecutive readings marks a CHARGE.
     /// The discharge run restarts after it, so we never fit a rate across a charge.
-    public static let chargeStepPct: Double = 1.0
+    static let chargeStepPct: Double = 1.0
 
     /// A charge only ANCHORS a fresh discharge run when it returns the strap NEAR FULL (#8). A mere partial
     /// top-up (e.g. 40% -> 55% on a quick desk charge) used to reset the run exactly like a 0% -> 100%
     /// charge, discarding the long clean discharge history before it and inflating "days left" off the short
     /// post-top-up tail. So a rise is treated as a run-reset anchor only when the post-rise SoC reaches this;
     /// a partial top-up is instead stepped over, and the fit prefers the longer pre-top-up discharge segment.
-    public static let nearFullPct: Double = 90.0
+    static let nearFullPct: Double = 90.0
 
     // MARK: - Output
 
@@ -48,7 +109,7 @@ public enum BatteryEstimator {
         public let remainingHours: Double
         public let source: Source
         /// The latest SoC the estimate is anchored to, in percent.
-        public let currentSoc: Double
+        let currentSoc: Double
 
         public init(remainingHours: Double, source: Source, currentSoc: Double) {
             self.remainingHours = remainingHours
@@ -57,9 +118,9 @@ public enum BatteryEstimator {
         }
 
         /// Convenience for callers that just want the days figure.
-        public var daysRemaining: Double { remainingHours / 24 }
+        var daysRemaining: Double { remainingHours / 24 }
         /// Mirror so callers can read either name.
-        public var hoursRemaining: Double { remainingHours }
+        var hoursRemaining: Double { remainingHours }
     }
 
     // MARK: - Estimate
@@ -103,7 +164,7 @@ public enum BatteryEstimator {
     /// Uncapped discharge slope (%/h) fitted from the active discharge segment using the exact
     /// `dischargeFitWindow` + endpoints math that `estimate` uses internally. Returns nil when the segment
     /// is too short (< `minSpanHours`), too flat (< `minDropPct`), or not discharging.
-    public static func measuredRatePctPerHour(samples: [(ts: Int, soc: Double)]) -> Double? {
+    package static func measuredRatePctPerHour(samples: [(ts: Int, soc: Double)]) -> Double? {
         let sorted = samples.sorted { $0.ts < $1.ts }
         return fitRunRatePctPerHour(dischargeFitWindow(sorted))
     }
@@ -184,7 +245,7 @@ public enum BatteryEstimator {
     /// measured vs rated. The Battery test mode gates this behind TestCentre.active(.battery) and feeds the
     /// lines to append(log:domain:.battery); when the mode is off it is never called, so there is zero
     /// cost. Pure: no clock, no I/O, so fixtures stay exact. The Kotlin twin is BatteryEstimator.estimateTrace.
-    public static func estimateTrace(samples: [(ts: Int, soc: Double)], ratedHours: Double)
+    static func estimateTrace(samples: [(ts: Int, soc: Double)], ratedHours: Double)
         -> (estimate: Estimate?, trace: [String]) {
         let sorted = samples.sorted { $0.ts < $1.ts }
         guard let last = sorted.last, let first0 = sorted.first else {
@@ -252,7 +313,7 @@ public enum BatteryEstimator {
     /// Display rule from #713: show hours under 48h ("~14h"), days above ("~4.5 days"). Unit text only,
     /// the caller adds the "left" / "remaining" copy. Locale-free so the tests stay stable; the UI
     /// localises the number when it renders.
-    public static func label(hours: Double) -> String {
+    static func label(hours: Double) -> String {
         if hours < 48 { return "~\(Int(hours.rounded()))h" }
         return "~\(String(format: "%.1f", hours / 24)) days"
     }
@@ -262,10 +323,10 @@ public enum BatteryEstimator {
     /// Fire the runtime alert when the estimate drops to this many hours of remaining life. A fixed
     /// SoC threshold gives wildly different lead time per strap generation (15% is ~16 h on a 4.0 but
     /// ~1.8 days on a 5.0/MG); a runtime threshold means the same "charge it tonight" warning for both.
-    public static let runtimeAlertHours: Double = 24
+    static let runtimeAlertHours: Double = 24
     /// Re-arm only when the estimate recovers to this. The 12 h hysteresis band means jitter in the
     /// fitted slope around the alert line can't re-fire; only a genuine charge opens the gate again.
-    public static let runtimeRearmHours: Double = 36
+    static let runtimeRearmHours: Double = 36
 
     /// Crossing-with-hysteresis decision for the predictive alert, mirroring
     /// `BatteryNotifier.BatteryAlertPolicy.evaluate`'s shape: PERSISTED `alerted` gate in, fire
@@ -275,7 +336,7 @@ public enum BatteryEstimator {
     /// `charging == nil` means unknown — the alert still fires (only a confirmed `true` suppresses
     /// it), the same null-tolerant rule as the SoC low alert: the strap reports its charge bit only
     /// every ~8 min, and a strap that never reports one should still warn.
-    public static func runtimeAlert(remainingHours: Double,
+    static func runtimeAlert(remainingHours: Double,
                                     charging: Bool?,
                                     alerted: Bool) -> (fire: Bool, newAlerted: Bool) {
         var armedOff = alerted
@@ -301,20 +362,20 @@ public enum BatteryEstimator {
     /// Deliberately NOT folded into `estimate` itself: `remainingHours` feeds the Today "~X left" badge
     /// and the Kotlin twin's shared fixtures, so re-anchoring it there would change a displayed number
     /// and break documented Swift/Kotlin parity in the same commit. Kept additive instead.
-    public static let cutoffSocPct: Double = 10.0
+    static let cutoffSocPct: Double = 10.0
 
     /// Runtime left before the strap goes dark at `cutoffSocPct`, derived from an estimate's
     /// time-to-0% figure. Algebraically `(currentSoc - cutoff) / rate` where `rate = currentSoc /
     /// remainingHours`, rearranged so the rate is never recovered explicitly — which also carries the
     /// #99 clamp through CONSERVATIVELY: that clamp only ever lowers `remainingHours`, so the usable
     /// figure derived from it can only be pessimistic, never optimistic. 0 at or below the cutoff.
-    public static func usableRemainingHours(remainingHours: Double, currentSoc: Double) -> Double {
+    static func usableRemainingHours(remainingHours: Double, currentSoc: Double) -> Double {
         guard currentSoc > 0, remainingHours > 0 else { return 0 }
         return max(0, remainingHours * (currentSoc - cutoffSocPct) / currentSoc)
     }
 
     /// `usableRemainingHours` for a whole `Estimate` — the form callers holding `live.batteryEstimate` want.
-    public static func usableRemainingHours(_ estimate: Estimate) -> Double {
+    static func usableRemainingHours(_ estimate: Estimate) -> Double {
         usableRemainingHours(remainingHours: estimate.remainingHours, currentSoc: estimate.currentSoc)
     }
 
@@ -336,12 +397,12 @@ public enum BatteryEstimator {
     /// stock 5.0 sipping ~0.35 %/h it is ~5.7 h. The 15% alert already carries the "plan to charge"
     /// message — this one carries "you are about to lose data", which is worth sending even when the
     /// runway is short.
-    public static let criticalSocPct = 12
+    static let criticalSocPct = 12
 
     /// Re-arm the critical gate on the same genuine recovery the 15% alert uses
     /// (`BatteryAlertPolicy.lowRearmAbove` = 25), so one charge re-arms both and 11↔12% jitter can't
     /// re-fire. Its own constant so the two policies stay independently tunable.
-    public static let criticalRearmAbovePct = 25
+    static let criticalRearmAbovePct = 25
 
     /// Crossing-with-hysteresis decision for the CRITICAL low alert, mirroring
     /// `BatteryAlertPolicy.evaluate`'s shape: persisted gate in, fire decision plus next gate state out.
@@ -369,29 +430,29 @@ public enum BatteryEstimator {
     /// How long before habitual bedtime the night-guard window opens. Wide enough that the strap's
     /// ~8-minute battery cadence lands several readings inside it even with link churn, and that the
     /// user can still act; narrow enough that the question is genuinely about TONIGHT.
-    public static let bedtimeLeadHours: Double = 3.0
+    static let bedtimeLeadHours: Double = 3.0
 
     /// Safety margin added on top of "wait until bedtime + tonight's sleep". Covers the slope fit's
     /// error and the gap between the learned habitual night and any given night running long.
-    public static let bedtimeMarginHours: Double = 1.0
+    static let bedtimeMarginHours: Double = 1.0
 
     /// Floor on the number of nights behind `typicalSleepHours`. The midsleep learner's own
     /// `SleepStageTotals.habitualMinDays` (14) already gates the whole night-guard — with no learned
     /// midsleep there is no bedtime and `bedtimeAlert` returns silently — so this is a local
     /// belt-and-braces bound ensuring the duration median itself is never taken off a night or two.
-    public static let bedtimeMinNights = 7
+    static let bedtimeMinNights = 7
 
     /// What tonight demands of the strap versus what it has. Returned by `bedtimeAlert` so the notifier
     /// can word the alert from real numbers and the tests can assert the arithmetic, not just the Bool.
-    public struct NightRunway: Equatable, Sendable {
-        public let hoursUntilBedtime: Double
-        public let sleepHours: Double
+    struct NightRunway: Equatable, Sendable {
+        let hoursUntilBedtime: Double
+        let sleepHours: Double
         /// `hoursUntilBedtime + sleepHours + bedtimeMarginHours`.
-        public let requiredHours: Double
+        let requiredHours: Double
         /// Cutoff-aware runtime (`usableRemainingHours`), NOT the raw time-to-0% estimate.
-        public let usableHours: Double
+        let usableHours: Double
 
-        public init(hoursUntilBedtime: Double, sleepHours: Double,
+        init(hoursUntilBedtime: Double, sleepHours: Double,
                     requiredHours: Double, usableHours: Double) {
             self.hoursUntilBedtime = hoursUntilBedtime
             self.sleepHours = sleepHours
@@ -400,7 +461,7 @@ public enum BatteryEstimator {
         }
 
         /// How far short the strap falls, in hours. 0 when it makes it.
-        public var shortfallHours: Double { max(0, requiredHours - usableHours) }
+        var shortfallHours: Double { max(0, requiredHours - usableHours) }
     }
 
     /// Typical night length (hours) for the night-guard: the MEDIAN of the recent per-night sleep
@@ -408,7 +469,7 @@ public enum BatteryEstimator {
     /// `nightlyHours` (TST of the longest block per LOCAL day, so naps drop out). Median rather than
     /// mean so one all-nighter, or one night the strap itself died at 0.4 h, can't shrink tonight's
     /// budget. nil under `minNights` — cold-start stays honest rather than inventing a night length.
-    public static func typicalSleepHours(nightlyHours: [Double],
+    static func typicalSleepHours(nightlyHours: [Double],
                                          minNights: Int = bedtimeMinNights) -> Double? {
         let valid = nightlyHours.filter { $0 > 0 }
         guard valid.count >= minNights else { return nil }
@@ -436,7 +497,7 @@ public enum BatteryEstimator {
     ///   - typicalSleepHours: from `typicalSleepHours(nightlyHours:)`; nil at cold-start.
     ///   - usableRemainingHours: cutoff-aware runtime; nil when there is no estimate at all.
     ///   - alerted: the PERSISTED once-per-night gate.
-    public static func bedtimeAlert(nowSecOfDay: Int,
+    static func bedtimeAlert(nowSecOfDay: Int,
                                     habitualMidsleepSec: Int?,
                                     typicalSleepHours: Double?,
                                     usableRemainingHours: Double?,
@@ -475,21 +536,72 @@ public enum BatteryEstimator {
         return (fire, fire ? true : alerted, runway)
     }
 
+    /// Pre-resolved bedtime plan handed down from `GooseBedtime` so `BatteryEstimator` consumes
+    /// the resolved bedtime, sleep need, and missing reason without inventing fallback arithmetic.
+    struct ResolvedBedtimePlan: Equatable, Sendable {
+        let bedtimeSecOfDay: Int?
+        let sleepNeedHours: Double?
+        let missingReason: String?
+
+        init(bedtimeSecOfDay: Int?, sleepNeedHours: Double?, missingReason: String? = nil) {
+            self.bedtimeSecOfDay = bedtimeSecOfDay
+            self.sleepNeedHours = sleepNeedHours
+            self.missingReason = missingReason
+        }
+    }
+
+    /// Consume a pre-resolved `GooseBedtime` plan; returns nil whenever a missing reason is recorded
+    /// or the resolved bedtime/need is absent, with zero fallback bedtime arithmetic.
+    static func bedtimeSec(plan: ResolvedBedtimePlan) -> Int? {
+        guard plan.missingReason == nil,
+              let sleepHours = plan.sleepNeedHours, sleepHours.isFinite, sleepHours > 0,
+              let sec = plan.bedtimeSecOfDay else {
+            return nil
+        }
+        return floorMod(sec, secondsPerDay)
+    }
+
+    /// Pre-bed battery runway check consuming a resolved `GooseBedtime` plan directly.
+    static func bedtimeAlert(nowSecOfDay: Int,
+                                    plan: ResolvedBedtimePlan,
+                                    usableRemainingHours: Double?,
+                                    charging: Bool?,
+                                    alerted: Bool)
+        -> (fire: Bool, newAlerted: Bool, runway: NightRunway?) {
+        guard (0..<secondsPerDay).contains(nowSecOfDay),
+              let bedtime = bedtimeSec(plan: plan),
+              let sleepHours = plan.sleepNeedHours else {
+            return (false, alerted, nil)
+        }
+        let hoursUntilBedtime = Double(floorMod(bedtime - nowSecOfDay, secondsPerDay)) / 3600.0
+        guard hoursUntilBedtime <= bedtimeLeadHours else { return (false, false, nil) }
+        guard let usable = usableRemainingHours else { return (false, alerted, nil) }
+        let required = hoursUntilBedtime + sleepHours + bedtimeMarginHours
+        let runway = NightRunway(hoursUntilBedtime: hoursUntilBedtime, sleepHours: sleepHours,
+                                 requiredHours: required, usableHours: usable)
+        let fire = !alerted && usable < required && charging != true
+        return (fire, fire ? true : alerted, runway)
+    }
+
     /// Half the typical night in whole seconds: the distance from learned midsleep to bedtime, and from
     /// midsleep to wake. The ONE place that rounding lives, so every reader of the learned night
     /// (`bedtimeSec`, `NightStandDown.band`) derives the same edges. Callers guard `sleepHours > 0`;
     /// the Kotlin twin is `BatteryEstimator.halfNightSec`.
-    public static func halfNightSec(sleepHours: Double) -> Int {
+    static func halfNightSec(sleepHours: Double) -> Int {
         Int((sleepHours * 1800).rounded())
     }
 
-    /// Learned bedtime as local seconds-of-day: midsleep minus half the typical night, CIRCULAR so a
-    /// 03:30 midsleep on an 8 h night is a 23:30 bedtime rather than a negative one. Shared by
-    /// `bedtimeAlert` and `NightStandDown.band` so the battery night guard and the Oura live-HR night
-    /// stand-down cannot disagree about when the user's night starts. The Kotlin twin is
-    /// `BatteryEstimator.bedtimeSec`.
-    public static func bedtimeSec(midsleepSec: Int, sleepHours: Double) -> Int {
-        floorMod(midsleepSec - halfNightSec(sleepHours: sleepHours), secondsPerDay)
+    /// Learned bedtime as local seconds-of-day: constructs a `ResolvedBedtimePlan` for surviving
+    /// learned-night callers (`NightStandDown.band`, `bedtimeAlert` compatibility header) and routes
+    /// through `bedtimeSec(plan:)`.
+    static func bedtimeSec(midsleepSec: Int, sleepHours: Double) -> Int {
+        let resolved = floorMod(midsleepSec - halfNightSec(sleepHours: sleepHours), secondsPerDay)
+        let plan = ResolvedBedtimePlan(
+            bedtimeSecOfDay: resolved,
+            sleepNeedHours: sleepHours > 0 ? sleepHours : nil,
+            missingReason: sleepHours > 0 ? nil : "missing_sleep_need"
+        )
+        return bedtimeSec(plan: plan) ?? resolved
     }
 
     private static let secondsPerDay = 86_400

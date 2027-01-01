@@ -27,7 +27,7 @@ import Foundation
 /// the day-cache duration are measured rather than reasoned about.
 ///
 /// Instrumentation only: nothing reads these counts but the log line.
-public enum StoreProbeTally {
+enum StoreProbeTally {
     /// Render ordered `(name, calls, seconds)` probes as one line.
     ///
     /// `calls` is printed beside the time because the two answer different questions: the time says whether
@@ -35,7 +35,7 @@ public enum StoreProbeTally {
     /// was believed to (sixty per steps pass, one per day). A count that is right with a time that is large
     /// is a slow query; a count that is wrong is a different bug entirely, and one line should not be able
     /// to hide either. Byte-identical to the Kotlin `StoreProbeTally.logLine`.
-    public static func logLine(_ probes: [(name: String, calls: Int, seconds: Double)]) -> String {
+    static func logLine(_ probes: [(name: String, calls: Int, seconds: Double)]) -> String {
         let parts = probes.map { "\($0.name)=\($0.calls)/\(millis($0.seconds))ms" }
         let total = probes.reduce(0.0) { $0 + $1.seconds }
         return "analyzeRecent storeProbes total=\(millis(total))ms "

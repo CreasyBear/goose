@@ -51,7 +51,7 @@ object PkSimilarDayMatcher {
     )
 
     private fun canonicalCompoundId(rawId: String): String =
-        PkCompoundCatalog.findByIdOrAlias(rawId)?.id ?: rawId.trim().lowercase(Locale.ROOT)
+        ClinicalCatalog.findByIdOrAlias(rawId)?.id ?: rawId.trim().lowercase(Locale.ROOT)
 
     private fun circularTimeDiffMinutes(minuteA: Int, minuteB: Int): Int {
         val raw = abs(minuteA - minuteB)
@@ -70,13 +70,13 @@ object PkSimilarDayMatcher {
 
     /**
      * Finds up to [maxMatches] historical days with similar dose & timing within [maxLookbackDays]
-     * prior to [targetDose]'s local calendar day.
+     * prior to [targetDose]'s day. A dose's day is the 04:00 one on its own clock ([DoseDay]), also in [outcomesByDayIso].
      */
     fun findSimilarDays(
         targetDose: DoseEvent,
         candidateDoses: List<DoseEvent>,
         outcomesByDayIso: Map<String, PkDayBodyOutcome>,
-        compoundSpec: PkCompoundSpec? = PkCompoundCatalog.findByIdOrAlias(targetDose.compoundId),
+        compoundSpec: PkCompoundSpec? = ClinicalCatalog.findByIdOrAlias(targetDose.compoundId),
         zoneId: ZoneId = ZoneOffset.UTC,
         maxLookbackDays: Int = DEFAULT_LOOKBACK_DAYS,
         maxMatches: Int = DEFAULT_MAX_MATCHES,
@@ -91,12 +91,12 @@ object PkSimilarDayMatcher {
         val targetCanonicalId = canonicalCompoundId(targetDose.compoundId)
         val targetFamily = targetDose.doseUnit.family
         val targetZdt = Instant.ofEpochSecond(targetDose.takenAtEpochSec).atZone(targetDose.captureZoneOr(zoneId))
-        val targetDay = targetZdt.toLocalDate()
+        val targetDay = DoseDay.of(targetDose.takenAtEpochSec, targetZdt.zone)
         val targetMinuteOfDay = targetZdt.hour * 60 + targetZdt.minute
         val targetBucket = diurnalBucketForMinuteOfDay(targetMinuteOfDay)
 
-        val resolvedSpec = compoundSpec ?: PkCompoundCatalog.findByIdOrAlias(targetCanonicalId)
-        val isEthanol = targetCanonicalId == PkCompoundCatalog.ETHANOL.id ||
+        val resolvedSpec = compoundSpec ?: ClinicalCatalog.findByIdOrAlias(targetCanonicalId)
+        val isEthanol = targetCanonicalId == ClinicalCatalog.ETHANOL.id ||
             resolvedSpec?.model is KineticModel.SaturableEthanol
         val effectiveHalfLife = targetDose.overrideHalfLifeHours
             ?: resolvedSpec?.halfLifeHours
@@ -132,7 +132,7 @@ object PkSimilarDayMatcher {
             if (!candCanonical.isFinite() || candCanonical <= 0.0) continue
 
             val candZdt = Instant.ofEpochSecond(candidate.takenAtEpochSec).atZone(candidate.captureZoneOr(zoneId))
-            val candDay = candZdt.toLocalDate()
+            val candDay = DoseDay.of(candidate.takenAtEpochSec, candZdt.zone)
             if (candDay == targetDay) continue
 
             val daysBack = ChronoUnit.DAYS.between(candDay, targetDay)

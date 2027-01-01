@@ -64,7 +64,7 @@ extension WhoopStore {
                         try db.execute(sql: "UPDATE appleDaily SET \(column) = COALESCE(\(column), ?) WHERE deviceId = 'apple-health' AND day = ?", arguments: [projected, day])
                     }
                 }
-                for (key, column) in [("resting_hr", "restingHr"), ("hrv", "avgHrv"), ("hrv", "avgSdnn"), ("spo2", "spo2Pct"), ("resp_rate", "respRateBpm"), ("asleep_min", "totalSleepMin"), ("deep_min", "deepMin"), ("rem_min", "remMin"), ("core_min", "lightMin")] {
+                for (key, column) in [("resting_hr", "restingHr"), ("hrv", "avgSdnn"), ("spo2", "spo2Pct"), ("resp_rate", "respRateBpm"), ("asleep_min", "totalSleepMin"), ("deep_min", "deepMin"), ("rem_min", "remMin"), ("core_min", "lightMin")] {
                     if let value = values[key], value.isFinite {
                         if column == "restingHr" {
                             guard value > Double(Int.min), value < Double(Int.max) else { continue }

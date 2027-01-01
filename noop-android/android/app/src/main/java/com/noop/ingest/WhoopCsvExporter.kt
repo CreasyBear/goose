@@ -1,7 +1,5 @@
 package com.noop.ingest
 
-import android.content.Context
-import android.net.Uri
 import com.noop.core.CsvFormat
 import com.noop.data.DailyMetric
 import com.noop.data.JournalEntry
@@ -12,7 +10,6 @@ import com.noop.data.WorkoutRow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -156,6 +153,7 @@ object WhoopCsvExporter {
         daily: List<DailyMetric>,
         seriesByDay: Map<String, Map<String, Double>>,
         sourceByDay: Map<String, String> = emptyMap(),
+        computedIds: Collection<String> = daily.map { it.deviceId }.filter { WhoopRepository.isDetectedWorkout(it) },
     ): String {
         val sb = StringBuilder()
         sb.append("Cycle start time,Cycle end time,Cycle timezone,Recovery score %,")
@@ -178,7 +176,8 @@ object WhoopCsvExporter {
                     // is WHOOP-format and a NOOP→NOOP round-trip is lossless (import scales back ×100/21).
                     // Divide by the SAME 100.0/21.0 constant the importer multiplies by (and that Swift's
                     // whoopDayStrainFromEffort uses) so the byte output matches macOS/iOS exactly.
-                    num(d.spo2Pct), num(d.strain?.let { it / (100.0 / 21.0) }),
+                    num(d.spo2Pct?.takeIf { d.deviceId !in computedIds && it in 50.0..100.0 }),
+                    num(d.strain?.let { it / (100.0 / 21.0) }),
                     "", "", "",            // energy / max HR / avg HR — not on the Android daily row
                     "", "",                // sleep/wake onset live in sleeps.csv
                     num(s["sleep_performance"]), num(d.respRateBpm), num(d.totalSleepMin),
@@ -205,7 +204,7 @@ object WhoopCsvExporter {
      * sleeps.csv. Stage durations from the tolerant decoder; in-bed derived from the span.
      *
      * [cycleStart] returns the "Cycle start time" for a session — the LOCAL day-midnight of the cycle the
-     * sleep belongs to (the caller passes `AnalyticsEngine.dayString(endTs, offset) + " 00:00:00"`, the same
+     * sleep belongs to (the caller passes `DayTimeCodec.dayString(endTs, offset) + " 00:00:00"`, the same
      * end-day key analyze/mergeSleep use). It MUST match the corresponding physiological_cycles row's
      * "Cycle start time" so the two CSVs reconcile by cycle; the previous `utc(startTs)` put a non-UTC user's
      * night on a different date than its cycle (#715). Onset/Wake stay the real UTC session times, so the
@@ -318,10 +317,9 @@ object WhoopCsvExporter {
     }
 
     /**
-     * UI entry point: serialize the merged WHOOP history (imported wins per day — exactly what the
+     * Serialize the merged WHOOP history (imported wins per day — exactly what the
      * dashboards show; Apple Health / Health Connect rows are deliberately EXCLUDED so a re-import
-     * can't mis-attribute them as WHOOP data) and write a zip to [uri]. Returns a human summary for
-     * the toast.
+     * can't mis-attribute them as WHOOP data) as a zip. The caller writes it.
      *
      * [deviceId] is the registry's ACTIVE strap id (SPINE / #814) and has NO default on purpose
      * (#458): the old `= "my-whoop"` default meant a live-BLE install — whose engine banks computed
@@ -334,12 +332,10 @@ object WhoopCsvExporter {
      * install collapses to one id, byte-identical to before).
      */
     suspend fun exportZip(
-        context: Context,
-        uri: Uri,
         repo: WhoopRepository,
         deviceId: String,
         doseCsv: String? = null,
-    ): String {
+    ): Archive {
         val hi = System.currentTimeMillis() / 1000 + 86_400
         // physiological_cycles keys each row by the LOCAL calendar day (analyze, #277); the sleeps
         // "Cycle start time" must use the SAME local end-day so the two CSVs reconcile by cycle — else a
@@ -408,19 +404,19 @@ object WhoopCsvExporter {
         // carry the "-noop" device id; manual logging uses source "manual"; everything else is an
         // imported WHOOP row.
         fun workoutSource(w: WorkoutRow): String = when {
-            w.deviceId.endsWith("-noop") -> "noop (APPROXIMATE)"
+            w.deviceId in computedIds -> "noop (APPROXIMATE)"
             w.source == "manual" -> "manual"
             else -> "import"
         }
 
         val zip = zipBytes(
             linkedMapOf(
-                "physiological_cycles.csv" to cyclesCsv(daily, seriesByDay, sourceByDay).toByteArray(),
+                "physiological_cycles.csv" to cyclesCsv(daily, seriesByDay, sourceByDay, computedIds).toByteArray(),
                 "sleeps.csv" to sleepsCsv(
                     sleeps,
-                    cycleStart = { com.noop.analytics.AnalyticsEngine.dayString(it.endTs, tzOffsetSec) + " 00:00:00" },
+                    cycleStart = { com.noop.analytics.DayTimeCodec.dayString(it.endTs, tzOffsetSec) + " 00:00:00" },
                 ) { s ->
-                    if (s.deviceId.endsWith("-noop")) "noop (APPROXIMATE)" else "import"
+                    if (s.deviceId in computedIds) "noop (APPROXIMATE)" else "import"
                 }.toByteArray(),
                 "workouts.csv" to workoutsCsv(workouts, ::workoutSource).toByteArray(),
                 "journal_entries.csv" to journalCsv(journal).toByteArray(),
@@ -428,9 +424,10 @@ object WhoopCsvExporter {
             ),
             doseCsv,
         )
-        context.contentResolver.openOutputStream(uri)?.use { it.write(zip); it.flush() }
-            ?: throw IOException("Could not open the chosen file for writing.")
-        return "Exported ${daily.size} days, ${sleeps.size} sleeps, ${workouts.size} workouts, " +
-            "${journal.size} journal entries."
+        return Archive(zip, "Exported ${daily.size} days, ${sleeps.size} sleeps, ${workouts.size} workouts, " +
+            "${journal.size} journal entries.")
     }
+
+    /** The whole file, and what is said once it is in the user's document. */
+    class Archive(val zip: ByteArray, val summary: String)
 }

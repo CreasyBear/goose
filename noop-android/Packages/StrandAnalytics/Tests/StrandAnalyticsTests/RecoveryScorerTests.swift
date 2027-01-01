@@ -152,14 +152,20 @@ final class RecoveryScorerTests: XCTestCase {
         XCTAssertLessThan(bigWarm, warm)
     }
 
-    func testBandThresholds() {
-        XCTAssertEqual(RecoveryScorer.band(20), "red")
-        XCTAssertEqual(RecoveryScorer.band(33.9), "red")
-        XCTAssertEqual(RecoveryScorer.band(34), "yellow")
-        XCTAssertEqual(RecoveryScorer.band(50), "yellow")
-        XCTAssertEqual(RecoveryScorer.band(66.9), "yellow")
-        XCTAssertEqual(RecoveryScorer.band(67), "green")
-        XCTAssertEqual(RecoveryScorer.band(90), "green")
+    /// The band is that of the whole number a page shows: 66.6 is printed as 67, and 67 is green.
+    func testABandBelongsToTheNumberShown() {
+        for (score, expected): (Double, RecoveryScorer.RecoveryBand) in [
+            (20, .red), (33.4, .red), (33.5, .yellow), (33.9, .yellow), (50, .yellow),
+            (66.4, .yellow), (66.5, .green), (66.6, .green), (90, .green),
+        ] {
+            XCTAssertEqual(RecoveryScorer.band(Optional(score)), expected, "\(score)")
+            XCTAssertEqual(RecoveryScorer.band(Optional(score.rounded())), expected, "\(score) as it is printed")
+            XCTAssertEqual(RecoveryScorer.band(score), expected.rawValue, "\(score) wire adapter")
+        }
+        XCTAssertNil(RecoveryScorer.band(nil))
+        XCTAssertNil(RecoveryScorer.band(Optional(Double.nan)))
+        XCTAssertNil(RecoveryScorer.band(Optional(Double.infinity)))
+        XCTAssertNil(RecoveryScorer.band(Optional(-Double.infinity)))
     }
 
     // MARK: - Recovery Index / Activity-Balance folded into recovery(...)

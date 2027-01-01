@@ -1,6 +1,6 @@
 package com.noop.ui.biohack
 
-import com.noop.biohack.PkDayContextTag
+import com.noop.biohack.pk.PkSteadyStateView
 import com.noop.biohack.PkOverlaySnapshot
 import com.noop.biohack.pk.KineticModel
 import com.noop.biohack.pk.PkCompoundCategory
@@ -8,10 +8,9 @@ import com.noop.biohack.pk.PkForecast
 import com.noop.ui.biohack.*
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
+import com.noop.ui.journal.JournalFormat
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * Builds the 30d/90d longitudinal accumulation + nocturnal RHR/HRV overlay model from [snapshot].
@@ -44,7 +43,7 @@ internal fun buildPkOverlayChartModel(
             .filter { !it.doseUnknown && it.doseAmount > 0.0 }
             .maxByOrNull { it.takenAtEpochSec }
             ?: return@let null
-        com.noop.biohack.pk.PkSteadyState.evaluateSteadyState(
+        PkSteadyStateView.evaluate(
             doseCanonical = latestDose.toPkDoseInput().quantity.toCanonical(),
             bioavailability = m.bioavailability,
             halfLifeHours = m.halfLifeHours,
@@ -143,8 +142,7 @@ internal fun buildPkOverlayChartModel(
         val step = slot.titrationStepLabel ?: return@mapIndexedNotNull null
         val weekNum = (idx / 7) + 1
         val deltaNote = delta?.let { d ->
-            val sign = if (d >= 0.0) "+" else ""
-            " · ${metric.label} $sign${String.format(Locale.US, "%.1f", d)} ${metric.unit} vs base"
+            " · ${metric.label} ${formatBiometricDelta(d, metric.unit)} vs base"
         }.orEmpty()
         PkTitrationMarker(
             dayIso = slot.dayIso,
@@ -190,66 +188,92 @@ internal fun buildPkOverlayChartModel(
 
 internal fun formatBiometricStat(value: Double?, unit: String): String {
     if (value == null || !value.isFinite()) return "—"
-    return "${String.format(Locale.US, "%.1f", value)} $unit"
+    return "${JournalFormat.number(value, 1)} $unit"
 }
 
 internal fun formatBiometricDelta(delta: Double?, unit: String): String {
     if (delta == null || !delta.isFinite()) return "—"
     val sign = if (delta >= 0.0) "+" else ""
-    return "$sign${String.format(Locale.US, "%.1f", delta)} $unit"
+    return "$sign${JournalFormat.number(delta, 1)} $unit"
 }
 
-/** Resolves synchronized scrub readout across historical days and optional 14-day dashed forecast tail. */
-internal fun buildOverlayScrubReadout(
+/** The `UTC wall` instant of a zoned instant: the day axis of the composite is drawn in UTC, one tick per local day. */
+private fun wallMs(epochSec: Long, zone: ZoneId): Long =
+    java.time.LocalDateTime.ofInstant(Instant.ofEpochSecond(epochSec), zone).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+
+private fun dayMs(dayIso: String): Long =
+    java.time.LocalDate.parse(dayIso).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+/**
+ * The substance overlay on the shared composite engine (Door 3): an exposure lane (the daily mean as a share of the
+ * window's own peak, the trough–peak envelope around it, and the dashed `Projected if adherent` tail when shown) over
+ * the overnight biometric in its own units. A night without a reading is a `null` sample, so the line breaks and the
+ * hole is hatched; nothing is bridged and nothing reads `0`. [color] is the compound's.
+ */
+internal fun buildSubstanceOverlayComposite(
     model: PkOverlayChartModel,
-    xFraction: Float,
-): PkOverlayScrubReadout? {
-    val clampedX = xFraction.coerceIn(0f, 1f)
-    if (model.showForecastTail && clampedX > model.historyEndXFraction && model.forecastPoints.isNotEmpty()) {
-        val nearest = model.forecastPoints.minByOrNull { abs(it.xFraction - clampedX) } ?: return null
-        val loadStr = formatOverlayGlossaryValue(nearest.centralCanonical, model.displayUnit)
-        return PkOverlayScrubReadout(
-            xFraction = nearest.xFraction,
-            dayIso = nearest.dayIso,
-            dateLabel = formatDayShort(nearest.dayIso),
-            isProjected = true,
-            primaryLine = "${model.forecastLabel} · $loadStr est.",
-            biometricYValue = null,
-            pkCanonicalValue = nearest.centralCanonical,
-        )
-    }
-
+    color: androidx.compose.ui.graphics.Color,
+    zone: ZoneId,
+    cursor: Long? = null,
+): com.noop.ui.designsystem.CompositePlotSpec? {
     if (model.days.isEmpty()) return null
-    val nearest = model.days.minByOrNull { abs(it.xFraction - clampedX) } ?: return null
-    val bioStr = nearest.biometricValue?.let { v ->
-        val deltaPart = model.preStartBaselineMean?.let { base ->
-            val d = v - base
-            val sign = if (d >= 0.0) "+" else ""
-            " ($sign${String.format(Locale.US, "%.1f", d)} vs base)"
-        }.orEmpty()
-        "${model.metric.label} ${String.format(Locale.US, "%.0f", v)} ${model.metric.unit}$deltaPart"
-    } ?: "${model.metric.label} —"
-
-    val pkPart = nearest.pkPctOfSteadyState?.let { pct ->
-        "${pct.roundToInt()}% SS"
-    } ?: "${formatOverlayGlossaryValue(nearest.pkPeakCanonical, model.displayUnit)} peak"
-
-    val stepPart = nearest.titrationStepLabel?.let { " · $it" }.orEmpty()
-
-    val tagPart = if (nearest.contextTags.isNotEmpty()) {
-        " · " + nearest.contextTags.take(2).joinToString(" · ") { PkDayContextTag.displayLabel(it) }
-    } else {
-        ""
+    val peak = model.days.maxOfOrNull { it.pkPeakCanonical }?.takeIf { it > 1e-9 } ?: 1.0
+    fun pct(v: Double) = (v / peak * 100.0).coerceIn(0.0, 100.0)
+    val mean = model.days.map { com.noop.ui.designsystem.PlotSpec.Sample(dayMs(it.dayIso), pct(it.pkMeanCanonical), model.compoundName, "%") }
+    val band = model.days.map {
+        com.noop.ui.designsystem.PlotSpec.BandPoint(dayMs(it.dayIso), pct(it.pkTroughCanonical), pct(it.pkPeakCanonical))
     }
-
-    return PkOverlayScrubReadout(
-        xFraction = nearest.xFraction,
-        dayIso = nearest.dayIso,
-        dateLabel = formatDayShort(nearest.dayIso),
-        isProjected = false,
-        primaryLine = "$bioStr · $pkPart$stepPart$tagPart",
-        biometricYValue = nearest.biometricValue,
-        pkCanonicalValue = nearest.pkPeakCanonical,
-        contextTags = nearest.contextTags,
+    val forecast = if (model.showForecastTail) {
+        model.forecastPoints.map {
+            com.noop.ui.designsystem.PlotSpec.Sample(wallMs(it.epochSec, zone), pct(it.centralCanonical), "Projected if adherent", "%")
+        }
+    } else {
+        emptyList()
+    }
+    val bio = model.days.map {
+        com.noop.ui.designsystem.PlotSpec.Sample(dayMs(it.dayIso), it.biometricValue?.takeIf { v -> v.isFinite() && v > 0 }, model.metric.label, model.metric.unit)
+    }
+    val finite = bio.mapNotNull { it.value }
+    val lo = finite.minOrNull()
+    val hi = finite.maxOrNull()
+    val bioRange = if (lo == null || hi == null) 0.0..1.0 else {
+        val pad = maxOf((hi - lo) * 0.15, 1.0)
+        (lo - pad)..(hi + pad)
+    }
+    val start = mean.first().epochMs
+    val end = maxOf(mean.last().epochMs, forecast.lastOrNull()?.epochMs ?: Long.MIN_VALUE, start + 86_400_000L)
+    val lanes = listOf(
+        com.noop.ui.designsystem.CompositeLaneSpec(
+            id = "exposure",
+            kind = com.noop.ui.designsystem.CompositeLaneSpec.Kind.PkEnvelope,
+            label = model.compoundName,
+            series = listOfNotNull(
+                com.noop.ui.designsystem.CompositeLaneSpec.Series(model.compoundId, com.noop.ui.designsystem.Signal.Neutral, mean, colorOverride = color),
+                forecast.takeIf { it.isNotEmpty() }?.let {
+                    com.noop.ui.designsystem.CompositeLaneSpec.Series("forecast", com.noop.ui.designsystem.Signal.Neutral, it, dashed = true, colorOverride = color)
+                },
+            ),
+            unit = "%",
+            values = 0.0..105.0,
+            band = band,
+        ),
+        com.noop.ui.designsystem.CompositeLaneSpec(
+            id = "bio",
+            kind = com.noop.ui.designsystem.CompositeLaneSpec.Kind.Line,
+            label = model.metric.label,
+            series = listOf(com.noop.ui.designsystem.CompositeLaneSpec.Series(model.metric.name, if (model.metric == PkBiometricMetric.HRV) com.noop.ui.designsystem.Signal.Neutral else com.noop.ui.designsystem.Signal.Strain, bio)),
+            unit = model.metric.unit,
+            values = bioRange,
+        ),
+    )
+    return com.noop.ui.designsystem.CompositePlotSpec(
+        id = "substance_overlay_${model.compoundId}",
+        domain = start..end,
+        lanes = lanes,
+        spoken = "${model.windowDays}-day ${model.metric.label} with ${model.compoundName} exposure",
+        scale = if (model.windowDays <= 35) com.noop.ui.designsystem.RulerScale.Days21 else com.noop.ui.designsystem.RulerScale.Days90,
+        cursor = cursor,
+        snapMs = 86_400_000L,
+        zone = java.time.ZoneOffset.UTC,
     )
 }

@@ -28,10 +28,10 @@ import Foundation
 //
 // Pure and deterministic — no DB, no I/O.
 
-public enum WhoopBiomarkerExportParser {
+enum WhoopBiomarkerExportParser {
 
     /// Provenance/source id stored on every imported reading. Distinct from the generic "lab-csv".
-    public static let sourceId = "whoop-biomarkers"
+    static let sourceId = "whoop-biomarkers"
 
     /// WHOOP export header keys (post-`HeaderNorm.normalize`; the foreign-alias map is wearable-only,
     /// so these biomarker headers pass through unaliased on both platforms).
@@ -47,17 +47,17 @@ public enum WhoopBiomarkerExportParser {
         return h.contains(nameCol) && h.contains(valueCol) && h.contains(statusCol) && h.contains(dateCol)
     }
 
-    public static func matches(text: String) -> Bool { matches(CSVTable(text: text)) }
+    static func matches(text: String) -> Bool { matches(CSVTable(text: text)) }
 
     /// Signature check on raw bytes, using the SAME decode as `parse(data:)` (BOM-tolerant, latin-1
     /// fallback) so detection and parsing never disagree on an odd encoding. The app layer, which
     /// can't see the internal `CSVTable`, routes on this before calling `parse(data:)`.
-    public static func matches(data: Data) -> Bool {
+    static func matches(data: Data) -> Bool {
         data.count <= LabMarkerCsvImport.maxBytes && matches(CSVTable(data: data))
     }
 
     /// Parse raw CSV bytes. Files over the shared byte cap are rejected outright.
-    public static func parse(data: Data) -> LabMarkerCsvResult {
+    static func parse(data: Data) -> LabMarkerCsvResult {
         guard data.count <= LabMarkerCsvImport.maxBytes else {
             return LabMarkerCsvResult(rows: [], skippedRows: 0, customMarkerKeys: [],
                                       earliestDay: nil, latestDay: nil, truncated: false,
@@ -67,7 +67,7 @@ public enum WhoopBiomarkerExportParser {
     }
 
     /// Parse CSV text.
-    public static func parse(text: String) -> LabMarkerCsvResult {
+    static func parse(text: String) -> LabMarkerCsvResult {
         parseTable(CSVTable(text: text), maxRows: LabMarkerCsvImport.maxRows)
     }
 

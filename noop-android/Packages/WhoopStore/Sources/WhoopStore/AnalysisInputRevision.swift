@@ -2,11 +2,11 @@ import Foundation
 import GRDB
 
 /// The persisted raw-input version intersecting one analysis window.
-public struct AnalysisInputRevision: Equatable, Sendable {
-    public let inputRevision: Int
-    public let deviceRevision: Int
+package struct AnalysisInputRevision: Equatable, Sendable {
+    package let inputRevision: Int
+    package let deviceRevision: Int
 
-    public init(inputRevision: Int, deviceRevision: Int) {
+    package init(inputRevision: Int, deviceRevision: Int) {
         self.inputRevision = inputRevision
         self.deviceRevision = deviceRevision
     }
@@ -22,8 +22,8 @@ extension WhoopStore {
 
     /// Stamp the exact UTC buckets touched by a scoring-relevant mutation. The caller must already be in
     /// the mutation transaction and must call this only when at least one row actually changed.
-    public static func markAnalysisInputsChanged(_ db: Database, deviceId: String,
-                                                 timestamps: some Sequence<Int>) throws {
+    package static func markAnalysisInputsChanged(_ db: Database, deviceId: String,
+                                                  timestamps: some Sequence<Int>) throws {
         guard !deviceId.isEmpty else { return }
         let buckets = Set(timestamps.map(utcDay))
         guard !buckets.isEmpty else { return }
@@ -37,10 +37,8 @@ extension WhoopStore {
         }
     }
 
-    /// Conservatively invalidate every cached day for a source after an unbounded delete/repoint.
-    /// A host wrote inputs outside the store's own writers (Android's data access, `CoreSql`): every known
-    /// device's analysis is marked changed, since the statement does not say which device it touched.
-    public static func markHostWrite(_ db: Database) throws {
+    /// Invalidate every known device when a scoring input can affect other owners or days.
+    package static func markHostWrite(_ db: Database) throws {
         let ids = try String.fetchAll(db, sql: "SELECT id FROM pairedDevice UNION SELECT id FROM device")
         for id in ids where !id.isEmpty { try markAnalysisDeviceChanged(db, deviceId: id) }
     }
@@ -55,7 +53,7 @@ extension WhoopStore {
 
     /// Revisions for the inclusive Unix-second analysis window. One indexed MAX over a handful of UTC
     /// rows replaces per-stream COUNT/MAX probes over millions of samples.
-    public nonisolated func analysisInputRevision(deviceId: String, from: Int, to: Int) async throws
+    package nonisolated func analysisInputRevision(deviceId: String, from: Int, to: Int) async throws
         -> AnalysisInputRevision {
         let lo = WhoopStore.utcDay(min(from, to))
         let hi = WhoopStore.utcDay(max(from, to))
@@ -77,7 +75,7 @@ extension WhoopStore {
     /// `revision` was written after it was read. A device-wide invalidation (an unbounded delete or a
     /// re-point) cannot name its days and answers `.everything`. Lets a consumer that re-derives a day
     /// window from these inputs re-run only from the first day that moved.
-    public nonisolated func analysisInputChange(after revision: Int) async throws -> AnalysisInputChange {
+    package nonisolated func analysisInputChange(after revision: Int) async throws -> AnalysisInputChange {
         try await asyncRead { db in
             let device = try Int.fetchOne(db, sql: """
                 SELECT MAX(revision) FROM analysisDeviceRevision
@@ -97,7 +95,7 @@ extension WhoopStore {
 }
 
 /// See `WhoopStore.analysisInputChange(after:)`.
-public enum AnalysisInputChange: Equatable, Sendable {
+package enum AnalysisInputChange: Equatable, Sendable {
     /// Nothing changed after the recorded revision.
     case none
     /// The earliest change sits on the UTC day starting at this Unix second.

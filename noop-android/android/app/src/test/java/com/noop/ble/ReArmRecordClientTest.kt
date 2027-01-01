@@ -31,7 +31,6 @@ import com.noop.ble.ledger.StreamArmLog
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.CommandSendPolicy
 import com.noop.protocol.DeviceFamily
-import com.noop.protocol.Reassembler
 import com.noop.stability.DbMaintenanceResult
 import com.noop.prefs.NoopPrefs
 import org.junit.Assert.assertArrayEquals
@@ -127,10 +126,10 @@ class ReArmRecordClientTest {
                 bleLooper = Looper.getMainLooper(),
             )
             client.diagnosticLinkLedger = ledger
-            client.firmwareCapabilityStore =
+            client.assembly.diagnostics.firmwareCapabilityStore =
                 if (sqliteCaps) SqliteFirmwareCapabilityStore(ledger as SqliteLinkLedger) else InMemoryFirmwareCapabilityStore(ledger)
-            client.diagnosticWallClock = { wall }
-            client.diagnosticElapsedClock = { elapsed }
+            client.assembly.diagnostics.diagnosticWallClock = { wall }
+            client.assembly.diagnostics.diagnosticElapsedClock = { elapsed }
             callback = field("gattCallback") as BluetoothGattCallback
         }
 
@@ -169,7 +168,6 @@ class ReArmRecordClientTest {
             callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
             set("cmdCharacteristic", chars.getValue(SyntheticStrap.WHOOP5_CMD_CHAR))
             set("connectedFamily", DeviceFamily.WHOOP5)
-            set("reassembler", Reassembler(DeviceFamily.WHOOP5))
             set("sessionStarted", true)
             client.onBondStateChanged(BluetoothDevice.BOND_BONDING, BluetoothDevice.BOND_BONDED, address)
             priv(
@@ -378,7 +376,7 @@ class ReArmRecordClientTest {
         w4Rig.set("gattOps", w4Ops)
         w4Rig.set("connectedFamily", DeviceFamily.WHOOP4)
         shadowOf(w4Gatt.device).setBondState(BluetoothDevice.BOND_BONDED)
-        w4Rig.client.linkEvent(LinkInput.DirectConnect(false))
+        w4Rig.client.assembly.linkEvent(LinkInput.DirectConnect(false))
         w4Rig.callback.onConnectionStateChange(w4Gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         w4Rig.callback.onMtuChanged(w4Gatt, 247, BluetoothGatt.GATT_SUCCESS)
         ShadowLooper.idleMainLooper()
@@ -429,7 +427,7 @@ class ReArmRecordClientTest {
         busyRig.set("gatt", busyGatt)
         busyRig.set("gattOps", alwaysBusyOps)
         busyRig.set("connectedFamily", DeviceFamily.WHOOP5)
-        busyRig.client.linkEvent(LinkInput.DirectConnect(false))
+        busyRig.client.assembly.linkEvent(LinkInput.DirectConnect(false))
         busyRig.callback.onConnectionStateChange(busyGatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         busyRig.callback.onMtuChanged(busyGatt, 247, BluetoothGatt.GATT_SUCCESS)
         ShadowLooper.idleMainLooper()
@@ -542,7 +540,7 @@ class ReArmRecordClientTest {
         val dbName = "w24_l07_${UUID.randomUUID()}.db"
         val sqlite1 = SqliteLinkLedger(ctx, dbName)
         val rig1 = ClientRig(ledger = sqlite1, sqliteCaps = true)
-        rig1.client.diagnosticInventoryCheckpointMs = 1_000L
+        rig1.client.assembly.diagnostics.diagnosticInventoryCheckpointMs = 1_000L
 
         val (gatt1, ops1) = rig1.connectBondedWhoop5()
         // Arm HR at +1_000 ms -> disarm at +5_000 ms ("disarm").

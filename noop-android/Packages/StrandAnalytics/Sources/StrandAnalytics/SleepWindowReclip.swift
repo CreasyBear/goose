@@ -21,9 +21,9 @@ import Foundation
 ///
 /// Returns the re-encoded JSON in the SAME shape it received, or nil when there's nothing usable to
 /// reclip (the caller then keeps the existing JSON).
-public enum SleepWindowReclip {
+package enum SleepWindowReclip {
 
-    public static func reclip(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
+    static func reclip(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
                               newStart: Int, newEnd: Int) -> String? {
         reclip(stagesJSON: stagesJSON, sessionStart: sessionStart, oldEnd: oldEnd,
                newStart: newStart, newEnd: newEnd, uncoveredStage: "wake", fillLeadingUncovered: false)
@@ -31,7 +31,7 @@ public enum SleepWindowReclip {
 
     /// W5.3 S08 reclip: preserves existing segments clipped to `[newStart, newEnd]` and marks newly
     /// uncovered extended leading/trailing edges `"unscored"` rather than fabricating `"wake"`.
-    public static func reclipPreservingUnscored(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
+    package static func reclipPreservingUnscored(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
                                                 newStart: Int, newEnd: Int) -> String? {
         guard newEnd > newStart else { return nil }
         if let totals = totalsReclip(stagesJSON, deltaSeconds: (newEnd - newStart) - (oldEnd - sessionStart)) {
@@ -95,7 +95,7 @@ public enum SleepWindowReclip {
             .flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    public static func reclip(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
+    static func reclip(stagesJSON: String?, sessionStart: Int, oldEnd: Int,
                               newStart: Int, newEnd: Int,
                               uncoveredStage: String,
                               fillLeadingUncovered: Bool = false) -> String? {

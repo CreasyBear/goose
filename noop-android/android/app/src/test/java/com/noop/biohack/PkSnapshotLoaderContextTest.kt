@@ -5,11 +5,10 @@ import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSchedule
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.FoodLogEntryInput
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.KineticModel
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundCategory
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkCurveResult
@@ -23,6 +22,7 @@ import com.noop.core.CoreRead
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -43,12 +43,10 @@ import java.util.concurrent.Executors
 
 /**
  * RC-H10 Lane 2 tests for [PkSnapshotLoader] surface context loaders and [DemoPkScenarios]:
- * - 0-tap food reconciliation inside `load24hSnapshot` (and graceful skip when `readFoodEntriesForDay == null`)
  * - `loadDoseActivityDetail` across Scenarios A, B, D, plus `PhaseEnvelope` CC0 & `USER_OVERRIDE` collapse
  * - `loadActiveAtWindow` (Scenario C Tempo Run: Tirzepatide + Caffeine active simultaneously)
  * - `loadPreSleepContext` (Scenario B Alcohol + Late Dinner: ethanol clearance vs sleep onset + badges)
  * - `loadMultiWeekStepMarkers` (Scenario C 2.5 -> 5.0 mg titration step-up + day context badges)
- * - `loadPendingTodaySchedules` (daily stack + weekly GLP-1 deterministic slotKey & 1-tap confirm)
  * - Worker-dispatcher enforcement & `CancellationException` rethrow safety
  */
 @RunWith(RobolectricTestRunner::class)
@@ -59,102 +57,32 @@ class PkSnapshotLoaderContextTest {
     private val zone = ZoneOffset.UTC
 
     @Test
-    fun `load24hSnapshot reconciles day-1 and day food entries off-main without extra taps`() = runBlocking {
-        val callerThread = Thread.currentThread().name
-        val threads = CopyOnWriteArrayList<String>()
-        val store = InMemoryBiohackStore()
-        val prevDay = anchorDay.minusDays(1)
-
-        val telemetry = object : PkTelemetrySource {
-            override fun readBodyContext(): PkBodyContext {
-                threads.add(Thread.currentThread().name)
-                return PkBodyContext(weightKg = 75.0, sex = "male")
-            }
-
-            override fun readMealEpochsForDays(dayKeys: List<String>): List<Long> {
-                threads.add(Thread.currentThread().name)
-                return emptyList()
-            }
-
-            override fun readDailySeries(
-                metric: CoreRead.Metric,
-                fromDayIso: String,
-                toDayIso: String,
-            ): Map<String, Double> = emptyMap()
-
-            override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId): PkNocturnalSleepRaw? = null
-
-            override fun readFoodEntriesForDay(dayKey: String): List<FoodLogEntryInput> {
-                threads.add(Thread.currentThread().name)
-                return when (dayKey) {
-                    prevDay.toString() -> listOf(
-                        FoodLogEntryInput(
-                            entryId = "prev_beer",
-                            loggedAtEpochSec = prevDay.atTime(20, 30).toEpochSecond(zone),
-                            name = "Craft IPA",
-                            grams = 355.0,
-                            alcoholGrams = 14.0,
-                        ),
-                    )
-                    anchorDay.toString() -> listOf(
-                        FoodLogEntryInput(
-                            entryId = "am_espresso",
-                            loggedAtEpochSec = anchorDay.atTime(8, 15).toEpochSecond(zone),
-                            name = "Espresso",
-                            grams = 60.0,
-                        ),
-                    )
-                    else -> emptyList()
-                }
-            }
-        }
-
-        val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pk-ctx-io") }
-        val io = executor.asCoroutineDispatcher()
-        try {
-            val loader = PkSnapshotLoader(store = store, telemetry = telemetry, ioDispatcher = io)
-            val snap = loader.load24hSnapshot(anchorDay, zone = zone)
-
-            assertTrue(threads.isNotEmpty())
-            assertTrue(threads.all { it.startsWith("pk-ctx-io") && it != callerThread })
-            assertEquals(1, snap.todayDoses.size)
-            assertEquals("food:am_espresso:caffeine", snap.todayDoses.single().externalRefId)
-            assertEquals(DoseSourceKind.FOOD_LOG_ESTIMATED, snap.todayDoses.single().sourceKind)
-            assertNotNull(store.findDoseByExternalRef("food:prev_beer:ethanol"))
-            assertTrue(snap.curvesByCompoundId.containsKey(PkCompoundCatalog.CAFFEINE.id))
-        } finally {
-            io.close()
-            executor.shutdownNow()
-        }
-    }
-
-    @Test
     fun `Scenario A and D loadDoseActivityDetail returns ribbon, notes, night context, confounders, and similar days`() =
         runBlocking {
             val ctx = RuntimeEnvironment.getApplication()
-            val store = SqliteBiohackStore(ctx, "pk_detail_ad_${UUID.randomUUID()}.sqlite")
+            val store = FakeCoreBiohackSeam.openStore(ctx, "pk_detail_ad_${UUID.randomUUID()}.sqlite")
             val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pk-detail-io") }
             val io = executor.asCoroutineDispatcher()
             try {
                 // Scenario A: Late afternoon caffeine + 0-tap espresso + 3 clean historical matches
-                val handlesA = DemoPkScenarios.seedIntoStore(
+                val handlesA = DemoPkScenarios.seedSyntheticFixture(
                     store = store,
                     today = anchorDay,
                     scenario = DemoPkScenario.CAFFEINE_DEEP_SLEEP,
                     zone = zone,
                     clearExisting = true,
-                )!!
-                val telemetryA = DemoPkScenarios.buildSyntheticTelemetrySource(
+                )
+                val telemetryA = DemoPkScenarios.syntheticFixtureTelemetry(
                     today = anchorDay,
                     scenario = DemoPkScenario.CAFFEINE_DEEP_SLEEP,
                     zone = zone,
-                )!!
+                )
                 val loaderA = PkSnapshotLoader(store = store, telemetry = telemetryA, ioDispatcher = io)
                 val detailA = loaderA.loadDoseActivityDetail(handlesA.scenarioAAfternoonCaffeineDoseId, anchorDay, zone = zone)
 
                 assertNotNull(detailA)
                 val a = detailA!!
-                assertEquals(PkCompoundCatalog.CAFFEINE.id, a.compound.id)
+                assertEquals(ClinicalCatalog.CAFFEINE.id, a.compound.id)
                 assertFalse(a.isLongActingWeekly)
                 val curveA = a.curve as PkCurveResult.SystemicMassCurve
                 assertFalse("Population ribbon must not collapse without USER_OVERRIDE", curveA.isRibbonCollapsed)
@@ -173,18 +101,18 @@ class PkSnapshotLoaderContextTest {
                 assertTrue(a.similarDays.all { it.outcome.confounders.isEmpty() })
 
                 // Scenario D: NULL L-Theanine with flat baseline clean nights + visibly confounded bad nights
-                val handlesD = DemoPkScenarios.seedIntoStore(
+                val handlesD = DemoPkScenarios.seedSyntheticFixture(
                     store = store,
                     today = anchorDay,
                     scenario = DemoPkScenario.NULL_L_THEANINE,
                     zone = zone,
                     clearExisting = true,
-                )!!
-                val telemetryD = DemoPkScenarios.buildSyntheticTelemetrySource(
+                )
+                val telemetryD = DemoPkScenarios.syntheticFixtureTelemetry(
                     today = anchorDay,
                     scenario = DemoPkScenario.NULL_L_THEANINE,
                     zone = zone,
-                )!!
+                )
                 val loaderD = PkSnapshotLoader(store = store, telemetry = telemetryD, ioDispatcher = io)
                 val detailD = loaderD.loadDoseActivityDetail(handlesD.scenarioDLTheanineDoseId, anchorDay, zone = zone)!!
 
@@ -254,8 +182,8 @@ class PkSnapshotLoaderContextTest {
 
             val loader = PkSnapshotLoader(
                 store = store,
-                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
-                catalogProvider = { PkCompoundCatalog.ALL + phaseSpec },
+                telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.ALL, zone),
+                catalogProvider = { ClinicalCatalog.ALL + phaseSpec },
             )
 
             val phaseDetail = loader.loadDoseActivityDetail("kava_1", anchorDay, zone = zone)!!
@@ -272,8 +200,8 @@ class PkSnapshotLoaderContextTest {
     fun `Scenario B loadPreSleepContext anchors to sleep onset with ethanol clearance, late meal gap, and badges`() =
         runBlocking {
             val store = InMemoryBiohackStore()
-            DemoPkScenarios.seedIntoStore(store, anchorDay, DemoPkScenario.ALCOHOL_LATE_DINNER, zone)
-            val telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALCOHOL_LATE_DINNER, zone)!!
+            DemoPkScenarios.seedSyntheticFixture(store, anchorDay, DemoPkScenario.ALCOHOL_LATE_DINNER, zone)
+            val telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.ALCOHOL_LATE_DINNER, zone)
             val loader = PkSnapshotLoader(store = store, telemetry = telemetry)
 
             val prevDay = anchorDay.minusDays(1)
@@ -309,7 +237,7 @@ class PkSnapshotLoaderContextTest {
             store.logDose(caffeine("night", anchorDay.atTime(3, 0).toEpochSecond(zone)))
             val loader = PkSnapshotLoader(
                 store = store,
-                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
+                telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.ALL, zone),
             )
 
             val snap = loader.loadPreSleepContext(nightStart, nightEnd, anchorDay, zone = zone)
@@ -324,7 +252,7 @@ class PkSnapshotLoaderContextTest {
             }
             val aloneSnap = PkSnapshotLoader(
                 store = eveOnly,
-                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
+                telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.ALL, zone),
             ).loadPreSleepContext(nightStart, nightEnd, anchorDay, zone = zone)
             val at = anchorDay.atTime(3, 30).toEpochSecond(zone)
             fun valueAt(item: PkActiveCompoundWindowItem) =
@@ -338,8 +266,8 @@ class PkSnapshotLoaderContextTest {
     fun `Scenario C loadActiveAtWindow and loadMultiWeekStepMarkers surface Tempo Run compounds and 2_5 to 5_0 mg step-up`() =
         runBlocking {
             val store = InMemoryBiohackStore()
-            val handles = DemoPkScenarios.seedIntoStore(store, anchorDay, DemoPkScenario.TIRZEPATIDE_TITRATION, zone)!!
-            val telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.TIRZEPATIDE_TITRATION, zone)!!
+            val handles = DemoPkScenarios.seedSyntheticFixture(store, anchorDay, DemoPkScenario.TIRZEPATIDE_TITRATION, zone)
+            val telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.TIRZEPATIDE_TITRATION, zone)
             val loader = PkSnapshotLoader(store = store, telemetry = telemetry)
 
             // 1. Active during Day -11 Tempo Run (09:00-09:45): Tirzepatide Day 3 peak + morning Caffeine
@@ -375,38 +303,6 @@ class PkSnapshotLoaderContextTest {
             assertEquals(2, step60.markers.size)
             assertEquals(PkStepMarkerKind.PROTOCOL_START, step60.markers[0].kind)
             assertEquals(PkStepMarkerKind.DOSE_STEP_UP, step60.markers[1].kind)
-        }
-
-    @Test
-    fun `loadPendingTodaySchedules returns due daily and weekly schedules and clears atomically on 1-tap confirm`() =
-        runBlocking {
-            val store = InMemoryBiohackStore()
-            DemoPkScenarios.seedIntoStore(store, anchorDay, DemoPkScenario.ALL, zone)
-            val telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!
-            val loader = PkSnapshotLoader(store = store, telemetry = telemetry)
-
-            // On anchorDay (42 days after start, 6 prior doses w0..w5 logged -> slot_6 is due today!)
-            // plus 2 daily morning stack schedules (creatine + vitamin D3) -> 3 total pending items.
-            val pending = loader.loadPendingTodaySchedules(anchorDay, zone = zone)
-            assertEquals(3, pending.size)
-            val tirzPending = pending.first { it.compoundId == "tirzepatide_sc" }
-            assertEquals("sched:${DemoPkScenarios.SCENARIO_C_TIRZ_SCHEDULE_ID}:slot_6", tirzPending.slotKey)
-            assertTrue(tirzPending.isWeeklyOrMultiDay)
-            assertEquals(5.0, tirzPending.doseQuantity.amount, 1e-6)
-
-            val creatinePending = pending.first { it.compoundId == PkCompoundCatalog.CREATINE_MONOHYDRATE.id }
-            assertEquals("sched:${DemoPkScenarios.DEMO_DAILY_CREATINE_SCHEDULE_ID}:$anchorDay", creatinePending.slotKey)
-            assertFalse(creatinePending.isWeeklyOrMultiDay)
-
-            // 1-tap atomic confirm of entire stack
-            val confirmTime = anchorDay.atTime(8, 30).toEpochSecond(zone)
-            val confirmations = pending.map { it.toConfirmation(confirmTime) }
-            assertEquals(3, store.confirmScheduledStack(confirmations))
-            // Repeat double-tap inserts 0
-            assertEquals(0, store.confirmScheduledStack(confirmations))
-
-            // Pending strip is now empty for today
-            assertTrue(loader.loadPendingTodaySchedules(anchorDay, zone = zone).isEmpty())
         }
 
     @Test
@@ -601,7 +497,7 @@ class PkSnapshotLoaderContextTest {
 
             val loader = PkSnapshotLoader(
                 store = store,
-                telemetry = DemoPkScenarios.buildSyntheticTelemetrySource(anchorDay, DemoPkScenario.ALL, zone)!!,
+                telemetry = DemoPkScenarios.syntheticFixtureTelemetry(anchorDay, DemoPkScenario.ALL, zone),
             )
 
             // 1. Pre-sleep context [23:00 -> 06:40] must include 22:15 Magnesium as NonKinetic
@@ -748,7 +644,7 @@ class PkSnapshotLoaderContextTest {
             val loader = PkSnapshotLoader(
                 store = store,
                 telemetry = telemetry,
-                catalogProvider = { PkCompoundCatalog.ALL + cc0Kava },
+                catalogProvider = { ClinicalCatalog.ALL + cc0Kava },
             )
 
             // Verify L1 alias matching across both caffeine/coffee and CC0 kava/kava-kava
@@ -778,78 +674,4 @@ class PkSnapshotLoaderContextTest {
             assertEquals(setOf(PkDayContextTag.SICK), PkSnapshotLoader.classifyJournalQuestionTags("Felt sick today"))
         }
 
-    @Test
-    fun `BIO-1 impactWithOutcomes caps at 20 while similarDays remains capped at 4 across 25 matching days`() =
-        runBlocking {
-            val store = InMemoryBiohackStore()
-            val targetId = "bio1_target_caffeine"
-            store.logDose(
-                DoseEvent(
-                    id = targetId,
-                    compoundId = PkCompoundCatalog.CAFFEINE.id,
-                    compoundName = PkCompoundCatalog.CAFFEINE.name,
-                    doseMg = 120.0,
-                    takenAtEpochSec = anchorDay.atTime(15, 0).toEpochSecond(zone),
-                    utcOffsetSeconds = 0,
-                    halfLifeHours = 5.5,
-                ),
-            )
-            val summaries = linkedMapOf<String, PkDaySummaryRaw>()
-            summaries[anchorDay.plusDays(1).toString()] = PkDaySummaryRaw(
-                dayIso = anchorDay.plusDays(1).toString(),
-                sleepPerfPct = 78.0,
-                asleepMinutes = 420.0,
-                deepMinutes = 68.0,
-                remMinutes = 90.0,
-                restingHrBpm = 54.0,
-                hrvMs = 58.0,
-                recoveryPct = 66.0,
-            )
-            for (d in 1..25) {
-                val doseDay = anchorDay.minusDays(d.toLong())
-                val wakeDay = doseDay.plusDays(1)
-                store.logDose(
-                    DoseEvent(
-                        id = "bio1_hist_$d",
-                        compoundId = PkCompoundCatalog.CAFFEINE.id,
-                        compoundName = PkCompoundCatalog.CAFFEINE.name,
-                        doseMg = 120.0,
-                        takenAtEpochSec = doseDay.atTime(15, 0).toEpochSecond(zone),
-                        utcOffsetSeconds = 0,
-                        halfLifeHours = 5.5,
-                    ),
-                )
-                summaries[wakeDay.toString()] = PkDaySummaryRaw(
-                    dayIso = wakeDay.toString(),
-                    sleepPerfPct = 80.0,
-                    asleepMinutes = 430.0,
-                    deepMinutes = 70.0 + (d % 5),
-                    remMinutes = 92.0,
-                    restingHrBpm = 53.0,
-                    hrvMs = 60.0 + (d % 4),
-                    recoveryPct = 70.0,
-                )
-            }
-            val telemetry = object : PkTelemetrySource {
-                override fun readBodyContext(): PkBodyContext = PkBodyContext()
-                override fun readMealEpochsForDays(dayKeys: List<String>): List<Long> = emptyList()
-                override fun readDailySeries(metric: CoreRead.Metric, fromDayIso: String, toDayIso: String): Map<String, Double> = emptyMap()
-                override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId): PkNocturnalSleepRaw? = null
-                override fun readDaySummary(dayIso: String): PkDaySummaryRaw? = summaries[dayIso]
-                override fun readDailySummaries(fromDayIso: String, toDayIso: String): Map<String, PkDaySummaryRaw> =
-                    summaries.filterKeys { it in fromDayIso..toDayIso }
-            }
-
-            val loader = PkSnapshotLoader(store = store, telemetry = telemetry)
-            val detail = loader.loadDoseActivityDetail(targetId, anchorDay, zone = zone)!!
-
-            assertEquals(4, detail.similarDays.size)
-            assertEquals(20, detail.impactWithOutcomes.size)
-            assertEquals(detail.thisDayOutcome, detail.impactWithOutcomes.first())
-            assertEquals(
-                detail.similarDays.map { it.outcome.dayIso },
-                detail.impactWithOutcomes.drop(1).take(4).map { it.dayIso },
-            )
-            assertEquals(20, detail.impactWithOutcomes.map { it.dayIso }.distinct().size)
-        }
 }

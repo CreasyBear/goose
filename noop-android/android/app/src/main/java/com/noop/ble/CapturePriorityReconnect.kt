@@ -34,9 +34,18 @@ internal class CapturePriorityReconnect {
     fun reserveRecovery(purpose: Purpose.Recovery, address: String, old: Any) =
         reserve(purpose, address, old, purpose.generation)
 
-    @Synchronized fun takeRecovery(handle: Any?): Purpose.Recovery? {
+    /**
+     * Atomically consumes a pending [Purpose.Recovery] bound to [handle] unless [shouldKeepWaiting]
+     * returns true (for example, when MG variant attestation via DIS has not landed yet on a valid
+     * replacement link before the replacement deadline).
+     */
+    @Synchronized fun takeRecovery(
+        handle: Any?,
+        shouldKeepWaiting: (Purpose.Recovery) -> Boolean = { false },
+    ): Purpose.Recovery? {
         val recovery = request?.purpose as? Purpose.Recovery ?: return null
         if (replacement == null || handle !== replacement) return null
+        if (shouldKeepWaiting(recovery)) return null
         clear()
         return recovery
     }

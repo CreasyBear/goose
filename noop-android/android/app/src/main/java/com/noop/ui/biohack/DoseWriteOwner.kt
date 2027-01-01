@@ -1,16 +1,22 @@
 package com.noop.ui.biohack
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabaseLockedException
-import android.database.sqlite.SQLiteException
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.noop.NoopApplication
 import com.noop.biohack.BiohackStore
-import com.noop.biohack.BiohackStoreProvider
+import com.noop.core.CoreReaderState
+import com.noop.data.GooseStoreGateway
+import com.noop.data.ToolsAndMoreStore
 import com.noop.biohack.UnknownSupplyHistory
-import com.noop.ui.designsystem.GooseTextDoor
+import com.noop.biohack.journalNotWrittenWords
+import com.noop.biohack.orSay
+import com.noop.biohack.sayUnless
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseCoreActionPill
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
+import com.noop.ui.presenter.GooseIntakeGateway
+import com.noop.ui.today.GooseSampleSandbox
+import com.noop.ui.today.toProcessSampleDose
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,21 +26,15 @@ import org.json.JSONObject
 enum class JournalFailureKind { Busy, Storage, Rejected }
 
 internal fun Exception.journalFailureKind(): JournalFailureKind =
-    when (generateSequence<Throwable>(this) { it.cause }.filterIsInstance<SQLiteException>().firstOrNull()) {
-        is SQLiteDatabaseLockedException -> JournalFailureKind.Busy
-        null -> JournalFailureKind.Rejected
+    when {
+        ToolsAndMoreStore.isSqliteBusyThrowable(this) -> JournalFailureKind.Busy
+        !ToolsAndMoreStore.isSqliteThrowable(this) -> JournalFailureKind.Rejected
         else -> JournalFailureKind.Storage
     }
 
-internal fun Exception.journalReason(fallback: String, busy: String = "The journal is busy. Try again."): String =
-    when (journalFailureKind()) {
-        JournalFailureKind.Busy -> busy
-        JournalFailureKind.Storage -> fallback
-        JournalFailureKind.Rejected -> if (this is IllegalStateException || this is IllegalArgumentException) message ?: fallback else fallback
-    }
-
 internal fun Exception.undoFailure(fallback: String) = IntakeUndoResult.Failed(
-    journalReason(fallback, "The journal is busy. Undo did not finish. Retry to finish the change."),
+    doseNotSaved(this)
+        ?: journalNotWrittenWords(this, otherwise = fallback, busy = "The journal is busy. Undo did not finish. Retry to finish the change."),
     journalFailureKind(),
 )
 
@@ -47,6 +47,14 @@ internal class DoseWriteOwner {
         if (shown is DoseWriteState.Failed) current.compareAndSet(shown, DoseWriteState.Ready)
     }
 
+    fun rejectReadOnlySample(message: String) {
+        current.value = DoseWriteState.Failed(
+            reason = message,
+            canDeleteJournalOnly = false,
+            kind = JournalFailureKind.Rejected,
+        )
+    }
+
     suspend fun submit(write: suspend () -> Unit, acknowledged: () -> Unit) {
         val before = current.value
         if (before == DoseWriteState.Pending || !current.compareAndSet(before, DoseWriteState.Pending)) return
@@ -56,7 +64,7 @@ internal class DoseWriteOwner {
             current.value = DoseWriteState.Ready
             throw e
         } catch (e: Exception) {
-            val reason = e.journalReason("The journal could not save this change.")
+            val reason = doseNotSaved(e) ?: journalNotWrittenWords(e)
             current.value = DoseWriteState.Failed(reason, e is UnknownSupplyHistory, e.journalFailureKind())
             return
         }
@@ -72,9 +80,9 @@ internal fun DoseWriteStatus(state: DoseWriteState, onJournalOnly: (() -> Unit)?
         DoseWriteState.Pending -> "Saving…"
         is DoseWriteState.Failed -> state.reason
     }
-    Text(label, style = GooseType.Caption, color = GooseTheme.tokens.contentPrimary)
+    CoreText(label, size = 12, color = GooseTheme.colors.contentPrimary)
     if (state is DoseWriteState.Failed && state.canDeleteJournalOnly && onJournalOnly != null) {
-        GooseTextDoor(text = "Delete journal entry only", onClick = onJournalOnly)
+        GooseCoreActionPill(label = "Delete journal entry only", onClick = onJournalOnly)
     }
 }
 
@@ -86,8 +94,47 @@ internal suspend fun DoseWriteOwner.deleteDose(
     journalOnly: Boolean = false,
     ticket: String = UUID.randomUUID().toString(),
     onDeleted: (UndoableCommitReceipt) -> Unit,
-) = submit({ BiohackStoreProvider.deleteDose(context, id, ticket, journalOnly) }) {
-    onDeleted(deletedDoseReceipt(id, day, ticket, context))
+) {
+    if (GooseSampleSandbox.isSampleActive(context)) {
+        val admission = NoopApplication.writerAdmissionOrNull(context)
+        val existingSampleDose = admission?.sampleSession?.value?.loggedDoses?.firstOrNull { it.id == id }
+        val wasSeededFixtureDose = existingSampleDose == null
+        submit({
+            val activeAdmission = admission.orSay { "Sample session unavailable." }
+            sayUnless(activeAdmission.removeSampleDose(id)) { "The sample dose could not be deleted." }
+        }) {
+            val receipt = UndoableCommitReceipt(
+                receiptId = ticket,
+                dayKey = day,
+                committedAtEpochMs = System.currentTimeMillis(),
+                summaryLabel = "Deleted dose",
+                insertedDoseIds = emptyList(),
+                insertedFoodIds = emptyList(),
+            )
+            receipt.boundRollback = { now, enforce ->
+                if (enforce && !receipt.isUndoWindowOpen(now)) {
+                    IntakeUndoResult.WindowExpired
+                } else {
+                    val activeAdmission = admission
+                    val restored = activeAdmission?.restoreSampleDoses(
+                        doses = listOfNotNull(existingSampleDose),
+                        unremoveIds = if (wasSeededFixtureDose) setOf(id) else emptySet(),
+                    ) == true
+                    if (restored) {
+                        CoreReaderState.noteDoseJournalChanged()
+                        IntakeUndoResult.Undone(0, 0, 0)
+                    } else {
+                        IntakeUndoResult.Failed("The deleted sample dose could not be restored.")
+                    }
+                }
+            }
+            onDeleted(receipt)
+        }
+        return
+    }
+    submit({ GooseStoreGateway.deleteDose(context, id, ticket, journalOnly) }) {
+        onDeleted(deletedDoseReceipt(id, day, ticket, context))
+    }
 }
 
 internal fun deletedDoseReceipt(
@@ -96,7 +143,7 @@ internal fun deletedDoseReceipt(
     ticket: String,
     context: Context,
 ): UndoableCommitReceipt = deletedDoseReceipt(id, day, ticket, System.currentTimeMillis()) { action ->
-    BiohackStoreProvider.changeJournal(context, action)
+    GooseStoreGateway.changeJournal(context, action)
 }
 
 internal fun deletedDoseReceipt(

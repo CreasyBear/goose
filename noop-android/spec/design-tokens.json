@@ -1,0 +1,1142 @@
+{
+  "tokensFormat": 1,
+  "units": "dp == pt; sp == pt scaled by Dynamic Type; colours #RRGGBB, or #RRGGBBAA when not opaque",
+  "color": {
+    "primitives": {
+      "pureOledBlack": "#000000",
+      "pureOledScrimMid": "#000000EB",
+      "pureOledInstrument": "#05070A",
+      "pureOledSlab": "#0B0E14",
+      "pureOledSlabWash": "#FFFFFF0F",
+      "pureOledElevated": "#121720",
+      "pureOledDock": "#0D1118EB",
+      "pureOledHairlineRim": "#FFFFFF26",
+      "pureOledDockRim": "#FFFFFF33",
+      "void": "#030406",
+      "voidScrimMid": "#030406EB",
+      "surfaceInstrument": "#090C11",
+      "surfaceSlab": "#10141C",
+      "surfaceSlabWash": "#FFFFFF12",
+      "surfaceElevated": "#161C27",
+      "surfaceDock": "#131822EB",
+      "surfaceDockActive": "#FFFFFF1A",
+      "hairlineRim": "#FFFFFF22",
+      "dockRim": "#FFFFFF2E",
+      "fieldLunar": "#2A3350",
+      "fieldPrism": "#4A2E55",
+      "fieldOchre": "#55402A",
+      "graticule": "#FFFFFF38",
+      "graticuleFaint": "#FFFFFF19",
+      "graticuleWash": "#FFFFFF0A",
+      "graticuleOptimal": "#FFFFFF12",
+      "graticuleMask": "#FFFFFF1A",
+      "horizon": "#ECEFF3",
+      "bedPlane": "#9EA4E9",
+      "bedPlaneBand": "#9EA4E933",
+      "ink100": "#ECEFF3",
+      "ink300": "#ADB5C3",
+      "ink500": "#98A2B3",
+      "ink500HC": "#C0C4CB",
+      "recoveryHigh": "#68D7A1",
+      "recoveryMid": "#EBC669",
+      "recoveryLow": "#F07F77",
+      "amber": "#FFA659",
+      "amberBand": "#FFA65933",
+      "neutralSilver": "#C0C4CB",
+      "sleepLavender": "#A8AEF5",
+      "foodWarm": "#EEB97B",
+      "burnCool": "#64BCED",
+      "protein": "#A8AEF5",
+      "labGlacier": "#59D2C4",
+      "destructiveRose": "#F27FA3",
+      "doorCyan": "#6CCBE0",
+      "instrumentNeedle": "#FF564C",
+      "instrumentIndex": "#FFDA69",
+      "instrumentGap": "#222934",
+      "stageDeep": "#777ACE",
+      "stageLight": "#8E9AD7",
+      "stageRem": "#7FCBDE",
+      "stageAwake": "#EDC793",
+      "stageUnknownSlate": "#5E6673",
+      "gapOffWrist": "#5E66733D",
+      "zone1": "#7E8CA3",
+      "zone2": "#3D9BB8",
+      "zone3": "#A9CF6B",
+      "zone4": "#F28B3D",
+      "zone5": "#E5566F",
+      "compound1": "#FFB057",
+      "compound2": "#EF4F9C",
+      "compound3": "#4CD3E0",
+      "compound4": "#4F7DFF",
+      "coreRimTop": "#FFFFFF2A",
+      "coreRimBottom": "#FFFFFF14",
+      "coreRimStrong": "#FFFFFF66",
+      "coreRimOrb": "#FFFFFF28",
+      "coreGlass": "#141923",
+      "coreField": "#0C1017",
+      "coreRecess": "#040507",
+      "coreTitleTail": "#8C96A8",
+      "coreMeta": "#A6B0C1",
+      "coreMark": "#8591A4",
+      "coreNeedle": "#FF453A",
+      "coreVeil": "#03040666",
+      "coreScrim": "#0304069E",
+      "coreSwitchWell": "#252D3B",
+      "coreBadge": "#193531",
+      "obsidianGraph": "#06080C",
+      "coreInkTertiary": "#838D9E",
+      "coreGraphGridRule": "#C4CCD826",
+      "sleepPeriwinkle": "#9D9BFF",
+      "semaRose": "#E879B8",
+      "melatoninLavender": "#8FA0FF",
+      "coreSilver": "#C4CCD8",
+      "page": "#000000",
+      "sheet": "#10141B",
+      "raised": "#171C25",
+      "pressed": "#262D39",
+      "line": "#C4D0E229",
+      "faintLine": "#C4D0E217",
+      "textPrimary": "#ECEFF3",
+      "textSecondary": "#A6B0C1",
+      "textTertiary": "#8B95A6",
+      "textOnMain": "#06080B",
+      "good": "#68D7A1",
+      "middle": "#EBC669",
+      "low": "#F4776B",
+      "sleep": "#9D9BFF",
+      "strain": "#64BCED",
+      "nightAwake": "#EDC793",
+      "nightRem": "#7FCBDE",
+      "nightLight": "#8E9AD7",
+      "nightDeep": "#777ACE",
+      "nowBeam": "#FFFFFF",
+      "bedBeam": "#9EA4E9",
+      "bedWord": "#B9BDF2"
+    },
+    "roles": {
+      "surfaceCanvas": "#030406",
+      "surfaceInstrument": "#090C11",
+      "surfaceSlab": "#10141C",
+      "surfaceSlabWash": "#FFFFFF12",
+      "surfaceElevated": "#161C27",
+      "surfaceDock": "#131822EB",
+      "surfaceDockActive": "#FFFFFF1A",
+      "surfaceScrimBottomMid": "#030406EB",
+      "surfaceScrimBottomSolid": "#030406",
+      "surfaceActionPrimary": "#ECEFF3",
+      "contentPrimary": "#ECEFF3",
+      "contentSecondary": "#ADB5C3",
+      "contentTertiary": "#98A2B3",
+      "contentDockInactive": "#98A2B3",
+      "contentDoor": "#6CCBE0",
+      "contentOnPrimarySurface": "#030406",
+      "contentOnActionPrimary": "#090C11",
+      "borderHairline": "#FFFFFF22",
+      "borderGridRule": "#FFFFFF38",
+      "borderDock": "#FFFFFF2E",
+      "borderDockActive": "#FFFFFF38",
+      "trackSubtle": "#FFFFFF19",
+      "trackMicroTickUnlit": "#FFFFFF19",
+      "signalRecoveryHigh": "#68D7A1",
+      "signalRecoveryMid": "#EBC669",
+      "signalRecoveryLow": "#F07F77",
+      "signalStrain": "#64BCED",
+      "signalSleep": "#A8AEF5",
+      "signalLabActive": "#59D2C4",
+      "signalWarning": "#FFA659",
+      "signalDestructive": "#F27FA3",
+      "stageAwake": "#EDC793",
+      "stageRem": "#7FCBDE",
+      "stageLight": "#8E9AD7",
+      "stageDeep": "#777ACE",
+      "stageUnknown": "#5E6673",
+      "stageUnscored": "#5E6673",
+      "stageUnsureRule": "#ADB5C3",
+      "stageAsleep": "#A8AEF5",
+      "trackTrace": "#ADB5C3",
+      "chartBandOptimal": "#FFFFFF12",
+      "chartBandSleep": "#9EA4E933",
+      "chartBandActivity": "#FFA65933",
+      "chartBandActivityMask": "#FFFFFF1A",
+      "chartGapOffWrist": "#5E66733D",
+      "chartSwatchSleep": "#9EA4E9CC",
+      "chartSwatchActivity": "#FFA659DB",
+      "chartCrosshair": "#ADB5C3D1",
+      "chartHaloKnockout": "#030406",
+      "surfaceVoid": "#030406",
+      "borderGraticule": "#FFFFFF38",
+      "borderGraticuleFaint": "#FFFFFF19",
+      "ambientLunar": "#2A3350",
+      "ambientPrism": "#4A2E55",
+      "ambientOchre": "#55402A",
+      "signalAmber": "#FFA659",
+      "signalNeutralSilver": "#C0C4CB",
+      "signalFoodWarm": "#EEB97B",
+      "signalBurnCool": "#64BCED",
+      "signalProtein": "#A8AEF5",
+      "contentTertiaryHighContrast": "#C0C4CB",
+      "lineNow": "#ECEFF3",
+      "lineBedtime": "#9EA4E9",
+      "surfaceHairlineRim": "#FFFFFF22",
+      "signalOxygen": "#6CCBE0",
+      "instrumentNeedle": "#FF564C",
+      "instrumentIndex": "#FFDA69",
+      "instrumentGap": "#222934",
+      "signalMacroProtein": "#A8AEF5",
+      "signalMacroCarbs": "#59D2C4",
+      "signalMacroFat": "#EEB97B",
+      "signalMacroFiber": "#6CCBE0",
+      "signalPkCaffeine": "#FFA659",
+      "signalPkLTheanine": "#59D2C4",
+      "signalPkTirzepatide": "#A8AEF5",
+      "coreRimTop": "#FFFFFF2A",
+      "coreRimBottom": "#FFFFFF14",
+      "coreRimStrong": "#FFFFFF66",
+      "coreRimOrb": "#FFFFFF28",
+      "coreGlass": "#141923",
+      "coreField": "#0C1017",
+      "coreRecess": "#040507",
+      "coreTitleTail": "#8C96A8",
+      "coreMeta": "#A6B0C1",
+      "coreMark": "#8591A4",
+      "coreNeedle": "#FF453A",
+      "coreVeil": "#03040666",
+      "coreScrim": "#0304069E",
+      "coreSwitchWell": "#252D3B",
+      "coreBadge": "#193531",
+      "coreIndex": "#FFDA69",
+      "coreFocus": "#6CCBE0",
+      "coreDanger": "#F27FA3",
+      "coreDivider": "#FFFFFF19",
+      "surfaceGraphCanvas": "#06080C",
+      "coreInkTertiary": "#838D9E",
+      "coreGraphGridRule": "#C4CCD826",
+      "sigMint": "#68D7A1",
+      "sigSleep": "#9D9BFF",
+      "sigOxygen": "#6CCBE0",
+      "sigCaffeine": "#FFA659",
+      "sigSema": "#E879B8",
+      "sigMelatonin": "#8FA0FF",
+      "sigYellow": "#FFDA69",
+      "sigCrimson": "#FF453A",
+      "sigDanger": "#F27FA3",
+      "sigSilver": "#C4CCD8",
+      "page": "#000000",
+      "sheet": "#10141B",
+      "raised": "#171C25",
+      "pressed": "#262D39",
+      "line": "#C4D0E229",
+      "faintLine": "#C4D0E217",
+      "textPrimary": "#ECEFF3",
+      "textSecondary": "#A6B0C1",
+      "textTertiary": "#8B95A6",
+      "textOnMain": "#06080B",
+      "good": "#68D7A1",
+      "middle": "#EBC669",
+      "low": "#F4776B",
+      "sleep": "#9D9BFF",
+      "strain": "#64BCED",
+      "nightAwake": "#EDC793",
+      "nightRem": "#7FCBDE",
+      "nightLight": "#8E9AD7",
+      "nightDeep": "#777ACE",
+      "nowBeam": "#FFFFFF",
+      "bedBeam": "#9EA4E9",
+      "bedWord": "#B9BDF2"
+    },
+    "zoneColors": [
+      "#7E8CA3",
+      "#3D9BB8",
+      "#A9CF6B",
+      "#F28B3D",
+      "#E5566F"
+    ],
+    "variants": {
+      "pureOled": {
+        "set": {
+          "surfaceCanvas": "#000000",
+          "surfaceVoid": "#000000",
+          "surfaceInstrument": "#05070A",
+          "surfaceSlab": "#0B0E14",
+          "surfaceSlabWash": "#FFFFFF0F",
+          "surfaceElevated": "#121720",
+          "surfaceDock": "#0D1118EB",
+          "surfaceHairlineRim": "#FFFFFF26",
+          "borderHairline": "#FFFFFF26",
+          "borderDock": "#FFFFFF33",
+          "surfaceScrimBottomMid": "#000000EB",
+          "surfaceScrimBottomSolid": "#000000",
+          "chartHaloKnockout": "#000000",
+          "contentOnPrimarySurface": "#000000",
+          "contentOnActionPrimary": "#000000"
+        }
+      },
+      "highContrast": {
+        "copyRole": {
+          "contentTertiary": "contentTertiaryHighContrast",
+          "contentDockInactive": "contentTertiaryHighContrast"
+        },
+        "set": {
+          "coreRimTop": "#FFFFFF66",
+          "coreRimBottom": "#FFFFFF66",
+          "coreRimOrb": "#FFFFFF66",
+          "coreTitleTail": "#C0C4CB",
+          "coreMeta": "#D3DCE8",
+          "coreMark": "#D9DEE9",
+          "textSecondary": "#D3DCE8",
+          "textTertiary": "#C0C4CB",
+          "line": "#FFFFFF66",
+          "faintLine": "#FFFFFF66"
+        }
+      }
+    },
+    "materialScrim": {
+      "role": "surfaceCanvas",
+      "alpha": 0.78,
+      "alpha8": 199
+    }
+  },
+  "compoundPalette": [
+    "#FFB057",
+    "#EF4F9C",
+    "#4CD3E0",
+    "#4F7DFF",
+    "#FFB057",
+    "#EF4F9C",
+    "#4CD3E0",
+    "#4F7DFF",
+    "#FFB057",
+    "#EF4F9C",
+    "#4CD3E0",
+    "#4F7DFF",
+    "#FFB057",
+    "#EF4F9C",
+    "#4CD3E0",
+    "#4F7DFF"
+  ],
+  "compoundFixedSlots": {
+    "tirzepatide_sc": 0,
+    "caffeine": 1,
+    "ethanol": 2,
+    "magnesium_glycinate": 3,
+    "vitamin_d3": 4,
+    "creatine_monohydrate": 5,
+    "semaglutide_sc": 6,
+    "melatonin_ir": 7,
+    "l_theanine": 8,
+    "nicotine_buccal": 9,
+    "omega_3": 10,
+    "ashwagandha": 11,
+    "semaglutide_oral": 12,
+    "melatonin_er": 13,
+    "alpha_gpc": 14,
+    "rhodiola_rosea": 15
+  },
+  "compoundHash": {
+    "algo": "fnv1a32-utf16",
+    "offset": -2128831035,
+    "offsetUnsigned": "0x811c9dc5",
+    "prime": 16777619,
+    "mask": 2147483647
+  },
+  "spacing": {
+    "zero": 0,
+    "surfaceHairlineWidth": 0.5,
+    "s4": 4,
+    "s8": 8,
+    "s12": 12,
+    "s16": 16,
+    "s20": 20,
+    "s24": 24,
+    "s32": 32,
+    "s40": 40,
+    "pageMargin": 20,
+    "trackThin": 6,
+    "trackThick": 10,
+    "pageEdge": 16,
+    "group": 24,
+    "section": 32,
+    "touchTarget": 48,
+    "undoBottomClearance": 88,
+    "sheetListMax": 192,
+    "spectralFieldHeight": 160,
+    "apertureDialSize": 224,
+    "chartSlabHeight": 256,
+    "sheetPickerHeight": 288,
+    "cameraViewportHeight": 304,
+    "dockClearance": 128,
+    "dockedPageClearance": 76,
+    "coreOrb": 48,
+    "coreOrbIOS": 44,
+    "coreField": 56,
+    "coreCTA": 52,
+    "coreRuler": 68,
+    "coreTimeSlot": 52,
+    "corePreview": 112,
+    "corePreviewSmall": 32,
+    "coreHeroMin": 460,
+    "corePeek": 10,
+    "coreShift": 24,
+    "coreBentoGap": 9
+  },
+  "spacingSpineOnly": {
+    "panelGap": 16,
+    "panelInsetH": 16,
+    "panelInsetV": 16
+  },
+  "spacingDeprecated": {
+    "s6": "s8",
+    "s10": "s12",
+    "s14": "s16"
+  },
+  "spacingSteps": [
+    4,
+    8,
+    12,
+    16,
+    20,
+    24,
+    32,
+    40
+  ],
+  "radius": {
+    "hairline": 2,
+    "subtle": 10,
+    "control": 14,
+    "card": 18,
+    "panel": 20,
+    "compactCard": 16,
+    "vitalTile": 18,
+    "slab": 20,
+    "sheet": 24,
+    "heroWell": 26,
+    "pill": 999,
+    "fieldCorner": 14,
+    "cardCorner": 20,
+    "sheetCorner": 28,
+    "coreHero": 30,
+    "coreSheet": 29,
+    "coreSlab": 24,
+    "coreBento": 21,
+    "coreField": 16
+  },
+  "radiusPublic": [
+    "subtle",
+    "control",
+    "compactCard",
+    "vitalTile",
+    "slab",
+    "sheet",
+    "heroWell"
+  ],
+  "fonts": {
+    "SpaceGrotesk": {
+      "weights": [
+        300,
+        400
+      ]
+    },
+    "PlusJakartaSans": {
+      "weights": [
+        400,
+        500
+      ]
+    },
+    "Inter": {
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ]
+    },
+    "RobotoMono": {
+      "weights": [
+        400,
+        500,
+        600,
+        700
+      ]
+    }
+  },
+  "type": {
+    "monument": {
+      "family": "SpaceGrotesk",
+      "weight": 300,
+      "size": 84,
+      "lineHeight": 77,
+      "letterSpacing": -4.2,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "monumentUnit": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 21,
+      "lineHeight": 21,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentSecondary"
+    },
+    "title": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 26,
+      "lineHeight": 30,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "label": {
+      "family": "Inter",
+      "weight": 400,
+      "size": 15,
+      "lineHeight": 21,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentSecondary"
+    },
+    "labelMedium": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 15,
+      "lineHeight": 21,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "coordinate": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentTertiary"
+    },
+    "diagnosticsMono": {
+      "family": "RobotoMono",
+      "weight": 400,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [
+        "liga 0",
+        "calt 0"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "headline": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 34,
+      "lineHeight": 38,
+      "letterSpacing": 0,
+      "features": [
+        "tnum",
+        "zero"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "captureReadout": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 30,
+      "lineHeight": 36,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroLight": {
+      "family": "SpaceGrotesk",
+      "weight": 300,
+      "size": 48,
+      "lineHeight": 52,
+      "letterSpacing": -0.96,
+      "features": [
+        "tnum",
+        "zero"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "headlineUnit": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 17,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentSecondary"
+    },
+    "heroMedium": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 34,
+      "lineHeight": 38,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "editorialTitle": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 18,
+      "lineHeight": 24,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "headerTitle": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 17,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "overline": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentTertiary"
+    },
+    "dialNumber": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 22,
+      "lineHeight": 26,
+      "letterSpacing": -0.4,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "metricNumber": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 20,
+      "lineHeight": 24,
+      "letterSpacing": -0.3,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "vitalNumber": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 18,
+      "lineHeight": 24,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "cardTitle": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 15,
+      "lineHeight": 20,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "body": {
+      "family": "Inter",
+      "weight": 400,
+      "size": 15,
+      "lineHeight": 21,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textSecondary"
+    },
+    "caption": {
+      "family": "Inter",
+      "weight": 400,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentTertiary"
+    },
+    "tabularSmall": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 13,
+      "lineHeight": 18,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "pageTitle": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 28,
+      "lineHeight": 32,
+      "letterSpacing": -0.56,
+      "features": [],
+      "colorRole": "textPrimary"
+    },
+    "heroDialClock": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 35,
+      "lineHeight": 35,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroTime": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 38,
+      "lineHeight": 38,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroFlux": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 39,
+      "lineHeight": 39,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroTile": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 42,
+      "lineHeight": 42,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroRr": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 44,
+      "lineHeight": 44,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroBedtime": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 46,
+      "lineHeight": 46,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroDose": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 50,
+      "lineHeight": 50,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "heroNight": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 52,
+      "lineHeight": 52,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "unitMedium": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 16,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentSecondary"
+    },
+    "sectionHeading": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 16,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "contentPrimary"
+    },
+    "rowMedium": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 14,
+      "lineHeight": 19,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentPrimary"
+    },
+    "axisTabular": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "contentTertiary"
+    },
+    "figureUnit": {
+      "family": "SpaceGrotesk",
+      "weight": 400,
+      "size": 20,
+      "lineHeight": 24,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "textSecondary"
+    },
+    "sectionTitle": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 20,
+      "lineHeight": 24,
+      "letterSpacing": -0.2,
+      "features": [],
+      "colorRole": "textPrimary"
+    },
+    "value": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 22,
+      "lineHeight": 28,
+      "letterSpacing": -0.22,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "textPrimary"
+    },
+    "rowTitle": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 17,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textPrimary"
+    },
+    "button": {
+      "family": "Inter",
+      "weight": 600,
+      "size": 17,
+      "lineHeight": 22,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textPrimary"
+    },
+    "choice": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 15,
+      "lineHeight": 21,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textPrimary"
+    },
+    "detail": {
+      "family": "Inter",
+      "weight": 400,
+      "size": 13,
+      "lineHeight": 18,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textSecondary"
+    },
+    "axis": {
+      "family": "Inter",
+      "weight": 500,
+      "size": 12,
+      "lineHeight": 16,
+      "letterSpacing": 0,
+      "features": [
+        "tnum"
+      ],
+      "colorRole": "textTertiary"
+    },
+    "raw": {
+      "family": "RobotoMono",
+      "weight": 400,
+      "size": 13,
+      "lineHeight": 18,
+      "letterSpacing": 0,
+      "features": [],
+      "colorRole": "textSecondary"
+    }
+  },
+  "typePublic": {
+    "monument": "monument",
+    "monumentUnit": "monumentUnit",
+    "title": "title",
+    "label": "label",
+    "labelMedium": "labelMedium",
+    "coordinate": "coordinate",
+    "diagnosticsMono": "diagnosticsMono",
+    "headline": "headline",
+    "captureReadout": "captureReadout",
+    "headlineUnit": "headlineUnit",
+    "headerTitle": "headerTitle",
+    "cardTitle": "cardTitle",
+    "body": "body",
+    "metricNumber": "metricNumber",
+    "vitalNumber": "vitalNumber",
+    "tabularSmall": "tabularSmall",
+    "overline": "overline",
+    "caption": "caption",
+    "pageTitle": "pageTitle",
+    "heroDialClock": "heroDialClock",
+    "heroTime": "heroTime",
+    "heroFlux": "heroFlux",
+    "heroTile": "heroTile",
+    "heroRr": "heroRr",
+    "heroBedtime": "heroBedtime",
+    "heroDose": "heroDose",
+    "heroNight": "heroNight",
+    "unitMedium": "unitMedium",
+    "sectionHeading": "sectionHeading",
+    "rowMedium": "rowMedium",
+    "axisTabular": "axisTabular",
+    "figureUnit": "figureUnit",
+    "sectionTitle": "sectionTitle",
+    "value": "value",
+    "rowTitle": "rowTitle",
+    "button": "button",
+    "choice": "choice",
+    "detail": "detail",
+    "axis": "axis",
+    "raw": "raw"
+  },
+  "monumentMaxFontScale": 1.15,
+  "minReadableSp": 12,
+  "motion": {
+    "springs": {
+      "settle": {
+        "dampingRatio": 1.0,
+        "stiffness": 420.0
+      },
+      "lock": {
+        "dampingRatio": 1.0,
+        "stiffness": 450.0
+      },
+      "sheet": {
+        "dampingRatio": 0.85,
+        "stiffness": 380.0
+      },
+      "coreRise": {
+        "dampingRatio": 0.88,
+        "stiffness": 380.0
+      }
+    },
+    "tweens": {
+      "press": {
+        "durationMillis": 100,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "attenuate": {
+        "durationMillis": 160,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "restore": {
+        "durationMillis": 220,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "coreFade": {
+        "durationMillis": 160,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "corePush": {
+        "durationMillis": 260,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "coreDeck": {
+        "durationMillis": 240,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      },
+      "coreFeedback": {
+        "durationMillis": 200,
+        "delayMillis": 0,
+        "easing": "FastOutSlowInEasing",
+        "cubicBezier": [
+          0.4,
+          0.0,
+          0.2,
+          1.0
+        ]
+      }
+    },
+    "pressScale": 0.97,
+    "foveatedPeripheralAlpha": 0.32,
+    "foveatedHighContrastAlpha": 0.75,
+    "focusPeerAlpha": 0.18,
+    "rawSampleAlpha": 0.55,
+    "coreDeckScale": 0.955,
+    "coreScrimAlpha": 0.62,
+    "coreHeroAlpha": 0.22,
+    "coreActiveAlpha": 0.14
+  },
+  "sourceLabels": {
+    "kinds": [
+      "PRIMARY_STRAP",
+      "IMPORTED_HISTORY",
+      "HEALTH_CONNECT",
+      "MODEL_ESTIMATE",
+      "USER_EDITED"
+    ],
+    "footer": {
+      "PRIMARY_STRAP": null,
+      "IMPORTED_HISTORY": "Imported",
+      "HEALTH_CONNECT": "Health Connect",
+      "MODEL_ESTIMATE": "Estimated",
+      "USER_EDITED": "Edited"
+    },
+    "footerIOS": {
+      "PRIMARY_STRAP": null,
+      "IMPORTED_HISTORY": "Imported",
+      "HEALTH_CONNECT": "Apple Health",
+      "MODEL_ESTIMATE": "Estimated",
+      "USER_EDITED": "Edited"
+    },
+    "inlineSuffix": {
+      "PRIMARY_STRAP": null,
+      "IMPORTED_HISTORY": null,
+      "HEALTH_CONNECT": null,
+      "MODEL_ESTIMATE": "est.",
+      "USER_EDITED": null
+    }
+  },
+  "glossary": {
+    "RECOVERY": "Recovery",
+    "RECOVERY_PRIMED": "Primed",
+    "RECOVERY_STEADY": "Moderate",
+    "RECOVERY_LOW": "Low",
+    "PRIOR_SEVEN_DAY_LINE": "Prior 7d line",
+    "BREATHS_PER_MIN_UNIT": "br/min",
+    "STRAIN": "Strain",
+    "SLEEP": "Sleep",
+    "DOSES": "Doses",
+    "ON_BOARD": "On board",
+    "OVERNIGHT_IMPACT": "Overnight impact",
+    "SEVEN_DAY_LABEL": "vs prior 7d",
+    "HRV": "HRV",
+    "HRV_SHORT": "HRV",
+    "RESTING_HR": "Resting HR",
+    "RESTING_HR_SHORT": "RHR",
+    "RESPIRATORY_RATE": "Respiratory rate",
+    "RESPIRATORY_RATE_SHORT": "Resp rate",
+    "SKIN_TEMP": "Skin temp",
+    "SKIN_TEMP_SHORT": "Skin temp",
+    "SPO2": "SpO₂",
+    "SPO2_SHORT": "SpO₂",
+    "STEPS": "Steps",
+    "STEPS_SHORT": "Steps",
+    "CALORIES": "Calories",
+    "CALORIES_SHORT": "Calories",
+    "DISTANCE": "Distance",
+    "DISTANCE_SHORT": "Distance",
+    "DAYTIME_STRESS": "Daytime stress",
+    "DAYTIME_STRESS_SHORT": "Stress",
+    "SLEEP_CONSISTENCY": "Sleep consistency",
+    "SLEEP_CONSISTENCY_SHORT": "Consistency",
+    "SLEEP_DEBT": "Sleep debt",
+    "SLEEP_DEBT_SHORT": "Debt",
+    "SLEEP_NEED": "Sleep need",
+    "SLEEP_NEED_SHORT": "Need",
+    "STAGE_AWAKE": "Awake",
+    "STAGE_REM": "REM",
+    "STAGE_LIGHT": "Light",
+    "STAGE_DEEP": "Deep",
+    "SLEEP_ASLEEP": "Time asleep",
+    "SLEEP_IN_BED": "In bed",
+    "SLEEP_EFFICIENCY": "Efficiency",
+    "CLOCK": "Clock",
+    "SLEEP_ONSET": "Sleep Onset",
+    "DINNER": "Dinner",
+    "LAST_CAFFEINE": "Last Caffeine",
+    "HR_NADIR": "HR Nadir"
+  }
+}

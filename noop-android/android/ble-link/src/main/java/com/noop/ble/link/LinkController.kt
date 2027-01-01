@@ -1,16 +1,23 @@
 package com.noop.ble.link
 
 import com.noop.ble.BondWatchdogBackoff
+import com.noop.ble.BondWatchdogEvent
+import com.noop.ble.BondWatchdogState
+import com.noop.ble.BondWatchdogStateMachine
 import com.noop.ble.CccdDrainPolicy
 import com.noop.ble.LedgerEntry
 import com.noop.ble.Link
 import com.noop.ble.LinkEvent
 import com.noop.ble.LinkState
 import com.noop.ble.LinkStateMachine
+import com.noop.ble.ProbeEvidence
 import com.noop.ble.ReconnectAction
 import com.noop.ble.ReconnectBackoff
 import com.noop.ble.ReconnectBond
 import com.noop.ble.ReconnectPolicy
+import com.noop.ble.UnbondedProbeEvent
+import com.noop.ble.UnbondedProbeState
+import com.noop.ble.UnbondedProbeStateMachine
 import com.noop.ble.clock.LinkClock
 
 /** Public link transition inputs accepted by [LinkController]. */
@@ -94,13 +101,70 @@ enum class LinkCccdRecovery {
  * and monotonic discovery/liveness tracking while keeping all reducers and policies module-internal.
  */
 interface LinkController {
+    enum class LinkProbeEvidence {
+        NONE,
+        SERVES_NOTIFICATIONS,
+        ANSWERS_COMMANDS,
+    }
+
+    data class ProbeSnapshot(
+        val startedThisLink: Boolean,
+        val skipLogged: Boolean,
+        val deferrals: Int,
+        val subscribing: Boolean,
+        val subscribedCount: Int,
+        val awaitingReply: Boolean,
+        val askedAtMs: Long,
+        val evidence: LinkProbeEvidence,
+    )
+
+    sealed class ProbeInput {
+        object MarkSkipLogged : ProbeInput()
+        object DeferredForDis : ProbeInput()
+        object Started : ProbeInput()
+        object BeginSubscribing : ProbeInput()
+        object SubscribedOne : ProbeInput()
+        object StopSubscribing : ProbeInput()
+        object SubscribeRefused : ProbeInput()
+        data class QuestionAsked(val atMs: Long) : ProbeInput()
+        data class FrameObserved(val evidence: LinkProbeEvidence) : ProbeInput()
+        object Conclude : ProbeInput()
+        data class SetEvidence(val evidence: LinkProbeEvidence) : ProbeInput()
+        data class SetAwaitingReply(val awaiting: Boolean) : ProbeInput()
+        object Reset : ProbeInput()
+    }
+
+    data class BondWatchdogSnapshot(
+        val didBond: Boolean,
+        val connectHandshakeDone: Boolean,
+        val connectionPriorityEnabled: Boolean,
+        val rawCapturePriorityApplied: Boolean,
+        val consecutiveBounces: Int,
+        val attributableBounces: Int,
+        val unattributableBounces: Int,
+        val gaveUp: Boolean,
+    )
+
+    sealed class BondWatchdogInput {
+        data class LinkSettled(val didBond: Boolean, val connectHandshakeDone: Boolean) : BondWatchdogInput()
+        data class SetDidBond(val value: Boolean) : BondWatchdogInput()
+        data class SetConnectHandshakeDone(val value: Boolean) : BondWatchdogInput()
+        data class SetConnectionPriorityEnabled(val value: Boolean) : BondWatchdogInput()
+        data class SetRawCapturePriorityApplied(val value: Boolean) : BondWatchdogInput()
+        object ResetForLink : BondWatchdogInput()
+    }
+
     val snapshot: LinkSnapshot
+    val probeSnapshot: ProbeSnapshot
+    val bondWatchdogSnapshot: BondWatchdogSnapshot
     val bondConsecutiveBounces: Int
     val bondAttributableBounces: Int
     val bondUnattributableBounces: Int
     val bondGaveUp: Boolean
 
     fun dispatch(input: LinkInput): LinkTransitionResult
+    fun dispatchProbe(input: ProbeInput): ProbeSnapshot
+    fun dispatchBondWatchdog(input: BondWatchdogInput): BondWatchdogSnapshot
     fun ledger(): List<LinkTransitionResult>
     fun ledgerJson(): String
     fun resetLedger()
@@ -154,6 +218,8 @@ private class DefaultLinkController(
 ) : LinkController {
     private val lock = Any()
     private var link = Link()
+    private var probeState = UnbondedProbeState()
+    private var bondWatchdogState = BondWatchdogState()
     private val entries = mutableListOf<LedgerEntry>()
     private val bondWatchdog = BondWatchdogBackoff()
     private val discovery = LinkDiscovery(clock)
@@ -161,17 +227,34 @@ private class DefaultLinkController(
     override val snapshot: LinkSnapshot
         get() = synchronized(lock) { link.toSnapshot() }
 
+    override val probeSnapshot: LinkController.ProbeSnapshot
+        get() = synchronized(lock) { probeState.toSnapshot() }
+
+    override val bondWatchdogSnapshot: LinkController.BondWatchdogSnapshot
+        get() = synchronized(lock) { bondWatchdogState.toSnapshot() }
+
     override val bondConsecutiveBounces: Int
-        get() = synchronized(lock) { bondWatchdog.consecutiveBounces }
+        get() = synchronized(lock) { bondWatchdogState.consecutiveBounces }
 
     override val bondAttributableBounces: Int
-        get() = synchronized(lock) { bondWatchdog.attributableBounces }
+        get() = synchronized(lock) { bondWatchdogState.attributableBounces }
 
     override val bondUnattributableBounces: Int
-        get() = synchronized(lock) { bondWatchdog.unattributableBounces }
+        get() = synchronized(lock) { bondWatchdogState.unattributableBounces }
 
     override val bondGaveUp: Boolean
-        get() = synchronized(lock) { bondWatchdog.gaveUp }
+        get() = synchronized(lock) { bondWatchdogState.gaveUp }
+
+    override fun dispatchProbe(input: LinkController.ProbeInput): LinkController.ProbeSnapshot = synchronized(lock) {
+        probeState = UnbondedProbeStateMachine.step(probeState, input.toInternal())
+        probeState.toSnapshot()
+    }
+
+    override fun dispatchBondWatchdog(input: LinkController.BondWatchdogInput): LinkController.BondWatchdogSnapshot =
+        synchronized(lock) {
+            bondWatchdogState = BondWatchdogStateMachine.step(bondWatchdogState, input.toInternal()).state
+            bondWatchdogState.toSnapshot()
+        }
 
     override fun dispatch(input: LinkInput): LinkTransitionResult = synchronized(lock) {
         val ev = input.toInternal()
@@ -222,18 +305,30 @@ private class DefaultLinkController(
 
     override fun nextReconnectDelayMs(attempt: Int): Long = ReconnectBackoff.nextDelayMs(attempt)
 
-    override fun currentBondWindowMs(): Long = synchronized(lock) { bondWatchdog.currentWindowMs() }
+    override fun currentBondWindowMs(): Long = synchronized(lock) {
+        bondWatchdog.windowMsForAttempt(bondWatchdogState.consecutiveBounces)
+    }
     override fun bondWindowMsForAttempt(priorBounces: Int): Long =
         synchronized(lock) { bondWatchdog.windowMsForAttempt(priorBounces) }
 
-    override fun recordBondBounce(attributable: Boolean): Boolean =
-        synchronized(lock) { bondWatchdog.recordBounce(attributable) }
+    override fun recordBondBounce(attributable: Boolean): Boolean = synchronized(lock) {
+        bondWatchdog.recordBounce(attributable)
+        val result = BondWatchdogStateMachine.step(
+            bondWatchdogState,
+            BondWatchdogEvent.RecordBounce(attributable = attributable),
+        )
+        bondWatchdogState = result.state
+        result.newlyGaveUp
+    }
 
-    override fun shouldGiveUpBond(): Boolean = synchronized(lock) { bondWatchdog.shouldGiveUp() }
+    override fun shouldGiveUpBond(): Boolean = synchronized(lock) { bondWatchdogState.gaveUp }
     override fun shouldStopBouncingWithoutCommandChannel(): Boolean =
-        synchronized(lock) { bondWatchdog.shouldStopBouncingWithoutCommandChannel() }
+        synchronized(lock) { bondWatchdogState.shouldStopBouncingWithoutCommandChannel() }
 
-    override fun resetBondWatchdog() = synchronized(lock) { bondWatchdog.reset() }
+    override fun resetBondWatchdog() = synchronized(lock) {
+        bondWatchdog.reset()
+        bondWatchdogState = BondWatchdogStateMachine.step(bondWatchdogState, BondWatchdogEvent.ResetWatchdog).state
+    }
 
     override fun mayRetryCccd(attemptsSoFar: Int): Boolean = CccdDrainPolicy.mayRetry(attemptsSoFar)
     override fun cccdRetryDelayMs(attemptsSoFar: Int): Long = CccdDrainPolicy.retryDelayMs(attemptsSoFar)
@@ -296,4 +391,63 @@ private fun Link.toSnapshot(): LinkSnapshot = LinkSnapshot(
     handshakeReady = handshakeReady,
     pauseAt = pauseAt,
     lastProbeAt = lastProbeAt,
+)
+
+private fun LinkController.LinkProbeEvidence.toInternal(): ProbeEvidence = when (this) {
+    LinkController.LinkProbeEvidence.NONE -> ProbeEvidence.NONE
+    LinkController.LinkProbeEvidence.SERVES_NOTIFICATIONS -> ProbeEvidence.SERVES_NOTIFICATIONS
+    LinkController.LinkProbeEvidence.ANSWERS_COMMANDS -> ProbeEvidence.ANSWERS_COMMANDS
+}
+
+private fun ProbeEvidence.toPublic(): LinkController.LinkProbeEvidence = when (this) {
+    ProbeEvidence.NONE -> LinkController.LinkProbeEvidence.NONE
+    ProbeEvidence.SERVES_NOTIFICATIONS -> LinkController.LinkProbeEvidence.SERVES_NOTIFICATIONS
+    ProbeEvidence.ANSWERS_COMMANDS -> LinkController.LinkProbeEvidence.ANSWERS_COMMANDS
+}
+
+private fun LinkController.ProbeInput.toInternal(): UnbondedProbeEvent = when (this) {
+    LinkController.ProbeInput.MarkSkipLogged -> UnbondedProbeEvent.MarkSkipLogged
+    LinkController.ProbeInput.DeferredForDis -> UnbondedProbeEvent.DeferredForDis
+    LinkController.ProbeInput.Started -> UnbondedProbeEvent.Started
+    LinkController.ProbeInput.BeginSubscribing -> UnbondedProbeEvent.BeginSubscribing
+    LinkController.ProbeInput.SubscribedOne -> UnbondedProbeEvent.SubscribedOne
+    LinkController.ProbeInput.StopSubscribing -> UnbondedProbeEvent.StopSubscribing
+    LinkController.ProbeInput.SubscribeRefused -> UnbondedProbeEvent.SubscribeRefused
+    is LinkController.ProbeInput.QuestionAsked -> UnbondedProbeEvent.QuestionAsked(atMs)
+    is LinkController.ProbeInput.FrameObserved -> UnbondedProbeEvent.FrameObserved(evidence.toInternal())
+    LinkController.ProbeInput.Conclude -> UnbondedProbeEvent.Conclude
+    is LinkController.ProbeInput.SetEvidence -> UnbondedProbeEvent.SetEvidence(evidence.toInternal())
+    is LinkController.ProbeInput.SetAwaitingReply -> UnbondedProbeEvent.SetAwaitingReply(awaiting)
+    LinkController.ProbeInput.Reset -> UnbondedProbeEvent.Reset
+}
+
+private fun UnbondedProbeState.toSnapshot(): LinkController.ProbeSnapshot = LinkController.ProbeSnapshot(
+    startedThisLink = startedThisLink,
+    skipLogged = skipLogged,
+    deferrals = deferrals,
+    subscribing = subscribing,
+    subscribedCount = subscribedCount,
+    awaitingReply = awaitingReply,
+    askedAtMs = askedAtMs,
+    evidence = evidence.toPublic(),
+)
+
+private fun LinkController.BondWatchdogInput.toInternal(): BondWatchdogEvent = when (this) {
+    is LinkController.BondWatchdogInput.LinkSettled -> BondWatchdogEvent.LinkSettled(didBond, connectHandshakeDone)
+    is LinkController.BondWatchdogInput.SetDidBond -> BondWatchdogEvent.SetDidBond(value)
+    is LinkController.BondWatchdogInput.SetConnectHandshakeDone -> BondWatchdogEvent.SetConnectHandshakeDone(value)
+    is LinkController.BondWatchdogInput.SetConnectionPriorityEnabled -> BondWatchdogEvent.SetConnectionPriorityEnabled(value)
+    is LinkController.BondWatchdogInput.SetRawCapturePriorityApplied -> BondWatchdogEvent.SetRawCapturePriorityApplied(value)
+    LinkController.BondWatchdogInput.ResetForLink -> BondWatchdogEvent.ResetForLink
+}
+
+private fun BondWatchdogState.toSnapshot(): LinkController.BondWatchdogSnapshot = LinkController.BondWatchdogSnapshot(
+    didBond = didBond,
+    connectHandshakeDone = connectHandshakeDone,
+    connectionPriorityEnabled = connectionPriorityEnabled,
+    rawCapturePriorityApplied = rawCapturePriorityApplied,
+    consecutiveBounces = consecutiveBounces,
+    attributableBounces = attributableBounces,
+    unattributableBounces = unattributableBounces,
+    gaveUp = gaveUp,
 )

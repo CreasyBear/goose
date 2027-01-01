@@ -1,33 +1,58 @@
 package com.noop.ui.goose
 
+import com.noop.data.buildNamedWeek
 
-import com.noop.ui.designsystem.STRAIN_WEEK_CHART_TAG
-import com.noop.ui.designsystem.buildNamedWeek
+import com.noop.ui.designsystem.GooseTheme
+
+
+import com.noop.ui.journal.NamedWeekPanel
+import com.noop.ui.journal.STRAIN_WEEK_CHART_TAG
 import com.noop.ui.biohack.*
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
-import com.noop.prefs.TemperatureUnit
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.IndicationInstance
+import androidx.compose.foundation.Indication
 import androidx.compose.runtime.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.noop.biohack.DoseEvent
-import com.noop.core.CoreChargeRange
+import com.noop.core.BaselineAvailability
+import com.noop.core.BaselinePoint
 import com.noop.core.CoreRead
-import androidx.compose.ui.unit.dp
+import com.noop.core.CoreStoreError
+import com.noop.core.MetricBaseline
+import com.noop.core.ReadResult
+import com.noop.core.Result
+import com.noop.core.StorePort
+import com.noop.core.WeekBaselinesReply
+import com.noop.core.WeekBaselinesRequest
+import com.noop.core.WeekZone
 import com.noop.data.NamedWeekRange
+import com.noop.data.NamedWeekSources
 import com.noop.data.WorkoutRow
+import com.noop.data.week
+import com.noop.data.withCoreMeans
+import com.noop.domain.ReadContext
+import com.noop.readmodel.MetricId
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,20 +97,6 @@ class NamedWeekScreenTest {
         }
     }
 
-    @Test fun usualRange() {
-        lateinit var view: View
-        compose.setContent {
-            view = LocalView.current
-            GooseTheme {
-                Column {
-                    GooseUsualRangeTrack(CoreChargeRange.Range(51.0, 59.0, 43.0, 20.0, 75.0), "rhr",
-                        GooseTheme.tokens.contentSecondary)
-                }
-            }
-        }
-        screenshot(view, "recovery")
-    }
-
     @Test fun populatedWeekPages() = renderDiary(logged = true)
     @Test fun strapOnlyWeekPages() = renderDiary(logged = false)
 
@@ -95,8 +106,6 @@ class NamedWeekScreenTest {
         val workouts = if (logged) diary.workouts else emptyList()
         val model = buildNamedWeek(diary.range, diary.today, diary.effort, workouts, doses, diary.nights)
         val day = diary.selected
-        val effort = diary.effort.single { it.day == day.toString() }.value
-        val data = StrainDetailData(CoreRead.parseDay("""{"day":"$day","effort":$effort}"""), diary.heartRate(day), null)
         val pk = PkDisplayFixture()
         doses.forEach(pk.store::logDose)
         val levels = runBlocking {
@@ -104,115 +113,177 @@ class NamedWeekScreenTest {
                 diary.range.monday, zone), diary.range)
         }
         lateinit var view: View
-        var substances by mutableStateOf(false)
         compose.setContent {
             view = LocalView.current
-            GooseTheme {
-                if (substances) SubstancesWeekContent(model, levels, diary.range, day, diary.today, {}, {}, { _, _ -> }, {}, {})
-                else StrainDayContent(selectedDate = day, todayDate = diary.today, range = diary.range,
-                    zone = zone, week = model, section = null, onSection = {}, onSelectDate = {},
-                    onOpenSubstancesWeek = {}, onRetry = {}, activityConfirmation = {}, workouts = workouts,
-                    coreRevision = 1, data = data, onBack = {}, onStartActivity = {}, onAddPastActivity = {},
-                    onOpenWorkout = {}, onOpenTimeline = {}, onOpenDoseDetail = { _, _ -> }, onOpenBodyLoadPk = {},
-                    onOpenProgression = {}, onOpenMuscleProgression = {}, onDecideAmbiguousPair = { _, _ -> })
+            PressWithoutShaderTheme {
+                SubstancesWeekContent(model, levels, diary.range, day, diary.today, {}, {}, { _, _ -> }, {}, {})
             }
         }
         val state = if (logged) "full" else "strap-only"
-        compose.onNodeWithTag(STRAIN_MAJOR_TAG).assertExists()
-        screenshot(view, "strain-week-$state")
-        compose.runOnIdle { substances = true }
         compose.onNodeWithText(if (logged) "12 entries · 7 logged days" else "0 entries · 0 logged days").assertExists()
         screenshot(view, "substances-week-$state")
     }
 
-    @Test fun selectAndScrubChangeTheDayTraceAndOpenOnlyItsEntries() {
+    @Test fun talkBackClearCursorDropsTheStrainWeekPin() {
         var selected by mutableStateOf(tue)
-        var section by mutableStateOf<StrainSection?>(null)
-        var workout: WorkoutRow? = null
-        var opened: Pair<String, Long>? = null
+        compose.setContent { PressWithoutShaderTheme {
+            Column { NamedWeekPanel(week, selected, thu, false, { selected = it }, {}, false, {}) }
+        } }
+        val plot = compose.onNode(hasAnyAncestor(hasTestTag(STRAIN_WEEK_CHART_TAG)) and SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions))
+        plot.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        // The day row pins Tuesday: the plot now reads the pinned day as its state.
+        compose.onNodeWithContentDescription("Tue, Dec 1").performClick()
+        plot.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
+        val clear = plot.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Clear cursor" }
+        compose.runOnIdle { clear.action() }
+        // The pin is gone (no needle, no reading, Back no longer held); the day stays selected.
+        plot.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        compose.onNodeWithContentDescription("Tue, Dec 1").assertIsSelected()
+        assertEquals(tue, selected)
+    }
+
+    @Test fun talkBackStepOntoAFutureDayLeavesNoNeedleOrCalloutThere() {
         lateinit var view: View
+        var selected by mutableStateOf(thu)
         compose.setContent {
             view = LocalView.current
-            val day = week.days[selected.dayOfWeek.value - 1]
-            val start = day.date.atTime(7, 0).toEpochSecond(zone)
-            val data = StrainDetailData(CoreRead.parseDay("""{"day":"${day.date}","effort":${if (selected == tue) 40 else 25}}"""),
-                (0..120).map { i ->
-                    val bpm = if (i in 60..66) 156.0 else if (i in 24..49) 125.0 else 76.0
-                    CoreRead.HeartPoint(start + i * 300, bpm)
-                }, null)
-            GooseTheme {
-                StrainDayContent(selectedDate = selected, todayDate = thu, range = range, zone = zone, week = week,
-                    section = section, onSection = { section = it },
-                    onSelectDate = { selected = it }, onOpenSubstancesWeek = {}, onRetry = {}, activityConfirmation = {},
-                    workouts = listOf(lift), coreRevision = 1, data = data,
-                    onBack = {}, onStartActivity = {}, onAddPastActivity = {}, onOpenWorkout = { workout = it },
-                    onOpenTimeline = {}, onOpenDoseDetail = { id, epoch -> opened = id to epoch }, onOpenBodyLoadPk = {},
-                    onOpenProgression = {}, onOpenMuscleProgression = {}, onDecideAmbiguousPair = { _, _ -> })
+            PressWithoutShaderTheme { Column { NamedWeekPanel(week, selected, thu, false, { selected = it }, {}, false, {}) } }
+        }
+        val plot = compose.onNode(hasAnyAncestor(hasTestTag(STRAIN_WEEK_CHART_TAG)) and SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions))
+        // The needle (and the callout's rim) are coreNeedle red; nothing else on this plot is.
+        fun redIn(day: Int): Boolean {
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            compose.runOnIdle { view.draw(Canvas(bitmap)) }
+            val bounds = plot.fetchSemanticsNode().boundsInRoot
+            val x = (bounds.left + bounds.width * (day + .5f) / 7f).toInt()
+            val red = (x - 3..x + 3).any { px ->
+                (bounds.top.toInt() until bounds.bottom.toInt()).any { py ->
+                    val c = bitmap.getPixel(px.coerceIn(0, bitmap.width - 1), py.coerceIn(0, bitmap.height - 1))
+                    android.graphics.Color.red(c) > 200 && android.graphics.Color.green(c) < 110 && android.graphics.Color.blue(c) < 100
+                }
             }
+            bitmap.recycle()
+            return red
         }
-        screenshot(view, "strain-day")
-        compose.onNodeWithTag(STRAIN_MAJOR_TAG).assertExists()
-        compose.onNodeWithText("STRAIN").assertExists()
-        // Starting an activity belongs to today only; a past day can still add one after the fact.
-        compose.onNodeWithText("Start activity").assertDoesNotExist()
-        compose.onNodeWithText("Add past activity").performScrollTo().assertExists()
-        fun scrollDayTo(text: String) {
-            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
-        }
-        // The zones and the readiness figures sit one tap in, behind the Strain target door.
-        scrollDayTo("Strain target")
-        compose.onNodeWithText("Strain target").performClick()
-        compose.onNodeWithText("READINESS FOR LOAD").assertExists()
-        compose.onNodeWithText("HEART RATE ZONES").performScrollTo().assertExists()
-        compose.onNodeWithContentDescription("Back", ignoreCase = true).performClick()
-        compose.onNodeWithText("WHOOP CSV baseline", substring = true).assertDoesNotExist()
-        scrollDayTo("Lift")
-        compose.onNodeWithText("Lift", ignoreCase = true).performScrollTo().performClick()
-        assertEquals(lift, workout)
-        scrollDayTo("Week and 8 weeks")
-        compose.onNodeWithText("Week and 8 weeks").performClick()
-        compose.onNodeWithText("Tue, Dec 1 · strain 8.4 / 21").assertExists()
-        compose.onNodeWithContentDescription("Thu, Dec 3").performScrollTo().performClick()
-        compose.onNodeWithText("Thu, Dec 3 · strain 5.3 / 21").assertExists()
-        compose.onNodeWithContentDescription("Back", ignoreCase = true).performClick()
-        compose.onNodeWithText("Lift", ignoreCase = true).assertDoesNotExist()
-        scrollDayTo("Start activity")
-        compose.onNodeWithText("Start activity").assertExists()
-        scrollDayTo("Add past activity")
-        compose.onNodeWithText("Add past activity").assertExists()
-        scrollDayTo("Week and 8 weeks")
-        compose.onNodeWithText("Week and 8 weeks").performClick()
-        // The plot is the chart width minus its 42 dp axis gutter; Tuesday is the second of seven slots.
-        compose.onNodeWithTag(STRAIN_WEEK_CHART_TAG).performScrollTo().performTouchInput {
-            click(Offset((width - 42.dp.toPx()) * 1.5f / 7f, height * 0.4f))
-        }
-        compose.onNodeWithContentDescription("Tue, Dec 1").assertIsSelected()
-        compose.onNodeWithContentDescription("Back", ignoreCase = true).performClick()
-        scrollDayTo("Strain target")
-        compose.onNodeWithText("Strain target").performClick()
-        compose.onNodeWithText("READINESS FOR LOAD").assertExists()
-        // The page header names the day in the phone's own date order.
-        compose.onNodeWithText(GooseDateFormats(is24Hour = true).weekdayDayMonth(tue)).assertExists()
-        compose.onNodeWithContentDescription("Back", ignoreCase = true).performClick()
-        scrollDayTo("Week and 8 weeks")
-        compose.onNodeWithText("Week and 8 weeks").performClick()
-        compose.onNodeWithContentDescription("Tue, Dec 1").assertIsSelected()
-        compose.onNodeWithText("8 weeks", ignoreCase = true).performScrollTo().performClick()
-        compose.onNodeWithText("6.8 · 2/7 days").assertExists()
-        screenshot(view, "strain-eight-weeks")
+        // Today, Thursday, pinned from the day row: the needle stands on it.
+        compose.onNodeWithContentDescription("Thu, Dec 3").performClick()
+        assertTrue("the pinned day shows the needle", redIn(3))
+        // TalkBack's Next time lands on Friday, after today: the screen refuses the pin, so no needle stands anywhere.
+        val next = plot.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Next time" }
+        compose.runOnIdle { next.action() }
+        plot.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        assertFalse("no needle or callout on the future Friday", redIn(4))
+        assertFalse("and none left on Thursday", redIn(3))
+        assertEquals(thu, selected)
     }
 
     @Test fun strainDoseRowOpensItsDoseAndDay() {
         var opened: Pair<String, Long>? = null
         val row = GoosePkActivityRowModel("tied-1", "caffeine", thuTime, "Caffeine · 80 mg", "09:00", "")
-        compose.setContent { GooseTheme {
+        compose.setContent { PressWithoutShaderTheme {
             StrainSubstancesBlock(listOf(row), thu.toEpochDay(), { id, day -> opened = id to day }, {})
         } }
         compose.onNodeWithText("Caffeine · 80 mg").performClick()
         assertEquals("tied-1" to thu.toEpochDay(), opened)
     }
 
+    @Test fun nightsShowDoseDatesForBothWindowsWhenSteppingBackAWeek() {
+        val today = LocalDate.parse("2026-12-22")
+        var selected by mutableStateOf(today)
+        val loggedDay = today.minusWeeks(1)
+        val logged = dose("earlier", loggedDay.atTime(9, 0).toEpochSecond(zone), 80.0)
+        var opened: Pair<String, Long>? = null
+        var openedDay: Long? = null
+        compose.setContent {
+            val calendar = NamedWeekRange.containing(selected, zone)
+            val model = buildNamedWeek(calendar, today, emptyList(), emptyList(), listOf(logged), emptyList())
+            PressWithoutShaderTheme {
+                SubstancesWeekContent(model, emptyList(), calendar, selected, today, { selected = it }, {},
+                    { id, day -> opened = id to day }, { openedDay = it }, {})
+            }
+        }
+
+        fun checkWindow(days: Int, dates: String, first: String, last: String) {
+            compose.onNodeWithText("$days days").assertIsSelected()
+            val label = compose.onNodeWithText("Dose dates · $dates").assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+            val firstRow = compose.onNodeWithText(first).assertIsDisplayed()
+            assertTrue(label.fetchSemanticsNode().boundsInRoot.bottom <= firstRow.fetchSemanticsNode().boundsInRoot.top)
+            compose.onNodeWithText(last).assertExists()
+            compose.onAllNodesWithText("Morning of", substring = true).assertCountEquals(days)
+        }
+
+        checkWindow(7, "16 to 22 Dec", "16 Dec", "22 Dec")
+        compose.onNodeWithText("Calendar week · Dec 21 – Dec 27 2026").assertExists()
+        compose.onNodeWithContentDescription("Next week").assertIsNotEnabled()
+        compose.onNodeWithText("30 days").performClick()
+        checkWindow(30, "23 Nov to 22 Dec", "23 Nov", "22 Dec")
+        compose.onNodeWithContentDescription("Previous week").performClick()
+        checkWindow(30, "16 Nov to 15 Dec", "16 Nov", "15 Dec")
+        compose.onNodeWithText("7 days").performClick()
+        checkWindow(7, "9 to 15 Dec", "9 Dec", "15 Dec")
+        compose.onNodeWithText("Calendar week · Dec 14 – Dec 20 2026").assertExists()
+        compose.onNodeWithText("15 Dec  ›", substring = true).performScrollTo().performClick()
+        assertEquals("earlier" to loggedDay.toEpochDay(), opened)
+        compose.onNodeWithText("Open day").performScrollTo().performClick()
+        assertEquals(loggedDay.toEpochDay(), openedDay)
+    }
+
+    @Test fun doseMorningsDistinguishAbsentSessionsFromOpenFutureAndFailedReads() {
+        val today = LocalDate.parse("2026-12-22")
+        val calendar = NamedWeekRange.containing(today, zone)
+        val reading = ReadContext(today.atTime(21, 0).toInstant(zone), zone)
+        fun night(day: Int, bpm: Int?, settled: Boolean): CoreRead.Night {
+            val wake = today.withDayOfMonth(day).atTime(7, 0).toEpochSecond(zone)
+            return CoreRead.Night(wake - 8 * 3600, wake, null, bpm, null, false, emptyList(), settled = settled)
+        }
+        var nights by mutableStateOf<ReadResult<List<CoreRead.Night>>>(
+            ReadResult.Ready(listOf(night(19, null, true), night(20, 95, false), night(22, 53, true))),
+        )
+        compose.setContent {
+            val sources = NamedWeekSources(reading, ReadResult.Missing, emptyList(), nights)
+            PressWithoutShaderTheme {
+                SubstancesWeekContent(sources.week(calendar, emptyList()), emptyList(), calendar, today, today,
+                    {}, {}, { _, _ -> }, {}, {}, sources = sources)
+            }
+        }
+
+        compose.onNodeWithText("0 doses · Morning of 21 Dec · No sleep session recorded").assertIsDisplayed()
+        compose.onAllNodesWithText("No sleep session recorded", substring = true).assertCountEquals(3)
+        compose.onNodeWithText("0 doses · Morning of 19 Dec").assertExists() // Settled, no heart rate.
+        compose.onNodeWithText("0 doses · Morning of 20 Dec").assertExists()
+        compose.onNodeWithText("0 doses · Morning of 23 Dec").assertExists()
+        compose.onAllNodesWithText("Pending").assertCountEquals(2)
+        compose.onNodeWithText("95 bpm", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("53 bpm").assertIsDisplayed()
+
+        compose.runOnIdle { nights = ReadResult.Failed(CoreStoreError.Unavailable, op = "read.nights") }
+        compose.onAllNodesWithText("Not loaded").assertCountEquals(7)
+        compose.onNodeWithText("No sleep session recorded", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Pending").assertDoesNotExist()
+        compose.onNodeWithText("53 bpm").assertDoesNotExist()
+    }
+
     @Test fun substancesWeekCountsBothDosesAndOpensTheirOwnDate() {
+        // Supply the core's unrounded reply only for the four dated wake readings.
+        val baselines = object : StorePort by StorePort {
+            override suspend fun weekBaselines(request: WeekBaselinesRequest): Result<WeekBaselinesReply, CoreStoreError> {
+                assertEquals(WeekZone.UTC, request.zone)
+                val points = request.series.single { it.id == MetricId.RestingHr }.points
+                val measured = request.shownDay == range.monday.plusWeeks(1)
+                if (measured) {
+                    assertEquals(listOf(54.0, 57.0, 55.0, 55.0).mapIndexed { index, value ->
+                        BaselinePoint(range.monday.plusDays(index.toLong()), value)
+                    }, points)
+                } else assertTrue(points.isEmpty())
+                val pulse = MetricBaseline(
+                    MetricId.RestingHr, if (measured) 55.25 else null, points.size, 4,
+                    if (measured) BaselineAvailability.Ready else BaselineAvailability.TooFewDays, points,
+                )
+                return Result.Ok(WeekBaselinesReply(request.shownDay, 4, listOf(pulse)))
+            }
+        }
+        val projected = runBlocking { week.withCoreMeans(baselinePort = baselines) }
         val fixture = PkDisplayFixture()
         week.days[3].doses.forEach(fixture.store::logDose)
         val levels = runBlocking {
@@ -225,18 +296,42 @@ class NamedWeekScreenTest {
         lateinit var view: View
         compose.setContent {
             view = LocalView.current
-            GooseTheme {
-                SubstancesWeekContent(week, levels, range, selected, thu, { selected = it }, {},
+            PressWithoutShaderTheme {
+                SubstancesWeekContent(projected, levels, range, selected, thu, { selected = it }, {},
                     { id, epoch -> opened = id to epoch }, {}, {})
             }
         }
         screenshot(view, "substances-week")
         compose.onNodeWithText("2 entries · 1 logged day").assertExists()
         compose.onNodeWithText("55.3 bpm avg · 4 nights").assertExists()
-        compose.onNodeWithText(formatConsumerDoseTitle(week.days[3].doses.last())).performClick()
+        compose.onNodeWithText(formatConsumerDoseTitle(week.days[3].doses.last())).performScrollTo().performClick()
         assertEquals("tied-2" to thu.toEpochDay(), opened)
         compose.onNodeWithContentDescription("Fri, Dec 4").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Tue, Dec 1").performClick()
+        compose.onNodeWithContentDescription("Tue, Dec 1").performScrollTo().performClick()
         compose.onNodeWithText(formatConsumerDoseTitle(week.days[3].doses.first())).assertDoesNotExist()
     }
+}
+
+/**
+ * [GooseTheme] with a press indication that draws no shader, for this test's hosts only. The app keeps Material's ripple
+ * (`MaterialTheme` provides it as `LocalIndication`, and the week rows' `selectable` use it); on API 33 and up that
+ * ripple is a `RuntimeShader` (`RippleShader`), and Robolectric's native graphics crashed the whole test JVM on it when
+ * this class ran inside the suite (gate 2). Provided inside the theme, so it replaces the theme's ripple for every
+ * default-indication control on these screens, and nothing in the app changes.
+ */
+@Composable
+private fun PressWithoutShaderTheme(content: @Composable () -> Unit) {
+    GooseTheme { CompositionLocalProvider(LocalIndication provides PressWithoutShader, content = content) }
+}
+
+/** A press indication that only draws the content: no ripple, no shader. */
+private object PressWithoutShader : Indication {
+    private object Instance : IndicationInstance {
+        override fun ContentDrawScope.drawIndication() {
+            drawContent()
+        }
+    }
+
+    @Composable
+    override fun rememberUpdatedInstance(interactionSource: InteractionSource): IndicationInstance = Instance
 }

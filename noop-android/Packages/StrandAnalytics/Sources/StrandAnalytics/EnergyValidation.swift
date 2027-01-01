@@ -2,18 +2,18 @@ import Foundation
 
 /// One externally labelled energy interval. Ground truth is expected to come from indirect
 /// calorimetry; Apple Watch is a secondary comparator, never the label used to train WHOOP v4.
-public struct EnergyValidationSample: Equatable, Sendable {
-    public enum Cohort: String, Codable, Equatable, Sendable { case development, holdout }
+struct EnergyValidationSample: Equatable, Sendable {
+    enum Cohort: String, Codable, Equatable, Sendable { case development, holdout }
 
-    public let cohort: Cohort
-    public let participantID: String
-    public let context: EnergyContext
-    public let groundTruthKcal: Double
-    public let noopKcal: Double
-    public let appleWatchKcal: Double?
-    public let noopIntervalKcal: ClosedRange<Double>?
+    let cohort: Cohort
+    let participantID: String
+    let context: EnergyContext
+    let groundTruthKcal: Double
+    let noopKcal: Double
+    let appleWatchKcal: Double?
+    let noopIntervalKcal: ClosedRange<Double>?
 
-    public init(cohort: Cohort, participantID: String, context: EnergyContext,
+    init(cohort: Cohort, participantID: String, context: EnergyContext,
                 groundTruthKcal: Double, noopKcal: Double, appleWatchKcal: Double? = nil,
                 noopIntervalKcal: ClosedRange<Double>? = nil) {
         self.cohort = cohort
@@ -26,48 +26,48 @@ public struct EnergyValidationSample: Equatable, Sendable {
     }
 }
 
-public struct EnergyValidationMetrics: Codable, Equatable, Sendable {
-    public let sampleCount: Int
-    public let participantCount: Int
-    public let groundTruthKcal: Double
-    public let meanAbsoluteErrorKcal: Double
+struct EnergyValidationMetrics: Codable, Equatable, Sendable {
+    let sampleCount: Int
+    let participantCount: Int
+    let groundTruthKcal: Double
+    let meanAbsoluteErrorKcal: Double
     /// Sum absolute error / sum ground truth. Unlike per-bucket MAPE this remains defined for small
     /// resting-energy windows and cannot be dominated by one near-zero denominator.
-    public let weightedAbsolutePercentageError: Double
+    let weightedAbsolutePercentageError: Double
     /// Sum signed error / sum ground truth. Positive means the device overestimated expenditure.
-    public let meanBiasFraction: Double
-    public let intervalCoverage: Double?
+    let meanBiasFraction: Double
+    let intervalCoverage: Double?
 }
 
-public struct EnergyValidationContextReport: Codable, Equatable, Sendable {
-    public let context: EnergyContext
-    public let noop: EnergyValidationMetrics
-    public let appleWatch: EnergyValidationMetrics?
+struct EnergyValidationContextReport: Codable, Equatable, Sendable {
+    let context: EnergyContext
+    let noop: EnergyValidationMetrics
+    let appleWatch: EnergyValidationMetrics?
 }
 
-public struct EnergyValidationReport: Codable, Equatable, Sendable {
-    public let holdoutSampleCount: Int
-    public let noop: EnergyValidationMetrics?
-    public let appleWatch: EnergyValidationMetrics?
-    public let contexts: [EnergyValidationContextReport]
-    public let passedReleaseGate: Bool
-    public let blockingReasons: [String]
+struct EnergyValidationReport: Codable, Equatable, Sendable {
+    let holdoutSampleCount: Int
+    let noop: EnergyValidationMetrics?
+    let appleWatch: EnergyValidationMetrics?
+    let contexts: [EnergyValidationContextReport]
+    let passedReleaseGate: Bool
+    let blockingReasons: [String]
 }
 
 /// Pre-registered acceptance policy for a held-out calorimetry study. Thresholds are product release
 /// criteria, not claims about Apple Watch or WHOOP accuracy. The model remains experimental until a
 /// real, participant-held-out dataset makes every reason disappear.
-public struct EnergyValidationPolicy: Equatable, Sendable {
-    public let minimumParticipants: Int
-    public let minimumSamplesPerRequiredContext: Int
-    public let requiredContexts: [EnergyContext]
-    public let maximumOverallWAPE: Double
-    public let maximumAbsoluteBias: Double
-    public let maximumContextWAPE: Double
-    public let appleNonInferiorityMargin: Double
-    public let acceptableIntervalCoverage: ClosedRange<Double>
+struct EnergyValidationPolicy: Equatable, Sendable {
+    let minimumParticipants: Int
+    let minimumSamplesPerRequiredContext: Int
+    let requiredContexts: [EnergyContext]
+    let maximumOverallWAPE: Double
+    let maximumAbsoluteBias: Double
+    let maximumContextWAPE: Double
+    let appleNonInferiorityMargin: Double
+    let acceptableIntervalCoverage: ClosedRange<Double>
 
-    public static let release = EnergyValidationPolicy(
+    static let release = EnergyValidationPolicy(
         minimumParticipants: 20,
         minimumSamplesPerRequiredContext: 20,
         requiredContexts: [.sedentary, .unresolvedElevatedHR, .locomotion, .confirmedWorkout],
@@ -78,10 +78,10 @@ public struct EnergyValidationPolicy: Equatable, Sendable {
         acceptableIntervalCoverage: 0.80...0.99)
 }
 
-public enum EnergyValidation {
+enum EnergyValidation {
     /// Evaluates HOLDOUT rows only. Development rows may be kept in the same CSV for model work but
     /// can never make the release gate pass, which prevents accidental evaluation on training data.
-    public static func evaluate(_ samples: [EnergyValidationSample],
+    static func evaluate(_ samples: [EnergyValidationSample],
                                 policy: EnergyValidationPolicy = .release)
         -> EnergyValidationReport {
         let holdout = samples.filter { $0.cohort == .holdout && valid($0) }

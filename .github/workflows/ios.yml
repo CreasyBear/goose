@@ -1,0 +1,106 @@
+# R6-04c: iOS CI for Goose on macos-26 + Xcode 26. Every step also runs locally through the same scripts.
+#
+# Swift core tests (GooseCore, NoopLocalAccess), the GooseiOSTests unit run on the Simulator (any PNG a test attaches
+# is kept in the artifact; none is required), the dark-appearance walkthrough screenshots
+# at Dynamic Type L and AX3 with the #030406 void check (scripts/ios_screenshots.sh), the unsigned Release IPA
+# (scripts/ios_package_unsigned.sh), the iOS source guard and the AltStore source check. Everything lands in one
+# workflow artifact.
+name: ios
+
+# Manual dispatch only until owner approves automatic PR CI minutes on macos-26.
+on:
+  workflow_dispatch:
+    inputs:
+      simulator_device:
+        description: 'iOS Simulator device name'
+        required: false
+        default: 'iPhone 16'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ci
+  cancel-in-progress: true
+
+env:
+  # Pinned toolchain: iOS 26 SDK (Xcode 26) compiles the adopted #available(iOS 26) branches; runtime stays iOS 17.
+  XCODE_APP: /Applications/Xcode_26.0.app
+  SIMULATOR_DEVICE: ${{ inputs.simulator_device }}
+
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Select pinned Xcode
+        run: |
+          set -euo pipefail
+          [ -d "$XCODE_APP" ] || { echo "missing $XCODE_APP; installed:"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version && swift --version
+
+      - name: Install XcodeGen
+        # Homebrew keeps no old formula versions, so this is whatever homebrew-core ships on the image (as upstream).
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          cd noop-android && xcodegen generate --spec GooseiOS.yml
+
+      - name: Swift core tests (GooseCore, NoopLocalAccess)
+        run: |
+          set -euo pipefail
+          (cd noop-android/Packages && swift test)
+          (cd noop-android/Packages/NoopLocalAccess && swift test)
+
+      - name: Pick one Simulator for every step (newest iOS runtime; the requested model, else its first iPhone)
+        run: |
+          set -euo pipefail
+          SIM_UDID=$(scripts/ios_screenshots.sh --device "$SIMULATOR_DEVICE" --resolve-udid)
+          xcrun simctl list devices | grep "$SIM_UDID"
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+
+      - name: GooseiOSTests on the Simulator
+        # A failing test fails `xcodebuild test`, and with it this step (`set -e`). The suite attaches no PNG since the
+        # Metal field render went with the packed field, so the attachments are kept when there are any and none is
+        # required (`--allow-empty`).
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          xcodebuild test -project noop-android/Goose.xcodeproj -scheme GooseiOS \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$RUNNER_TEMP/dd-sim" \
+            -resultBundlePath out/unit.xcresult -only-testing:GooseiOSTests
+          python3 scripts/extract_xcresult_shots.py --extract-xcresult out/unit.xcresult --out-dir out/unit --allow-empty
+
+      - name: Walkthrough screenshots (dark, Dynamic Type L and AX3) and the void check
+        run: |
+          set -euo pipefail
+          scripts/ios_screenshots.sh --udid "$SIM_UDID" --derived-data "$RUNNER_TEMP/dd-sim" out/shots
+
+      - name: Unsigned Release IPA (widget extension kept)
+        run: |
+          set -euo pipefail
+          scripts/ios_package_unsigned.sh --derived-data "$RUNNER_TEMP/dd-device" out/ipa
+
+      - name: iOS source guard
+        run: python3 tools/perf/ios_source_guard.py
+
+      - name: AltStore source check
+        run: python3 scripts/update_altstore_source.py --check
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: goose-ios-ci
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

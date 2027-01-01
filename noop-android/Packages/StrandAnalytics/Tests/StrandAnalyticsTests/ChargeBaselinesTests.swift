@@ -85,7 +85,9 @@ final class ChargeBaselinesTests: XCTestCase {
                                               hrvEpoch: 0, recoveryEpoch: 0)
         XCTAssertEqual(r, without)
         XCTAssertEqual(r.hrv.nValid, 20)
-        XCTAssertEqual(r.hrv.baseline, 50, accuracy: 1e-9)
+        // HRV folds in ln(RMSSD): the stored centre is ln(50), which reads back as 50 ms.
+        XCTAssertEqual(r.hrv.baseline, log(50.0), accuracy: 1e-12)
+        XCTAssertEqual(Baselines.hrvMs(fromLn: r.hrv.baseline), 50, accuracy: 1e-9)
     }
 
     /// Nights after the scored day change nothing: a past day keeps the baseline it was scored with when
@@ -101,9 +103,10 @@ final class ChargeBaselinesTests: XCTestCase {
         XCTAssertEqual(before, after)
     }
 
-    /// The Charge configs are the shared ones plus the early spread half-life; nothing else differs.
+    /// The Charge configs are the shared ones plus the early spread half-life; nothing else differs. HRV's
+    /// shared config is the ln(RMSSD) one (Phase B), never the raw-ms `Baselines.hrvCfg`.
     func testTheChargeConfigsAddOnlyTheEarlySpreadHalfLife() {
-        for (charge, shared) in [(ChargeBaselines.hrvCfg, Baselines.hrvCfg),
+        for (charge, shared) in [(ChargeBaselines.hrvCfg, Baselines.readinessHRVLnCfg),
                                  (ChargeBaselines.restingHRCfg, Baselines.restingHRCfg),
                                  (ChargeBaselines.respCfg, Baselines.respCfg)] {
             XCTAssertEqual(charge.earlyHalfLifeS, ChargeBaselines.earlySpreadHalfLife)
@@ -111,6 +114,7 @@ final class ChargeBaselinesTests: XCTestCase {
             XCTAssertEqual(MetricCfg(minVal: charge.minVal, maxVal: charge.maxVal, floorSpread: charge.floorSpread,
                                      halfLifeB: charge.halfLifeB, halfLifeS: charge.halfLifeS), shared)
         }
+        XCTAssertNotEqual(ChargeBaselines.hrvCfg.minVal, Baselines.hrvCfg.minVal)
     }
 
     /// An import that ended before the window has nothing left to seed with, however few own nights exist.

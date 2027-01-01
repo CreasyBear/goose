@@ -13,29 +13,29 @@ import Foundation
 /// transfer from blood-pressure/physiology contexts to wearable HR merely because a percent difference
 /// can be computed. Window selection (primary-session detection, local-time semantics, shift schedules)
 /// is the caller's responsibility, where that context is available.
-public enum SleepHeartRateContrast {
-    public static let validMinBpm: Double = 30
-    public static let validMaxBpm: Double = 220
-    public static let defaultMinimumValidSamples: Int = 30
+enum SleepHeartRateContrast {
+    static let validMinBpm: Double = 30
+    static let validMaxBpm: Double = 220
+    static let defaultMinimumValidSamples: Int = 30
 
-    public struct Result: Equatable, Sendable {
+    struct Result: Equatable, Sendable {
         /// Arithmetic mean across valid fixed-grid wake epochs.
-        public let wakeMeanBpm: Double
+        let wakeMeanBpm: Double
         /// Arithmetic mean across valid fixed-grid primary-sleep epochs.
-        public let sleepMeanBpm: Double
+        let sleepMeanBpm: Double
         /// `sleepMeanBpm - wakeMeanBpm`. Negative means HR is lower during sleep.
-        public let sleepMinusWakeBpm: Double
+        let sleepMinusWakeBpm: Double
         /// `100 * (wakeMeanBpm - sleepMeanBpm) / wakeMeanBpm`. Positive means lower HR during sleep.
-        public let sleepReductionPercent: Double
+        let sleepReductionPercent: Double
 
-        public let wakeValidSamples: Int
-        public let wakeTotalSamples: Int
-        public let wakeCoverage: Double
-        public let sleepValidSamples: Int
-        public let sleepTotalSamples: Int
-        public let sleepCoverage: Double
+        let wakeValidSamples: Int
+        let wakeTotalSamples: Int
+        let wakeCoverage: Double
+        let sleepValidSamples: Int
+        let sleepTotalSamples: Int
+        let sleepCoverage: Double
 
-        public init(wakeMeanBpm: Double, sleepMeanBpm: Double, sleepMinusWakeBpm: Double,
+        init(wakeMeanBpm: Double, sleepMeanBpm: Double, sleepMinusWakeBpm: Double,
                     sleepReductionPercent: Double, wakeValidSamples: Int, wakeTotalSamples: Int,
                     wakeCoverage: Double, sleepValidSamples: Int, sleepTotalSamples: Int,
                     sleepCoverage: Double) {
@@ -66,7 +66,7 @@ public enum SleepHeartRateContrast {
     /// `minimumValidSamples` is parameterized and applied independently to each window. Its default
     /// mirrors the provisional 30-valid-sample floor of NOOP's primary-session mean RHR experiment; it is
     /// **not** claimed to be a clinically validated coverage threshold.
-    public static func evaluate(wakeHR: [Double?], primarySleepHR: [Double?],
+    static func evaluate(wakeHR: [Double?], primarySleepHR: [Double?],
                                 minimumValidSamples: Int = defaultMinimumValidSamples) -> Result? {
         guard minimumValidSamples > 0, !wakeHR.isEmpty, !primarySleepHR.isEmpty else { return nil }
 

@@ -3,8 +3,8 @@ import XCTest
 import WhoopProtocol
 import WhoopStore
 
-/// The daily resting HR is the lowest 5-min bin of the PRIMARY (longest) session. The primary-session
-/// selection is #2358's nap fix; the definition stays the nadir rather than #2358's whole-session mean,
+/// The daily resting HR is the lowest 5-min bin of the main night, all its parts together. A nap is no part of
+/// it (#2358); the definition stays the nadir rather than #2358's whole-session mean,
 /// which this fork records only as the `rhr_primary_session` shadow metric (docs/fork/decisions.md,
 /// 2026-09-28). Sessions are handed in through `providedSleep` without a resting HR of their own, so the
 /// engine derives each session's nadir itself.
@@ -28,13 +28,14 @@ final class AnalyticsEnginePrimaryRestingHRTests: XCTestCase {
     }
 
     /// Main night 20:00–04:00 at 60 bpm with one 10-min stretch at 50 (bin-aligned), then a 40-min
-    /// nap 05:00–05:40 at 44 bpm. Both end on `day`.
+    /// nap 13:00–13:40 at 44 bpm. Both end on `day`. (At 05:00, where it was, a sleep after an hour awake is a part of the
+    /// night, by the rule that its time asleep is summed with.)
     private func nightAndNap() -> (night: SleepSession, nap: SleepSession, hr: [HRSample]) {
         let dayStart = AnalyticsEngine.dayStartUtcSeconds(day)
         let nightStart = dayStart - 4 * 3600
         let nightEnd = nightStart + 8 * 3600
         let dipStart = nightStart + 300 * 60
-        let napStart = dayStart + 5 * 3600
+        let napStart = dayStart + 13 * 3600
         let napEnd = napStart + 40 * 60
         let samples = hr(nightStart, nightEnd, bpm: 60, dip: (dipStart, dipStart + 10 * 60, 50))
             + hr(napStart, napEnd, bpm: 44)

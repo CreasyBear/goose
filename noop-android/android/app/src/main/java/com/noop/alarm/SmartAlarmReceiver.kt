@@ -11,7 +11,9 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 import androidx.core.app.NotificationCompat
 import com.noop.R
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
+import com.noop.sample.NOT_IN_SAMPLE
+import com.noop.sample.inSample
 
 /** Posts the scheduled wake notification using the sound and DND settings of the phone wake channel. */
 class SmartAlarmReceiver : BroadcastReceiver() {
@@ -123,6 +125,7 @@ class SmartAlarmReceiver : BroadcastReceiver() {
         }
 
         internal fun soundStatus(context: Context): String {
+            if (inSample()) return NOT_IN_SAMPLE
             val manager = context.getSystemService(NotificationManager::class.java)
             val channel = wakeChannel(context)
             return when {

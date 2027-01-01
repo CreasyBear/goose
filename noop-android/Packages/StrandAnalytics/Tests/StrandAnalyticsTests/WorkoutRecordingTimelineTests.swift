@@ -1,4 +1,6 @@
 import XCTest
+import WhoopProtocol
+import WhoopStore
 @testable import StrandAnalytics
 
 final class WorkoutRecordingTimelineTests: XCTestCase {
@@ -174,5 +176,112 @@ final class WorkoutRecordingTimelineTests: XCTestCase {
                                            from: JSONSerialization.data(withJSONObject: json))
         XCTAssertNil(old.ascentM)
         XCTAssertEqual(old.splits.count, 1)
+    }
+
+    func testABeatWithoutKnownZonesIsInNone() {
+        var unknown = WorkoutRecordingTimeline()
+        unknown.recordHeartRate(150, at: 0)
+        unknown.recordHeartRate(150, at: 5)
+        XCTAssertEqual(unknown.readings.map(\.zone), [nil, nil])
+        XCTAssertTrue(unknown.zoneSeconds(at: 6).isEmpty)
+        XCTAssertEqual(unknown.currentZoneSeconds(at: 6), 0)
+        var known = WorkoutRecordingTimeline(zoneUpperBPM: [120, 140, 160, 180, 200])
+        known.recordHeartRate(210, at: 0)
+        XCTAssertEqual(known.readings.map(\.zone), [5], "above the highest limit is still the highest zone")
+    }
+
+    func testTheClockRestsOnTheWallAndAPauseGoesIntoNoTotal() throws {
+        let start = 1_785_000_000.0
+        var workout = WorkoutRecordingTimeline(zoneUpperBPM: [120, 140, 160, 180, 200])
+        workout.startUnixSeconds = start
+        workout.sport = "Running"
+        workout.take(pauses: [.init(startUnixSeconds: start + 600, endUnixSeconds: start + 900)],
+                     readings: stride(from: 0.0, to: 2400, by: 5).map { .init(at: start + $0, bpm: (600..<900).contains($0) ? 190 : 130) })
+        let once = workout
+        workout.take(pauses: once.pauses ?? [], readings: [.init(at: start + 700, bpm: 190), .init(at: start + 2395, bpm: 190)])
+        XCTAssertEqual(workout, once, "the same handed over again changes nothing")
+        XCTAssertEqual(workout.activeSeconds(atUnixSeconds: start + 700), 600)
+        XCTAssertEqual(workout.activeSeconds(atUnixSeconds: start + 2400), 2100)
+
+        let row = try XCTUnwrap(workout.workout(endingAt: start + 2400, body: .init(
+            profile: UserProfile(weightKg: 80, heightCm: 180, age: 40, sex: "male"), maxHR: 190, restingHR: 55)))
+        XCTAssertEqual(row.startTs, Int(start))
+        XCTAssertEqual(row.endTs, Int(start) + 2400)
+        XCTAssertEqual(row.durationS, 2100)
+        XCTAssertEqual(row.maxHr, 130, "the 190 of the pause is in no figure")
+        XCTAssertEqual(row.avgHr, 130)
+        var without = WorkoutRecordingTimeline(zoneUpperBPM: [120, 140, 160, 180, 200])
+        without.startUnixSeconds = start
+        without.sport = "Running"
+        without.take(pauses: [], readings: stride(from: 0.0, to: 2100, by: 5).map { .init(at: start + $0, bpm: 130) })
+        let plain = try XCTUnwrap(without.workout(endingAt: start + 2100, body: .init(
+            profile: UserProfile(weightKg: 80, heightCm: 180, age: 40, sex: "male"), maxHR: 190, restingHR: 55)))
+        XCTAssertNotNil(plain.strain)
+        XCTAssertEqual(row.strain, plain.strain)
+        XCTAssertEqual(row.energyKcal, plain.energyKcal)
+        XCTAssertEqual(row.zonesJSON, plain.zonesJSON)
+        let nobody = workout.workout(endingAt: start + 2400, body: .init(profile: nil, maxHR: nil, restingHR: nil))
+        XCTAssertNil(nobody?.strain)
+        XCTAssertNil(nobody?.energyKcal)
+    }
+
+    /// The live figure is the one Finish stores when it rests on heart rate. Without heart rate it is an estimate, says so,
+    /// and Finish stores neither energy nor strain.
+    func testEnergyWithoutHeartRateIsAnEstimateAndIsNotStored() throws {
+        let start = 1_785_000_000.0
+        let person = UserProfile(weightKg: 80, heightCm: 180, age: 40, sex: "male")
+        let body = WorkoutRecordingTimeline.Body(profile: person, maxHR: 190, restingHR: 55, peakMET: 11)
+        var worn = WorkoutRecordingTimeline()
+        worn.startUnixSeconds = start
+        worn.sport = "Cycling"
+        var bare = worn
+        worn.take(pauses: [], readings: stride(from: 0.0, through: 1800, by: 5).map { .init(at: start + $0, bpm: 140) })
+        let live = try XCTUnwrap(worn.energy(atUnixSeconds: start + 1800, body: body))
+        XCTAssertEqual(live.provenance, .heartRate)
+        XCTAssertFalse(live.withoutHeartRate)
+        let saved = try XCTUnwrap(worn.workout(endingAt: start + 1800, body: body))
+        XCTAssertEqual(saved.energyKcal, live.kcal)
+
+        let table = try XCTUnwrap(bare.energy(atUnixSeconds: start + 1800, body: body))
+        XCTAssertEqual(table.provenance, .metTable)
+        XCTAssertTrue(table.withoutHeartRate)
+        let unworn = try XCTUnwrap(bare.workout(endingAt: start + 1800, body: body))
+        XCTAssertEqual([unworn.energyKcal, unworn.strain, unworn.avgHr.map(Double.init)], [nil, nil, nil])
+        XCTAssertNil(bare.energy(atUnixSeconds: start + 1800, body: .init(profile: nil, maxHR: nil, restingHR: nil)),
+                     "no weight stands in for the wearer's")
+        bare.sport = "Running"
+        bare.recordDistance(5_000, atUnixSeconds: start + 1700)
+        XCTAssertEqual(bare.energy(atUnixSeconds: start + 1800, body: body)?.provenance, .pace)
+        XCTAssertNil(bare.workout(endingAt: start + 1800, body: body)?.energyKcal)
+    }
+
+    /// Two stray readings, or half of a ride, are no average, no peak, no zones and no energy.
+    func testAWorkoutNeedsHeartRateInSeventyPercentOfItsMinutes() throws {
+        let start = 1_785_000_000.0
+        let body = WorkoutRecordingTimeline.Body(profile: UserProfile(weightKg: 80, heightCm: 180, age: 40, sex: "male"), maxHR: 190,
+                                                 restingHR: 55, peakMET: 11)
+        func ride(readingsFor minutes: Double) throws -> WorkoutRow {
+            var ride = WorkoutRecordingTimeline(zoneUpperBPM: [100, 120, 140, 160, 190], zoneLowerBPM: [90, 100, 120, 140, 160])
+            ride.startUnixSeconds = start
+            ride.sport = "Cycling"
+            ride.take(pauses: [], readings: stride(from: 0.0, to: minutes * 60, by: 5).map { .init(at: start + $0, bpm: 140) })
+            return try XCTUnwrap(ride.workout(endingAt: start + 1800, body: body))
+        }
+        let half = try ride(readingsFor: 15), enough = try ride(readingsFor: 21)
+        XCTAssertEqual([half.avgHr, half.maxHr], [nil, nil])
+        XCTAssertNil(half.zonesJSON)
+        XCTAssertNil(half.energyKcal)
+        XCTAssertNotNil(half.strain, "strain has a rule of its own")
+        XCTAssertEqual([enough.avgHr, enough.maxHr], [140, 140])
+        XCTAssertNotNil(enough.zonesJSON)
+        XCTAssertNotNil(enough.energyKcal)
+    }
+
+    func testStoredReadingsLeaveThePauseOut() {
+        var workout = WorkoutRecordingTimeline()
+        workout.startUnixSeconds = 1000
+        workout.take(pauses: [.init(startUnixSeconds: 1100, endUnixSeconds: 1200)], readings: [])
+        let left = workout.leavingOutPauses([1000, 1099, 1100, 1150, 1200, 1210].map { HRSample(ts: $0, bpm: 100) })
+        XCTAssertEqual(left.map(\.ts), [1000, 1099, 1100, 1110])
     }
 }

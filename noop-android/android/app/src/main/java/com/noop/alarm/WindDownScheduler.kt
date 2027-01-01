@@ -9,14 +9,19 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.noop.NoopApplication
 import com.noop.R
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
+import com.noop.domain.GooseSessionClocks
+import com.noop.sample.inSample
+import java.security.MessageDigest
 import java.util.Calendar
+import java.util.UUID
 
 /**
  * The wind-down nudge (#207) — a gentle, NON-safety-critical evening local notification.
  *
- * Deliberately INEXACT: a missed wind-down nudge costs nothing, so we use a daily repeating inexact
+ * Deliberately INEXACT: a missed wind-down nudge costs nothing, so we use a single inexact
  * alarm (no exact-alarm permission needed) rather than the privileged primitive the wake alarm uses.
  * The nudge minute is derived from the user's earliest wake time via [WindDownStore.nudgeAt], the same
  * [WindDownPlan] formula the sleep planner shows.
@@ -31,54 +36,93 @@ object WindDownScheduler {
     const val CHANNEL_ID = "noop_wind_down"
     private const val NOTIF_ID = 4311
 
+    private data class Plan(
+        val need: Int, val tier: Int, val lead: Int, val wake: Int, val overrides: Map<Int, Int>,
+        val zone: String, val generation: Long,
+    ) {
+        fun fingerprint(): String {
+            val fields = listOf(need, tier, lead, wake, zone, generation) + (1..7).map { overrides[it] }
+            val bytes = MessageDigest.getInstance("SHA-256").digest(fields.joinToString("|").toByteArray())
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private fun capture(context: Context, wind: WindDownStore, wake: Int, overrides: Map<Int, Int>) = Plan(
+        wind.tonightMinutes, wind.tierPercent, wind.leadMinutes, wake, overrides.toSortedMap(),
+        GooseSessionClocks.current().zone.id, NoopApplication.writerAdmissionOrNull(context)?.currentGeneration() ?: 0L,
+    )
+
+    private fun currentPlan(context: Context, wind: WindDownStore): Plan {
+        val alarm = SmartAlarmStore.from(context)
+        return capture(context, wind, alarm.targetMinutes, alarm.targetOverrides)
+    }
+
     /**
      * Schedule (or reschedule) the daily nudge at the minute derived from [wakeMinutes]. Cancels any
      * prior schedule first so a settings change doesn't stack two nudges. No-op'd by the caller when
-     * the nudge is disabled (it calls [cancel] instead).
+     * the nudge is disabled (it calls [cancel] instead). The sample arms none: an alarm is the whole app's.
      */
+    @Synchronized
     fun schedule(
         context: Context,
         store: WindDownStore,
         wakeMinutes: Int,
         perDayWake: Map<Int, Int> = emptyMap(),
     ) {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        // Cancel BOTH shapes first. Switching between them changes how many alarms exist, so cancelling
-        // only the one about to be re-scheduled would strand the other's — seven weekly nudges left
-        // running after a switch back to daily, or a stale daily one firing beside the seven.
+        if (inSample()) return
+        val read = GooseSessionClocks.current().capture()
+        if (read.isSample) return
+        val plan = capture(context, store, wakeMinutes, perDayWake)
+        val revision = UUID.randomUUID().toString()
+        val alarm = context.getSystemService(AlarmManager::class.java)
+        // Resolve against the actual wake date, including the offset change that night.
+        val nudges = mutableMapOf<Int, Long>()
+        for (offset in 0L..9L) {
+            val day = read.civilDate.plusDays(offset)
+            val weekday = day.dayOfWeek.value % 7 + Calendar.SUNDAY
+            val pin = if (plan.overrides.isEmpty()) 0 else weekday
+            val minute = plan.overrides[weekday] ?: plan.wake
+            if (minute !in 0 until 1_440) continue
+            val wake = day.atTime(minute / 60, minute % 60).atZone(read.zone)
+            val bed = WindDownPlan.bedBy(wake, plan.need, plan.tier)
+            val at = WindDownPlan.reminder(bed, plan.lead).toInstant()
+            if (at > read.instant) nudges.putIfAbsent(pin, at.toEpochMilli())
+        }
+        if (inSample() || plan != capture(context, store, wakeMinutes, perDayWake)) return
         cancel(context)
+        if (!receipts(context).edit().putString("scheduled", revision).putString("plan", plan.fingerprint()).commit()) return
+        for ((pin, at) in nudges) {
+            if (inSample()) return
+            alarm.set(AlarmManager.RTC, at, nudgePendingIntent(context, pin, revision, at))
+        }
+    }
 
-        if (perDayWake.isEmpty()) {
-            val first = nextOccurrence(store.nudgeAt(wakeMinutes).first)
-            // Inexact, repeating, NOT wakeup — a wind-down reminder doesn't need to punch through Doze.
-            am.setInexactRepeating(
-                AlarmManager.RTC,
-                first.timeInMillis,
-                AlarmManager.INTERVAL_DAY,
-                nudgePendingIntent(context),
-            )
+    private fun receipts(context: Context) = context.getSharedPreferences("wind_down_delivery", Context.MODE_PRIVATE)
+
+    /** A callback consumes only this registration. Re-arming invalidates every old broadcast. */
+    @Synchronized
+    internal fun receive(context: Context, intent: Intent) {
+        if (inSample() || GooseSessionClocks.current().capture().isSample) return
+        val wind = WindDownStore.from(context)
+        if (!wind.enabled) return
+        val revision = intent.getStringExtra("revision")
+        val saved = receipts(context)
+        if (revision == null) {
+            // Upgrade from a repeating alarm without a receipt.
+            reschedule(context)
             return
         }
-
-        // #1858 (Apple parity): with per-day wake times set, fan out to seven weekday-pinned nudges each
-        // at that day's own time. Mirrors `WindDownNudge`'s #554 fan-out, which does exactly this with
-        // seven UNCalendarNotificationTriggers — the nudge exists to be an hour before YOUR wake, so on a
-        // day whose wake moved it has to move with it.
-        //
-        // A weekly repeat is a daily interval times seven; each day carries its own request code so the
-        // seven PendingIntents are distinct rather than overwriting one another.
-        for (weekday in 1..7) {
-            val wake = perDayWake[weekday] ?: wakeMinutes
-            // The nudge is pinned to the day it FIRES on, which is not always the day you wake on: an
-            // early wake pushes it back over midnight.
-            val (minute, dayShift) = store.nudgeAt(wake)
-            val first = nextWeeklyOccurrence(minute, shiftWeekday(weekday, dayShift))
-            am.setInexactRepeating(
-                AlarmManager.RTC,
-                first.timeInMillis,
-                AlarmManager.INTERVAL_DAY * 7,
-                nudgePendingIntent(context, weekday),
-            )
+        if (revision != saved.getString("scheduled", null)) return
+        val at = intent.getLongExtra("at", -1L)
+        val now = GooseSessionClocks.current().nowMs()
+        if (at <= 0 || at > now || !saved.edit().remove("scheduled").commit()) return
+        try {
+            val plan = currentPlan(context, wind)
+            if (saved.getString("plan", null) == plan.fingerprint() && now - at < maxOf(1, plan.lead) * 60_000L) {
+                fireNotification(context)
+            }
+        } finally {
+            reschedule(context)
         }
     }
 
@@ -87,6 +131,7 @@ object WindDownScheduler {
      * need, and after every fire, so a clocks-change night's wall-clock offset never outlives that night (R5-02 B1).
      */
     fun reschedule(context: Context) {
+        if (inSample()) return
         val wind = WindDownStore.from(context)
         if (!wind.enabled) return
         // #1858: the per-day overrides ride along, or seven weekday nudges collapse to one on the default wake time.
@@ -96,16 +141,25 @@ object WindDownScheduler {
 
     /** Cancel every shape the nudge can be scheduled in — the single daily one AND all seven weekday
      *  pins. Unconditional on purpose: the caller does not always know which shape is live, and a
-     *  cancel that misses one leaves a reminder firing at a time the user has already changed. */
+     *  cancel that misses one leaves a reminder firing at a time the user has already changed. Never from the
+     *  sample: what it would cancel is the user's own nudge. */
+    @Synchronized
     fun cancel(context: Context) {
+        if (inSample()) return
+        receipts(context).edit().remove("scheduled").remove("plan").commit()
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         am.cancel(nudgePendingIntent(context))
         for (weekday in 1..7) am.cancel(nudgePendingIntent(context, weekday))
     }
 
     /** Raise the low-key nudge notification. Called from [WindDownReceiver]. */
-    fun fireNotification(context: Context) {
+    internal fun fireNotification(context: Context) {
+        if (inSample() || !WindDownStore.from(context).enabled) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return
         ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) return
         runCatching {
             val open = PendingIntent.getActivity(
                 context, 0, appLaunchIntent(context),
@@ -115,22 +169,22 @@ object WindDownScheduler {
                 .setSmallIcon(R.drawable.ic_stat_goose)
                 .setColor(com.noop.notif.gooseNotifAccentColor(context))
                 .setContentTitle("Time to wind down")
-                .setContentText("A calm hour now helps you hit your wake time well-rested.")
+                .setContentText("Your planned bedtime is approaching.")
                 .setContentIntent(open)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .build()
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .notify(NOTIF_ID, n)
+            if (!inSample() && WindDownStore.from(context).enabled && manager.areNotificationsEnabled()) manager.notify(NOTIF_ID, n)
         }
     }
 
     /** [weekday] null = the single daily nudge; 1..7 = that weekday's own pin, on its own request code
      *  so the seven do not collide with each other or with the daily one. */
-    private fun nudgePendingIntent(context: Context, weekday: Int? = null): PendingIntent {
+    private fun nudgePendingIntent(context: Context, weekday: Int? = null, revision: String? = null, at: Long = 0): PendingIntent {
         val intent = Intent(context, WindDownReceiver::class.java).setAction(ACTION_NUDGE)
+            .putExtra("revision", revision).putExtra("at", at)
         return PendingIntent.getBroadcast(
             context, REQUEST_CODE + (weekday ?: 0), intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -188,14 +242,6 @@ object WindDownScheduler {
         return cal
     }
 
-    private fun nextOccurrence(minuteOfDay: Int): Calendar =
-        Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, minuteOfDay / 60)
-            set(Calendar.MINUTE, minuteOfDay % 60)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
-        }
 }
 
 /** Receives the wind-down nudge alarm, raises the reminder notification and re-arms the next one from the wall
@@ -203,7 +249,6 @@ object WindDownScheduler {
 class WindDownReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != WindDownScheduler.ACTION_NUDGE) return
-        WindDownScheduler.fireNotification(context)
-        runCatching { WindDownScheduler.reschedule(context) }
+        WindDownScheduler.receive(context, intent)
     }
 }

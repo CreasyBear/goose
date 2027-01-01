@@ -1,7 +1,8 @@
 package com.noop.ui.goose
 
+import com.noop.domain.TrendsRange
 
-import com.noop.ui.TrendsRange
+
 import com.noop.ui.sleep.HypnogramStage
 import com.noop.ui.sleep.resolveHypnogramStage
 import com.noop.ui.trends.GooseTrendsAggregator

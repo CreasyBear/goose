@@ -1,7 +1,5 @@
 package com.noop.ble
 
-import com.noop.data.HrRow
-import com.noop.analytics.NapDetector
 import com.noop.analytics.NapPrefs
 import com.noop.analytics.NapVerdict
 import com.noop.analytics.SedentaryDetector
@@ -9,9 +7,12 @@ import com.noop.analytics.StressOnsetDetector
 import com.noop.analytics.WorkoutDetector
 import com.noop.data.NapStore
 import com.noop.notif.InactivityNotifier
-import com.noop.ui.BiofeedbackPrefs
-import com.noop.ui.InactivityPrefs
-import com.noop.ui.StressNudgeCenter
+import com.noop.prefs.BiofeedbackPrefs
+import com.noop.prefs.InactivityPrefs
+import com.noop.domain.StressNudgeCenter
+import com.noop.core.runCatchingCancellable
+import com.noop.domain.GooseSessionClocks
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal class WhoopLiveEffectsState(private val a: WhoopClientAssembly) {
@@ -35,7 +36,7 @@ internal class WhoopLiveEffectsState(private val a: WhoopClientAssembly) {
  * A3: Wrist alerts off silences every strap buzz, and the one strap quiet time holds them all, stress nudges included.
  * Reads the same MASTER and QUIET prefs the move reminder's engine reads, through [InactivityPrefs.config].
  */
-internal fun strapBuzzAllowed(context: android.content.Context, nowSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+internal fun strapBuzzAllowed(context: android.content.Context, nowSec: Long = GooseSessionClocks.current().nowSec()): Boolean {
     val c = InactivityPrefs.config(context)
     if (!c.notificationsMasterOn) return false
     val minute = SedentaryDetector.localMinuteOfDay(nowSec, InactivityPrefs.tzOffsetSec(nowSec))
@@ -61,9 +62,9 @@ internal fun stressNudgeTargets(config: StressOnsetDetector.Config, strapAllowed
 internal fun WhoopClientAssembly.maybeBuzzInactivity() {
     // MASTER and the strap quiet hours are judged inside the engine (InactivityPrefs.config), by the bout's end time.
     if (!InactivityPrefs.enabled(context)) return
-    ioScope.launch {
+    ioScope.launch(GooseSessionClocks.element()) {
         try {
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowSec = GooseSessionClocks.current().nowSec()
             val from = nowSec - INACTIVITY_LOOKBACK_S
             val grav = repository.gravitySamplesForDevice(deviceId, from, nowSec)
             if (grav.isEmpty()) return@launch
@@ -78,6 +79,7 @@ internal fun WhoopClientAssembly.maybeBuzzInactivity() {
             )
             // Persist the advanced de-dup state every run (the engine always advances
             // lastProcessedGravityTs when a window arrived), so a replayed window can't re-buzz.
+            ensureActive()
             InactivityPrefs.saveState(context, decision.nextState)
 
             if (decision.shouldBuzz) {
@@ -88,6 +90,8 @@ internal fun WhoopClientAssembly.maybeBuzzInactivity() {
                 // show it on screen the way the Mac does). Self-gated on the wrist-alerts master.
                 InactivityNotifier.onNudged(context, mins)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             log("Inactivity: check failed (${t.message})")
         }
@@ -100,7 +104,7 @@ internal fun WhoopClientAssembly.maybeBuzzInactivity() {
  * buffer: a FRESH, non-metabolic HRV dip while still fires a single confirming buzz + a passive in-app
  * card via [StressNudgeCenter.present]. NEVER a push, NEVER a diagnosis — "stress" is an autonomic
  * proxy vs the user's OWN baseline. All gating + de-dup is in the engine; we only supply honest inputs
- * (the rolling R-R, the live HR, recent motion, the worn flag) and persist the engine's [nextState] so
+ * (the beats of the running stream, the live HR, recent motion, the worn flag) and persist the engine's [nextState] so
  * a replayed window can't re-fire. Master/sub toggles + quiet hours come from [BiofeedbackPrefs].
  *
  * See docs/superpowers/specs/2026-06-19-v5-haptic-biofeedback-design.md (L3).
@@ -110,20 +114,21 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
     // Cheap gate before any DB work: inert while the check-in is off. Auto nudge, Wrist alerts and the strap quiet
     // hours gate only the buzz (R5-02 B5); the Stress quiet hours are judged by the engine for both.
     if (!config.enabled) return
-    ioScope.launch {
+    ioScope.launch(GooseSessionClocks.element()) {
         try {
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowSec = GooseSessionClocks.current().nowSec()
             // Recent wrist-motion (g): the smoothed activity intensity over the freshly-arrived
             // gravity window, the same primitive SedentaryDetector reuses. Null when there's no
             // recent gravity — the engine then leans on the resting-HR band gate (spec Q3).
             val from = nowSec - INACTIVITY_LOOKBACK_S
-            val grav = runCatching { repository.gravitySamplesForDevice(deviceId, from, nowSec) }.getOrDefault(emptyList())
+            val grav = runCatchingCancellable { repository.gravitySamplesForDevice(deviceId, from, nowSec) }.getOrDefault(emptyList())
             val recentMotionG = WorkoutDetector.activitySeries(grav).lastOrNull()?.intensity
 
-            val live = projection._state.value
+            // Without a live heart rate there are no beats either, and the engine then answers that it has too little to say.
+            val heart = projection.liveHeart()
             val decision = StressOnsetDetector.evaluate(
-                rrBuffer = live.rrRecent,
-                currentHR = live.heartRate?.toDouble(),
+                rrBuffer = heart.beats.takeLast(StressOnsetDetector.FAST_WINDOW_BEATS),
+                currentHR = heart.bpm?.toDouble(),
                 recentMotionG = recentMotionG,
                 // We never offer the cue over a manual Breathe/L1/L2 session; the BLE layer doesn't
                 // track that, so leave it false — the in-app card is also suppressed by its own UI.
@@ -134,10 +139,11 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
                 tzOffsetSec = InactivityPrefs.tzOffsetSec(nowSec),
             )
             // Persist the advanced de-dup/EMA state every run so a replayed window can't re-fire.
+            ensureActive()
             BiofeedbackPrefs.saveStressState(context, decision.nextState)
 
             if (decision.shouldNudge) {
-                val targets = stressNudgeTargets(config, strapBuzzAllowed(context))
+                val targets = stressNudgeTargets(config, strapBuzzAllowed(context, nowSec))
                 if (targets.buzz) handler.post { buzz(decision.buzzLoops) }
                 if (targets.card) StressNudgeCenter.present(
                     fastRMSSD = decision.fastRMSSD,
@@ -145,6 +151,8 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
                 )
                 log("Stress check-in: nudged on a fresh non-metabolic HRV dip.")
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             log("Stress check-in: check failed (${t.message})")
         }
@@ -166,15 +174,15 @@ internal fun WhoopClientAssembly.maybeNudgeStress() {
  */
 internal fun WhoopClientAssembly.maybeDetectNaps() {
     if (!NapPrefs.enabled(context)) return   // cheap master gate before any DB work
-    ioScope.launch {
+    ioScope.launch(GooseSessionClocks.element()) {
         try {
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowSec = GooseSessionClocks.current().nowSec()
             // Look back over the freshly-offloaded daytime window (the same lookback the inactivity /
             // stress hooks read), so a brief afternoon nap that just landed gets judged.
             val from = nowSec - INACTIVITY_LOOKBACK_S
             // Honest resting band: the newest daily metric's resting HR, or null (the engine then
             // leans on motion alone at lower confidence — it never fabricates a band).
-            val restingHr = runCatching {
+            val restingHr = runCatchingCancellable {
                 repository.days(deviceId).mapNotNull { it.restingHr }.lastOrNull()
             }.getOrNull()
 
@@ -183,17 +191,9 @@ internal fun WhoopClientAssembly.maybeDetectNaps() {
             // "now" on the first read.
             val highWater = NapPrefs.highWaterOrSeed(context, nowSec)
 
-            // Android without Room: the shared core judges the window it stored (CoreNap); the Kotlin
-            // detector stays only for a build without the core.
             val config = NapPrefs.config(context)
-            val decision = com.noop.core.CoreNap.evaluate(deviceId, from, nowSec, restingHr, config) ?: run {
-                val grav = runCatching { repository.gravitySamplesForDevice(deviceId, from, nowSec) }
-                    .getOrDefault(emptyList())
-                if (grav.isEmpty()) return@launch
-                val hr = runCatching { repository.hrSamplesForDevice(deviceId, from, nowSec) }.getOrDefault(emptyList())
-                NapDetector.evaluate(gravity = grav, hr = hr.map { HrRow(it.ts, it.bpm) }, restingHr = restingHr,
-                                     config = config)
-            }
+            val decision = com.noop.core.CoreNap.evaluate(deviceId, from, nowSec, restingHr, config) ?: return@launch
+            ensureActive()
             if (decision.verdict == NapVerdict.NAP && decision.candidate != null &&
                 decision.candidate.end > highWater
             ) {
@@ -207,6 +207,8 @@ internal fun WhoopClientAssembly.maybeDetectNaps() {
                     log("Nap detection: queued a ~$mins-min nap for review.")
                 }
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             log("Nap detection: check failed (${t.message})")
         }

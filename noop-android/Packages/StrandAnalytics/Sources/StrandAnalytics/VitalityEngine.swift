@@ -16,7 +16,7 @@ import Foundation
 // Per-factor hazard ratios are taken from large cohorts / meta-analyses (UK Biobank, FRIEND, pooled
 // step- and activity-mortality meta-analyses, sleep-regularity and HRV cohorts). They are deliberately
 // CONSERVATIVE and the model is clamped, because this is a wellness estimate, not a diagnosis.
-public enum VitalityEngine {
+package enum VitalityEngine {
 
     // Gompertz: mortality-rate doubling time ≈ 8 years → ln(hazard) per year of age = ln(2)/8.
     static let lnHazardPerYear = 0.6931471805599453 / 8.0   // ≈ 0.0866
@@ -28,17 +28,17 @@ public enum VitalityEngine {
     static let vitalityPerYear = 2.5   // each year younger than your age = +2.5 Vitality points
 
     /// The wearable inputs Vitality reads. All optional — the score uses whatever is present (≥ minFactors).
-    public struct Inputs: Equatable, Sendable {
-        public var chronoAge: Double
-        public var restingHR: Double?          // bpm
-        public var vo2max: Double?             // ml/kg/min (e.g. from FitnessAgeEngine)
-        public var expectedVO2max: Double?     // age/sex-expected ml/kg/min (the reference for vo2max)
-        public var sleepHours: Double?         // mean nightly sleep
-        public var sleepConsistency: Double?   // 0–1 regularity (1 = perfectly regular)
-        public var rmssd: Double?              // ms, nocturnal HRV
-        public var rmssdNorm: Double?          // age/sex-normative RMSSD (the reference)
-        public var steps: Double?              // mean daily steps
-        public init(chronoAge: Double, restingHR: Double? = nil, vo2max: Double? = nil,
+    package struct Inputs: Equatable, Sendable {
+        var chronoAge: Double
+        package var restingHR: Double?          // bpm
+        package var vo2max: Double?             // ml/kg/min (e.g. from FitnessAgeEngine)
+        var expectedVO2max: Double?     // age/sex-expected ml/kg/min (the reference for vo2max)
+        package var sleepHours: Double?         // mean nightly sleep
+        package var sleepConsistency: Double?   // 0–1 regularity (1 = perfectly regular)
+        package var rmssd: Double?              // ms, nocturnal HRV
+        package var rmssdNorm: Double?          // age/sex-normative RMSSD (the reference)
+        package var steps: Double?              // mean daily steps
+        package init(chronoAge: Double, restingHR: Double? = nil, vo2max: Double? = nil,
                     expectedVO2max: Double? = nil, sleepHours: Double? = nil,
                     sleepConsistency: Double? = nil, rmssd: Double? = nil,
                     rmssdNorm: Double? = nil, steps: Double? = nil) {
@@ -51,24 +51,24 @@ public enum VitalityEngine {
 
     /// One factor's contribution: its label and signed log-hazard vs the population reference
     /// (positive = ages you, negative = protective).
-    public struct Contribution: Equatable, Sendable {
-        public let key: String
-        public let label: String
-        public let lnHazard: Double
-        public init(key: String, label: String, lnHazard: Double) {
+    package struct Contribution: Equatable, Sendable {
+        package let key: String
+        package let label: String
+        let lnHazard: Double
+        package init(key: String, label: String, lnHazard: Double) {
             self.key = key; self.label = label; self.lnHazard = lnHazard
         }
     }
 
-    public struct Result: Equatable, Sendable {
-        public let vitality: Double        // 0–100 (50 = typical for your age)
-        public let bodyAge: Double         // years, clamped
-        public let chronoAge: Double
-        public let deltaYears: Double      // chronoAge − bodyAge (positive = younger than your age)
-        public let bandYears: Double
-        public let contributions: [Contribution]   // for the "what's driving this" breakdown
-        public let factorsUsed: Int
-        public init(vitality: Double, bodyAge: Double, chronoAge: Double, deltaYears: Double,
+    package struct Result: Equatable, Sendable {
+        package let vitality: Double        // 0–100 (50 = typical for your age)
+        package let bodyAge: Double         // years, clamped
+        let chronoAge: Double
+        package let deltaYears: Double      // chronoAge − bodyAge (positive = younger than your age)
+        let bandYears: Double
+        package let contributions: [Contribution]   // for the "what's driving this" breakdown
+        let factorsUsed: Int
+        package init(vitality: Double, bodyAge: Double, chronoAge: Double, deltaYears: Double,
                     bandYears: Double, contributions: [Contribution], factorsUsed: Int) {
             self.vitality = vitality; self.bodyAge = bodyAge; self.chronoAge = chronoAge
             self.deltaYears = deltaYears; self.bandYears = bandYears
@@ -77,15 +77,15 @@ public enum VitalityEngine {
     }
 
     /// Minimum distinct factors before we'll show a number (honesty gate).
-    public static let minFactors = 3
-    public static let bandYears = 5.0
+    static let minFactors = 3
+    static let bandYears = 5.0
 
     private static func clamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { min(hi, max(lo, v)) }
 
     /// Nocturnal RMSSD ~50th-percentile by age (ms), piecewise-linear between decade anchors (the WHOOP-
     /// window norms banked in the spec — never mixed with daytime clinical norms). The reference for the
     /// HRV factor: a person at the age norm contributes 0.
-    public static func rmssdNorm(forAge age: Double) -> Double {
+    package static func rmssdNorm(forAge age: Double) -> Double {
         let anchors: [(Double, Double)] = [(20, 47), (30, 40), (40, 33), (50, 29), (60, 25), (70, 22), (80, 20)]
         if age <= anchors[0].0 { return anchors[0].1 }
         if age >= anchors[anchors.count - 1].0 { return anchors[anchors.count - 1].1 }
@@ -99,7 +99,7 @@ public enum VitalityEngine {
     /// Sleep regularity (0–1) from a window of nightly sleep durations (hours): 1 − coefficient of
     /// variation, clamped. A rough but honest on-device proxy for the Sleep Regularity Index when we only
     /// have durations, not full timing. Fewer than 3 nights → nil (not enough to judge).
-    public static func sleepConsistency(nightlyHours: [Double]) -> Double? {
+    package static func sleepConsistency(nightlyHours: [Double]) -> Double? {
         let xs = nightlyHours.filter { $0 > 0 }
         guard xs.count >= 3 else { return nil }
         let mean = xs.reduce(0, +) / Double(xs.count)
@@ -117,7 +117,7 @@ public enum VitalityEngine {
     ///   • Sleep regularity: most-regular vs least ≈ HR 0.70 (UK Biobank SRI). ref 0.75 of the 0–1 range.
     ///   • HRV (RMSSD): ~16% per relative SD below the age norm (lower HRV = higher hazard).
     ///   • Steps: ~12% per 1,000 steps/day up to ~7k, diminishing to ~11k (pooled step-mortality meta).
-    public static func contributions(_ inputs: Inputs) -> [Contribution] {
+    static func contributions(_ inputs: Inputs) -> [Contribution] {
         var out: [Contribution] = []
         if let rhr = inputs.restingHR {
             out.append(Contribution(key: "rhr", label: "Resting heart rate",
@@ -151,7 +151,7 @@ public enum VitalityEngine {
     }
 
     /// Full Vitality + Body Age. Returns nil until at least `minFactors` inputs are present.
-    public static func compute(_ inputs: Inputs) -> Result? {
+    package static func compute(_ inputs: Inputs) -> Result? {
         guard inputs.chronoAge > 0 else { return nil }
         let contribs = contributions(inputs)
         guard contribs.count >= minFactors else { return nil }

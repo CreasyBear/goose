@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,19 +14,18 @@ import androidx.compose.ui.Modifier
 import com.noop.biohack.PkActiveCompoundWindowItem
 import com.noop.biohack.PkActiveWindowSnapshot
 import com.noop.biohack.PkDayContextTag
-import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
 import com.noop.biohack.PkPreSleepContextSnapshot
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkEthanolModel
+import com.noop.ui.designsystem.Action
+import com.noop.ui.designsystem.CoreText
 import com.noop.ui.designsystem.GooseCompoundColors
-import com.noop.ui.designsystem.GooseEmptyState
-import com.noop.ui.designsystem.GooseKeyValueRow
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
+import com.noop.ui.designsystem.GooseCoreNavRow
 import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseState
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.StateSpec
 import com.noop.ui.glossary.GooseGlossary
 import com.noop.ui.designsystem.WeekEntryPage
 import java.time.Instant
@@ -35,17 +33,29 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.noop.ui.designsystem.GoosePill
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.PillSpec
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
+import com.noop.biohack.format.GooseFormatter
 
 internal fun formatActiveItemAnchoredRange(item: PkActiveCompoundWindowItem, anchorLabel: String): String = when {
-    item.isEthanol -> if (item.startHigh >= 0.005) "${formatBacRange2Dec(item.startLow, item.startNominal, item.startHigh)} $anchorLabel" else "Cleared $anchorLabel"
+    // The level by the one rule at every level (it read `Cleared <anchor>` under the clear threshold).
+    item.isEthanol -> "${formatBacRange2Dec(item.startLow, item.startNominal, item.startHigh)} $anchorLabel"
     item.isPhaseEnvelope -> {
         val lo = (item.startLow * 100.0).roundToInt().coerceIn(0, 100)
         val hi = (item.startHigh * 100.0).roundToInt().coerceIn(0, 100)
         if (lo == hi) "$hi% phase $anchorLabel" else "$lo–$hi% phase $anchorLabel"
     }
-    !item.isKinetic -> "${DoseQuantity(item.primaryDoseAmount, item.primaryDoseUnit).formatCompact()} logged"
+    !item.isKinetic -> "${GooseFormatter.amount(item.primaryDoseAmount, item.primaryDoseUnit).text} logged"
     item.displayUnit != null -> "${formatRangeForUnit(item.startLow, item.startNominal, item.startHigh, item.displayUnit, item.isRibbonCollapsed)} $anchorLabel"
-    else -> "${formatTrimmedPlotNumber(item.startNominal)} ${item.unitLabel} $anchorLabel"
+    else -> "${com.noop.ui.journal.JournalFormat.level(item.startNominal)} ${item.unitLabel} $anchorLabel"
 }
 
 internal fun workoutPanelRequiresEthanolDisclaimer(snapshot: PkActiveWindowSnapshot): Boolean =
@@ -61,18 +71,21 @@ internal fun WorkoutSubstancesBlock(
     onLogDose: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = GooseTheme.tokens
+    val colors = GooseTheme.colors
     val dates = BindModelClock()
-    GooseSection(title = "Active during session", trailingDoor = "${GooseGlossary.ON_BOARD} ›", onTrailingClick = onOpenBodyLoadPk, modifier = modifier) {
+    GooseSurface(Tier.Slab, Wash.None, false, (modifier).fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        val tr = "${GooseGlossary.ON_BOARD} ›"; val tc = onOpenBodyLoadPk; if (!("Active during session").isNullOrBlank() || !tr.isNullOrBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4), Arrangement.SpaceBetween, Alignment.CenterVertically) { CoreText(("Active during session").orEmpty(), role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.weight(1f)); if (!tr.isNullOrBlank()) if (tc != null) GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("section_trailing", tr)))) { tc() } else CoreText(tr, role = GooseType.Caption, color = GooseTheme.colors.coreMeta) }
         if (snapshot.activeCompounds.isEmpty()) {
-            GooseEmptyState(
-                title = "No active compounds estimated during this session",
-                actionLabel = if (onLogDose != null) "Log dose" else null,
-                onAction = onLogDose,
-            )
-            return@GooseSection
+            GooseState(
+                StateSpec(
+                    kind = StateSpec.Kind.Empty,
+                    message = "No active compounds estimated during this session",
+                    action = if (onLogDose != null) Action("log_dose", "Log dose") else null,
+                ),
+            ) { if (onLogDose != null) onLogDose() }
+            return@Column
         }
-        snapshot.activeCompounds.forEachIndexed { idx, item ->
+        snapshot.activeCompounds.forEach { item ->
             val displayName = formatConsumerCompoundName(item.compoundId, item.compoundName)
             val targetEpochDay = if (item.primaryDoseTakenAtEpochSec > 0L) {
                 Instant.ofEpochSecond(item.primaryDoseTakenAtEpochSec).atZone(zone).toLocalDate().toEpochDay()
@@ -87,21 +100,20 @@ internal fun WorkoutSubstancesBlock(
                 item.isPhaseEnvelope -> "CC0 phase"
                 else -> null
             }
-            GooseKeyValueRow(
-                key = keyText,
-                value = formatActiveItemAnchoredRange(item, "at start"),
-                valueColor = if (item.isEthanol) tokens.signalWarning else tokens.contentPrimary,
-                delta = deltaText,
-                showChevron = true,
-                showRule = idx < snapshot.activeCompounds.lastIndex,
+            val anchored = formatActiveItemAnchoredRange(item, "at start")
+            GooseCoreNavRow(
+                title = keyText,
+                subtitle = deltaText,
+                valueText = anchored,
+                chevron = true,
                 onClick = { onOpenDoseDetail(item.primaryDoseId, targetEpochDay) },
             )
         }
         if (workoutPanelRequiresEthanolDisclaimer(snapshot)) {
             Spacer(Modifier.height(GooseSpacing.S8))
-            Text(PkEthanolModel.EPISTEMIC_DISCLAIMER, style = GooseType.Caption.copy(color = tokens.signalWarning))
+            CoreText(PkEthanolModel.EPISTEMIC_DISCLAIMER, size = 12, color = colors.signalWarning, modifier = Modifier.fillMaxWidth())
         }
-    }
+    }}
 }
 
 internal fun formatOvernightPkSummaryAtEpoch(snapshot: PkPreSleepContextSnapshot?, epochSec: Long): String? {
@@ -157,51 +169,49 @@ internal fun SleepOvernightSummary(
     onOpenBodyLoadPk: () -> Unit,
 ) {
     if (!snapshot.hasOvernightContent) return
-    val tokens = GooseTheme.tokens
     val dates = BindModelClock()
     val onset = dates.time(snapshot.nightStartEpochSec, zone)
     Column(Modifier.fillMaxWidth()) {
         snapshot.bedtimeLoad.forEach { item ->
-            val qty = DoseQuantity(item.primaryDoseAmount, item.primaryDoseUnit).formatCompact()
+            val qty = GooseFormatter.amount(item.primaryDoseAmount, item.primaryDoseUnit).text
             val fast = snapshot.ethanolClearedFastEpochSec
             val slow = snapshot.ethanolClearedSlowEpochSec
             val doseDay = Instant.ofEpochSecond(item.primaryDoseTakenAtEpochSec).atZone(zone).toLocalDate()
             val primaryHm = dates.time(item.primaryDoseTakenAtEpochSec, zone)
-            GooseRecordRow(
+            GooseCoreNavRow(
                 title = formatConsumerCompoundName(item.compoundId, item.compoundName),
                 subtitle = "$primaryHm ($qty)" +
                     if (item.isEthanol && fast != null && slow != null) "\nClear between ${dates.time(fast, zone)} and ${dates.time(slow, zone)}" else "",
-                subtitleMaxLines = 2,
-                trailingText = if (item.isEthanol && item.startHigh in 0.005..0.02) "Trace at $onset" else formatActiveItemAnchoredRange(item, "at $onset"),
-                trailingColor = tokens.contentPrimary,
-                leadingDotColor = GooseCompoundColors.forCompound(item.compoundId, tokens),
+                valueText = if (item.isEthanol && item.startHigh in 0.005..0.02) "Trace at $onset" else formatActiveItemAnchoredRange(item, "at $onset"),
+                leadingDotColor = GooseCompoundColors.forCompound(item.compoundId),
+                chevron = true,
                 onClick = { onOpenDoseDetail(item.primaryDoseId, doseDay.toEpochDay()) },
             )
         }
         snapshot.nightDoses.forEach { dose ->
             val nightHm = dates.time(dose.takenAtEpochSec, zone)
-            GooseRecordRow(
+            GooseCoreNavRow(
                 title = formatConsumerCompoundName(dose.compoundId, dose.compoundName),
-                subtitle = "$nightHm (${DoseQuantity(dose.doseAmount, dose.doseUnit).formatCompact()})",
-                trailingText = "Taken during the night",
+                subtitle = "$nightHm (${GooseFormatter.amount(dose.doseAmount, dose.doseUnit).text})",
+                valueText = "Taken during the night",
+                chevron = true,
                 onClick = { onOpenDoseDetail(dose.id, Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone).toLocalDate().toEpochDay()) },
             )
         }
         snapshot.lastMealEpochSec?.let { mealAt ->
-            GooseKeyValueRow(
-                key = "Last meal",
-                value = dates.time(mealAt, zone) + (snapshot.lastMealToBedMinutes?.let { " · ${formatMealGapDuration(it)} before bed" } ?: ""),
-                valueColor = if (snapshot.isLateMeal) tokens.signalWarning else tokens.contentPrimary,
+            GooseCoreNavRow(
+                title = "Last meal",
+                valueText = dates.time(mealAt, zone) + (snapshot.lastMealToBedMinutes?.let { " · ${formatMealGapDuration(it)} before bed" } ?: ""),
             )
         }
         if (snapshot.contextTags.isNotEmpty()) {
-            GooseKeyValueRow(
-                key = "Day",
-                value = snapshot.contextTags.sorted().joinToString(", ") { PkDayContextTag.displayLabel(it).lowercase(Locale.US) }.replaceFirstChar { it.titlecase(Locale.US) },
+            GooseCoreNavRow(
+                title = "Day",
+                valueText = snapshot.contextTags.sorted().joinToString(", ") { PkDayContextTag.displayLabel(it).lowercase(Locale.US) }.replaceFirstChar { it.titlecase(Locale.US) },
             )
         }
         if (snapshot.bedtimeLoad.isNotEmpty() || snapshot.nightDoses.isNotEmpty()) {
-            GooseRecordRow(title = "Evening ${GooseGlossary.ON_BOARD.lowercase(Locale.US)}", onClick = onOpenBodyLoadPk)
+            GooseCoreNavRow(title = "Evening ${GooseGlossary.ON_BOARD.lowercase(Locale.US)}", chevron = true, onClick = onOpenBodyLoadPk)
         }
     }
 }
@@ -214,48 +224,49 @@ internal fun RecoveryLastNightBlock(
     onOpenPriorEveningPk: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = GooseTheme.tokens
+    val colors = GooseTheme.colors
     val dates = BindModelClock()
     val sleepStartHm = remember(snapshot.nightStartEpochSec, zone, dates) { dates.time(snapshot.nightStartEpochSec, zone) }
+    // With no recorded night the doses are read at the planned bedtime, and the page says that is what the time is.
+    val anchorWords = if (snapshot.nightRecorded) "At sleep onset · $sleepStartHm" else "No night recorded · at planned bedtime $sleepStartHm"
     var open by rememberSaveable(snapshot.priorEveningDay) { mutableStateOf(false) }
 
     if (!snapshot.hasLoggedContext()) {
         if (snapshot.contextTags.isEmpty() && snapshot.rhrNadirOffsetHours == null) return
-        GooseSection(title = "Overnight context", modifier = modifier) {
+        GooseSurface(Tier.Slab, Wash.None, false, (modifier).fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+            CoreText("Overnight context", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4))
             if (snapshot.contextTags.isNotEmpty()) {
-                Text(snapshot.contextTags.sorted().joinToString(" · ", transform = PkDayContextTag::displayLabel), style = GooseType.Caption.copy(color = tokens.contentSecondary))
+                CoreText(snapshot.contextTags.sorted().joinToString(" · ", transform = PkDayContextTag::displayLabel), size = 12, color = colors.contentSecondary)
             }
             snapshot.rhrNadirOffsetHours?.let { offsetH ->
                 val lowestEpoch = snapshot.nightStartEpochSec + (offsetH * 3_600.0).toLong()
-                GooseKeyValueRow(
-                    key = "Lowest RHR offset",
-                    value = "+${String.format(Locale.US, "%.1f", offsetH)}h (${dates.time(lowestEpoch, zone)})",
-                    valueColor = if (offsetH >= 4.5) tokens.signalWarning else tokens.contentPrimary,
-                    showRule = false,
+                GooseCoreNavRow(
+                    title = "Lowest RHR offset",
+                    valueText = "+${String.format(Locale.US, "%.1f", offsetH)}h (${dates.time(lowestEpoch, zone)})",
                 )
             }
-        }
+        }}
         return
     }
 
     val names = (snapshot.bedtimeLoad.map { formatConsumerCompoundName(it.compoundId, it.compoundName) } + snapshot.weeklyDepots.map { formatConsumerCompoundName(it.compoundId, it.compoundName) }).distinct()
     Column(modifier.fillMaxWidth()) {
-        GooseRecordRow(
-            title = "Last night’s ${GooseGlossary.ON_BOARD.lowercase(Locale.US)}",
+        GooseCoreNavRow(
+            title = "${if (snapshot.nightRecorded) "Last night’s" else "Last evening’s"} ${GooseGlossary.ON_BOARD.lowercase(Locale.US)}",
             subtitle = names.joinToString(" · ").ifBlank { dates.weekdayDayMonth(snapshot.priorEveningDay) },
-            showChevron = false,
-            expanded = open,
+            valueText = if (open) "Hide" else "Show",
             onClick = { open = !open },
         )
         if (open) {
-            GooseSection(title = "At sleep onset · $sleepStartHm", trailingDoor = "Prior evening ›", onTrailingClick = onOpenPriorEveningPk) {
+            GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+                val tr = "Prior evening ›"; val tc = onOpenPriorEveningPk; if (!(anchorWords).isNullOrBlank() || !tr.isNullOrBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4), Arrangement.SpaceBetween, Alignment.CenterVertically) { CoreText((anchorWords).orEmpty(), role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.weight(1f)); if (!tr.isNullOrBlank()) if (tc != null) GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("section_trailing", tr)))) { tc() } else CoreText(tr, role = GooseType.Caption, color = GooseTheme.colors.coreMeta) }
                 if (snapshot.contextTags.isNotEmpty()) {
-                    Text(snapshot.contextTags.sorted().joinToString(" · ", transform = PkDayContextTag::displayLabel), style = GooseType.Caption.copy(color = tokens.contentSecondary))
+                    CoreText(snapshot.contextTags.sorted().joinToString(" · ", transform = PkDayContextTag::displayLabel), size = 12, color = colors.contentSecondary)
                 }
                 val weeklyIds = snapshot.weeklyDepots.map { it.compoundId }.toSet()
                 snapshot.bedtimeLoad.filter { it.compoundId !in weeklyIds }.forEach { item ->
                     val displayName = formatConsumerCompoundName(item.compoundId, item.compoundName)
-                    val qty = DoseQuantity(item.primaryDoseAmount, item.primaryDoseUnit).formatCompact()
+                    val qty = GooseFormatter.amount(item.primaryDoseAmount, item.primaryDoseUnit).text
                     val doseDay = Instant.ofEpochSecond(item.primaryDoseTakenAtEpochSec).atZone(zone).toLocalDate()
                     val fast = snapshot.ethanolClearedFastEpochSec
                     val slow = snapshot.ethanolClearedSlowEpochSec ?: snapshot.ethanolClearedNominalEpochSec
@@ -265,84 +276,47 @@ internal fun RecoveryLastNightBlock(
                         else -> null
                     }
                     val primaryHm = dates.time(item.primaryDoseTakenAtEpochSec, zone)
-                    GooseRecordRow(
+                    GooseCoreNavRow(
                         title = "$displayName · $primaryHm ($qty)",
                         subtitle = meta,
-                        leadingDotColor = GooseCompoundColors.forCompound(item.compoundId, tokens),
-                        trailingText = formatActiveItemAnchoredRange(item, "at $sleepStartHm"),
-                        trailingColor = if (item.isEthanol) tokens.signalWarning else tokens.contentPrimary,
+                        leadingDotColor = GooseCompoundColors.forCompound(item.compoundId),
+                        valueText = formatActiveItemAnchoredRange(item, "at $sleepStartHm"),
+                        chevron = true,
                         onClick = { onOpenDoseDetail(item.primaryDoseId, doseDay.toEpochDay()) },
                     )
                 }
                 snapshot.weeklyDepots.forEach { depot ->
                     val displayName = formatConsumerCompoundName(depot.compoundId, depot.compoundName)
-                    val qty = DoseQuantity(depot.lastDoseAmount, depot.lastDoseUnit).formatCompact()
-                    GooseKeyValueRow(
-                        key = "$displayName · $qty",
-                        value = "Day ${depot.postDoseDay} post-dose",
-                        delta = if (depot.isPeakWindow) "Peak window" else "Active",
-                        showChevron = true,
+                    val qty = GooseFormatter.amount(depot.lastDoseAmount, depot.lastDoseUnit).text
+                    GooseCoreNavRow(
+                        title = "$displayName · $qty",
+                        subtitle = if (depot.isPeakWindow) "Peak window" else "Active",
+                        valueText = "Day ${depot.postDoseDay} post-dose",
+                        chevron = true,
                         onClick = { onOpenDoseDetail(depot.primaryDoseId, snapshot.priorEveningDay.toEpochDay()) },
                     )
                 }
                 val mealGapMin = snapshot.lastMealToBedMinutes
                 val mealEpoch = snapshot.lastMealEpochSec
                 if (mealGapMin != null && mealEpoch != null) {
-                    GooseKeyValueRow(
-                        key = "Last meal to bed",
-                        value = "${formatMealGapDuration(mealGapMin)} (${dates.time(mealEpoch, zone)} → $sleepStartHm)",
-                        valueColor = if (snapshot.isLateMeal) tokens.signalWarning else tokens.contentPrimary,
-                        showRule = snapshot.rhrNadirOffsetHours != null,
+                    GooseCoreNavRow(
+                        title = "Last meal to bed",
+                        valueText = "${formatMealGapDuration(mealGapMin)} (${dates.time(mealEpoch, zone)} → $sleepStartHm)",
                     )
                 }
                 snapshot.rhrNadirOffsetHours?.let { offsetH ->
                     val lowestEpoch = snapshot.nightStartEpochSec + (offsetH * 3_600.0).toLong()
-                    GooseKeyValueRow(
-                        key = "Lowest RHR offset",
-                        value = "+${String.format(Locale.US, "%.1f", offsetH)}h (${dates.time(lowestEpoch, zone)})",
-                        valueColor = if (offsetH >= 4.5) tokens.signalWarning else tokens.contentPrimary,
-                        showRule = false,
+                    GooseCoreNavRow(
+                        title = "Lowest RHR offset",
+                        valueText = "+${String.format(Locale.US, "%.1f", offsetH)}h (${dates.time(lowestEpoch, zone)})",
                     )
                 }
                 snapshot.ethanolDisclaimer?.takeIf { it.isNotBlank() }?.let {
                     Spacer(Modifier.height(GooseSpacing.S8))
-                    Text(it, style = GooseType.Caption.copy(color = tokens.signalWarning))
+                    CoreText(it, size = 12, color = colors.signalWarning)
                 }
-            }
+            }}
         }
-    }
-}
-
-@Composable
-internal fun TrendsStepMarkersBlock(
-    snapshot: PkMultiWeekStepMarkersSnapshot,
-    onOpenTrendsOverlay: () -> Unit,
-    selectedDayIso: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = GooseTheme.tokens
-    val selectedTags = selectedDayIso?.let { snapshot.dayContextTagsByIso[it] }.orEmpty()
-    GooseSection(title = "Dose step markers · ${snapshot.windowDays}d", trailingDoor = "30–90d overlay ›", onTrailingClick = onOpenTrendsOverlay, modifier = modifier) {
-        if (snapshot.markers.isEmpty()) {
-            Text("No titration steps recorded in this ${snapshot.windowDays}d window.", style = GooseType.Caption.copy(color = tokens.contentSecondary))
-        } else {
-            snapshot.markers.takeLast(4).forEach { marker ->
-                val dotColor = if (marker.isWarning) tokens.signalWarning else tokens.signalLabActive
-                GooseRecordRow(
-                    title = "${formatDayShort(marker.dayIso)} · ${marker.detailLabel}",
-                    leadingDotColor = dotColor,
-                    trailingText = marker.shortLabel,
-                    trailingColor = dotColor,
-                    showChevron = false,
-                )
-            }
-        }
-        selectedDayIso?.let { dayIso ->
-            snapshot.activeRegimenSummaryByDayIso[dayIso]?.takeIf { it.isNotBlank() }?.let { regimen ->
-                Text("${formatDayShort(dayIso)} · $regimen", style = GooseType.Caption.copy(color = tokens.contentPrimary))
-            }
-        }
-        if (selectedTags.isNotEmpty()) DayContextTagsLine(tags = selectedTags, prefixLabel = "Also that day")
     }
 }
 
@@ -356,13 +330,14 @@ internal fun StrainSubstancesBlock(
     carryover: String? = null,
 ) {
     if (rows.isEmpty() && carryover == null) return
-    GooseSection(title = GooseGlossary.DOSES, trailingDoor = "${GooseGlossary.ON_BOARD} ›", onTrailingClick = onOpenBodyLoadPk, modifier = modifier) {
+    GooseSurface(Tier.Slab, Wash.None, false, (modifier).fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        val tr = "${GooseGlossary.ON_BOARD} ›"; val tc = onOpenBodyLoadPk; if (!(GooseGlossary.DOSES).isNullOrBlank() || !tr.isNullOrBlank()) Row(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4), Arrangement.SpaceBetween, Alignment.CenterVertically) { CoreText((GooseGlossary.DOSES).orEmpty(), role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.weight(1f)); if (!tr.isNullOrBlank()) if (tc != null) GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("section_trailing", tr)))) { tc() } else CoreText(tr, role = GooseType.Caption, color = GooseTheme.colors.coreMeta) }
         if (rows.isEmpty()) {
-            GooseRecordRow(title = "Active carryover", subtitle = carryover, onClick = onOpenBodyLoadPk)
-            return@GooseSection
+            GooseCoreNavRow(title = "Active carryover", subtitle = carryover, chevron = true, onClick = onOpenBodyLoadPk)
+            return@Column
         }
         WeekEntryPage(rows, epochDay, GooseGlossary.DOSES).forEach { row ->
             DoseActivityItem(model = row, onClick = { onOpenDoseDetail(row.doseId, epochDay) })
         }
-    }
+    }}
 }

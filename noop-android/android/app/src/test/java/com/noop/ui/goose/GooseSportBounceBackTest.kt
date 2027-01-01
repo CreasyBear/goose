@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.analytics.BaselineKind
+import com.noop.analytics.BounceBackTier
+import com.noop.analytics.DailyRecoverySample
+import com.noop.analytics.SessionBounceBackVerdict
+import com.noop.analytics.GooseSportBounceBackCalculator
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
 import com.noop.analytics.ActivityCostEngine

@@ -1,0 +1,26 @@
+{
+  "compoundId": "caffeine",
+  "startEpochSec": 1772827500,
+  "horizonSec": 43200,
+  "bedtimeEpochSec": 1772895600,
+  "displayUnit": "MG",
+  "isKinetic": true,
+  "baseline": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "projected": [
+    0.0,
+    90.07114,
+    78.90992
+  ],
+  "bedtimeFraction": 0.6666666666666666,
+  "bedtimeBaselineDisplay": 0.0,
+  "bedtimeTotalDisplay": 37.04746,
+  "bedtimeDeltaDisplay": 37.04746,
+  "bedtimeTotalCanonicalMg": 37.04746,
+  "peakCanonical": 90.07114,
+  "displayUnitLabel": "mg",
+  "clearBelowEpochSec": 1772847735
+}

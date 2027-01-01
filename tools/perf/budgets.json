@@ -50,5 +50,7 @@
   "sampling": {
     "warmup_runs": 1,
     "measured_samples": 7
-  }
+  },
+  "goose_snapshot_p95_ms": 2.0,
+  "today_snapshot_max_bytes": 98304
 }

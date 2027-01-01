@@ -782,7 +782,6 @@
     <string name="l10n_test_centre_screen_clear_scheduled_exports_36e93dd0">¿Borrar exportaciones programadas?</string>
     <string name="l10n_test_centre_screen_this_deletes_every_scheduled_strap_ea52c535">Esto elimina todos los archivos de registro de la correa y de captura en bruto programados que NOOP ha guardado. Esto no se puede deshacer.</string>
     <string name="l10n_test_centre_screen_heads_up_this_test_mode_is_8b82ed69">Cabeza arriba: este modo de prueba está apagado, por lo que el informe no tiene captura para él. Para un useful report, turn the mode on, reproduce the problem while wearing the strap, then report again.</string>
-    <string name="l10n_test_centre_screen_hr_from_ppg_sub_lag_interpolation_a3ed1536">HR-from-PPG sub-lag interpolation (v26 gap-fill)</string>
     <string name="l10n_test_centre_screen_hrv_readiness_experimental_924f61bc">HRV preparedness (experimental)</string>
     <string name="l10n_test_centre_screen_hrv_readiness_experimental_word_a471930e">HRV preparedness (experimental): %1$s</string>
     <string name="l10n_test_centre_screen_hrv_readiness_plews_altini_bce6578f">HRV preparedness (Plews/Altini)</string>
@@ -2225,12 +2224,6 @@
     <string name="today_section_menstrual_cycle">Ciclo menstrual</string>
     <string name="today_section_journal">Diario</string>
     <string name="today_section_added_cards">Tarjetas añadidas</string>
-    <string name="today_hr_window_today">Hoy</string>
-    <string name="today_hr_window_24h">24 h</string>
-    <string name="today_hr_window_12h">12 h</string>
-    <string name="today_hr_window_6h">6 h</string>
-    <string name="today_hr_window_3h">3 h</string>
-    <string name="today_hr_window_1h">1 h</string>
     <string name="today_weight_latest">más reciente</string>
     <string name="today_weight_from_profile">del perfil</string>
     <string name="today_source_on_device">En el dispositivo</string>
@@ -2615,15 +2608,6 @@
     <string name="push_state_complete">Actualizado</string>
     <string name="push_state_failed">En pausa tras un error</string>
     <string name="push_settings_row_detail">Exportación unidireccional experimental a un endpoint que controlas. Desactivada de forma predeterminada.</string>
-    <string name="push_endpoint_error_malformed">Introduce una URL válida.</string>
-    <string name="push_endpoint_error_missing_scheme">La URL necesita http:// o https://.</string>
-    <string name="push_endpoint_error_unsupported_scheme">Solo se admiten HTTP y HTTPS.</string>
-    <string name="push_endpoint_error_user_info">No se permiten nombres de usuario ni contraseñas en la URL.</string>
-    <string name="push_endpoint_error_fragment">No se permiten fragmentos en la URL.</string>
-    <string name="push_endpoint_error_missing_host">La URL necesita un host.</string>
-    <string name="push_endpoint_error_invalid_host">El host de la URL no es válido.</string>
-    <string name="push_endpoint_error_invalid_port">El puerto de la URL no es válido.</string>
-    <string name="push_endpoint_error_http_requires_local">El HTTP simple requiere una dirección IP local o privada numérica.</string>
     <string name="push_error_enqueue_failed">No se pudo poner el envío en cola.</string>
     <string name="l10n_sleep_screen_sleep_outside_the_new_times_was_6229881e">Se ha eliminado el sueño fuera del nuevo horario. NOOP no volverá a detectarlo.</string>
     <string name="workout_action_pause">Pausar</string>
@@ -5025,7 +5009,7 @@
     <string name="forge_lab_strength_effort">Fuerza en el esfuerzo</string>
     <string name="forge_lab_strength_effort_detail">Las sesiones de fuerza que valoras después de entrenar suman al esfuerzo más allá de tu pulso, más cuanto más dura sea la valoración y más larga la sesión. Las sesiones sin valorar no suman nada. Calibrado con WHOOP suponiendo un esfuerzo de 7 sobre 10.</string>
     <string name="forge_data_update_title">Actualizando tus datos</string>
-    <string name="forge_data_update_body">NOOP está trasladando tu historial a su nuevo almacenamiento. Ocurre una sola vez y puede tardar unos minutos. Mantén la app abierta.</string>
+    <string name="forge_data_update_body">Goose está trasladando tu historial a su nuevo almacenamiento. Ocurre una sola vez y puede tardar unos minutos. Mantén la app abierta.</string>
     <string name="workout_export_title">Exportar entrenamiento</string>
     <string name="workout_export_body">Guarda este entrenamiento con su frecuencia cardiaca como archivo FIT para importarlo en Strava, Garmin Connect u otra app. El archivo se crea en tu teléfono y solo sale de él cuando lo compartes.</string>
     <string name="forge_health_vitals_last_night">Constantes de anoche</string>
@@ -6793,10 +6777,6 @@ Trazar cada serie como cambio respecto a su propia primera medición los pone en
     <string name="cx_whoop_merge_body">Si son pulseras que has ido sustituyendo, combínalas en una sola entrada WHOOP. Se conservan todas las lecturas y tu pulsera activa sigue conectada. Mantenlas separadas si pertenecen a personas distintas.</string>
     <string name="cx_whoop_merge_action">fusionar</string>
     <string name="cx_whoop_merge_keep_separate">Mantener separadas</string>
-    <string name="cx_strap_choice_title">Hay varias WHOOP cerca</string>
-    <string name="cx_strap_choice_body">NOOP aún no sabe cuál es tu pulsera, y la primera a la que se conecte se queda con la entrada. Elige la tuya: la señal más fuerte aparece primero.</string>
-    <string name="cx_strap_choice_unnamed">Pulsera sin nombre</string>
-    <string name="cx_strap_choice_later">Ahora no</string>
     <string name="cx_hc_not_granted">Health Connect no concedió el acceso. Abre Health Connect en los ajustes de Android, permite que NOOP lea los datos que quieras y vuelve a intentarlo.</string>
     <string name="cx_whoop_merge_confirm_title">¿Combinar las entradas WHOOP?</string>
     <string name="cx_whoop_merge_confirm_keeper">%1$s sigue conectado. Las lecturas de las demás entradas WHOOP se trasladan a él.</string>

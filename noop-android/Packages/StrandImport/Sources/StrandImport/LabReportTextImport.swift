@@ -9,15 +9,15 @@ import Foundation
 
 /// One non-diagnostic, locally extracted candidate. The value and unit are copied exactly from the
 /// report text (apart from numeric punctuation normalisation needed to parse a `Double`).
-public struct LabReportTextCandidate: Sendable, Equatable, Identifiable {
-    public let markerKey: String
-    public let category: LabMarkerCategory
-    public let value: Double
-    public let unit: String
+struct LabReportTextCandidate: Sendable, Equatable, Identifiable {
+    let markerKey: String
+    let category: LabMarkerCategory
+    let value: Double
+    let unit: String
 
-    public var id: String { markerKey + "\u{1}" + unit + "\u{1}" + String(value) }
+    var id: String { markerKey + "\u{1}" + unit + "\u{1}" + String(value) }
 
-    public init(markerKey: String, category: LabMarkerCategory, value: Double, unit: String) {
+    init(markerKey: String, category: LabMarkerCategory, value: Double, unit: String) {
         self.markerKey = markerKey
         self.category = category
         self.value = value
@@ -27,12 +27,12 @@ public struct LabReportTextCandidate: Sendable, Equatable, Identifiable {
 
 /// Candidates from a text-based report. No date is guessed: the review UI asks the person to select
 /// the report date before saving. `skippedLines` is informational only and never names the file.
-public struct LabReportTextImportResult: Sendable, Equatable {
-    public let candidates: [LabReportTextCandidate]
-    public let skippedLines: Int
-    public let textTooLarge: Bool
+struct LabReportTextImportResult: Sendable, Equatable {
+    let candidates: [LabReportTextCandidate]
+    let skippedLines: Int
+    let textTooLarge: Bool
 
-    public init(candidates: [LabReportTextCandidate], skippedLines: Int, textTooLarge: Bool) {
+    init(candidates: [LabReportTextCandidate], skippedLines: Int, textTooLarge: Bool) {
         self.candidates = candidates
         self.skippedLines = skippedLines
         self.textTooLarge = textTooLarge
@@ -41,13 +41,13 @@ public struct LabReportTextImportResult: Sendable, Equatable {
 
 /// Text extraction for a PDF's embedded text (or a future on-device OCR result). It intentionally
 /// accepts no file URL and performs no I/O, so it stays pure, testable and usable on both platforms.
-public enum LabReportTextImport {
+enum LabReportTextImport {
     /// A report should contain only a few pages of text. Bound the work before regular-expression scans.
-    public static let maxCharacters = 500_000
+    static let maxCharacters = 500_000
     /// Provenance written by the app only after the user accepts the review sheet.
-    public static let sourceId = "lab-document"
+    static let sourceId = "lab-document"
 
-    public static func parse(text: String) -> LabReportTextImportResult {
+    static func parse(text: String) -> LabReportTextImportResult {
         guard text.count <= maxCharacters else {
             return LabReportTextImportResult(candidates: [], skippedLines: 0, textTooLarge: true)
         }

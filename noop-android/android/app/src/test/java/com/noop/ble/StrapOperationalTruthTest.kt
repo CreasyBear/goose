@@ -9,6 +9,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StrapOperationalTruthTest {
+    private val selected = StrapOperationalTruth.Owner("synthetic", 4)
+    private fun project(snapshot: Snapshot) = StrapOperationalTruth.project(snapshot, selected, selected)
+
+    @Test fun previousConnectionCannotAdvertiseReadiness() {
+        assertEquals(Status.DISCONNECTED, StrapOperationalTruth.project(ready, selected.copy(generation = 3), selected))
+        assertEquals(Status.DISCONNECTED, StrapOperationalTruth.project(ready, selected.copy(source = "other"), selected))
+    }
+
     private val ready = Snapshot(
         radioOn = true, service = Service.AVAILABLE, connected = true, encryptedBond = true,
         handshakeComplete = true, subscriptionsReady = true, writeQueueWedged = false,
@@ -20,7 +28,7 @@ class StrapOperationalTruthTest {
         val live = LiveState(batteryPct = 72.0)
         fun key(state: LiveState, status: Status) = StrapNotificationKey.from(state, status, 70.0, "en-AU")
         val initial = key(live, Status.READY)
-        repeat(60) { assertEquals(initial, key(live.copy(heartRate = 60 + it), Status.READY)) }
+        repeat(60) { assertEquals(initial, key(live.copy(rrSeq = it + 1L), Status.READY)) }
         for (status in Status.values().filter { it != Status.READY }) assertNotEquals(initial, key(live, status))
     }
 
@@ -43,20 +51,25 @@ class StrapOperationalTruthTest {
             Example(ready.copy(scoring=Scoring.UNKNOWN), "SCORING UNKNOWN", "Score freshness is unknown.", "Recalculate scores"),
         )
         for (case in cases) for (syncing in listOf(false,true)) {
-            val result = StrapOperationalTruth.project(case.facts.copy(syncing = syncing))
+            val result = project(case.facts.copy(syncing = syncing))
+            // The last sync failed and another one runs: that is a sync, and not a blocked one.
+            if (syncing && case.facts.offloadBlocked) {
+                assertEquals("BONDED · SYNCING", result.badge)
+                continue
+            }
             assertEquals(case.badge, result.badge)
             assertEquals(case.reason, result.reason)
             assertEquals(case.action, result.action?.label)
         }
-        assertEquals("BONDED · READY", StrapOperationalTruth.project(ready).badge)
-        assertEquals("BONDED · SYNCING", StrapOperationalTruth.project(ready.copy(syncing=true)).badge)
+        assertEquals("BONDED · READY", project(ready).badge)
+        assertEquals("BONDED · SYNCING", project(ready.copy(syncing=true)).badge)
     }
 
     @Test fun unreachableStopFirstRestoresTransportThenOffersStopBeforeManualSync() {
         val blocked = ready.copy(ecgStopPending=true, linkHasUnsettledHistoryAttempt=true, scoring=Scoring.UNKNOWN)
-        assertEquals(Status.RADIO_OFF, StrapOperationalTruth.project(blocked.copy(radioOn=false)))
-        assertEquals(Status.WEDGED, StrapOperationalTruth.project(blocked.copy(writeQueueWedged=true)))
-        assertEquals(Status.ECG_STOP, StrapOperationalTruth.project(blocked))
-        assertEquals(Status.FENCED, StrapOperationalTruth.project(blocked.copy(ecgStopPending=false)))
+        assertEquals(Status.RADIO_OFF, project(blocked.copy(radioOn=false)))
+        assertEquals(Status.WEDGED, project(blocked.copy(writeQueueWedged=true)))
+        assertEquals(Status.ECG_STOP, project(blocked))
+        assertEquals(Status.FENCED, project(blocked.copy(ecgStopPending=false)))
     }
 }

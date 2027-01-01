@@ -1,9 +1,11 @@
 import com.android.build.api.variant.ResValue
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 val isStagingRelease = project.hasProperty("stagingRelease")
@@ -56,8 +58,8 @@ android {
         targetSdk = 34
         // goose's own release train, apart from the Apple app's MARKETING_VERSION in project.yml; versionCode is
         // Android's own counter (Android plan D11) and moves with every release.
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 11
+        versionName = "0.3.0"
         // Read through `BuildIdentity`, never directly: the strap log and the UI footer have to name the
         // same build, and two readouts of one fact that can be composed separately are how they stop doing so.
         buildConfigField("String", "BUILD_STAMP", "\"$forkBuildStamp\"")
@@ -68,7 +70,7 @@ android {
         // Portuguese ships as `values-pt-rPT`, which a bare "pt" filter drops.
         resourceConfigurations += listOf("en", "de", "fr", "es", "pt", "pt-rPT", "pl", "it", "ru", "zh")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.noop.core.IsolatedStoreRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -105,8 +107,9 @@ android {
 
     // Two clearly-distinct apps that install side-by-side:
     //   • full → "goose"           (io.github.creasybear.goose)  — the real app, starts empty, pair a strap.
-    //   • demo → "goose Demo"       (io.github.creasybear.goose.demo) — preloaded with 120 days of synthetic data and
-    //                          a visible DEMO badge, so anyone can explore every screen with no strap.
+    //   • demo → "goose Demo"       (io.github.creasybear.goose.demo) — the same app under its own name, the one the
+    //                          gates compile. It starts empty too. The only sample data is the sample person, and only
+    //                          sample mode shows it, so ENABLE_DEMO is off: no made-up history fills an empty store.
     // Build e.g. ./gradlew assembleFullRelease assembleDemoRelease.
     flavorDimensions += "tier"
     productFlavors {
@@ -120,7 +123,7 @@ android {
             applicationIdSuffix = ".demo"
             versionNameSuffix = "-demo"
             buildConfigField("String", "TIER", "\"demo\"")
-            buildConfigField("boolean", "ENABLE_DEMO", "true")
+            buildConfigField("boolean", "ENABLE_DEMO", "false")
         }
     }
 
@@ -142,6 +145,10 @@ android {
         freeCompilerArgs += listOf(
             "-P",
             "plugin:androidx.compose.compiler.plugins.kotlin:strongSkipping=true",
+            // D37 B4: immutable `:biohack-core` types the Compose compiler cannot infer (checked by ComposeStabilityConfTest).
+            "-P",
+            "plugin:androidx.compose.compiler.plugins.kotlin:stabilityConfigurationPath=" +
+                file("compose-stability.conf").absolutePath,
         )
     }
 
@@ -150,7 +157,15 @@ android {
         buildConfig = true
     }
 
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Recycle Robolectric JVMs sequentially every 75 test classes so shared Compose
+            // AndroidUiDispatcher/Choreographer/ShadowLooper state does not accumulate across ~1,000 classes.
+            it.forkEvery = 75L
+            it.maxParallelForks = 1
+        }
+    }
 
     lint {
         baseline = file("lint-baseline.xml")
@@ -184,18 +199,34 @@ androidComponents.onVariants { variant ->
 
 // Fork (DX23876), Android plan D-5: the shared Swift core. Every build compiles Packages/NoopCoreJNI for arm64 with
 // the Swift SDK for Android (android/swift-core/build-swift-core.sh, which names what it needs) and packs
-// libNoopCore.so with the Swift runtime into the APK. `-Pnoop.swiftCore=false` leaves it out for a machine without
-// the toolchain; the app then runs as before and `SwiftCore.available` is false.
+// libgoose_core.so with the Swift runtime into the APK. `-Pnoop.swiftCore=false` leaves it out for a machine without
+// the toolchain; analytics are unavailable in that build.
 val forkSwiftCore = (findProperty("noop.swiftCore") as String?)?.toBoolean() ?: true
+// A release without the core cannot open anyone's data: every person would land on "Your data can't be opened".
+if (!forkSwiftCore && requestedReleaseBuild) {
+    throw GradleException(
+        "-Pnoop.swiftCore=false is for debug builds only: a release build must carry the shared Swift core " +
+            "(libgoose_core.so). Build the core, or build a debug variant.",
+    )
+}
 val forkSwiftCoreLibs = layout.buildDirectory.dir("swift-core/jniLibs")
 val buildSwiftCore by tasks.registering(Exec::class) {
     description = "Builds the shared Swift core for Android into build/swift-core/jniLibs."
     onlyIf { forkSwiftCore }
-    // The package sources and manifests, not their .build directories.
+    // The package sources and manifests, not their .build directories or isolated probe/local-access packages.
     inputs.files(fileTree(rootProject.file("../Packages")) {
-        include("*/Package.swift", "*/Package.resolved", "*/Sources/**")
+        include("Package.swift", "Package.resolved", "Sources/**", "*/Sources/**")
+        exclude(
+            "NoopLocalAccess/**",
+            "GoosePresentation/**",
+            "ScreenProbe/**",
+            "HostProbe/**",
+            "**/.build/**",
+        )
     }).withPropertyName("packages")
     inputs.dir(rootProject.file("swift-core")).withPropertyName("buildScripts")
+    // NOOP_BENCH=1 compiles the goose.benchSnapshot latency op in (bench builds only), so it is part of the cache key.
+    inputs.property("noopBench", providers.environmentVariable("NOOP_BENCH").orElse(""))
     outputs.dir(forkSwiftCoreLibs)
     commandLine("bash", rootProject.file("swift-core/build-swift-core.sh").path,
                 forkSwiftCoreLibs.get().asFile.path)
@@ -206,8 +237,7 @@ val buildSwiftCore by tasks.registering(Exec::class) {
 val forkCoreLocalization = layout.buildDirectory.dir("generated/core-l10n")
 val buildCoreLocalization by tasks.registering {
     description = "Splits the Apple String Catalogs per language for the shared Swift core on Android."
-    val catalogs = listOf(rootProject.file("../Strand/Resources/Localizable.xcstrings"),
-                          rootProject.file("../Packages/StrandDesign/Sources/StrandDesign/Resources/Localizable.xcstrings"))
+    val catalogs = listOf(rootProject.file("../Packages/StrandDesign/Sources/StrandDesign/Resources/Localizable.xcstrings"))
     inputs.files(catalogs).withPropertyName("catalogs")
     outputs.dir(forkCoreLocalization)
     doLast {
@@ -233,12 +263,35 @@ val buildCoreLocalization by tasks.registering {
         for ((file, table) in tables) dir.resolve("$file.l10n").writeText(json.toJson(table))
     }
 }
+// Debug builds carry the seven frozen golden snapshots (`spec/golden-snapshots/*.json`) as assets, so
+// `GoldenFixtureLoader` can boot a screen from one with no strap, no database and no network. A release build gets
+// none of them, and `GoldenFixtureLoader.isEnabled` is false there in any case.
+android.sourceSets.getByName("debug").assets.srcDir(rootProject.file("../spec"))
+
+// The sample person (`spec/sample-person.json`), the only sample data there is. Sample mode fills its stores from it
+// (`CoreShadowHost.fillSample`), so every build carries this one file, a release too. Without it a build stops here.
+val samplePerson = rootProject.file("../spec/sample-person.json")
+val samplePersonAssets = layout.buildDirectory.dir("generated/sample-person")
+val copySamplePerson by tasks.registering {
+    description = "Copies the sample person into the main assets."
+    inputs.file(samplePerson).withPropertyName("samplePerson").withPathSensitivity(PathSensitivity.NONE)
+    outputs.dir(samplePersonAssets)
+    doLast { samplePerson.copyTo(samplePersonAssets.get().asFile.resolve(samplePerson.name), overwrite = true) }
+}
+android.sourceSets.getByName("main").assets.srcDir(samplePersonAssets)
+tasks.named("preBuild") { dependsOn(copySamplePerson) }
+
+// Shared contract tests run identically on JVM (`test`) and arm64 emulator (`androidTest`).
+android.sourceSets.getByName("test").java.srcDir("src/sharedTest/java")
+android.sourceSets.getByName("androidTest").java.srcDir("src/sharedTest/java")
+// The old dose journals of the core's own tests, so that a device test updates the same ones.
+android.sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../Packages/GooseBiohack/Tests/Fixtures"))
+
 if (forkSwiftCore) {
     android.sourceSets.getByName("main").jniLibs.srcDir(forkSwiftCoreLibs)
     android.sourceSets.getByName("main").assets.srcDir(forkCoreLocalization)
     // The core's packaged resources as assets, straight from the package that owns them;
     // `CoreShadow.installResources` unpacks them for the core, which has no SwiftPM resource bundle on Android.
-    android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../Packages/StrandTraining/Sources/StrandTraining/Resources"))
     android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../Packages/WhoopProtocol/Sources/WhoopProtocol/Resources"))
     android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../Packages/StrandCore/Sources/StrandCore/Resources"))
     android.androidResources.noCompress += "json"
@@ -263,49 +316,55 @@ tasks.withType<Test>().configureEach {
         environment("NOOP_DOSE_GOLDENS", mode)
         outputs.upToDateWhen { false }
     }
+    providers.environmentVariable("GOOSE_WRITE_AUDIO_PARITY").orNull?.let { mode ->
+        environment("GOOSE_WRITE_AUDIO_PARITY", mode)
+        outputs.upToDateWhen { false }
+    }
+    providers.environmentVariable("GOOSE_WRITE_TODAY_CORE_INPUTS").orNull?.let { mode ->
+        environment("GOOSE_WRITE_TODAY_CORE_INPUTS", mode)
+        outputs.upToDateWhen { false }
+    }
     systemProperty("user.language", "en")
     systemProperty("user.country", "US")
     inputs.files(fileTree("src/main/java/com/noop/ui/goose") { include("**/*.kt") })
         .withPropertyName("gooseUiSources").withPathSensitivity(PathSensitivity.RELATIVE)
+    // Parity fixtures the JVM tests read at runtime: without these, editing only a fixture leaves the task UP-TO-DATE.
+    inputs.file(rootProject.file("../spec/design-tokens.json"))
+        .withPropertyName("designTokenContract").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.file("../Tools/parity_cases/design"))
+        .withPropertyName("designParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.file("../Tools/parity_cases/audio"))
+        .withPropertyName("audioParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.file("../Tools/parity_cases/goose_ui")).withPropertyName("gooseUiParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file("compose-stability.conf").withPropertyName("composeStabilityConf").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.file("../Tools/compounds.json"))
+        .withPropertyName("compoundCatalog").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("gooseBudgetRevisions", gooseBudgetRevisions)
     doFirst { systemProperty("noop.gooseBudgetRevisions", gooseBudgetRevisions.get()) }
     systemProperty("noop.mainJavaRoot", layout.projectDirectory.dir("src/main/java").asFile.absolutePath)
     jvmArgs("-Duser.language=en", "-Duser.country=US")
 }
 
-// Fork (DX23876): the cross-platform parity contract is retired here (docs/fork/AGENT_RULES.md, 2026-07-23).
-// These upstream tests compare Android with the fork's iOS sources, which differ on purpose; the deep core
-// (Android plan phase D-5) replaces the Kotlin code they guard.
-// Every method listed reads a Swift source or the iOS string catalogue; its Kotlin-only neighbours still run.
-// Left in, they would turn this suite red on a later, unrelated push whenever the fork edits the iOS side.
-val forkRetiredParityTests = listOf(
-    "com.noop.data.SchemaOracleTest.oracleCopiesAreIdentical",
-    "com.noop.testcentre.RawDataCollectorParityTest.androidAndAppleOracleCopiesAreByteIdentical",
-    "com.noop.ui.CoachStaleTranscriptSurfaceTest.ios retires the stale transcript between the restore and the brief",
-    "com.noop.ui.CoachStaleTranscriptSurfaceTest.both scheduled-brief paths date the transcript they create",
-    "com.noop.ui.TodayWorkoutTapTest.iosTodayOpensTheSameDetailComponent",
-    "com.noop.ui.TodayWorkoutTapTest.bothPlatformsWindowTheFeedToTheSameFourteenDays",
-    "com.noop.ui.SleepStageRowOrderTest.apple sleep detail lists both its row stacks in chart-depth order",
-    "com.noop.ui.SleepStageRowOrderTest.apple hosted stages card lists both its row stacks in chart-depth order",
-    "com.noop.ui.SleepStageRowOrderTest.every stage row stack agrees, so no two screens can disagree",
-    "com.noop.ui.HrEmptyMessageTest.neitherPlatformStillNamesAnUncheckedCause",
-    "com.noop.ui.StressPersonalBaselineSurfaceTest.Apple detail and both Today implementations share the selected lens",
-    "com.noop.ui.Spo2MissingCaptionTest.bothCaptionsMatchTheSwiftCatalogueWordForWord",
-    "com.noop.ble.OuraInterruptedDrainCursorTest",
-    "com.noop.widget.StressWidgetStoredGateTest.everyStressGateUsesTheUnionWitness",
-)
-// Two half-tie cases expect exactly -0.5 from exp/log arithmetic; on Apple silicon the JVM's maths differs in the
-// last bit (-0.4999999999999929), the same 1 to 2 ulp gap the Android plan's decision D23 records. CI on Linux
-// still runs them; only a local run on a Mac with an ARM chip leaves them out, so local test gates can pass.
-val forkAppleSiliconUlpTests = listOf(
-    "com.noop.analytics.RecoveryDriversTest.driverPointRoundingUsesNearestWithHalfTiesAwayFromZero",
-    "com.noop.analytics.RecoveryDriversTest.issue51NegativeHalfTieUsesDefaultArg8WithoutChangingScoreOrDriverFields",
-)
-val forkOnAppleSilicon = System.getProperty("os.name").startsWith("Mac") && System.getProperty("os.arch") == "aarch64"
-tasks.withType<Test>().configureEach {
-    filter {
-        forkRetiredParityTests.forEach { excludeTestsMatching(it) }
-        if (forkOnAppleSilicon) forkAppleSiliconUlpTests.forEach { excludeTestsMatching(it) }
+// D33 F3: the demo debug APK carries `Tools/compounds.json` byte for byte at the path `PkCompoundCatalogJson` loads it from
+// (`BundledCompoundCatalogTest` decodes the same bytes). Run after `assembleDemoDebug`; it never builds the APK itself.
+val verifyDemoDebugApkCompoundCatalog by tasks.registering {
+    // Safe in one invocation with the build (`:app:assembleDemoDebug :app:verifyDemoDebugApkCompoundCatalog`).
+    mustRunAfter("assembleDemoDebug")
+    val apkDir = layout.buildDirectory.dir("outputs/apk/demo/debug")
+    val catalog = rootProject.file("../Tools/compounds.json")
+    inputs.file(catalog)
+    doLast {
+        val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
+        check(apks.isNotEmpty()) { "no demo debug APK under ${apkDir.get().asFile}: run :app:assembleDemoDebug first" }
+        val expected = catalog.readBytes()
+        for (apk in apks) {
+            ZipFile(apk).use { zip ->
+                val entry = checkNotNull(zip.getEntry("com/noop/biohack/pk/compounds.json")) { "${apk.name} lacks compounds.json" }
+                val packaged = zip.getInputStream(entry).use { it.readBytes() }
+                check(packaged.contentEquals(expected)) { "${apk.name}: packaged compounds.json differs from Tools/compounds.json" }
+                logger.lifecycle("${apk.name}: com/noop/biohack/pk/compounds.json ${packaged.size} B, identical to Tools/compounds.json")
+            }
+        }
     }
 }
 
@@ -327,9 +386,15 @@ configurations.configureEach {
 
 dependencies {
     // --- Pure-JVM modules of this build: no Android on their classpath, so their boundaries are the compiler's. ---
-    implementation(project(":protocol-oura"))
     implementation(project(":biohack-core"))
     implementation(project(":mg-core"))
+    implementation(project(":readmodel"))
+
+    // --- Shared Design B primitives, screen renderers, and typed core bridge (D5 module walls; :screen-probe is Gate-only). ---
+    implementation(project(":design"))
+    implementation(project(":ui"))
+    implementation(project(":core-bridge"))
+    implementation(project(":data"))
 
     // --- Physical BLE modules (strictly acyclic DAG; RC-H4 Wave 2). ---
     implementation(project(":ble-clock"))
@@ -370,12 +435,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.3") // collectAsStateWithLifecycle
 
     // --- Coroutines ---
+    // The golden-snapshot contract only. Everything else on the wire stays on the hand-rolled org.json codecs.
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Fork (DX23876): no Room. The store is the shared core's; `data/CoreWhoopDao.kt` (generated by
-    // Tools/gen_core_dao.py) runs the data access there (docs/fork/android/CORE-ONLY-PLAN.md). WorkManager keeps
-    // its own job queue in Room, so Room stays a transitive dependency, held at the version already verified.
+    // StorePort dispatches typed Swift operations. WorkManager still uses Room for its own queue.
     constraints {
         implementation("androidx.room:room-runtime:2.6.1")
         implementation("androidx.room:room-ktx:2.6.1")
@@ -404,7 +469,6 @@ dependencies {
 
     // --- Unit / instrumentation tests ---
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jacoco:org.jacoco.core:0.8.12")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("org.json:json:20240303") // real org.json for JVM unit tests (android.jar ships throwing stubs)
     testImplementation("net.sf.kxml:kxml2:2.3.0") // real XmlPullParser for JVM tests (android.util.Xml is a throwing stub)

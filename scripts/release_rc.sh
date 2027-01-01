@@ -2,6 +2,66 @@
 # Deterministic one-command Release Candidate (RC) build & certification harness for Goose.
 # Runs all 8 certification gates (9 with --release) in strict order, stages APKs outside the git repo,
 # and emits SHA256SUMS.txt + gate_receipt.json.
+
+# True when path $1 is inside the git repository.
+inside_repo() {
+  python3 - "$REPO_ROOT" "$1" <<'PY'
+import os, sys
+repo = os.path.realpath(sys.argv[1])
+out = os.path.realpath(os.path.abspath(sys.argv[2]))
+try:
+    common = os.path.commonpath([repo, out])
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if common == repo else 1)
+PY
+}
+
+# All three owner variables or none. The keystore and its password stay outside the repo.
+release_signing_setup() {
+  SIGN=0
+  if [ -n "${GOOSE_SIGN_KS:-}${GOOSE_SIGN_ALIAS:-}${GOOSE_SIGN_PASS_ENV:-}" ]; then
+    if [ -z "${GOOSE_SIGN_KS:-}" ] || [ -z "${GOOSE_SIGN_ALIAS:-}" ] || [ -z "${GOOSE_SIGN_PASS_ENV:-}" ]; then
+      echo "ERROR: set all of GOOSE_SIGN_KS, GOOSE_SIGN_ALIAS, GOOSE_SIGN_PASS_ENV, or none (unsigned)" >&2
+      return 1
+    fi
+    [ -f "$GOOSE_SIGN_KS" ] || { echo "ERROR: GOOSE_SIGN_KS is not a file: $GOOSE_SIGN_KS" >&2; return 1; }
+    if inside_repo "$GOOSE_SIGN_KS"; then
+      echo "ERROR: GOOSE_SIGN_KS must live outside the git repository" >&2
+      return 1
+    fi
+    [[ "$GOOSE_SIGN_PASS_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "ERROR: GOOSE_SIGN_PASS_ENV must name an env var" >&2; return 1; }
+    [ -n "${!GOOSE_SIGN_PASS_ENV:-}" ] || { echo "ERROR: env var $GOOSE_SIGN_PASS_ENV (GOOSE_SIGN_PASS_ENV) is empty" >&2; return 1; }
+    SIGN=1
+  fi
+}
+
+# Newest release APK for flavor $1 (full or demo), or nothing. Without a signing config AGP writes *-unsigned.apk.
+newest_release_apk() {
+  find noop-android/android/app/build/outputs/apk -path "*/$1/release/*" -name '*.apk' -print0 2>/dev/null \
+    | xargs -0 ls -t 2>/dev/null | head -1
+}
+
+# Copy or sign release APK $1 to $2. Optional $3 prints rather than executes each command.
+sign_or_copy_release() {
+  local in=$1 out=$2 execute=${3:-command} build_tools rc=0
+  if [ "$SIGN" -ne 1 ]; then
+    "$execute" cp "$in" "$out" || { echo "ERROR: could not stage $in to $out" >&2; return 1; }
+    [ "$execute" != command ] || echo "staged UNSIGNED release APK (GOOSE_SIGN_* unset): $out"
+    return 0
+  fi
+  build_tools=$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+  [ -x "$build_tools/apksigner" ] && [ -x "$build_tools/zipalign" ] || { echo "ERROR: apksigner/zipalign not found under build-tools" >&2; return 1; }
+  "$execute" "$build_tools/zipalign" -f -P 16 4 "$in" "$out.aligned" \
+    && "$execute" "$build_tools/apksigner" sign --ks "$GOOSE_SIGN_KS" --ks-key-alias "$GOOSE_SIGN_ALIAS" \
+         --ks-pass "env:$GOOSE_SIGN_PASS_ENV" --out "$out" "$out.aligned" \
+    && "$execute" "$build_tools/apksigner" verify "$out" || rc=1
+  "$execute" rm -f "$out.aligned"
+  [ "$rc" -ne 0 ] || [ "$execute" != command ] || echo "staged signed release APK: $out"
+  return "$rc"
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -79,41 +139,13 @@ SHORT_SHA=$(git rev-parse --short=7 HEAD)
 TIMESTAMP_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 OUT_DIR="${OUT_DIR_ARG:-/tmp/goose-rc-${SHORT_SHA}}"
-# True when path $1 is inside the git repository.
-inside_repo() {
-  python3 - "$REPO_ROOT" "$1" <<'PY'
-import os, sys
-repo = os.path.realpath(sys.argv[1])
-out = os.path.realpath(os.path.abspath(sys.argv[2]))
-try:
-    common = os.path.commonpath([repo, out])
-except ValueError:
-    sys.exit(1)
-sys.exit(0 if common == repo else 1)
-PY
-}
 # Refuse staging inside the git repository.
 if inside_repo "$OUT_DIR"; then
   echo "ERROR: staging directory ($OUT_DIR) must be outside the git repository ($REPO_ROOT)" >&2
   exit 1
 fi
 
-# Out-of-tree signing: all three owner variables or none. Never a keystore or password inside the repo.
-SIGN=0
-if [ -n "${GOOSE_SIGN_KS:-}${GOOSE_SIGN_ALIAS:-}${GOOSE_SIGN_PASS_ENV:-}" ]; then
-  if [ -z "${GOOSE_SIGN_KS:-}" ] || [ -z "${GOOSE_SIGN_ALIAS:-}" ] || [ -z "${GOOSE_SIGN_PASS_ENV:-}" ]; then
-    echo "ERROR: set all of GOOSE_SIGN_KS, GOOSE_SIGN_ALIAS, GOOSE_SIGN_PASS_ENV, or none (unsigned)" >&2
-    exit 1
-  fi
-  [ -f "$GOOSE_SIGN_KS" ] || { echo "ERROR: GOOSE_SIGN_KS is not a file: $GOOSE_SIGN_KS" >&2; exit 1; }
-  if inside_repo "$GOOSE_SIGN_KS"; then
-    echo "ERROR: GOOSE_SIGN_KS must live outside the git repository" >&2
-    exit 1
-  fi
-  [[ "$GOOSE_SIGN_PASS_ENV" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "ERROR: GOOSE_SIGN_PASS_ENV must name an env var" >&2; exit 1; }
-  [ -n "${!GOOSE_SIGN_PASS_ENV:-}" ] || { echo "ERROR: env var $GOOSE_SIGN_PASS_ENV (GOOSE_SIGN_PASS_ENV) is empty" >&2; exit 1; }
-  SIGN=1
-fi
+release_signing_setup || exit 1
 GATE_TOTAL=8
 [ "$RELEASE" -eq 1 ] && GATE_TOTAL=9
 
@@ -153,7 +185,7 @@ run_gate() {
 
 # 16 KB page size (A19): every 64-bit native library must be 16 KB aligned (Android 15+ devices with 16 KB pages,
 # Google Play's rule). Prints the full inventory (library, ELF LOAD alignment). An app-built or unknown library
-# below 16 KB FAILS (libNoopCore.so, libsqlite3.so, anything new). A known third-party library below it is a
+# below 16 KB FAILS (libgoose_core.so, libsqlite3.so, anything new). A known third-party library below it is a
 # WARNING recorded in the gate receipt; --strict-16kb fails on those too. Measured from the offline Gradle cache:
 # CameraX 1.3.4's libimage_processing_util_jni.so is 4 KB (16 KB arrived in 1.4.0, not cached offline);
 # tesseract4android 4.8.0, the Swift 6.4.1 Android runtime and NDK libc++_shared.so are 16 KB.
@@ -212,7 +244,7 @@ PY
       fail+="$lib (LOAD align $align)"$'\n'
     fi
   done <<<"$inventory"
-  grep -q 'lib/arm64-v8a/libNoopCore\.so' <<<"$inventory" || fail+="lib/arm64-v8a/libNoopCore.so missing from inventory"$'\n'
+  grep -q 'lib/arm64-v8a/libgoose_core\.so' <<<"$inventory" || fail+="lib/arm64-v8a/libgoose_core.so missing from inventory"$'\n'
   warn=$(printf '%s' "$warn" | sed '/^$/d'); fail=$(printf '%s' "$fail" | sed '/^$/d')
   if [ -n "$warn" ]; then
     echo "WARNING: third-party native libraries not 16 KB aligned in $apk:" >&2
@@ -237,35 +269,10 @@ assemble_full_debug_and_verify() {
   full_apk=$(newest_apk full)
   [ -n "$full_apk" ] || { echo "ERROR: no full debug APK found after :app:assembleFullDebug" >&2; return 1; }
   apk_listing=$(unzip -l "$full_apk") || return 1
-  grep -q 'lib/arm64-v8a/libNoopCore\.so$' <<<"$apk_listing" || { echo "ERROR: $full_apk lacks lib/arm64-v8a/libNoopCore.so" >&2; return 1; }
-  echo "verified lib/arm64-v8a/libNoopCore.so inside $full_apk"
+  grep -q 'lib/arm64-v8a/libgoose_core\.so$' <<<"$apk_listing" || { echo "ERROR: $full_apk lacks lib/arm64-v8a/libgoose_core.so" >&2; return 1; }
+  echo "verified lib/arm64-v8a/libgoose_core.so inside $full_apk"
   identity_check_apk "full (core)" "$full_apk" io.github.creasybear.goose.debug || return 1
   check_16kb_alignment "$full_apk" || return 1
-}
-
-# Newest release APK for flavor $1 (full or demo), or nothing. Without a signing config AGP writes *-unsigned.apk.
-newest_release_apk() {
-  find noop-android/android/app/build/outputs/apk -path "*/$1/release/*" -name '*.apk' -print0 2>/dev/null \
-    | xargs -0 ls -t 2>/dev/null | head -1
-}
-
-# Copy release APK $1 to $2, signed out of tree with apksigner when the owner's variables are set.
-sign_or_copy_release() {
-  local in=$1 out=$2 build_tools rc=0
-  if [ "$SIGN" -ne 1 ]; then
-    cp "$in" "$out" || { echo "ERROR: could not stage $in to $out" >&2; return 1; }
-    echo "staged UNSIGNED release APK (GOOSE_SIGN_* unset): $out"
-    return 0
-  fi
-  build_tools=$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"/build-tools/* 2>/dev/null | sort -V | tail -1)
-  [ -x "$build_tools/apksigner" ] && [ -x "$build_tools/zipalign" ] || { echo "ERROR: apksigner/zipalign not found under build-tools" >&2; return 1; }
-  "$build_tools/zipalign" -f -P 16 4 "$in" "$out.aligned" \
-    && "$build_tools/apksigner" sign --ks "$GOOSE_SIGN_KS" --ks-key-alias "$GOOSE_SIGN_ALIAS" \
-         --ks-pass "env:$GOOSE_SIGN_PASS_ENV" --out "$out" "$out.aligned" \
-    && "$build_tools/apksigner" verify "$out" || rc=1
-  rm -f "$out.aligned"
-  [ "$rc" -eq 0 ] && echo "staged signed release APK: $out"
-  return "$rc"
 }
 
 LIVE_RELEASE_DEST=""

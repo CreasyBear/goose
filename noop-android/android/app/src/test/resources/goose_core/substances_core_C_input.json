@@ -1,0 +1,32 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "riverStartEpochSec": 1793505600,
+  "riverEndEpochSec": 1793592000,
+  "nowEpochSec": 1793523600,
+  "bedtimeEpochSec": 1793574000,
+  "doses": [],
+  "mealEpochsSec": [],
+  "schedules": [
+    {
+      "id": "theanine-daily",
+      "compoundId": "l_theanine",
+      "startEpochSec": 1793563200,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 200,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 56,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    }
+  ],
+  "forecastDays": 7
+}

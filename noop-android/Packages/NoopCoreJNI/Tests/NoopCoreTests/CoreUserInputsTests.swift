@@ -8,7 +8,7 @@ final class CoreUserInputsTests: XCTestCase {
         let adopted = await CoreUserInputs.run("input.adopt", json: #"{"journal":[{"deviceId":"noop-journal","day":"2026-10-27","question":"Water?\n","answeredYes":false,"notes":"Keep","numericValue":0}],"hydration":[{"day":"2026-10-27","key":"hydration","value":200},{"day":"2026-10-27","key":"hydrationImported","value":500}]}"#, store: store)
         XCTAssertEqual(adopted, #"{"ok":true}"#)
         let cleared = await CoreUserInputs.run("input.journalDelete", json: #"{"source":"noop-journal","day":"2026-10-27","question":"Water?\n"}"#, store: store)
-        XCTAssertEqual(cleared, #"{"ok":true}"#)
+        XCTAssertTrue(cleared.contains(#""ok":true"#) && cleared.contains(#""undoId":"strap:"#), cleared)
         _ = await CoreUserInputs.run("input.waterWrite", json: #"{"rows":[{"day":"2026-10-27","key":"hydrationImported","value":0}]}"#, store: store)
         let manual = try await store.metricSeries(deviceId: "hydration", key: "hydration", from: "2026-10-27", to: "2026-10-27")
         let imported = try await store.metricSeries(deviceId: "hydration", key: "hydrationImported", from: "2026-10-27", to: "2026-10-27")
@@ -16,6 +16,22 @@ final class CoreUserInputsTests: XCTestCase {
         XCTAssertEqual(imported.first?.value, 0)
         let json = await CoreUserInputs.run("input.journalRead", json: #"{"source":"noop-journal","from":"2026-10-27","to":"2026-10-27"}"#, store: store)
         XCTAssertEqual(json, "[]")
+    }
+
+    /// The phone names the answers that stayed as they were, so the call has to hand them over.
+    func testAWriteAnswersWithTheNumbersItKept() async throws {
+        let store = try await WhoopStore.inMemory()
+        func write(_ number: Int, _ more: String = "") async -> String {
+            await CoreUserInputs.run("input.journalWrite", json: #"{"source":"noop-journal","rows":[{"day":"2026-10-27","question":"Alcohol (drinks)","answeredYes":true,"numericValue":\#(number)}]\#(more)}"#, store: store)
+        }
+        let first = await write(2)
+        XCTAssertTrue(first.contains(#""kept":[]"#), first)
+        let other = await write(3)
+        XCTAssertTrue(other.contains(#""question":"Alcohol (drinks)""#) && other.contains(#""numericValue":2"#), other)
+        let own = await write(3, #","replacesNumber":true"#)
+        XCTAssertTrue(own.contains(#""kept":[]"#), own)
+        let rows = try await store.journalEntries(deviceId: "noop-journal", from: "2026-10-27", to: "2026-10-27")
+        XCTAssertEqual(rows.map(\.numericValue), [3])
     }
 
     func testInvalidReplacementDoesNotClearTheExistingRange() async throws {

@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Returns `nil` when nothing was skipped, so a healthy pass stays silent. Kotlin twin:
 /// `com.noop.analytics.skippedSleepDaysLine`.
-public func skippedSleepDaysLine(_ skipped: [(day: String, hrSamples: Int)], minHrSamples: Int) -> String? {
+func skippedSleepDaysLine(_ skipped: [(day: String, hrSamples: Int)], minHrSamples: Int) -> String? {
     if skipped.isEmpty { return nil }
     var byCount: [Int: [String]] = [:]
     for entry in skipped { byCount[entry.hrSamples, default: []].append(entry.day) }

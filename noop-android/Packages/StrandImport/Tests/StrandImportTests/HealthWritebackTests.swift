@@ -271,6 +271,26 @@ final class HealthWritebackTests: XCTestCase {
         ])
     }
 
+    func testATimeWithoutReadingsIsNotWrittenAsAwakeAndANapIsAsleep() {
+        let t = 1_767_312_000
+        let night = [frag(t, t + 7_200, stages: stagesJSON([(t, t + 7_200, "light")])),
+                     HealthWriteback.SleepFragment(startTs: t + 9_000, effectiveStartTs: t + 9_000, endTs: t + 14_400,
+                                                   stagesJSON: stagesJSON([(t + 9_000, t + 14_400, "deep")]), unreadBefore: [t + 7_200..<t + 9_000])]
+        let nap = [frag(t + 40_000, t + 43_600, stages: stagesJSON([(t + 40_000, t + 43_000, "asleep"), (t + 43_000, t + 43_600, "wake")]))]
+        let plan = HealthWriteback.mergedSleepPlan(groups: [night, nap])
+        XCTAssertEqual(plan[0].intervals.map(\.kind), [.light, .deep])
+        XCTAssertEqual(plan[0].spanEnd, t + 14_400)
+        XCTAssertEqual(plan[1].intervals.map(\.kind), [.unspecified, .awake])
+    }
+
+    /// Only the part of the time between two blocks in which the strap read something was spent awake.
+    func testTheReadPartsOfAGapAreAwake() {
+        let gap = HealthWriteback.SleepFragment(startTs: 2_000, effectiveStartTs: 2_000, endTs: 3_000, stagesJSON: nil,
+                                                unreadBefore: [1_600..<1_900, 900..<1_200])
+        let plan = HealthWriteback.mergedSleepPlan(groups: [[frag(0, 1_000, stages: nil), gap]])
+        XCTAssertEqual(plan[0].intervals.filter { $0.kind == .awake }.map { [$0.start, $0.end] }, [[1_200, 1_600], [1_900, 2_000]])
+    }
+
     func testMergedPlanSingleFragmentMatchesLegacyShape() {
         let t = 1_767_312_000
         let a = frag(t, t + 7_200,
@@ -409,104 +429,54 @@ final class HealthWritebackTests: XCTestCase {
         XCTAssertNotEqual(spo2, resp)
     }
 
-    // MARK: - #1503 stranded-records sweep completion tracking (per-type, not a single boolean)
+    // MARK: - What goes into Apple Health, and what goes out
 
-    /// An authorized type that has not been swept is pending — it should be attempted this run.
-    func testStrandedSweepPendingForAuthorizedUnsweptType() {
-        let pending = HealthWriteback.strandedSweepPending(
-            swept: [], authorized: ["restingHeartRate", "sleepAnalysis"])
-        XCTAssertEqual(pending, ["restingHeartRate", "sleepAnalysis"])
+    private func there(_ list: [(String, String)]) -> [HealthWriteback.SampleThere] {
+        list.map { .init(key: HealthWriteback.currentKey($0.0), part: $0.1) }
     }
 
-    /// A type that was already swept is NOT pending again — the sweep is once per install per type.
-    func testStrandedSweepSkipsAlreadySweptType() {
-        let pending = HealthWriteback.strandedSweepPending(
-            swept: ["restingHeartRate"], authorized: ["restingHeartRate", "sleepAnalysis"])
-        XCTAssertEqual(pending, ["sleepAnalysis"])
+    /// The key of an earlier build, with the id of a strap in it, is the same record. So its copy goes when the new one is there, and
+    /// only then (#1503).
+    func testAKeyWithTheIdOfAStrapIsTheSameRecord() {
+        XCTAssertEqual(HealthWriteback.currentKey("noop:whoop-4A0123:workout:1700000000"), "noop:workout:1700000000")
+        XCTAssertEqual(HealthWriteback.currentKey("noop:my-whoop:HKQuantityTypeIdentifierRestingHeartRate:2026-01-02"),
+                       HealthWriteback.appleHealthVitalKey(metricId: "HKQuantityTypeIdentifierRestingHeartRate", day: "2026-01-02"))
+        XCTAssertEqual(HealthWriteback.currentKey("noop:sleep:17"), "noop:sleep:17")
+        for foreign in ["com.other:workout:17", "noop:17", "", nil] { XCTAssertNil(HealthWriteback.currentKey(foreign)) }
+        XCTAssertEqual(HealthWriteback.steps(for: [.init(key: "noop:workout:1", parts: ["a"])], there: there([("noop:whoop-1:workout:1", "old")])),
+                       [.init(key: "noop:workout:1", saves: true, takesOut: [0])])
     }
 
-    /// A type the user DECLINED (absent from authorized) is never pending — it is not attempted and
-    /// not marked swept, so a later grant still gets swept. This is the partial-authorization case.
-    func testStrandedSweepNeverAttemptsDeclinedType() {
-        let pending = HealthWriteback.strandedSweepPending(
-            swept: [], authorized: ["restingHeartRate"])  // workouts declined
-        XCTAssertFalse(pending.contains("workout"))
-        XCTAssertEqual(pending, ["restingHeartRate"])
+    /// What this store does not have is not named, whatever the reason that it does not.
+    func testNothingGoesThatHasNoRecordInItsPlace() {
+        let copies = there([("noop:workout:1", "a"), ("noop:workout:2", "b")])
+        XCTAssertEqual(HealthWriteback.steps(for: [], there: copies), [])
+        XCTAssertEqual(HealthWriteback.steps(for: [.init(key: "noop:workout:2", parts: ["b, longer"])], there: copies),
+                       [.init(key: "noop:workout:2", saves: true, takesOut: [1])])
     }
 
-    /// A type whose delete SUCCEEDED this run is added to the swept set, so it is not retried.
-    func testStrandedSweepResultRecordsSuccessfulDelete() {
-        let updated = HealthWriteback.strandedSweepResult(
-            swept: ["restingHeartRate"], succeededThisRun: ["sleepAnalysis"])
-        XCTAssertEqual(updated, ["restingHeartRate", "sleepAnalysis"])
+    func testARecordThatIsThereIsNotTouchedAndOneThatIsThereTwiceLosesOne() {
+        let night = HealthWriteback.RecordWanted(key: "noop:sleep:1", parts: ["bed", "light", "deep"])
+        XCTAssertEqual(HealthWriteback.steps(for: [night], there: there([("noop:sleep:1", "deep"), ("noop:sleep:1", "bed"), ("noop:sleep:1", "light")])), [])
+        // A pass saved the new one and ended before the old one went.
+        let twice = there([("noop:sleep:1", "bed"), ("noop:sleep:1", "light"), ("noop:sleep:1", "bed"), ("noop:sleep:1", "light"), ("noop:sleep:1", "deep")])
+        XCTAssertEqual(HealthWriteback.steps(for: [night], there: twice), [.init(key: "noop:sleep:1", saves: false, takesOut: [2, 3])])
+        // Half of it is no record of it.
+        XCTAssertEqual(HealthWriteback.steps(for: [night], there: there([("noop:sleep:1", "bed")])),
+                       [.init(key: "noop:sleep:1", saves: true, takesOut: [0])])
     }
 
-    /// A type whose delete FAILED (absent from succeededThisRun) is NOT added to the swept set, so
-    /// it is retried on the next write-back run instead of being silently abandoned.
-    func testStrandedSweepResultDoesNotRecordFailedDelete() {
-        let updated = HealthWriteback.strandedSweepResult(
-            swept: ["restingHeartRate"], succeededThisRun: [])  // sleep delete threw
-        XCTAssertEqual(updated, ["restingHeartRate"])
-        XCTAssertFalse(updated.contains("sleepAnalysis"))
-    }
-
-    /// The partial-authorization recovery sequence: run 1 sweeps only the authorized type; after a
-    /// later grant, run 2 sweeps the newly-authorized type. The migration completes across runs.
-    func testStrandedSweepCompletesAcrossRunsAfterLateAuthorizationGrant() {
-        // Run 1: sleep granted, workouts declined. Only sleep is authorized.
-        var swept: Set<String> = []
-        let authRun1: Set<String> = ["sleepAnalysis"]
-        let pending1 = HealthWriteback.strandedSweepPending(swept: swept, authorized: authRun1)
-        XCTAssertEqual(pending1, ["sleepAnalysis"])
-        // Sleep delete succeeds; workouts were never attempted (declined).
-        swept = HealthWriteback.strandedSweepResult(swept: swept, succeededThisRun: ["sleepAnalysis"])
-        XCTAssertEqual(swept, ["sleepAnalysis"])
-        // Run 2: user later grants workouts.
-        let authRun2: Set<String> = ["sleepAnalysis", "workout"]
-        let pending2 = HealthWriteback.strandedSweepPending(swept: swept, authorized: authRun2)
-        XCTAssertEqual(pending2, ["workout"], "the late-granted workout type must still be swept")
-        // Workout delete succeeds; the migration is now complete.
-        swept = HealthWriteback.strandedSweepResult(swept: swept, succeededThisRun: ["workout"])
-        XCTAssertEqual(swept, ["sleepAnalysis", "workout"])
-    }
-
-    /// A delete that fails on run 1 is retried on run 2 and succeeds — the migration is not lost.
-    func testStrandedSweepRetriesFailedDeleteOnNextRun() {
-        var swept: Set<String> = []
-        let auth: Set<String> = ["restingHeartRate", "sleepAnalysis"]
-        // Run 1: sleep delete throws (absent from succeededThisRun).
-        let pending1 = HealthWriteback.strandedSweepPending(swept: swept, authorized: auth)
-        XCTAssertEqual(pending1, ["restingHeartRate", "sleepAnalysis"])
-        swept = HealthWriteback.strandedSweepResult(swept: swept, succeededThisRun: ["restingHeartRate"])
-        XCTAssertEqual(swept, ["restingHeartRate"])
-        // Run 2: sleep is still pending (not marked swept), so it is retried and succeeds.
-        let pending2 = HealthWriteback.strandedSweepPending(swept: swept, authorized: auth)
-        XCTAssertEqual(pending2, ["sleepAnalysis"], "the failed sleep delete must be retried")
-        swept = HealthWriteback.strandedSweepResult(swept: swept, succeededThisRun: ["sleepAnalysis"])
-        XCTAssertEqual(swept, ["restingHeartRate", "sleepAnalysis"])
-    }
-
-    func testANightEndingAtTheNewestHeartRateIsStillOpen() {
-        // Synced to 06:54 while the wearer slept on: the detected night ends at 06:53.
-        XCTAssertTrue(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_060, now: 1_600))
-    }
-
-    func testANightWithHeartRateWellPastItsEndIsClosed() {
-        XCTAssertFalse(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_000 + 20 * 60, now: 3_000))
-    }
-
-    func testANightEndingAfterTheNewestHeartRateIsNotHeldOpen() {
-        XCTAssertFalse(HealthWriteback.nightIsStillOpen(endTs: 2_000, newestHeartRateTs: 1_900, now: 2_100))
-    }
-
-    func testAFutureNightEndIsNotHeldOpen() {
-        XCTAssertFalse(HealthWriteback.nightIsStillOpen(endTs: 2_000, newestHeartRateTs: 2_000, now: 1_900))
-    }
-
-    func testANightIsWrittenAfterTheMaximumHoldEvenWithNoNewerHeartRate() {
-        // Strap taken off to charge at wake: no newer heart rate arrives.
-        XCTAssertTrue(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_000, now: 1_000 + 2 * 3_600 - 1))
-        XCTAssertFalse(HealthWriteback.nightIsStillOpen(endTs: 1_000, newestHeartRateTs: 1_000, now: 1_000 + 2 * 3_600))
+    /// Two parts of a night were two entries, and are one now. Another night with a first second of its own stays.
+    func testANightTakesThePlaceOfItsPartsAndOfItselfUnderAnotherStart() {
+        let night = HealthWriteback.MergedSleepEntry(keyStartTs: 1_000, spanStart: 1_000, spanEnd: 30_000, intervals: [], allKeyStartTs: [1_000, 20_000])
+        let wanted = HealthWriteback.RecordWanted(key: "noop:sleep:1000", parts: ["one"], earlierKeys: ["noop:sleep:1000", "noop:sleep:20000"])
+        XCTAssertEqual(HealthWriteback.steps(for: [wanted], there: there([("noop:sleep:20000", "two"), ("noop:sleep:1000", "one")])),
+                       [.init(key: "noop:sleep:1000", saves: false, takesOut: [0])])
+        let others: [(key: String?, start: Int, end: Int)] = [
+            ("noop:sleep:1600", 1_600, 15_000), ("noop:sleep:1600", 15_000, 30_000),   // the same night, found ten minutes later
+            ("noop:sleep:28000", 28_000, 34_000),                                      // a nap that reaches into it
+            ("noop:sleep:1000", 1_000, 30_000), (nil, 1_000, 30_000)]
+        XCTAssertEqual(HealthWriteback.movedNights(others, wanted: [night]), [0, 1])
     }
 }
 

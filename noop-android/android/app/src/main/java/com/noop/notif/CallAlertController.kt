@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.noop.NoopApplication
-import com.noop.ui.NotifPrefs
+import com.noop.prefs.NotifPrefs
 
 internal enum class CallAlertSource {
     PHONE,

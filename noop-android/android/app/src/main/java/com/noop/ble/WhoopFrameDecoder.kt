@@ -12,7 +12,6 @@ import android.os.Looper
 import com.noop.ble.offload.RangeSnapshot
 import com.noop.NoopApplication
 import com.noop.data.InsertCounts
-import com.noop.data.StreamBatch
 import com.noop.protocol.Whoop5Ecg
 import com.noop.protocol.Whoop5RawImu
 import com.noop.protocol.wireName
@@ -27,10 +26,12 @@ import com.noop.protocol.Whoop5Config
 import com.noop.core.CoreShadowHost
 import com.noop.core.StrapNativeSession
 import com.noop.core.StrapReceiptOwner
+import com.noop.core.runCatchingCancellable
 import com.noop.analytics.BatterySocLine
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import com.noop.ble.gatt.GattOpKind
@@ -68,14 +69,28 @@ internal class WhoopFrameDecoderState(private val a: WhoopClientAssembly) {
      */
     internal val loggedRejectReasons = HashSet<com.noop.protocol.FrameRejectReason>()
 
-    // #1635: rows ACCEPTED on this link, split by PATH. The realtime decoder (`extractStreams`) only
+    /**
+     * `(rawType << 16) | routingU16` keys already noted on this link for wire-valid WHOOP 5/MG
+     * `W5_DATA_05` Puffin historical wrappers (`53`/`54`/`55`) carrying unfamiliar offset-4 routing
+     * words, so each distinct routing word is logged once per link without raw payload/PII.
+     */
+    internal val loggedPuffinWrapperRoutings = HashSet<Int>()
+
+    /**
+     * Reassembler on [WHOOP5_UNNAMED_NOTIFY_CHAR] that dropped unframed bytes during a sync before
+     * delivering any valid frame, so a subsequent valid frame on that channel still reports the earlier
+     * loss without treating non-framed traffic as missing at `HISTORY_END`.
+     */
+    internal var unnamedUnheardLossOn: Reassembler? = null
+
+    // #1635: rows ACCEPTED on this link, split by PATH. The realtime decoder only
     // ever produces hr/rr/events/battery; gravity, resp, skinTemp, spo2 and steps arrive solely through
     // the offload's historical decoder. Counting one path and naming streams from the other printed a
     // constant dressed as a finding, which is what the live-only first cut did.
     //
     // ATOMIC because the writers are not one thread: the live pair is folded in from `flushLive` and
     // `flushStandardHr`, two independent `ioScope.launch` coroutines, the offload pair from the
-    // Backfiller's own coroutine, and the teardown read is a third context again.
+    // sync's own coroutine, and the teardown read is a third context again.
     internal val liveHr = java.util.concurrent.atomic.AtomicInteger(0)
 
     internal val liveRr = java.util.concurrent.atomic.AtomicInteger(0)
@@ -118,7 +133,7 @@ internal class WhoopFrameDecoderState(private val a: WhoopClientAssembly) {
 /**
  * RC-H6 T3-1 fast-path predicate: true when an offload `HISTORICAL_DATA` (47) frame can bypass
  * synchronous `Framing.parseFrame` + CRC verification on `goose-ble-gatt` and be verified/decoded
- * once on `ioScope` inside `Backfiller`. Always false for live/non-historical frames (`EVENT`,
+ * once on `ioScope` inside [HistorySync]. Always false for live/non-historical frames (`EVENT`,
  * `METADATA`, `COMMAND_RESPONSE`, `REALTIME_DATA`, etc.) and whenever capture/probe/IMU-repair
  * observers require synchronous GATT-thread inspection.
  */
@@ -190,33 +205,7 @@ internal fun WhoopClientAssembly.onInbound(
                 synchronized(livePersistence.collectorLock) {
                     if (com.noop.data.BatteryProvenance.shouldBank2a19(livePersistence.lastBanked2a19Pct, pct)) {
                         livePersistence.lastBanked2a19Pct = pct
-                        val attempt = ++livePersistence.batteryBankAttempt
-                        val previous = livePersistence.batteryBankJob
-                        val targetDeviceId = receipt.id
-                        val link = diagnostics.activeLinkSession
-                        val row = com.noop.data.BatteryRow(
-                            ts = receivedAtMs / 1000L, soc = pct.toDouble(), mv = null,
-                            source = com.noop.data.BatteryProvenance.STD_2A19,
-                        )
-                        livePersistence.batteryBankJob = ioScope.launch {
-                            previous?.join()
-                            val inserted = runCatching {
-                                repository.insert(
-                                    StreamBatch(battery = listOf(row)),
-                                    targetDeviceId,
-                                    clock = com.noop.data.WriteClock.PHONE_RECEIPT,
-                                ).battery
-                            }.onFailure {
-                                if (it is kotlin.coroutines.cancellation.CancellationException) throw it
-                                log("Standard battery observation was not stored")
-                            }.getOrDefault(0)
-                            // An uncommitted percentage must not suppress the next observation.
-                            if (inserted == 0) synchronized(livePersistence.collectorLock) {
-                                if (diagnostics.activeLinkSession === link && livePersistence.batteryBankAttempt == attempt) {
-                                    livePersistence.lastBanked2a19Pct = null
-                                }
-                            }
-                        }
+                        ingestBattery(pct, receivedAtMs / 1000L, receipt.id)
                     }
                 }
             }
@@ -279,40 +268,113 @@ internal fun WhoopClientAssembly.onInbound(
             // both correct and cheap. Twin of the Swift `FrameRouter.noteReassemblerDrops`.
             // A partial frame cannot be completed by bytes from another receipt owner.
             if (link.reassemblyOwner != receipt) {
-                link.reassembler.reset()
+                link.reassemblers.values.forEach { it.reset() }
+                decoder.unnamedUnheardLossOn = null
                 link.reassemblyOwner = receipt
             }
-            val completedFrames = link.reassembler.feedTimed(bytes, rxElapsedMs, acceptanceEpoch, history.logUnexpectedMetadata)
-            decoder.rejectTally.absorbReassemblerDrops(link.reassembler.belowMinimumLengthDrops)
-            decoder.rejectTally.absorbReassemblerHeaderDrops(link.reassembler.headerChecksumDrops)
-            decoder.rejectTally.absorbReassemblerNoStartDrops(link.reassembler.noStartDrops)
+            val notifyChannel = com.noop.ble.offload.NotifyChannel.fromUuid(uuid)
+            val reassembler = link.reassemblers.getOrPut(uuid) { Reassembler(link.connectedFamily) }
+            val completedFrames = reassembler.feedTimed(bytes, rxElapsedMs, acceptanceEpoch, history.logUnexpectedMetadata)
+            decoder.rejectTally.absorbReassemblerDrops(link.reassemblers.values.sumOf { it.belowMinimumLengthDrops })
+            decoder.rejectTally.absorbReassemblerHeaderDrops(link.reassemblers.values.sumOf { it.headerChecksumDrops })
+            decoder.rejectTally.absorbReassemblerNoStartDrops(link.reassemblers.values.sumOf { it.noStartDrops })
             for (timed in completedFrames) {
+              if (timed.bytes.isEmpty()) {
+                  // Only bytes lost on the history DATA channel (W4_DATA_05 / W5_DATA_05) can be lost
+                  // history frames. Drops on EVENT_04, CMD_03, or UNNAMED_07 must never poison the open block.
+                  if (history.backfilling && !isSampleMode && isHistoryDataChannel(notifyChannel)) {
+                      historyFrameMissed(receipt, notifyChannel)
+                  }
+                  continue
+              }
               val frame = timed.bytes
+              // Whether the sync has this frame, or has no need of it.
+              var isHandedOver = false
               val firstFragmentElapsedMs = timed.firstFragmentElapsedMs
               // #453 defense-in-depth: this loop runs on the GATT binder thread; an uncaught throw
               // from ANY frame op (handleFrame, a decoder, the inline date-format, log) would crash
               // the whole app — the exact chain the redactPii bug escaped through. Wrap the whole
               // body so a bad frame drops ONE frame and the link stays up. (log() is itself total.)
               try {
+                val rawType = com.noop.protocol.HistoryMetadata.rawType(frame, link.connectedFamily)
+                val onHistoryDataChannel = isHistoryDataChannel(notifyChannel)
+                val isBrokenInSync = history.backfilling && onHistoryDataChannel && canBeAnyType(frame, link.connectedFamily)
+                val isPreAcceptanceIntactEvent = history.backfilling && !history.activeHistoryWriteAccepted &&
+                    !isBrokenInSync && rawType == com.noop.protocol.PacketType.EVENT.rawValue &&
+                    Framing.verifyFrame(frame, link.connectedFamily).ok
+                val isWireValidWhoop5HistoryBody = link.connectedFamily == DeviceFamily.WHOOP5 &&
+                    Framing.isWireValidWhoop5HistoryBodyFrame(frame, link.connectedFamily)
+                val isUnfamiliarWhoop5HistoryBody = isWireValidWhoop5HistoryBody &&
+                    !Framing.verifyFrame(frame, link.connectedFamily).ok
+                val isPreAcceptanceUnfamiliarHistoryBody = history.backfilling && !history.activeHistoryWriteAccepted &&
+                    !isBrokenInSync && isUnfamiliarWhoop5HistoryBody
+                val isAdmittedWhoop5HistoryBody = history.backfilling && history.activeHistoryWriteAccepted &&
+                    !isBrokenInSync && notifyChannel == com.noop.ble.offload.NotifyChannel.W5_DATA_05 &&
+                    isWireValidWhoop5HistoryBody
+                val isCmdChannelIntactMetadata = isHistoryCommandChannel(notifyChannel) &&
+                    rawType != null && rawType in history.historyMetadataTypes &&
+                    Framing.verifyFrame(frame, link.connectedFamily).ok
                 // The Android core's collector uses the legacy Swift decoder and can retain raw
                 // frames. Keep cmd 145 in Kotlin's bounded control path, not in either collector.
                 if (link.connectedFamily == DeviceFamily.WHOOP5 && com.noop.protocol.HelloDecoder.isResponse(frame)) {
+                    if (isBrokenInSync) historyFrameMissed(receipt, notifyChannel)
                     val parsed = Framing.parseFrame(frame, link.connectedFamily)
                     noteUnbondedProbeFrame(parsed)
                     handleFrameTimed(frame, parsed, false, rxElapsedMs, firstFragmentElapsedMs, timed.firstFragmentAcceptanceEpoch, g)
                     writeWhoop5BackfillCapture(uuid.toString(), frame, parsed)
                     continue
                 }
+                // Every DATA_05 event of an accepted sync also goes the live way, before anything here can throw on it or drop it.
+                // Live EVENT_04 events stay out of historyIngress and take the live path once below (no double ingest).
+                if (history.backfilling && onHistoryDataChannel && !isPreAcceptanceIntactEvent &&
+                    rawType == com.noop.protocol.PacketType.EVENT.rawValue
+                ) {
+                    ingestLiveFrame(frame, (receivedAtMs / 1000L).toInt(), receipt.id)
+                }
                 // Compute the offload-frame flag ONCE — it feeds both the R22 telemetry note and
                 // handleFrame's replayedOffload gate, so evaluating it twice bounds-checked + indexed
                 // every offloaded frame for nothing. (The Swift 5/MG inbound loop already hoists this.)
                 history.logUnexpectedMetadata(frame)
-                val rawType = com.noop.protocol.HistoryMetadata.rawType(frame, link.connectedFamily)
-                if (link.connectedFamily == DeviceFamily.WHOOP5 && rawType in history.historyTailTypes &&
-                    ((!history.backfilling && history.linkHasUnsettledHistoryAttempt) || (history.backfilling && !history.activeHistoryWriteAccepted))) continue
-                val historyIngress = if (history.backfilling && isOffloadFrame(frame, link.connectedFamily)) {
-                    history.backfiller.bind(frame, receipt) ?: continue
+                if (link.connectedFamily == DeviceFamily.WHOOP5 && (onHistoryDataChannel || isCmdChannelIntactMetadata) &&
+                    rawType in history.historyTypes &&
+                    ((!history.backfilling && history.linkHasUnsettledHistoryAttempt) || (history.backfilling && !history.activeHistoryWriteAccepted))) {
+                    // The tail of what another request asked for. The END of its block can come after ours was accepted.
+                    historyFrameMissed(receipt, notifyChannel)
+                    continue
+                }
+                // The END stands for each frame before it; check only DATA_NOTIFY_CHAR for partial half-frames
+                // so asynchronous fragments on EVENT_04, CMD_03, or UNNAMED_07 never poison a clean DATA_05 block.
+                if (history.backfilling && com.noop.protocol.HistoryMetadata.isEnd(frame, link.connectedFamily) &&
+                    link.reassemblers.count { (channel, other) ->
+                        coverageAtEnd(channel, other) == ChannelCoverage.MISSING
+                    } > 0) {
+                    historyFrameMissed(receipt, notifyChannel)
+                }
+                val channelAdmitsHistory = onHistoryDataChannel || isCmdChannelIntactMetadata
+                val historyIngress = if (isBrokenInSync ||
+                    (history.backfilling && channelAdmitsHistory && !isPreAcceptanceIntactEvent &&
+                        !isPreAcceptanceUnfamiliarHistoryBody && isOffloadFrame(frame, link.connectedFamily))
+                ) {
+                    history.sync.bind(frame, receipt, notifyChannel) ?: continue
                 } else null
+                if (historyIngress == null && rawType == com.noop.protocol.PacketType.EVENT.rawValue) {
+                    val strapNow = commands.strapClock.knownBehindSec?.let { behind ->
+                        (com.noop.domain.GooseSessionClocks.current().nowMs() / 1000L) - behind
+                    }
+                    val phase = when {
+                        history.backfilling && history.activeHistoryWriteAccepted ->
+                            com.noop.ble.offload.EventObservePhase.IN_BLOCK
+                        history.backfilling -> com.noop.ble.offload.EventObservePhase.PRE_START
+                        else -> com.noop.ble.offload.EventObservePhase.OUTSIDE_SYNC
+                    }
+                    log(com.noop.ble.offload.HistoryChannelTelemetry.formatEventObservation(
+                        phase = phase,
+                        channel = notifyChannel,
+                        frame = frame,
+                        family = link.connectedFamily,
+                        strapNowSec = strapNow,
+                    ))
+                }
                 val offloadFrame = historyIngress != null
                 noteWhoop5R22Telemetry(frame, offloadFrame)  // #174
                 // RC-H6 T3-1: when backfilling and raw type is HISTORICAL_DATA (47), skip full
@@ -338,17 +400,15 @@ internal fun WhoopClientAssembly.onInbound(
                         writeWhoop5DeepBufferIfBig(uuid.toString(), frame, true)
                         storeWhoop5RawImuIfBuffer(frame)
                     }
-                    history.offloadFramesThisSession++
-                    diagnostics.activeLinkSession?.recordHistoryReplyFrame()
-                    armBackfillTimeout()
-                    history.nonConsoleFrameSeenThisChunk = true
+                    heardHistory(rawType)
                     val activeSession = diagnostics.activeLinkSession
                     val linkGen = history.connectGeneration
                     val frameFamily = link.connectedFamily
                     val firstFragEpoch = timed.firstFragmentAcceptanceEpoch
-                    val fastIngress = checkNotNull(historyIngress).withHistoricalAccounting { decodedFrame ->
-                        val check = decodedFrame.check
-                        if (check != null && check.ok) {
+                    val admittedUnfamiliarBody = isAdmittedWhoop5HistoryBody
+                    val fastIngress = checkNotNull(historyIngress).withAccounting {
+                        val check = Framing.verifyFrame(frame, frameFamily)
+                        if (check.ok || (admittedUnfamiliarBody && check.reason == com.noop.protocol.FrameRejectReason.INVALID_ROUTING)) {
                             activeSession?.recordPacketType("HISTORICAL_DATA")
                             if (activeSession != null && diagnostics.activeLinkSession === activeSession) {
                                 notePacketInventory(
@@ -360,28 +420,38 @@ internal fun WhoopClientAssembly.onInbound(
                                     familyOverride = frameFamily,
                                 )
                             }
+                            if (!check.ok && frame.size >= 6) {
+                                val routing = (frame[4].toInt() and 0xFF) or ((frame[5].toInt() and 0xFF) shl 8)
+                                val routingKey = ((rawType ?: 0) shl 16) or routing
+                                handler.post {
+                                    if (history.connectGeneration == linkGen && decoder.loggedPuffinWrapperRoutings.add(routingKey)) {
+                                        log(
+                                            "Backfill: admitted wire-valid WHOOP 5 history body frame " +
+                                                "type=HISTORICAL_DATA routing=0x%04X on W5_DATA_05".format(routing),
+                                        )
+                                    }
+                                }
+                            }
                         } else {
                             val rejectedParsed = com.noop.protocol.ParsedFrame(
                                 ok = false,
-                                crcOk = check?.crc32Ok,
+                                crcOk = check.crc32Ok,
                                 typeName = "HISTORICAL_DATA",
                                 parsed = emptyMap(),
-                                rejectReason = check?.reason ?: com.noop.protocol.FrameRejectReason.NO_START_OF_FRAME,
+                                rejectReason = check.reason,
                             )
                             handler.post {
                                 if (history.connectGeneration == linkGen) noteRejectedFrame(rejectedParsed)
                             }
                         }
                     }
-                    routeBackfillFrame(fastIngress)
+                    if (!isSampleMode) routeBackfillFrame(fastIngress)
+                    isHandedOver = true
                     continue
                 }
-                // Fork (DX23876), Android plan D-5: the same frame, in the same order, to the shared core.
                 val receivedAtSec = (receivedAtMs / 1000L).toInt()
                 val highRate = link.connectedFamily == DeviceFamily.WHOOP5 && (com.noop.ble.offload.bankedHighRate(frame) || Whoop5RawImu.hasShape(frame))
-                val (deviceId, offeredToCore) = StrapNativeSession.offerLive(
-                    frame, receivedAtSec.toLong(), eligible = !offloadFrame && !highRate, receipt = receipt,
-                )
+                val deviceId = receipt.id
                 // #47: decode this frame ONCE and thread it to both consumers (the router below and the
                 // live collector) instead of each re-parsing it — steady-state drops 2→1 parse per live
                 // frame. Family-aware, so it's correct for WHOOP4 and 5/MG alike.
@@ -413,13 +483,50 @@ internal fun WhoopClientAssembly.onInbound(
                 // opposite structure — so a reader porting behaviour either way has to check which
                 // frames reach the handler at all, not assume it matches. That assumption is exactly
                 // how the console mirror shipped dead on iOS: decoded, keyed correctly, never called.
-                handleFrameTimed(frame, parsed, offloadFrame, rxElapsedMs, firstFragmentElapsedMs, timed.firstFragmentAcceptanceEpoch, g)
+                if (isAdmittedWhoop5HistoryBody && !parsed.ok &&
+                    parsed.rejectReason == com.noop.protocol.FrameRejectReason.INVALID_ROUTING
+                ) {
+                    // Accepted WHOOP 5/MG W5_DATA_05 non-control, non-metadata history body frame
+                    // (e.g. 53/54/55 or future auxiliary wrapper) with unfamiliar offset-4 routing:
+                    // full wire integrity (Format 1, exact length, CRC-16, CRC-32) passed. Do NOT
+                    // emit frameReject reason=invalidRouting or bump rejectTally; record packet
+                    // inventory and log the uint16 routing word once per (type, routing) per link.
+                    diagnostics.activeLinkSession?.recordPacketType(parsed.typeName)
+                    notePacketInventory(
+                        frame = frame,
+                        rxElapsedMs = rxElapsedMs,
+                        firstFragmentElapsedMs = firstFragmentElapsedMs,
+                        replayedOffload = offloadFrame,
+                        firstFragmentAcceptanceEpoch = timed.firstFragmentAcceptanceEpoch,
+                    )
+                    val routing = (frame[4].toInt() and 0xFF) or ((frame[5].toInt() and 0xFF) shl 8)
+                    val routingKey = ((rawType ?: 0) shl 16) or routing
+                    if (decoder.loggedPuffinWrapperRoutings.add(routingKey)) {
+                        log(
+                            "Backfill: admitted wire-valid WHOOP 5 history body frame " +
+                                "type=${parsed.typeName} routing=0x%04X on W5_DATA_05".format(routing),
+                        )
+                    }
+                } else {
+                    handleFrameTimed(frame, parsed, offloadFrame, rxElapsedMs, firstFragmentElapsedMs, timed.firstFragmentAcceptanceEpoch, g)
+                }
 
                 // The WHOOP 5/MG response envelope shifts the command byte four positions.
                 val cmdOff = if (link.connectedFamily == DeviceFamily.WHOOP5) 10 else 6
                 val responseOpcode = if (parsed.ok && Framing.payloadLimit(frame, link.connectedFamily) > cmdOff &&
                     com.noop.protocol.DataRangeReply.isCommandResponsePacketType(frame[cmdOff - 2].toInt() and 0xff, link.connectedFamily)
                 ) frame[cmdOff].toInt() and 0xff else null
+                if (responseOpcode == CommandNumber.HISTORICAL_DATA_RESULT.rawValue &&
+                    Framing.payloadLimit(frame, link.connectedFamily) > cmdOff + 2 &&
+                    frame[cmdOff + 2].toInt() == 1 && commands.ackGeneration == history.connectGeneration) {
+                    val sequence = frame[cmdOff + 1].toInt() and 0xff
+                    val sent = commands.submittedAcks[sequence]
+                    if (sent != null && sent.ownerGatt === g && sent.cmd == CommandNumber.HISTORICAL_DATA_RESULT &&
+                        sent.commandSeq == sequence && rememberSubmission(sent, "confirmed")) {
+                        commands.submittedAcks.remove(sequence)
+                        commands.submittedAckDeadlineMs.remove(sequence)
+                    }
+                }
                 // #592 opcode probe: dump the raw GET_EXTENDED_BATTERY_INFO(98) response in FULL (no
                 // prefix cap — the tail fields are the evidence) so a normal strap-log export settles
                 // the disputed number: a battery-shaped payload (mV etc.) confirms 98 on this firmware;
@@ -542,13 +649,14 @@ internal fun WhoopClientAssembly.onInbound(
                     val post = diagnostics.pendingPostAttemptRange?.takeIf { origin != null && origin == it.originSeq }
                     val readout = reply.readout()
                     if (readout != null) {
-                        if (post == null) history.backfiller.sessionOldestUnix = null
+                        diagnostics.strapOldestTs = readout.oldestUnix
+                        if (post == null) history.sync.oldestUnix = null
                         val pagesInt = readout.backlogPages?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt()
                         projection._state.update { it.copy(backlogAtConnect = readout, pagesBehindAtConnect = pagesInt) }
                     }
                     if (reply is com.noop.protocol.DataRangeReply.Result.Structured) {
                         diagnostics.lastStructuredRange = reply
-                        if (pre) history.backfiller.sessionRangeAtStart = reply
+                        if (pre) history.sync.rangeAtStart = reply
                     }
                     val snap = com.noop.ble.offload.RangeSnapshot.from(reply)
                     if (post != null && reply !is com.noop.protocol.DataRangeReply.Result.Pending) {
@@ -560,24 +668,21 @@ internal fun WhoopClientAssembly.onInbound(
                     }
                     readout?.newestUnix?.let {
                         diagnostics.strapNewestTs = it
-                        // Capture the wall clock of THIS reading so the backfiller correlation pairs
-                        // the strap's device time with the wall time of the same instant (see field doc).
-                        diagnostics.strapNewestTsWall = wallNow
-                        // #34: persist the strap's newest banked record so the debug export can flag a reset clock.
+                        // #34: persist the strap's newest banked record, for the debug export.
                         // Keyed by the address that sent THIS reply as well as the legacy global, because
                         // the global cannot say which strap it came from: on a two-strap install it made the
                         // alarm section assert "alarm unreliable" about an active 5/MG from a paired 4.0's
                         // clock. The global stays for single-strap installs across the upgrade.
                         runCatching { NoopPrefs.of(context).edit().putLong("strap.newestRecordTs", it).apply() }
                         runCatching { NoopPrefs.setStrapNewestRecordTsFor(context, link.lastDeviceAddress, it) }
-                        // #928: flag an implausibly FUTURE "newest" (strap clock set ahead) right where
+                        // #928: flag an implausibly FUTURE "newest" (written while the clock was ahead) right where
                         // it lands, so a Test Centre export shows WHY auto-continue refused the range.
                         if (isFutureDatedNewest(it, wallNow)) {
-                            log("Strap newest banked record reads ${(it - wallNow) / 3600L}h AHEAD of the wall clock (implausible; strap clock set in the future, #928). Auto-continue will not trust this range.")
+                            log("Strap newest banked record reads ${(it - wallNow) / 3600L}h AHEAD of the wall clock (implausible; it was written while the strap's clock was ahead, #928). Auto-continue will not trust this range.")
                         }
                         // #547: the previous lower bound was cleared above; only a distinct
                         // body-only heuristic oldest can close this session's window again.
-                        if (post == null) history.backfiller.sessionNewestUnix = it
+                        if (post == null) history.sync.newestUnix = it
                         // Observability for "last night didn't sync" (#364): log the NEWEST record the
                         // strap actually holds. With the persisted-N line, one connect distinguishes a
                         // banked-but-not-yet-reached backlog (newest == last night, cursor grinding) from
@@ -586,7 +691,7 @@ internal fun WhoopClientAssembly.onInbound(
                         log("Strap newest banked record: ${fmt.format(java.util.Date(it * 1000L))} (from data range)")
                         val oldestUnix = readout.oldestUnix
                         if (oldestUnix != null) {
-                            if (post == null) history.backfiller.sessionOldestUnix = oldestUnix
+                            if (post == null) history.sync.oldestUnix = oldestUnix
                             val spanDays = (it - oldestUnix) / 86_400L
                             log("Strap banked history span: ${fmt.format(java.util.Date(oldestUnix * 1000L))} → newest " +
                                 "(~$spanDays day${if (spanDays == 1L) "" else "s"} of backlog, drained oldest-first)")
@@ -650,9 +755,17 @@ internal fun WhoopClientAssembly.onInbound(
                         // first offload starts), not only after an offload completes. The frontier read
                         // is async; the flag settles a beat after the range lands.
                         val newestForPending = it
+                        val generation = history.connectGeneration
+                        val selection = StrapNativeSession.activeSelection
                         ioScope.launch {
-                            val f = runCatching { repository.latestHrSampleTs(deviceId) }.getOrNull()
-                            if (f != null) {
+                            val f = runCatchingCancellable { repository.latestHrSampleTs(receipt.id) }.getOrNull()
+                                ?: return@launch
+                            withContext(bleDispatcher) {
+                                // A range read can finish after a replacement takes over. It belongs
+                                // only to the GATT, device and selection that supplied the range.
+                                if (link.gatt !== g || history.connectGeneration != generation ||
+                                    this@onInbound.deviceId != receipt.id || StrapNativeSession.activeSelection !== selection ||
+                                    diagnostics.strapNewestTs != newestForPending) return@withContext
                                 // #928/#1012: a strap whose clock is set in the FUTURE reads ahead
                                 // of ANY frontier, so without this the gap never closes and Rest is
                                 // pinned to "Pending sync" for good. The phantom-gap guard used at the
@@ -675,7 +788,7 @@ internal fun WhoopClientAssembly.onInbound(
                                             thresholdSec = AUTO_CONTINUE_BEHIND_GAP_SECONDS,
                                         ),
                                     )
-                                    projection._state.value = projection._state.value.copy(historyPendingSync = p)
+                                    projection._state.update { it.copy(historyPendingSync = p) }
                                 }
                             }
                         }
@@ -716,61 +829,108 @@ internal fun WhoopClientAssembly.onInbound(
                     writeWhoop5BackfillCapture(uuid.toString(), frame, parsed)
                 }
                 if (history.backfilling) {
-                    // Historical offload: route ONLY genuine offload frames (47/48/49/50) through
-                    // the serial drain (preserves chunk order) + re-arm the idle watchdog on them.
-                    // The live type-40/43 flood is dropped here (extractHistoricalStreams ignores
-                    // it; feeding it only delays each chunk's insert->trim-ack and stalls the strap).
+                    // What belongs to the block that is open, and what can, goes through the serial drain, which keeps the order.
+                    // A live frame goes the live way below, as at any other time: feeding it to the drain
+                    // only delays each chunk's insert->trim-ack and stalls the strap.
                     if (historyIngress != null) {
-                        history.offloadFramesThisSession++
-                        diagnostics.activeLinkSession?.recordHistoryReplyFrame()
-                        armBackfillTimeout()
-                        if (isConsoleLog && !mirrorConsoleLogs) {
-                            // T1-3: count console packets without routing them through Backfiller
-                            // re-parsing; pure console-only chunks are still tracked on HISTORY_END below.
-                            history.consoleFramesThisSession++
-                            history.consoleFrameSeenThisChunk = true
-                        } else {
-                            // M1: track non-console frames routed to Backfiller and reset boundaries on
-                            // HISTORY_START / HISTORY_END / HISTORY_COMPLETE so only strictly console-only
-                            // chunks (where Backfiller sees frames.isEmpty()) increment here — eliminating
-                            // mixed-chunk false positives, double-counting, and cross-chunk leaks.
-                            when (if (parsed.ok) com.noop.protocol.HistoryMetadata.subtype(frame, link.connectedFamily) else null) {
-                                com.noop.protocol.MetadataType.HISTORY_START.rawValue,
-                                com.noop.protocol.MetadataType.HISTORY_COMPLETE.rawValue -> {
-                                    history.consoleFrameSeenThisChunk = false
-                                    history.nonConsoleFrameSeenThisChunk = false
-                                }
-                                com.noop.protocol.MetadataType.HISTORY_END.rawValue -> {
-                                    if (history.consoleFrameSeenThisChunk && !history.nonConsoleFrameSeenThisChunk) {
-                                        history.consoleChunksThisSession.incrementAndGet()
-                                    }
-                                    history.consoleFrameSeenThisChunk = false
-                                    history.nonConsoleFrameSeenThisChunk = false
-                                }
-                                else -> history.nonConsoleFrameSeenThisChunk = true
-                            }
-                            routeBackfillFrame(historyIngress)
+                        // Refresh the 60s offload idle watchdog on ALL intact DATA_05 historical body
+                        // frames (47, 48, 49, 50, 52, 53, 54, 55, 56, etc.) so long off-wrist
+                        // console/event/wrapper runs never hit false idle timeouts.
+                        if (isBrokenInSync || rawType in history.historyTypes) {
+                            heardHistory(rawType)
+                        } else if (onHistoryDataChannel && (parsed.ok || isAdmittedWhoop5HistoryBody)) {
+                            armBackfillTimeout()
                         }
+                        if (isConsoleLog && !mirrorConsoleLogs && !isBrokenInSync) history.consoleFramesThisSession++
+                        // The strap's text goes with the others: the number in the END counts it too, and [HistorySync] counts the blocks of
+                        // nothing else.
+                        if (!isSampleMode) routeBackfillFrame(historyIngress)
+                        isHandedOver = true
                         if (link.connectedFamily == DeviceFamily.WHOOP5 &&
                             diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.PEEK && parsed.ok &&
                             com.noop.protocol.HistoryMetadata.isEnd(frame, link.connectedFamily)) {
                             armPeekEndQuiet()
                         }
-                    } else if (!offeredToCore && parsed.parsed["resp_cmd"] == "GET_BATTERY_LEVEL(26)") {
-                        ingestLiveFrame(parsed, receivedAtSec, offeredToCore, deviceId)
+                    } else if (!highRate) {
+                        ingestLiveFrame(frame, receivedAtSec, deviceId)
+                        isHandedOver = true
                     }
                 } else if (!highRate) {
-                    // Live path: buffer the frame + its parse for a batched insert (port of Collector.ingest).
-                    // #47: thread the single parse so flushLive doesn't re-decode the batch.
-                    ingestLiveFrame(parsed, receivedAtSec, offeredToCore, deviceId)
+                    ingestLiveFrame(frame, receivedAtSec, deviceId)
+                    isHandedOver = true
                 }
               } catch (t: Throwable) {
-                log("inbound frame handling threw ${t.javaClass.simpleName} — dropping this frame, link stays up")
+                log("inbound frame handling threw ${t.javaClass.simpleName} — the link stays up")
+                if (!isHandedOver) handOverAfterAll(frame, receivedAtMs, receipt, notifyChannel)
               }
             }
         }
         else -> { /* ignore */ }
     }
+}
+
+/** A frame of history came, so the sync goes on and its silence begins anew. */
+private fun WhoopClientAssembly.heardHistory(rawType: Int?) {
+    history.offloadFramesThisSession++
+    if (rawType in history.historyRecordTypes) history.recordFramesThisSession++
+    diagnostics.activeLinkSession?.recordHistoryReplyFrame()
+    armBackfillTimeout()
+}
+
+/**
+ * Something threw on [frame] before anybody had it. It goes where it was to go all the same, because what throws on the way
+ * mostly counts or shows it, and does not store it.
+ * What nobody stores is left out: the strap's console text outside a sync, its hello, and a high-rate record outside a sync.
+ */
+private fun WhoopClientAssembly.handOverAfterAll(
+    frame: ByteArray,
+    receivedAtMs: Long,
+    receipt: StrapReceiptOwner,
+    channel: com.noop.ble.offload.NotifyChannel = com.noop.ble.offload.NotifyChannel.UNKNOWN,
+) {
+    val family = link.connectedFamily
+    var isOfSync = history.backfilling
+    try {
+        val rawType = com.noop.protocol.HistoryMetadata.rawType(frame, family)
+        val onHistoryDataChannel = isHistoryDataChannel(channel)
+        val isBrokenInSync = isOfSync && onHistoryDataChannel && canBeAnyType(frame, family)
+        val isPreAcceptanceIntactEvent = isOfSync && !isBrokenInSync && !history.activeHistoryWriteAccepted &&
+            rawType == com.noop.protocol.PacketType.EVENT.rawValue &&
+            Framing.verifyFrame(frame, family).ok
+        val isPreAcceptanceUnfamiliarHistoryBody = isOfSync && !isBrokenInSync && !history.activeHistoryWriteAccepted &&
+            family == DeviceFamily.WHOOP5 &&
+            Framing.isWireValidWhoop5HistoryBodyFrame(frame, family) &&
+            !Framing.verifyFrame(frame, family).ok
+        val isCmdChannelIntactMetadata = isHistoryCommandChannel(channel) &&
+            rawType != null && rawType in history.historyMetadataTypes &&
+            Framing.verifyFrame(frame, family).ok
+        val channelAdmitsHistory = onHistoryDataChannel || isCmdChannelIntactMetadata
+        isOfSync = isBrokenInSync || (isOfSync && channelAdmitsHistory && !isPreAcceptanceIntactEvent &&
+            !isPreAcceptanceUnfamiliarHistoryBody && isOffloadFrame(frame, family))
+        val isConsole = !isBrokenInSync &&
+            rawType == com.noop.protocol.PacketType.CONSOLE_LOGS.rawValue
+        when {
+            (isConsole && !isOfSync) || (isOfSync && isSampleMode) -> Unit
+            isConsole -> history.sync.bind(frame, receipt, channel)?.let { routeBackfillFrame(it) }
+            isOfSync && family == DeviceFamily.WHOOP5 && com.noop.protocol.HelloDecoder.isResponse(frame) -> historyFrameMissed(receipt, channel)
+            isOfSync -> history.sync.bind(frame, receipt, channel)?.let { routeBackfillFrame(it) }
+            family == DeviceFamily.WHOOP5 && (com.noop.protocol.HelloDecoder.isResponse(frame) ||
+                com.noop.ble.offload.bankedHighRate(frame) || Whoop5RawImu.hasShape(frame)) -> Unit
+            else -> ingestLiveFrame(frame, (receivedAtMs / 1000L).toInt(), receipt.id)
+        }
+    } catch (t: Throwable) {
+        if (isOfSync) history.sync.frameLost()
+        log("inbound frame could not be handed over, ${t.javaClass.simpleName}" + if (isOfSync) "; nothing more of this sync is acknowledged" else "")
+    }
+}
+
+/** The strap sent something during a sync that no reader gets. The core hears of it as an empty frame, in its place among the others. */
+private fun WhoopClientAssembly.historyFrameMissed(
+    receipt: StrapReceiptOwner,
+    channel: com.noop.ble.offload.NotifyChannel = com.noop.ble.offload.NotifyChannel.UNKNOWN,
+) {
+    if (!history.backfilling || isSampleMode) return
+    history.sync.bind(ByteArray(0), receipt, channel)?.let { routeBackfillFrame(it) }
 }
 
 /**
@@ -1008,27 +1168,24 @@ internal fun WhoopClientAssembly.handleFrameTimed(
         "REALTIME_DATA" -> {
             // Reject 0 / out-of-range spikes; only accept physiologically plausible HR.
             (parsed.parsed["heart_rate"] as? Int)?.let { hr ->
-                // Only republish when the value actually changed: a same-HR frame's it.copy() allocates a
-                // whole throwaway LiveState that StateFlow drops as equal anyway — pure GC churn at ~1 Hz,
-                // every frame. Matches the Swift FrameRouter guard (`state.heartRate != hr`).
                 // #1865: only a LIVE sample restarts the stall clock. Replayed offload frames reach
                 // this branch too (handleFrame carries `replayedOffload`, and stopUnexpectedRealtimeImu
                 // gates on it for exactly that reason), so counting them would let a history sync mask
                 // a dead realtime stream — which is the very shape of the bug this recovers from:
                 // healthy-looking traffic hiding the absence of HR.
                 if (hr in 30..220 && !replayedOffload) noteLiveHr()
-                if (hr in 30..220 && projection._state.value.heartRate != hr) projection._state.update { it.copy(heartRate = hr) }
                 if (hr in 30..220) linkDataFlowing()
             }
             // The realtime stream usually reports rr_count=0; only update R-R when this frame
             // actually carries intervals, so we don't wipe R-R sourced from the 0x2A37 profile.
-            // withRRIntervals also feeds the Live console's rolling rrRecent buffer.
             intArrayValue(parsed.parsed["rr_intervals"])?.let { rr ->
                 if (rr.isNotEmpty()) projection._state.update { it.withRRIntervals(rr) }
             }
             if (!replayedOffload) {
                 val liveHrVal = (parsed.parsed["heart_rate"] as? Int)?.takeIf { it in 30..220 }
                 val liveRrVals = intArrayValue(parsed.parsed["rr_intervals"]).orEmpty()
+                // The frame says nothing about skin. The strap's heart-rate service has, a moment ago.
+                projection.noteHeart(liveHrVal, liveRrVals.filter { it > 0 }, livePersistence.contactThisLink)
                 if (liveHrVal != null || liveRrVals.isNotEmpty()) {
                     val strapTs = (parsed.parsed["timestamp"] as? Number)?.toLong()
                     diagnostics.liveProvenanceRing.record(
@@ -1202,6 +1359,7 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                     parsed = parsed,
                     family = link.connectedFamily,
                 )
+                if (reply != null) onStrapClockRead(reply.strapClockSec, System.currentTimeMillis() / 1000L)
                 val session = diagnostics.activeLinkSession
                 if (reply != null && session != null) {
                     val measurement = session.clockOffsetTracker.onGetClockReply(
@@ -1222,6 +1380,7 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                         "frame=${frame.joinToString("") { "%02x".format(it) }}",
                 )
             }
+            if (!replayedOffload && respCmd?.startsWith("TOGGLE_GENERIC_HR_PROFILE") == true) onHrProfileAnswered()
             if (link.connectedFamily == DeviceFamily.WHOOP4 &&
                 respCmd?.startsWith("TOGGLE_GENERIC_HR_PROFILE") == true
             ) {
@@ -1283,53 +1442,25 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                         frame.joinToString("") { "%02x".format(it) })
                 }
             }
-            // Arm-readback diagnostic (#401 close-out): armStrapAlarm follows every WHOOP 4.0 arm
-            // with GET_ALARM_TIME (67) so the log proves what the STRAP believes is armed, not just
-            // what we sent. LOG-ONLY, never gates behaviour: the 4.0 response layout is undocumented,
-            // so the decode is defensive ([whoop4ArmedAlarmEpoch]: SET-mirror form first, bare u32
-            // second, plausibility-gated) and an unrecognised payload still logs its raw hex - which
-            // is exactly as diagnostic. Labelled "strap reports", not "verified" (one firmware's
-            // answer format must never mislead a triage). Twin of macOS FrameRouter.
-            if (link.connectedFamily == DeviceFamily.WHOOP4 && respCmd?.startsWith("GET_ALARM_TIME") == true) {
-                val epoch = whoop4ArmedAlarmEpoch(frame)
-                if (epoch != null) {
-                    // #34: log the RAW response bytes alongside the decoded epoch (previously only the
-                    // decode-FAILURE branch below carried them). A successful-but-mismatched decode — the
-                    // strap reporting a plausible epoch that never matches what we armed, the corrupted-
-                    // register signature — needs the raw frame to tell a genuinely-stored stale alarm from
-                    // a misdecode of a fixed response field. Log-only; the decode/behaviour is unchanged.
-                    val raw = whoop4AlarmReadbackPayloadHex(frame) ?: "empty"
-                    log("Alarm: strap reports armed for ${alarmReadbackLocalTime(epoch)} (epoch $epoch) [raw $raw]")
-                    // #34: persist what the strap reports so the debug export can show sent-vs-reported.
-                    runCatching {
-                        NoopPrefs.of(context).edit()
-                            .putLong("alarm.lastReportedEpoch", epoch)
-                            // #1706: the strap this readback came from, and the bytes it came in.
-                            // The raw frame is what separates a genuinely-stored stale alarm from a
-                            // misdecode of a fixed response field, and the live log rolls long before
-                            // a debug export is taken — a 2045 readback went unexplained for exactly
-                            // that reason.
-                            .putString("alarm.lastReportedDeviceId", deviceId)
-                            .putString("alarm.lastReportedRaw", raw)
-                            .putLong("alarm.lastReportedAt", System.currentTimeMillis())
-                            .apply()
-                    }
-                } else if (whoop4ReadbackReportsNoAlarm(frame)) {
-                    // #34 (issue comment 2026-07-12): the strap's "nothing armed" sentinel — the epoch
-                    // field decodes to 0. This is NOT an undocumented layout; it's the strap telling us
-                    // it has no alarm stored, so an arm we just sent did NOT persist. Calling this
-                    // "unrecognised payload" hid the single most diagnostic signal in a "didn't buzz"
-                    // report: SET went out, strap kept nothing. Name it plainly. Log-only. Twin of Swift.
-                    val raw = whoop4AlarmReadbackPayloadHex(frame) ?: "empty"
-                    log("Alarm: strap reports NO alarm currently stored (epoch 0) — the arm did not persist on the strap (raw $raw)")
-                } else {
-                    val raw = whoop4AlarmReadbackPayloadHex(frame) ?: "empty"
-                    log("Alarm: strap answered the alarm readback with an unrecognised payload (raw $raw) - layout undocumented, log-only")
+            // The answers about the alarm go to the core as they came (StrapAlarm.kt). Of the result codes only a 5/MG's are known: yes (1), no
+            // (0, 3) or not yet (2, and its last word follows). A 4.0's say no more than that the command came.
+            if (!replayedOffload) {
+                val result = frame.getOrNull(12)?.toInt().takeIf { link.connectedFamily == DeviceFamily.WHOOP5 }
+                val isSet = respCmd?.startsWith("SET_ALARM_TIME") == true
+                if ((isSet || respCmd?.startsWith("DISABLE_ALARM") == true) && (result == 1 || result == 0 || result == 3)) {
+                    strapAlarmAnswered(clear = !isSet, isAccepted = result == 1)
+                }
+                if (respCmd?.startsWith("GET_ALARM_TIME") == true && result != 2) {
+                    val body = (if (link.connectedFamily == DeviceFamily.WHOOP5) whoop5CommandResponsePayload(frame)
+                        else whoop4CommandResponsePayload(frame)) ?: ByteArray(0)
+                    // What a 5/MG answers here has never been captured, and a 4.0 has more than one form: the bytes are the evidence.
+                    log("Alarm: the strap answered which one it holds [raw ${body.joinToString(" ") { "%02x".format(it) }}]")
+                    strapAlarmHeld(body, isAccepted = result == 1)
                 }
             }
             // #34 (issue comment 2026-07-12): the strap's OWN answer to the arm we just sent — the
-            // accept/reject datum previously thrown away. armStrapAlarm logs "armed" the instant the SET
-            // goes out, which only proves NOOP transmitted the frame; if the firmware drops it the
+            // accept/reject datum previously thrown away. The log line of the SET itself only proves that
+            // NOOP transmitted the frame; if the firmware drops it the
             // GET_ALARM_TIME readback then reads back epoch 0 (a silently-unpersisted alarm — the exact
             // signature in this report). Logging the raw result byte lets a future report distinguish a
             // strap that accepted the arm from one that rejected it. LOG-ONLY, never gates behaviour. The
@@ -1400,7 +1531,10 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                         "Strap: standard heart-rate service is now " +
                             (if (hrProfileOn) "ON" else "OFF") + " (strap event $ev)",
                     )
+                    onHrProfileSaid(hrProfileOn)
                 }
+                if (!replayedOffload && ev.startsWith("STRAP_DRIVEN_ALARM_SET")) strapAlarmChanged(clear = false)
+                if (!replayedOffload && ev.startsWith("STRAP_DRIVEN_ALARM_DISABLED")) strapAlarmChanged(clear = true)
 
                 if (!isGesture) {
                     // Non-gesture events (BLE_BONDED, BATTERY_LEVEL, …) surface in "Last Event" —
@@ -1522,14 +1656,14 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                         }
                     }
                     // PR #577: the strap fired its firmware smart alarm (STRAP_DRIVEN_ALARM_EXECUTED,
-                    // event 57) → re-arm the next day's instant (single absolute time, no recurrence).
+                    // event 57). The next morning's alarm goes by the phone's clock (StrapAlarm.kt), not by this.
                     // This is NOT a gesture, so it MUST dispatch from here — the gesture branch never
                     // sees it (isGesture is false), which is exactly the bug being fixed. Gate on
                     // [replayedOffload] so a HISTORICAL alarm event replayed mid-backfill (old ts)
-                    // can't spuriously re-arm; only a live event fires. Twin of macOS
+                    // is not told as one of now; only a live event fires. Twin of macOS
                     // FrameRouter → LiveState.onSmartAlarmFired.
                     if (smartAlarmFiredForEvent(ev, replayedOffload)) {
-                        log("Strap fired its smart alarm (event 57) — re-arming the next day's instant")
+                        log("Strap fired its alarm (event 57)")
                         // #34: persist the fire so the debug export's Alarm block shows "last fired".
                         runCatching { NoopPrefs.of(context).edit().putLong("alarm.lastFiredAt", System.currentTimeMillis()).apply() }
                         strapLog.onSmartAlarmFired?.invoke()
@@ -1563,8 +1697,9 @@ internal fun WhoopClientAssembly.handleFrameTimed(
                             }
                             ev.startsWith("WRIST_OFF") -> {
                                 livePersistence.wristEventThisLink = false
+                                projection.endHeart()
                                 if (projection._state.value.worn || projection._state.value.wristThisLink != false) {
-                                    projection._state.update { it.copy(worn = false, wristThisLink = false) }
+                                    projection._state.update { it.clearedBiometrics().copy(worn = false, wristThisLink = false) }
                                 }
                             }
                         }
@@ -1631,16 +1766,13 @@ internal fun WhoopClientAssembly.parseStandardHr(data: ByteArray, hrNotifyNowMs:
         log(standardHrNotifyLine(hr, rr.size))
     }
 
-    // R-R: the standard profile is the reliable source — surface whenever present. withRRIntervals
-    // also feeds the Live console's rolling rrRecent buffer.
+    // R-R: the standard profile is the reliable source — surface whenever present.
     if (rr.isNotEmpty()) projection._state.update { it.withRRIntervals(rr) }
+    projection.noteHeart(hr.takeIf { it in 30..220 }, rr.filter { it > 0 }, contact)
     // HR: accept only physiologically plausible values; reject 0/garbage (off-wrist).
     if (hr in 30..220) {
-        // Skip the redundant it.copy() when HR is unchanged — StateFlow drops an equal state anyway, so
-        // this only avoids the per-frame throwaway LiveState allocation (matches FrameRouter). The bonded
-        // transition below stays UNCONDITIONAL: it must still fire once even while HR sits steady.
+        // Whether it is a heart rate to show is not decided here: noteHeart above keeps it with what the strap said of the skin.
         noteLiveHr()
-        if (projection._state.value.heartRate != hr) projection._state.update { it.copy(heartRate = hr) }
         // The standard profile streaming is data flow, not a bond: bonded / encryptedBond stay with the
         // OS bond state and the encrypted hello result (wo-link-wire), so nothing is marked here.
         linkDataFlowing()
@@ -1661,7 +1793,7 @@ internal fun WhoopClientAssembly.parseStandardHr(data: ByteArray, hrNotifyNowMs:
 
 /** Single funnel for battery readings (port of LiveState.setBattery). */
 internal fun WhoopClientAssembly.setBattery(pct: Double) {
-    projection._state.update { it.copy(batteryPct = pct) }
+    projection._state.update { it.copy(batteryPct = pct, batteryIsOld = false) }
     // Battery test mode: one tagged (t, soc) line per reading, gated zero-cost when off (the gate is a
     // single SharedPreferences bool read; the formatter below only runs when the mode is on). Rides the
     // redacting log() sink; the Room battery series is the readout + trace source (#713, Test Centre).
@@ -1719,7 +1851,7 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
                 history.rssiReads = 0; history.rssiWorstDbm = null; history.rssiSumDbm = 0
                 // Same guarantee for the rejection tally: a link that opens without a preceding clean
                 // teardown would otherwise report the previous link's rejections as its own.
-                decoder.rejectTally.reset(); decoder.loggedRejectReasons.clear()
+                decoder.rejectTally.reset(); decoder.loggedRejectReasons.clear(); decoder.loggedPuffinWrapperRoutings.clear(); decoder.unnamedUnheardLossOn = null
                 // #1635: same guarantee for the banked tally. Clearing only on teardown would be enough if
                 // every link ended in one; a link that begins without a preceding clean teardown would
                 // otherwise open holding the previous link's rows and report them as banked on this one.
@@ -1737,7 +1869,9 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
                 // below) or on a clean teardown. Twin of macOS BLEManager.didConnect.
                 val keepGuide = history.postBondLoop.tripped
                 projection._state.update { it.copy(
-                    connected = true, advertisingName = g.device.name, scanning = false,
+                    connected = true, advertisingName = g.device.name,
+                    // The pairing page's own search goes on beside a link, and says so.
+                    scanning = link.scanning && probes.scanningForList,
                     statusNote = null, encryptedBond = false, historyCaptureBlocked = false,
                     reconnectGuide = if (keepGuide) it.reconnectGuide else null,
                 ) }
@@ -1967,12 +2101,7 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
             // session — even when it is the active paired device. This makes the choice stick.
             persistSelectedModel(WhoopModel.WHOOP5_MG)
             log("WHOOP 5/MG detected — will send CLIENT_HELLO after subscribing (experimental).")
-            projection._state.update { it.copy(
-                whoop5Detected = true,
-                statusNote = "WHOOP 5/MG connected - experimental. After bonding, NOOP brings up live " +
-                    "heart rate from the strap's realtime stream. Deeper metrics (recovery, strain, " +
-                    "sleep) for 5/MG are still being figured out. WHOOP 4.0 is fully supported today.",
-            ) }
+            projection._state.update { it.copy(whoop5Detected = true) }
             capture.cmdCharacteristic = whoop5.getCharacteristic(WHOOP5_CMD_WRITE_CHAR)
             // #1635: dump what the strap actually OFFERS, once per strap. Every characteristic in this
             // file is looked up by a hardcoded UUID, so anything the 5/MG exposes that nobody guessed
@@ -2059,7 +2188,7 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
         }
         // The reassembler frames per family — 5/MG uses a different length encoding (declLen @[2..4],
         // total +8) than WHOOP4 (length @[1..3], total +4), so it must match the connected strap.
-        link.reassembler = Reassembler(link.connectedFamily)
+        link.reassemblers.clear()
 
         // 2. Standard HR profile (works unbonded — the reliable HR + R-R source).
         g.getService(HEART_RATE_SERVICE)?.getCharacteristic(HEART_RATE_CHAR)?.let { commands.cccdQueue.add(it) }
@@ -2099,6 +2228,25 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
             return
         }
         if (commands.expectedWrite !== characteristic) return
+        commands.expectedAck?.let { pending ->
+            if (pending.ownerGatt !== g || pending.linkGeneration != history.connectGeneration ||
+                pending.cmd != CommandNumber.HISTORICAL_DATA_RESULT || pending.commandSeq == null) return
+            commands.expectedAck = null
+            if (status != BluetoothGatt.GATT_SUCCESS && history.sync.ownsSelection(pending.ackOwner)) {
+                history.sync.frameLost()
+                pending.commandSeq?.let {
+                    commands.submittedAcks.remove(it)
+                    commands.submittedAckDeadlineMs.remove(it)
+                    if (commands.ackGeneration == history.connectGeneration) {
+                        commands.quarantinedAckSeqs.add(it)
+                    }
+                }
+            }
+            // A GATT completion releases the queue only. The echoed strap response owns confirmation.
+            commands.expectedWrite = null
+            finishCharacteristicWrite()
+            return
+        }
         commands.expectedWrite = null
         if (operations.complete(g, history.connectGeneration, GattOpKind.LOCAL_WRITE, characteristic)) {
             // A local write callback releases transport capacity; it carries no ATT bond proof.
@@ -2256,12 +2404,9 @@ internal fun WhoopClientAssembly.buildGattCallback(): BluetoothGattCallback = ob
                 g.getService(WHOOP5_SERVICE)?.let { svc ->
                     for (u in WHOOP5_NOTIFY_CHARS) svc.getCharacteristic(u)?.let { commands.cccdQueue.add(it) }
                 }
-                // The 5/MG handshake tail (SET_CLOCK/GET_CLOCK + the offload kick) now runs when THIS
-                // CCCD drain completes — see drainCccdQueue's queue-empty branch. Clock-before-history
-                // is mandatory: an un-clocked WHOOP 5 doesn't save sensor data to flash at all
-                // ("RTC timestamp … is invalid; not saving data to flash"), so history offloads
-                // "succeed" with zero body frames. Hardware-validated ordering: CLIENT_HELLO →
-                // subscribe puffin chars → clock → history. (#78 fork)
+                // The 5/MG handshake tail (GET_CLOCK + the offload kick) runs when THIS CCCD drain
+                // completes — see drainCccdQueue's queue-empty branch. Hardware-validated ordering:
+                // CLIENT_HELLO → subscribe puffin chars → clock → history. (#78 fork)
                 drainCccdQueue(g)
                 // #927: RE-DERIVE the want at arm time, never the precomputed [wantsRealtime]: that value
                 // can be up to a keep-alive tick (30 s) stale, and a reconnect just OUTSIDE the overnight

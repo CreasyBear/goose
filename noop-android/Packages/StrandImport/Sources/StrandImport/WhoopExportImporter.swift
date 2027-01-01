@@ -10,7 +10,7 @@ import ZIPFoundation
 ///
 /// Input may be a folder (possibly nested or renamed) or a `.zip`. CSVs are
 /// located **by filename**, case-insensitively, anywhere in the tree.
-public struct WhoopExportImporter {
+package struct WhoopExportImporter {
 
     /// Aggregate ceiling on the bytes held in RAM across ALL retained CSVs from one import. The per-entry
     /// cap (`maxEntryBytes`) bounds a single file, but NOT the sum of the retained set — this backstops a
@@ -18,7 +18,7 @@ public struct WhoopExportImporter {
     /// MB, so 1 GB never trips in practice. Injectable so tests can exercise the budget with tiny inputs.
     let maxTotalBytes: Int
 
-    public init(maxTotalBytes: Int = 1 << 30) { self.maxTotalBytes = maxTotalBytes }
+    package init(maxTotalBytes: Int = 1 << 30) { self.maxTotalBytes = maxTotalBytes }
 
     // MARK: - Strain → Effort rescale (Charge/Effort/Rest redesign, 2026-06-12)
 
@@ -30,10 +30,10 @@ public struct WhoopExportImporter {
     /// This is applied at the WRITE boundary (WhoopImporter → store) — NOT at parse time — so the
     /// verbatim parsed value (`WhoopCycleRow.dayStrain`) and the CSV round-trip contract are preserved.
     /// Keep this factor byte-identical to the Android importer (WhoopCsvImporter.kt).
-    public static let dayStrainToEffortScale = 100.0 / 21.0
+    static let dayStrainToEffortScale = 100.0 / 21.0
 
     /// Rescale an imported WHOOP Day Strain (0–21) onto NOOP's 0–100 Effort axis. `nil` passes through.
-    public static func effortFromImportedDayStrain(_ dayStrain: Double?) -> Double? {
+    package static func effortFromImportedDayStrain(_ dayStrain: Double?) -> Double? {
         guard let dayStrain else { return nil }
         return dayStrain * dayStrainToEffortScale
     }
@@ -41,7 +41,7 @@ public struct WhoopExportImporter {
     /// Inverse: convert NOOP's internal 0–100 Effort back onto WHOOP's 0–21 Day Strain scale for a
     /// WHOOP-format CSV export. Keeps the CSV genuinely WHOOP-compatible AND makes a NOOP export →
     /// NOOP import round-trip lossless (export ÷scale, then import ×scale restores the value).
-    public static func whoopDayStrainFromEffort(_ effort: Double?) -> Double? {
+    static func whoopDayStrainFromEffort(_ effort: Double?) -> Double? {
         guard let effort else { return nil }
         return effort / dayStrainToEffortScale
     }
@@ -51,7 +51,7 @@ public struct WhoopExportImporter {
     /// the WRITE boundary (WhoopImporter → store), NOT at parse time, so the verbatim parsed value
     /// (`sleepEfficiencyPct`) and the CSV round-trip contract are preserved — the same shape as the
     /// Day Strain ⇄ Effort pair above. Keep byte-identical to the Android importer (WhoopCsvImporter.kt).
-    public static func fractionFromImportedEfficiencyPct(_ pct: Double?) -> Double? {
+    package static func fractionFromImportedEfficiencyPct(_ pct: Double?) -> Double? {
         guard let pct else { return nil }
         return pct / 100.0
     }
@@ -61,7 +61,7 @@ public struct WhoopExportImporter {
     /// 4 decimal places of a percent (1e-6 of the fraction). The rounding matters: `num()` prints
     /// shortest-round-trip Doubles, and a raw `fraction * 100` carries FP dust (0.923 × 100 =
     /// 92.30000000000001) straight into the CSV cell.
-    public static func whoopEfficiencyPctFromFraction(_ fraction: Double?) -> Double? {
+    static func whoopEfficiencyPctFromFraction(_ fraction: Double?) -> Double? {
         guard let fraction else { return nil }
         return (fraction * 100.0 * 10_000).rounded() / 10_000
     }
@@ -107,7 +107,7 @@ public struct WhoopExportImporter {
 
     /// Classify a CSV by its header columns when the filename is unrecognised. Covers any language
     /// whose column headers stay English even when the filenames are translated.
-    private static func sniffKind(_ data: Data) -> String? {
+    static func sniffKind(_ data: Data) -> String? {
         let h = Set(CSVTable(data: data).normalizedHeaders)
         if h.contains("activity_name") || h.contains("workout_start_time") { return workoutsName }
         if h.contains("question_text") || h.contains("answered_yes_no") || h.contains("question") { return journalName }
@@ -125,32 +125,52 @@ public struct WhoopExportImporter {
         return sniffKind(data)
     }
 
+    /// True if `base` (lowercased filename) matches an English or localized WHOOP export CSV filename.
+    static func isRecognizedFilename(_ base: String) -> Bool {
+        let wanted: Set<String> = [cyclesName, sleepsName, workoutsName, journalName]
+        return wanted.contains(base) || localizedAlias(base) != nil
+    }
+
     // MARK: - Public entry point
 
-    /// Import from a folder or a `.zip` URL, returning all normalized rows plus
-    /// a summary.
-    public func `import`(from url: URL) throws -> WhoopImportResult {
-        let csvData = try loadCSVData(from: url)
+    struct MissingTimeZone: LocalizedError, Sendable, Equatable {
+        let file: String
+        var errorDescription: String? { "\(file) needs a cycle timezone or timestamps with UTC offsets." }
+    }
 
-        var cycles: [WhoopCycleRow] = []
-        var sleeps: [WhoopSleepRow] = []
-        var workouts: [WhoopWorkoutRow] = []
-        var journal: [WhoopJournalRow] = []
+    /// Reject ambiguous wall times before publishing any rows from the bundle.
+    package func `import`(from url: URL) throws -> WhoopImportResult {
+        let count = ImportCount()
+        let csvData = try loadCSVData(from: url, count)
+        /// The rows of one file. One without any time is counted (`ImportCount`).
+        func rows<Row>(_ name: String, _ parse: (CSVTable) -> [Row]) throws -> [Row] {
+            guard let data = csvData[name] else { return [] }
+            let table = CSVTable(data: data)
+            if !table.rows.contains(where: { WhoopTime.parseTzOffsetMinutes($0.cell("cycle_timezone")) != nil }) {
+                let times = ["cycle_start_time", "cycle_end_time", "sleep_onset", "wake_onset",
+                             "workout_start_time", "workout_end_time"]
+                for row in table.rows {
+                    for key in times {
+                        if let text = row.cell(key), WhoopTime.parseISOWithOffset(text) == nil,
+                           WhoopTime.parse(text, offsetMinutes: 0) != nil {
+                            throw MissingTimeZone(file: name)
+                        }
+                    }
+                }
+            }
+            let rows = parse(table)
+            count.records += table.rows.count - rows.count
+            return rows
+        }
 
-        if let data = csvData[Self.cyclesName] {
-            cycles = parseCycles(CSVTable(data: data))
-        }
-        if let data = csvData[Self.sleepsName] {
-            sleeps = parseSleeps(CSVTable(data: data))
-        }
-        if let data = csvData[Self.workoutsName] {
-            workouts = parseWorkouts(CSVTable(data: data))
-        }
-        if let data = csvData[Self.journalName] {
-            journal = parseJournal(CSVTable(data: data))
-        }
+        let cycles = try rows(Self.cyclesName, parseCycles)
+        let sleeps = try rows(Self.sleepsName, parseSleeps)
+        let workouts = try rows(Self.workoutsName, parseWorkouts)
+        let journal = try rows(Self.journalName, parseJournal)
 
-        let summary = makeSummary(cycles: cycles, sleeps: sleeps, workouts: workouts, journal: journal)
+        var summary = makeSummary(cycles: cycles, sleeps: sleeps, workouts: workouts, journal: journal)
+        summary.leftOutFiles = count.files
+        summary.leftOutRecords = count.records
         return WhoopImportResult(
             cycles: cycles, sleeps: sleeps, workouts: workouts, journal: journal, summary: summary
         )
@@ -160,14 +180,14 @@ public struct WhoopExportImporter {
 
     /// Return `[lowercasedFilename: rawData]` for every recognised CSV in the
     /// folder or zip at `url`.
-    private func loadCSVData(from url: URL) throws -> [String: Data] {
+    private func loadCSVData(from url: URL, _ count: ImportCount) throws -> [String: Data] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir)
         guard exists else { throw ImportError.fileNotFound(url.path) }
 
         if isDir.boolValue {
-            return try loadFromFolder(url)
+            return try loadFromFolder(url, count)
         }
 
         // Accept loose single CSV files (e.g. sleeps.csv, physiological_cycles.csv, workouts.csv, journal_entries.csv).
@@ -177,10 +197,10 @@ public struct WhoopExportImporter {
 
         // A file — treat as zip if it has a zip extension or opens as an archive.
         if url.pathExtension.lowercased() == "zip" {
-            return try loadFromZip(url)
+            return try loadFromZip(url, count)
         }
         // Try as a zip anyway; if that fails, it's not a supported input.
-        if let z = try? loadFromZip(url) { return z }
+        if let z = try? loadFromZip(url, count) { return z }
         throw ImportError.notAZipOrFolder(url.path)
     }
 
@@ -198,7 +218,7 @@ public struct WhoopExportImporter {
         return [key: data]
     }
 
-    private func loadFromFolder(_ folder: URL) throws -> [String: Data] {
+    private func loadFromFolder(_ folder: URL, _ count: ImportCount) throws -> [String: Data] {
         let fm = FileManager.default
         var result: [String: Data] = [:]
         var total = 0
@@ -215,11 +235,16 @@ public struct WhoopExportImporter {
             let base = fileURL.lastPathComponent.lowercased()
             guard base.hasSuffix(".csv") else { continue }   // skip GPX/ECG/etc.
             let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size > Self.maxEntryBytes { continue }   // refuse an implausibly large CSV
-            guard let data = try? Data(contentsOf: fileURL) else { continue }
+            // An implausibly large CSV is refused.
+            guard size <= Self.maxEntryBytes, let data = try? Data(contentsOf: fileURL) else { count.files += 1; continue }
+            guard !data.isEmpty else {
+                if Self.isRecognizedFilename(base) { count.files += 1 }
+                continue
+            }
             // Route by English name, localized filename alias, then header content (issue #3).
             if let key = Self.canonicalKey(base: base, data: data), result[key] == nil {
-                if total + data.count > maxTotalBytes { break }   // aggregate RAM ceiling across retained CSVs
+                // Aggregate RAM ceiling across retained CSVs.
+                if total + data.count > maxTotalBytes { count.files += 1; continue }
                 result[key] = data
                 total += data.count
             }
@@ -231,7 +256,7 @@ public struct WhoopExportImporter {
     /// zip-bomb where a tiny entry inflates to many GB and OOM-kills the app.
     private static let maxEntryBytes = 256 << 20   // 256 MB
 
-    private func loadFromZip(_ zipURL: URL) throws -> [String: Data] {
+    private func loadFromZip(_ zipURL: URL, _ count: ImportCount) throws -> [String: Data] {
         let archive: Archive
         do {
             archive = try Archive(url: zipURL, accessMode: .read)
@@ -248,25 +273,18 @@ public struct WhoopExportImporter {
             guard base.hasSuffix(".csv") else { continue }   // skip GPX/ECG/etc.
             // Reject entries whose declared uncompressed size is implausible (zip-bomb guard)...
             let declared = Int(exactly: entry.uncompressedSize) ?? Int.max
-            if declared > Self.maxEntryBytes { continue }
-            var buffer = Data()
-            var written = 0
-            do {
-                // extract() verifies CRC32 (skipCRC32 defaults to false) and throws on a
-                // mismatch/truncation; the running budget also stops a lying ZIP64 header mid-stream.
-                _ = try archive.extract(entry) { chunk in
-                    written += chunk.count
-                    if written > Self.maxEntryBytes { throw CancellationError() }
-                    buffer.append(chunk)
-                }
-            } catch {
-                // Corrupt / truncated / oversized entry: skip rather than import partial data.
+            if declared > Self.maxEntryBytes { count.files += 1; continue }
+            // Corrupt / truncated / oversized entry: left out whole rather than imported in part. An empty one of a name that belongs to the
+            // export has lost what was in it.
+            guard let buffer = try? archive.whole(entry, limit: Self.maxEntryBytes) else { count.files += 1; continue }
+            guard !buffer.isEmpty else {
+                if Self.isRecognizedFilename(base) { count.files += 1 }
                 continue
             }
-            guard !buffer.isEmpty else { continue }
             // Route by English name, localized filename alias, then header content (issue #3).
             if let key = Self.canonicalKey(base: base, data: buffer), result[key] == nil {
-                if total + buffer.count > maxTotalBytes { break }   // aggregate RAM ceiling across retained CSVs
+                // Aggregate RAM ceiling across retained CSVs.
+                if total + buffer.count > maxTotalBytes { count.files += 1; continue }
                 result[key] = buffer
                 total += buffer.count
             }
@@ -274,14 +292,23 @@ public struct WhoopExportImporter {
         return result
     }
 
+    /// The zone of each row, in minutes. WHOOP writes one in every row. One that is blank gets that of the row before it, or else of the
+    /// first row that has one: the rows are in the order of time, and UTC would put a night hours away. Without a valid zone the importer requires embedded offsets.
+    private static func offsets(of table: CSVTable) -> [Int] {
+        let own = table.rows.map { row in WhoopTime.parseTzOffsetMinutes(row.cell("cycle_timezone")) }
+        var last = own.compactMap { $0 }.first ?? 0
+        return own.map { zone -> Int in
+            if let zone { last = zone }
+            return last
+        }
+    }
+
     // MARK: - physiological_cycles.csv
 
     func parseCycles(_ table: CSVTable) -> [WhoopCycleRow] {
         var out: [WhoopCycleRow] = []
         out.reserveCapacity(table.rows.count)
-        for row in table.rows {
-            let tz = WhoopTime.tzOffsetMinutes(row.cell("cycle_timezone"))
-
+        for (row, tz) in zip(table.rows, Self.offsets(of: table)) {
             var r = WhoopCycleRow()
             r.tzOffsetMin = tz
             r.cycleStart = WhoopTime.parse(row.cell("cycle_start_time"), offsetMinutes: tz)
@@ -335,9 +362,7 @@ public struct WhoopExportImporter {
     func parseSleeps(_ table: CSVTable) -> [WhoopSleepRow] {
         var out: [WhoopSleepRow] = []
         out.reserveCapacity(table.rows.count)
-        for row in table.rows {
-            let tz = WhoopTime.tzOffsetMinutes(row.cell("cycle_timezone"))
-
+        for (row, tz) in zip(table.rows, Self.offsets(of: table)) {
             var r = WhoopSleepRow()
             r.tzOffsetMin = tz
             r.cycleStart = WhoopTime.parse(row.cell("cycle_start_time"), offsetMinutes: tz)
@@ -371,9 +396,7 @@ public struct WhoopExportImporter {
     func parseWorkouts(_ table: CSVTable) -> [WhoopWorkoutRow] {
         var out: [WhoopWorkoutRow] = []
         out.reserveCapacity(table.rows.count)
-        for row in table.rows {
-            let tz = WhoopTime.tzOffsetMinutes(row.cell("cycle_timezone"))
-
+        for (row, tz) in zip(table.rows, Self.offsets(of: table)) {
             var r = WhoopWorkoutRow()
             r.tzOffsetMin = tz
             r.cycleStart   = WhoopTime.parse(row.cell("cycle_start_time"), offsetMinutes: tz)
@@ -411,9 +434,7 @@ public struct WhoopExportImporter {
     func parseJournal(_ table: CSVTable) -> [WhoopJournalRow] {
         var out: [WhoopJournalRow] = []
         out.reserveCapacity(table.rows.count)
-        for row in table.rows {
-            let tz = WhoopTime.tzOffsetMinutes(row.cell("cycle_timezone"))
-
+        for (row, tz) in zip(table.rows, Self.offsets(of: table)) {
             var r = WhoopJournalRow()
             r.tzOffsetMin = tz
             r.cycleStart = WhoopTime.parse(row.cell("cycle_start_time"), offsetMinutes: tz)
@@ -460,5 +481,19 @@ public struct WhoopExportImporter {
                 "journal": journal.count,
             ]
         )
+    }
+}
+
+extension Archive {
+    /// All of `entry`. Throws for one that is damaged, cut off or larger than `limit`: `extract` gives the checksum of what it unpacked and
+    /// compares it with nothing. The limit is on what is unpacked, because the size that the archive states can be wrong.
+    func whole(_ entry: Entry, limit: Int) throws -> Data {
+        var content = Data()
+        let checksum = try extract(entry) { chunk in
+            guard content.count + chunk.count <= limit else { throw CocoaError(.fileReadTooLarge) }
+            content.append(chunk)
+        }
+        guard checksum == entry.checksum else { throw CocoaError(.fileReadCorruptFile) }
+        return content
     }
 }

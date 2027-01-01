@@ -19,7 +19,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * Item #205 safety: the 5/MG strap alarm (66/69) follows the owner's one-time confirmation and not Protocol Probes,
+ * Item #205 safety: the strap alarm of a 5/MG (66) and its clear (69) go out only as a step of the core, and never by Protocol Probes,
  * every persistent write stays off on a fresh install, and the hard blocks do not move.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -38,42 +38,38 @@ class MgStrapAlarmGateTest {
 
     private fun req(op: Int, payload: ByteArray, intent: MgCommandGate.Intent) = MgCommandGate.CommandRequest(op, payload, intent)
 
-    @Test fun strapAlarmConsentFollowsTheOwnerConfirmationNotProtocolProbes() {
-        PuffinExperiment.from(ctx).isEnabled = true
-        assertFalse("Protocol Probes alone must not arm 66", MgCommandGate.strapAlarmConsent(ctx))
-
-        PuffinExperiment.from(ctx).isEnabled = false
-        NoopPrefs.setMgStrapAlarmConfirmed(ctx, true)
-        assertTrue("the owner's confirmation arms 66 with Protocol Probes off", MgCommandGate.strapAlarmConsent(ctx))
-    }
-
-    @Test fun theSendersGateContextArms66FromTheOwnerConfirmationOnly() {
+    /** Only a step of the core opens the way, each for its own command. The user's yes is kept there (`StrapAlarm.allow`). */
+    @Test fun theSendersGateContextLetsAnAlarmCommandThroughOnlyForAStepOfTheCore() {
         val assembly = WhoopBleClient(ctx as Application, bleLooper = Looper.getMainLooper()).assembly
-        val arm = req(66, AlarmPayload.build(1_800_000_000_000L), MgCommandGate.Intent.NORMAL_CONTROL)
-        assertFalse(assembly.currentMgGateContext(arm).consentArmed)
-
+        val set = req(66, AlarmPayload.build(1_800_000_000_000L), MgCommandGate.Intent.NORMAL_CONTROL)
+        val clear = req(MgCommandGate.OPCODE_DISABLE_ALARM, AlarmPayload.disableRev2(), MgCommandGate.Intent.NORMAL_CONTROL)
+        fun armed() = assembly.currentMgGateContext(set).consentArmed to assembly.currentMgGateContext(clear).consentArmed
         PuffinExperiment.from(ctx).isEnabled = true
-        assertFalse("Protocol Probes alone must not arm the sender's 66", assembly.currentMgGateContext(arm).consentArmed)
-
-        NoopPrefs.setMgStrapAlarmConfirmed(ctx, true)
-        assertTrue(assembly.currentMgGateContext(arm).consentArmed)
+        assertEquals("Protocol Probes alone open nothing", false to false, armed())
+        assembly.commands.strapAlarm.current = StrapAlarmWrite(1_800_000_000L)
+        assertEquals(true to false, armed())
+        assembly.commands.strapAlarm.current = StrapAlarmWrite(null)
+        assertEquals(false to true, armed())
     }
 
-    @Test fun setAlarm66IsAdmittedOnlyWithConsentWhileClear69AndReadBack67NeedNone() {
+    @Test fun setAlarm66AndClear69AreAdmittedOnlyWithConsentWhileReadBack67NeedsNone() {
         val arm = req(66, AlarmPayload.build(1_800_000_000_000L), MgCommandGate.Intent.NORMAL_CONTROL)
         assertEquals(MgCommandGate.Decision.Denied("consent-not-armed:66"), MgCommandGate.evaluateEnqueue(arm, gate))
         assertTrue(MgCommandGate.evaluateEnqueue(arm, gate.copy(consentArmed = true)).allowed)
 
-        val clear = req(MgCommandGate.OPCODE_DISABLE_ALARM, AlarmPayload.disableRev2(), MgCommandGate.Intent.READ_OR_SESSION_STANDARD)
+        val clear = req(MgCommandGate.OPCODE_DISABLE_ALARM, AlarmPayload.disableRev2(), MgCommandGate.Intent.NORMAL_CONTROL)
+        assertEquals(MgCommandGate.Decision.Denied("consent-not-armed:69"), MgCommandGate.evaluateEnqueue(clear, gate))
+        assertTrue(MgCommandGate.evaluateEnqueue(clear, gate.copy(consentArmed = true)).allowed)
+        for (op in listOf(66, 69)) {
+            val asStandard = req(op, byteArrayOf(0x02, 0x01), MgCommandGate.Intent.READ_OR_SESSION_STANDARD)
+            assertFalse("$op never goes as a standard command", MgCommandGate.evaluateEnqueue(asStandard, gate.copy(consentArmed = true)).allowed)
+        }
         val readBack = req(MgCommandGate.OPCODE_GET_ALARM_TIME, byteArrayOf(0x01), MgCommandGate.Intent.READ_OR_SESSION_STANDARD)
-        assertTrue("69 must always reach the strap so an alarm can be cleared", MgCommandGate.evaluateEnqueue(clear, gate).allowed)
         assertTrue(MgCommandGate.evaluateEnqueue(readBack, gate).allowed)
     }
 
     @Test fun everyPersistentWriteIsOffOnAFreshInstall() {
         assertFalse("ACK 23", NoopPrefs.historyAckEnabled(ctx))
-        assertFalse("strap alarm 66", NoopPrefs.mgStrapAlarmConfirmed(ctx))
-        assertFalse("strap alarm 66", MgCommandGate.strapAlarmConsent(ctx))
         assertFalse("ECG 119 opt-in", PuffinExperiment.from(ctx).ecgRawData)
         assertFalse("master persistent writes", NoopPrefs.strapSettingWritesEnabled(ctx))
     }

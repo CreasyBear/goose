@@ -21,7 +21,7 @@ import ZIPFoundation
 ///   level → only top-level records are ingested, and a final dedupe pass on
 ///   `type+start+end+source+value` removes any residual duplicates.
 /// - Dates `yyyy-MM-dd HH:mm:ss Z` parsed with `Locale(en_US_POSIX)`.
-public struct AppleHealthImporter {
+struct AppleHealthImporter {
 
     /// When `true` (the default) the parsed `[HealthSample]` array is retained on
     /// the result — what every existing test and call site expects. The app's
@@ -29,14 +29,14 @@ public struct AppleHealthImporter {
     /// per-day aggregates incrementally and the raw samples are dropped, keeping
     /// peak memory bounded (issue #355). The per-day `sampleDailies` are always
     /// produced regardless of this flag.
-    public let retainRawSamples: Bool
+    let retainRawSamples: Bool
 
-    public init(retainRawSamples: Bool = true) {
+    init(retainRawSamples: Bool = true) {
         self.retainRawSamples = retainRawSamples
     }
 
     /// Health types Strand cares about (prefix already stripped).
-    public static let relevantTypes: Set<String> = [
+    static let relevantTypes: Set<String> = [
         "HeartRate",
         "RestingHeartRate",
         "HeartRateVariabilitySDNN",
@@ -61,7 +61,7 @@ public struct AppleHealthImporter {
 
     /// Import from `export.zip` or a path to `export.xml` (or a folder
     /// containing it).
-    public func `import`(from url: URL) throws -> AppleHealthImportResult {
+    func `import`(from url: URL) throws -> AppleHealthImportResult {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
@@ -88,7 +88,7 @@ public struct AppleHealthImporter {
     }
 
     /// Stream-parse a raw `export.xml` file.
-    public func importXML(at xmlURL: URL) throws -> AppleHealthImportResult {
+    func importXML(at xmlURL: URL) throws -> AppleHealthImportResult {
         // Stream from disk via an InputStream rather than XMLParser(contentsOf:), which would load
         // the entire (multi-hundred-MB) file into memory before parsing.
         guard let raw = InputStream(url: xmlURL) else {
@@ -104,7 +104,7 @@ public struct AppleHealthImporter {
     }
 
     /// Parse a `Data` blob of XML (used for the zip-streaming path and tests).
-    public func importXML(data: Data) throws -> AppleHealthImportResult {
+    func importXML(data: Data) throws -> AppleHealthImportResult {
         // Route the in-memory path through the same sanitizing stream so tests and the (rare) data
         // path get identical tolerance to illegal bytes / broken UTF-8 as the disk path.
         let sanitizer = SanitizingInputStream(source: InputStream(data: data))
@@ -258,6 +258,8 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
     private(set) var sleepIntervals: [SleepStageInterval] = []
     private(set) var countsByType: [String: Int] = [:]
     private(set) var parseError: Error?
+    /// Records and workouts of a kind that is imported, left out because their times or their value cannot be read.
+    private(set) var leftOutRecords = 0
 
     /// Running per-day fold of every (deduped) sample. Always maintained — it is
     /// the bounded-memory aggregate the app consumes and is also produced when
@@ -402,14 +404,27 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
             let endStr = attrs["endDate"],
             let (start, _) = dateParser.parse(startStr),
             let (end, endOffset) = dateParser.parse(endStr)
-        else { return }
+        else { leftOutRecords += 1; return }
 
         let source = attrs["sourceName"]
         let unit = attrs["unit"]
         let rawValue = attrs["value"]
 
         if type == "SleepAnalysis" {
-            // Sleep is a category record; its value is a stage enum string.
+            // Dedupe before appending to sleepIntervals so duplicate SleepAnalysis records (e.g. inside
+            // Correlations or repeated XML rows) never double-count sleep minutes (#P0-5).
+            let inserted = appendSample(
+                type: type,
+                value: nil,
+                valueString: rawValue,
+                unit: unit,
+                start: start,
+                end: end,
+                tzOffsetMin: endOffset,
+                sourceName: source
+            )
+            guard inserted else { return }
+
             let stage = SleepStage.from(rawValue: rawValue ?? "")
             let interval = SleepStageInterval(
                 stage: stage,
@@ -420,33 +435,13 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
             )
             sleepIntervals.append(interval)
             countsByType[type, default: 0] += 1
-            anyRecordSeen = true
-            // Mirror the old summary, which spanned EVERY sleep interval's start
-            // (intervals are never deduped). Tracked here so a deduped sleep
-            // sample still contributes its start to the date span.
-            if earliestDate == nil || start < earliestDate! { earliestDate = start }
-            if latestDate == nil || start > latestDate! { latestDate = start }
-
-            // Also record a generic sample so the row survives in the sink with
-            // its raw value string (dedupe-protected).
-            appendSample(
-                type: type,
-                value: nil,
-                valueString: rawValue,
-                unit: unit,
-                start: start,
-                end: end,
-                tzOffsetMin: endOffset,
-                sourceName: source
-            )
             return
         }
 
-        var numeric = rawValue.flatMap { Double($0) }
+        // Every other kind is a number, and one that cannot be read is in no figure.
+        guard var numeric = rawValue.flatMap({ Double($0) }), numeric.isFinite else { leftOutRecords += 1; return }
         // OxygenSaturation is a 0–1 fraction → percent.
-        if type == "OxygenSaturation", let v = numeric {
-            numeric = v * 100.0
-        }
+        if type == "OxygenSaturation" { numeric *= 100.0 }
 
         appendSample(
             type: type,
@@ -461,6 +456,7 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         countsByType[type, default: 0] += 1
     }
 
+    @discardableResult
     private func appendSample(
         type: String,
         value: Double?,
@@ -470,7 +466,7 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         end: Date,
         tzOffsetMin: Int,
         sourceName: String?
-    ) {
+    ) -> Bool {
         let sample = HealthSample(
             type: type,
             value: value,
@@ -498,7 +494,9 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
             if retainRawSamples {
                 samples.append(sample)
             }
+            return true
         }
+        return false
     }
 
     // MARK: Workout handling
@@ -509,7 +507,7 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
             let endStr = attrs["endDate"],
             let (start, _) = dateParser.parse(startStr),
             let (end, endOffset) = dateParser.parse(endStr)
-        else { return }
+        else { leftOutRecords += 1; return }
 
         let rawActivity = attrs["workoutActivityType"] ?? "Unknown"
         let activity = Self.stripPrefix(rawActivity)
@@ -531,9 +529,9 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         // Seed the pending workout from the legacy attributes; the children FILL any still absent — a
         // modern export carries no legacy attributes, so nothing a legacy value set is clobbered.
         let distanceM = attrs["totalDistance"].flatMap { Double($0) }
-            .map { Self.distanceMeters($0, unit: attrs["totalDistanceUnit"]) }
+            .flatMap { Self.distanceMeters($0, unit: attrs["totalDistanceUnit"]) }
         let energyKcal = attrs["totalEnergyBurned"].flatMap { Double($0) }
-        // Apple exports energy in kcal by default (totalEnergyBurnedUnit "kcal").
+            .flatMap { AppleHealthAggregator.kilocalories($0, unit: attrs["totalEnergyBurnedUnit"]) }
 
         // Defer the append / counts to `finishWorkout()` at `</Workout>`, once any statistics children
         // have folded in. A truncated workout with no end tag is simply dropped (its tail is counted a
@@ -558,14 +556,17 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         let type = Self.stripPrefix(rawType)
         switch type {
         case "ActiveEnergyBurned":
-            if workout.energyKcal == nil { workout.energyKcal = attrs["sum"].flatMap { Double($0) } }
+            if workout.energyKcal == nil {
+                workout.energyKcal = attrs["sum"].flatMap { Double($0) }
+                    .flatMap { AppleHealthAggregator.kilocalories($0, unit: attrs["unit"]) }
+            }
         case "HeartRate":
             if workout.avgHr == nil { workout.avgHr = attrs["average"].flatMap { Double($0) } }
             if workout.maxHr == nil { workout.maxHr = attrs["maximum"].flatMap { Double($0) } }
         default:
             if type.hasPrefix("Distance"), workout.distanceM == nil {
                 workout.distanceM = attrs["sum"].flatMap { Double($0) }
-                    .map { Self.distanceMeters($0, unit: attrs["unit"]) }
+                    .flatMap { Self.distanceMeters($0, unit: attrs["unit"]) }
             }
         }
         pendingWorkout = workout
@@ -586,13 +587,15 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         if latestDate == nil || workout.start > latestDate! { latestDate = workout.start }
     }
 
-    /// Convert a distance value in `km` / `mi` / `m` to metres (defaulting to km, Apple's usual unit).
-    static func distanceMeters(_ value: Double, unit: String?) -> Double {
+    /// A distance in metres. Without a unit it is km, Apple's usual one. Nil for a unit that is not known.
+    static func distanceMeters(_ value: Double, unit: String?) -> Double? {
         switch (unit ?? "km").lowercased() {
         case "km": return value * 1000.0
         case "mi": return value * 1609.344
         case "m":  return value
-        default:   return value * 1000.0
+        case "yd": return value * 0.9144
+        case "ft": return value * 0.3048
+        default:   return nil
         }
     }
 
@@ -606,7 +609,7 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
         // (which is empty when raw samples were dropped — issue #355).
         // `sampleCount` is the post-dedupe sample count, matching the old
         // `samples.count`; earliest/latest span sample + workout + sleep starts.
-        let summary = ImportSummary(
+        var summary = ImportSummary(
             sourceKind: .appleHealth,
             recordCount: sampleCount + workouts.count,
             earliest: earliestDate,
@@ -614,6 +617,7 @@ final class HealthXMLDelegate: NSObject, XMLParserDelegate {
             countsByCategory: countsByType,
             skippedSpans: extraSkippedSpans
         )
+        summary.leftOutRecords = leftOutRecords
         return AppleHealthImportResult(
             samples: samples,
             workouts: workouts,

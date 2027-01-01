@@ -23,6 +23,23 @@ object CoreEcg {
 
     fun readings(): List<Reading>? = call("ecg.readings", "{}")?.let(::parseList)
     fun delete(id: String): List<Reading>? = call("ecg.delete", JSONObject().put("id", id).toString())?.let(::parseList)
+
+    /** What becomes of the phone's own files of a reading that it marked as deleted (Swift `WhoopStore.EcgFiles`). */
+    enum class Files {
+        /** The delete can still be undone, so they stay. */
+        HELD,
+        /** They go. */
+        GONE,
+        /** The reading was put back, so they stay and the mark goes. */
+        BACK,
+    }
+
+    /** Null when the core could not say. A reading that is still there was marked and the app died, and is deleted now. */
+    fun finishDelete(id: String): Files? = call("ecg.finishDelete", JSONObject().put("id", id).toString())?.let { json ->
+        val word = runCatching { JSONObject(json).optString("files") }.getOrNull()
+        Files.entries.firstOrNull { it.name.lowercase() == word }
+    }
+
     fun reading(id: String): Detail? = call("ecg.reading", JSONObject().put("id", id).toString())?.let(::parseDetail)
 
     private fun JSONObject.dbl(k: String) = if (has(k) && !isNull(k)) getDouble(k) else null

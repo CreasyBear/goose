@@ -23,12 +23,16 @@ final class RD1LogDomainTests: XCTestCase {
         days.append(d(29, hrv: 50, rhr: 52))   // today: a typical night
 
         let hrv = ReadinessEngine.evaluate(days: days).signals.first { $0.key == "hrv" }
-        // Log domain baselines against a GEOMETRIC center (49 ms), well below the arithmetic mean (54)
+        // Log domain baselines against a GEOMETRIC center (48 ms), well below the arithmetic mean (54)
         // a raw-ms z would report. Under RD2 the center is the recency-weighted, Winsor-clamped EWMA
         // (Baselines spine, reject off): the 8 recent 85 ms nights nudge it up from the 42 ms cluster
-        // but Winsorization caps their pull, so it lands at 49 — still geometric, not the tail-inflated
-        // arithmetic 54.
-        XCTAssertEqual(hrv?.evidence, "50 vs 49 ms")
+        // but Winsorization caps their pull. Each 85 ms night also widens the spread by at most three
+        // effective sigma, which keeps that clamp band tight: the fold gives exp(3.8653) = 47.72 ms (49 before the
+        // residual cap) — still geometric, not the tail-inflated arithmetic 54.
+        XCTAssertEqual(hrv?.evidence, "50 vs 48 ms")
+        let ln = days.dropLast().map { $0.avgHrv.flatMap { Baselines.hrvLn(ms: $0) } }
+        let folded = Baselines.foldHistory(ln, cfg: Baselines.readinessHRVLnCfg, rejectHardOutliers: false)
+        XCTAssertEqual(Baselines.hrvMs(fromLn: folded.baseline), 47.719019636496064, accuracy: 1e-9)
         // 50 sits at the typical night → neutral, read against a representative (not tail-inflated) baseline.
         XCTAssertEqual(hrv?.flag, .neutral)
     }

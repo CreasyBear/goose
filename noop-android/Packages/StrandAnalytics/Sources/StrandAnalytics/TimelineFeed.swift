@@ -5,25 +5,25 @@ import Foundation
 /// the Android app on the shared core gets the same answers.
 ///
 /// Analysis migration required: no. Presentation rules over values that are already stored.
-public enum TimelineFeed {
+package enum TimelineFeed {
 
     // MARK: Notices and their cooldown
 
     /// What a notice is about. A topic speaks at most once in `cooldownDays`, unless it got clearly worse.
-    public enum Topic: String, Codable, CaseIterable, Sendable {
+    package enum Topic: String, Codable, CaseIterable, Sendable {
         case sleep, load, bodySignals, movement, goals, device
     }
 
     /// A notice the data would raise right now. `key` names it within its day (the same notice on the same
     /// day is the same entry); `severity` grows as it gets worse.
-    public struct Candidate: Equatable, Sendable {
-        public let key: String
-        public let topic: Topic
-        public let severity: Double
+    package struct Candidate: Equatable, Sendable {
+        package let key: String
+        let topic: Topic
+        let severity: Double
         /// Events that are each their own news (a milestone reached) skip the topic's cooldown.
-        public let isEvent: Bool
+        package let isEvent: Bool
 
-        public init(key: String, topic: Topic, severity: Double, isEvent: Bool = false) {
+        package init(key: String, topic: Topic, severity: Double, isEvent: Bool = false) {
             self.key = key
             self.topic = topic
             self.severity = severity
@@ -33,14 +33,14 @@ public enum TimelineFeed {
 
     /// One notice as it was shown: kept so it stays at its first moment through the day, and so its topic
     /// can be held back on the following days.
-    public struct Shown: Codable, Equatable, Sendable {
-        public let key: String
-        public let topic: Topic
-        public let day: String
-        public let at: Date
-        public let severity: Double
+    package struct Shown: Codable, Equatable, Sendable {
+        package let key: String
+        let topic: Topic
+        package let day: String
+        package let at: Date
+        let severity: Double
 
-        public init(key: String, topic: Topic, day: String, at: Date, severity: Double) {
+        package init(key: String, topic: Topic, day: String, at: Date, severity: Double) {
             self.key = key
             self.topic = topic
             self.day = day
@@ -49,17 +49,17 @@ public enum TimelineFeed {
         }
     }
 
-    public struct Admitted: Equatable, Sendable {
-        public let candidate: Candidate
+    package struct Admitted: Equatable, Sendable {
+        package let candidate: Candidate
         /// When it first appeared today; the entry sits there in the timeline.
-        public let at: Date
+        package let at: Date
     }
 
-    public static let cooldownDays = 7
+    package static let cooldownDays = 7
     /// "Clearly worse": the severity this many times the last shown one.
-    public static let worsening = 1.5
+    static let worsening = 1.5
     /// How long the log keeps a shown notice.
-    public static let logDays = 30
+    static let logDays = 30
 
     /// The candidates that may appear on `day`, each with its first moment, and the log to store.
     ///
@@ -68,7 +68,7 @@ public enum TimelineFeed {
     /// cooldown. Every newly admitted notice is written to the log at `now`.
     /// `cooldown` gives a topic's quiet days; a topic the reader asked to hear less often gets twice the
     /// default.
-    public static func admit(_ candidates: [Candidate], log: [Shown], day: String, now: Date,
+    package static func admit(_ candidates: [Candidate], log: [Shown], day: String, now: Date,
                              cooldown: (Topic) -> Int = { _ in cooldownDays })
         -> (admitted: [Admitted], log: [Shown]) {
         var log = log.filter { now.timeIntervalSince($0.at) < Double(logDays) * 86_400 }
@@ -94,26 +94,26 @@ public enum TimelineFeed {
     // MARK: Walks
 
     /// A walk as the timeline sees it. Only walks the wearer did not start themselves are bundled.
-    public struct Walk: Equatable, Sendable {
-        public let id: String
-        public let start: Date
-        public let end: Date
+    struct Walk: Equatable, Sendable {
+        let id: String
+        let start: Date
+        let end: Date
         /// Detected by the app or imported from another app.
-        public let bundles: Bool
+        let bundles: Bool
 
-        public init(id: String, start: Date, end: Date, bundles: Bool) {
+        init(id: String, start: Date, end: Date, bundles: Bool) {
             self.id = id
             self.start = start
             self.end = end
             self.bundles = bundles
         }
 
-        public var minutes: Double { max(0, end.timeIntervalSince(start)) / 60 }
+        var minutes: Double { max(0, end.timeIntervalSince(start)) / 60 }
     }
 
     /// The walks to show as one entry per day: only days with two or more bundling walks. A single walk,
     /// and every walk the wearer started, stays an entry of its own.
-    public static func walkBundles(_ walks: [Walk], dayKey: (Date) -> String) -> [String: [Walk]] {
+    static func walkBundles(_ walks: [Walk], dayKey: (Date) -> String) -> [String: [Walk]] {
         let grouped = Dictionary(grouping: walks.filter(\.bundles)) { dayKey($0.end) }
         return grouped.filter { $0.value.count >= 2 }
             .mapValues { $0.sorted { $0.end < $1.end } }
@@ -123,7 +123,7 @@ public enum TimelineFeed {
 
     /// Whether a day appears on the timeline at all: today and yesterday only. Older days live in Trends,
     /// Sleep and Training; a line per older day repeated what those pages show (owner, 2026-11-07).
-    public static func isShown(day: String, today: String, yesterday: String) -> Bool {
+    static func isShown(day: String, today: String, yesterday: String) -> Bool {
         day == today || day == yesterday
     }
 }

@@ -53,10 +53,21 @@ public enum SleepSessionDedup {
         max(0, max(a.effectiveStartTs, b.effectiveStartTs) - min(a.endTs, b.endTs))
     }
 
+    /// True when `a` takes up most of `b`: at least half of it.
+    public static func covers(_ a: CachedSleepSession, _ b: CachedSleepSession) -> Bool {
+        let length = b.endTs - b.effectiveStartTs
+        return length > 0 && 2 * overlapSeconds(a, b) >= length
+    }
+
     /// True when `a` and `b` are copies of the same night: a substantial overlap (`minOverlapSeconds`
     /// absolute, OR `minOverlapFractionOfShorter` of the shorter session), OR a same-night FRAGMENT — a
     /// session no more than `fragmentFractionOfLonger` of the longer one — sitting at its edge, whether it
     /// grazes in (small overlap) or falls just short (gap within `nearAdjacentSeconds`).
+    ///
+    /// One of the two can be the wearer's own. A sleep they added is never a copy of one the app found: both are kept,
+    /// and `SleepNight.naps` counts the shared minutes once. A night they corrected is the found one again only when it
+    /// covers most of it, so a short corrected sleep cannot remove a long night that begins inside it. And no sleep the
+    /// wearer set is a stray fragment of a decoded night.
     ///
     /// The fragment term is deliberately continuous across the overlap==0 seam: a pre-onset piece that
     /// overshoots the anchored onset by seconds must not be treated as MORE distinct than one ending seconds
@@ -64,17 +75,21 @@ public enum SleepSessionDedup {
     /// gap collapsed — #1284). The ratio gate keeps two GENUINE adjacent naps (comparable length) apart.
     /// All terms use only (effectiveStartTs, endTs), the only time fields the data model carries.
     public static func isDuplicate(_ a: CachedSleepSession, _ b: CachedSleepSession) -> Bool {
+        guard a.isAddedByHand == b.isAddedByHand else { return false }
         let overlap = overlapSeconds(a, b)
-        if overlap >= minOverlapSeconds { return true }
         let aDur = max(a.endTs - a.effectiveStartTs, 0)
         let bDur = max(b.endTs - b.effectiveStartTs, 0)
         let shorter = min(aDur, bDur)
-        if overlap > 0, shorter > 0, Double(overlap) >= minOverlapFractionOfShorter * Double(shorter) {
+        if a.userEdited != b.userEdited {
+            if a.userEdited ? covers(a, b) : covers(b, a) { return true }
+        } else if overlap >= minOverlapSeconds
+                    || (overlap > 0 && shorter > 0 && Double(overlap) >= minOverlapFractionOfShorter * Double(shorter)) {
             return true
         }
         // Same-night fragment: short relative to the longer night AND hugging its edge (either side).
         let longer = max(aDur, bDur)
         let isFragment = shorter > 0 && Double(shorter) <= fragmentFractionOfLonger * Double(longer)
+            && !(aDur < bDur ? a : b).userEdited
         return isFragment && (overlap > 0 || edgeGapSeconds(a, b) <= nearAdjacentSeconds)
     }
 
@@ -201,5 +216,24 @@ public enum SleepSessionDedup {
         // Candidate is the fullest: bank it (the upsert replaces any same-PK row) and retire the OTHER
         // same-night rows it supersedes.
         return (bank: true, supersededStarts: sameNight.filter { $0.startTs != candidate.startTs }.map(\.startTs))
+    }
+}
+
+extension CachedSleepSession {
+    /// The wearer added this sleep, the app did not find it. A sleep the app found keeps its light, deep or REM through
+    /// every edit, and nothing else gives those to a row of the wearer's. A row without stages is told by its figures: a
+    /// sleep that was found or imported keeps its efficiency, its resting rate or its HRV, one the wearer added without
+    /// readings has only its two times.
+    public var isAddedByHand: Bool {
+        guard userEdited else { return false }
+        guard let stagesJSON, let stages = try? JSONSerialization.jsonObject(with: Data(stagesJSON.utf8)) else {
+            return efficiency == nil && restingHr == nil && avgHrv == nil
+        }
+        let found = ["light", "deep", "rem"]
+        if let parts = stages as? [[String: Any]] {
+            return !parts.isEmpty && !parts.contains { found.contains($0["stage"] as? String ?? "") }
+        }
+        guard let minutes = stages as? [String: Any], !minutes.isEmpty else { return false }
+        return !found.contains { ((minutes[$0] as? NSNumber)?.doubleValue ?? 0) > 0 }
     }
 }

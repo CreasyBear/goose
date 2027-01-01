@@ -47,14 +47,14 @@ final class HealthspanWindowTests: XCTestCase {
     /// because workouts are kept for good while raw HR is not.
     func testZoneAndStrengthCoverage() {
         var d = days(28, end: "2026-10-10", z13: nil, z45: nil, strength: 0)
-        for i in 21..<28 { d[i].zone13Min = 30; d[i].zone45Min = 0 }   // only the last week has banked HR
+        for i in 14..<28 { d[i].zone13Min = 30; d[i].zone45Min = 0 }   // only the last two weeks have banked HR
         d[27].strengthMin = 56
         let x = W.inputs(days: d, endingOn: "2026-10-10", windowDays: 182, age: 30, sex: .male,
                          vo2max: nil, leanMassPct: nil)!
         XCTAssertEqual(x.zone13MinPerWeek!, 210, accuracy: 1e-9)
         XCTAssertEqual(x.strengthMinPerWeek!, 56.0 / 28 * 7, accuracy: 1e-9)
 
-        for i in 21..<26 { d[i].zone13Min = nil }   // fewer than 7 banked days: too thin to state a rate
+        d[14].zone13Min = nil   // thirteen banked days: too thin to state a rate (`MeanStretch`)
         XCTAssertNil(W.inputs(days: d, endingOn: "2026-10-10", windowDays: 182, age: 30, sex: .male,
                               vo2max: nil, leanMassPct: nil)!.zone13MinPerWeek)
     }
@@ -103,6 +103,16 @@ final class HealthspanWindowTests: XCTestCase {
         XCTAssertEqual(gap.missing, [.sleepConsistency, .dailySteps, .restingHR])
         XCTAssertEqual(W.Gap(nights: 7, missingMask: gap.missingMask), gap)
         XCTAssertEqual(W.Gap(nights: 0, missing: []).missingMask, 0)
+    }
+
+    /// Two days of steps are not the steps of half a year: with nights enough the gap names them, and there is no age.
+    func testAMeasureOfTwoDaysIsMissing() {
+        var d = days(40, end: "2026-10-10", steps: nil)
+        d[38].steps = 12_000; d[39].steps = 9_000
+        XCTAssertNil(W.weekly(days: d, endingOn: "2026-10-10", age: 30, sex: .male, vo2max: nil, leanMassPct: nil))
+        XCTAssertEqual(W.gap(days: d, endingOn: "2026-10-10"), W.Gap(nights: 40, missing: [.dailySteps]))
+        for i in 26..<40 { d[i].steps = 8_000 }
+        XCTAssertNotNil(W.weekly(days: d, endingOn: "2026-10-10", age: 30, sex: .male, vo2max: nil, leanMassPct: nil))
     }
 
     /// The pace uses its own VO₂max when one is given, so fitness moves the pace.

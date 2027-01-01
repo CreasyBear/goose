@@ -33,18 +33,18 @@ import Foundation
 ///
 /// Non-numeric (`valueText`-only) readings are simply not represented here — the
 /// caller omits them, since a `REAL`-only daily series can't carry them.
-public struct LabReading: Equatable, Sendable {
+struct LabReading: Equatable, Sendable {
     /// Marker identifier (e.g. `"ldl"`, `"bp_systolic"`).
-    public let markerKey: String
+    let markerKey: String
     /// Pre-derived `yyyy-MM-dd` day key (the store derived this from `takenAt`).
-    public let day: String
+    let day: String
     /// Numeric reading.
-    public let value: Double
+    let value: Double
     /// The reading's instant (epoch seconds). Used ONLY to order same-day readings
     /// so "latest-per-day" is deterministic; never re-derives the day.
-    public let takenAtEpoch: Double
+    let takenAtEpoch: Double
 
-    public init(markerKey: String, day: String, value: Double, takenAtEpoch: Double) {
+    init(markerKey: String, day: String, value: Double, takenAtEpoch: Double) {
         self.markerKey = markerKey
         self.day = day
         self.value = value
@@ -55,12 +55,12 @@ public struct LabReading: Equatable, Sendable {
 /// A projected daily point for one marker: the value that represents marker `key`
 /// on `day` after folding multiple same-day readings. This is what gets upserted
 /// into `metricSeries` under the `lab-book` source id.
-public struct ProjectedPoint: Equatable, Sendable {
-    public let markerKey: String
-    public let day: String
-    public let value: Double
+struct ProjectedPoint: Equatable, Sendable {
+    let markerKey: String
+    let day: String
+    let value: Double
 
-    public init(markerKey: String, day: String, value: Double) {
+    init(markerKey: String, day: String, value: Double) {
         self.markerKey = markerKey
         self.day = day
         self.value = value
@@ -69,7 +69,7 @@ public struct ProjectedPoint: Equatable, Sendable {
 
 /// How to collapse several readings of the same marker on the same day into one
 /// daily value.
-public enum DailyFold: Sendable {
+enum DailyFold: Sendable {
     /// The reading with the latest `takenAt` wins (ties broken by input order).
     case latest
     /// The arithmetic mean of the day's readings.
@@ -78,18 +78,18 @@ public enum DailyFold: Sendable {
 
 /// One windowed-aggregate pair: a marker reading on `day` lined up against the mean
 /// of a wearable series over the trailing window up to and including `day`.
-public struct WindowedPair: Equatable, Sendable {
+struct WindowedPair: Equatable, Sendable {
     /// The marker reading's day (`yyyy-MM-dd`).
-    public let day: String
+    let day: String
     /// The marker's projected daily value on `day` (the x of the pair).
-    public let markerValue: Double
+    let markerValue: Double
     /// The trailing-window mean of the wearable series (the y of the pair).
-    public let wearableMean: Double
+    let wearableMean: Double
     /// How many wearable points fell inside the window (transparency; 0-coverage
     /// days are never emitted, so this is always ≥ 1 for an emitted pair).
-    public let wearableN: Int
+    let wearableN: Int
 
-    public init(day: String, markerValue: Double, wearableMean: Double, wearableN: Int) {
+    init(day: String, markerValue: Double, wearableMean: Double, wearableN: Int) {
         self.day = day
         self.markerValue = markerValue
         self.wearableMean = wearableMean
@@ -97,21 +97,21 @@ public struct WindowedPair: Equatable, Sendable {
     }
 }
 
-public enum LabBookProjection {
+enum LabBookProjection {
 
     /// The constant device-id every projected marker day is written under, so a
     /// future cross-device file sync would line up and the per-source resolver treats
     /// markers as single-source (spec §"Cross-platform plan").
-    public static let sourceId = "lab-book"
+    static let sourceId = "lab-book"
 
     /// The two keys a blood-pressure pair is stored as (spec §"Blood pressure
     /// modelling": two keys for clean correlation, not one composite).
-    public static let bpSystolicKey = "bp_systolic"
-    public static let bpDiastolicKey = "bp_diastolic"
+    static let bpSystolicKey = "bp_systolic"
+    static let bpDiastolicKey = "bp_diastolic"
 
     /// Default trailing window (days, inclusive of the reading day) for pairing a
     /// sparse marker against a continuously-measured wearable series.
-    public static let defaultWindowDays = 14
+    static let defaultWindowDays = 14
 
     // MARK: - Daily projection
 
@@ -120,7 +120,7 @@ public enum LabBookProjection {
     /// For each marker and day, multiple readings are collapsed by `fold`
     /// (`.latest` = most recent `takenAt` wins; `.mean` = arithmetic mean). Output is
     /// sorted by markerKey then day ascending so it is deterministic across platforms.
-    public static func project(_ readings: [LabReading], fold: DailyFold = .latest) -> [ProjectedPoint] {
+    static func project(_ readings: [LabReading], fold: DailyFold = .latest) -> [ProjectedPoint] {
         // Group by (markerKey, day) → list of readings in that cell.
         var cells: [String: [LabReading]] = [:]
         var order: [String] = []
@@ -174,7 +174,7 @@ public enum LabBookProjection {
     /// Window is clamped to ≥ 1. The day arithmetic reuses the same UTC-calendar
     /// `shiftDay` used by `CorrelationEngine.lagged`, so the boundary is computed the
     /// same way everywhere.
-    public static func pairMarkerToWearable(
+    static func pairMarkerToWearable(
         marker: [(day: String, value: Double)],
         wearable: [(day: String, value: Double)],
         windowDays: Int = defaultWindowDays
@@ -211,7 +211,7 @@ public enum LabBookProjection {
     /// consumes (x = marker value, y = wearable trailing-window mean), ordered by day.
     /// The caller passes the result straight into `CorrelationEngine.pearson`; this
     /// engine adds no statistics of its own.
-    public static func correlationInput(_ pairs: [WindowedPair]) -> [(Double, Double)] {
+    static func correlationInput(_ pairs: [WindowedPair]) -> [(Double, Double)] {
         pairs.map { ($0.markerValue, $0.wearableMean) }
     }
 }

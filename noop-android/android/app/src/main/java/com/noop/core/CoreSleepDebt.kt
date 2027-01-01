@@ -55,14 +55,46 @@ object CoreSleepDebt {
     )
 
     /**
-     * The core ledger. [from] widens `balanceByDay` back to that date when it is older than the core's 120-day window
-     * (a chart range); omit it for the headline ledger alone.
+     * What the core says about the debt. [ledger] is null when it has no figure (no nights, or too few): [headline] and
+     * [read] are then the core's words for why. [needMin] is known either way, and [needIsDefault] marks the need for
+     * everybody rather than the wearer's own.
      */
-    fun read(from: LocalDate? = null): Ledger? {
-        if (!CoreRuntime.available) return null
-        val args = if (from == null) "{}" else JSONObject().put("from", from.toString()).toString()
-        return CoreRuntime.call("sleep.debt", args)?.let(::parse)
+    data class Answer(
+        val ledger: Ledger?, val needMin: Double, val needIsDefault: Boolean, val headline: String, val read: String,
+    )
+
+    fun answerResult(from: LocalDate? = null, day: LocalDate? = null): ReadResult<Answer> {
+        val args = JSONObject()
+        if (from != null) args.put("from", from.toString())
+        if (day != null) args.put("day", day.toString())
+        val payload = args.toString()
+        return CoreJniReply.decodeObject(
+            op = "sleep.debt",
+            call = { CoreRuntime.call("sleep.debt", payload) },
+        ) { o ->
+            if (!o.has("nightCount")) {
+                CoreJniReply.fail(CoreStoreError.Decode, op = "sleep.debt", wireCode = "missingField", cause = "Missing nightCount")
+            } else {
+                ReadResult.Ready(parseAnswerObject(o))
+            }
+        }
     }
+
+    /**
+     * The answer as of now, or as of the end of [day]. [from] widens `balanceByDay` back to that date when it is older
+     * than the core's 120-day window (a chart range). Null when it could not be read.
+     */
+    fun answer(from: LocalDate? = null, day: LocalDate? = null): Answer? = answerResult(from, day).valueOrNull()
+
+    fun readResult(from: LocalDate? = null): ReadResult<Ledger> =
+        when (val res = answerResult(from)) {
+            is ReadResult.Ready -> res.value.ledger?.let { ReadResult.Ready(it) } ?: ReadResult.Missing
+            ReadResult.Missing -> ReadResult.Missing
+            is ReadResult.Failed -> res
+        }
+
+    /** The ledger when there is a figure; null otherwise, never a balance of 0. */
+    fun read(from: LocalDate? = null): Ledger? = answer(from)?.ledger
 
     /** Mirrors Swift `CoreSleepDebt.duration`: "45m" or "1h 27m". */
     internal fun duration(minutes: Double): String {
@@ -74,21 +106,43 @@ object CoreSleepDebt {
     internal fun signed(minutes: Double): String =
         if (abs(minutes) < 1) "0m" else "${if (minutes >= 0) "+" else "−"}${duration(abs(minutes))}"
 
-    internal fun parse(json: String): Ledger? {
+    internal fun parseAnswer(json: String): Answer? {
         val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
         if (!o.has("nightCount")) return null
+        return runCatching { parseAnswerObject(o) }.getOrNull()
+    }
+
+    private fun parseAnswerObject(o: JSONObject): Answer = Answer(
+        parseLedgerObject(o),
+        o.optDouble("needMin", 0.0),
+        o.optBoolean("needIsDefault"),
+        o.optString("headline"),
+        o.optString("read"),
+    )
+
+    internal fun parse(json: String): Ledger? {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        return runCatching { parseLedgerObject(o) }.getOrNull()
+    }
+
+    private fun parseLedgerObject(o: JSONObject): Ledger? {
+        if (!o.has("nightCount") || o.isNull("balanceMin")) return null
         val d = o.optJSONArray("deltas")
         val b = o.optJSONArray("balanceByDay")
-        return Ledger(o.getInt("nightCount"), o.optBoolean("onTarget"), o.optBoolean("isDebt"),
-                      (0 until (d?.length() ?: 0)).map { d!!.getDouble(it) }, o.optString("headline"), o.optString("tag"),
-                      o.optString("read"), o.optString("balanceText"), o.optString("needText"), o.optString("tone"),
-                      o.optDouble("balanceMin", 0.0), o.optDouble("needMin", 0.0),
-                      (0 until (b?.length() ?: 0)).map {
-                          b!!.getJSONObject(it).let { e ->
-                              val dl = e.optJSONArray("deltas")
-                              DayBalance(e.getString("day"), e.getDouble("balanceMin"), e.optDouble("needMin", 0.0),
-                                         e.optInt("nightCount", 0), (0 until (dl?.length() ?: 0)).map { i -> dl!!.getDouble(i) })
-                          }
-                      })
+        return Ledger(
+            o.getInt("nightCount"), o.optBoolean("onTarget"), o.optBoolean("isDebt"),
+            (0 until (d?.length() ?: 0)).map { d!!.getDouble(it) }, o.optString("headline"), o.optString("tag"),
+            o.optString("read"), o.optString("balanceText"), o.optString("needText"), o.optString("tone"),
+            o.optDouble("balanceMin", 0.0), o.optDouble("needMin", 0.0),
+            (0 until (b?.length() ?: 0)).map {
+                b!!.getJSONObject(it).let { e ->
+                    val dl = e.optJSONArray("deltas")
+                    DayBalance(
+                        e.getString("day"), e.getDouble("balanceMin"), e.optDouble("needMin", 0.0),
+                        e.optInt("nightCount", 0), (0 until (dl?.length() ?: 0)).map { i -> dl!!.getDouble(i) },
+                    )
+                }
+            },
+        )
     }
 }

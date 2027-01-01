@@ -214,6 +214,15 @@ extension WhoopStore {
         }
     }
 
+    /// Drop the fingerprints of these days, so the next pass reads them again.
+    public func deleteDayScanFingerprints(days: Set<String>, deviceId: String) async throws {
+        try syncWrite { db in
+            for day in days {
+                try db.execute(sql: "DELETE FROM dayScanFingerprint WHERE deviceId = ? AND day = ?", arguments: [deviceId, day])
+            }
+        }
+    }
+
     /// Drop every stored fingerprint for `deviceId`, so the next pass re-scans the whole window from raw.
     /// The escape hatch behind a "recompute everything" action and behind any change that alters what
     /// scoring PRODUCES from unchanged inputs — an algorithm change moves no raw byte, so the input

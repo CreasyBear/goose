@@ -17,7 +17,7 @@ class OffloadThroughputTest {
     @Test fun reportsCountElapsedAndRate() {
         assertEquals(
             "3193 frame(s) in 90.0s (35.5 frame/s)",
-            WhoopBleClient.offloadThroughputLine(3193, 90_000L),
+            offloadThroughputLine(3193, 90_000L),
         )
     }
 
@@ -25,23 +25,23 @@ class OffloadThroughputTest {
     @Test fun reportsTheSlowerFourPointZeroRate() {
         assertEquals(
             "600 frame(s) in 60.0s (10.0 frame/s)",
-            WhoopBleClient.offloadThroughputLine(600, 60_000L),
+            offloadThroughputLine(600, 60_000L),
         )
     }
 
     /** A burst the strap never answered still reports honestly — the count is the #78 retry signal. */
     @Test fun aStrapThatSentNothingStillReportsTheElapsed() {
-        assertEquals("0 frame(s) in 12.0s (0.0 frame/s)", WhoopBleClient.offloadThroughputLine(0, 12_000L))
+        assertEquals("0 frame(s) in 12.0s (0.0 frame/s)", offloadThroughputLine(0, 12_000L))
     }
 
     /** An unknown start yields the count WITHOUT a rate, never a fabricated one. */
     @Test fun anUnknownElapsedOmitsTheRate() {
-        assertEquals("42 frame(s)", WhoopBleClient.offloadThroughputLine(42, -1L))
-        assertEquals("42 frame(s)", WhoopBleClient.offloadThroughputLine(42, 0L))
+        assertEquals("42 frame(s)", offloadThroughputLine(42, -1L))
+        assertEquals("42 frame(s)", offloadThroughputLine(42, 0L))
     }
 
     /** Sub-second bursts round to a tenth rather than reading as zero elapsed. */
     @Test fun subSecondBurstsRoundToATenth() {
-        assertEquals("5 frame(s) in 0.4s (12.5 frame/s)", WhoopBleClient.offloadThroughputLine(5, 400L))
+        assertEquals("5 frame(s) in 0.4s (12.5 frame/s)", offloadThroughputLine(5, 400L))
     }
 }

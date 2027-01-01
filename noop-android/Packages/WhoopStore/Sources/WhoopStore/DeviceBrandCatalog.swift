@@ -9,26 +9,26 @@ import Foundation
 /// capability gate (`ExperimentalBrand`), and the source routing all derive from here instead of re-listing
 /// the advertised-name tokens per call site (previously duplicated across `ExperimentalBrand.recognise` and
 /// two copies of the wizard's `brandGuess`).
-public struct DeviceBrandSpec: Sendable, Equatable {
+package struct DeviceBrandSpec: Sendable, Equatable {
     /// Display + stored `PairedDevice.brand` string ("Polar", "Amazfit", "Oura", …).
-    public let brand: String
+    package let brand: String
     /// Lowercased, diacritic-folded advertised-name substrings that identify this brand. Checked in `all`
     /// order (most specific first) so a Huami sub-brand like Mi Band wins over the broader Amazfit tokens.
-    public let nameTokens: [String]
+    package let nameTokens: [String]
     /// The routing kind stored on the device (drives `SourceCoordinator.makeSource`). `.liveBLE` for a brand
     /// whose live HR is the standard 0x180D broadcast (generic straps + Garmin); `.huami` / `.oura` for the
     /// experimental custom-protocol sources.
-    public let sourceKind: SourceKind
+    package let sourceKind: SourceKind
     /// The registry id prefix for a device of this brand ("huami", "oura", "garmin", "strap").
-    public let idPrefix: String
+    package let idPrefix: String
     /// Whether this brand can stream LIVE heart rate at all in NOOP. `false` for Oura (no open live stream)
     /// — the wizard routes those to import instead of pretending to connect.
-    public let canStreamLiveHR: Bool
+    package let canStreamLiveHR: Bool
     /// True for the opt-in EXPERIMENTAL tier (Amazfit / Mi Band / Garmin / Oura); false for the shipped
     /// generic HR straps (Polar / Wahoo / …). `ExperimentalBrand.recognise` returns only these.
-    public let isExperimentalTier: Bool
+    package let isExperimentalTier: Bool
 
-    public init(brand: String, nameTokens: [String], sourceKind: SourceKind, idPrefix: String,
+    package init(brand: String, nameTokens: [String], sourceKind: SourceKind, idPrefix: String,
                 canStreamLiveHR: Bool, isExperimentalTier: Bool) {
         self.brand = brand
         self.nameTokens = nameTokens
@@ -39,11 +39,11 @@ public struct DeviceBrandSpec: Sendable, Equatable {
     }
 }
 
-public enum DeviceBrandCatalog {
+package enum DeviceBrandCatalog {
     /// The brand table, checked most-specific-first. Order matters ONLY where one name could match two rows:
     /// Mi Band (a Huami sub-brand) precedes Amazfit so a "Mi Smart Band" is not mis-labelled Amazfit. Tokens
     /// are otherwise disjoint across rows, so the remaining order is cosmetic.
-    public static let all: [DeviceBrandSpec] = [
+    package static let all: [DeviceBrandSpec] = [
         // EXPERIMENTAL tier — custom-protocol or broadcast live sources, opt-in and best-effort.
         DeviceBrandSpec(brand: "Mi Band", nameTokens: ["mi band", "miband", "smart band", "xiaomi"],
                         sourceKind: .huami, idPrefix: "huami", canStreamLiveHR: true, isExperimentalTier: true),
@@ -71,14 +71,14 @@ public enum DeviceBrandCatalog {
     /// The brand whose advertised name matches, or nil if unrecognised. Diacritic-folded + lowercased so
     /// accented Garmin branding ("vívoactive", "fēnix") matches its ASCII form; substring match in `all`
     /// order. Twin of android `DeviceBrandCatalog.spec(forAdvertisedName:)`.
-    public static func spec(forAdvertisedName name: String) -> DeviceBrandSpec? {
+    package static func spec(forAdvertisedName name: String) -> DeviceBrandSpec? {
         let n = name.folding(options: .diacriticInsensitive, locale: nil).lowercased()
         return all.first { spec in spec.nameTokens.contains { n.contains($0) } }
     }
 
     /// The row for a known brand string ("Amazfit", …), or nil. Lets the typed `ExperimentalBrand` derive
     /// its facts (capability/routing) from this table rather than re-declaring them.
-    public static func spec(forBrand brand: String) -> DeviceBrandSpec? {
+    package static func spec(forBrand brand: String) -> DeviceBrandSpec? {
         all.first { $0.brand == brand }
     }
 
@@ -86,7 +86,7 @@ public enum DeviceBrandCatalog {
     /// this canonical table (never an ad-hoc "oura" literal — the registry mints every non-WHOOP id as
     /// "<idPrefix>-<uuid>", so the prefix IS the brand key). Read/UI side only: it lets the sleep surfaces
     /// name an Oura night's provenance "Oura". Twin of Kotlin `DeviceBrandCatalog.isOura`.
-    public static func isOura(_ deviceId: String) -> Bool {
+    package static func isOura(_ deviceId: String) -> Bool {
         all.first { deviceId.hasPrefix($0.idPrefix + "-") }?.sourceKind == .oura
     }
 }

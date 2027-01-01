@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import GRDB
 import WhoopStore
@@ -28,25 +29,38 @@ final class LiftMetricsStoreAgreementTests: XCTestCase {
     /// one the public API would clean up.
     private func store(_ rows: [(primary: String?, secondary: String, warmup: Int)],
                        reps: [Int] = []) async throws -> WhoopStore {
-        let store = try await WhoopStore.inMemory()
-        let writer = store.registryWriter
-        try await writer.write { db in
-            try db.execute(sql: """
-                INSERT INTO liftSession (id, deviceId, startTs, endTs, sport, programId, programName,
-                                         sessionRpe, note)
-                VALUES ('s1', 'dev', ?, ?, 'Strength Training', NULL, NULL, NULL, NULL)
-                """, arguments: [self.day, self.day + 3600])
-            for (i, r) in rows.enumerated() {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lift-metrics-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("lifts.sqlite").path
+        let initial = try await WhoopStore(path: dbPath)
+        try initial.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
                 try db.execute(sql: """
-                    INSERT INTO liftSet (id, deviceId, sessionId, ord, exercise, primaryMuscle,
-                                         secondaryMuscles, setIndex, weightKg, reps, rpe, isWarmup,
-                                         startTs, endTs, restSec, note)
-                    VALUES (?, 'dev', 's1', ?, 'Exercise', ?, ?, 1, 60, ?, NULL, ?, NULL, NULL, NULL, NULL)
-                    """, arguments: ["set-\(i)", i, r.primary, r.secondary,
-                                    reps.indices.contains(i) ? reps[i] : 10, r.warmup])
+                    INSERT INTO liftSession (id, deviceId, startTs, endTs, sport, programId, programName,
+                                             sessionRpe, note)
+                    VALUES ('s1', 'dev', ?, ?, 'Strength Training', NULL, NULL, NULL, NULL)
+                    """, arguments: [self.day, self.day + 3600])
+                for (i, r) in rows.enumerated() {
+                    try db.execute(sql: """
+                        INSERT INTO liftSet (id, deviceId, sessionId, ord, exercise, primaryMuscle,
+                                             secondaryMuscles, setIndex, weightKg, reps, rpe, isWarmup,
+                                             startTs, endTs, restSec, note)
+                        VALUES (?, 'dev', 's1', ?, 'Exercise', ?, ?, 1, 60, ?, NULL, ?, NULL, NULL, NULL, NULL)
+                        """, arguments: ["set-\(i)", i, r.primary, r.secondary,
+                                        reps.indices.contains(i) ? reps[i] : 10, r.warmup])
+                }
             }
         }
-        return store
+        let reopened = try await WhoopStore(path: dbPath)
+        addTeardownBlock {
+            try? reopened.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return reopened
     }
 
     /// The same rows, as `LiftMetrics` would receive them from the store.

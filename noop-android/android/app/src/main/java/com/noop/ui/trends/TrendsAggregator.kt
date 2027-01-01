@@ -1,10 +1,12 @@
 package com.noop.ui.trends
 
-import com.noop.core.CoreRead
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.goose.DayWindow
-import com.noop.ui.TrendsRange
-import com.noop.ui.designsystem.weekCount
+import com.noop.biohack.pk.GooseSeriesStats
+import com.noop.domain.DayWindow
+import com.noop.domain.TrendsRange
+
+import com.noop.data.CoreReadPoint
+import com.noop.domain.GooseChartRange
+import com.noop.ui.journal.weekCount
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -54,7 +56,6 @@ data class TrendBucket(
 object GooseTrendsAggregator {
 
     const val WEEK_DAYS: Int = 7
-    const val FORTNIGHT_DAYS: Int = 14
     const val MONTH_DAYS: Int = 30
     const val QUARTER_DAYS: Int = 90
     const val SIX_MONTH_WEEK_BUCKETS: Int = 26
@@ -69,7 +70,7 @@ object GooseTrendsAggregator {
         "${ym.month.getDisplayName(TextStyle.SHORT, Locale.US)} ${String.format(Locale.US, "%02d", ym.year % 100)}"
 
     fun aggregate(
-        points: List<CoreRead.Point>,
+        points: List<CoreReadPoint>,
         range: TrendsRange,
         anchorDate: LocalDate,
     ): List<TrendBucket> {
@@ -95,7 +96,7 @@ object GooseTrendsAggregator {
     }
 
     fun aggregate(
-        points: List<CoreRead.Point>,
+        points: List<CoreReadPoint>,
         range: GooseChartRange,
         anchorDate: LocalDate,
     ): List<TrendBucket> {
@@ -109,9 +110,9 @@ object GooseTrendsAggregator {
                 end = anchorDate,
                 weekdayLabels = true,
             )
-            GooseChartRange.D14 -> aggregateDaily(
+            GooseChartRange.D14, GooseChartRange.D21 -> aggregateDaily(
                 byDate = byDate,
-                start = anchorDate.minusDays((FORTNIGHT_DAYS - 1).toLong()),
+                start = anchorDate.minusDays(range.days - 1),
                 end = anchorDate,
                 weekdayLabels = false,
             )
@@ -133,7 +134,7 @@ object GooseTrendsAggregator {
     }
 
     private fun parseFiniteByDate(
-        points: List<CoreRead.Point>,
+        points: List<CoreReadPoint>,
         anchorDate: LocalDate,
     ): LinkedHashMap<LocalDate, Double> {
         val byDate = LinkedHashMap<LocalDate, Double>()
@@ -292,7 +293,7 @@ object GooseTrendsAggregator {
         end: LocalDate,
         label: String,
     ): TrendBucket {
-        var sum = 0.0
+        val observed = ArrayList<Double>()
         var minV = Double.POSITIVE_INFINITY
         var maxV = Double.NEGATIVE_INFINITY
         var minDay: LocalDate? = null
@@ -310,7 +311,7 @@ object GooseTrendsAggregator {
                     missingRuns.add(DayWindow(runStart, d))
                     runStart = null
                 }
-                sum += v
+                observed.add(v)
                 if (v < minV) {
                     minV = v
                     minDay = d
@@ -333,7 +334,7 @@ object GooseTrendsAggregator {
                 startDay = start.toString(),
                 endDay = end.toString(),
                 label = label,
-                value = sum / count.toDouble(),
+                value = GooseSeriesStats.mean(observed),
                 minValue = minV,
                 maxValue = maxV,
                 sampleCount = count,

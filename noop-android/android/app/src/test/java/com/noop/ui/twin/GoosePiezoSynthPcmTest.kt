@@ -1,7 +1,43 @@
 package com.noop.ui.twin
 
+import android.app.Application
+import android.content.Context
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import com.noop.biohack.twin.ActivityUnlockLedger
+import com.noop.biohack.twin.GoosePondWorldEngine
+import com.noop.biohack.twin.GooseQuipCompiler
+import com.noop.biohack.twin.GooseTwinPersistedState
+import com.noop.biohack.twin.GooseTwinSignalSnapshot
+import com.noop.biohack.twin.GooseTwinStateMachine
 import com.noop.biohack.twin.PiezoCueId
+import com.noop.biohack.twin.PondInspectorFocus
+import com.noop.biohack.twin.PondLandmarkId
+import com.noop.biohack.twin.PondLandmarkUnlockInputs
+import com.noop.biohack.twin.PondSceneHit
+import com.noop.biohack.twin.PondSceneProjection
+import com.noop.biohack.twin.TwinMachineMemory
+import com.noop.biohack.twin.TwinRecoveryTier
+import com.noop.biohack.twin.TwinWearStatus
+import com.noop.prefs.NoopPrefs
+import com.noop.ui.designsystem.GooseDarkTokens
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.LocalGooseReducedMotion
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -9,17 +45,41 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Deterministic pure-JVM PCM & audio-citizenship verification for [GoosePiezoSynth] (`RC-H12`).
+ * Deterministic PCM & audio-citizenship verification for [GoosePiezoSynth] (`RC-H12`).
  */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h857dp")
 class GoosePiezoSynthPcmTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
 
-    private class FakeTrack : PiezoTrack {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun ctx(): Context = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun resetSynthAndPrefs() {
+        GoosePiezoSynth.stopAll()
+        NoopPrefs.of(ctx()).edit().clear().commit()
+    }
+
+    private class FakeTrack : PiezoVoice {
         var starts = 0
         var releases = 0
 
@@ -85,18 +145,6 @@ class GoosePiezoSynthPcmTest {
         assertTrue(tracks.all { it.starts == 1 })
         playback.stopAll()
         runCurrent()
-    }
-
-    private fun locateAppDir(): File {
-        val candidates = listOf(
-            File("."),
-            File("app"),
-            File("android/app"),
-            File("noop-android/android/app"),
-        )
-        return requireNotNull(candidates.firstOrNull { File(it, "src/main/java/com/noop/ui/twin").isDirectory }) {
-            "Unable to locate android/app directory"
-        }
     }
 
     @Test
@@ -216,44 +264,245 @@ class GoosePiezoSynthPcmTest {
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun zeroBinaryAudioAssetsAndZeroAudioFocusTheftInSource() {
-        val appDir = locateAppDir()
-        val synthSrc = File(appDir, "src/main/java/com/noop/ui/twin/GoosePiezoSynth.kt").readText(Charsets.UTF_8)
-        assertFalse("GoosePiezoSynth must never call requestAudioFocus", synthSrc.contains("requestAudioFocus("))
-        assertTrue(
-            "GoosePiezoSynth must use USAGE_ASSISTANCE_SONIFICATION",
-            synthSrc.contains("USAGE_ASSISTANCE_SONIFICATION"),
-        )
-        assertTrue(
-            "GoosePiezoSynth must check RINGER_MODE_NORMAL",
-            synthSrc.contains("RINGER_MODE_NORMAL"),
-        )
+    fun zeroBinaryAudioAssetsAndZeroAudioFocusTheftInSource() = runTest {
+        val app = ctx()
+        val am = requireNotNull(app.getSystemService(AudioManager::class.java))
+        val externalFocusChanges = mutableListOf<Int>()
+        val externalFocusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener { change -> externalFocusChanges += change }
+            .build()
+        assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, am.requestAudioFocus(externalFocusReq))
 
-        val audioExts = setOf("wav", "mp3", "ogg", "flac", "m4a", "aac")
-        val assetDirs = listOf(File(appDir, "src/main/res/raw"), File(appDir, "src/main/assets"))
-        val bundledAudio = assetDirs.filter { it.isDirectory }
-            .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension.lowercase() in audioExts }.toList() }
-        assertTrue("Expected zero bundled audio assets for twin synth, found: $bundledAudio", bundledAudio.isEmpty())
+        val pcmSink = mutableListOf<ShortArray>()
+        val playback = PiezoPlayback(this)
+        fun dispatchSyntheticCue(patch: GoosePiezoPatch) {
+            if (!GoosePiezoSynth.shouldPlayAudio(NoopPrefs.gooseTwinSoundEnabled(app), am.ringerMode)) return
+            playback.play {
+                val pcm = GoosePiezoSynth.synthesizePcm16(patch)
+                object : PiezoVoice {
+                    override fun start(): Long {
+                        pcmSink += pcm
+                        return 0L
+                    }
+
+                    override fun release() = Unit
+                }
+            }
+            GoosePiezoSynth.play(app, patch)
+        }
+
+        try {
+            NoopPrefs.setGooseTwinSoundEnabled(app, true)
+            am.ringerMode = AudioManager.RINGER_MODE_NORMAL
+            dispatchSyntheticCue(GoosePiezoPatch.CLASSIC_HONK)
+            runCurrent()
+
+            assertEquals("Enabled cue at normal ringer must schedule one PCM waveform", 1, pcmSink.size)
+            val pcm = pcmSink.single()
+            assertEquals(2426, pcm.size)
+            var sumSq = 0.0
+            var maxAbs = 0
+            for (sample in pcm) {
+                val a = abs(sample.toInt())
+                if (a > maxAbs) maxAbs = a
+                sumSq += sample.toDouble() * sample.toDouble()
+            }
+            val rms = sqrt(sumSq / pcm.size)
+            assertTrue("PCM must carry finite nonzero RMS energy, got $rms", rms.isFinite() && rms > 50.0)
+            assertTrue("PCM peak must remain bounded without clipping, got $maxAbs", maxAbs in 200 until 32_000)
+            assertTrue(
+                "Sonification cue must never steal or duck unrelated app audio focus, got $externalFocusChanges",
+                externalFocusChanges.isEmpty(),
+            )
+
+            val audioExts = setOf("wav", "mp3", "ogg", "flac", "m4a", "aac")
+            val packagedAssets = app.assets.list("").orEmpty().filter { name ->
+                name.substringAfterLast('.', "").lowercase() in audioExts
+            }
+            assertTrue("Expected zero packaged binary audio assets, found $packagedAssets", packagedAssets.isEmpty())
+
+            // Negative falsifier: disable cues via preference and via silent ringer on the same scene.
+            NoopPrefs.setGooseTwinSoundEnabled(app, false)
+            dispatchSyntheticCue(GoosePiezoPatch.CLASSIC_HONK)
+            runCurrent()
+            assertEquals("Muted twin sound preference must schedule zero new waveforms", 1, pcmSink.size)
+            assertTrue(externalFocusChanges.isEmpty())
+
+            NoopPrefs.setGooseTwinSoundEnabled(app, true)
+            am.ringerMode = AudioManager.RINGER_MODE_SILENT
+            dispatchSyntheticCue(GoosePiezoPatch.CLASSIC_HONK)
+            runCurrent()
+            assertEquals("Silent ringer mode must schedule zero new waveforms", 1, pcmSink.size)
+            assertTrue("Unrelated audio app focus must remain unchanged", externalFocusChanges.isEmpty())
+        } finally {
+            playback.stopAll()
+            GoosePiezoSynth.stopAll()
+            am.abandonAudioFocusRequest(externalFocusReq)
+        }
     }
 
     @Test
     fun landmarkDetentAndUnlockChirpProduceBoundedPcmAndAreWiredInPondAndSymbiote() {
-        for (patch in listOf(GoosePiezoPatch.CRANK_CLICK, GoosePiezoPatch.UNLOCK_CHIRP)) {
-            val pcm = GoosePiezoSynth.synthesizePcm16(patch)
+        val snap = GooseTwinSignalSnapshot(
+            monotonicElapsedMs = 5_000L,
+            wallEpochSec = 1_764_666_000L,
+            civilDateIso = "2026-12-02",
+            localMinuteOfDay = 9 * 60 + 30,
+            wearStatus = TwinWearStatus.SCORED,
+            chargePct = 82.0,
+            recoveryTier = TwinRecoveryTier.HIGH,
+            hrvRmssdMs = 70.0,
+            hrvBaseline7dMs = 65.0,
+            restingHrBpm = 47,
+            rhrBaseline7dBpm = 48.5,
+            sleepMinutes = 455.0,
+            caffeineActiveNowMg = 40.0,
+        )
+        val plan = GooseTwinStateMachine.evaluate(TwinMachineMemory(), snap).plan
+        val quip = GooseQuipCompiler.compile(snap, plan)
+        val seed = GoosePondWorldEngine.parseVaultSeed(GooseTwinPersistedState.DEFAULT_VAULT_SEED_HEX)
+        val emptyInputs = PondLandmarkUnlockInputs(ledger = ActivityUnlockLedger.evaluate(emptyList()))
+        val bootstrapLandmarks = GoosePondWorldEngine.projectLandmarks(emptyInputs, snap)
+        val holder = PondWorldSessionHolder(
+            initialState = GoosePondWorldEngine.initialState(snap, plan, bootstrapLandmarks, seed),
+            initialLandmarks = bootstrapLandmarks,
+        )
+        val tickState = mutableIntStateOf(0)
+        val recordedCues = mutableListOf<Pair<GoosePiezoPatch, ShortArray>>()
+        var unlockedCount = initialUnlockedLandmarkCount(holder)
+        var symbioteDismissCount = 0
+
+        fun recordPatch(patch: GoosePiezoPatch) {
+            recordedCues += patch to GoosePiezoSynth.synthesizePcm16(patch)
+        }
+
+        fun applyUnlockProjection(inputs: PondLandmarkUnlockInputs) {
+            val projected = GoosePondWorldEngine.projectLandmarks(inputs, snap)
+            val nextUnlocked = projected.values.count { it.isUnlocked }
+            if (nextUnlocked > unlockedCount) {
+                holder.applyLoadedUnlocks(projected, snap, plan, seed)
+                unlockedCount = nextUnlocked
+                recordPatch(GoosePiezoPatch.UNLOCK_CHIRP)
+            }
+        }
+
+        val bitmapTwin = ImageBitmap(640, 480)
+        val bitmapPond = ImageBitmap(384, 192)
+        compose.setContent {
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseReducedMotion provides true) {
+                    Column(Modifier.fillMaxSize()) {
+                        GooseSymbioteCoach(
+                            dayKey = "2026-12-02",
+                            plan = plan,
+                            quip = quip,
+                            activeTrial = null,
+                            coachBriefHeadline = "Morning HRV holding steady",
+                            monoLeica1Bit = false,
+                            onConfounderFlagged = {},
+                            onDismiss = {
+                                symbioteDismissCount++
+                                recordPatch(GoosePiezoPatch.CRANK_CLICK)
+                            },
+                        )
+                        Box(Modifier.weight(1f)) {
+                            GoosePondWindowContent(
+                                snapshot = snap,
+                                plan = plan,
+                                holder = holder,
+                                twinAtlas = bitmapTwin,
+                                pondTiles = bitmapPond,
+                                mono = false,
+                                tickState = tickState,
+                                inspectOpen = false,
+                                bioluminescentColor = GooseDarkTokens.signalLabActive,
+                                onInspect = { recordPatch(GoosePiezoPatch.CRANK_CLICK) },
+                                onWeatherTick = { recordPatch(GoosePiezoPatch.CRANK_CLICK) },
+                                onHoverLandmarkTick = { recordPatch(GoosePiezoPatch.CRANK_CLICK) },
+                                onHit = { hit, feed ->
+                                    val (outcome, _) = holder.handleSceneHit(hit, feed, snap, plan)
+                                    if (hit is PondSceneHit.Landmark) {
+                                        recordPatch(GoosePiezoSynth.fromCueId(outcome.piezoCue))
+                                    }
+                                },
+                                onDismiss = { recordPatch(GoosePiezoPatch.CRANK_CLICK) },
+                                inspect = {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // 1. Symbiote Close action emits bounded CRANK_CLICK detent cue.
+        compose.onNodeWithText("Close").performClick()
+        compose.waitForIdle()
+        assertEquals(1, symbioteDismissCount)
+        assertEquals(1, recordedCues.size)
+        assertEquals(GoosePiezoPatch.CRANK_CLICK, recordedCues.last().first)
+
+        // 2. Landmark tap on the frozen Pond scene focuses MOON_SHRINE and emits CRANK_CLICK detent cue.
+        val sceneBounds = compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove")
+            .fetchSemanticsNode().boundsInRoot
+        val feedBounds = compose.onNodeWithContentDescription("Feed").fetchSemanticsNode().boundsInRoot
+        val marginPx = with(compose.density) { PondHudMargin.roundToPx() }
+        val dockHeightPx = feedBounds.height.roundToInt() + (4 * compose.density.density).roundToInt()
+        val projection = requireNotNull(
+            PondSceneProjection.create(
+                sceneBounds.width.roundToInt(),
+                sceneBounds.height.roundToInt(),
+                reserveBottom = dockHeightPx + 2 * marginPx,
+            ),
+        )
+        val shrineSlot = PondLandmarkId.MOON_SHRINE.defaultSlot
+        val shrinePt = projection.project(shrineSlot.anchorX.toFloat(), shrineSlot.anchorY.toFloat())
+        val cuesBeforeLandmarkTap = recordedCues.size
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            click(Offset(shrinePt.x, shrinePt.y))
+        }
+        compose.waitForIdle()
+        assertEquals(PondInspectorFocus.Landmark(PondLandmarkId.MOON_SHRINE), holder.focus)
+        assertTrue("Landmark tap must emit CRANK_CLICK detent", recordedCues.size > cuesBeforeLandmarkTap)
+        val crankPcm = recordedCues.last { it.first == GoosePiezoPatch.CRANK_CLICK }.second
+
+        // 3. Successful landmark unlock emits one distinguishable UNLOCK_CHIRP cue.
+        applyUnlockProjection(
+            PondLandmarkUnlockInputs(
+                ledger = ActivityUnlockLedger.evaluate(emptyList()),
+                activeStackCount = 2,
+            ),
+        )
+        assertEquals(1, unlockedCount)
+        assertTrue(holder.landmarks.getValue(PondLandmarkId.LAB_GREENHOUSE).isUnlocked)
+        assertEquals(GoosePiezoPatch.UNLOCK_CHIRP, recordedCues.last().first)
+        val unlockPcm = recordedCues.last().second
+
+        for ((patch, pcm) in listOf(GoosePiezoPatch.CRANK_CLICK to crankPcm, GoosePiezoPatch.UNLOCK_CHIRP to unlockPcm)) {
             assertTrue("Non-empty PCM required for $patch", pcm.isNotEmpty())
             val maxAbs = pcm.maxOf { abs(it.toInt()) }
             val nonZeroCount = pcm.count { it.toInt() != 0 }
             assertTrue("Expected non-zero samples for $patch", nonZeroCount > pcm.size / 4)
             assertTrue("Expected bounded non-clipping peak for $patch, got $maxAbs", maxAbs in 500 until 32_000)
         }
+        assertTrue(
+            "UNLOCK_CHIRP (${unlockPcm.size}) must carry a multi-step envelope distinct from CRANK_CLICK (${crankPcm.size})",
+            unlockPcm.size > crankPcm.size * 8,
+        )
 
-        val appDir = locateAppDir()
-        val overlaySrc = File(appDir, "src/main/java/com/noop/ui/twin/GoosePondWorldOverlay.kt").readText(Charsets.UTF_8)
-        assertTrue(overlaySrc.contains("GoosePiezoPatch.CRANK_CLICK"))
-        assertTrue(overlaySrc.contains("GoosePiezoPatch.UNLOCK_CHIRP"))
-
-        val slabSrc = File(appDir, "src/main/java/com/noop/ui/twin/GooseSymbioteCoachSlab.kt").readText(Charsets.UTF_8)
-        assertTrue(slabSrc.contains("GoosePiezoPatch.CRANK_CLICK"))
+        // Negative falsifier: cancel pointer gesture off-landmark (unplayable sky) and refuse unlock.
+        val countAfterUnlock = recordedCues.size
+        val skyPt = projection.project(36f, 6f)
+        compose.onNodeWithContentDescription("Pocket Pond 192 by 120 biometric cove").performTouchInput {
+            down(Offset(skyPt.x, skyPt.y))
+            cancel()
+        }
+        compose.waitForIdle()
+        applyUnlockProjection(emptyInputs)
+        assertEquals("Cancelled detent and refused unlock must emit zero new cues", countAfterUnlock, recordedCues.size)
+        assertEquals("Refused unlock must leave unlocked count unchanged", 1, unlockedCount)
+        assertEquals("Cancelled detent must leave focused landmark unchanged", PondInspectorFocus.Landmark(PondLandmarkId.MOON_SHRINE), holder.focus)
     }
 }

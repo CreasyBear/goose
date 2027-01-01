@@ -2,14 +2,14 @@ import Foundation
 
 /// One time-aligned WHOOP/Apple Watch comparison window. Apple is a reference label only; fitting
 /// produces a bounded multiplier for WHOOP and never creates a replacement daily energy source.
-public struct EnergyCalibrationPoint: Equatable, Sendable {
-    public let timestamp: Int
-    public let whoopKcal: Double
-    public let appleWatchKcal: Double
-    public let overlapQuality: Double
-    public let context: EnergyContext
+package struct EnergyCalibrationPoint: Equatable, Sendable {
+    package let timestamp: Int
+    let whoopKcal: Double
+    let appleWatchKcal: Double
+    let overlapQuality: Double
+    package let context: EnergyContext
 
-    public init(timestamp: Int, whoopKcal: Double, appleWatchKcal: Double,
+    package init(timestamp: Int, whoopKcal: Double, appleWatchKcal: Double,
                 overlapQuality: Double, context: EnergyContext = .confirmedWorkout) {
         self.timestamp = timestamp
         self.whoopKcal = whoopKcal
@@ -19,28 +19,30 @@ public struct EnergyCalibrationPoint: Equatable, Sendable {
     }
 }
 
-public struct EnergyCalibrationFit: Equatable, Sendable {
+package struct EnergyCalibrationFit: Equatable, Sendable {
     /// v3 (2026-08-28): only independently confirmed locomotion/workout buckets train the fit and
     /// Apple zero-active buckets remain in the robust regression, so WHOOP false positives can pull
     /// the factor down instead of being silently discarded. A stored v2 fit returns to `.learning`.
-    public static let modelVersion = "watch-reference-v3"
-    public let factor: Double
-    public let sampleDays: Int
-    public let sampleBuckets: Int
-    public let coefficientOfVariation: Double
+    /// v4 (2026-12-24): fourteen days instead of seven. A v3 fit may rest on seven, so it returns to `.learning` too.
+    package static let modelVersion = "watch-reference-v4"
+    package let factor: Double
+    package let sampleDays: Int
+    package let sampleBuckets: Int
+    package let coefficientOfVariation: Double
 }
 
 /// Conservative robust calibration. It intentionally refuses a fit more often than it accepts one:
 /// an occasional watch should improve WHOOP only after broad, stable overlap, never teach the model
 /// from one unusual workout or from partial Apple Health coverage.
-public enum EnergyCalibrationEngine {
-    public static let minimumDays = 7
-    public static let minimumBuckets = 84
-    public static let minimumOverlapQuality = 0.70
-    public static let factorRange = 0.80...1.20
-    public static let maximumCV = 0.20
+package enum EnergyCalibrationEngine {
+    /// Of the thirty days or more that are compared.
+    static let minimumDays = MeanStretch.month.daysNeeded
+    static let minimumBuckets = 84
+    static let minimumOverlapQuality = 0.70
+    static let factorRange = 0.80...1.20
+    static let maximumCV = 0.20
 
-    public static func fit(points: [EnergyCalibrationPoint], calendar: Calendar = .current)
+    package static func fit(points: [EnergyCalibrationPoint], calendar: Calendar = .current)
         -> EnergyCalibrationFit? {
         let usable = points.filter {
             $0.whoopKcal.isFinite && $0.appleWatchKcal.isFinite
@@ -94,7 +96,7 @@ public enum EnergyCalibrationEngine {
                      coefficientOfVariation: cv)
     }
 
-    public static func apply(_ rawWhoopKcal: Double, fit: EnergyCalibrationFit?) -> Double {
+    static func apply(_ rawWhoopKcal: Double, fit: EnergyCalibrationFit?) -> Double {
         guard rawWhoopKcal.isFinite, rawWhoopKcal >= 0 else { return 0 }
         guard let fit, factorRange.contains(fit.factor) else { return rawWhoopKcal }
         return rawWhoopKcal * fit.factor

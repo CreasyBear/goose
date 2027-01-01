@@ -34,14 +34,14 @@ class BatteryPackProbeRedactionTest {
     private val serial = "WHOOP5A1B2C3D4E"
 
     @Test fun reportNeverCarriesTheFullSerialOrAddress() {
-        val report = WhoopBleClient.formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
+        val report = formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
         assertFalse("the full pack serial must never reach the report", report.contains(serial))
         assertFalse("the full pack address must never reach the report", report.contains("c49ded112233"))
     }
 
     /** Masked, not merely absent: a diagnostic still has to tell two packs and two addresses apart. */
     @Test fun reportKeepsEnoughToDistinguishTwoPacks() {
-        val report = WhoopBleClient.formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
+        val report = formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
         assertTrue("a serial prefix is what distinguishes two packs", report.contains("serial  = WHO"))
         assertTrue("first and last octet distinguish two addresses", report.contains("c4:••:••:••:••:33"))
         // The finding itself must survive redaction — this is what the probe exists to collect.
@@ -53,7 +53,7 @@ class BatteryPackProbeRedactionTest {
      * hex, which the source-level masking above cannot touch and only the scrubber removes.
      */
     @Test fun scrubbingTheReportRemovesTheSerialFromTheRawHexDump() {
-        val report = WhoopBleClient.formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
+        val report = formatBatteryPackProbe(frameWith(mac, serial, 812), 10)
         val hexSerial = serial.toByteArray(Charsets.US_ASCII).joinToString("") { "%02x".format(it) }
         assertTrue("precondition: the raw dump does embed the serial", report.contains(hexSerial))
         assertFalse("the value shown in the dialog must not", redactStrapLogPii(report).contains(hexSerial))
@@ -64,24 +64,24 @@ class BatteryPackProbeRedactionTest {
         val f = ByteArray(45)
         f[10] = 151.toByte(); f[12] = 9   // result != SUCCESS -> decode() returns null
         mac.copyInto(f, 15)
-        val report = WhoopBleClient.formatBatteryPackProbe(f, 10)
+        val report = formatBatteryPackProbe(f, 10)
         assertTrue(report.contains("DID NOT DECODE"))
         assertTrue("the dump must stay whole when the layout is unconfirmed",
             report.contains("c49ded112233"))
     }
 
     @Test fun maskedAddressHandlesMissingAndMalformedInput() {
-        assertEquals("<none>", WhoopBleClient.maskPackBtAddr(null))
-        assertEquals("<none>", WhoopBleClient.maskPackBtAddr(""))
-        assertEquals("<malformed>", WhoopBleClient.maskPackBtAddr("c49ded"))
-        assertEquals("c4:••:••:••:••:33", WhoopBleClient.maskPackBtAddr("c49ded112233"))
+        assertEquals("<none>", maskPackBtAddr(null))
+        assertEquals("<none>", maskPackBtAddr(""))
+        assertEquals("<malformed>", maskPackBtAddr("c49ded"))
+        assertEquals("c4:••:••:••:••:33", maskPackBtAddr("c49ded112233"))
     }
 
     /** An absent pack reports absence and no identity at all. */
     @Test fun absentPackReportsNoIdentifiers() {
         val f = ByteArray(45)
         f[10] = 151.toByte(); f[12] = 1; f[14] = 0
-        val report = WhoopBleClient.formatBatteryPackProbe(f, 10)
+        val report = formatBatteryPackProbe(f, 10)
         assertTrue(report.contains("present = FALSE"))
         assertFalse(report.contains("serial  ="))
         assertFalse(report.contains("bt addr ="))

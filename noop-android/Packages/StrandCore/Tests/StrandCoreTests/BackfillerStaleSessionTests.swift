@@ -38,16 +38,13 @@ final class BackfillerStaleSessionTests: XCTestCase {
             [UInt8(value & 0xff), UInt8((value >> 8) & 0xff),
              UInt8((value >> 16) & 0xff), UInt8((value >> 24) & 0xff)]
         }
-        return frameFromPayload(le32(1_700_000_000) + [0, 0] + le32(0) + le32(trim),
+        return frameFromPayload(le32(1_700_000_000) + [0, 0] + le32(0) + le32(trim) + [1, 2, 3, 4],
                                 type: 49, seq: 0, cmd: 2)
     }
 
-    /// A record that needs archiving, so the END suspends in the archive sink where the test holds it.
-    private func rejectedRecord() -> [UInt8] {
-        var frame = frameFromPayload([1, 2, 3], type: 47, seq: 25)
-        frame[frame.count - 1] ^= 0xff
-        return frame
-    }
+    /// A record that needs archiving, so the END suspends in the archive sink where the test holds it. It is intact and too short
+    /// to have a time: a damaged one would hold its block for a reason of its own.
+    private func rejectedRecord() -> [UInt8] { frameFromPayload([1, 2, 3], type: 47, seq: 25) }
 
     private struct Rig {
         let store: CursorStore

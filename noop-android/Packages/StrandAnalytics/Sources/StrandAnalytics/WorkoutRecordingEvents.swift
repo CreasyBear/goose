@@ -2,11 +2,11 @@ import Foundation
 
 /// Original event timestamps for Health export. Never infer events from edited or legacy summary rows.
 public enum WorkoutRecordingEvents {
-    public struct Event: Equatable, Sendable {
-        public enum Kind: Sendable { case pause, resume, lap, segment }
-        public let kind: Kind
-        public let start: Double
-        public let end: Double
+    struct Event: Equatable, Sendable {
+        enum Kind: Sendable { case pause, resume, lap, segment }
+        let kind: Kind
+        let start: Double
+        let end: Double
     }
 
     public static func wallTime(activeSeconds: Double, start: Double, pauses: [WorkoutRecordingTimeline.Pause]) -> Double {
@@ -21,7 +21,7 @@ public enum WorkoutRecordingEvents {
         return wall
     }
 
-    public static func make(timeline: WorkoutRecordingTimeline, fallbackStart: Double,
+    static func make(timeline: WorkoutRecordingTimeline, fallbackStart: Double,
                             end: Double, activeSeconds: Double) -> [Event] {
         guard timeline.isValid, fallbackStart.isFinite, end.isFinite, end > fallbackStart,
               activeSeconds.isFinite, activeSeconds >= 0 else { return [] }

@@ -1,0 +1,10 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "endDayIso": "2026-12-01",
+  "days": [],
+  "doses": [],
+  "mealEpochsSec": [],
+  "overlayCompoundIds": []
+}

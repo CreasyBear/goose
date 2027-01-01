@@ -478,7 +478,7 @@ object SqliteStorageLifecycle {
         if (!dbFile.exists()) return emptyList()
         pathOpenObserver?.invoke(dbFile.absolutePath, false)
         return try {
-            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            StoreFile.open(dbFile.path, SQLiteDatabase.OPEN_READONLY).use { db ->
                 readCoverageRecords(db, allowedStores)
             }
         } catch (e: StorageLifecycleException) {

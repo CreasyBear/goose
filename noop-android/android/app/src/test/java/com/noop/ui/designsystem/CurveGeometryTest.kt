@@ -123,17 +123,4 @@ class CurveGeometryTest {
         assertTrue(labelOverlapsCurves(100f, 50f, 40f, 10f, listOf(listOf(Offset(120f, 0f), Offset(121f, 200f))), 0f))
     }
 
-    @Test
-    fun whatIfTrackMapsBothWaysAcrossEightToEight() {
-        val windowStart = 1_765_065_600L // 00:00 local window start (any start works: the mapping is relative)
-        val eight = windowStart + 8 * 3_600L
-        val twenty = windowStart + 20 * 3_600L
-        assertEquals(eight, TodayTimeStreamEngine.trackFractionToGhostEpochSec(0f, windowStart))
-        assertEquals(twenty, TodayTimeStreamEngine.trackFractionToGhostEpochSec(1f, windowStart))
-        assertEquals(windowStart + 14 * 3_600L, TodayTimeStreamEngine.trackFractionToGhostEpochSec(0.5f, windowStart))
-        assertEquals(0.5f, TodayTimeStreamEngine.ghostToTrackFraction(windowStart + 14 * 3_600L, windowStart), 1e-4f)
-        // Out-of-range drags clamp to the track's ends.
-        assertEquals(twenty, TodayTimeStreamEngine.trackFractionToGhostEpochSec(1.7f, windowStart))
-        assertEquals(0f, TodayTimeStreamEngine.ghostToTrackFraction(windowStart, windowStart), 1e-4f)
-    }
 }

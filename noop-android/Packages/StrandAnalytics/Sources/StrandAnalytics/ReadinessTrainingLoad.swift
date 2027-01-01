@@ -1,6 +1,6 @@
 import WhoopStore
 
-public extension ReadinessEngine {
+extension ReadinessEngine {
     /// Readiness plus descriptive long-horizon training-load state.
     ///
     /// The training-load result is deliberately OUTSIDE the Readiness synthesis. CTL/ATL/TSB do not
@@ -9,10 +9,10 @@ public extension ReadinessEngine {
     /// caller passes as `loadContext`, never from this model, so a future decision to feed CTL/ATL/TSB
     /// into a score stays an explicit, separately validated change.
     struct TrainingLoadAnalysis: Sendable, Equatable {
-        public let readiness: Readiness
-        public let trainingLoad: TrainingLoadEngine.Result
+        let readiness: Readiness
+        let trainingLoad: TrainingLoadEngine.Result
 
-        public init(readiness: Readiness, trainingLoad: TrainingLoadEngine.Result) {
+        init(readiness: Readiness, trainingLoad: TrainingLoadEngine.Result) {
             self.readiness = readiness
             self.trainingLoad = trainingLoad
         }

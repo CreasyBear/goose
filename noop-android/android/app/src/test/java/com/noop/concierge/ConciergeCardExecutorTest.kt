@@ -12,14 +12,10 @@ import com.noop.biohack.ParsedCheckInDraft
 import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.nutrition.ConciergePlatePrompts
-import com.noop.ui.nutrition.EditablePlateRow
-import com.noop.ui.nutrition.formatFallbackActionLabel
-import com.noop.ui.nutrition.resolveMealCardOverline
-import com.noop.ui.nutrition.resolveMealFallbackBannerCopy
-import com.noop.ui.nutrition.resolvePlateItemBadge
-import com.noop.ui.nutrition.shouldShowMealFallbackBanner
-import com.noop.ui.nutrition.stepPlateRowGrams
+import com.noop.readmodel.CheckInStored
+import com.noop.readmodel.CoreFoodItemView
+import com.noop.ui.capture.FoodCaptureEntryMode
+import com.noop.ui.capture.FoodPortionPresetResolver
 import kotlinx.coroutines.test.runTest
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -34,7 +30,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
 import java.lang.reflect.Proxy
 
 @RunWith(RobolectricTestRunner::class)
@@ -84,16 +79,18 @@ class ConciergeCardExecutorTest {
 
         override suspend fun saveCheckIn(
             dayKey: String,
-            plannedBedtimeSec: Long,
             proposals: List<JournalProposal>,
             caffeineDoses: List<CaffeineDoseProposal>,
             mealTiming: MealTimingProposal?,
             dailyNoteText: String?,
             saveDailyNote: Boolean,
             provenanceTag: String,
-        ): Int {
+            formId: String,
+        ): CheckInStored {
             checkInWrites += proposals to provenanceTag
-            return proposals.size + caffeineDoses.size + (if (mealTiming != null) 1 else 0) + (if (saveDailyNote) 1 else 0)
+            return CheckInStored(
+                proposals.size + caffeineDoses.size + (if (mealTiming != null) 1 else 0) + (if (saveDailyNote) 1 else 0),
+            )
         }
 
         override suspend fun setMood(dayKey: String, score: Double) {
@@ -311,6 +308,28 @@ class ConciergeCardExecutorTest {
         assertEquals(1, sink.dataChangedCount)
     }
 
+    /** A meal that was saved in part is finished by the next tap, and what was saved is not saved again. */
+    @Test
+    fun aMealSavedInPartIsNotCountedTwice() = runTest {
+        val recorded = RecordingCommitSink()
+        var isFailing = true
+        val sink = object : ConciergeCommitSink by recorded {
+            override suspend fun logFoodQuick(
+                name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?,
+                atEpochSec: Long, mealSlot: String?, origin: String, photoId: String?,
+            ): Int {
+                check(!isFailing) { "stopped" }
+                return recorded.logFoodQuick(name, kcal, proteinG, carbsG, fatG, atEpochSec, mealSlot, origin, photoId)
+            }
+        }
+        val executor = ConciergeCardExecutor(sink)
+        assertTrue(executor.commit(sampleMealCard(confirmed = true)) is ConciergeCommitResult.Failed)
+        isFailing = false
+        assertTrue(executor.commit(sampleMealCard(confirmed = true)) is ConciergeCommitResult.Committed)
+        assertEquals(1, recorded.cartWrites.size)
+        assertEquals(1, recorded.quickWrites.size)
+    }
+
     @Test
     fun confirmedCheckInCardCommitsJournalProposalsProvenanceAndMood() = runTest {
         val sink = RecordingCommitSink()
@@ -392,7 +411,7 @@ class ConciergeCardExecutorTest {
             }
         """.trimIndent()
 
-        val (card, confs) = ConciergePlatePrompts.parsePlateVisionResponse(
+        val card = ConciergeIntentRouter.parseTier1FoodVisionJson(
             rawJson = rawJson,
             cardId = "plate_1",
             dayKey = "2026-11-30",
@@ -405,62 +424,91 @@ class ConciergeCardExecutorTest {
         assertEquals(2, card.items.size)
         assertTrue("Direct dish macros must not force BLS match", card.items[0].foodId == null && card.items[0].estimated)
         assertEquals("photo", card.items[0].origin)
-        assertTrue("Pad See Ew confidence < 0.75 must flag verify", (confs[0] ?: 1.0) < ConciergePlatePrompts.LOW_CONFIDENCE_THRESHOLD)
-        assertFalse("Broccoli confidence >= 0.75 should not flag", (confs[1] ?: 0.0) < ConciergePlatePrompts.LOW_CONFIDENCE_THRESHOLD)
+        assertEquals(ConciergeConfidence.LOW, card.confidence)
 
-        // Inline gram stepper (+25g / -25g) scales macros linearly
-        val row = EditablePlateRow(
-            id = 0,
-            baseItem = card.items[1],
-            origGrams = 100.0,
-            grams = 100.0,
-            confidence = confs[1] ?: 0.91,
+        // Shared portion gram stepper (+25g / -25g) scales macros linearly through CoreFoodItemView
+        val broccoli = CoreFoodItemView(
+            id = "broccoli",
+            source = "photo",
+            name = card.items[1].name,
+            brand = null,
+            servingG = 100.0,
+            servingLabel = null,
+            per100g = mapOf("energy_kcal" to 35.0, "protein_g" to 2.8, "carbs_g" to 7.0, "fat_g" to 0.4),
+            barcode = null,
         )
-        val plus25 = stepPlateRowGrams(row, 25.0)
-        assertEquals(125.0, plus25.grams!!, 1e-6)
-        assertEquals(43.8, plus25.scaledKcal, 0.1)
-        val minus25 = stepPlateRowGrams(plus25, -25.0)
-        assertEquals(100.0, minus25.grams!!, 1e-6)
-        assertEquals(35.0, minus25.scaledKcal, 0.1)
+        val (plus25Grams, _) = FoodPortionPresetResolver.stepPortion(100.0, +1, servingG = null, servingLabel = null, preferServingStep = false)
+        assertEquals(125.0, plus25Grams, 1e-6)
+        assertEquals(43.75, broccoli.scaled(plus25Grams).getValue("energy_kcal"), 0.1)
+        val (minus25Grams, _) = FoodPortionPresetResolver.stepPortion(plus25Grams, -1, servingG = null, servingLabel = null, preferServingStep = false)
+        assertEquals(100.0, minus25Grams, 1e-6)
+        assertEquals(35.0, broccoli.scaled(minus25Grams).getValue("energy_kcal"), 0.1)
     }
 
     @Test
-    fun foodCaptureSheetCommitCartPreservesPerLineProvenanceOrigins() {
-        val candidates = listOf(
-            File("src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
-            File("app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
-            File("android/app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/nutrition/FoodCaptureSheet.kt"),
-        )
-        val file = candidates.firstOrNull { it.isFile }
-        assertNotNull("Expected FoodCaptureSheet.kt to exist", file)
-        val src = file!!.readText(Charsets.UTF_8)
+    fun foodCaptureStagesProvenanceAndExecutorForwardsItOnEveryLine() = runTest {
+        assertEquals("barcode", FoodCaptureEntryMode.Barcode.provenanceOrigin())
+        assertEquals("label", FoodCaptureEntryMode.LabelOcr.provenanceOrigin())
+        assertEquals("quick", FoodCaptureEntryMode.QuickMacro.provenanceOrigin())
+        assertEquals("voice", FoodCaptureEntryMode.QuickMacro.provenanceOrigin(voiceQueryActive = true))
+        assertEquals("photo", FoodCaptureEntryMode.CoachPhoto.provenanceOrigin(hasPhotoAttachment = true))
+        assertEquals("coach", FoodCaptureEntryMode.CoachPhoto.provenanceOrigin(hasPhotoAttachment = false))
+        assertEquals("online", FoodCaptureEntryMode.Main.provenanceOrigin(isOnlineHit = true))
+        assertEquals("voice", FoodCaptureEntryMode.Main.provenanceOrigin(voiceQueryActive = true))
 
-        assertFalse(
-            "GooseFoodCaptureSheet commitCart must not hardcode origin = \"search\"",
-            src.contains("CoreFood.logCart(lines, atEpochSec, mealSlot, origin = \"search\")"),
+        val sink = RecordingCommitSink()
+        val executor = ConciergeCardExecutor(sink)
+        val multiProvenanceCard = ConciergeActionCard.MealCard(
+            cardId = "meal_prov",
+            dayKey = "2026-11-30",
+            createdAtEpochMs = 1_764_500_000_000L,
+            rawInput = "mixed origins",
+            provenance = ConciergeProvenance.TEXT_PARSED,
+            confidence = ConciergeConfidence.HIGH,
+            confirmed = true,
+            loggedAtEpochSec = 1_764_500_000L,
+            mealSlot = "lunch",
+            items = listOf(
+                MealCardItem(
+                    foodId = "bls_1",
+                    name = "Skyr",
+                    grams = 170.0,
+                    kcal = 107.0,
+                    proteinG = 19.0,
+                    carbsG = 6.0,
+                    fatG = 0.3,
+                    origin = FoodCaptureEntryMode.LabelOcr.provenanceOrigin(),
+                    estimated = false,
+                    catalogJson = """{"id":"bls_1","name":"Skyr","source":"bls","per100g":{"energy_kcal":63}}""",
+                ),
+                MealCardItem(
+                    foodId = null,
+                    name = "Whey Shake",
+                    grams = null,
+                    kcal = 160.0,
+                    proteinG = 32.0,
+                    carbsG = 3.0,
+                    fatG = 2.0,
+                    origin = FoodCaptureEntryMode.QuickMacro.provenanceOrigin(),
+                    estimated = false,
+                    catalogJson = null,
+                ),
+            ),
+            totalKcal = 267.0,
+            proteinG = 51.0,
+            carbsG = 9.0,
+            fatG = 2.3,
         )
-        assertTrue("Barcode staging must tag origin = \"barcode\"", src.contains("origin = \"barcode\""))
-        assertTrue("Label OCR staging must tag origin = \"label\"", src.contains("origin = \"label\""))
-        assertTrue("Voice staging must tag origin \"voice\"", src.contains("\"voice\""))
-        assertTrue("Coach staging must tag origin \"coach\"", src.contains("\"coach\""))
-        assertTrue("QuickMacro save must forward origin", src.contains("origin = quickOrigin"))
-        assertTrue("Online search results must forward online/voice origin", src.contains("\"online\""))
+        assertTrue(executor.commit(multiProvenanceCard) is ConciergeCommitResult.Committed)
+        assertEquals("label", sink.cartWrites.single().first.single().origin)
+        assertEquals("quick", sink.quickWrites.single().second)
     }
 
     @Test
     fun h1_multiDomainSystemPromptSchemaParsesEndToEndThroughParseTier1MultiDomainJson() {
-        val prompt = ConciergePlatePrompts.MULTI_DOMAIN_SYSTEM_PROMPT
-        // Verify prompt uses exact parseTier1MultiDomainJson keys & allowlisted canonicals
-        assertTrue("Prompt must specify \"yes\"", prompt.contains("\"yes\""))
-        assertTrue("Prompt must specify \"mood\"", prompt.contains("\"mood\""))
-        assertTrue("Prompt must specify \"set_phone_alarm\"", prompt.contains("\"set_phone_alarm\""))
-        assertTrue("Prompt must specify \"synthesis\"", prompt.contains("\"synthesis\""))
-        for (canonical in JournalSentenceParser.STARTER_CANONICALS) {
-            assertTrue("Prompt must include allowlisted canonical '$canonical'", prompt.contains(canonical))
-        }
+        assertTrue(JournalSentenceParser.STARTER_CANONICALS.isNotEmpty())
 
-        // Model reply conforming verbatim to MULTI_DOMAIN_SYSTEM_PROMPT
+        // Model reply conforming verbatim to Tier-1 multi-domain JSON schema
         val modelReply = """
             {
               "foods": [
@@ -495,9 +543,9 @@ class ConciergeCardExecutorTest {
         val checkIn = cards.filterIsInstance<ConciergeActionCard.CheckInCard>().singleOrNull()
         val command = cards.filterIsInstance<ConciergeActionCard.CommandCard>().singleOrNull()
 
-        assertNotNull("Expected MealCard parsed from MULTI_DOMAIN_SYSTEM_PROMPT schema", meal)
-        assertNotNull("Expected CheckInCard parsed from MULTI_DOMAIN_SYSTEM_PROMPT schema", checkIn)
-        assertNotNull("Expected CommandCard parsed from MULTI_DOMAIN_SYSTEM_PROMPT schema", command)
+        assertNotNull("Expected MealCard parsed from multi-domain schema", meal)
+        assertNotNull("Expected CheckInCard parsed from multi-domain schema", checkIn)
+        assertNotNull("Expected CommandCard parsed from multi-domain schema", command)
 
         assertEquals(1, meal!!.items.size)
         assertEquals(2, checkIn!!.draft.journalProposals.size)
@@ -535,20 +583,7 @@ class ConciergeCardExecutorTest {
         assertEquals(CardResolutionState.READY, coachOffCard.state)
         assertTrue(coachOffCard.items.isEmpty())
         assertTrue(coachOffCard.fallbackActions.isNotEmpty())
-        assertTrue(
-            "Coach-OFF photo fallback with state=READY and empty items must render fallback banner/actions",
-            shouldShowMealFallbackBanner(coachOffCard, activeRowCount = 0),
-        )
-        val (title, detail) = resolveMealFallbackBannerCopy(coachOffCard)
-        assertTrue(title.isNotBlank() && detail.isNotBlank())
-
-        // All wire fallback tokens map to clean human labels (zero snake_case)
-        val wireActions = listOf("scan_label_ocr", "voice_describe", "quick_kcal", "search_catalog", "retry_when_online", "retry")
-        for (wire in wireActions) {
-            val label = formatFallbackActionLabel(wire)
-            assertFalse("UI fallback label must not contain raw underscore: '$label'", label.contains('_'))
-            assertTrue(label.isNotBlank())
-        }
+        assertTrue(coachOffCard.fallbackActions.containsAll(listOf("scan_label_ocr", "voice_describe", "quick_kcal")))
 
         // [L3] Gram-less quick macro preserves grams=null and truthful non-photo badges
         val quickItem = MealCardItem(
@@ -562,21 +597,8 @@ class ConciergeCardExecutorTest {
             origin = "voice",
             estimated = false,
         )
-        val quickRow = EditablePlateRow(
-            id = 0,
-            baseItem = quickItem,
-            origGrams = null,
-            grams = null,
-            confidence = 0.95,
-        )
-        assertNull("Gram-less quick macro must not fabricate 100g", quickRow.toMealCardItem().grams)
-        assertNull("Stepping a gram-less row must remain null", stepPlateRowGrams(quickRow, 25.0).grams)
-        assertEquals("VOICE MEAL", resolveMealCardOverline(ConciergeProvenance.VOICE_PARSED))
-        assertEquals("PLATE ESTIMATE", resolveMealCardOverline(ConciergeProvenance.PHOTO_ESTIMATED))
-        assertEquals("QUICK MACRO", resolvePlateItemBadge(quickItem, ConciergeProvenance.VOICE_PARSED))
-        assertEquals(
-            "PHOTO ESTIMATED",
-            resolvePlateItemBadge(quickItem.copy(estimated = true), ConciergeProvenance.PHOTO_ESTIMATED),
-        )
+        assertNull("Gram-less quick macro must not fabricate 100g", quickItem.grams)
+        assertEquals("VOICE PARSED", ConciergeProvenance.VOICE_PARSED.badge)
+        assertEquals("PHOTO ESTIMATED", ConciergeProvenance.PHOTO_ESTIMATED.badge)
     }
 }

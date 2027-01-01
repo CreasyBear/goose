@@ -12,7 +12,7 @@ import WhoopProtocol
 /// still an estimate, not cloud/clinical parity.
 ///
 /// Kept byte-for-byte in lockstep with the Kotlin twin `StepsCounter.stepsInWindow`.
-public enum StepsCounter {
+package enum StepsCounter {
     private static let locomotionActivityClasses: Set<Int> = [1, 2]
 
     static func hasActivityClasses(_ samples: [StepSample]) -> Bool {
@@ -25,8 +25,8 @@ public enum StepsCounter {
     }
 
     /// Absolute reboot/wrap guard, independent from the per-second plausibility gate below.
-    public static let maxStepDelta = 512
-    public static let maxTicksPerSecond = 4
+    static let maxStepDelta = 512
+    static let maxTicksPerSecond = 4
 
     /// Kotlin twin: `StepsCounter.isPlausibleDelta`.
     static func isPlausibleDelta(previousTs: Int, currentTs: Int, delta: Int) -> Bool {
@@ -43,7 +43,7 @@ public enum StepsCounter {
     /// positive increment is attributed to the later sample and retained only for walk/run. When the whole
     /// window is legacy-unclassed, all valid increments retain the historical counter-only fallback. Sorts
     /// by `ts` internally and returns `nil` for fewer than two samples or no retained movement.
-    public static func stepsInWindow(_ samples: [StepSample]) -> Int? {
+    package static func stepsInWindow(_ samples: [StepSample]) -> Int? {
         let sorted = samples.sorted { $0.ts < $1.ts }
         if sorted.count < 2 { return nil }
         let hasActivityClasses = hasActivityClasses(sorted)

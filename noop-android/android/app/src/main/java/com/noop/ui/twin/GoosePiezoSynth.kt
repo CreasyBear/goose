@@ -59,7 +59,7 @@ data class PiezoSynthParams(
     val peakGain: Float = 0.22f,
 )
 
-internal interface PiezoTrack {
+internal interface PiezoVoice {
     fun start(): Long
     fun release()
 }
@@ -68,10 +68,10 @@ internal class PiezoPlayback(private val scope: CoroutineScope) {
     private val trackPermits = Semaphore(permits = 2)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun play(buildTrack: () -> PiezoTrack?) {
+    fun play(buildTrack: () -> PiezoVoice?) {
         if (!trackPermits.tryAcquire()) return
         scope.launch(start = CoroutineStart.ATOMIC) {
-            var track: PiezoTrack? = null
+            var track: PiezoVoice? = null
             try {
                 ensureActive()
                 track = buildTrack()
@@ -183,7 +183,7 @@ object GoosePiezoSynth {
         playback.play buildTrack@{
             val pcm = synthesizePcm16(patch, overrideParams)
             val track = buildStaticTrack(pcm.size * 2) ?: return@buildTrack null
-            object : PiezoTrack {
+            object : PiezoVoice {
                 override fun start(): Long {
                     if (track.write(pcm, 0, pcm.size) <= 0) return 0L
                     track.play()
@@ -191,6 +191,93 @@ object GoosePiezoSynth {
                 }
 
                 override fun release() = releaseTrackSafely(track)
+            }
+        }
+    }
+
+    /**
+     * Phase Engine R-R flam pulse for the 1-hour Micro Oscilloscope:
+     * - [isPrimary] == `true` (Tonight): soft rounded `18 ms @ 175` haptic pulse (or `PRIMITIVE_LOW_TICK` on API 31+).
+     * - [isPrimary] == `false` (Carbon Paper compare): crisp `10 ms @ 120` haptic pulse + short [GoosePiezoPatch.CRANK_CLICK] tick when [soundEnabled].
+     */
+    fun playPhaseBeat(
+        context: Context,
+        isPrimary: Boolean,
+        soundEnabled: Boolean,
+        hapticsEnabled: Boolean,
+    ) {
+        val app = context.applicationContext
+        if (hapticsEnabled) {
+            try {
+                val vibrator = app.getSystemService(Vibrator::class.java)
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    val effect: VibrationEffect = if (isPrimary) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                        ) {
+                            VibrationEffect.startComposition()
+                                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.55f, 0)
+                                .compose()
+                        } else {
+                            VibrationEffect.createOneShot(18L, 175)
+                        }
+                    } else {
+                        VibrationEffect.createOneShot(10L, 120)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
+                        vibrator.vibrate(effect, attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator.vibrate(effect)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Vibrator service may be unavailable in headless / test environments.
+            }
+        }
+
+        if (soundEnabled) {
+            val am = app.getSystemService(AudioManager::class.java) ?: return
+            if (!shouldPlayAudio(soundPrefEnabled = true, ringerMode = am.ringerMode)) return
+            val now = SystemClock.uptimeMillis()
+            val refractoryPatch = if (isPrimary) GoosePiezoPatch.CRANK_CLICK else GoosePiezoPatch.WATER_PLOP
+            if (!tryClaimRefractory(lastFiredUptimeMs, refractoryPatch, now)) return
+            val beatParams = if (isPrimary) {
+                PiezoSynthParams(
+                    durationMs = 15,
+                    fStartHz = 920f,
+                    fPeakHz = 1240f,
+                    fEndHz = 680f,
+                    peakFrac = 0.20f,
+                    dutyCycle = 0.42f,
+                    formantMix = 0.14f,
+                    peakGain = 0.22f,
+                )
+            } else {
+                PiezoSynthParams(
+                    durationMs = 12,
+                    fStartHz = 1480f,
+                    fPeakHz = 1960f,
+                    fEndHz = 1120f,
+                    peakFrac = 0.18f,
+                    dutyCycle = 0.34f,
+                    formantMix = 0.12f,
+                    peakGain = 0.17f,
+                )
+            }
+            playback.play buildTrack@{
+                val pcm = synthesizePcm16(GoosePiezoPatch.CRANK_CLICK, beatParams)
+                val track = buildStaticTrack(pcm.size * 2) ?: return@buildTrack null
+                object : PiezoVoice {
+                    override fun start(): Long {
+                        if (track.write(pcm, 0, pcm.size) <= 0) return 0L
+                        track.play()
+                        return (pcm.size * 1000L) / SAMPLE_RATE_HZ + 30L
+                    }
+
+                    override fun release() = releaseTrackSafely(track)
+                }
             }
         }
     }

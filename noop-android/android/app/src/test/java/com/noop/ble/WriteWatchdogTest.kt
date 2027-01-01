@@ -82,7 +82,7 @@ class WriteWatchdogTest {
             rig.enqueue(withheld, 1); rig.enqueue(others[0], 2); rig.enqueue(others[1], 3)
             ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
             assertEquals("held until the watchdog bound for $withheld", listOf(withheld), rig.opcodes())
-            ShadowLooper.idleMainLooper(WhoopBleClient.WRITE_RESPONSE_WATCHDOG_MS + 100, TimeUnit.MILLISECONDS)
+            ShadowLooper.idleMainLooper(WRITE_RESPONSE_WATCHDOG_MS + 100, TimeUnit.MILLISECONDS)
             assertEquals("retired handle", null, rig.field("gatt"))
             assertEquals(listOf(withheld), rig.opcodes())
             val nextOps = rig.replace()
@@ -100,7 +100,7 @@ class WriteWatchdogTest {
     fun `a late completion after the release sends no duplicate and keeps order`() {
         val rig = Rig(setOf(63))
         rig.enqueue(63, 1); rig.enqueue(11, 2)
-        ShadowLooper.idleMainLooper(WhoopBleClient.WRITE_RESPONSE_WATCHDOG_MS + 100, TimeUnit.MILLISECONDS)
+        ShadowLooper.idleMainLooper(WRITE_RESPONSE_WATCHDOG_MS + 100, TimeUnit.MILLISECONDS)
         assertEquals(null, rig.field("gatt"))
         val fresh = rig.replace()
         rig.enqueue(11, 2)

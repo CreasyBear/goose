@@ -26,12 +26,14 @@ internal data class HistoryScenario(
     val recordIntervalSec: Long = 6L,
     val baseUnix: Long = 1_760_000_000L,
     val restingHr: Int = 56,
-    /** When non-null, writes u16 LE expected record count at this absolute frame offset in HISTORY_END. */
-    val expectedCountOffset: Int? = null,
-    /** Override expected count written into HISTORY_END (for shortfall tests); null uses chunk's actual count. */
-    val expectedCountOverride: Int? = null,
     /** 0-based global record indices whose CRC32 trailer will be corrupted. */
     val crcBadAt: Set<Int> = emptySet(),
+    /** 0-based global record indices that the phone gets in two pieces, and of which it loses the first. */
+    val firstPieceLostAt: Set<Int> = emptySet(),
+    /** 0-based global record indices whose byte for the type is damaged on the way, and what it says then. */
+    val typeDamagedAt: Map<Int, Int> = emptyMap(),
+    /** What the phone gets in each block besides its records, by the channel it comes on. It comes before the END. */
+    val besidesTheRecords: List<Pair<java.util.UUID, ByteArray>> = emptyList(),
     /** 0-based global record indices whose unix timestamp is overridden (e.g. lost RTC = 100L). */
     val implausibleRtcAt: Map<Int, Long> = emptyMap(),
     /** Map from 1-based attempt number -> external trim page advance applied after that attempt ends unacked. */
@@ -66,7 +68,6 @@ internal class SyntheticStrapHistory(
     private var activeChunkPages: Long = 0L
     private var activeChunkEndUnix: Long = scenario.baseUnix
     private var activeChunkFrames: List<ByteArray> = emptyList()
-    private var activeChunkExpectedCount: Int? = null
     private var endResends: Int = 0
     private var nextEndRetryAtMs: Long? = null
 
@@ -166,10 +167,10 @@ internal class SyntheticStrapHistory(
         if (backlogPages <= scenario.completeFloorPages) {
             state = State.IDLE
             nextEndRetryAtMs = null
-            out += metadataEvent(MetadataType.HISTORY_COMPLETE, scenario.baseUnix, ByteArray(8), null, nowMs)
+            out += metadataEvent(MetadataType.HISTORY_COMPLETE, scenario.baseUnix, ByteArray(8), nowMs)
             return out
         }
-        out += metadataEvent(MetadataType.HISTORY_START, scenario.baseUnix, ByteArray(8), null, nowMs)
+        out += metadataEvent(MetadataType.HISTORY_START, scenario.baseUnix, ByteArray(8), nowMs)
         out += emitCurrentChunk(nowMs)
         return out
     }
@@ -212,7 +213,6 @@ internal class SyntheticStrapHistory(
                 MetadataType.HISTORY_END,
                 activeChunkEndUnix,
                 expectedToken,
-                activeChunkExpectedCount,
                 nowMs,
             )
             nextEndRetryAtMs = nowMs + scenario.endRetryIntervalMs
@@ -230,7 +230,7 @@ internal class SyntheticStrapHistory(
         if (backlogPages <= scenario.completeFloorPages) {
             state = State.IDLE
             nextEndRetryAtMs = null
-            out += metadataEvent(MetadataType.HISTORY_COMPLETE, activeChunkEndUnix, ByteArray(8), null, nowMs)
+            out += metadataEvent(MetadataType.HISTORY_COMPLETE, activeChunkEndUnix, ByteArray(8), nowMs)
         } else {
             out += emitCurrentChunk(nowMs)
         }
@@ -285,7 +285,7 @@ internal class SyntheticStrapHistory(
         nextEndRetryAtMs = atMs + scenario.endRetryIntervalMs
         val token = activeChunkToken ?: return emptyList()
         return listOf(
-            metadataEvent(MetadataType.HISTORY_END, activeChunkEndUnix, token, activeChunkExpectedCount, atMs),
+            metadataEvent(MetadataType.HISTORY_END, activeChunkEndUnix, token, atMs),
         )
     }
 
@@ -325,6 +325,11 @@ internal class SyntheticStrapHistory(
             if (globalIdx in scenario.crcBadAt) {
                 frame = SyntheticStrap.corruptPayloadCrc(frame)
             }
+            scenario.typeDamagedAt[globalIdx]?.let { frame = frame.copyOf().apply { this[8] = it.toByte() } }
+            if (globalIdx in scenario.firstPieceLostAt) {
+                // The rest holds nothing that looks like the start of a frame.
+                frame = frame.copyOfRange(maxOf(20, frame.indexOfLast { it == 0xAA.toByte() } + 1), frame.size)
+            }
             frames += frame
         }
         val token = buildNonDerivableToken(nextTrim, wrapState)
@@ -332,7 +337,6 @@ internal class SyntheticStrapHistory(
         activeChunkPages = pages
         activeChunkEndUnix = lastUnix
         activeChunkFrames = frames
-        activeChunkExpectedCount = scenario.expectedCountOffset?.let { scenario.expectedCountOverride ?: frames.size }
         endResends = 0
         state = State.AWAITING_ACK
         nextEndRetryAtMs = nowMs + scenario.endRetryIntervalMs
@@ -349,11 +353,11 @@ internal class SyntheticStrapHistory(
                 value = f.copyOf(),
             )
         }
+        for ((channel, bytes) in scenario.besidesTheRecords) out += SyntheticStrap.StrapEvent.Notification(nowMs, channel, bytes.copyOf())
         out += metadataEvent(
             MetadataType.HISTORY_END,
             activeChunkEndUnix,
             token,
-            activeChunkExpectedCount,
             nowMs,
         )
         nextEndRetryAtMs = nowMs + scenario.endRetryIntervalMs
@@ -371,7 +375,6 @@ internal class SyntheticStrapHistory(
         type: MetadataType,
         unix: Long,
         token: ByteArray,
-        expectedCount: Int?,
         atMs: Long,
     ): SyntheticStrap.StrapEvent.Notification {
         val frame = buildMetadataFrame(
@@ -379,8 +382,6 @@ internal class SyntheticStrapHistory(
             strapSeq = nextSeq(),
             unix = unix,
             token = token,
-            expectedCountOffset = scenario.expectedCountOffset,
-            expectedCount = expectedCount,
         )
         return SyntheticStrap.StrapEvent.Notification(atMs, SyntheticStrap.WHOOP5_DATA_CHAR, frame)
     }
@@ -411,8 +412,6 @@ internal class SyntheticStrapHistory(
             strapSeq: Int,
             unix: Long,
             token: ByteArray,
-            expectedCountOffset: Int? = null,
-            expectedCount: Int? = null,
         ): ByteArray {
             val frame = ByteArray(40)
             frame[0] = 0xAA.toByte()
@@ -430,17 +429,13 @@ internal class SyntheticStrapHistory(
             frame[10] = type.rawValue.toByte()
             putU32Le(frame, 11, unix)
             token.copyInto(frame, destinationOffset = 21, startIndex = 0, endIndex = minOf(8, token.size))
-            if (expectedCountOffset != null && expectedCount != null && expectedCountOffset + 2 <= 36) {
-                frame[expectedCountOffset] = (expectedCount and 0xFF).toByte()
-                frame[expectedCountOffset + 1] = ((expectedCount ushr 8) and 0xFF).toByte()
-            }
             putU32Le(frame, frame.size - 4, Crc.crc32(frame, 8, frame.size - 4))
             return frame
         }
 
         /**
          * Build a valid 124-byte WHOOP 5/MG type-47 R18 biometric historical record that decodes
-         * cleanly through `decodeHistorical` and `extractHistoricalStreams`.
+         * cleanly in the core.
          */
         fun buildR18HistoricalRecord(
             recordIndex: Long,

@@ -97,7 +97,7 @@ class HelloSinkPrivacyTest {
             val ledger = InMemoryLinkLedger()
             val caps = InMemoryFirmwareCapabilityStore(ledger)
             client.diagnosticLinkLedger = ledger
-            client.firmwareCapabilityStore = caps
+            client.assembly.diagnostics.firmwareCapabilityStore = caps
             val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
             BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }
                 .set(gatt, BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:FF"))
@@ -105,10 +105,9 @@ class HelloSinkPrivacyTest {
             val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
             set(client, "gatt", gatt)
             set(client, "gattOps", SyntheticStrapGattOps(SyntheticStrap(), gatt, callback, mapOf(resp.uuid to resp)))
-            client.linkEvent(LinkInput.DirectConnect(false))
+            client.assembly.linkEvent(LinkInput.DirectConnect(false))
             callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
             set(client, "connectedFamily", DeviceFamily.WHOOP5)
-            set(client, "reassembler", com.noop.protocol.Reassembler(DeviceFamily.WHOOP5))
             // An open raw capture, as the opt-in backfill capture leaves it.
             val captured = StringWriter()
             set(client, "captureWriter", java.io.BufferedWriter(captured))

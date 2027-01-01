@@ -3,6 +3,7 @@ package com.noop.core
 import android.app.Activity
 import android.app.Application
 import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import com.noop.prefs.ProfileStore
 import org.json.JSONObject
 import org.junit.After
@@ -15,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -63,35 +65,44 @@ class CoreForegroundTest {
 
         val app = RuntimeEnvironment.getApplication()
         CoreForeground.install(app)
-        val first = Robolectric.buildActivity(Activity::class.java).create().get()
-        val second = Robolectric.buildActivity(Activity::class.java).create().get()
+        val firstController = Robolectric.buildActivity(Activity::class.java).create()
+        val secondController = Robolectric.buildActivity(Activity::class.java).create()
+        try {
+            val first = firstController.get()
+            val second = secondController.get()
 
-        // 0 -> 1: enters foreground
-        CoreForeground.onActivityStarted(first)
-        // 1 -> 2 -> 1: stays foreground (no extra calls)
-        CoreForeground.onActivityStarted(second)
-        CoreForeground.onActivityStopped(first)
-        // 1 -> 0: enters background
-        CoreForeground.onActivityStopped(second)
-        // Extra stop at 0: no underflow, no duplicate background call
-        CoreForeground.onActivityStopped(second)
-        // 0 -> 1: returns to foreground
-        CoreForeground.onActivityStarted(first)
+            // 0 -> 1: enters foreground
+            CoreForeground.onActivityStarted(first)
+            // 1 -> 2 -> 1: stays foreground (no extra calls)
+            CoreForeground.onActivityStarted(second)
+            CoreForeground.onActivityStopped(first)
+            // 1 -> 0: enters background
+            CoreForeground.onActivityStopped(second)
+            // Extra stop at 0: no underflow, no duplicate background call
+            CoreForeground.onActivityStopped(second)
+            // 0 -> 1: returns to foreground
+            CoreForeground.onActivityStarted(first)
 
-        assertTrue("expected 3 background transitions off Main", latch.await(5, TimeUnit.SECONDS))
-        assertEquals(3, calls.size)
-        assertEquals(
-            listOf(
-                "analysis.background" to """{"background":false}""",
-                "analysis.background" to """{"background":true}""",
-                "analysis.background" to """{"background":false}""",
-            ),
-            calls.map { it.op to it.args },
-        )
-        for (call in calls) {
-            assertEquals("core-foreground", call.threadName)
-            assertTrue("executor thread must be daemon", call.isDaemon)
-            assertFalse("CoreRuntime.call must never run on Main thread", call.isMainLooper)
+            assertTrue("expected 3 background transitions off Main", latch.await(5, TimeUnit.SECONDS))
+            assertEquals(3, calls.size)
+            assertEquals(
+                listOf(
+                    "analysis.background" to """{"background":false}""",
+                    "analysis.background" to """{"background":true}""",
+                    "analysis.background" to """{"background":false}""",
+                ),
+                calls.map { it.op to it.args },
+            )
+            for (call in calls) {
+                assertEquals("core-foreground", call.threadName)
+                assertTrue("executor thread must be daemon", call.isDaemon)
+                assertFalse("CoreRuntime.call must never run on Main thread", call.isMainLooper)
+            }
+        } finally {
+            firstController.destroy()
+            secondController.destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -105,13 +116,20 @@ class CoreForegroundTest {
                 """{"ok":true}"""
             },
         )
-        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
-        CoreForeground.onActivityStarted(activity)
-        CoreForeground.onActivityStopped(activity)
-        val barrier = CountDownLatch(1)
-        CoreForeground.executor.execute { barrier.countDown() }
-        assertTrue(barrier.await(5, TimeUnit.SECONDS))
-        assertTrue("no analysis.background call when core unavailable", calls.isEmpty())
+        val controller = Robolectric.buildActivity(Activity::class.java).create()
+        try {
+            val activity = controller.get()
+            CoreForeground.onActivityStarted(activity)
+            CoreForeground.onActivityStopped(activity)
+            val barrier = CountDownLatch(1)
+            CoreForeground.executor.execute { barrier.countDown() }
+            assertTrue(barrier.await(5, TimeUnit.SECONDS))
+            assertTrue("no analysis.background call when core unavailable", calls.isEmpty())
+        } finally {
+            controller.destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test
@@ -127,11 +145,18 @@ class CoreForegroundTest {
                 """{"ok":true}"""
             },
         )
-        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
-        // Must swallow RejectedExecutionException cleanly on Main without crashing.
-        CoreForeground.onActivityStarted(activity)
-        CoreForeground.onActivityStopped(activity)
-        assertTrue("shut-down executor rejected submission cleanly", calls.isEmpty())
+        val controller = Robolectric.buildActivity(Activity::class.java).create()
+        try {
+            val activity = controller.get()
+            // Must swallow RejectedExecutionException cleanly on Main without crashing.
+            CoreForeground.onActivityStarted(activity)
+            CoreForeground.onActivityStopped(activity)
+            assertTrue("shut-down executor rejected submission cleanly", calls.isEmpty())
+        } finally {
+            controller.destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
 
         val replaceable = Executors.newSingleThreadExecutor()
         CoreForeground.resetForTest(executor = replaceable)
@@ -148,8 +173,6 @@ class CoreForegroundTest {
             CoreAnalysis.extras(
                 context = ctx,
                 profile = profile,
-                dismissedSleep = emptyList(),
-                dismissedWorkouts = emptyList(),
                 spo2CandidateDisplay = false,
             ),
         )
@@ -160,8 +183,6 @@ class CoreForegroundTest {
             CoreAnalysis.extras(
                 context = ctx,
                 profile = profile,
-                dismissedSleep = emptyList(),
-                dismissedWorkouts = emptyList(),
                 spo2CandidateDisplay = false,
                 rawMutation = true,
                 afterOffload = true,
@@ -175,8 +196,6 @@ class CoreForegroundTest {
             CoreAnalysis.extras(
                 context = ctx,
                 profile = profile,
-                dismissedSleep = emptyList(),
-                dismissedWorkouts = emptyList(),
                 spo2CandidateDisplay = false,
                 rawMutation = true,
                 backstop = true,

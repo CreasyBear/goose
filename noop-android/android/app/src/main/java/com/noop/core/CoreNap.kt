@@ -9,7 +9,7 @@ import org.json.JSONObject
 /**
  * Fork (DX23876), Android without Room (`docs/fork/android/CORE-ONLY-PLAN.md`, decision 6): the nap review card's
  * verdict from the shared core (`nap.evaluate`, Swift `NapDetector`), over the strap's gravity and heart rate the
- * core stored. Null when this build has no core; the caller then keeps the Kotlin detector.
+ * core stored. Null when this build has no core; no candidate is queued.
  */
 object CoreNap {
     fun evaluate(deviceId: String, from: Long, to: Long, restingHr: Int?, config: NapConfig): NapDecision? {

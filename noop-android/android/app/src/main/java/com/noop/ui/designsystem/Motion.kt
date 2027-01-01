@@ -43,6 +43,19 @@ object GooseMotion {
     const val PRESS_SCALE = 0.97f
     const val FOVEATED_PERIPHERAL_ALPHA = 0.32f
     const val FOVEATED_HIGH_CONTRAST_ALPHA = 0.75f
+    const val FOCUS_PEER_ALPHA = 0.18f
+    const val RAW_SAMPLE_ALPHA = 0.55f
+
+    val coreRise = spring<Float>(dampingRatio = 0.88f, stiffness = 380f)
+    val coreFade = tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+    val corePush = tween<Float>(durationMillis = 260, easing = FastOutSlowInEasing)
+    val coreDeck = tween<Float>(durationMillis = 240, easing = FastOutSlowInEasing)
+    val coreFeedback = tween<Float>(durationMillis = 200, easing = FastOutSlowInEasing)
+
+    const val coreDeckScale = 0.955f
+    const val coreScrimAlpha = 0.62f
+    const val coreHeroAlpha = 0.22f
+    const val coreActiveAlpha = 0.14f
 
     fun <T> specOrSnap(reducedMotion: Boolean, spec: AnimationSpec<T>): AnimationSpec<T> =
         if (reducedMotion) snap() else spec
@@ -224,18 +237,14 @@ fun Modifier.goosePressable(
     )
 
 fun View.performGooseClockTick() {
+    if (!com.noop.prefs.NoopPrefs.vibrationEnabled(context)) return
     performHapticFeedback(
         if (Build.VERSION.SDK_INT >= 21) HapticFeedbackConstants.CLOCK_TICK else HapticFeedbackConstants.KEYBOARD_TAP,
     )
 }
 
-fun View.performGooseConfirm() {
-    performHapticFeedback(
-        if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY,
-    )
-}
-
 fun View.performGooseGestureEnd() {
+    if (!com.noop.prefs.NoopPrefs.vibrationEnabled(context)) return
     if (Build.VERSION.SDK_INT >= 30) {
         performHapticFeedback(HapticFeedbackConstants.GESTURE_END)
     }

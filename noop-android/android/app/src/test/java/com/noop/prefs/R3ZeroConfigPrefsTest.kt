@@ -31,17 +31,14 @@ class R3ZeroConfigPrefsTest {
 
     @Test
     fun zeroConfigDefaultsMatchR3Contract() = runBlocking {
-        assertEquals("goose.pureOled", NoopPrefs.KEY_PURE_OLED)
         assertEquals("goose.highContrast", NoopPrefs.KEY_HIGH_CONTRAST)
         assertEquals("goose.rawDataDonationEnabled", NoopPrefs.KEY_RAW_DATA_DONATION_ENABLED)
         assertEquals("noop.gooseTwinEnabled", NoopPrefs.KEY_GOOSE_TWIN_ENABLED)
 
-        assertFalse(NoopPrefs.pureOled(ctx))
         assertFalse(NoopPrefs.highContrast(ctx))
         assertFalse(NoopPrefs.rawDataDonationEnabled(ctx))
         assertTrue(NoopPrefs.gooseTwinEnabled(ctx))
 
-        assertFalse(NoopPrefs.pureOledFlow(ctx).first())
         assertFalse(NoopPrefs.highContrastFlow(ctx).first())
         assertFalse(NoopPrefs.rawDataDonationEnabledFlow(ctx).first())
         assertTrue(NoopPrefs.gooseTwinEnabledFlow(ctx).first())
@@ -49,17 +46,14 @@ class R3ZeroConfigPrefsTest {
 
     @Test
     fun settersPersistAndUpdateReactiveFlows() = runBlocking {
-        NoopPrefs.setPureOled(ctx, true)
         NoopPrefs.setHighContrast(ctx, true)
         NoopPrefs.setRawDataDonationEnabled(ctx, true)
         NoopPrefs.setGooseTwinEnabled(ctx, false)
 
-        assertTrue(NoopPrefs.pureOled(ctx))
         assertTrue(NoopPrefs.highContrast(ctx))
         assertTrue(NoopPrefs.rawDataDonationEnabled(ctx))
         assertFalse(NoopPrefs.gooseTwinEnabled(ctx))
 
-        assertTrue(NoopPrefs.pureOledFlow(ctx).first())
         assertTrue(NoopPrefs.highContrastFlow(ctx).first())
         assertTrue(NoopPrefs.rawDataDonationEnabledFlow(ctx).first())
         assertFalse(NoopPrefs.gooseTwinEnabledFlow(ctx).first())

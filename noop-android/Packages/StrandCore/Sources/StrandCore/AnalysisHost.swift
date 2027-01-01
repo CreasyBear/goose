@@ -11,17 +11,10 @@ public struct AnalysisSettings: Equatable, Sendable {
     public var spo2CandidateDisplay: Bool
     /// Complete sleep pipeline, captured once for this pass.
     public var sleepStagerMethod: SleepStager.Method
-    /// Compatibility for callers that selected only the phase engine.
-    public var sleepStagerV2: Bool {
-        get { sleepStagerMethod.usesV2Stages }
-        set { sleepStagerMethod = newValue ? .v2 : .v1 }
-    }
     /// Experimental motion-aware wake detection.
     public var motionAwareWake: Bool
     /// HRV read over the deep-sleep window instead of the whole night.
     public var deepHrvWindow: Bool
-    /// How a day's activity is split between wake days.
-    public var dayCycleMode: DayCycleMode
     /// The daily rhythm (Rhythm Age) pass runs.
     public var rhythmAge: Bool
     /// The AgeLess (healthspan) pass runs.
@@ -38,16 +31,15 @@ public struct AnalysisSettings: Equatable, Sendable {
     /// rather than chosen, and the pass scores those days as unset (R5-11). Apple never sets it.
     public var hrMaxNeverManual: Bool
 
-    public init(spo2CandidateDisplay: Bool, sleepStagerV2: Bool,
-                motionAwareWake: Bool, deepHrvWindow: Bool, dayCycleMode: DayCycleMode, rhythmAge: Bool,
+    public init(spo2CandidateDisplay: Bool, sleepStagerMethod: SleepStager.Method,
+                motionAwareWake: Bool, deepHrvWindow: Bool, rhythmAge: Bool,
                 healthspan: Bool, hrvBaselineEpoch: Double, recoveryBaselineEpoch: Double,
                 traces: Set<TestDomain>, effortStrengthBonus: Bool = false,
-                sleepStagerMethod: SleepStager.Method? = nil, hrMaxNeverManual: Bool = false) {
+                hrMaxNeverManual: Bool = false) {
         self.spo2CandidateDisplay = spo2CandidateDisplay
-        self.sleepStagerMethod = sleepStagerMethod ?? (sleepStagerV2 ? .v2 : .v1)
+        self.sleepStagerMethod = sleepStagerMethod
         self.motionAwareWake = motionAwareWake
         self.deepHrvWindow = deepHrvWindow
-        self.dayCycleMode = dayCycleMode
         self.rhythmAge = rhythmAge
         self.healthspan = healthspan
         self.hrvBaselineEpoch = hrvBaselineEpoch

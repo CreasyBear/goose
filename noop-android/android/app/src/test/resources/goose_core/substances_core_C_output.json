@@ -1,0 +1,43 @@
+{
+  "dueCheckIns" : [
+    {
+      "compoundId" : "l_theanine",
+      "doseAmount" : 200,
+      "doseUnit" : "MG",
+      "scheduledEpochSec" : 1793563200,
+      "slotKey" : "sched:theanine-daily:2026-11-01",
+      "stepIndex" : 0
+    }
+  ],
+  "forecasts" : [
+    {
+      "centralSamples" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALgjwQhX3lEL7YCJCqZitQbkAOUFUDsVAVeBRQAuH3z/sEG4/2Yz9PkwFhz52zQ8+2SeZPfgdIz30ua08lgY5PF0PxTuE4FE7E4ffOu0QbjrajP05TAWHOXbNDznZJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPfsdIz33ua08mgY5PGAPxTuH4FE7F4ffOvEQbjrejP05TgWHOXnNDzncJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPfsdIz33ua08mgY5PGAPxTuH4FE7F4ffOvEQbjrejP05TgWHOXnNDzncJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPfsdIz33ua08mgY5PGAPxTuH4FE7F4ffOvEQbjrejP05TgWHOXnNDzncJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPfsdIz33ua08mgY5PGAPxTuH4FE7F4ffOvEQbjrejP05TgWHOXnNDzncJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPfsdIz33ua08mgY5PGAPxTuH4FE7F4ffOvEQbjrejP05TgWHOXnNDzncJ5k4MwjwQhj3lEL+YCJCrJitQbwAOUFYDsVAWeBRQA+H3z/wEG4/3oz9Pk4Fhz55zQ8+3CeZPQ==",
+      "compoundId" : "l_theanine",
+      "plannedDoseEpochsSec" : [
+        1793563200,
+        1793649600,
+        1793736000,
+        1793822400,
+        1793908800,
+        1793995200,
+        1794081600
+      ],
+      "scheduleId" : "theanine-daily",
+      "startEpochSec" : 1793523600,
+      "stepSec" : 3600
+    }
+  ],
+  "nowEpochSec" : 1793523600,
+  "onBoard" : [
+
+  ],
+  "onBoardMassTotalMg" : 0,
+  "overlaps" : [
+
+  ],
+  "riverEndEpochSec" : 1793592000,
+  "riverStartEpochSec" : 1793505600,
+  "rivers" : [
+
+  ]
+}

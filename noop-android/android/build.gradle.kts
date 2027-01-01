@@ -4,4 +4,7 @@
 plugins {
     id("com.android.application") version "8.5.2" apply false
     id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+    // Strict golden-snapshot decoding (`GoldenSnapshotContract`): unknown keys and missing fields are errors, and
+    // every enum is a real enum. Kept on the Kotlin train's own version so the compiler plugin always matches.
+    id("org.jetbrains.kotlin.plugin.serialization") version "1.9.24" apply false
 }

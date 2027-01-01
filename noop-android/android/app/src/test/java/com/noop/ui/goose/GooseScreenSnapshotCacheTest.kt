@@ -1,7 +1,8 @@
 package com.noop.ui.goose
 
+import com.noop.data.GooseScreenSnapshotCache
 
-import com.noop.ui.GooseScreenSnapshotCache
+
 import com.noop.core.CoreRead.TIME_SENSITIVE_DAY_TTL_MS
 import java.util.concurrent.Executors
 import org.junit.Assert.*

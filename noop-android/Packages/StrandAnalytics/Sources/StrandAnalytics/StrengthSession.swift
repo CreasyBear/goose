@@ -33,14 +33,14 @@ import WhoopStore
 /// the weight lifted), and above `maxRepsForEstimate` it returns nil rather than a number, because
 /// rep-max formulas diverge badly in the high-rep range where fatigue, not maximal strength, sets the
 /// limit. Nil is the honest answer there; a wrong number would quietly become a "PR".
-public enum OneRepMax {
+enum OneRepMax {
 
     /// Above this many reps no estimate is offered. 12 is the conventional upper bound for rep-max
     /// prediction; past it the formulas disagree with each other by more than the trend being tracked.
-    public static let maxRepsForEstimate = 12
+    static let maxRepsForEstimate = 12
 
     /// Epley's estimate in kilograms, or nil when the set is outside the formula's domain.
-    public static func epley(weightKg: Double, reps: Int) -> Double? {
+    static func epley(weightKg: Double, reps: Int) -> Double? {
         guard weightKg > 0, reps >= 1, reps <= maxRepsForEstimate else { return nil }
         if reps == 1 { return weightKg }
         return weightKg * (1.0 + Double(reps) / 30.0)
@@ -48,7 +48,7 @@ public enum OneRepMax {
 
     /// Epley adjusted for a logged number of repetitions in reserve. The effective repetition count
     /// must remain inside the same 12-rep validity boundary as the unadjusted estimate.
-    public static func epley(weightKg: Double, reps: Int, rir: Double) -> Double? {
+    static func epley(weightKg: Double, reps: Int, rir: Double) -> Double? {
         guard weightKg > 0, reps >= 1, rir.isFinite, (0...4).contains(rir) else { return nil }
         let effectiveReps = Double(reps) + rir
         guard effectiveReps <= Double(maxRepsForEstimate) else { return nil }
@@ -62,7 +62,7 @@ public enum OneRepMax {
     /// is undefined for it. An UNKNOWN template with both a weight and reps does get one: the set
     /// itself is the evidence, and refusing an estimate because the catalogue has not synced yet would
     /// blank the whole trend for a movement the user really did perform.
-    public static func forSet(_ set: HevySet, template: HevyExerciseTemplate?) -> Double? {
+    static func forSet(_ set: HevySet, template: HevyExerciseTemplate?) -> Double? {
         guard set.type.countsAsWork else { return nil }
         if let template, !template.isWeightAndReps { return nil }
         guard let w = set.weightKg, let r = set.reps else { return nil }
@@ -74,39 +74,39 @@ public enum OneRepMax {
 }
 
 /// One session, summarised.
-public struct StrengthSessionSummary: Equatable, Sendable {
-    public let workoutId: String
-    public let title: String
-    public let startTs: Int
-    public let durationS: Double?
+package struct StrengthSessionSummary: Equatable, Sendable {
+    package let workoutId: String
+    package let title: String
+    package let startTs: Int
+    package let durationS: Double?
     /// Distinct exercises performed, superset members counted individually.
-    public let exerciseCount: Int
+    package let exerciseCount: Int
     /// Sets that were not warmups.
-    public let workingSetCount: Int
+    package let workingSetCount: Int
     /// Reps across working sets.
-    public let totalReps: Int
+    package let totalReps: Int
     /// Σ(weight × reps) across the working sets that HAVE both. A bodyweight or timed set contributes
     /// nothing here, which is why `volumeSetCount` is reported beside it: volume load without its
     /// coverage invites reading a calisthenics day as an easy one.
-    public let volumeLoadKg: Double
-    public let volumeSetCount: Int
+    package let volumeLoadKg: Double
+    let volumeSetCount: Int
     /// The heaviest single working set, in kilograms. Measured, not estimated.
-    public let heaviestSetKg: Double?
+    let heaviestSetKg: Double?
     /// Mean RPE over the working sets that carry one, and how many did. Nil when none was rated —
     /// never a default, because "not rated" is not "moderate".
-    public let meanRpe: Double?
-    public let rpeSetCount: Int
+    package let meanRpe: Double?
+    let rpeSetCount: Int
     /// Working sets counted on each exercise's PRIMARY muscle group.
-    public let hardSetsByMuscle: [HevyMuscleGroup: Int]
+    let hardSetsByMuscle: [HevyMuscleGroup: Int]
     /// Working sets whose exercise lists the group as SECONDARY. Reported separately and never added
     /// to the primary count — see this file's header.
-    public let secondarySetsByMuscle: [HevyMuscleGroup: Int]
+    let secondarySetsByMuscle: [HevyMuscleGroup: Int]
     /// Working sets whose exercise could not be resolved in the catalogue, so no muscle group could be
     /// attributed to them. Surfaced rather than hidden: a per-muscle chart that silently omits a fifth
     /// of the work is worse than one that says so.
-    public let unattributedSetCount: Int
+    let unattributedSetCount: Int
 
-    public init(workoutId: String, title: String, startTs: Int, durationS: Double?,
+    package init(workoutId: String, title: String, startTs: Int, durationS: Double?,
                 exerciseCount: Int, workingSetCount: Int, totalReps: Int,
                 volumeLoadKg: Double, volumeSetCount: Int, heaviestSetKg: Double?,
                 meanRpe: Double?, rpeSetCount: Int,
@@ -132,29 +132,44 @@ public struct StrengthSessionSummary: Equatable, Sendable {
 
     /// How much of the RPE picture is actually there, 0…1. The caller shows the fraction rather than
     /// the mean alone: a mean over 2 of 18 sets is a different claim from one over 18 of 18.
-    public var rpeCoverage: Double {
+    var rpeCoverage: Double {
         workingSetCount > 0 ? Double(rpeSetCount) / Double(workingSetCount) : 0
     }
 }
 
+/// One lift between two sessions: the best estimated maximum of each, with its day.
+public struct LiftChange: Equatable, Sendable, Codable {
+    package let templateId: String
+    public let title: String?
+    package let fromDay: String, fromKg: Double
+    package let toDay: String, toKg: Double
+
+    public var percent: Double { (toKg / fromKg - 1) * 100 }
+
+    /// The change over several lifts, each counted once. nil without any.
+    package static func averagePercent(_ lifts: [LiftChange]) -> Double? {
+        lifts.isEmpty ? nil : lifts.map(\.percent).reduce(0, +) / Double(lifts.count)
+    }
+}
+
 /// One performance point for a single exercise, on one day.
-public struct ExercisePerformancePoint: Equatable, Sendable {
-    public let day: String          // yyyy-MM-dd, local
-    public let startTs: Int
-    public let workoutId: String
+struct ExercisePerformancePoint: Equatable, Sendable {
+    let day: String          // yyyy-MM-dd, local
+    let startTs: Int
+    let workoutId: String
     /// The best estimated 1RM across the day's working sets of this exercise, or nil when none was
     /// in the formula's domain.
-    public let bestE1RMKg: Double?
+    let bestE1RMKg: Double?
     /// The heaviest working set actually lifted. Measured, so it never needs a caveat.
-    public let heaviestSetKg: Double?
-    public let workingSetCount: Int
-    public let totalReps: Int
-    public let volumeLoadKg: Double
+    let heaviestSetKg: Double?
+    let workingSetCount: Int
+    let totalReps: Int
+    let volumeLoadKg: Double
     /// Mean RPE across the day's rated working sets of this exercise, with its count.
-    public let meanRpe: Double?
-    public let rpeSetCount: Int
+    let meanRpe: Double?
+    let rpeSetCount: Int
 
-    public init(day: String, startTs: Int, workoutId: String, bestE1RMKg: Double?,
+    init(day: String, startTs: Int, workoutId: String, bestE1RMKg: Double?,
                 heaviestSetKg: Double?, workingSetCount: Int, totalReps: Int,
                 volumeLoadKg: Double, meanRpe: Double?, rpeSetCount: Int) {
         self.day = day
@@ -170,14 +185,14 @@ public struct ExercisePerformancePoint: Equatable, Sendable {
     }
 }
 
-public enum StrengthSession {
+package enum StrengthSession {
 
     // MARK: - One session
 
     /// Summarise one logged session. `templates` is the exercise catalogue keyed by template id; an
     /// exercise missing from it still contributes its sets, reps and volume — only its muscle-group
     /// attribution is unavailable, and that is counted in `unattributedSetCount`.
-    public static func summarize(_ workout: HevyWorkout,
+    package static func summarize(_ workout: HevyWorkout,
                                  templates: [String: HevyExerciseTemplate]) -> StrengthSessionSummary {
         var workingSets = 0, totalReps = 0, volumeSets = 0, rpeSets = 0, unattributed = 0
         var volume = 0.0, rpeSum = 0.0
@@ -227,7 +242,7 @@ public enum StrengthSession {
     ///
     /// Keyed by `templateId` rather than by title: a user who renames an exercise, or Hevy which
     /// localises one, would otherwise split a single movement's history into two unrelated curves.
-    public static func exerciseHistory(templateId: String,
+    static func exerciseHistory(templateId: String,
                                        workouts: [HevyWorkout],
                                        templates: [String: HevyExerciseTemplate],
                                        tzOffsetSeconds: Int = 0) -> [ExercisePerformancePoint] {
@@ -266,7 +281,7 @@ public enum StrengthSession {
 
     /// Every exercise present in `workouts`, by template id, with how many sessions it appears in —
     /// the list the Strength screen offers to pick a trend from, most-trained first.
-    public static func exerciseFrequency(_ workouts: [HevyWorkout]) -> [(templateId: String, sessions: Int)] {
+    static func exerciseFrequency(_ workouts: [HevyWorkout]) -> [(templateId: String, sessions: Int)] {
         var counts: [String: Int] = [:]
         for workout in workouts {
             for id in Set(workout.exercises.compactMap(\.templateId)) {
@@ -284,7 +299,7 @@ public enum StrengthSession {
     /// This is a count of logged working sets, with warm-ups excluded. It is useful for volume context
     /// but must not be described as verified hard sets when proximity-to-failure data is missing.
     /// Tonnage is kept separate because it conflates a heavy triple with a light set of twenty.
-    public static func hardSetsByMuscle(_ workouts: [HevyWorkout],
+    static func hardSetsByMuscle(_ workouts: [HevyWorkout],
                                         templates: [String: HevyExerciseTemplate])
         -> (primary: [HevyMuscleGroup: Int], secondary: [HevyMuscleGroup: Int], unattributed: Int) {
         var primary: [HevyMuscleGroup: Int] = [:]
@@ -310,7 +325,7 @@ public enum StrengthSession {
     ///
     /// `exercise` is the title of the exercise that contributed the most working sets to that muscle in
     /// the most recent session that trained it — the honest answer to "what did that".
-    public static func lastWorkedByMuscle(_ workouts: [HevyWorkout],
+    static func lastWorkedByMuscle(_ workouts: [HevyWorkout],
                                           templates: [String: HevyExerciseTemplate],
                                           tzOffsetSeconds: Int = 0)
         -> [HevyMuscleGroup: (day: String, startTs: Int, exercise: String)] {
@@ -343,7 +358,7 @@ public enum StrengthSession {
     /// The window is half-open at the start and inclusive at the end: a session exactly `days` days old
     /// is OUT, one from this morning is IN. Stated because an off-by-one here silently changes every
     /// number on the body map, and the boundary is what a test can pin.
-    public static func recentSetsByMuscle(_ workouts: [HevyWorkout],
+    static func recentSetsByMuscle(_ workouts: [HevyWorkout],
                                           templates: [String: HevyExerciseTemplate],
                                           days: Int,
                                           now: Int) -> [HevyMuscleGroup: Int] {
@@ -353,7 +368,7 @@ public enum StrengthSession {
     }
 
     /// Total working sets and volume per LOCAL day, for a trend line.
-    public static func dailyTotals(_ workouts: [HevyWorkout], tzOffsetSeconds: Int = 0)
+    static func dailyTotals(_ workouts: [HevyWorkout], tzOffsetSeconds: Int = 0)
         -> (setsByDay: [String: Int], volumeByDay: [String: Double]) {
         var sets: [String: Int] = [:]
         var volume: [String: Double] = [:]
@@ -369,17 +384,17 @@ public enum StrengthSession {
     // MARK: - Load, over weeks
 
     /// One week of strength training, as the weekly view reads it.
-    public struct WeekSummary: Equatable, Sendable {
+    struct WeekSummary: Equatable, Sendable {
         /// Monday of the week, "yyyy-MM-dd".
-        public let mondayKey: String
-        public let sessionCount: Int
-        public let workingSetCount: Int
-        public let volumeLoadKg: Double
-        public let setsByMuscle: [HevyMuscleGroup: Int]
-        public let secondarySetsByMuscle: [HevyMuscleGroup: Int]
-        public let unattributedSetCount: Int
+        let mondayKey: String
+        let sessionCount: Int
+        let workingSetCount: Int
+        let volumeLoadKg: Double
+        let setsByMuscle: [HevyMuscleGroup: Int]
+        let secondarySetsByMuscle: [HevyMuscleGroup: Int]
+        let unattributedSetCount: Int
 
-        public init(mondayKey: String, sessionCount: Int, workingSetCount: Int, volumeLoadKg: Double,
+        init(mondayKey: String, sessionCount: Int, workingSetCount: Int, volumeLoadKg: Double,
                     setsByMuscle: [HevyMuscleGroup: Int], secondarySetsByMuscle: [HevyMuscleGroup: Int],
                     unattributedSetCount: Int) {
             self.mondayKey = mondayKey
@@ -397,7 +412,7 @@ public enum StrengthSession {
     /// Weeks are the unit strength training is actually prescribed in, and Monday-anchored to match
     /// `WeeklyDigestEngine` — two different week boundaries in one app is how the same session ends up
     /// in different weeks on two screens.
-    public static func week(containing anchorDay: String,
+    static func week(containing anchorDay: String,
                             workouts: [HevyWorkout],
                             templates: [String: HevyExerciseTemplate],
                             tzOffsetSeconds: Int = 0) -> WeekSummary {
@@ -429,7 +444,7 @@ public enum StrengthSession {
     /// tonnage, which ranks four sets of ten at 100 kg above five triples at 180 kg and gets the harder
     /// session wrong — but it still treats an easy set and a set to failure alike. `TrainingLoad`
     /// prices each set by how close it went to failure, on the same curve the muscle map uses.
-    public static func weightedSetsByDay(_ workouts: [HevyWorkout],
+    package static func weightedSetsByDay(_ workouts: [HevyWorkout],
                                          tzOffsetSeconds: Int = 0) -> [String: Double] {
         let grouped = Dictionary(grouping: workouts) {
             AnalyticsEngine.dayString($0.startTs, offsetSec: tzOffsetSeconds)
@@ -456,7 +471,7 @@ public enum StrengthSession {
     /// `weightedSetsByDay` keeps only the weighted figure, which is right for the trend and silent about
     /// how much of it is the unrated default. This is the same arithmetic over the same sets, pooled, so
     /// the screen can report the rated count alongside the number it qualifies.
-    public static func strengthLoad(_ workouts: [HevyWorkout]) -> StrengthLoad {
+    static func strengthLoad(_ workouts: [HevyWorkout]) -> StrengthLoad {
         let rpes = workouts.flatMap { $0.exercises.flatMap(\.workingSets).map(\.rpe) }
         return TrainingLoad.strengthLoad(setRpes: rpes, historicalRpes: rpes.compactMap { $0 })
     }
@@ -466,7 +481,7 @@ public enum StrengthSession {
     /// Returns `TrainingLoad`'s signed percentage rather than a bare ratio: "18 % above your usual" is
     /// a sentence someone can act on, where "1.18" has to be looked up against bands borrowed from
     /// team-sport distance research that never covered set counts.
-    public static func strengthLoadTrend(_ workouts: [HevyWorkout],
+    static func strengthLoadTrend(_ workouts: [HevyWorkout],
                                          asOf now: Date = Date(),
                                          tzOffsetSeconds: Int = 0) -> LoadTrend? {
         let byDay = weightedSetsByDay(workouts, tzOffsetSeconds: tzOffsetSeconds)
@@ -482,7 +497,7 @@ public enum StrengthSession {
     /// Two day numbers subtracted, not a walk. The walk it replaced stepped one calendar day at a time
     /// — allocating and re-parsing a date string per step — and every "last worked 40 days ago" row on
     /// the muscle list paid for forty of them while scrolling.
-    public static func daysBetween(_ from: String, and to: String) -> Int {
+    static func daysBetween(_ from: String, and to: String) -> Int {
         guard from < to,
               let (fy, fm, fd) = WeeklyDigestEngine.parseYMD(from),
               let (ty, tm, td) = WeeklyDigestEngine.parseYMD(to) else { return 0 }
@@ -503,7 +518,7 @@ public enum StrengthSession {
     ///
     /// Quartiles rather than mean ± SD: a single deload week would drag a mean and widen an SD, while
     /// the interquartile range simply ignores it.
-    public static func typicalWeeklySets(_ workouts: [HevyWorkout],
+    static func typicalWeeklySets(_ workouts: [HevyWorkout],
                                          templates: [String: HevyExerciseTemplate],
                                          endingBefore anchorDay: String,
                                          weeks: Int = 8,
@@ -551,22 +566,25 @@ public enum StrengthSession {
     /// The day keys a set of sessions falls on — the shape `EffectRanker` wants for a behaviour, which
     /// is how a "leg day" becomes something the existing lag-aware effect machinery can measure
     /// against tomorrow's Charge without any new statistics.
-    public static func dayKeys(_ workouts: [HevyWorkout], tzOffsetSeconds: Int = 0) -> Set<String> {
+    static func dayKeys(_ workouts: [HevyWorkout], tzOffsetSeconds: Int = 0) -> Set<String> {
         Set(workouts.map { AnalyticsEngine.dayString($0.startTs, offsetSec: tzOffsetSeconds) })
     }
 
-    /// The main lifts' change since `since` (a day key), in percent: the three most-trained exercises, each from its
-    /// first best estimated maximum on or after `since` to its latest, averaged over those with at least two such
-    /// sessions. Nil when none qualifies. One reading for iOS's diet plan and the Android core.
-    public static func mainLiftChangePercent(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
-                                             since: String, tzOffsetSeconds: Int) -> Double? {
-        let changes: [Double] = exerciseFrequency(workouts).prefix(3).compactMap { choice in
+    /// The main lifts' change since `since` (a day key): the three most-trained exercises, each from its first best estimated
+    /// maximum on or after `since` to its latest. A lift with one such session has no change and is not here. One reading for
+    /// iOS's diet plan and the Android core. It sets two sessions against each other and is no mean of days, so it says which two.
+    package static func mainLiftChanges(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
+                                       since: String, tzOffsetSeconds: Int) -> [LiftChange] {
+        exerciseFrequency(workouts).prefix(3).compactMap { choice in
             let points = exerciseHistory(templateId: choice.templateId, workouts: workouts, templates: templates,
                                          tzOffsetSeconds: tzOffsetSeconds)
-                .filter { $0.day >= since }.compactMap(\.bestE1RMKg).filter { $0 > 0 }
-            guard let first = points.first, let last = points.last, points.count >= 2 else { return nil }
-            return (last / first - 1) * 100
+                .filter { $0.day >= since }.compactMap { point -> (day: String, kg: Double)? in
+                    guard let kg = point.bestE1RMKg, kg > 0 else { return nil }
+                    return (point.day, kg)
+                }
+            guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+            return LiftChange(templateId: choice.templateId, title: templates[choice.templateId]?.title,
+                              fromDay: first.day, fromKg: first.kg, toDay: last.day, toKg: last.kg)
         }
-        return changes.isEmpty ? nil : changes.reduce(0, +) / Double(changes.count)
     }
 }

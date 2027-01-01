@@ -19,8 +19,8 @@ Goose previously implemented pharmacokinetic estimation in two minimal first-ord
    - Stored a `timeToPeakHours` field on `CompoundPkProfile` that was unused in decay calculations — every dose jumped instantaneously from `0` to `100%` systemic load at `t = 0` (modeling an intravenous bolus rather than oral or subcutaneous absorption).
    - Assigned ungrounded plasma half-lives to homeostatic or tissue-stored supplements (`CREATINE = 3.0 h`, `MAGNESIUM_THREONATE = 6.0 h`, `OMEGA_3 = 12.0 h`), implying exponential overnight clearance where physiology is governed by muscle saturation, renal clamping, or erythrocyte membrane incorporation.
    - Evaluated caffeine bedtime risk (`assessCaffeineAtBedtime`) over only the current calendar day's doses, ignoring multi-day carry-over and multi-week accumulation.
-2. `:app` — `com.noop.analytics.CaffeineDecay` (`noop-android/android/app/src/main/java/com/noop/analytics/CaffeineDecay.kt`):
-   - Cross-platform Kotlin mirror of Swift `Strand/Data/CaffeineLog.swift`, deliberately pinned to cross-platform parity for the legacy caffeine hint contract.
+2. `:app` — `com.noop.analytics.CaffeineDecay` (`noop-android/android/app/src/main/java/com/noop/analytics/CaffeineDecay.kt`, since removed):
+   - Cross-platform Kotlin mirror of the donor's Swift `Strand/Data/CaffeineLog.swift` (not in this repository), deliberately pinned to cross-platform parity for the legacy caffeine hint contract.
 
 ### Why the Scalar Exponential Model Breaks Down
 
@@ -44,7 +44,7 @@ Goose previously implemented pharmacokinetic estimation in two minimal first-ord
 - **Rationale:**
   - `:biohack-core/build.gradle.kts` enforces pure JVM Kotlin (`org.jetbrains.kotlin.jvm`, Java 17, pinned `en_US` locale, zero Android/AndroidX/Compose/SQLite/`org.json` dependencies). The compiler structurally rejects platform leakage.
   - Pure deterministic math runs in **< 1 second** under `./gradlew :biohack-core:test`, enabling exhaustive numerical reference vector tests, L'Hôpital boundary tests, and monotonicity/mass-conservation property tests without Robolectric or emulator overhead.
-  - Keeps `com.noop.analytics.CaffeineDecay` untouched so upstream Swift `CaffeineLog.swift` cross-platform parity tests remain byte-identical.
+  - Keeps `com.noop.analytics.CaffeineDecay` untouched so upstream Swift `CaffeineLog.swift` cross-platform parity tests remain byte-identical. (Both have since been removed.)
 - **Consequence:** All timestamp inputs are explicit `Long` epoch-seconds (or `Double` elapsed hours) and body-profile inputs (`weightKg`, `sex`, `mealEpochsSec`) are passed in as immutable value objects — zero `Instant.now()`, `ZoneId.systemDefault()`, or `SharedPreferences` reads inside `:biohack-core`.
 
 ---

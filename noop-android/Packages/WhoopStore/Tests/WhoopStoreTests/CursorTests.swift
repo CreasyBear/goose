@@ -35,6 +35,19 @@ final class CursorTests: XCTestCase {
         let raw = try await store.cursor("highwater:hr")
         XCTAssertEqual(raw, 1_716_400_000)
     }
+    func testTheFirstPairingStaysAndAnOlderStrapHasTheDayOfItsEntry() async throws {
+        let store = try await WhoopStore.inMemory()
+        let entry = try store.deviceRegistry.all().first { $0.id == "my-whoop" }
+        let made = try XCTUnwrap(entry).addedAt
+        let before = try await store.firstPaired("my-whoop")
+        XCTAssertEqual(before, made)
+        try await store.notePaired("my-whoop", at: made + 500)
+        try await store.notePaired("my-whoop", at: made + 90_000)
+        let after = try await store.firstPaired("my-whoop")
+        XCTAssertEqual(after, made + 500)
+        let unknown = try await store.firstPaired("another")
+        XCTAssertNil(unknown)
+    }
     func testHighwaterStreamsAreIndependent() async throws {
         let store = try await WhoopStore.inMemory()
         try await store.setHighwater("hr", 100)

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The eight step-detail windows. Kotlin twin: `StepsDetailRange`.
-public enum StepsDetailRange: String, CaseIterable, Sendable {
+enum StepsDetailRange: String, CaseIterable, Sendable {
     case week = "W"
     case twoWeeks = "2W"
     case threeWeeks = "3W"
@@ -13,7 +13,7 @@ public enum StepsDetailRange: String, CaseIterable, Sendable {
 
     /// Inclusive calendar-day count, or nil for all history.
     /// Kotlin twin: `StepsDetailRange.dayCount`.
-    public func dayCount() -> Int? {
+    func dayCount() -> Int? {
         switch self {
         case .week: return 7
         case .twoWeeks: return 14
@@ -37,11 +37,11 @@ public enum StepsDetailRange: String, CaseIterable, Sendable {
 }
 
 /// One already-resolved daily step observation; Kotlin uses the same fields and validation boundary.
-public struct StepsDetailReading: Equatable, Sendable {
-    public let day: String
-    public let value: Double
+struct StepsDetailReading: Equatable, Sendable {
+    let day: String
+    let value: Double
 
-    public init(day: String, value: Double) {
+    init(day: String, value: Double) {
         self.day = day
         self.value = value
     }
@@ -49,14 +49,14 @@ public struct StepsDetailReading: Equatable, Sendable {
 
 /// One chart bucket, retaining the raw sum and observed-day denominator.
 /// Kotlin uses the same key, display anchor, sum, observed-day count and rounded mean.
-public struct StepsDetailBucket: Equatable, Sendable {
-    public let key: String
-    public let displayDay: String
-    public let sum: Double
-    public let observedDayCount: Int
-    public let mean: Int
+struct StepsDetailBucket: Equatable, Sendable {
+    let key: String
+    let displayDay: String
+    let sum: Double
+    let observedDayCount: Int
+    let mean: Int
 
-    public init(key: String, displayDay: String, sum: Double,
+    init(key: String, displayDay: String, sum: Double,
                 observedDayCount: Int, mean: Int) {
         self.key = key
         self.displayDay = displayDay
@@ -75,11 +75,11 @@ private enum StepsDetailGranularity {
 /// Pure calendar projection for step-detail charts. Swift and Kotlin deliberately expose the same
 /// inputs and outputs, and both are pinned by the one Android-hosted JSON oracle.
 /// Kotlin twin: `StepsDetailDensity`.
-public enum StepsDetailDensity {
+enum StepsDetailDensity {
     /// Window, deduplicate and aggregate readings. The explicit anchor is optional so callers that
     /// already know the latest valid measurement can reuse it without changing the contract.
     /// Kotlin twin: `StepsDetailDensity.project`.
-    public static func project(readings: [StepsDetailReading], range: StepsDetailRange,
+    static func project(readings: [StepsDetailReading], range: StepsDetailRange,
                                anchorDay: String? = nil) -> [StepsDetailBucket] {
         var byDay: [LocalCalendarDate: Double] = [:]
         for reading in readings {

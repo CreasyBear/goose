@@ -124,7 +124,7 @@ object ReadinessEngine {
     private const val respZBad = 2.0        // raised vs HRV/RHR (was 1.5) so one off-night can't trigger RUNDOWN
     // Single canonical band, owned by the producer so the stored RSA value can't disagree with this
     // gate (#78): SleepStager.respRateFromRR now NaNs anything outside it before persisting.
-    private val respPlausibleRange = SleepStager.respPlausibleRangeBpm // plausible sleeping RR (bpm)
+    private val respPlausibleRange = DayTimeCodec.respPlausibleRangeBpm // plausible sleeping RR (bpm)
 
     // MARK: Entry point
 
@@ -211,7 +211,7 @@ object ReadinessEngine {
         // HRV readiness ------------------------------------------------------
         val hrvSignal = zSignal(
             value = latest.avgHrv,
-            baseline = history.takeLast(baselineWindow).mapNotNull { it.avgHrv },
+            baseline = history.takeLast(baselineWindow).mapNotNull { row -> row.avgHrv?.let { row.day to it } },
             key = "hrv", labelRes = Copy.TODAY_READINESS_SIGNAL_HRV,
             unit = MetricUnit.MS, decimals = 0,
             higherIsBetter = true,
@@ -227,7 +227,7 @@ object ReadinessEngine {
         // Resting-HR drift ---------------------------------------------------
         val rhrSignal = zSignal(
             value = latest.restingHr?.toDouble(),
-            baseline = history.takeLast(baselineWindow).mapNotNull { it.restingHr?.toDouble() },
+            baseline = history.takeLast(baselineWindow).mapNotNull { row -> row.restingHr?.let { row.day to it.toDouble() } },
             key = "rhr", labelRes = Copy.TODAY_READINESS_SIGNAL_RESTING_HR,
             unit = MetricUnit.BPM, decimals = 0,
             higherIsBetter = false,
@@ -328,7 +328,7 @@ object ReadinessEngine {
 
     /** Build a z-score signal for a metric where the baseline is the trailing window. */
     private fun zSignal(
-        value: Double?, baseline: List<Double>,
+        value: Double?, baseline: List<Pair<String, Double>>,
         key: String, labelRes: Copy, unit: MetricUnit, decimals: Int, higherIsBetter: Boolean,
         cfg: MetricCfg,
         logDomain: Boolean = false,
@@ -343,7 +343,7 @@ object ReadinessEngine {
         // baseline shown is then the GEOMETRIC mean (exp of the log-mean) — a typical night, not an
         // outlier-inflated arithmetic mean.
         val tv = if (logDomain) ln(maxOf(value, 1.0)) else value
-        val tb = if (logDomain) baseline.map { ln(maxOf(it, 1.0)) } else baseline
+        val tb = baseline.map { (_, v) -> if (logDomain) ln(maxOf(v, 1.0)) else v }
         // RD2: fold the trailing baseline through the shared Winsorized-EWMA spine — recency-weighted,
         // σ-floored (a tight baseline can't saturate the z), and Winsor-clamped so a single freak night
         // is DAMPED not folded raw — instead of a flat mean + sample SD. Hard-outlier REJECTION is off
@@ -352,7 +352,7 @@ object ReadinessEngine {
         // the window-fold vs incremental-fold distinction, validated on real HRV history. `cfg` is in
         // the SAME space as `tb` (ln for HRV, linear for RHR); center + spread come back σ-floored.
         // Mirrors Swift ReadinessEngine.zSignal.
-        val state = Baselines.foldHistory(tb, cfg, rejectHardOutliers = false)
+        val state = Baselines.History.dated(tb, baseline.map { it.first }, 0.0, rejectHardOutliers = false).fold(cfg)
         if (!state.usable) return null
         val sigma = maxOf(1.253 * state.spread, 1e-9)   // robust σ from the EWMA-abs-dev spread
         if (sigma <= 0) return null

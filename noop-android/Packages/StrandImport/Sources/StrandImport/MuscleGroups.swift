@@ -21,7 +21,7 @@ import Foundation
 ///
 /// Deliberately coarse. These are the granularity a lifting log can actually support: an exercise
 /// name can tell you "lats", it cannot honestly tell you which head of which muscle.
-public enum MuscleGroup: String, CaseIterable, Sendable, Equatable {
+enum MuscleGroup: String, CaseIterable, Sendable, Equatable {
     case chest
     case upperBack
     case lats
@@ -37,7 +37,7 @@ public enum MuscleGroup: String, CaseIterable, Sendable, Equatable {
     case calves
 }
 
-public enum MuscleAttribution {
+enum MuscleAttribution {
 
     /// Normalise a logged exercise name for matching.
     ///
@@ -45,7 +45,7 @@ public enum MuscleAttribution {
     /// inconsistently ("Seated Cable Row - V Grip"), and vary in case. The parenthetical is KEPT
     /// rather than stripped, because it can carry the distinguishing word: a "Row (Machine)" and a
     /// "Row (Dumbbell)" are the same muscles, but "Curl (Barbell)" and "Leg Curl" are not.
-    public static func normalise(_ raw: String) -> String {
+    static func normalise(_ raw: String) -> String {
         let lowered = raw.lowercased()
         var out = ""
         var lastWasSpace = false
@@ -77,7 +77,7 @@ public enum MuscleAttribution {
     /// Order matters: the first rule that matches wins, so the more specific phrase has to be tested
     /// before the word it contains. "leg curl" is hamstrings and must be decided before "curl" sends
     /// it to biceps; "front raise" is shoulders and must beat "raise"; "calf raise" likewise.
-    public static func muscles(for exercise: String) -> [MuscleGroup] {
+    static func muscles(for exercise: String) -> [MuscleGroup] {
         let n = normalise(exercise)
         guard !n.isEmpty else { return [] }
         guard !unattributable.contains(where: { n.contains($0) }) else { return [] }

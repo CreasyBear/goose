@@ -7,8 +7,8 @@ package com.noop.protocol
  * EVENT header u16 at frame 16, of the GET_CLOCK reply and of the alarm body ([AlarmPayload]). Sending 0
  * floors the phone time to the whole second, so a strap set that way starts up to a second behind before
  * any radio latency. A 2026-10-31 MG capture (fw 50.41.1.0) sat 1.3 to 2.1 s behind after each set while
- * its RTC drifted less than 3 ppm. WHOOP 4 keeps `WhoopBleClient.setClockPayload`, whose zero fraction is
- * what fw 41.17.x was validated with (#120).
+ * its RTC drifted less than 3 ppm. WHOOP 4 gets whole seconds (`writeStrapClock`): a zero fraction is what
+ * fw 41.17.x was validated with (#120).
  *
  * Twin of the Swift `SetClockPayload`.
  */

@@ -44,23 +44,23 @@ import Foundation
 // MARK: - Result
 
 /// An evening projection of tomorrow-morning Charge (recovery, 0–100). APPROXIMATE.
-public struct RecoveryForecast: Equatable, Sendable {
+struct RecoveryForecast: Equatable, Sendable {
     /// The point estimate of tomorrow-morning Charge, 0–100 (rounded to a whole number).
-    public let charge: Double
+    let charge: Double
     /// Symmetric ± error band on `charge`, in Charge points (rounded to a whole number).
-    public let band: Double
+    let band: Double
     /// Recent Charge baseline (mean) this projection is anchored to, 0–100.
-    public let baseline: Double
+    let baseline: Double
     /// Planned/banked sleep hours tonight that the projection assumed.
-    public let plannedSleepHours: Double
+    let plannedSleepHours: Double
     /// Personal sleep need (hours) the adequacy term compared against.
-    public let needHours: Double
+    let needHours: Double
     /// Nights of recent Charge history backing the baseline (drives confidence).
-    public let nights: Int
+    let nights: Int
     /// Per-score certainty tier (reuses the Charge/Effort/Rest confidence ladder).
-    public let confidence: ScoreConfidence
+    let confidence: ScoreConfidence
 
-    public init(charge: Double, band: Double, baseline: Double,
+    init(charge: Double, band: Double, baseline: Double,
                 plannedSleepHours: Double, needHours: Double,
                 nights: Int, confidence: ScoreConfidence) {
         self.charge = charge
@@ -73,56 +73,56 @@ public struct RecoveryForecast: Equatable, Sendable {
     }
 
     /// Low end of the band, clamped to [0, 100].
-    public var low: Double { Swift.max(0, charge - band) }
+    var low: Double { Swift.max(0, charge - band) }
     /// High end of the band, clamped to [0, 100].
-    public var high: Double { Swift.min(100, charge + band) }
+    var high: Double { Swift.min(100, charge + band) }
 }
 
 // MARK: - Engine
 
-public enum RecoveryForecaster {
+enum RecoveryForecaster {
 
     // MARK: Tunables (documented, deterministic — NOT learned)
 
     /// Trailing Charge nights used for the baseline mean / SD / slope.
-    public static let baselineWindow: Int = 14
+    static let baselineWindow: Int = 14
     /// Minimum recent Charge nights before a forecast is offered (else nil — honest cold-start).
-    public static let minBaselineNights: Int = 5
+    static let minBaselineNights: Int = 5
     /// Trailing Effort nights used for the strain-debt reference average.
-    public static let effortWindow: Int = 14
+    static let effortWindow: Int = 14
 
     /// Charge points a one-spread excess of today's Effort over average removes.
-    public static let strainWeight: Double = 9.0
+    static let strainWeight: Double = 9.0
     /// Effort spread (points) that defines "one unit" of strain excess. A day this far
     /// above your average Effort costs the full `strainWeight`. Deliberately a fixed,
     /// explainable spread (not a personal SD) so the nudge is stable and legible.
-    public static let effortSpread: Double = 12.0
+    static let effortSpread: Double = 12.0
     /// Max |strain-debt| nudge (points), so one freak max-Effort day can't dominate.
-    public static let strainAdjCap: Double = 12.0
+    static let strainAdjCap: Double = 12.0
 
     /// Charge points a full night short / over of sleep-need moves the estimate.
-    public static let sleepWeight: Double = 14.0
+    static let sleepWeight: Double = 14.0
     /// Sleep beyond need keeps helping only up to this fraction (diminishing returns).
-    public static let sleepOverCap: Double = 0.25
+    static let sleepOverCap: Double = 0.25
 
     /// Charge points removed per point/day of recent up-slope (and added back per
     /// point/day of down-slope) — the mean-reversion damping.
-    public static let reversionWeight: Double = 1.0
+    static let reversionWeight: Double = 1.0
     /// Max |mean-reversion| nudge (points).
-    public static let reversionAdjCap: Double = 8.0
+    static let reversionAdjCap: Double = 8.0
 
     /// Floor on the ± band (points) — even a steady sleeper isn't perfectly predictable.
-    public static let minBandPoints: Double = 8.0
+    static let minBandPoints: Double = 8.0
     /// Extra ± points added while the baseline is below `trustedNights` (thin history).
-    public static let thinBandPoints: Double = 6.0
+    static let thinBandPoints: Double = 6.0
     /// Recent Charge nights at/above which the band is no longer inflated for thinness.
-    public static let trustedNights: Int = 10
+    static let trustedNights: Int = 10
     /// Nights informing the personal sleep need at/above which the need is "solid"
     /// (matches the Charge/Effort/Rest building-vs-solid threshold of 7).
-    public static let solidNeedNights: Int = 7
+    static let solidNeedNights: Int = 7
 
     /// Default personal sleep need (hours) when the caller has none to refine it.
-    public static let defaultNeedHours: Double = AnalyticsEngine.Rest.defaultNeedHours
+    static let defaultNeedHours: Double = AnalyticsEngine.Rest.defaultNeedHours
 
     // MARK: - Forecast
 
@@ -141,7 +141,7 @@ public enum RecoveryForecaster {
     ///   - needHours: personal sleep need (hours); nil → `defaultNeedHours`.
     ///   - needNights: recent nights that informed `needHours` (0 = still the default);
     ///     drives the Rest-style confidence tier.
-    public static func forecast(recentCharge: [Double],
+    static func forecast(recentCharge: [Double],
                                 recentEffort: [Double] = [],
                                 todayEffort: Double?,
                                 plannedSleepHours: Double,

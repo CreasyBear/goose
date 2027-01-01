@@ -13,11 +13,10 @@ import org.junit.Test
 class ConnectionServiceStateMachineTest {
 
     @Test
-    fun bluetoothTurningOffAndOffUnconditionallyForceStopFromEveryState() {
+    fun bluetoothTurningOffAndOffForceStopFromEveryStateWithoutARoute() {
         val allStates = listOf(
             ConnectionServiceState.Stopped,
             ConnectionServiceState.RunningConnectedDevice,
-            ConnectionServiceState.RunningConnectedDeviceAndLocation,
             ConnectionServiceState.Stopping(StopReason.USER_DISCONNECT),
         )
         val stopAdapterStates = listOf(
@@ -43,6 +42,34 @@ class ConnectionServiceStateMachineTest {
                 assertFalse(next.isRunning)
             }
         }
+    }
+
+    @Test
+    fun aGpsWorkoutKeepsItsRouteWithoutBluetooth() {
+        // Started while Bluetooth is off.
+        assertTrue(ConnectionServiceStateMachine.canStart(bgEnabled = true, btEnabled = false, workout = true))
+        val (started, promote) = ConnectionServiceStateMachine.reduce(
+            ConnectionServiceState.Stopped,
+            ConnectionServiceEvent.StartRequested(bgEnabled = true, btEnabled = false, workout = true),
+        )
+        assertEquals(ConnectionServiceState.RunningConnectedDevice, started)
+        assertEquals(ConnectionServiceAction.PromoteForeground(includeLocation = false), promote)
+        val (tracking, _) = ConnectionServiceStateMachine.reduce(started, ConnectionServiceEvent.WorkoutLocationStarted)
+        assertTrue(tracking.hasLocationType)
+
+        // Bluetooth goes off half way: the route goes on, and once the workout is over the radio stops the service again.
+        for (off in listOf(BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF)) {
+            assertEquals(
+                tracking to ConnectionServiceAction.None,
+                ConnectionServiceStateMachine.reduce(tracking, ConnectionServiceEvent.BluetoothAdapterStateChanged(off)),
+            )
+        }
+        val (after, _) = ConnectionServiceStateMachine.reduce(tracking, ConnectionServiceEvent.WorkoutLocationStopped)
+        val (stopped, _) = ConnectionServiceStateMachine.reduce(
+            after,
+            ConnectionServiceEvent.BluetoothAdapterStateChanged(BluetoothAdapter.STATE_OFF),
+        )
+        assertEquals(ConnectionServiceState.Stopping(StopReason.BLUETOOTH_OFF), stopped)
     }
 
     @Test

@@ -1,12 +1,13 @@
 package com.noop.ui
 
+import com.noop.domain.WorkoutEditing
+import com.noop.domain.WorkoutFilter
+import com.noop.domain.WorkoutSource
 import com.noop.data.DismissedWorkout
 import com.noop.data.WorkoutRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -282,173 +283,6 @@ class WorkoutEditingTest {
         assertTrue(trace[0], trace[0].contains("dropped=strap(richness=$droppedRich)"))
     }
 
-    // MARK: - buildManualRow validation
-
-    @Test
-    fun buildManualRow_happyPath() {
-        val now = 1_700_003_600L
-        val r = WorkoutEditing.buildManualRow(
-            deviceId = "my-whoop", startSeconds = 1_700_000_000L, durationMin = 45,
-            sport = "  Running ", avgHr = 150, energyKcal = 540.0, nowSeconds = now,
-        )
-        requireNotNull(r)
-        assertEquals("Running", r.sport)        // trimmed
-        assertEquals("manual", r.source)
-        assertEquals("my-whoop", r.deviceId)
-        assertEquals(45 * 60.0, r.durationS!!, 1e-9)
-        assertEquals(r.startTs + 45 * 60L, r.endTs)
-        assertEquals(150, r.avgHr)
-        assertNull(r.strain)                      // never fabricated without a captured HR window
-    }
-
-    @Test
-    fun buildManualRow_rejectsBadInput() {
-        val start = 1_700_000_000L
-        val now = start + 3600
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", start, 0, "Run", null, null, now))
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", start, 25 * 60, "Run", null, null, now))
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", start, 30, "   ", null, null, now))
-        // Future start.
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", now + 60, 30, "Run", null, null, now))
-        // Out-of-range HR / kcal.
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", start, 30, "Run", 10, null, now))
-        assertNull(WorkoutEditing.buildManualRow("my-whoop", start, 30, "Run", null, 99_999.0, now))
-    }
-
-    @Test
-    fun buildManualRow_acceptsEndExactlyAtNow_rejectsOneSecondFuture() {
-        val now = 1_700_003_600L
-        val endingNow = WorkoutEditing.buildManualRow(
-            "my-whoop", startSeconds = now - 60, durationMin = 1, sport = "Run",
-            avgHr = null, energyKcal = null, nowSeconds = now,
-        )
-        requireNotNull(endingNow)
-        assertEquals(now, endingNow.endTs)
-
-        val endingOneSecondFuture = WorkoutEditing.buildManualRow(
-            "my-whoop", startSeconds = now - 59, durationMin = 1, sport = "Run",
-            avgHr = null, energyKcal = null, nowSeconds = now,
-        )
-        assertNull(endingOneSecondFuture)
-    }
-
-    @Test
-    fun buildManualRow_rejectsEndTimestampOverflow() {
-        val now = Long.MAX_VALUE
-        assertNull(
-            WorkoutEditing.buildManualRow(
-                "my-whoop", startSeconds = Long.MAX_VALUE - 30, durationMin = 1, sport = "Run",
-                avgHr = null, energyKcal = null, nowSeconds = now,
-            ),
-        )
-    }
-
-    @Test
-    fun buildManualRow_acceptsAndBoundsDistance() {
-        // #1195: distance is now a manual field. A valid entry is stored verbatim (metres); 0 and the
-        // 1,000 km ceiling are allowed; negative and beyond are rejected; null means "no distance".
-        val now = 1_700_003_600L
-        fun build(d: Double?) = WorkoutEditing.buildManualRow(
-            "my-whoop", startSeconds = now - 1800, durationMin = 30, sport = "Run",
-            avgHr = null, energyKcal = null, nowSeconds = now, distanceM = d,
-        )
-        assertEquals(5_234.0, build(5_234.0)?.distanceM)
-        assertNull(build(null)?.distanceM)
-        assertNotNull(build(0.0))
-        assertNotNull(build(1_000_000.0))   // exactly 1,000 km
-        assertNull(build(-1.0))
-        assertNull(build(1_000_001.0))
-    }
-
-    // MARK: - preservingCaptured
-
-    @Test
-    fun preservingCaptured_takesDistanceFromRebuiltNotOld() {
-        // #1195: distance is a sheet field now, so an edit's value wins over the old row's captured
-        // distance (the sheet pre-fills from old, so an untouched field still round-trips it), while
-        // maxHr/route stay carried. A cleared field clears, not resurrects.
-        val old = row("my-whoop", 100, 3700, "Running", "manual", maxHr = 175)
-            .copy(distanceM = 10_000.0, routePolyline = "abc")
-        val edited = row("my-whoop", 100, 3700, "Running", "manual").copy(distanceM = 12_500.0)
-        val merged = WorkoutEditing.preservingCaptured(edited, old)
-        assertEquals(12_500.0, merged.distanceM)   // edited distance wins
-        assertEquals(175, merged.maxHr)            // maxHr still carried
-        assertEquals("abc", merged.routePolyline)  // route still carried
-        val cleared = row("my-whoop", 100, 3700, "Running", "manual").copy(distanceM = null)
-        assertNull(WorkoutEditing.preservingCaptured(cleared, old).distanceM)
-    }
-
-    /**
-     * #1444: per-session steps (#1058) has NO sheet field, so buildManualRow leaves it null and copy()
-     * carries the NEW row's null rather than the stored value — copy() only protects a field when the
-     * row being copied IS the stored one. Renaming the sport silently wiped a value the user never saw
-     * and never touched. Twin of Swift `testPreservingCapturedCarriesStepsFromOld`.
-     */
-    @Test
-    fun preservingCaptured_carriesStepsFromOld() {
-        val old = row("my-whoop", 100, 3700, "Running", "manual").copy(steps = 4_200)
-        val edited = row("my-whoop", 100, 3700, "Trail Running", "manual")
-        assertNull(edited.steps)   // the sheet cannot supply steps
-        assertEquals(4_200, WorkoutEditing.preservingCaptured(edited, old).steps)
-    }
-
-    @Test
-    fun preservingCaptured_carriesUnexposedFieldsOnEdit() {
-        val old = row("my-whoop", 100, 3700, "Workout", "manual", avgHr = 130, maxHr = 175, strain = 13.5)
-        val rebuilt = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 140)
-        val merged = WorkoutEditing.preservingCaptured(rebuilt, old)
-        assertEquals("Running", merged.sport) // edited field kept
-        assertEquals(140, merged.avgHr)       // edited field kept
-        assertEquals(175, merged.maxHr)       // carried over
-        assertEquals(13.5, merged.strain!!, 1e-9) // carried over
-    }
-
-    @Test
-    fun preservingCaptured_noOpForFreshAdd() {
-        val rebuilt = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 140)
-        assertEquals(rebuilt, WorkoutEditing.preservingCaptured(rebuilt, null))
-    }
-
-    // MARK: - avgHrEdited (#18 honest disclosure)
-
-    @Test
-    fun avgHrEdited_trueWhenAvgChangesOnCapturedStrainRow() {
-        // A recorded session carries captured strain; the user edits the Avg HR. The graph/zones/Effort
-        // stay from the recording, so the note must fire.
-        val old = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 130, strain = 13.5)
-        val built = WorkoutEditing.preservingCaptured(old.copy(avgHr = 150), old)
-        assertTrue(WorkoutEditing.avgHrEdited(built, old))
-    }
-
-    @Test
-    fun avgHrEdited_trueWhenAvgChangesOnCapturedZonesRow() {
-        // Captured zones (no strain) are enough to make the graph/zones stale on an avg edit.
-        val old = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 130).copy(zonesJSON = "{\"z1\":50}")
-        val built = WorkoutEditing.preservingCaptured(old.copy(avgHr = 145), old)
-        assertTrue(WorkoutEditing.avgHrEdited(built, old))
-    }
-
-    @Test
-    fun avgHrEdited_falseWhenAvgUnchanged() {
-        val old = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 130, strain = 13.5)
-        val built = WorkoutEditing.preservingCaptured(old.copy(sport = "Cycling"), old)
-        assertFalse(WorkoutEditing.avgHrEdited(built, old))
-    }
-
-    @Test
-    fun avgHrEdited_falseWhenNothingCaptured() {
-        // A thin manual row with no captured strain/zones has nothing to go stale, so no note.
-        val old = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 130)
-        val built = old.copy(avgHr = 160)
-        assertFalse(WorkoutEditing.avgHrEdited(built, old))
-    }
-
-    @Test
-    fun avgHrEdited_falseForFreshAdd() {
-        val built = row("my-whoop", 100, 3700, "Running", "manual", avgHr = 140)
-        assertFalse(WorkoutEditing.avgHrEdited(built, null))
-    }
-
     // MARK: - Filter predicate (#64)
 
     private fun fullRow(
@@ -496,117 +330,26 @@ class WorkoutEditingTest {
         )
     }
 
-    // MARK: - Merge (#64)
-
-    @Test
-    fun merge_eligibilityGatesOnManualOrDetected() {
-        val manual = fullRow(100, 3700, "Running", "manual")
-        val detected = fullRow(100, 3700, "detected", "my-whoop-noop")
-        val whoop = fullRow(100, 3700, "Running", "whoop")
-        val apple = fullRow(100, 3700, "Running", "apple-health")
-        assertTrue(WorkoutMerge.isMergeable(manual))
-        assertTrue(WorkoutMerge.isMergeable(detected))
-        assertFalse(WorkoutMerge.isMergeable(whoop))
-        assertFalse(WorkoutMerge.isMergeable(apple))
-        assertTrue(WorkoutMerge.canMerge(listOf(manual, detected)))
-        assertFalse(WorkoutMerge.canMerge(listOf(manual)))
-        assertFalse(WorkoutMerge.canMerge(listOf(manual, whoop)))
-    }
-
-    @Test
-    fun merge_twoManualSumsAndSpansAndWeightsHr() {
-        val a = fullRow(1000, 4600, "Running", "manual", avgHr = 150, kcal = 600.0, dist = 10_000.0, maxHr = 178)
-        val b = fullRow(5000, 7400, "Running", "manual", avgHr = 120, kcal = 300.0, dist = 5_000.0, maxHr = 150)
-        val m = WorkoutMerge.merge(listOf(a, b))
-        assertEquals("manual", m?.source)
-        assertEquals("Running", m?.sport)
-        assertEquals(1000L, m?.startTs)
-        assertEquals(7400L, m?.endTs)
-        assertEquals(6000.0, m?.durationS)      // SUM of durations, not the 6400s span
-        assertEquals(900.0, m?.energyKcal)
-        assertEquals(15_000.0, m?.distanceM)
-        assertEquals(178, m?.maxHr)
-        assertNull(m?.strain)                    // rescored by analyzeRecent, never summed
-        assertNull(m?.zonesJSON)
-        assertEquals(138, m?.avgHr)              // (150*3600 + 120*2400) / 6000
-    }
-
-    /**
-     * #1444: steps is cumulative per session, exactly like distance, so a merge must SUM it rather than
-     * drop it. It was dropped until the Swift twin's explicit-field audit forced the question. Twin of
-     * Swift `testMergeSumsStepsLikeDistance`.
-     */
-    @Test
-    fun merge_sumsStepsLikeDistance() {
-        val a = fullRow(1000, 4600, "Running", "manual", dist = 10_000.0).copy(steps = 6_200)
-        val b = fullRow(5000, 7400, "Running", "manual", dist = 5_000.0).copy(steps = 3_100)
-        assertEquals(9_300, WorkoutMerge.merge(listOf(a, b))?.steps)
-        // Nothing carried steps -> null, never a fake 0 (same rule energy and distance follow).
-        val c = fullRow(1000, 4600, "Running", "manual")
-        val d = fullRow(5000, 7400, "Running", "manual")
-        assertNull(WorkoutMerge.merge(listOf(c, d))?.steps)
-    }
-
-    @Test
-    fun merge_weightsOnlyRowsWithHr() {
-        val a = fullRow(1000, 4600, "Cycling", "manual", avgHr = 140)
-        val b = fullRow(5000, 7400, "Cycling", "manual", avgHr = null)
-        assertEquals(140, WorkoutMerge.merge(listOf(a, b))?.avgHr)
-    }
-
-    @Test
-    fun merge_sportResolutionPrefersRealLabelOverDetected() {
-        val detected = fullRow(1000, 4600, "detected", "my-whoop-noop")
-        val manual = fullRow(4600, 6000, "Strength Training", "manual")
-        assertEquals("Strength Training", WorkoutMerge.resolvedSport(listOf(detected, manual)))
-        assertEquals("Strength Training", WorkoutMerge.merge(listOf(detected, manual))?.sport)
-        val detected2 = fullRow(6000, 7000, "detected", "my-whoop-noop")
-        assertNull(WorkoutMerge.resolvedSport(listOf(detected, detected2)))
-        assertEquals("Activity", WorkoutMerge.merge(listOf(detected, detected2))?.sport)
-        assertEquals("Yoga", WorkoutMerge.merge(listOf(detected, detected2), sport = "Yoga")?.sport)
-    }
-
-    @Test
-    fun merge_rejectsFewerThanTwo() {
-        val a = fullRow(1000, 4600, "Running", "manual")
-        assertNull(WorkoutMerge.merge(listOf(a)))
-        assertNull(WorkoutMerge.merge(emptyList()))
-    }
-
-    @Test
-    fun merge_joinsNotesAndOmitsAbsentSums() {
-        val a = fullRow(1000, 4600, "Yoga", "manual", notes = "morning")
-        val b = fullRow(5000, 7400, "Yoga", "manual", notes = "cooldown")
-        val m = WorkoutMerge.merge(listOf(a, b))
-        assertEquals("morning · cooldown", m?.notes)
-        assertNull(m?.energyKcal)
-        assertNull(m?.distanceM)
-        assertNull(m?.avgHr)
-    }
-
-    @Test
-    fun merge_landsUnderStrapDeviceId() {
-        // Merge writes through the manual-row path — the merged row must live under the strap deviceId,
-        // never a detected/computed one, so imported history is never touched.
-        val a = fullRow(1000, 4600, "Running", "manual")
-        val b = fullRow(5000, 7400, "Running", "manual")
-        assertEquals("my-whoop", WorkoutMerge.merge(listOf(a, b))?.deviceId)
-        assertEquals("dev2", WorkoutMerge.merge(listOf(a, b), strapDeviceId = "dev2")?.deviceId)
-    }
-
     // MARK: - dedup perf refactor: bucketed collapse == naive walk (byte-identical)
 
-    /** The ORIGINAL O(n²) collapse, kept here verbatim as the oracle the bucketed version must match. */
+    private fun isWearerLogged(row: WorkoutRow): Boolean =
+        row.source.lowercase().let { it == "manual" || it == "detected-confirmed" || it.startsWith("native-training") }
+
+    /** The O(n²) collapse, kept here as the oracle the bucketed version must match. */
     private fun naiveDedupCrossSource(rows: List<WorkoutRow>): List<WorkoutRow> {
         val input = WorkoutEditing.dropDetectedShadows(rows)
         val kept = ArrayList<WorkoutRow>(input.size)
+        val logged = HashSet<Int>()
         outer@ for (row in input) {
+            val rowLogged = isWearerLogged(row)
             for (i in kept.indices) {
-                if (WorkoutEditing.sameActivity(kept[i], row)) {
+                if (!(i in logged && rowLogged) && WorkoutEditing.sameActivity(kept[i], row)) {
                     kept[i] = WorkoutEditing.preferred(kept[i], row)
+                    if (rowLogged) logged += i
                     continue@outer
                 }
             }
+            if (rowLogged) logged += kept.size
             kept.add(row)
         }
         return kept

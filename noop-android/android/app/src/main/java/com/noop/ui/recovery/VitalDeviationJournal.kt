@@ -1,6 +1,7 @@
 package com.noop.ui.recovery
 
 import com.noop.analytics.Baselines
+import com.noop.data.TrendsAndPhysiologyStore
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.designsystem.*
 import androidx.compose.runtime.Immutable
@@ -16,14 +17,42 @@ internal val UNWELL_JOURNAL_WORD_REGEX: Regex =
 internal fun isUnwellJournalQuestion(question: String): Boolean =
     UNWELL_JOURNAL_WORD_REGEX.containsMatchIn(question)
 
-internal fun unwellToggleWriteTargets(
-    nextSick: Boolean,
-    matchedSickQuestions: List<String>,
-): List<String> = if (nextSick) {
-    listOf(SICK_JOURNAL_QUESTION)
-} else {
-    (listOf(SICK_JOURNAL_QUESTION) + matchedSickQuestions).distinct()
+internal const val SICK_TAG_NOT_SAVED = "Not saved. Try again."
+internal const val SICK_TAG_HELD_BY_ANOTHER_ANSWER = "Still tagged by another journal answer for this day"
+
+/** Where the sick switch stands after a press, and what the page has to say about it. */
+internal data class SickTagResult(val flags: RadarJournalFlags, val note: String?)
+
+/**
+ * One press of the sick switch. On stores the sick answer; off takes back that answer only, so an imported or another
+ * answer that says sick still holds the tag. A write that fails leaves the switch where it was.
+ */
+internal suspend fun pressSickTag(
+    before: RadarJournalFlags,
+    write: suspend (sick: Boolean) -> Boolean,
+    read: suspend () -> RadarJournalFlags,
+): SickTagResult {
+    val sick = !before.sick
+    if (!write(sick)) return SickTagResult(before, SICK_TAG_NOT_SAVED)
+    val after = read()
+    return SickTagResult(after, SICK_TAG_HELD_BY_ANOTHER_ANSWER.takeIf { !sick && after.sick })
 }
+
+/** [pressSickTag] on the stored journal of [day]. */
+internal suspend fun pressStoredSickTag(viewModel: com.noop.ui.AppViewModel, day: LocalDate, before: RadarJournalFlags): SickTagResult =
+    pressSickTag(
+        before = before,
+        write = { sick ->
+            val saved = if (sick) {
+                TrendsAndPhysiologyStore.writeNativeJournalAnswer(viewModel.repo, day.toString(), SICK_JOURNAL_QUESTION, true)
+            } else {
+                TrendsAndPhysiologyStore.clearNativeJournalAnswer(viewModel.repo, day.toString(), SICK_JOURNAL_QUESTION)
+            }
+            if (saved.isSuccess) TrendsAndPhysiologyStore.noteDataChanged()
+            saved.isSuccess
+        },
+        read = { loadRadarJournalFlags(viewModel, day) },
+    )
 
 internal fun sickToggleLabel(taggedSick: Boolean, isToday: Boolean): String = when {
     taggedSick -> "Tagged Unwell"

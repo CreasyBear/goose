@@ -1,9 +1,15 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.JournalCohortView
-import com.noop.ui.displayName
-import com.noop.ui.today.computeRollingRmssdMs
+import com.noop.core.CoreLive
+import com.noop.data.JournalDisclosurePolicy
+import com.noop.data.applySerializedConfounderToggle
+import com.noop.data.applySerializedMetabolicMutation
+import com.noop.data.computeActivePhaseProgress
+import com.noop.data.computeQuartileStats
+import com.noop.data.extractMeasuredPrimaryMetric
+import com.noop.data.formatForestBound
+import com.noop.ui.presenter.JournalCohortView
 import com.noop.ui.biohack.*
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
@@ -20,14 +26,15 @@ import com.noop.biohack.MetabolicDayLog
 import com.noop.biohack.Pharmacokinetics
 import com.noop.biohack.PrimaryMetric
 import com.noop.biohack.ReferenceRange
-import com.noop.biohack.TackBurstEvent
 import com.noop.core.CoreRead
+import com.noop.ui.strain.liveHeartTrace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -75,7 +82,7 @@ class GooseLabMorePolishTest {
 
         val dayWithDeep = dayWithoutDeep.copy(deepMinutes = 82.0)
         assertEquals(82.0, extractMeasuredPrimaryMetric(dayWithDeep, PrimaryMetric.DEEP_SLEEP_MIN)!!, 1e-6)
-        assertNull(extractMeasuredPrimaryMetric(null, PrimaryMetric.HRV_MS))
+        assertNull(extractMeasuredPrimaryMetric(null as CoreRead.Day?, PrimaryMetric.HRV_MS))
     }
 
     @Test
@@ -200,86 +207,6 @@ class GooseLabMorePolishTest {
         assertEquals("10", formatForestBound(-10.0))
         assertEquals("3.5", formatForestBound(3.5))
         assertEquals("3", formatForestBound(3.0))
-    }
-
-    @Test
-    fun axisVarianceFractionsAndDominantLabelHandleZeroAndPositiveVariance() {
-        val (fx, fy, fz) = computeAxisVarianceFractions(0.002, 0.008, 0.004)
-        assertEquals(0.25f, fx, 1e-5f)
-        assertEquals(1.0f, fy, 1e-5f)
-        assertEquals(0.5f, fz, 1e-5f)
-        assertEquals("Y moves most", dominantVarianceAxisLabel(0.002, 0.008, 0.004))
-        assertEquals("X moves most", dominantVarianceAxisLabel(0.010, 0.002, 0.004))
-        assertEquals("Z moves most", dominantVarianceAxisLabel(0.001, 0.002, 0.009))
-
-        val zeros = computeAxisVarianceFractions(0.0, 0.0, 0.0)
-        assertEquals(Triple(0f, 0f, 0f), zeros)
-        assertEquals("Flat", dominantVarianceAxisLabel(0.0, 0.0, 0.0))
-        assertEquals("Flat", dominantVarianceAxisLabel(-0.001, 0.0, 0.0))
-        assertEquals("Flat", dominantVarianceAxisLabel(Double.NaN, 0.0, 0.0))
-    }
-
-    @Test
-    fun sailingElapsedTimeFormatsUnderAndOverOneHour() {
-        assertEquals("00:00", formatElapsedMmSs(0L))
-        assertEquals("14:05", formatElapsedMmSs(14 * 60L + 5L))
-        assertEquals("1:05:09", formatElapsedMmSs(3600L + 5 * 60L + 9L))
-        assertEquals("00:00", formatElapsedMmSs(-10L))
-    }
-
-    @Test
-    fun tackBurstDetectionUsesEngineSpansOnlyExcludesOutOfWindowAndMatchesScrubTimestamps() {
-        val started = 1_700_000_000L
-        val duration = 1_000L
-        // 11 samples => sample timestamps at +0, +100, +200, ..., +1000s.
-        // High HR (175 bpm) at idx 2 (+200s) is OUTSIDE any engine TackBurstEvent.
-        // Boundary burst spans +610s..+750s: naive floor truncation (0.61 * 10 = 6 -> +600s) would land BEFORE startSec!
-        // Only idx 7 (+700s) actually falls inside [+610s, +750s].
-        val samples = listOf(115.0, 120.0, 175.0, 125.0, 118.0, 122.0, 170.0, 164.0, 120.0, 116.0, 114.0)
-        val inWindowBurst = TackBurstEvent(
-            startSec = started + 610L,
-            endSec = started + 750L,
-            durationSec = 140L,
-            peakHr = 164.0,
-            avgHr = 158.0,
-        )
-        val beforeWindowBurst = TackBurstEvent(
-            startSec = started - 200L,
-            endSec = started - 50L,
-            durationSec = 150L,
-            peakHr = 172.0,
-            avgHr = 160.0,
-        )
-        val afterWindowBurst = TackBurstEvent(
-            startSec = started + duration + 20L,
-            endSec = started + duration + 120L,
-            durationSec = 100L,
-            peakHr = 170.0,
-            avgHr = 162.0,
-        )
-        val bursts = listOf(beforeWindowBurst, inWindowBurst, afterWindowBurst)
-
-        // High HR outside engine burst span must NOT report as a tack burst
-        assertFalse(isSampleInTackBurst(started + 200L, bursts))
-        assertFalse(isSampleInTackBurst(sailingSampleEpochSec(6, samples.size, started, duration), bursts))
-        assertTrue(isSampleInTackBurst(sailingSampleEpochSec(7, samples.size, started, duration), bursts))
-
-        // Out-of-window bursts must produce ZERO markers (never clamped to 0 or lastIndex)
-        assertEquals(
-            emptyList<Int>(),
-            selectEngineTackBurstPeakIndices(samples, listOf(beforeWindowBurst, afterWindowBurst), started, duration),
-        )
-
-        // Boundary burst selects ONLY idx 7 (+700s), NOT idx 6 (+600s which is before +610s)
-        val peakIndices = selectEngineTackBurstPeakIndices(samples, bursts, started, duration)
-        assertEquals(listOf(7), peakIndices)
-        for (idx in peakIndices) {
-            val epoch = sailingSampleEpochSec(idx, samples.size, started, duration)
-            assertTrue("Peak idx $idx (t=$epoch) must satisfy isSampleInTackBurst", isSampleInTackBurst(epoch, bursts))
-        }
-
-        // Empty engine burst list yields zero markers even with 175 bpm spike
-        assertEquals(emptyList<Int>(), selectEngineTackBurstPeakIndices(samples, emptyList(), started, duration))
     }
 
     @Test
@@ -585,12 +512,13 @@ class GooseLabMorePolishTest {
         assertEquals(40.0, stats.q75, 1e-6)
     }
 
+    /** Two stretches of readings are not joined on the live chart, and an old number is not shown. */
     @Test
-    fun rollingRmssdHandlesShortConstantAndAlternatingStreams() {
-        assertNull(computeRollingRmssdMs(emptyList()))
-        assertNull(computeRollingRmssdMs(listOf(800)))
-        assertEquals(0.0, computeRollingRmssdMs(listOf(800, 800, 800))!!, 1e-6)
-        assertEquals(40.0, computeRollingRmssdMs(listOf(800, 840, 800, 840))!!, 1e-6)
+    fun theLiveChartBreaksWhereNoReadingCame() {
+        val heart = CoreLive.parse(JSONObject("""{"stretches":[[{"at":100.0,"bpm":70}],[{"at":120.0,"bpm":90}]],"hrv":{"missing":7}}"""))
+        assertNull(heart.bpm)
+        assertEquals("Needs 7 more beats", heart.hrvMissing)
+        assertEquals(listOf(70.0, null, 90.0), liveHeartTrace(heart, 0L).map { it.value })
     }
 
     @Test

@@ -64,40 +64,40 @@ import Foundation
 ///
 /// Pure: no CoreBluetooth, no I/O, no preferences. The app layer supplies the two opt-in booleans. The
 /// Kotlin twin is `com.noop.protocol.DeviceConfigWriteGate` — keep them byte-identical.
-public enum DeviceConfigWriteGate {
+package enum DeviceConfigWriteGate {
 
     // MARK: - Opcodes
 
     /// `SET_DEVICE_CONFIG_VALUE` (119 / 0x77) — writes ONE persistent device-config value. The only write
     /// verb this gate ever admits, and only for the two keys below.
-    public static let setDeviceConfigValueCmd: UInt8 = 119
+    package static let setDeviceConfigValueCmd: UInt8 = 119
 
     /// `SET_FF_VALUE` (120 / 0x78) — the FEATURE-FLAG write verb (the `enable_r22_*` sequence, #174). A
     /// different namespace, and named here for exactly one reason: so `admitsSend` can be proved to refuse
     /// it. Nothing on this path may ever send it.
-    public static let setFeatureFlagValueCmd: UInt8 = 120
+    package static let setFeatureFlagValueCmd: UInt8 = 120
 
     /// `GET_DEVICE_CONFIG_VALUE` (121 / 0x79) — the read verb the mandatory post-write read-back uses.
     /// Read-only; it is also in `DeviceConfigReadProbe.readOnlyOpcodes`.
-    public static let getDeviceConfigValueCmd: UInt8 = 121
+    package static let getDeviceConfigValueCmd: UInt8 = 121
 
     // MARK: - Keys
 
     /// The key this file exists for. Written ONLY while the ECG-gate opt-in is on AND the strap has
     /// positively attested itself a WHOOP MG (`Whoop5Variant.isMG`) — a plain 5.0 has no electrodes, so
     /// the write has nothing to gate there.
-    public static let ecgRawDataKey = "enable_raw_data_w_ecg"
+    package static let ecgRawDataKey = "enable_raw_data_w_ecg"
 
     /// The Broadcast-HR key (#181), hardware-validated since a Garmin Edge 840 paired to it. Admitted only
     /// while ITS own opt-in is on — restated here so the gate can express one rule per key rather than one
     /// rule per opcode.
-    public static let broadcastHrKey = "whoop_live_hr_in_adv_ind_pkt"
+    package static let broadcastHrKey = "whoop_live_hr_in_adv_ind_pkt"
 
     /// The other five keys the strap's 115/116 enumeration listed. Each is refused unconditionally: their
     /// effects are undocumented and unmeasured, and `max_collection_backlog` in particular reads `"0.0"`,
     /// which is not even a flag. Listed rather than merely omitted so the refusal is testable and so a
     /// future edit that wants one of them has to delete a line deliberately.
-    public static let outOfScopeKeys: [String] = [
+    package static let outOfScopeKeys: [String] = [
         "sigproc_wear_detect",
         "enable_rfid",
         "max_collection_backlog",
@@ -107,7 +107,7 @@ public enum DeviceConfigWriteGate {
 
     /// Every device-config key the strap enumerated, in the order it served them. Reported in the UI and
     /// used by tests; never used to build a write.
-    public static let enumeratedKeys: [String] = [
+    package static let enumeratedKeys: [String] = [
         "sigproc_wear_detect",
         "enable_rfid",
         "max_collection_backlog",
@@ -120,21 +120,21 @@ public enum DeviceConfigWriteGate {
     // MARK: - Values
 
     /// ASCII `'1'` — the gate on.
-    public static let enabledValue: UInt8 = 0x31
+    package static let enabledValue: UInt8 = 0x31
     /// ASCII `'0'` — the gate off, and what a subscription-free MG reads today.
-    public static let disabledValue: UInt8 = 0x30
+    package static let disabledValue: UInt8 = 0x30
 
     /// The value byte for a requested state.
-    public static func value(on: Bool) -> UInt8 { on ? enabledValue : disabledValue }
+    package static func value(on: Bool) -> UInt8 { on ? enabledValue : disabledValue }
 
     /// The value byte rendered as the character the strap stores.
-    public static func valueString(on: Bool) -> String { on ? "1" : "0" }
+    package static func valueString(on: Bool) -> String { on ? "1" : "0" }
 
     // MARK: - Body parsing
 
     /// Width of the key-name field in a device-config body (`Whoop5Config.deviceConfigBody` NUL-pads to
     /// this). Shared with `DeviceConfigReadProbe.nameFieldBytes`.
-    public static let nameFieldBytes = 32
+    package static let nameFieldBytes = 32
 
     /// The key name carried by a `SET_DEVICE_CONFIG_VALUE` payload, or nil when the payload is not shaped
     /// like one.
@@ -143,7 +143,7 @@ public enum DeviceConfigWriteGate {
     /// 32-byte NUL-padded name, then the value. A name is only returned when it is printable ASCII and the
     /// remainder of the field is genuine NUL padding — so a body that is short, mis-shaped, or carrying
     /// binary in the name field yields nil and is refused rather than guessed at.
-    public static func keyName(inSendPayload payload: [UInt8]) -> String? {
+    package static func keyName(inSendPayload payload: [UInt8]) -> String? {
         guard payload.count >= 1 + nameFieldBytes, payload[0] == 0x01 else { return nil }
         let field = Array(payload[1..<(1 + nameFieldBytes)])
         var name: [UInt8] = []
@@ -162,7 +162,7 @@ public enum DeviceConfigWriteGate {
     /// NUL-padded name field, or nil when the payload is too short to hold one. The gate only ever writes
     /// single-character values ('0'/'1'), so this one byte is the whole value. Used to tell a turn-OFF
     /// write from a turn-ON write in `admitsSend`.
-    public static func valueByte(inSendPayload payload: [UInt8]) -> UInt8? {
+    package static func valueByte(inSendPayload payload: [UInt8]) -> UInt8? {
         guard payload.count > 1 + nameFieldBytes, payload[0] == 0x01 else { return nil }
         return payload[1 + nameFieldBytes]
     }
@@ -175,7 +175,7 @@ public enum DeviceConfigWriteGate {
     /// `outOfScopeKeys`, and including any key a future edit invents. The ECG key additionally requires
     /// `isMG`: `Whoop5Variant.unknown` is not MG, so an unattested strap fails this the same way a plain
     /// 5.0 does.
-    public static func isWritableKey(_ key: String,
+    package static func isWritableKey(_ key: String,
                                      ecgGateOptIn: Bool,
                                      isMG: Bool,
                                      broadcastHrOptIn: Bool) -> Bool {
@@ -191,7 +191,7 @@ public enum DeviceConfigWriteGate {
     ///
     /// Every other opcode is false — explicitly including `SET_FF_VALUE(120)`, which the R22 sequence
     /// keeps its own separate clause for and which must never be reachable from here.
-    public static func admitsSend(opcode: UInt8,
+    package static func admitsSend(opcode: UInt8,
                                   payload: [UInt8],
                                   ecgGateOptIn: Bool,
                                   isMG: Bool,
@@ -210,7 +210,7 @@ public enum DeviceConfigWriteGate {
 
     /// The read verb the post-write verification is allowed to send, and only that one. 128
     /// (`GET_FF_VALUE`) is the other namespace's read verb and is not needed here.
-    public static func isReadBackOpcode(_ opcode: UInt8) -> Bool { opcode == getDeviceConfigValueCmd }
+    package static func isReadBackOpcode(_ opcode: UInt8) -> Bool { opcode == getDeviceConfigValueCmd }
 
     // MARK: - Frames
 
@@ -221,13 +221,13 @@ public enum DeviceConfigWriteGate {
     /// (`max_collection_backlog` reads `"0.0"`), so the READ side must handle them; but this key's observed
     /// value is a single ASCII digit and a one-character write is the shape hardware has already accepted.
     /// Writing a longer value is not needed here and is not inferred into existence.
-    public static func writePayload(on: Bool) -> [UInt8] {
+    package static func writePayload(on: Bool) -> [UInt8] {
         [0x01] + Whoop5Config.deviceConfigBody(name: ecgRawDataKey, value: value(on: on))
     }
 
     /// The `GET_DEVICE_CONFIG_VALUE(121)` payload that reads the ECG gate back. Same request body the
     /// read probe uses, so both paths ask in exactly one way.
-    public static func readBackPayload() -> [UInt8] {
+    package static func readBackPayload() -> [UInt8] {
         DeviceConfigReadProbe.requestBody(key: ecgRawDataKey)
     }
 }
@@ -240,11 +240,11 @@ public enum DeviceConfigWriteGate {
 /// `swift test` covers the whole verdict table without a strap. Kotlin twin:
 /// `EcgRawDataGateReport` in `android/…/protocol/DeviceConfigWriteGate.kt`; the rendered text is
 /// byte-identical across platforms so a shared strap log reads the same either side.
-public struct EcgRawDataGateReport: Equatable, Sendable {
+package struct EcgRawDataGateReport: Equatable, Sendable {
 
     /// What the run established. The headline, and deliberately blunt about the case that matters:
     /// a write whose ack said SUCCESS but whose read-back did not move is `.unchanged`, not success.
-    public enum Verdict: String, Equatable, Sendable {
+    package enum Verdict: String, Equatable, Sendable {
         /// Read-back returned exactly the value that was requested. The only success case.
         case confirmed
         /// Read-back returned a DIFFERENT value than requested — the write did not take.
@@ -262,35 +262,35 @@ public struct EcgRawDataGateReport: Equatable, Sendable {
     }
 
     /// The value that was requested, as the strap stores it ("1" or "0").
-    public let requested: String
+    package let requested: String
     /// Result code of the WRITE's own COMMAND_RESPONSE, when one arrived. Recorded, never trusted.
-    public private(set) var writeResultCode: Int?
+    package private(set) var writeResultCode: Int?
     /// The value the read-back actually returned. nil means "no value claimed", never "zero".
-    public private(set) var storedValue: String?
+    package private(set) var storedValue: String?
     /// Result code of the READ-BACK's COMMAND_RESPONSE.
-    public private(set) var readBackResultCode: Int?
+    package private(set) var readBackResultCode: Int?
     /// Raw read-back record bytes as hex, always reported whatever else decodes.
-    public private(set) var readBackRecordHex: String?
+    package private(set) var readBackRecordHex: String?
     /// Trace lines, one per round-trip.
-    public private(set) var trace: [String] = []
+    package private(set) var trace: [String] = []
     /// The verdict so far.
-    public private(set) var verdict: Verdict = .pending
+    package private(set) var verdict: Verdict = .pending
 
-    public init(on: Bool) {
+    package init(on: Bool) {
         self.requested = DeviceConfigWriteGate.valueString(on: on)
         trace.append("SET_DEVICE_CONFIG_VALUE(119) key=\"\(DeviceConfigWriteGate.ecgRawDataKey)\" value='\(requested)' sent")
     }
 
     /// Record the write's own ack. It is logged and NOT used to decide anything: #891 established that a
     /// SUCCESS result code does not prove state changed.
-    public mutating func noteWriteAck(resultCode: Int?) {
+    package mutating func noteWriteAck(resultCode: Int?) {
         writeResultCode = resultCode
         let label = resultCode.map { "\(FeatureFlagProbe.resultLabel($0))(\($0))" } ?? "(unlabelled)"
         trace.append("write ack → result=\(label) — recorded, not treated as proof; the read-back below is the proof")
     }
 
     /// Record the decoded read-back and reach a verdict.
-    public mutating func noteReadBack(_ r: DeviceConfigReadProbe.ValueResponse) {
+    package mutating func noteReadBack(_ r: DeviceConfigReadProbe.ValueResponse) {
         readBackResultCode = r.resultCode
         readBackRecordHex = r.recordHex
         // The gate stores a single ASCII digit ('0'/'1'), so the one byte after the echoed name field is
@@ -315,7 +315,7 @@ public struct EcgRawDataGateReport: Equatable, Sendable {
     }
 
     /// Record a read-back reply that could not be decoded.
-    public mutating func noteReadBackFailure(_ f: DeviceConfigReadProbe.ParseFailure) {
+    package mutating func noteReadBackFailure(_ f: DeviceConfigReadProbe.ParseFailure) {
         let why: String
         switch f {
         case .crc:          why = "CRC failed — frame rejected (never decoded)"
@@ -328,13 +328,13 @@ public struct EcgRawDataGateReport: Equatable, Sendable {
     }
 
     /// Record the strap answering nothing at all to the read-back.
-    public mutating func noteReadBackTimeout(seconds: Int) {
+    package mutating func noteReadBackTimeout(seconds: Int) {
         trace.append("GET_DEVICE_CONFIG_VALUE(121) → no COMMAND_RESPONSE within \(seconds)s")
         verdict = .silent
     }
 
     /// One-line summary, suitable for a Settings row.
-    public var summary: String {
+    package var summary: String {
         switch verdict {
         case .confirmed:
             return "Strap now reports \(DeviceConfigWriteGate.ecgRawDataKey)='\(requested)' (read back, not just acked)."
@@ -354,7 +354,7 @@ public struct EcgRawDataGateReport: Equatable, Sendable {
     }
 
     /// The full copyable report.
-    public func render() -> String {
+    package func render() -> String {
         var sb = "#891 ECG RAW-DATA GATE — WHOOP MG\n"
         sb += "Key: \(DeviceConfigWriteGate.ecgRawDataKey) (the strap's own 115/116 enumeration listed it)\n"
         sb += "Wrote '\(requested)' via SET_DEVICE_CONFIG_VALUE(119), then read it back with "
@@ -383,38 +383,38 @@ public struct EcgRawDataGateReport: Equatable, Sendable {
 /// Same order-dependent, pure verdict machinery as `EcgRawDataGateReport` (`noteWriteAck` → `noteReadBack`/
 /// `noteReadBackTimeout` → `render`), so `swift test` covers the whole table without a strap. Kotlin twin:
 /// `BroadcastHrGateReport`; the rendered text is byte-identical across platforms.
-public struct BroadcastHrGateReport: Equatable, Sendable {
+package struct BroadcastHrGateReport: Equatable, Sendable {
 
     /// What the run established — identical semantics to `EcgRawDataGateReport.Verdict`: a write whose ack
     /// said SUCCESS but whose read-back did not move is `.unchanged`, not success.
-    public enum Verdict: String, Equatable, Sendable {
+    package enum Verdict: String, Equatable, Sendable {
         case confirmed, unchanged, notClaimed, refused, silent, undecodable, pending
     }
 
     /// The value that was requested, as the strap stores it ("1" = advertise on / "0" = off).
-    public let requested: String
-    public private(set) var writeResultCode: Int?
-    public private(set) var storedValue: String?
-    public private(set) var readBackResultCode: Int?
-    public private(set) var readBackRecordHex: String?
-    public private(set) var trace: [String] = []
-    public private(set) var verdict: Verdict = .pending
+    package let requested: String
+    package private(set) var writeResultCode: Int?
+    package private(set) var storedValue: String?
+    package private(set) var readBackResultCode: Int?
+    package private(set) var readBackRecordHex: String?
+    package private(set) var trace: [String] = []
+    package private(set) var verdict: Verdict = .pending
 
-    public init(on: Bool) {
+    package init(on: Bool) {
         self.requested = DeviceConfigWriteGate.valueString(on: on)
         trace.append("SET_DEVICE_CONFIG_VALUE(119) key=\"\(DeviceConfigWriteGate.broadcastHrKey)\" value='\(requested)' sent")
     }
 
     /// Record the write's own ack. Logged and NOT used to decide anything — a SUCCESS result code does not
     /// prove state changed (the #891 lesson applies to every device-config write).
-    public mutating func noteWriteAck(resultCode: Int?) {
+    package mutating func noteWriteAck(resultCode: Int?) {
         writeResultCode = resultCode
         let label = resultCode.map { "\(FeatureFlagProbe.resultLabel($0))(\($0))" } ?? "(unlabelled)"
         trace.append("write ack → result=\(label) — recorded, not treated as proof; the read-back below is the proof")
     }
 
     /// Record the decoded read-back and reach a verdict.
-    public mutating func noteReadBack(_ r: DeviceConfigReadProbe.ValueResponse) {
+    package mutating func noteReadBack(_ r: DeviceConfigReadProbe.ValueResponse) {
         readBackResultCode = r.resultCode
         readBackRecordHex = r.recordHex
         let stored = r.value(for: DeviceConfigWriteGate.broadcastHrKey)
@@ -436,7 +436,7 @@ public struct BroadcastHrGateReport: Equatable, Sendable {
     }
 
     /// Record a read-back reply that could not be decoded.
-    public mutating func noteReadBackFailure(_ f: DeviceConfigReadProbe.ParseFailure) {
+    package mutating func noteReadBackFailure(_ f: DeviceConfigReadProbe.ParseFailure) {
         let why: String
         switch f {
         case .crc:          why = "CRC failed — frame rejected (never decoded)"
@@ -449,13 +449,13 @@ public struct BroadcastHrGateReport: Equatable, Sendable {
     }
 
     /// Record the strap answering nothing at all to the read-back.
-    public mutating func noteReadBackTimeout(seconds: Int) {
+    package mutating func noteReadBackTimeout(seconds: Int) {
         trace.append("GET_DEVICE_CONFIG_VALUE(121) → no COMMAND_RESPONSE within \(seconds)s")
         verdict = .silent
     }
 
     /// One-line summary, suitable for a strap-log line.
-    public var summary: String {
+    package var summary: String {
         switch verdict {
         case .confirmed:
             return "Strap now reports \(DeviceConfigWriteGate.broadcastHrKey)='\(requested)' (read back, not just acked)."
@@ -475,7 +475,7 @@ public struct BroadcastHrGateReport: Equatable, Sendable {
     }
 
     /// The full copyable report.
-    public func render() -> String {
+    package func render() -> String {
         var sb = "#1061 BROADCAST-HR FLAG — WHOOP 5/MG\n"
         sb += "Key: \(DeviceConfigWriteGate.broadcastHrKey) (makes the strap advertise its HR as a standard 0x180D sensor)\n"
         sb += "Wrote '\(requested)' via SET_DEVICE_CONFIG_VALUE(119), then read it back with "

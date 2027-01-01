@@ -1,18 +1,17 @@
 package com.noop.ui.device
 
+// What the link and sync records of the strap say, in words. No page shows them now: they are for Diagnostics. The Strap page has its own
+// parts in `StrapPageParts.kt`.
+
+import com.noop.domain.StrapTimeBaseReadout
+
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.unit.dp
-import com.noop.ble.LiveState
 import com.noop.ble.ledger.ClockOffsetCalculator
 import com.noop.ble.ledger.ClockOffsetReason
 import com.noop.ble.ledger.LinkLedgerRecord
-import com.noop.ble.ledger.PacketInventory
 import com.noop.ble.ledger.RrUnitVerdict
-import com.noop.ui.StrapTimeBaseReadout
 import kotlin.math.roundToInt
 
 internal enum class TimeBaseTone { SETTLED, UNSETTLED, WARNING }
@@ -85,9 +84,39 @@ internal fun evaluateTimeBaseTones(
         offsetTone == TimeBaseTone.SETTLED -> "MONOTONIC RTT LOCKED · $rrSegment"
         rrTone == TimeBaseTone.SETTLED -> "CLOCK READBACK PENDING · 300 S R-R SETTLED"
         rrTone == TimeBaseTone.WARNING -> "CLOCK READBACK PENDING · 300 S R-R INCONCLUSIVE"
-        else -> "AWAITING POST-SET_CLOCK READBACK"
+        else -> "AWAITING CLOCK READBACK"
     }
     return TimeBaseCellTones(offset = offsetTone, rtt = rttTone, rr = rrTone, rrSub = rrSub, caption = caption)
+}
+
+/** What the hub says of the history transfer: a few words, and how much of the strap's store is cleared where that is known. */
+internal data class StrapSyncStatus(val label: String, val fraction: Float?)
+
+/**
+ * The one answer to "how did the sync go". A look clears nothing on the strap, so it has no percentage and is never called
+ * synced, and an attempt that brought no record says so. [recency] is what stands there when nothing was tried.
+ */
+internal fun strapSyncStatus(
+    attempt: com.noop.ble.offload.OffloadAttempt?,
+    failed: Boolean,
+    backfilling: Boolean,
+    syncChunks: Int,
+    decodedChunks: Int,
+    recency: String,
+): StrapSyncStatus {
+    val clears = attempt?.mode == com.noop.ble.offload.OffloadMode.ACK
+    val cleared = if (!clears) null else
+        historyBacklogRemainingFraction(attempt?.backlogPagesBefore, attempt?.backlogPagesAfter)?.let { 1f - it }
+    return when {
+        backfilling -> StrapSyncStatus("${if (clears) syncChunks else maxOf(syncChunks, decodedChunks)} ch", null)
+        attempt?.end == com.noop.ble.offload.OffloadEnd.STORE_FAILURE -> StrapSyncStatus("Not all stored", null)
+        failed -> StrapSyncStatus("Interrupted", cleared)
+        attempt?.end == null -> StrapSyncStatus(recency, null)
+        attempt.recordsDecoded <= 0 -> StrapSyncStatus("Nothing came", null)
+        !clears -> StrapSyncStatus("Read, not cleared", null)
+        cleared != null -> StrapSyncStatus("${(cleared * 100f).roundToInt()}% cleared", cleared)
+        else -> StrapSyncStatus(recency, null)
+    }
 }
 
 internal fun historyBacklogRemainingFraction(before: Long?, after: Long?): Float? {
@@ -116,15 +145,13 @@ internal fun strapMemoryHeadroom(attempt: com.noop.ble.offload.OffloadAttempt?):
 }
 
 /**
- * How the strap's clock offset moved between its last two connects with a valid reading: (change, span), e.g.
- * ("+1.2 s", "over 14 h"). Null with fewer than two valid readings.
+ * How the strap's clock offset moved between its last two connects: (change, span), e.g. ("+1.2 s", "over 14 h"). Null when
+ * either of the two has no valid reading. Two older ones say nothing about the previous connect.
  */
 internal fun strapClockOffsetChange(links: List<LinkLedgerRecord>): Pair<String, String>? {
-    val valid = links.filter { it.clockOffsetMs != null && (it.clockStatus == null || it.clockStatus == ClockOffsetReason.VALID) }
-        .sortedBy { it.startedAtMs }
-        .takeLast(2)
-    if (valid.size < 2) return null
-    val (prev, last) = valid
+    val lastTwo = links.sortedBy { it.startedAtMs }.takeLast(2)
+    if (lastTwo.size < 2 || lastTwo.any { it.clockOffsetMs == null || (it.clockStatus != null && it.clockStatus != ClockOffsetReason.VALID) }) return null
+    val (prev, last) = lastTwo
     val hours = (last.startedAtMs - prev.startedAtMs) / 3_600_000.0
     if (hours <= 0.0) return null
     val deltaS = (last.clockOffsetMs!! - prev.clockOffsetMs!!) / 1000.0
@@ -138,115 +165,48 @@ internal fun visibleConnectionLogCount(total: Int, expanded: Boolean): Int {
     return if (expanded) safeTotal else minOf(safeTotal, CONNECTION_LOG_COLLAPSED_COUNT)
 }
 
+/** After a ledger that could not be read, until it is asked again. */
+internal const val LEDGER_RETRY_MS = 10_000L
 
-// =============================================================================
-// 1. UNIFIED MG STRAP HUB — LAYER B INSTRUMENT DIAGNOSTICS
-// =============================================================================
-
-/** Low-frequency link lifecycle slice for Strap Hub root; omits 1 Hz HR/RR and battery telemetry. */
-internal data class StrapHubLinkSlice(
-    val connected: Boolean,
-    val bonded: Boolean,
-    val linkState: String,
-    val encryptedBond: Boolean,
-    val strapFirmware: String?,
-    val pairingHint: String?,
-    val backfilling: Boolean,
-    val advertisingName: String?,
-) {
-    companion object {
-        fun from(live: LiveState): StrapHubLinkSlice = StrapHubLinkSlice(
-            connected = live.connected,
-            bonded = live.bonded,
-            linkState = live.linkState,
-            encryptedBond = live.encryptedBond,
-            strapFirmware = live.strapFirmware,
-            pairingHint = live.pairingHint,
-            backfilling = live.backfilling,
-            advertisingName = live.advertisingName,
-        )
+/**
+ * B8: why the last ECG raw-data write in this app session was not sent, in plain words, or null when the last attempt
+ * went out (or there was none). Only ECG lines count: a command-gate refusal belongs to the ECG write only when the
+ * ECG gate's own `writing` line is the newest config write before it, never to a Broadcast HR (#1061) write.
+ */
+internal fun ecgNotSentReason(lines: List<String>): String? {
+    var refusal: String? = null
+    for (line in lines.asReversed()) {
+        if ("===== current app session" in line) return null
+        if ("Broadcast HR" in line) { refusal = null; continue }
+        val gate = line.substringAfter("ECG gate (#891): ", "")
+        if (gate.isNotEmpty()) {
+            return when {
+                "ignored" in gate || gate.startsWith("the experiment is off") -> "Not sent: ${ecgRefusalWords(gate.substringBefore(" — "))}"
+                gate.startsWith("writing") -> refusal?.let { "Not sent: ${ecgRefusalWords(it)}" }
+                else -> null
+            }
+        }
+        if (refusal == null) {
+            for (marker in listOf("send(SET_DEVICE_CONFIG) refused by MgCommandGate at enqueue — ", "dropped SET_DEVICE_CONFIG at dispatch — ")) {
+                line.substringAfter(marker, "").takeIf { it.isNotEmpty() }?.let { refusal = it.trim() }
+            }
+        }
     }
+    return null
 }
 
-/** Leaf telemetry slice for the CONNECTION panel; omits 1 Hz HR/RR fields. */
-internal data class StrapConnectionUiSlice(
-    val connected: Boolean,
-    val scanning: Boolean,
-    val bonded: Boolean,
-    val advertisingName: String?,
-    val linkState: String,
-    val batteryPctRounded: Int?,
-    val charging: Boolean?,
-    val packSocPctRounded: Int?,
-    val batteryMv: Int?,
-    val wristThisLink: Boolean?,
-    val worn: Boolean,
-    val historyLayoutVersion: Int?,
-    val statusNote: String?,
-) {
-    companion object {
-        fun from(live: LiveState): StrapConnectionUiSlice = StrapConnectionUiSlice(
-            connected = live.connected,
-            scanning = live.scanning,
-            bonded = live.bonded,
-            advertisingName = live.advertisingName,
-            linkState = live.linkState,
-            batteryPctRounded = live.batteryPct?.roundToInt(),
-            charging = live.charging,
-            packSocPctRounded = live.packSocPct?.roundToInt(),
-            batteryMv = live.batteryMv,
-            wristThisLink = live.wristThisLink,
-            worn = live.worn,
-            historyLayoutVersion = live.historyLayoutVersion,
-            statusNote = live.statusNote,
-        )
-    }
+/** §9 A14: the gate's codes and log phrases as words a person reads; never the code itself. */
+internal fun ecgRefusalWords(reason: String): String = when {
+    "connect and bond" in reason || "encrypted-bond" in reason -> "connect and bond the strap first"
+    "experiment is off" in reason -> "ECG raw data is off in Experimental settings"
+    "WHOOP 5/MG strap" in reason || "wrong-family" in reason -> "this needs a WHOOP 5/MG strap"
+    "attested" in reason || "mg-attestation" in reason -> "the strap has not identified itself as an MG"
+    "already being verified" in reason -> "another strap setting is still being checked"
+    "baseline-snapshot" in reason -> "the strap's current settings have not been saved yet, so nothing could be undone"
+    "consent-not-armed" in reason -> "turn on Strap setting writes in Diagnostics"
+    "device-swapped" in reason || "family-changed" in reason || "stale-link" in reason -> "the strap connection changed before it went out"
+    else -> "the strap's safety checks refused it"
 }
-
-/** Leaf sync-activity slice for the CONNECTION & SAFETY STATUS panel. */
-internal data class StrapSafetySyncSlice(
-    val lastSyncAt: Long?,
-    val lastPeekAt: Long?,
-    val syncChunksThisSession: Int,
-    val decodedChunksThisSession: Int,
-    val lastSyncError: String?,
-) {
-    companion object {
-        fun from(live: LiveState): StrapSafetySyncSlice = StrapSafetySyncSlice(
-            lastSyncAt = live.lastSyncAt,
-            lastPeekAt = live.lastPeekAt,
-            syncChunksThisSession = live.syncChunksThisSession,
-            decodedChunksThisSession = live.decodedChunksThisSession,
-            lastSyncError = live.lastSyncError,
-        )
-    }
-}
-
-/** Leaf header status slice for Strap Hub subpage header. */
-internal data class StrapHeaderStatusSlice(
-    val connected: Boolean,
-    val scanning: Boolean,
-    val advertisingName: String?,
-    val linkState: String,
-    val statusNote: String?,
-) {
-    companion object {
-        fun from(live: LiveState): StrapHeaderStatusSlice = StrapHeaderStatusSlice(
-            connected = live.connected,
-            scanning = live.scanning,
-            advertisingName = live.advertisingName,
-            linkState = live.linkState,
-            statusNote = live.statusNote,
-        )
-    }
-}
-
-internal data class PolledPacketSnapshot(
-    val inventory: PacketInventory?,
-    val polledAtMs: Long,
-)
-
-internal const val PACKETS_POLL_MS = 2_000L
 
 internal fun Context.findComponentActivity(): ComponentActivity? {
     var ctx: Context? = this

@@ -1,5 +1,7 @@
 package com.noop.biohack
 
+import com.noop.biohack.pk.PkCompoundSpec
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.BuildConfig
 import com.noop.biohack.pk.DoseNoteMood
 import com.noop.biohack.pk.DoseQuantity
@@ -8,7 +10,6 @@ import com.noop.biohack.pk.DoseSessionNote
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.FedState
-import com.noop.biohack.pk.FoodLogEntryInput
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.PkBodyContext
 import com.noop.biohack.pk.Route
@@ -66,6 +67,13 @@ data class DemoPkSeedHandles(
  */
 object DemoPkScenarios {
 
+    /**
+     * The demo persona's body, declared once rather than guessed at a call site. Like [SAMPLE_BODY] it belongs to a
+     * fictional wearer, so naming a sex here is a property of the persona and not the "never guess sex" rule being
+     * broken; nothing outside a `ENABLE_DEMO` build reads it.
+     */
+    internal val DEMO_BODY: PkBodyContext = PkBodyContext(weightKg = 75.0, sex = "male")
+
     const val SCENARIO_A_ESPRESSO_ENTRY_ID = "demo_h10_food_espresso_am"
     const val SCENARIO_A_AFTERNOON_CAFFEINE_ID = "demo_h10_caff_pm_0"
     const val SCENARIO_B_IPA_ENTRY_ID = "demo_h10_food_craft_ipa_prev"
@@ -74,20 +82,16 @@ object DemoPkScenarios {
     const val DEMO_DAILY_CREATINE_SCHEDULE_ID = "demo_h10_sched_creatine_daily"
     const val DEMO_DAILY_VITD_SCHEDULE_ID = "demo_h10_sched_vitd_daily"
 
-    /**
-     * Seeds the requested [scenario] into [store] anchored at [today] when [BuildConfig.ENABLE_DEMO]
-     * is `true`. Returns `null` in non-demo builds without mutating [store].
-     */
-    fun seedIntoStore(
+    @androidx.annotation.VisibleForTesting
+    internal fun seedSyntheticFixture(
         store: BiohackStore,
         today: LocalDate,
-        scenario: DemoPkScenario = DemoPkScenario.ALL,
-        zone: ZoneId = ZoneId.systemDefault(),
+        scenario: DemoPkScenario,
+        zone: ZoneId,
         clearExisting: Boolean = false,
-    ): DemoPkSeedHandles? {
-        if (!BuildConfig.ENABLE_DEMO) return null
+    ): DemoPkSeedHandles {
         if (clearExisting) store.clearAll()
-        BiohackStoreProvider.ensureDefaultStack(store)
+        seedDemoStack(store)
 
         val includeAll = scenario == DemoPkScenario.ALL
         if (includeAll || scenario == DemoPkScenario.CAFFEINE_DEEP_SLEEP) {
@@ -135,18 +139,53 @@ object DemoPkScenarios {
         zone: ZoneId = ZoneId.systemDefault(),
     ): PkTelemetrySource? {
         if (!BuildConfig.ENABLE_DEMO) return null
-        return SyntheticScenarioTelemetrySource(today, scenario, zone)
+        return syntheticFixtureTelemetry(today, scenario, zone)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun syntheticFixtureTelemetry(today: LocalDate, scenario: DemoPkScenario, zone: ZoneId): PkTelemetrySource =
+        SyntheticScenarioTelemetrySource(today, scenario, zone)
+
+    /**
+     * A dose a meal gave, with no meal behind it. The mark keeps the core's pass over meal doses from taking it away.
+     */
+    private fun seedMealDose(
+        store: BiohackStore,
+        entryId: String,
+        compound: PkCompoundSpec,
+        quantity: DoseQuantity,
+        takenAtEpochSec: Long,
+        source: DoseSourceKind,
+        note: String,
+        zone: ZoneId,
+    ) {
+        val reference = "food:$entryId:${compound.id}"
+        store.logDose(
+            DoseEvent(
+                id = reference,
+                compoundId = compound.id,
+                compoundName = compound.name,
+                doseMg = quantity.toCanonical(),
+                takenAtEpochSec = takenAtEpochSec,
+                halfLifeHours = compound.halfLifeHours ?: 0.0,
+                doseAmount = quantity.amount,
+                doseUnit = quantity.unit,
+                route = compound.defaultRoute,
+                formulation = compound.defaultFormulation,
+                fedState = FedState.AUTO,
+                note = note,
+                sourceKind = source,
+                externalRefId = reference,
+                utcOffsetSeconds = captureOffsetSeconds(takenAtEpochSec, zone),
+            ),
+        )
+        store.saveRecovery("unresolvedFood:$reference", """{"kind":"unresolvedFood"}""")
     }
 
     private fun seedScenarioA(store: BiohackStore, today: LocalDate, zone: ZoneId) {
-        // 0-tap Food Log Espresso (double, 56.6 g -> ~120 mg caffeine) at 08:15 on Day 0.
-        val espressoEntry = FoodLogEntryInput(
-            entryId = SCENARIO_A_ESPRESSO_ENTRY_ID,
-            loggedAtEpochSec = today.atTime(8, 15).atZone(zone).toEpochSecond(),
-            name = "Espresso (double)",
-            grams = 56.6,
-        )
-        PkFoodSyncEngine.reconcileDayInputs(today.toString(), listOf(espressoEntry), store, zone)
+        // Caffeine from a double espresso (56.6 g) logged at 08:15 on Day 0.
+        seedMealDose(store, SCENARIO_A_ESPRESSO_ENTRY_ID, ClinicalCatalog.CAFFEINE, DoseQuantity(120.0, DoseUnit.MG),
+            today.atTime(8, 15).atZone(zone).toEpochSecond(), DoseSourceKind.FOOD_LOG_ESTIMATED, "Estimated", zone)
 
         // Manual Afternoon Coffee / Matcha 110 mg at 16:15 + session note at +30m (16:45).
         val pmTs = today.atTime(16, 15).atZone(zone).toEpochSecond()
@@ -230,15 +269,9 @@ object DemoPkScenarios {
 
     private fun seedScenarioB(store: BiohackStore, today: LocalDate, zone: ZoneId) {
         val prevDay = today.minusDays(1)
-        // 0-tap Food Log: 2x Craft IPA (28 g ethanol measured) at 20:15 on Day -1.
-        val ipaEntry = FoodLogEntryInput(
-            entryId = SCENARIO_B_IPA_ENTRY_ID,
-            loggedAtEpochSec = prevDay.atTime(20, 15).atZone(zone).toEpochSecond(),
-            name = "2 x Craft IPA",
-            grams = 710.0,
-            alcoholGrams = 28.0,
-        )
-        PkFoodSyncEngine.reconcileDayInputs(prevDay.toString(), listOf(ipaEntry), store, zone)
+        // Ethanol from 2x Craft IPA (28 g measured) logged at 20:15 on Day -1.
+        seedMealDose(store, SCENARIO_B_IPA_ENTRY_ID, ClinicalCatalog.ETHANOL, DoseQuantity(28.0, DoseUnit.G),
+            prevDay.atTime(20, 15).atZone(zone).toEpochSecond(), DoseSourceKind.FOOD_LOG_MEASURED, "Imported", zone)
 
         // Late dinner at 21:15 (1h 45m before 23:00 sleep onset -> LATE_MEAL confounder).
         store.saveMetabolicLog(
@@ -276,7 +309,7 @@ object DemoPkScenarios {
             val doseMg = if (week < 4) 2.5 else 5.0
             val doseDay = today.minusDays((42 - week * 7).toLong())
             val ts = doseDay.atTime(8, 0).atZone(zone).toEpochSecond()
-            val slotKey = PkSnapshotLoader.multiDayScheduleSlotKey(SCENARIO_C_TIRZ_SCHEDULE_ID, week.toLong())
+            val slotKey = PkSnapshotLoader.dailyScheduleSlotKey(SCENARIO_C_TIRZ_SCHEDULE_ID, doseDay.toString())
             store.confirmScheduledDose(
                 scheduleId = SCENARIO_C_TIRZ_SCHEDULE_ID,
                 slotKey = slotKey,
@@ -426,17 +459,13 @@ object DemoPkScenarios {
     ) : PkTelemetrySource {
 
         private val summariesByDay: Map<String, PkDaySummaryRaw> = buildSummaries()
-        private val foodEntriesByDay: Map<String, List<FoodLogEntryInput>> = buildFoodEntries()
         private val mealsByDay: Map<String, List<Long>> = buildMeals()
         private val workouts: List<PkWorkoutSummaryRaw> = buildWorkouts()
 
-        override fun readBodyContext(): PkBodyContext = PkBodyContext(weightKg = 75.0, sex = "male")
+        override fun readBodyContext(): PkBodyContext = DEMO_BODY
 
         override fun readMealEpochsForDays(dayKeys: List<String>): List<Long> =
             dayKeys.flatMap { mealsByDay[it].orEmpty() }.distinct().sorted()
-
-        override fun readFoodEntriesForDay(dayKey: String): List<FoodLogEntryInput>? =
-            foodEntriesByDay[dayKey] ?: emptyList()
 
         override fun readDailySeries(
             metric: CoreRead.Metric,
@@ -449,7 +478,7 @@ object DemoPkScenarios {
                     CoreRead.Metric.RestingHr -> row.restingHrBpm
                     CoreRead.Metric.Hrv -> row.hrvMs
                     CoreRead.Metric.Charge -> row.recoveryPct
-                    CoreRead.Metric.Effort -> row.dayStrain
+                    CoreRead.Metric.Effort -> row.dayStrain?.let { com.noop.domain.GooseLogic.whoopStrainToStoredEffort(it) }
                     CoreRead.Metric.Rest -> row.sleepPerfPct
                     CoreRead.Metric.SleepMinutes -> row.asleepMinutes
                     else -> null
@@ -510,42 +539,6 @@ object DemoPkScenarios {
         }
 
         override fun readDaytimeStressMean(dayIso: String): Double = 1.4
-
-        private fun buildFoodEntries(): Map<String, List<FoodLogEntryInput>> {
-            val map = linkedMapOf<String, MutableList<FoodLogEntryInput>>()
-            val includeAll = scenario == DemoPkScenario.ALL
-            if (includeAll || scenario == DemoPkScenario.CAFFEINE_DEEP_SLEEP) {
-                map.getOrPut(today.toString()) { mutableListOf() }.add(
-                    FoodLogEntryInput(
-                        entryId = SCENARIO_A_ESPRESSO_ENTRY_ID,
-                        loggedAtEpochSec = today.atTime(8, 15).atZone(zone).toEpochSecond(),
-                        name = "Espresso (double)",
-                        grams = 56.6,
-                    ),
-                )
-            }
-            if (includeAll || scenario == DemoPkScenario.ALCOHOL_LATE_DINNER) {
-                val prev = today.minusDays(1)
-                map.getOrPut(prev.toString()) { mutableListOf() }.addAll(
-                    listOf(
-                        FoodLogEntryInput(
-                            entryId = SCENARIO_B_IPA_ENTRY_ID,
-                            loggedAtEpochSec = prev.atTime(20, 15).atZone(zone).toEpochSecond(),
-                            name = "2 x Craft IPA",
-                            grams = 710.0,
-                            alcoholGrams = 28.0,
-                        ),
-                        FoodLogEntryInput(
-                            entryId = "demo_h10_food_late_dinner_prev",
-                            loggedAtEpochSec = prev.atTime(21, 15).atZone(zone).toEpochSecond(),
-                            name = "Dinner Plate",
-                            grams = 450.0,
-                        ),
-                    ),
-                )
-            }
-            return map
-        }
 
         private fun buildMeals(): Map<String, List<Long>> {
             val prev = today.minusDays(1)

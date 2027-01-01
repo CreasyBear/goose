@@ -3,10 +3,8 @@ import XCTest
 
 final class HRZoneTrainingEngineTests: XCTestCase {
 
-    private let zones = HRZones.zones(config: HRZoneConfig(mode: .bpm,
-                                                           bpmLowerBounds: [100, 120, 140, 160, 180]),
-                                      maxHR: 200,
-                                      autoSource: "manual")
+    /// Zone 1 from 110, then 120, 130, 140 and 150.
+    private let zones = HRZones.scheme(.reserve, profile: ValidatedHRProfile(restingHR: 60, maxHR: 160))
 
     func test_all_three_states_are_announced_after_eight_stable_seconds() {
         XCTAssertEqual(cue(afterHolding: 110, targetZone: 2), .increase)
@@ -33,14 +31,19 @@ final class HRZoneTrainingEngineTests: XCTestCase {
         XCTAssertNil(target.update(now: 100, bpm: 125, zoneSet: zones, targetZone: 2, enabled: true))
     }
 
+    /// The last beat of zone 2 and the first of zone 3, then the last of zone 1 and the first of zone 2.
     func test_boundary_flapping_never_matures_a_transition() {
-        var engine = HRZoneTrainingEngine()
-        for second in 0...8 { _ = engine.update(now: second, bpm: 125, zoneSet: zones, targetZone: 2, enabled: true) }
-        for second in 9...40 {
-            let bpm = second.isMultiple(of: 2) ? 139 : 140
-            XCTAssertNil(engine.update(now: second, bpm: bpm, zoneSet: zones, targetZone: 2, enabled: true))
+        for (inside, outside, there) in [(129, 130, HRZoneTrainingState.aboveTarget), (120, 119, HRZoneTrainingState.belowTarget)] {
+            XCTAssertEqual(HRZoneTrainingEngine.state(forBPM: inside, zoneSet: zones, targetZone: 2), .inTarget)
+            XCTAssertEqual(HRZoneTrainingEngine.state(forBPM: outside, zoneSet: zones, targetZone: 2), there)
+            var engine = HRZoneTrainingEngine()
+            for second in 0...8 { _ = engine.update(now: second, bpm: 125, zoneSet: zones, targetZone: 2, enabled: true) }
+            for second in 9...40 {
+                let bpm = second.isMultiple(of: 2) ? inside : outside
+                XCTAssertNil(engine.update(now: second, bpm: bpm, zoneSet: zones, targetZone: 2, enabled: true))
+            }
+            XCTAssertEqual(engine.stableState, .inTarget)
         }
-        XCTAssertEqual(engine.stableState, .inTarget)
     }
 
     func test_missing_reading_and_long_gap_do_not_mature_state_or_reminder() {
@@ -66,10 +69,7 @@ final class HRZoneTrainingEngineTests: XCTestCase {
         for second in 0...7 {
             XCTAssertNil(engine.update(now: second, bpm: 125, zoneSet: zones, targetZone: 2, enabled: true))
         }
-        let changed = HRZones.zones(config: HRZoneConfig(mode: .bpm,
-                                                         bpmLowerBounds: [105, 125, 145, 165, 185]),
-                                    maxHR: 205,
-                                    autoSource: "manual")
+        let changed = HRZones.scheme(.reserve, profile: ValidatedHRProfile(restingHR: 65, maxHR: 165))   // zone 2 from 125
         XCTAssertNil(engine.update(now: 8, bpm: 125, zoneSet: changed, targetZone: 2, enabled: true))
         for second in 9..<16 {
             XCTAssertNil(engine.update(now: second, bpm: 125, zoneSet: changed, targetZone: 2, enabled: true))

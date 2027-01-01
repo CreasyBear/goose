@@ -1,9 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseLogic
+import com.noop.domain.StrapDrainReadout
+import com.noop.domain.StrapIdentityCell
 
-import com.noop.ui.GooseLogic
-import com.noop.ui.StrapDrainReadout
-import com.noop.ui.StrapIdentityCell
+
 import com.noop.ui.strain.matches
 import com.noop.analytics.BatteryEstimator
 import com.noop.ble.ledger.LinkLedgerRecord

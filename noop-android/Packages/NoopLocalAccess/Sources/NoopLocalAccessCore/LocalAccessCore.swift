@@ -1352,7 +1352,8 @@ public final class NoopDataAccess {
                 MetricSourceCandidate(source: actualWhoopSource + "-noop", key: key),
             ]
             if let platformKey = platformHealthCompatibleKey(forWhoopKey: key) {
-                candidates.append(MetricSourceCandidate(source: "apple-health", key: platformKey))
+                // Apple Health's `hrv` is a watch's SDNN, and the strap's and Health Connect's are RMSSD (`AppleHealthDay`).
+                if key != "hrv" { candidates.append(MetricSourceCandidate(source: "apple-health", key: platformKey)) }
                 candidates.append(MetricSourceCandidate(source: "health-connect", key: platformKey))
                 if platformKey != key {
                     candidates.append(MetricSourceCandidate(source: "health-connect", key: key))
@@ -1618,10 +1619,12 @@ private func timestampRange(days: Int) -> (from: Int, to: Int) {
 }
 
 private func dayString(_ date: Date) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: date)
+    Date.ISO8601FormatStyle(timeZone: .current)
+        .year()
+        .month()
+        .day()
+        .dateSeparator(.dash)
+        .format(date)
 }
 
 private func logicalDayKey(_ now: Date) -> String {
@@ -1629,5 +1632,5 @@ private func logicalDayKey(_ now: Date) -> String {
 }
 
 private func iso(_ date: Date) -> String {
-    ISO8601DateFormatter().string(from: date)
+    date.formatted(.iso8601)
 }

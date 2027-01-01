@@ -26,12 +26,12 @@ import Foundation
 /// simply were not consulted; comparing them is the whole guard.
 ///
 /// Twin of Kotlin `AlarmReadback`.
-public enum AlarmReadback {
+package enum AlarmReadback {
 
     /// Seconds of slack allowed between what we armed and what the strap reports back.
-    public static let toleranceS = 120
+    package static let toleranceS = 120
 
-    public enum Verdict: Equatable {
+    package enum Verdict: Equatable {
         /// Same strap, and the readback agrees within `toleranceS`.
         case matches
         /// Same strap, and it does not. This is the only value that means the strap refused.
@@ -50,7 +50,7 @@ public enum AlarmReadback {
     /// never their difference, so the unit does not have to match the Kotlin twin's; both sides compare
     /// two stamps taken from their OWN clock. `nil` on either means "not recorded" (an install that
     /// predates the keys), and staleness is then not judged rather than guessed.
-    public static func verdict(
+    package static func verdict(
         sentEpoch: Int,
         reportedEpoch: Int,
         sentDeviceId: String?,
@@ -74,7 +74,7 @@ public enum AlarmReadback {
     }
 
     /// The suffix the debug export appends after the reported time. Byte-identical to the Kotlin twin.
-    public static func suffix(_ verdict: Verdict) -> String {
+    static func suffix(_ verdict: Verdict) -> String {
         switch verdict {
         case .matches: return "  ✓ matches"
         case .mismatch: return "  ⚠️ MISMATCH — strap didn't accept the time"
@@ -87,8 +87,8 @@ public enum AlarmReadback {
     /// Whether this verdict may advance the consecutive-rejection streak. Only a proven same-strap,
     /// same-arm disagreement counts: an unattributed, cross-strap or stale reading must leave the streak
     /// untouched rather than reset it, since none of the three is evidence either way.
-    public static func countsAsRejection(_ verdict: Verdict) -> Bool { verdict == .mismatch }
+    static func countsAsRejection(_ verdict: Verdict) -> Bool { verdict == .mismatch }
 
     /// Whether this verdict is evidence the strap DID accept, which clears the streak.
-    public static func clearsRejectionStreak(_ verdict: Verdict) -> Bool { verdict == .matches }
+    static func clearsRejectionStreak(_ verdict: Verdict) -> Bool { verdict == .matches }
 }

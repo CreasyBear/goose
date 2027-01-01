@@ -11,7 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.noop.R
 import com.noop.data.DailyMetric
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
 
 /** Small pure policy so the once-per-day gate is JVM-testable (CallAlertPolicy idiom). */
 internal object IllnessAlertPolicy {
@@ -49,7 +49,7 @@ object IllnessAlertNotifier {
         return "$alert\n${context.getString(R.string.illness_alert_window, recent[0].day, recent[1].day)}"
     }
 
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     @Synchronized
     fun onEvaluated(context: Context, alert: String?) {
         val today = java.time.LocalDate.now().toString()
@@ -70,7 +70,7 @@ object IllnessAlertNotifier {
         if (!notify) return
         // Defensive: never let a notify() throw (revoked POST_NOTIFICATIONS, OEM quirk) crash a collector.
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             if (com.noop.ui.recovery.GooseRestMode(NoopPrefs.of(context)).read()?.active(System.currentTimeMillis()) == true) {
                 NoopPrefs.setIllnessLastNotifiedDay(context, today)
                 return

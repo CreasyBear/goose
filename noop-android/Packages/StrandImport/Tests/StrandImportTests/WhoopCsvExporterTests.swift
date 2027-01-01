@@ -49,6 +49,21 @@ final class WhoopCsvExporterTests: XCTestCase {
         XCTAssertEqual(r.cycleStart, Date(timeIntervalSince1970: 1_780_272_000))
     }
 
+    func testCyclesExportDoesNotTurnComputedOxygenIntoAnImportedPercentage() {
+        func day(_ key: String, spo2: Double) -> DailyMetric {
+            DailyMetric(day: key, totalSleepMin: nil, efficiency: nil, deepMin: nil,
+                        remMin: nil, lightMin: nil, disturbances: nil, restingHr: 51,
+                        avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil, spo2Pct: spo2)
+        }
+        let computed = day("2025-02-10", spo2: 95)
+        let imported = day("2025-02-11", spo2: 97)
+        let csv = WhoopCsvExporter.cyclesCSV(days: [computed, imported], series: [:],
+                                            sourceByDay: [computed.day: "noop (APPROXIMATE)", imported.day: "import"])
+        let reread = WhoopExportImporter().parseCycles(CSVTable(text: csv))
+        XCTAssertEqual(reread.map(\.bloodOxygenPct), [nil, 97])
+        XCTAssertEqual(reread.first?.restingHeartRate, 51)
+    }
+
     func testWorkoutSportWithCommaQuoteNewlineSurvives() throws {
         let w = WorkoutRow(startTs: 1_750_000_000, endTs: 1_750_003_600,
                            sport: "Run, \"tempo\"\nintervals", source: "whoop",

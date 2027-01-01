@@ -58,12 +58,12 @@ class TestCentre internal constructor(private val prefs: SharedPreferences) {
 
     // All-time drained-rows tally (#990) - twin of the Swift TestCentre accessors. Sits in the
     // testcentre.* namespace because the Connection readout is its consumer, but it accrues
-    // UNCONDITIONALLY (the Backfiller session summary is not test-mode gated), so it answers "has this
+    // UNCONDITIONALLY (the core's summary of a sync is not test-mode gated), so it answers "has this
     // install ever drained anything" across sessions - the per-session counter resets on every
     // reconnect, so a strap stuck in a pull-restart loop looked like it never progressed even when rows
     // were landing.
 
-    /** Fold one session's drained rows into the stored all-time tally. Called where the Backfiller's
+    /** Fold one session's drained rows into the stored all-time tally. Called where the sync's
      *  "session decoded N rows" summary is emitted (the single emit point). */
     fun noteDrainedRows(rows: Int) {
         if (rows <= 0) return

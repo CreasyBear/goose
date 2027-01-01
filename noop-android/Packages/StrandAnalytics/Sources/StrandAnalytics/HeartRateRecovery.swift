@@ -10,38 +10,38 @@ import WhoopProtocol
 ///
 /// Missing post-workout coverage stays nil. The engine never interpolates across a gap or turns a missing
 /// reading into zero, which is important when a strap disconnects as the workout ends.
-public enum HeartRateRecovery {
-    public struct Result: Equatable, Sendable {
-        public let endHR: Int
-        public let after1Minute: Int?
-        public let after2Minutes: Int?
-        public let after5Minutes: Int?
+package enum HeartRateRecovery {
+    struct Result: Equatable, Sendable {
+        let endHR: Int
+        let after1Minute: Int?
+        let after2Minutes: Int?
+        let after5Minutes: Int?
 
-        public init(endHR: Int, after1Minute: Int?, after2Minutes: Int?, after5Minutes: Int?) {
+        init(endHR: Int, after1Minute: Int?, after2Minutes: Int?, after5Minutes: Int?) {
             self.endHR = endHR
             self.after1Minute = after1Minute
             self.after2Minutes = after2Minutes
             self.after5Minutes = after5Minutes
         }
 
-        public var hasMeasurement: Bool {
+        var hasMeasurement: Bool {
             after1Minute != nil || after2Minutes != nil || after5Minutes != nil
         }
     }
 
     /// Zone 3 starts at 70% HRmax in NOOP's display-zone model.
-    public static let eligibilityFractionOfMaxHR = 0.70
+    static let eligibilityFractionOfMaxHR = 0.70
     /// The high-intensity effort must be sustained, not a single optical spike.
-    public static let minimumHighIntensitySeconds = 120
+    static let minimumHighIntensitySeconds = 120
     /// Eligibility is intentionally tied to the end of the workout: HRR is meaningful only when exercise
     /// cessation, rather than a long cool-down, anchors the recovery clock.
-    public static let eligibilityLookbackSeconds = 300
-    public static let cessationWindowSeconds = 30
-    public static let measurementToleranceSeconds = 15
-    public static let minimumSamplesPerReading = 3
-    public static let maximumContinuousGapSeconds = 10
+    package static let eligibilityLookbackSeconds = 300
+    static let cessationWindowSeconds = 30
+    static let measurementToleranceSeconds = 15
+    static let minimumSamplesPerReading = 3
+    package static let maximumContinuousGapSeconds = 10
 
-    public static func calculate(samples: [HRSample], workoutStart: Int, workoutEnd: Int,
+    static func calculate(samples: [HRSample], workoutStart: Int, workoutEnd: Int,
                                  maxHR: Double) -> Result? {
         guard workoutStart > 0, workoutEnd > workoutStart, maxHR > 0 else { return nil }
         let lowerBound = max(workoutStart, workoutEnd - eligibilityLookbackSeconds)
@@ -115,13 +115,13 @@ public enum HeartRateRecovery {
 
     /// Exact signed 60-second heart-rate recovery after authoritative exercise cessation.
     /// Allows negative values (HR rose) and true `0.0`; missing/ineligible returns `nil`, NEVER `0`.
-    public struct Strict60Result: Equatable, Sendable, Encodable {
-        public let endHR: Double
-        public let post60MedianHR: Double
-        public let hrr60Bpm: Double
-        public let supportCount: Int
+    package struct Strict60Result: Equatable, Sendable, Encodable {
+        package let endHR: Double
+        let post60MedianHR: Double
+        package let hrr60Bpm: Double
+        let supportCount: Int
 
-        public init(endHR: Double, post60MedianHR: Double, hrr60Bpm: Double, supportCount: Int) {
+        package init(endHR: Double, post60MedianHR: Double, hrr60Bpm: Double, supportCount: Int) {
             self.endHR = endHR
             self.post60MedianHR = post60MedianHR
             self.hrr60Bpm = hrr60Bpm
@@ -129,21 +129,21 @@ public enum HeartRateRecovery {
         }
     }
 
-    public enum Strict60Refusal: String, Error, Sendable {
+    package enum Strict60Refusal: String, Error, Sendable {
         case nonAuthoritativeCessation, unverifiedContact, invalidInputs, resumedActivity
         case insufficientEffort, noHeldPeak, discontinuousTrace, insufficientMedianSupport
     }
 
-    public static let strict60TargetSeconds = 60
-    public static let strict60ToleranceSeconds = 5
-    public static let strict60ChainMaxEndpointSeconds = 70
+    package static let strict60TargetSeconds = 60
+    package static let strict60ToleranceSeconds = 5
+    package static let strict60ChainMaxEndpointSeconds = 70
 
     /// Strict post-workout HRR-60s with authoritative cessation, spike-suppressed `endHR`,
     /// continuous contact & accepted-chain verification through `T + 65`, distinct-second median in
     /// `[T + 55, T + 65]` straddling `T + 60`, and resume veto in `[T, T + 65]`.
     ///
     /// Kotlin twin: `HeartRateRecovery.calculateStrict60`.
-    public static func calculateStrict60(
+    static func calculateStrict60(
         samples: [HRSample],
         workoutStart: Int,
         cessationTs: Int,
@@ -159,7 +159,7 @@ public enum HeartRateRecovery {
                            validityEvidence: validityEvidence).get()
     }
 
-    public static func assessStrict60(
+    package static func assessStrict60(
         samples: [HRSample], workoutStart: Int, cessationTs: Int, maxHR: Double,
         isAuthoritativeCessation: Bool, resumedAtTs: Int? = nil, hasContinuousContact: Bool,
         validityEvidence: [Int: StrainScorer.HrValidityEvidence]? = nil

@@ -1,7 +1,7 @@
 package com.noop.ingest
 
 import com.noop.core.CoreHydratedStore
-import com.noop.data.CoreWhoopDao
+import com.noop.data.StoreWhoopDao
 import com.noop.data.EventRow
 import com.noop.data.PpgHrSample
 import com.noop.data.RespSample
@@ -50,8 +50,8 @@ class RawSensorExportTest {
                 }
             }
 
-            val realCoreDao = CoreWhoopDao()
-            // Delegate the 6 compacted stream reads to real CoreWhoopDao; stub the 4 uncompacted hot-only tables.
+            val realCoreDao = StoreWhoopDao()
+            // Delegate the 6 compacted stream reads to real StoreWhoopDao; stub the 4 uncompacted hot-only tables.
             val dao: WhoopDao = object : WhoopDao by realCoreDao {
                 override suspend fun ppgHrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<PpgHrSample> = emptyList()
                 override suspend fun spo2Samples(deviceId: String, from: Long, to: Long, limit: Int): List<Spo2Sample> = emptyList()

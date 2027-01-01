@@ -15,6 +15,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class StrapResumeTest {
+    private fun prepareColdLaunch(app: com.noop.NoopApplication) {
+        app.crashAcknowledged()
+        app.adoptionResolved(true)
+        assertTrue(com.noop.prefs.NoopPrefs.commitConsent(
+            com.noop.prefs.NoopPrefs.of(app), com.noop.ui.device.Terms.CURRENT_VERSION, java.time.Instant.EPOCH,
+        ))
+    }
+
     @Test fun hrTicksDispatchBatteryPoliciesOnlyOnChangedRoundedPercentOrCharging() {
         val service = WhoopConnectionService()
         val battery = mutableListOf<Pair<Int?, Boolean?>>()
@@ -23,7 +31,7 @@ class StrapResumeTest {
             { _, percent, charging -> battery += percent to charging },
             { _, percent, charging -> critical += percent to charging })
         val baseline = LiveState(batteryPct = 75.1, charging = false)
-        repeat(60) { dispatch(baseline.copy(heartRate = 60 + it)) }
+        repeat(60) { dispatch(baseline.copy(rrSeq = it + 1L)) }
         dispatch(baseline.copy(batteryPct = 75.4))
         dispatch(baseline.copy(batteryPct = 74.0))
         dispatch(baseline.copy(batteryPct = 74.1, charging = true))
@@ -32,8 +40,8 @@ class StrapResumeTest {
     }
 
     @Test fun notificationSliceCollapses1HzHrTicks() {
-        val baseline = LiveState(batteryPct = 82.2, charging = false, heartRate = 60)
-        val slices = (60..120).map { NotificationLiveSlice.from(baseline.copy(heartRate = it)) }.distinct()
+        val baseline = LiveState(batteryPct = 82.2, charging = false)
+        val slices = (1..60).map { NotificationLiveSlice.from(baseline.copy(rrSeq = it.toLong())) }.distinct()
         assertEquals(listOf(NotificationLiveSlice(charging = false, batteryPctRounded = 82)), slices)
         val changed = listOf(
             NotificationLiveSlice.from(baseline.copy(batteryPct = 82.4)),
@@ -56,7 +64,7 @@ class StrapResumeTest {
         val daysA = List(14) { i -> com.noop.data.DailyMetric(deviceId = "whoop-test", day = "2026-11-${"%02d".format(i + 1)}") }
         val daysB = daysA.toList() // distinct list instance
         fun state(days: List<com.noop.data.DailyMetric>, illness: String?, localKey: String) = NotifyDayState(
-            todayRecovery = null, widgetRecovery = null, widgetRest = null, widgetEffort = null,
+            todayRecovery = null, widgetRecovery = null, widgetRest = null, widgetStrainTenths = null,
             illness = illness, days = days, localKey = localKey,
         )
         fun eval(s: NotifyDayState) = service.dispatchIllnessAlert(
@@ -122,6 +130,7 @@ class StrapResumeTest {
     @Test fun bootAndUpdateUseTheSelectedTargetAndCoalesceBeforePromotion() {
         val host = RuntimeEnvironment.getApplication()
         val app = android.app.Instrumentation.newApplication(com.noop.TestBleApplication::class.java, host) as com.noop.NoopApplication
+        prepareColdLaunch(app)
         val delivery = object : android.content.ContextWrapper(host) {
             override fun getApplicationContext(): android.content.Context = app
         }
@@ -157,11 +166,15 @@ class StrapResumeTest {
     @Test fun stickyRecreationChecksSelectionPermissionsAndPromotesConnectedDeviceOnly() {
         val host = RuntimeEnvironment.getApplication()
         // This JVM variant omits application resources from the default test context.
-        val resources = java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
-        check(resources.isFile)
+        val resources = listOf(
+            "build/intermediates/processed_res/fullDebug/processFullDebugResources/out/resources-fullDebug.ap_",
+            "build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_",
+        ).map { java.io.File(it) }.firstOrNull { it.isFile }
+        check(resources != null) { "Missing processed resources .ap_ for fullDebug/demoDebug" }
         android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
             .invoke(host.assets, resources.absolutePath)
         val app = android.app.Instrumentation.newApplication(com.noop.TestBleApplication::class.java, host) as com.noop.NoopApplication
+        prepareColdLaunch(app)
         val shadow = org.robolectric.Shadows.shadowOf(host)
         val adapter = org.robolectric.Shadows.shadowOf(android.bluetooth.BluetoothAdapter.getDefaultAdapter())
         val address = "AA:BB:CC:DD:EE:11"
@@ -186,6 +199,8 @@ class StrapResumeTest {
         app.startupIdentity.commitWarmResolution(app.startupIdentity.captureGeneration(), "other", false, address)
         recreate(android.app.Service.START_NOT_STICKY)
         app.startupIdentity.commitWarmResolution(app.startupIdentity.captureGeneration(), "whoop-test", true, address)
+        recreate(android.app.Service.START_NOT_STICKY)
+        assertNotNull(StrapResume.ticket(app))
         com.noop.prefs.NoopPrefs.of(app).edit().putString(com.noop.prefs.NoopPrefs.KEY_LAST_DEVICE_MODEL, "unknown").commit()
         recreate(android.app.Service.START_NOT_STICKY)
         com.noop.prefs.NoopPrefs.setLastDevice(app, address, WhoopModel.WHOOP5_MG)
@@ -246,8 +261,8 @@ class StrapResumeTest {
         val client = app.ble
         client.preferredAddress = selected.address
         BleTestAccess.setField(client, "lastDevice", selected)
-        client.linkEvent(LinkInput.DirectConnect(false))
-        client.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
         fun bond(device: android.bluetooth.BluetoothDevice) = app.radioObserver.onReceive(app,
             android.content.Intent(android.bluetooth.BluetoothDevice.ACTION_BOND_STATE_CHANGED)
                 .putExtra(android.bluetooth.BluetoothDevice.EXTRA_DEVICE, device)
@@ -258,13 +273,16 @@ class StrapResumeTest {
         assertEquals(before, client.linkLedger().size)
         bond(selected)
         assertEquals(before + 1, client.linkLedger().size)
-        assertTrue(client.currentLinkState().osBonded)
+        assertTrue(client.assembly.currentLinkState().osBonded)
         assertFalse(client.state.value.encryptedBond)
     }
 
     private fun service(app: com.noop.NoopApplication): org.robolectric.android.controller.ServiceController<WhoopConnectionService> {
-        val resources = java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
-        check(resources.isFile)
+        val resources = listOf(
+            "build/intermediates/processed_res/fullDebug/processFullDebugResources/out/resources-fullDebug.ap_",
+            "build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_",
+        ).map { java.io.File(it) }.firstOrNull { it.isFile }
+        check(resources != null) { "Missing processed resources .ap_ for fullDebug/demoDebug" }
         android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
             .invoke(app.assets, resources.absolutePath)
         return org.robolectric.Robolectric.buildService(WhoopConnectionService::class.java).also {
@@ -279,7 +297,7 @@ class StrapResumeTest {
         try { controller.get().onStartCommand(pending, 0, 1) } finally { controller.destroy() }
     }
 
-    private class ResumeRig {
+    private inner class ResumeRig {
         val host = RuntimeEnvironment.getApplication()
         val app = android.app.Instrumentation.newApplication(com.noop.TestBleApplication::class.java, host) as com.noop.NoopApplication
         val shadow = org.robolectric.Shadows.shadowOf(host)
@@ -288,6 +306,7 @@ class StrapResumeTest {
             override fun getApplicationContext(): android.content.Context = app
         }
         init {
+            prepareColdLaunch(app)
             val address = "AA:BB:CC:DD:EE:11"
             shadow.grantPermissions(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN,
                 android.Manifest.permission.ACCESS_FINE_LOCATION)
@@ -298,11 +317,35 @@ class StrapResumeTest {
         }
     }
 
+    @Test fun savedStrapDoesNotStartAtBootDuringSafeModeExpiredConsentOrPendingAdoption() {
+        val rig = ResumeRig()
+        val receiver = StrapResumeReceiver()
+        fun noStart() {
+            receiver.onReceive(rig.delivery, android.content.Intent(android.content.Intent.ACTION_BOOT_COMPLETED))
+            assertNull(rig.shadow.nextStartedService)
+            assertFalse(rig.app.isBleInitialized())
+            assertFalse(rig.app.isRepositoryBuilt())
+        }
+        rig.app.adoptionResolved(false)
+        noStart()
+        rig.app.adoptionResolved(true)
+        assertTrue(com.noop.prefs.NoopPrefs.commitConsent(com.noop.prefs.NoopPrefs.of(rig.app), "expired", java.time.Instant.EPOCH))
+        noStart()
+        prepareColdLaunch(rig.app)
+        assertTrue(com.noop.CrashCapture.recordCrashAt(rig.app, 1_000L, threshold = 1))
+        noStart()
+    }
+
     @Test fun round2ExplicitLaunchStoppedBeforeDeliveryPromotesAndImmediatelyRemoves() {
         val r = ResumeRig()
-        val resources = java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
-        android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
-            .invoke(r.host.assets, resources.absolutePath)
+        val resources = listOf(
+            "build/intermediates/processed_res/fullDebug/processFullDebugResources/out/resources-fullDebug.ap_",
+            "build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_",
+        ).map { java.io.File(it) }.firstOrNull { it.isFile } ?: java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
+        if (resources.isFile) {
+            android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
+                .invoke(r.host.assets, resources.absolutePath)
+        }
         WhoopConnectionService.start(r.app, restore = true)
         val intent = r.shadow.nextStartedService
         assertEquals(StrapResume.ACTION, intent.action)
@@ -461,6 +504,7 @@ class StrapResumeTest {
         for (stage in listOf("launch", "promotion")) {
             var calls = 0
             for (failure in listOf(SecurityException(), ForegroundServiceStartNotAllowedException("test"))) {
+                StrapResume.ownerAction(app, stopped = false)
                 assertFalse(StrapResume.startOrDefer(app, stage) { calls++; throw failure })
                 assertTrue(StrapResume.pending(app))
                 StrapResume.ownerAction(app, stopped = true)

@@ -1,6 +1,5 @@
 package com.noop.testcentre
 
-import com.noop.analytics.GuidedCaptureProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -200,15 +199,6 @@ class TestModeRegistryParityTest {
 
     // MARK: - Group E Swift/Kotlin parity (guided labels + gate names). The matching Swift assertions live
     // in the Group A registry/guided tests; keep these expected strings byte-identical to the Swift ones.
-
-    @Test fun guidedLabelParity() {
-        assertEquals("Captured 1 of 3 nights. Wear it again tonight.",
-            GuidedCaptureProgress.label(GuidedCaptureProgress.Capturing(1, 3)))
-        assertEquals("Capture complete. Tap Report to export.",
-            GuidedCaptureProgress.label(GuidedCaptureProgress.Complete))
-        assertEquals("No data last night. Wear the strap tonight to continue.",
-            GuidedCaptureProgress.gapNudge())
-    }
 
     @Test fun gateNamesParity() {
         // The gate names the Swift detectSleep emits, asserted here so a drift on either side fails the build.

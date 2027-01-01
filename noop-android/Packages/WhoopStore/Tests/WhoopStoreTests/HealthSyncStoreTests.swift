@@ -5,15 +5,19 @@ import GRDB
 final class HealthSyncStoreTests: XCTestCase {
     func testHistoricalBodySnapshotPreservesUnqueriedActivityAndVitals() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
+        _ = try await store.upsertDailyMetrics([
+            DailyMetric(day: "2020-01-01", totalSleepMin: 480, efficiency: nil, deepMin: nil, remMin: nil,
+                        lightMin: nil, disturbances: nil, restingHr: 50, avgHrv: nil, recovery: nil,
+                        strain: nil, exerciseCount: nil),
+        ], deviceId: "apple-health")
+        _ = try await store.upsertMetricSeries([.init(day: "2020-01-01", key: "steps", value: 9000)], deviceId: "apple-health")
+        try await store.syncWrite { db in
             try db.execute(sql: "INSERT INTO appleDaily(deviceId,day,steps,activeKcal,weightKg) VALUES ('apple-health','2020-01-01',9000,400,80)")
-            try db.execute(sql: "INSERT INTO dailyMetric(deviceId,day,restingHr,totalSleepMin) VALUES ('apple-health','2020-01-01',50,480)")
-            try db.execute(sql: "INSERT INTO metricSeries(deviceId,day,key,value) VALUES ('apple-health','2020-01-01','steps',9000)")
         }
         let weight = AppleDaily(day: "2020-01-01", steps: nil, activeKcal: nil, basalKcal: nil, vo2max: nil, avgHr: nil, maxHr: nil, walkingHr: nil, weightKg: 75)
         try await store.replaceHealthDailySnapshot(appleRows: [weight], metrics: [], points: [.init(day: "2020-01-01", key: "weight", value: 75)],
             deviceId: "apple-health", from: "2026-10-01", to: "2026-10-06", bodyFrom: "2016-10-06", bodyTo: "2026-10-06")
-        let facts = try await store.registryWriter.read { db in
+        let facts = try await store.syncRead { db in
             (try Int.fetchOne(db, sql: "SELECT steps FROM appleDaily WHERE day = '2020-01-01'"),
              try Double.fetchOne(db, sql: "SELECT weightKg FROM appleDaily WHERE day = '2020-01-01'"),
              try Int.fetchOne(db, sql: "SELECT restingHr FROM dailyMetric WHERE day = '2020-01-01'"),
@@ -24,19 +28,19 @@ final class HealthSyncStoreTests: XCTestCase {
 
     func testAuthoritativeEmptyWindowClearsOnlyImportedWindow() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
+        _ = try await store.upsertMetricSeries([.init(day: "2026-10-01", key: "steps", value: 9000)], deviceId: "apple-health")
+        try await store.syncWrite { db in
             try db.execute(sql: "INSERT INTO appleDaily(deviceId,day,steps) VALUES ('apple-health','2026-10-01',9000),('my-whoop','2026-10-01',8000),('apple-health','2020-01-01',7000)")
-            try db.execute(sql: "INSERT INTO metricSeries(deviceId,day,key,value) VALUES ('apple-health','2026-10-01','steps',9000)")
         }
         try await store.replaceHealthDailySnapshot(appleRows: [], metrics: [], points: [], deviceId: "apple-health",
             from: "2026-10-01", to: "2026-10-06", bodyFrom: "2016-10-06", bodyTo: "2026-10-06")
-        let count = try await store.registryWriter.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM appleDaily") }
+        let count = try await store.syncRead { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM appleDaily") }
         XCTAssertEqual(count, 2)
     }
 
     func testSnapshotFailureRollsBackAllWideAndSeriesRows() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
+        try await store.syncWrite { db in
             try db.execute(sql: "INSERT INTO appleDaily(deviceId,day,steps) VALUES ('apple-health','2026-10-01',9000)")
             try db.execute(sql: "CREATE TRIGGER rejectSnapshot BEFORE INSERT ON metricSeries BEGIN SELECT RAISE(ABORT, 'forced failure'); END")
         }
@@ -45,7 +49,7 @@ final class HealthSyncStoreTests: XCTestCase {
                 from: "2026-10-01", to: "2026-10-06", bodyFrom: "2016-10-06", bodyTo: "2026-10-06")
             XCTFail("Snapshot must fail")
         } catch { }
-        let steps = try await store.registryWriter.read { db in try Int.fetchOne(db, sql: "SELECT steps FROM appleDaily") }
+        let steps = try await store.syncRead { db in try Int.fetchOne(db, sql: "SELECT steps FROM appleDaily") }
         XCTAssertEqual(steps, 9000)
     }
 
@@ -94,12 +98,14 @@ final class HealthSyncStoreTests: XCTestCase {
 
     func testWorkoutDeletionAndMovedStartQueueOldAndNewIntervals() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "INSERT INTO workout(deviceId,startTs,endTs,sport,source) VALUES ('whoop-old-noop',100,200,'Running','manual')")
-        }
+        _ = try await store.upsertWorkouts([
+            WorkoutRow(startTs: 100, endTs: 200, sport: "Running", source: "manual",
+                       durationS: nil, energyKcal: nil, avgHr: nil, maxHr: nil,
+                       strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil),
+        ], deviceId: "whoop-old-noop")
         let inserted = try await store.pendingHealthExports()
         XCTAssertEqual(inserted.first?.kind, "workouts")
-        try await store.registryWriter.write { db in
+        try await store.syncWrite { db in
             try db.execute(sql: "UPDATE workout SET startTs = 300,endTs = 400 WHERE startTs = 100")
             try db.execute(sql: "DELETE FROM workout WHERE startTs = 300")
         }
@@ -109,9 +115,16 @@ final class HealthSyncStoreTests: XCTestCase {
 
     func testHealthWorkoutDeletionIsUUIDAndSourceScoped() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "INSERT INTO workout(deviceId,startTs,endTs,sport,source) VALUES ('apple-health',100,200,'Running','apple-health'),('my-whoop',100,200,'Running','manual')")
-        }
+        _ = try await store.upsertWorkouts([
+            WorkoutRow(startTs: 100, endTs: 200, sport: "Running", source: "apple-health",
+                       durationS: nil, energyKcal: nil, avgHr: nil, maxHr: nil,
+                       strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil),
+        ], deviceId: "apple-health")
+        _ = try await store.upsertWorkouts([
+            WorkoutRow(startTs: 100, endTs: 200, sport: "Running", source: "manual",
+                       durationS: nil, energyKcal: nil, avgHr: nil, maxHr: nil,
+                       strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil),
+        ], deviceId: "my-whoop")
         let ids = [UUID().uuidString.lowercased(), UUID().uuidString.lowercased()]
         let metadata = ids.enumerated().map { index, id in
             WorkoutSourceMetadataRow(componentKey: "watch-\(index)", source: "apple-health", startTs: 100, sport: "Running", externalId: id,
@@ -129,15 +142,18 @@ final class HealthSyncStoreTests: XCTestCase {
 
     func testProjectionRepairResumesAndNeverOverwritesCorrections() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "INSERT INTO metricSeries(deviceId,day,key,value) VALUES ('apple-health','2020-01-01','steps',9000),('apple-health','2020-01-02','steps',7000)")
+        _ = try await store.upsertMetricSeries([
+            .init(day: "2020-01-01", key: "steps", value: 9000),
+            .init(day: "2020-01-02", key: "steps", value: 7000),
+        ], deviceId: "apple-health")
+        try await store.syncWrite { db in
             try db.execute(sql: "INSERT INTO appleDaily(deviceId,day,steps) VALUES ('apple-health','2020-01-02',8000)")
         }
         let first = try await store.repairHealthProjectionsV1(batchSize: 1)
         let second = try await store.repairHealthProjectionsV1(batchSize: 1)
         let done = try await store.repairHealthProjectionsV1(batchSize: 1)
         XCTAssertFalse(first); XCTAssertFalse(second); XCTAssertTrue(done)
-        let steps = try await store.registryWriter.read { db in try Int.fetchAll(db, sql: "SELECT steps FROM appleDaily ORDER BY day") }
+        let steps = try await store.syncRead { db in try Int.fetchAll(db, sql: "SELECT steps FROM appleDaily ORDER BY day") }
         XCTAssertEqual(steps, [9000, 8000])
     }
 }
@@ -145,13 +161,14 @@ final class HealthSyncStoreTests: XCTestCase {
 extension HealthSyncStoreTests {
     func testManualBodyMeasurementsQueueDeletionAndHealthRowsNeverExport() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: """
-                INSERT INTO labMarker(id,deviceId,markerKey,category,day,takenAt,value,unit,source)
-                VALUES ('manual-waist','my-whoop','waist','bodyMeasurement','2020-01-01',100,80,'cm','manual'),
-                       ('health-waist','apple-health','waist','bodyMeasurement','2020-01-01',200,90,'cm','apple-health')
-                """)
-        }
+        _ = try await store.upsertLabMarkers([
+            LabMarkerRow(id: "manual-waist", deviceId: "my-whoop", markerKey: "waist", category: "bodyMeasurement",
+                         day: "2020-01-01", takenAt: 100, value: 80, valueText: nil, unit: "cm", source: "manual",
+                         note: nil, referenceText: nil),
+            LabMarkerRow(id: "health-waist", deviceId: "apple-health", markerKey: "waist", category: "bodyMeasurement",
+                         day: "2020-01-01", takenAt: 200, value: 90, valueText: nil, unit: "cm", source: "apple-health",
+                         note: nil, referenceText: nil),
+        ])
         let readings = try await store.healthBodyMeasurements(kind: "waist", from: "2020-01-01", to: "2020-01-01")
         XCTAssertEqual(readings.map(\.value), [80])
         let pending = try await store.pendingHealthExports()
@@ -166,13 +183,14 @@ extension HealthSyncStoreTests {
 
     func testEmptyHealthWaistSnapshotPreservesManualMeasurement() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: """
-                INSERT INTO labMarker(id,deviceId,markerKey,category,day,takenAt,value,unit,source)
-                VALUES ('manual','my-whoop','waist','bodyMeasurement','2020-01-01',100,80,'cm','manual'),
-                       ('health','apple-health','waist','bodyMeasurement','2020-01-01',200,90,'cm','apple-health')
-                """)
-        }
+        _ = try await store.upsertLabMarkers([
+            LabMarkerRow(id: "manual", deviceId: "my-whoop", markerKey: "waist", category: "bodyMeasurement",
+                         day: "2020-01-01", takenAt: 100, value: 80, valueText: nil, unit: "cm", source: "manual",
+                         note: nil, referenceText: nil),
+            LabMarkerRow(id: "health", deviceId: "apple-health", markerKey: "waist", category: "bodyMeasurement",
+                         day: "2020-01-01", takenAt: 200, value: 90, valueText: nil, unit: "cm", source: "apple-health",
+                         note: nil, referenceText: nil),
+        ])
         try await store.replaceHealthWaistSnapshot([], from: "2020-01-01", to: "2020-01-01")
         let readings = try await store.labMarkers(deviceId: "my-whoop", markerKey: "waist")
         let imported = try await store.labMarkers(deviceId: "apple-health", markerKey: "waist")
@@ -201,16 +219,16 @@ extension HealthSyncStoreTests {
 
     func testProjectionRepairFailureDoesNotAdvanceCursor() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "INSERT INTO metricSeries(deviceId,day,key,value) VALUES ('apple-health','2020-01-01','steps',9000)")
+        _ = try await store.upsertMetricSeries([.init(day: "2020-01-01", key: "steps", value: 9000)], deviceId: "apple-health")
+        try await store.syncWrite { db in
             try db.execute(sql: "CREATE TRIGGER rejectRepair BEFORE INSERT ON appleDaily BEGIN SELECT RAISE(ABORT, 'forced failure'); END")
         }
         do { _ = try await store.repairHealthProjectionsV1(); XCTFail("Repair must fail") } catch { }
-        let cursor = try await store.registryWriter.read { db in
+        let cursor = try await store.syncRead { db in
             try String.fetchOne(db, sql: "SELECT value FROM cursors WHERE name = 'health:wideProjectionRepair.v1'")
         }
         XCTAssertNil(cursor)
-        try await store.registryWriter.write { db in try db.execute(sql: "DROP TRIGGER rejectRepair") }
+        try await store.syncWrite { db in try db.execute(sql: "DROP TRIGGER rejectRepair") }
         let complete = try await store.repairHealthProjectionsV1()
         XCTAssertTrue(complete)
     }
@@ -219,9 +237,11 @@ extension HealthSyncStoreTests {
 extension HealthSyncStoreTests {
     func testHistoricalVitalCorrectionQueuesOnlyItsCivilDay() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "INSERT INTO dailyMetric(deviceId,day,restingHr) VALUES ('whoop-old-noop','2020-01-01',50)")
-        }
+        _ = try await store.upsertDailyMetrics([
+            DailyMetric(day: "2020-01-01", totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil,
+                        lightMin: nil, disturbances: nil, restingHr: 50, avgHrv: nil, recovery: nil,
+                        strain: nil, exerciseCount: nil),
+        ], deviceId: "whoop-old-noop")
         let pending = try await store.pendingHealthExports()
         let change = try XCTUnwrap(pending.first)
         XCTAssertEqual(change.kind, "vitals")

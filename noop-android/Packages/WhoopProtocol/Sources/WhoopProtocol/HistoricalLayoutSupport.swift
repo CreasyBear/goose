@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The negative cases are kept apart because they are different facts with different remedies, and the
 /// single line that used to cover both stated one of them wrongly. See `historicalLayoutSupport`.
-public enum HistoricalLayoutSupport: Equatable, Sendable {
+package enum HistoricalLayoutSupport: Equatable, Sendable {
     /// The layout decodes and the record carries a named signal NOOP scores from.
     case supported
     /// The layout decodes, but this record carries no per-second heart rate and no motion, so a night made
@@ -61,7 +61,7 @@ private let whoop5HistoricalVersionsWithOwnStream: Set<Int> = [16]
 /// record carrying none of them is genuinely unmapped there. If a 4.0 layout is ever mapped that emits
 /// none of them, this is the function that has to learn about it, and `HistoricalLayoutSupportTests` is
 /// where that shows up as a failure rather than as a wrong line in somebody's strap log.
-public func historicalLayoutSupport(version: Int,
+package func historicalLayoutSupport(version: Int,
                                     family: DeviceFamily,
                                     hasHeartRate: Bool,
                                     hasGravity: Bool,

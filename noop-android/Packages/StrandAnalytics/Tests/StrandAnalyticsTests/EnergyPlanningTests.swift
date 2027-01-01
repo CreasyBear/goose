@@ -33,7 +33,7 @@ final class EnergyPlanningTests: XCTestCase {
     /// Mostly measured days earn the label.
     func testMostlyMeasuredDaysEarnTheLabel() {
         let days = (1...10).map { day($0, 2_500, $0 <= 8 ? .strapWornTime : .stepsEstimate) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(burn.quality, .measured)
         XCTAssertEqual(burn.measuredDays, 8)
         XCTAssertEqual(burn.totalDays, 10)
@@ -43,7 +43,7 @@ final class EnergyPlanningTests: XCTestCase {
     /// calculation with extra steps, and must not be called measured.
     func testAMostlyModelledAverageIsNamedAsOne() {
         let days = (1...10).map { day($0, 2_500, $0 <= 2 ? .strapWornTime : .stepsEstimate) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(burn.quality, .mostlyModelled)
         XCTAssertEqual(burn.measuredDays, 2)
         XCTAssertEqual(burn.composition[.stepsEstimate], 8)
@@ -53,13 +53,13 @@ final class EnergyPlanningTests: XCTestCase {
     /// whichever label is closer.
     func testAGenuineMixIsReportedAsAMix() {
         let days = (1...10).map { day($0, 2_500, $0 <= 5 ? .strapWornTime : .stepsEstimate) }
-        XCTAssertEqual(EnergyPlanning.measuredBurn(days: days).quality, .mixed)
+        XCTAssertEqual(EnergyPlanning.measuredBurn(days: days, windowDays: days.count).quality, .mixed)
     }
 
     /// `mixed` days are deliberately not counted as measured: part of that day was modelled.
     func testMixedSourceDaysDoNotCountAsMeasured() {
         let days = (1...10).map { day($0, 2_500, .mixed) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(burn.measuredDays, 0)
         XCTAssertEqual(burn.quality, .mostlyModelled)
         XCTAssertNil(burn.measuredMeanKcal)
@@ -71,16 +71,16 @@ final class EnergyPlanningTests: XCTestCase {
     /// measured mean while still appearing in the composition.
     func testABarelyRecordedDayIsExcludedFromTheMeasuredMean() {
         let days = (1...10).map { day($0, 2_500, .strapWornTime, coverage: $0 <= 4 ? 0.2 : 0.9) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(burn.measuredDays, 6)
         XCTAssertEqual(burn.totalDays, 10)
     }
 
     /// The measured mean covers only measured days, so a cheap modelled day cannot drag it.
     func testTheMeasuredMeanIgnoresModelledDays() throws {
-        let days = (1...4).map { day($0, $0 <= 2 ? 3_000 : 1_000,
-                                     $0 <= 2 ? .strapWornTime : .stepsEstimate) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let days = (1...8).map { day($0, $0 <= 4 ? 3_000 : 1_000,
+                                     $0 <= 4 ? .strapWornTime : .stepsEstimate) }
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(try XCTUnwrap(burn.measuredMeanKcal), 3_000, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(burn.allDaysMeanKcal), 2_000, accuracy: 1e-9)
     }
@@ -91,7 +91,7 @@ final class EnergyPlanningTests: XCTestCase {
     /// produced "0 of 30 days were measured" beside a composition saying all 30 came from Apple.
     func testAnAbsentCoverageFigureDoesNotDisqualifyADay() throws {
         let days = (1...30).map { day($0, 2_400, .appleSplit, coverage: nil) }
-        let burn = EnergyPlanning.measuredBurn(days: days)
+        let burn = EnergyPlanning.measuredBurn(days: days, windowDays: days.count)
         XCTAssertEqual(burn.measuredDays, 30)
         XCTAssertEqual(burn.quality, .measured)
         XCTAssertEqual(try XCTUnwrap(burn.measuredMeanKcal), 2_400, accuracy: 1e-9)
@@ -101,12 +101,28 @@ final class EnergyPlanningTests: XCTestCase {
     /// unknown and known-bad, not between present and absent.
     func testAKnownPoorCoverageStillDisqualifies() {
         let days = (1...10).map { day($0, 2_400, .appleSplit, coverage: 0.1) }
-        XCTAssertEqual(EnergyPlanning.measuredBurn(days: days).measuredDays, 0)
+        XCTAssertEqual(EnergyPlanning.measuredBurn(days: days, windowDays: days.count).measuredDays, 0)
+    }
+
+    /// The calorie goal takes the measured mean, else the mean of all days, else the formula. Thirteen measured days are no
+    /// mean of a month, and neither are they with a guessed one beside them.
+    func testAMeanOfAMonthNeedsFourteenDays() {
+        func burn(measured: Int, guessed: Int) -> MeasuredBurn {
+            EnergyPlanning.measuredBurn(days: (0..<measured + guessed).map {
+                day($0 + 1, $0 < measured ? 3_000 : 1_600, $0 < measured ? .strapWornTime : .stepsEstimate)
+            }, windowDays: 30)
+        }
+        let one = burn(measured: 0, guessed: 1), short = burn(measured: 13, guessed: 0)
+        XCTAssertEqual([one.measuredMeanKcal, one.allDaysMeanKcal, short.measuredMeanKcal, short.allDaysMeanKcal], [nil, nil, nil, nil])
+        XCTAssertEqual([short.measuredDays, short.totalDays, short.neededDays], [13, 13, 14])
+        let mixed = burn(measured: 7, guessed: 7), enough = burn(measured: 14, guessed: 0)
+        XCTAssertEqual([mixed.measuredMeanKcal, mixed.allDaysMeanKcal], [nil, 2_300])
+        XCTAssertEqual([enough.measuredMeanKcal, enough.allDaysMeanKcal], [3_000, 3_000])
     }
 
     /// No days at all produces nothing, not a zero.
     func testNoDaysProduceNothing() {
-        let burn = EnergyPlanning.measuredBurn(days: [])
+        let burn = EnergyPlanning.measuredBurn(days: [], windowDays: 30)
         XCTAssertNil(burn.measuredMeanKcal)
         XCTAssertNil(burn.allDaysMeanKcal)
         XCTAssertEqual(burn.totalDays, 0)

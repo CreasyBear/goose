@@ -21,13 +21,14 @@ object CoreImport {
     enum class Kind(val wire: String) { WHOOP("whoop"), APPLE_HEALTH("appleHealth"), XIAOMI("xiaomi"), WEARABLE("wearable") }
 
     /**
-     * The core's import of [uri], or null when this build has no core or [uri] is a folder (the caller then keeps
-     * its own path). A failure inside the core is an [ImportSummary.failure] with the core's reason.
+     * The core's import of [uri], the only reader of these exports. What went wrong is an [ImportSummary.failure] with the reason.
      */
-    suspend fun importFile(context: Context, uri: Uri, kind: Kind, deviceId: String, label: String): ImportSummary? =
+    suspend fun importFile(context: Context, uri: Uri, kind: Kind, deviceId: String, label: String): ImportSummary =
         withContext(Dispatchers.IO) {
-            if (!CoreRuntime.available || DocumentsContract.isTreeUri(uri)) return@withContext null
-            if (!CoreShadowHost.openStore(context)) return@withContext null
+            if (DocumentsContract.isTreeUri(uri)) return@withContext ImportSummary.failure(label, "Choose the file, not its folder.")
+            if (!CoreRuntime.available || !CoreShadowHost.openStore(context)) {
+                return@withContext ImportSummary.failure(label, "Goose could not open its data. Nothing was imported.")
+            }
             val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "core-import-").toFile()
             val staged = File(dir, safeName(displayName(context, uri) ?: "import"))
             try {
@@ -60,7 +61,9 @@ object CoreImport {
         val records = answer.optInt("recordCount")
         val span = if (first != null && last != null) " ($first to $last)" else ""
         return ImportSummary(source = label, counts = counts, firstDay = first, lastDay = last,
-                             message = "$label: imported $records records$span.")
+                             message = listOfNotNull("$label: imported $records records$span.",
+                                 // What was in the file and is not in the store. Without it an import that missed something looks whole.
+                                 answer.optString("leftOut").takeIf { it.isNotEmpty() && it != "null" }?.let { "$it." }).joinToString(" "))
     }
 
     private fun displayName(context: Context, uri: Uri): String? = runCatching {

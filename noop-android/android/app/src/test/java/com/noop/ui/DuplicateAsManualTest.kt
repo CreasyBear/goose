@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.domain.WorkoutEditing
 import com.noop.data.WorkoutRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

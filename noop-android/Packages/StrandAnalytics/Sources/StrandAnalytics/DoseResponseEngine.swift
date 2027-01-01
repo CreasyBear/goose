@@ -36,36 +36,36 @@ import Foundation
 // MARK: - Result
 
 /// A personal, prior-shrunk dose-response estimate for one dosed behaviour on one outcome.
-public struct DoseResponse: Equatable, Sendable {
+struct DoseResponse: Equatable, Sendable {
     /// The dosed behaviour this estimate is for.
-    public let behavior: DosedBehavior
+    let behavior: DosedBehavior
     /// The outcome label the slope is expressed in (e.g. "Charge", "HRV").
-    public let outcome: String
+    let outcome: String
     /// The SHRUNK, clamped effect per ONE extra unit of dose (signed). This is the headline
     /// "each extra drink ≈ Δ for you" number.
-    public let perUnit: Double
+    let perUnit: Double
     /// The user's own OLS slope (signed), or nil when there weren't enough/spread-y pairs to fit.
-    public let userSlope: Double?
+    let userSlope: Double?
     /// The documented population prior's per-unit slope this estimate shrank toward.
-    public let priorSlope: Double
+    let priorSlope: Double
     /// The shrinkage weight w = n_user / (n_user + k) in [0, 1]; 0 = pure prior, →1 = pure personal.
-    public let weight: Double
+    let weight: Double
     /// Number of (dose, next-day-outcome) pairs that backed the personal fit.
-    public let nUser: Int
+    let nUser: Int
     /// True while the estimate is mostly the prior (n_user below the dose gate) — show the
     /// "typical patterns, not yet yours" banner.
-    public let priorDominated: Bool
+    let priorDominated: Bool
     /// True when the user has enough data AND their slope's SIGN disagrees with the prior — show
     /// the "in your data so far, this doesn't move your …" copy (person overrides population).
-    public let contradictsPrior: Bool
+    let contradictsPrior: Bool
     /// Per-result certainty tier from n_user / w.
-    public let confidence: ScoreConfidence
+    let confidence: ScoreConfidence
     /// Curve points (dose, projectedOutcomeDelta-from-baseline) for the chart, dose 0…maxDose,
     /// using the shrunk slope from a 0-dose anchor of 0 (relative deltas, so the UI can offset
     /// them onto any baseline). Always present for dose 0…maxCurveDose.
-    public let curve: [DoseCurvePoint]
+    let curve: [DoseCurvePoint]
 
-    public init(behavior: DosedBehavior, outcome: String, perUnit: Double,
+    init(behavior: DosedBehavior, outcome: String, perUnit: Double,
                 userSlope: Double?, priorSlope: Double, weight: Double, nUser: Int,
                 priorDominated: Bool, contradictsPrior: Bool,
                 confidence: ScoreConfidence, curve: [DoseCurvePoint]) {
@@ -84,12 +84,12 @@ public struct DoseResponse: Equatable, Sendable {
 
     /// The signed Δ on the outcome for going from `fromDose` to `toDose` units. Used by the
     /// evening Damage Forecast: each incremental unit contributes `perUnit`.
-    public func delta(fromDose: Int, toDose: Int) -> Double {
+    func delta(fromDose: Int, toDose: Int) -> Double {
         Double(toDose - fromDose) * perUnit
     }
 
     /// Plain-English read. Honest about whether it's still the prior or now the user's own.
-    public func sentence() -> String {
+    func sentence() -> String {
         let mag = DoseResponseEngine.round1(abs(perUnit))
         let dir = perUnit <= 0 ? "lower" : "higher"
         if priorDominated {
@@ -107,10 +107,10 @@ public struct DoseResponse: Equatable, Sendable {
 
 /// One point on the personal dose-response curve: a dose level and the modelled outcome
 /// DELTA from the 0-dose anchor at that dose (so the UI can offset onto any baseline).
-public struct DoseCurvePoint: Equatable, Sendable {
-    public let dose: Int
-    public let outcomeDelta: Double
-    public init(dose: Int, outcomeDelta: Double) {
+struct DoseCurvePoint: Equatable, Sendable {
+    let dose: Int
+    let outcomeDelta: Double
+    init(dose: Int, outcomeDelta: Double) {
         self.dose = dose
         self.outcomeDelta = outcomeDelta
     }
@@ -118,20 +118,20 @@ public struct DoseCurvePoint: Equatable, Sendable {
 
 // MARK: - Engine
 
-public enum DoseResponseEngine {
+enum DoseResponseEngine {
 
     // MARK: Tunables (documented, deterministic — NOT learned). Mirror Kotlin exactly.
 
     /// Pseudo-count of "prior days": the shrinkage constant k in w = n/(n+k). With n_user = k
     /// the estimate is a 50/50 blend; larger k leans harder on the prior for longer.
-    public static let shrinkageK: Double = 8.0
+    static let shrinkageK: Double = 8.0
     /// Paired (dose, next-day) days below which the estimate is `priorDominated` (show the
     /// "typical patterns, not yet yours" banner).
-    public static let minDoseDays: Int = 5
+    static let minDoseDays: Int = 5
     /// n_user at/above which confidence can reach `.solid` (the personal slope is trusted).
-    public static let solidDoseDays: Int = 12
+    static let solidDoseDays: Int = 12
     /// The highest dose level the curve enumerates (0…maxCurveDose), matching the 0/1/2/3+ axis.
-    public static let maxCurveDose: Int = 3
+    static let maxCurveDose: Int = 3
 
     // MARK: - Estimate
 
@@ -142,7 +142,7 @@ public enum DoseResponseEngine {
     ///   - doseByDay: dose integer per "yyyy-MM-dd" the behaviour was logged with a dose ≥ 0.
     ///   - outcomeByDay: the daily outcome series keyed "yyyy-MM-dd".
     /// - Returns: a `DoseResponse`, or nil when no prior is documented for the behaviour.
-    public static func estimate(behavior: DosedBehavior,
+    static func estimate(behavior: DosedBehavior,
                                 doseByDay: [String: Int],
                                 outcomeByDay: [String: Double]) -> DoseResponse? {
         let outcome = DoseResponsePriors.defaultOutcome(for: behavior)
@@ -152,7 +152,7 @@ public enum DoseResponseEngine {
 
     /// Estimate the prior-shrunk dose-response for a behaviour against a NAMED outcome.
     /// Returns nil when `(behaviour, outcome)` has no documented prior to shrink toward.
-    public static func estimate(behavior: DosedBehavior,
+    static func estimate(behavior: DosedBehavior,
                                 outcome: String,
                                 doseByDay: [String: Int],
                                 outcomeByDay: [String: Double]) -> DoseResponse? {

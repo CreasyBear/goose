@@ -1,32 +1,32 @@
 package com.noop.concierge
 
 import android.content.Context
+import com.noop.NoopApplication
 import com.noop.alarm.SmartAlarmScheduler
 import com.noop.alarm.SmartAlarmStore
-import com.noop.biohack.BiohackStoreProvider
 import com.noop.biohack.CaffeineDoseProposal
-import com.noop.biohack.ConfounderType
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.JournalProposal
 import com.noop.biohack.MealTimingProposal
-import com.noop.biohack.MetabolicDayLog
 import com.noop.biohack.Pharmacokinetics
-import com.noop.ui.biohack.saveCheckInDose
+import com.noop.biohack.journalNotWrittenWords
+import com.noop.biohack.saidWhy
+import com.noop.core.CoreBiohackException
 import com.noop.core.CoreFood
 import com.noop.core.CoreRead
 import com.noop.core.CoreReaderState
 import com.noop.core.CoreRestMode
 import com.noop.core.CoreUserInputs
 import com.noop.core.StrictJsonObject
-import com.noop.data.JournalEntry
 import com.noop.data.MoodStore
+import com.noop.data.ToolsAndMoreStore
 import com.noop.data.WhoopRepository
 import com.noop.ingest.FoodHealthConnect
 import com.noop.prefs.NoopPrefs
+import com.noop.readmodel.CheckInStored
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -74,11 +74,10 @@ data class ConciergePhoneAlarmWriteResult(
  * Writable persistence port injected into [ConciergeCardExecutor].
  *
  * Keeping the write seam behind this interface guarantees:
- * 1. Zero `com.noop.ui.*` imports in non-UI `com.noop.concierge`.
- * 2. Production writes route strictly to `CoreFood`, `CoreUserInputs`, `BiohackStore`, `MoodStore`,
+ * 1. Production writes route strictly to `CoreFood`, `CoreUserInputs`, `BiohackStore`, `MoodStore`,
  *    `SmartAlarmStore`/`SmartAlarmScheduler`, `CoreRestMode` + `noop.restMode.window.v1`, and
  *    `NoopPrefs.KEY_TRAVEL_MODE` on [Dispatchers.IO].
- * 3. Offline JVM tests can assert exact write counts (`writesBeforeConfirm == 0`, post-confirm
+ * 2. Offline JVM tests can assert exact write counts (`writesBeforeConfirm == 0`, post-confirm
  *    provenance & safety invariants) without requiring native JNI libraries.
  */
 interface ConciergeCommitSink {
@@ -104,14 +103,15 @@ interface ConciergeCommitSink {
 
     suspend fun saveCheckIn(
         dayKey: String,
-        plannedBedtimeSec: Long,
         proposals: List<JournalProposal>,
         caffeineDoses: List<CaffeineDoseProposal>,
         mealTiming: MealTimingProposal?,
         dailyNoteText: String?,
         saveDailyNote: Boolean,
         provenanceTag: String,
-    ): Int
+        /** Made with the card: the same card confirmed twice is one save of its doses. */
+        formId: String,
+    ): CheckInStored
 
     suspend fun setMood(dayKey: String, score: Double)
 
@@ -137,7 +137,8 @@ interface ConciergeCommitSink {
  */
 class ConciergeCardExecutor(
     private val sink: ConciergeCommitSink,
-    private val zoneProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val zoneProvider: () -> ZoneId = { com.noop.domain.GooseSessionClocks.current().zone },
+    private val sampleModeBlocked: () -> Boolean = { false },
 ) {
     /**
      * Commit a single user-confirmed [ConciergeActionCard].
@@ -146,8 +147,13 @@ class ConciergeCardExecutor(
      */
     suspend fun commit(
         card: ConciergeActionCard,
-        plannedBedtimeSec: Long? = null,
     ): ConciergeCommitResult {
+        if (sampleModeBlocked()) {
+            return ConciergeCommitResult.Failed(
+                cardId = card.cardId,
+                message = "Concierge actions are disabled in Sample Mode.",
+            )
+        }
         if (card is ConciergeActionCard.BiometricAnswerCard) {
             return ConciergeCommitResult.ReadOnly(card.cardId)
         }
@@ -162,11 +168,11 @@ class ConciergeCardExecutor(
             )
         }
 
-        return withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
             try {
                 when (card) {
                     is ConciergeActionCard.MealCard -> commitMeal(card)
-                    is ConciergeActionCard.CheckInCard -> commitCheckIn(card, plannedBedtimeSec)
+                    is ConciergeActionCard.CheckInCard -> commitCheckIn(card)
                     is ConciergeActionCard.CommandCard -> commitCommand(card)
                     is ConciergeActionCard.BiometricAnswerCard -> ConciergeCommitResult.ReadOnly(card.cardId)
                 }
@@ -175,20 +181,32 @@ class ConciergeCardExecutor(
             } catch (e: Exception) {
                 ConciergeCommitResult.Failed(
                     cardId = card.cardId,
-                    message = e.message?.takeIf { it.isNotBlank() } ?: "Unable to commit action.",
+                    message = if (e is CoreBiohackException) journalNotWrittenWords(e) else saidWhy(e) ?: "Unable to commit action.",
                 )
             }
         }
     }
 
+    /** The items of a meal card that are saved while others of it are not. The food log has no save that takes them all together. */
+    private val savedItems = HashMap<String, List<MealCardItem>>()
+
+    /** Saves the items that no earlier try of this card saved. The card is done when every one of them is, so none counts twice. */
     private suspend fun commitMeal(card: ConciergeActionCard.MealCard): ConciergeCommitResult {
         if (card.items.isEmpty()) {
             return ConciergeCommitResult.Failed(card.cardId, "No meal items to log.")
         }
+        val open = card.items.toMutableList()
+        savedItems[card.cardId].orEmpty().forEach { open.remove(it) }
+        var nowSaved = 0
+        fun saved(items: List<MealCardItem>) {
+            nowSaved += items.size
+            savedItems[card.cardId] = savedItems[card.cardId].orEmpty() + items
+        }
 
         val catalogLines = mutableListOf<ConciergeCartWriteLine>()
+        val catalogItems = mutableListOf<MealCardItem>()
         val quickItems = mutableListOf<MealCardItem>()
-        for (item in card.items) {
+        for (item in open) {
             val rawJson = item.catalogJson?.takeIf { it.isNotBlank() }
             val grams = item.grams?.takeIf { it.isFinite() && it > 0.0 }
             if (item.foodId != null && rawJson != null && grams != null) {
@@ -200,25 +218,26 @@ class ConciergeCardExecutor(
                         photoId = card.localPhotoId,
                     ),
                 )
+                catalogItems.add(item)
             } else {
                 quickItems.add(item)
             }
         }
 
-        var written = 0
         if (catalogLines.isNotEmpty()) {
             val fallbackOrigin = catalogLines.map { it.origin }.distinct().singleOrNull()
                 ?: defaultOriginForProvenance(card.provenance)
-            written += sink.logFoodCart(
+            val stored = sink.logFoodCart(
                 lines = catalogLines,
                 atEpochSec = card.loggedAtEpochSec,
                 mealSlot = card.mealSlot,
                 fallbackOrigin = fallbackOrigin,
                 photoId = card.localPhotoId,
             )
+            if (stored > 0) saved(catalogItems)
         }
         for (item in quickItems) {
-            written += sink.logFoodQuick(
+            val stored = sink.logFoodQuick(
                 name = item.name,
                 kcal = item.kcal,
                 proteinG = item.proteinG,
@@ -229,11 +248,16 @@ class ConciergeCardExecutor(
                 origin = normalizeFoodOrigin(item.origin, card.provenance),
                 photoId = card.localPhotoId,
             )
+            if (stored > 0) saved(listOf(item))
         }
 
-        if (written <= 0) {
-            return ConciergeCommitResult.Failed(card.cardId, "Unable to save meal.")
+        val left = open.size - nowSaved
+        if (left > 0) {
+            if (nowSaved == 0) return ConciergeCommitResult.Failed(card.cardId, "Unable to save meal.")
+            sink.noteDataChanged()
+            return ConciergeCommitResult.Failed(card.cardId, "$left of ${open.size} items were not saved. Save again for the rest.")
         }
+        val written = savedItems.remove(card.cardId).orEmpty().size
         card.localPhotoId?.takeIf { it.isNotBlank() }?.let { sink.removeQueuedPhoto(it) }
         sink.noteDataChanged()
         return ConciergeCommitResult.Committed(
@@ -245,28 +269,19 @@ class ConciergeCardExecutor(
 
     private suspend fun commitCheckIn(
         card: ConciergeActionCard.CheckInCard,
-        plannedBedtimeSec: Long?,
     ): ConciergeCommitResult {
         val zone = zoneProvider()
-        val bedtimeSec = plannedBedtimeSec ?: run {
-            val date = try {
-                LocalDate.parse(card.dayKey)
-            } catch (_: Exception) {
-                LocalDate.now(zone)
-            }
-            date.atTime(23, 0).atZone(zone).toEpochSecond()
-        }
-
-        var written = sink.saveCheckIn(
+        val saved = sink.saveCheckIn(
             dayKey = card.dayKey,
-            plannedBedtimeSec = bedtimeSec,
             proposals = card.draft.journalProposals,
             caffeineDoses = card.draft.caffeineDoses,
             mealTiming = card.draft.mealTiming,
             dailyNoteText = card.rawInput,
             saveDailyNote = card.saveDailyNote,
             provenanceTag = card.provenance.wireTag,
+            formId = "concierge_${card.cardId}",
         )
+        var written = saved.written
 
         card.moodScore?.let { score ->
             sink.setMood(card.dayKey, score)
@@ -274,10 +289,14 @@ class ConciergeCardExecutor(
         }
 
         sink.noteDataChanged()
+        val keptNotice = ToolsAndMoreStore.notice(saved, zone)
         return ConciergeCommitResult.Committed(
             cardId = card.cardId,
             writtenCount = written,
-            summary = "Saved check-in ($written ${if (written == 1) "entry" else "entries"})",
+            summary = listOfNotNull(
+                "Saved check-in ($written ${if (written == 1) "entry" else "entries"})",
+                keptNotice,
+            ).joinToString(". "),
         )
     }
 
@@ -327,21 +346,23 @@ class ConciergeCardExecutor(
     }
 
     companion object {
-        const val JOURNAL_DEVICE_ID = "noop-journal"
-        const val DAILY_NOTE_CANONICAL = "Daily note"
         const val REST_MODE_PREF_KEY = "noop.restMode.window.v1"
 
         fun android(
             context: Context,
             repo: WhoopRepository,
-            clock: () -> Long = { System.currentTimeMillis() },
-        ): ConciergeCardExecutor = ConciergeCardExecutor(
-            sink = AndroidConciergeCommitSink(
-                context = context.applicationContext ?: context,
-                repo = repo,
-                clock = clock,
-            ),
-        )
+            clock: () -> Long = { com.noop.domain.GooseSessionClocks.current().nowMs() },
+        ): ConciergeCardExecutor {
+            val appContext = context.applicationContext ?: context
+            return ConciergeCardExecutor(
+                sink = AndroidConciergeCommitSink(
+                    context = appContext,
+                    repo = repo,
+                    clock = clock,
+                ),
+                sampleModeBlocked = { NoopApplication.writerAdmissionOrNull(appContext)?.isSampleMode == true },
+            )
+        }
 
         internal fun normalizeFoodOrigin(rawOrigin: String, provenance: ConciergeProvenance): String {
             val cleaned = rawOrigin.trim().lowercase()
@@ -378,7 +399,7 @@ internal fun buildConciergeCaffeineDoseEvent(
     dayKey: String,
     index: Int,
     dose: CaffeineDoseProposal,
-    zone: ZoneId = ZoneId.systemDefault(),
+    zone: ZoneId = com.noop.domain.GooseSessionClocks.current().zone,
 ): DoseEvent = DoseEvent(
     id = "concierge_caf_${dayKey}_${dose.inferredEpochSec}_$index",
     compoundId = Pharmacokinetics.CAFFEINE.id,
@@ -390,13 +411,12 @@ internal fun buildConciergeCaffeineDoseEvent(
 )
 
 /**
- * Production Android [ConciergeCommitSink] talking strictly to non-UI stores on [Dispatchers.IO].
- * Zero `com.noop.ui.*` imports and zero writes to `NoopPrefs.KEY_STRAP_SETTING_WRITES`.
+ * Production Android [ConciergeCommitSink], on [Dispatchers.IO]. Zero writes to `NoopPrefs.KEY_STRAP_SETTING_WRITES`.
  */
 class AndroidConciergeCommitSink(
     private val context: Context,
     private val repo: WhoopRepository,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long = { com.noop.domain.GooseSessionClocks.current().nowMs() },
 ) : ConciergeCommitSink {
 
     private val metabolicMutex = Mutex()
@@ -408,7 +428,7 @@ class AndroidConciergeCommitSink(
         mealSlot: String?,
         fallbackOrigin: String,
         photoId: String?,
-    ): Int = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
         CoreRead.open(context)
         val cartLines = lines.mapNotNull { line ->
             val obj = try {
@@ -448,7 +468,7 @@ class AndroidConciergeCommitSink(
         mealSlot: String?,
         origin: String,
         photoId: String?,
-    ): Int = withContext(Dispatchers.IO) {
+    ): Int = withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
         CoreRead.open(context)
         val entries = CoreFood.quick(
             name = name,
@@ -469,88 +489,40 @@ class AndroidConciergeCommitSink(
 
     override suspend fun saveCheckIn(
         dayKey: String,
-        plannedBedtimeSec: Long,
         proposals: List<JournalProposal>,
         caffeineDoses: List<CaffeineDoseProposal>,
         mealTiming: MealTimingProposal?,
         dailyNoteText: String?,
         saveDailyNote: Boolean,
         provenanceTag: String,
-    ): Int = withContext(Dispatchers.IO) {
+        formId: String,
+    ): CheckInStored = withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
         CoreRead.open(context)
-        val store = CoreUserInputs(context)
-        val rows = buildList {
-            for (proposal in proposals) {
-                add(
-                    JournalEntry(
-                        deviceId = ConciergeCardExecutor.JOURNAL_DEVICE_ID,
-                        day = dayKey,
-                        question = proposal.canonical,
-                        answeredYes = proposal.answeredYes,
-                        notes = ConciergeCardExecutor.formatProvenanceNote(proposal.noteSnippet, provenanceTag),
-                        numericValue = proposal.numericValue,
-                    ),
-                )
-            }
-            val cleanNote = dailyNoteText?.trim().orEmpty()
-            if (saveDailyNote && cleanNote.isNotEmpty()) {
-                add(
-                    JournalEntry(
-                        deviceId = ConciergeCardExecutor.JOURNAL_DEVICE_ID,
-                        day = dayKey,
-                        question = ConciergeCardExecutor.DAILY_NOTE_CANONICAL,
-                        answeredYes = true,
-                        notes = ConciergeCardExecutor.formatProvenanceNote(cleanNote, provenanceTag),
-                    ),
-                )
-            }
-        }
-        if (rows.isNotEmpty()) {
-            CoreUserInputs.withJournalWriteLock { scope ->
-                scope.write(store, rows)
-            }
-        }
-        var extraWrites = 0
-        if (caffeineDoses.isNotEmpty() || mealTiming != null) {
-            val biohackStore = BiohackStoreProvider.get(context)
-            for ((idx, dose) in caffeineDoses.withIndex()) {
-                biohackStore.saveCheckInDose(buildConciergeCaffeineDoseEvent(dayKey, idx, dose))
-                extraWrites += 1
-            }
-            if (mealTiming != null) {
-                metabolicMutex.withLock {
-                    val current = biohackStore.metabolicLog(dayKey)
-                        ?: MetabolicDayLog(date = dayKey, bedtimeEpochSec = plannedBedtimeSec)
-                    val nextConfounders = if (mealTiming.countsAsConfounder) {
-                        current.confounders + ConfounderType.LATE_MEAL
-                    } else {
-                        current.confounders - ConfounderType.LATE_MEAL
-                    }
-                    biohackStore.saveMetabolicLog(
-                        current.copy(
-                            lastMealEpochSec = mealTiming.inferredEpochSec,
-                            confounders = nextConfounders,
-                        ),
-                    )
-                }
-                extraWrites += 1
-            }
-        }
-        rows.size + extraWrites
+        val zone = com.noop.domain.GooseSessionClocks.current().zone
+        ToolsAndMoreStore.storeCheckIn(
+            context, CoreUserInputs(context), dayKey,
+            rows = ToolsAndMoreStore.checkInRows(dayKey, proposals, dailyNoteText.takeIf { saveDailyNote }) {
+                ConciergeCardExecutor.formatProvenanceNote(it, provenanceTag)
+            },
+            caffeine = caffeineDoses.mapIndexed { idx, dose -> buildConciergeCaffeineDoseEvent(dayKey, idx, dose, zone) },
+            mealTiming = mealTiming, metabolicMutex = metabolicMutex, formId = formId, zone = zone,
+        )
     }
 
-    override suspend fun setMood(dayKey: String, score: Double) = withContext(Dispatchers.IO) {
+    override suspend fun setMood(dayKey: String, score: Double) = withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
         moodStore.setMood(dayKey, score)
     }
 
     override suspend fun applyPhoneAlarm(command: ConciergeCommand.SetPhoneAlarm): ConciergePhoneAlarmWriteResult =
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
             // Strictly Phone Smart Alarm — NEVER modifies NoopPrefs.KEY_STRAP_SETTING_WRITES.
             val alarmStore = SmartAlarmStore.from(context)
             command.targetMinutes?.let { alarmStore.targetMinutes = it }
             command.windowMinutes?.let { alarmStore.windowMinutes = it }
             command.weekdays?.let { alarmStore.weekdays = it }
             alarmStore.enabled = command.enabled
+            // The user confirmed this card, so the strap follows it as it follows the switch in the planner.
+            (context.applicationContext as? com.noop.NoopApplication)?.ble?.phoneAlarmTapped()
             if (!command.enabled) {
                 SmartAlarmScheduler.cancel(context, alarmStore)
                 ConciergePhoneAlarmWriteResult(
@@ -562,7 +534,7 @@ class AndroidConciergeCommitSink(
                 val canExact = SmartAlarmScheduler.canScheduleExact(context)
                 val armed = if (canExact) SmartAlarmScheduler.arm(context, alarmStore) != null else false
                 val target = alarmStore.targetMinutes
-                val label = String.format(java.util.Locale.US, "%02d:%02d", target / 60, target % 60)
+                val label = com.noop.domain.GooseClockText.of(target / 60, target % 60)
                 ConciergePhoneAlarmWriteResult(
                     applied = true,
                     exactAlarmPermissionRequired = !canExact || !armed,
@@ -576,7 +548,7 @@ class AndroidConciergeCommitSink(
         }
 
     override suspend fun applyRestMode(command: ConciergeCommand.SetRestMode): Boolean =
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
             syncRestModeWindow(
                 enabled = command.enabled,
                 durationDays = command.durationDays,
@@ -584,7 +556,7 @@ class AndroidConciergeCommitSink(
         }
 
     override suspend fun applyTravelMode(command: ConciergeCommand.SetTravelMode): Boolean =
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
             val nowMs = clock()
             if (command.freezeBaseline) {
                 val restOk = syncRestModeWindow(enabled = command.enabled, durationDays = null)
@@ -596,7 +568,7 @@ class AndroidConciergeCommitSink(
                     NoopPrefs.TravelModeState(
                         activatedAtEpochMs = nowMs,
                         expiresAtEpochMs = null,
-                        originZoneId = ZoneId.systemDefault().id,
+                        originZoneId = com.noop.domain.GooseSessionClocks.current().zone.id,
                     ),
                 )
             } else {
@@ -605,7 +577,7 @@ class AndroidConciergeCommitSink(
             true
         }
 
-    override suspend fun removeQueuedPhoto(jobId: String) = withContext(Dispatchers.IO) {
+    override suspend fun removeQueuedPhoto(jobId: String) = withContext(Dispatchers.IO + com.noop.domain.GooseSessionClocks.element()) {
         ConciergeCaptureQueue.forContext(context, clock).remove(jobId)
         Unit
     }
@@ -623,7 +595,7 @@ class AndroidConciergeCommitSink(
         } else {
             null
         }
-        val zone = ZoneId.systemDefault()
+        val zone = com.noop.domain.GooseSessionClocks.current().zone
 
         return CoreReaderState.withReaderScope { snapshot ->
             val owner = snapshot.scope.activeDeviceId

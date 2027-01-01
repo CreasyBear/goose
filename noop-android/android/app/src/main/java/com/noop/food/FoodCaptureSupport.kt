@@ -1,5 +1,8 @@
 package com.noop.food
 
+import com.noop.biohack.format.deletedMealJournalShut
+import com.noop.biohack.format.notUndone
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -9,6 +12,7 @@ import android.net.Uri
 import android.util.Base64
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.lifecycle.Lifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -18,6 +22,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.noop.ingest.FoodHealthConnect
 import com.noop.prefs.NoopPrefs
+import com.noop.sample.inSample
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -33,12 +38,15 @@ import kotlin.math.roundToInt
  *
  * Strictly defaults [mode] to [NONE] (100% offline BLS catalog) and [unknownBarcodesOnline]
  * to `false` so fresh installs make zero outbound network calls (`0 0 0 0`).
+ *
+ * These two are the only questions that lead to a lookup online. In the sample both answer "local only", whatever is
+ * stored, so every caller stays on the phone.
  */
 class FoodDataPrefs(context: Context) {
     private val prefs = NoopPrefs.of(context)
 
     var mode: String
-        get() = prefs.getString(KEY_MODE, NONE) ?: NONE
+        get() = if (inSample()) NONE else prefs.getString(KEY_MODE, NONE) ?: NONE
         set(value) {
             prefs.edit().putString(KEY_MODE, value).apply()
         }
@@ -46,14 +54,67 @@ class FoodDataPrefs(context: Context) {
     var countries: List<String>
         get() = (prefs.getString(KEY_COUNTRIES, "") ?: "")
             .split(',')
-            .filter { it.isNotBlank() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
             .ifEmpty { listOf(countryTag(Locale.getDefault().country) ?: "germany") }
         set(value) {
-            prefs.edit().putString(KEY_COUNTRIES, value.sorted().joinToString(",")).apply()
+            val ordered = value.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            prefs.edit().putString(KEY_COUNTRIES, ordered.joinToString(",")).apply()
         }
 
+    var consent: Boolean
+        get() = !inSample() && prefs.getBoolean(KEY_CONSENT, false)
+        set(value) {
+            val editor = prefs.edit().putBoolean(KEY_CONSENT, value)
+            if (!value) {
+                editor.putString(KEY_MODE, NONE)
+                    .putBoolean(KEY_UNKNOWN_BARCODES_ONLINE, false)
+                    .putBoolean(KEY_ESTIMATE_MISSING, false)
+            }
+            editor.apply()
+        }
+
+    fun revokeOnlineConsent() {
+        consent = false
+    }
+
+    fun toFoodSettingsProjection(
+        generation: Long,
+        sourceRevision: Long,
+        dayISO: String,
+        zoneID: String,
+        packCounts: List<Int> = emptyList(),
+        metric: Boolean = true,
+        hcWriteGranted: Boolean = true,
+    ): com.noop.readmodel.FoodSettingsProjection {
+        val sample = inSample()
+        val missing = buildList {
+            if (sample) add("sample_read_only")
+            if (!hcWriteGranted && writeHealth) add("health_connect_permission_missing")
+            if (!scoreEnabled) add("score_disabled")
+        }
+        val activeConsent = !sample && (consent || mode == ONLINE || unknownBarcodesOnline)
+        return com.noop.readmodel.FoodSettingsProjection(
+            generation = generation,
+            sourceRevision = sourceRevision,
+            dayISO = dayISO,
+            zoneID = zoneID,
+            source = if (sample) "sample" else "host_prefs",
+            missingReasons = missing,
+            consent = activeConsent,
+            metric = metric,
+            revision = sourceRevision,
+            packCounts = packCounts,
+            countries = countries,
+            pinnedNutrients = pinnedNutrients,
+            online = !sample && activeConsent && (mode == ONLINE || unknownBarcodesOnline),
+            estimates = !sample && estimateMissing,
+            writeBack = !sample && writeHealth && hcWriteGranted,
+        )
+    }
+
     var unknownBarcodesOnline: Boolean
-        get() = prefs.getBoolean(KEY_UNKNOWN_BARCODES_ONLINE, false)
+        get() = !inSample() && prefs.getBoolean(KEY_UNKNOWN_BARCODES_ONLINE, false)
         set(value) {
             prefs.edit().putBoolean(KEY_UNKNOWN_BARCODES_ONLINE, value).apply()
         }
@@ -108,6 +169,7 @@ class FoodDataPrefs(context: Context) {
         const val PACKS = "packs"
 
         const val KEY_MODE = "food.productData.mode"
+        const val KEY_CONSENT = "food.productData.consent"
         const val KEY_COUNTRIES = "food.productData.countries"
         const val KEY_UNKNOWN_BARCODES_ONLINE = "food.productData.unknownBarcodesOnline"
         const val KEY_ESTIMATE_MISSING = "food.estimateMissing"
@@ -685,4 +747,318 @@ object FoodVoiceParser {
 
     private fun parsePositiveNumber(raw: String): Double? =
         raw.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+}
+
+// =============================================================================
+// Host Non-UI Food Recovery, Removal, and Staged Commit Preparation (`DC-P3FBW-082`,
+// `DC-P3FBW-092`, `DC-P3FBW-093`, `DC-P3FBW-534`, `DC-P3FBW-535`, `w5-cross-lane-contracts.md` §1.3)
+// =============================================================================
+
+internal class FoodRemovalRefused(cause: Exception) :
+    com.noop.biohack.SaidRefusal("Nothing was deleted. Your meal and notes are still saved.", cause)
+
+internal object FoodEditRecoveryCore {
+    private val writes = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun <T> writing(block: suspend () -> T): T = writes.lockAndRun(block)
+
+    private suspend fun <T> kotlinx.coroutines.sync.Mutex.lockAndRun(block: suspend () -> T): T {
+        lock()
+        return try {
+            block()
+        } finally {
+            unlock()
+        }
+    }
+
+    fun toEditView(edit: com.noop.data.JournalFoodEdit): com.noop.readmodel.JournalFoodEditView =
+        com.noop.readmodel.JournalFoodEditView(
+            updated = toEntryView(edit.updated),
+            previous = toEntryView(edit.previous),
+            updatedVersion = edit.updatedVersion,
+            previousVersion = edit.previousVersion,
+        )
+
+    fun toEntryView(entry: com.noop.data.JournalFoodEntry): com.noop.readmodel.CoreFoodEntryView =
+        com.noop.readmodel.CoreFoodEntryView(
+            id = entry.id,
+            loggedAt = entry.loggedAt,
+            day = entry.day,
+            meal = entry.meal,
+            foodId = entry.foodId,
+            name = entry.name,
+            brand = entry.brand,
+            grams = entry.grams,
+            portionLabel = entry.portionLabel,
+            totals = entry.totals,
+            per100g = entry.per100g,
+            origin = entry.origin,
+            healthId = entry.healthId,
+        )
+
+    fun offer(
+        edit: com.noop.readmodel.JournalFoodEditView,
+        store: com.noop.biohack.BiohackStore,
+        food: com.noop.ui.biohack.IntakeFoodBackend,
+        at: Long,
+        io: kotlinx.coroutines.CoroutineDispatcher,
+    ): com.noop.ui.biohack.UndoableCommitReceipt {
+        val id = "food_edit_${java.util.UUID.randomUUID()}"
+        val row = org.json.JSONObject()
+            .put("kind", com.noop.ui.biohack.IntakeRecoveryKind.FoodEdit.wire)
+            .put("source", edit.updated.id)
+            .put("at", at)
+            .put("day", edit.updated.day)
+            .put("previousDay", edit.previous.day)
+            .put("name", edit.updated.name)
+            .put("expected", edit.updatedVersion)
+            .put("previous", edit.previousVersion)
+            .put("undoing", false)
+        val prior = store.recoveries().filter { (key, data) ->
+            key.startsWith("food_edit_") && org.json.JSONObject(data).optString("source") == edit.updated.id
+        }
+        store.saveRecovery(id, row.toString())
+        prior.keys.forEach(store::deleteRecovery)
+        return receipt(id, row, store, food, io)
+    }
+
+    fun settleLegacyUndos(store: com.noop.biohack.BiohackStore, days: Set<String>) {
+        for ((id, payload) in store.recoveries()) {
+            if (!id.startsWith("food_edit_")) continue
+            val row = org.json.JSONObject(payload)
+            if (row.has("source") || !row.getBoolean("undoing")) continue
+            if (row.getString("day") in days && row.getString("previousDay") in days) settleUndo(id, row, store)
+        }
+    }
+
+    private fun settleUndo(id: String, row: org.json.JSONObject, store: com.noop.biohack.BiohackStore): Boolean {
+        if (row.optBoolean("reverted")) {
+            store.deleteRecovery(id)
+            return true
+        }
+        if (!row.has("reverted")) store.saveRecovery(id, row.put("reverted", false).toString())
+        return false
+    }
+
+    fun reopen(
+        id: String,
+        store: com.noop.biohack.BiohackStore,
+        food: com.noop.ui.biohack.IntakeFoodBackend,
+        now: Long,
+        io: kotlinx.coroutines.CoroutineDispatcher,
+    ): com.noop.ui.biohack.UndoableCommitReceipt? {
+        if (!writes.tryLock()) return null
+        try {
+            val row = store.recoveries()[id]?.let { org.json.JSONObject(it) } ?: return null
+            val offer = receipt(id, row, store, food, io)
+            if (!row.getBoolean("undoing")) {
+                if (offer.isUndoWindowOpen(now)) return offer
+                store.deleteRecovery(id)
+                return null
+            }
+            return offer.takeUnless { settleUndo(id, row, store) }
+        } finally {
+            writes.unlock()
+        }
+    }
+
+    fun receipt(
+        id: String,
+        row: org.json.JSONObject,
+        store: com.noop.biohack.BiohackStore,
+        food: com.noop.ui.biohack.IntakeFoodBackend,
+        io: kotlinx.coroutines.CoroutineDispatcher,
+    ): com.noop.ui.biohack.UndoableCommitReceipt {
+        val receipt = com.noop.ui.biohack.UndoableCommitReceipt(
+            id,
+            row.getString("day"),
+            row.getLong("at"),
+            summaryLabel = "Updated ${row.getString("name")}",
+            insertedDoseIds = emptyList(),
+            insertedFoodIds = emptyList(),
+        )
+        if (row.getBoolean("undoing")) receipt.recoveryMessage = "Undo is incomplete. Retry to restore the meal."
+        receipt.releaseExpiredOffer = {
+            kotlinx.coroutines.withContext(io) {
+                writes.lockAndRun {
+                    val current = store.recoveries()[id]?.let { org.json.JSONObject(it) }
+                    if (current != null && !current.getBoolean("undoing")) store.deleteRecovery(id)
+                }
+            }
+        }
+        receipt.boundRollback = { now, enforce ->
+            kotlinx.coroutines.withContext(io) {
+                writes.lockAndRun {
+                    val saved = store.recoveries()[id]?.let { org.json.JSONObject(it) }
+                        ?: return@lockAndRun com.noop.ui.biohack.IntakeUndoResult.AlreadyUndone
+                    val recovering = saved.getBoolean("undoing")
+                    if (!recovering && enforce && !receipt.isUndoWindowOpen(now)) {
+                        store.deleteRecovery(id)
+                        return@lockAndRun com.noop.ui.biohack.IntakeUndoResult.WindowExpired
+                    }
+                    if (!saved.optBoolean("reverted")) {
+                        saved.remove("reverted")
+                        store.saveRecovery(id, saved.put("undoing", true).toString())
+                        val result = try {
+                            food.revertEdit(saved.getString("expected"), saved.getString("previous"), recovering)
+                        } catch (newer: com.noop.readmodel.JournalFoodSupersededEditView) {
+                            store.deleteRecovery(id)
+                            return@lockAndRun com.noop.ui.biohack.IntakeUndoResult.Failed(newer.message ?: "The meal has a newer change. It was kept.")
+                        } catch (newerCore: com.noop.core.CoreFood.SupersededEdit) {
+                            store.deleteRecovery(id)
+                            return@lockAndRun com.noop.ui.biohack.IntakeUndoResult.Failed(newerCore.message ?: "The meal has a newer change. It was kept.")
+                        }
+                        if (result == null) {
+                            store.saveRecovery(id, saved.put("reverted", false).toString())
+                            return@lockAndRun com.noop.ui.biohack.IntakeUndoResult.Failed("Undo could not restore the meal. Your edit is still saved.")
+                        }
+                        store.saveRecovery(id, saved.put("reverted", true).toString())
+                        if (result.changed) food.onEntryReplaced(result.replaced, result.restored)
+                    }
+                    store.deleteRecovery(id)
+                    com.noop.ui.biohack.IntakeUndoResult.Undone(0, 1, 0)
+                }
+            }
+        }
+        return receipt
+    }
+}
+
+internal suspend fun removeMeals(
+    entries: List<com.noop.data.JournalFoodEntry>,
+    day: String,
+    store: com.noop.biohack.BiohackStore,
+    food: com.noop.ui.biohack.RecoverableIntakeFoodBackend,
+    zone: java.time.ZoneId,
+    summary: String?,
+    nowMs: Long?,
+    io: kotlinx.coroutines.CoroutineDispatcher,
+): com.noop.ui.biohack.UndoableCommitReceipt {
+    require(entries.isNotEmpty())
+    val ids = entries.map { it.id }.distinct()
+    val rows = org.json.JSONArray(food.snapshotEntries(ids))
+    val saved = (0 until rows.length()).map { rows.getJSONObject(it).getString("id") }
+    check(saved.toSet() == ids.toSet()) { "The food has changed. Reopen the meal." }
+    val deleted = food.deleteEntries(ids)
+    if (deleted.entries.isEmpty()) throw FoodRemovalRefused(IllegalStateException("The meal is still saved."))
+    com.noop.core.runCatchingCancellable { food.onEntriesDeleted(deleted.entries) }
+        .onFailure { android.util.Log.w("MealRemoval", "Health Connect removal failed", it) }
+    deleted.removal?.let { return mealRemovalReceipt(it, day, store, food, zone, io) }
+
+    val at = nowMs ?: com.noop.domain.GooseSessionClocks.current().nowMs()
+    fun offer(label: String) = com.noop.ui.biohack.UndoableCommitReceipt(
+        "food_removed_${java.util.UUID.randomUUID()}",
+        day,
+        at,
+        summaryLabel = label,
+        insertedDoseIds = emptyList(),
+        insertedFoodIds = emptyList(),
+    )
+    if (deleted.withDoses) {
+        val today = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+        return offer(
+            com.noop.biohack.format.GooseFormatter.deletedMealJournalShut(
+                com.noop.biohack.format.GooseFormatter.listed(entries.map { it.name }),
+                entries.minOf { it.loggedAt },
+                zone,
+                today,
+            ),
+        ).also { it.undoOffered = false }
+    }
+    val removed = rows.toString()
+    val receipt = offer(summary ?: if (entries.size == 1) "Removed ${entries.first().name}" else "Removed ${entries.size} food items")
+    receipt.boundRollback = { now, enforce ->
+        if (enforce && !receipt.isUndoWindowOpen(now)) {
+            com.noop.ui.biohack.IntakeUndoResult.WindowExpired
+        } else {
+            kotlinx.coroutines.withContext(io) {
+                val back = food.restoreEntries(removed)
+                food.onEntriesWritten(back)
+                com.noop.ui.biohack.IntakeUndoResult.Undone(0, back.size, 0)
+            }
+        }
+    }
+    return receipt
+}
+
+internal fun mealRemovalReceipt(
+    removal: com.noop.core.CoreBiohack.MealRemoval,
+    day: String,
+    store: com.noop.biohack.BiohackStore,
+    food: com.noop.ui.biohack.RecoverableIntakeFoodBackend,
+    zone: java.time.ZoneId,
+    io: kotlinx.coroutines.CoroutineDispatcher,
+): com.noop.ui.biohack.UndoableCommitReceipt {
+    val receipt = com.noop.ui.biohack.UndoableCommitReceipt(
+        removal.id,
+        day,
+        removal.madeAtMs,
+        summaryLabel = removal.sentence,
+        insertedDoseIds = emptyList(),
+        insertedFoodIds = emptyList(),
+        undoDeadlineUtcMs = removal.endsAtMs,
+    )
+    receipt.boundRollback = { now, _ ->
+        kotlinx.coroutines.withContext(io) {
+            val meals = store.recoveries()[removal.id]?.let { org.json.JSONObject(it).optJSONArray("food") }
+            when (val answer = store.undo(removal.id, now)) {
+                com.noop.biohack.UndoAnswer.Done -> {
+                    val back = meals?.let { food.restoreEntries(it.toString()) }.orEmpty()
+                    if (back.isNotEmpty()) food.onEntriesWritten(back)
+                    com.noop.ui.biohack.IntakeUndoResult.Undone(0, back.size, 0)
+                }
+                com.noop.biohack.UndoAnswer.TooLate -> com.noop.ui.biohack.IntakeUndoResult.WindowExpired
+                com.noop.biohack.UndoAnswer.NotFound -> com.noop.ui.biohack.IntakeUndoResult.AlreadyUndone
+                is com.noop.biohack.UndoAnswer.ChangedSince -> com.noop.ui.biohack.IntakeUndoResult.Failed(
+                    com.noop.biohack.format.GooseFormatter.notUndone(answer.name, answer.atMs / 1_000, zone),
+                )
+            }
+        }
+    }
+    return receipt
+}
+
+internal fun prepareStagedItemsForCommit(
+    items: List<com.noop.ui.biohack.StagedIntakeItem>,
+    estimateMissing: Boolean,
+    coachEnabled: Boolean,
+    saveOwnOnline: (com.noop.data.JournalFoodItem) -> com.noop.data.JournalFoodItem?,
+    enrichItem: (com.noop.data.JournalFoodItem) -> com.noop.data.JournalFoodItem?,
+): List<com.noop.ui.biohack.StagedIntakeItem> = items.map { st ->
+    if (st is com.noop.ui.biohack.StagedIntakeItem.Food && st.item?.source == "online") {
+        val savedOwn = saveOwnOnline(st.item)
+        if (savedOwn != null) st.copy(item = savedOwn) else st
+    } else if (st is com.noop.ui.biohack.StagedIntakeItem.Food && st.item != null && st.item.portionTotals == null && estimateMissing && coachEnabled) {
+        val enriched = enrichItem(st.item)
+        if (enriched != null) st.copy(item = enriched) else st
+    } else {
+        st
+    }
+}
+
+internal fun prepareStagedItemsForCommitOffMain(
+    context: Context,
+    items: List<com.noop.ui.biohack.StagedIntakeItem>,
+    prefs: FoodDataPrefs = FoodDataPrefs(context),
+    coachEnabled: Boolean = NoopPrefs.coachEnabled(context),
+): List<com.noop.ui.biohack.StagedIntakeItem> = prepareStagedItemsForCommit(
+    items = items,
+    estimateMissing = prefs.estimateMissing && prefs.consent,
+    coachEnabled = coachEnabled,
+    saveOwnOnline = { onlineItem -> com.noop.data.JournalStore.saveOwnFoodBlocking(onlineItem, "online") },
+    enrichItem = { rawItem -> com.noop.data.JournalStore.coachEnrichBlocking(listOf(rawItem))?.firstOrNull() },
+)
+
+internal fun stopVoiceInputOnLifecycleStop(
+    event: Lifecycle.Event,
+    isListening: Boolean,
+    stopVoice: () -> Unit,
+    clearListening: () -> Unit,
+): Boolean {
+    if (event == Lifecycle.Event.ON_STOP && isListening) {
+        stopVoice()
+        clearListening()
+        return true
+    }
+    return false
 }

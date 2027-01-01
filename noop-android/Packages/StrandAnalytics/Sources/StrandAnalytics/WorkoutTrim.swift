@@ -15,7 +15,7 @@ public enum WorkoutTrim {
     public struct Result: Equatable, Sendable, Encodable {
         public let start: Int
         public let end: Int
-        public let trimmed: Bool
+        package let trimmed: Bool
 
         public init(start: Int, end: Int, trimmed: Bool) {
             self.start = start
@@ -25,11 +25,11 @@ public enum WorkoutTrim {
     }
 
     /// Elevated threshold above resting HR (bpm): `bpm >= restingHR + 30`.
-    public static let elevatedAboveRestingBpm: Double = 30.0
+    static let elevatedAboveRestingBpm: Double = 30.0
     /// Maximum adjacent observation gap (seconds) inside qualified runs and trimmed margins.
-    public static let maxGapSeconds: Int = 10
+    static let maxGapSeconds: Int = 10
     /// Minimum duration `lastTs - firstTs` (seconds) for a qualified elevated run.
-    public static let minQualifiedRunSeconds: Int = 30
+    static let minQualifiedRunSeconds: Int = 30
 
     private struct Obs {
         let ts: Int
@@ -37,7 +37,7 @@ public enum WorkoutTrim {
         let valid: Bool
     }
 
-    public static func trim(
+    package static func trim(
         hr: [HRSample],
         window: Range<Int>,
         restingHR: Double,

@@ -470,11 +470,14 @@ def _gen_workouts(days: int, profile: str) -> Iterator[Tuple[Any, ...]]:
             )
 
 
-def _gen_hr(days: int, per_day: int, profile: str) -> Iterator[Tuple[Any, ...]]:
-    step = max(1, 86_400 // per_day)
+def _gen_hr(days: int, per_day: int, profile: str, dense_tail_days: int = 0) -> Iterator[Tuple[Any, ...]]:
     for d in range(days):
         base = day_epoch(d)
-        for j in range(per_day):
+        samples = 86_400 if d >= days - dense_tail_days else per_day
+        step = 86_400 // samples
+        for j in range(samples):
+            if samples == 86_400 and ((d == 0 and j == 1) or (d == days - 1 and j == 86_399)):
+                continue  # Explicit boundary rows below replace these samples.
             ts = base + j * step
             bpm = 55 + ((17 * d + 7 * j) % 90)
             yield ("my-whoop", ts, bpm, 0, "strap-clock-corrected", None)
@@ -747,7 +750,7 @@ def generate_fixture(
         raise ValueError("days must be >= 0")
     if profile not in ("single_owner", "multi_owner"):
         raise ValueError(f"Unsupported profile: {profile}")
-    if density not in DENSITY_PROFILES:
+    if density != "1hz" and density not in DENSITY_PROFILES:
         raise ValueError(f"Unsupported density: {density}")
 
     db_path = Path(db_path)
@@ -819,7 +822,7 @@ def generate_fixture(
                     [(day_key(d), "my-whoop", 1) for d in range(days)],
                 )
 
-        dens = DENSITY_PROFILES[density]
+        dens = DENSITY_PROFILES["full" if density == "1hz" else density]
         _insert_stream(
             conn,
             "INSERT INTO dailyMetric(deviceId, day, totalSleepMin, efficiency, deepMin, remMin, "
@@ -851,7 +854,7 @@ def generate_fixture(
         _insert_stream(
             conn,
             "INSERT OR IGNORE INTO hrSample(deviceId, ts, bpm, synced, ts_source, recv_ms) VALUES (?,?,?,?,?,?)",
-            _gen_hr(days, dens["hr_per_day"], profile),
+            _gen_hr(days, dens["hr_per_day"], profile, dense_tail_days=90 if density == "1hz" else 0),
         )
         _insert_stream(
             conn,
@@ -958,7 +961,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest", help="Optional path for fixture_manifest.json")
     parser.add_argument("--days", type=int, default=1000, help="History span D (e.g. 1000 or 3650)")
     parser.add_argument("--profile", choices=("single_owner", "multi_owner"), default="multi_owner")
-    parser.add_argument("--density", choices=("full", "compact"), default="full")
+    parser.add_argument("--density", choices=("full", "compact", "1hz"), default="full",
+                        help="1hz fills the most recent 90 days at one HR sample per second")
     parser.add_argument("--analyze", action="store_true", help="Run deterministic ANALYZE before checkpoint")
     args = parser.parse_args(argv)
 

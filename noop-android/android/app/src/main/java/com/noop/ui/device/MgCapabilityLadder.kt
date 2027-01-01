@@ -1,17 +1,10 @@
 package com.noop.ui.device
 
+import com.noop.domain.GooseSessionClocks
+
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -24,32 +17,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.ble.PuffinExperiment
+import com.noop.core.runCatchingCancellable
 import com.noop.data.mg.ReconSummary
 import com.noop.mgcore.CapturePhase
 import com.noop.mgcore.ConfigRead
 import com.noop.mgcore.MgCapabilityLadder
 import com.noop.ui.AppViewModel
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseCoreActionPill
+import com.noop.ui.designsystem.GooseCoreNavRow
+import com.noop.ui.designsystem.GooseCoreStatRow
+import com.noop.ui.designsystem.GooseCoreStatusRow
 import com.noop.ui.designsystem.GooseDateFormats
-import com.noop.ui.designsystem.GooseGhostButton
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GooseKeyValueRow
-import com.noop.ui.designsystem.GooseModalSheet
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.designsystem.GooseSectionLabel
+import com.noop.ui.designsystem.GooseModalDrawer
 import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStatCell
-import com.noop.ui.designsystem.GooseStatStrip
-import com.noop.ui.designsystem.GooseStatusStrip
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.rememberGooseDateFormats
 import com.noop.ui.strain.matches
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
 
 internal data class ReconConfigGroups(
     val deviceConfig: List<ConfigRead>,
@@ -88,8 +86,8 @@ internal fun extractSnapshotShaPrefix(snapshot: String?): String? {
 
 internal fun formatReconCapturedAt(
     capturedAtMs: Long?,
-    zone: ZoneId = ZoneId.systemDefault(),
-    dates: GooseDateFormats = GooseDateFormats(is24Hour = true),
+    zone: ZoneId = GooseSessionClocks.current().zone,
+    dates: GooseDateFormats = GooseDateFormats(),
 ): String {
     if (capturedAtMs == null || capturedAtMs <= 0L) return "—"
     return dates.dayTime(Instant.ofEpochMilli(capturedAtMs), zone)
@@ -217,6 +215,15 @@ internal fun GooseMgCapabilityLadder(
     vm: AppViewModel,
     engineeringLabels: Boolean = false,
 ) {
+    if (ecgInSample()) {
+        GooseCoreStatusRow(title = "Strap controls unavailable in Sample", detail = "Connect your own strap outside Sample.")
+        return
+    }
+    var ecgOpen by remember { mutableStateOf(false) }
+    if (ecgOpen) {
+        GooseEcgCaptureSheet(vm.ble) { ecgOpen = false }
+        return
+    }
     val truth by vm.strapOperationalTruth.collectAsStateWithLifecycle()
     val tokens = GooseTheme.tokens
     val ble = vm.ble
@@ -241,13 +248,20 @@ internal fun GooseMgCapabilityLadder(
         onDispose { sp.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val ecgConsent = remember(puffinPrefs, puffinRev) { puffinPrefs.ecgEnabled }
-    var reconOpen by remember { mutableStateOf(false) }
-    var ecgOpen by remember { mutableStateOf(false) }
+    var reconOpen by remember(device) { mutableStateOf(false) }
     val imu by ble.imuSession.state.collectAsStateWithLifecycle()
-    var imuOpen by remember { mutableStateOf(false) }
+    var imuOpen by remember(device) { mutableStateOf(false) }
     var summary by remember(device) { mutableStateOf(ReconSummary(null, null)) }
-    LaunchedEffect(device, changes) { summary = ble.claspEcg.index.summary(device) }
-    val mgBonded = encryptedBond && variant.isMG
+    LaunchedEffect(device, changes) {
+        while (true) {
+            val read = runCatchingCancellable { ble.claspEcg.index.summary(device) }
+            read.getOrNull()?.let { summary = it }
+            if (read.isSuccess) break
+            delay(LEDGER_RETRY_MS)
+        }
+    }
+    val session = rememberDiagnosticsSession(ble)
+    val mgBonded = encryptedBond && variant.isMG && session.read().secure
     val rows = remember(summary.snapshot, ecgConsent, mgBonded, lifecycle.mayBeRunning, imu.active, imu.pending) {
         MgCapabilityLadder.rows(
             snapshot = summary.snapshot,
@@ -263,14 +277,19 @@ internal fun GooseMgCapabilityLadder(
     val ecgGate by ble.ecgRawDataGate.collectAsStateWithLifecycle()
     val ecgUnsupported = ecgAckUnsupported(ecgGate)
 
-    GooseSection(title = "MG capabilities", trailingDoor = if (mgBonded) truth.badge else "Needs a bonded MG strap") {
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            CoreText("Strap features", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.weight(1f))
+            (if (mgBonded) truth.badge else "Securely pair a compatible strap")?.takeIf { it.isNotBlank() }?.let { t ->
+                CoreText(t, role = GooseType.Caption, color = GooseTheme.colors.coreMeta)
+            }
+        }
         rows.forEachIndexed { i, row ->
             val stageState = resolveLadderStageState(
                 stageIndex = i, reconState = reconState, ecgRunning = ecgActive, ecgStopPending = ecgStopPending,
                 imuActive = imu.active, imuPending = imu.pending, ecgUnsupported = ecgUnsupported,
             )
             val unsupported = stageState == LadderStageState.UNSUPPORTED
-            val warn = stageState == LadderStageState.STOP_PENDING || stageState == LadderStageState.PARTIAL
             val needsStopReturn = (i == 2 && (imu.active || imu.pending)) || (i == 1 && lifecycle.mayBeRunning)
             // Unsupported is read-only: a 119/121 refusal does not prove the strap cannot run a capture.
             val enabled = i == 0 || i == 2 || row.canStart || (i == 1 && row.canReturn)
@@ -282,21 +301,20 @@ internal fun GooseMgCapabilityLadder(
                 needsStopReturn = needsStopReturn,
                 engineeringLabels = engineeringLabels,
             )
-            if (i > 0) GooseHairlineDivider()
-            GooseRecordRow(
+            GooseCoreNavRow(
                 title = presentation.title,
                 subtitle = listOfNotNull(
                     if (unsupported) "Unsupported by this strap" else presentation.verdict,
                     summary.pagesPerHour?.takeIf { i == 0 }?.let { "${it.ecgNumber()} pages/hr" },
                 ).joinToString(" · "),
-                subtitleMaxLines = 3,
-                subtitleColor = tokens.signalWarning.takeIf { warn },
                 leadingDotColor = when (stageState) {
                     LadderStageState.ACTIVE, LadderStageState.VERIFIED -> tokens.signalLabActive
                     LadderStageState.STOP_PENDING, LadderStageState.PARTIAL -> tokens.signalWarning
                     LadderStageState.IDLE, LadderStageState.UNSUPPORTED -> tokens.contentTertiary
                 },
-                trailingText = presentation.trailingText,
+                valueText = presentation.trailingText,
+                chevron = presentation.trailingText == null && enabled,
+                enabled = enabled,
                 onClick = if (!enabled) null else ({
                     when (i) {
                         0 -> reconOpen = true
@@ -306,17 +324,17 @@ internal fun GooseMgCapabilityLadder(
                 }),
             )
         }
-    }
+    }}
 
     if (reconOpen) {
-        PassiveReconDetails(summary = summary, status = status, canRunRecon = mgBonded, onRunRecon = { ble.mgRecon.start() }, onDismiss = { reconOpen = false })
+        PassiveReconDetails(summary = summary, status = status, canRunRecon = mgBonded, onRunRecon = {
+            if (session.device == device && session.read().secure && ble.whoop5VariantFlow.value.isMG) ble.mgRecon.start()
+        }, onDismiss = { reconOpen = false })
     }
-    if (imuOpen) GooseImuSessionScreen(ble) { imuOpen = false }
-    if (ecgOpen) GooseEcgCaptureSheet(ble) { ecgOpen = false }
+    if (imuOpen) MotionRoute(ble) { imuOpen = false }
 }
 
 /** The passive read-back: the last snapshot's fingerprint, when it was read, and every config value and flag in it. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PassiveReconDetails(
     summary: ReconSummary,
@@ -325,15 +343,13 @@ private fun PassiveReconDetails(
     onRunRecon: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
+    val colors = GooseTheme.colors
     val grouped = remember(summary.rows) { groupReconRows(summary.rows) }
     val shaPrefix = remember(summary.snapshot) { extractSnapshotShaPrefix(summary.snapshot) }
     val dates = rememberGooseDateFormats()
     val reconState = remember(summary) { classifyReconSummary(summary) }
     val running = isReconActivelyRunning(status)
-    GooseModalSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    GooseModalDrawer(
         title = "Passive read-back",
         subtitle = when {
             running -> "Reading"
@@ -342,42 +358,50 @@ private fun PassiveReconDetails(
             reconState == ReconSnapshotState.VERIFIED -> "Verified snapshot"
             else -> "No snapshot yet"
         },
-    ) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S12),
-            verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
-        ) {
-            GooseStatStrip(
-                cells = listOf(
-                    GooseStatCell("SHA-256", shaPrefix ?: "—"),
-                    GooseStatCell("Captured", formatReconCapturedAt(summary.capturedAtMs, dates = dates)),
-                    GooseStatCell("Fill rate", summary.pagesPerHour?.let { "${it.ecgNumber()} pg/hr" } ?: "—"),
-                ),
+        onDismiss = onDismiss,
+        footer = {
+            GooseCoreActionPill(
+                label = if (running) "Reading…" else "Run passive read-back",
+                solid = true,
+                enabled = canRunRecon,
+                onClick = onRunRecon,
             )
-            summary.snapshot?.let { Text(it, style = GooseType.Caption.copy(color = tokens.contentTertiary)) }
-            if (summary.rows.isEmpty()) {
-                GooseStatusStrip(
-                    title = "No read-back snapshot yet",
-                    detail = if (canRunRecon) "Run a read-back to read device config and feature flags" else "Requires a bonded WHOOP MG strap",
-                    detailMaxLines = 2,
-                )
-            } else {
-                if (grouped.deviceConfig.isNotEmpty()) {
-                    GooseSectionLabel(title = "Device config · op 121", trailing = "${grouped.deviceConfig.size}")
-                    grouped.deviceConfig.forEach { GooseKeyValueRow(key = it.key, value = it.value) }
-                }
-                if (grouped.featureFlags.isNotEmpty()) {
-                    GooseSectionLabel(title = "Feature flags · op 116 / 118 / 128", trailing = "${grouped.featureFlags.size}")
-                    grouped.featureFlags.forEach { GooseKeyValueRow(key = "Op ${it.opcode} · ${it.key}", value = it.value) }
-                }
-                if (grouped.deviceConfig.isEmpty() && grouped.featureFlags.isEmpty() && grouped.other.isNotEmpty()) {
-                    GooseSectionLabel(title = "Enumeration headers", trailing = "${grouped.other.size}")
-                    grouped.other.forEach { GooseKeyValueRow(key = "Op ${it.opcode} · ${it.key}", value = it.value) }
-                }
+        },
+    ) {
+        GooseCoreStatRow(
+            cells = listOf(
+                "SHA-256" to (shaPrefix ?: "—"),
+                "Captured" to formatReconCapturedAt(summary.capturedAtMs, dates = dates),
+                "Fill rate" to (summary.pagesPerHour?.let { "${it.ecgNumber()} pg/hr" } ?: "—"),
+            ),
+        )
+        summary.snapshot?.let { CoreText(it, size = 12, color = colors.contentTertiary) }
+        if (summary.rows.isEmpty()) {
+            GooseCoreStatusRow(
+                title = "No read-back snapshot yet",
+                detail = if (canRunRecon) "Run a read-back to read device config and feature flags" else "Needs a compatible, securely paired strap",
+            )
+        } else {
+            if (grouped.deviceConfig.isNotEmpty()) {
+                CoreText("Device config · op 121 (${grouped.deviceConfig.size})", size = 13, color = colors.contentSecondary)
+                grouped.deviceConfig.forEach { GooseCoreNavRow(title = it.key, valueText = it.value) }
             }
-            GoosePrimaryButton(text = if (running) "Reading…" else "Run passive read-back", onClick = onRunRecon, enabled = canRunRecon, modifier = Modifier.fillMaxWidth())
-            GooseGhostButton(text = "Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
-            if (!canRunRecon) Text("A bonded WHOOP MG link is required to run a read-back.", style = GooseType.Caption.copy(color = tokens.contentTertiary))
+            if (grouped.featureFlags.isNotEmpty()) {
+                CoreText("Feature flags · op 116 / 118 / 128 (${grouped.featureFlags.size})", size = 13, color = colors.contentSecondary)
+                grouped.featureFlags.forEach { GooseCoreNavRow(title = "Op ${it.opcode} · ${it.key}", valueText = it.value) }
+            }
+            if (grouped.deviceConfig.isEmpty() && grouped.featureFlags.isEmpty() && grouped.other.isNotEmpty()) {
+                CoreText("Enumeration headers (${grouped.other.size})", size = 13, color = colors.contentSecondary)
+                grouped.other.forEach { GooseCoreNavRow(title = "Op ${it.opcode} · ${it.key}", valueText = it.value) }
+            }
+        }
+        if (!canRunRecon) {
+            CoreText(
+                "To run a read-back, connect a compatible strap that’s securely paired with this phone.",
+                size = 12,
+                color = colors.contentTertiary,
+                modifier = Modifier.padding(vertical = GooseSpacing.S4),
+            )
         }
     }
 }

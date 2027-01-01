@@ -61,12 +61,12 @@ import Foundation
 /// consistent with a device-flag block" having sent no data-generation command at all, and a second
 /// `SELECT_WRIST`-only run that came back `FAILURE` rendered "LIKELY blockedByDeviceFlags". Both
 /// manufactured evidence for hypothesis (e) of #891 out of runs that could not speak to it.
-public enum Whoop5EcgProbe {
+package enum Whoop5EcgProbe {
 
     /// The 5/MG COMMAND_RESPONSE result code, at frame[12] — the same offset `BodyLocationProbe` reads.
-    public static let resultCodeOffset = 12
+    package static let resultCodeOffset = 12
 
-    public enum CommandOutcome: Equatable, Sendable {
+    package enum CommandOutcome: Equatable, Sendable {
         case success
         case failure
         case pending
@@ -75,7 +75,7 @@ public enum Whoop5EcgProbe {
         /// No COMMAND_RESPONSE arrived inside the probe window.
         case noReply
 
-        public var token: String {
+        package var token: String {
             switch self {
             case .success: return "SUCCESS(1)"
             case .failure: return "FAILURE(0)"
@@ -88,7 +88,7 @@ public enum Whoop5EcgProbe {
     }
 
     /// Read the result code out of a 5/MG COMMAND_RESPONSE frame. nil when the frame is too short.
-    public static func outcome(frame: [UInt8]) -> CommandOutcome? {
+    package static func outcome(frame: [UInt8]) -> CommandOutcome? {
         guard frame.count > resultCodeOffset else { return nil }
         switch Int(frame[resultCodeOffset]) {
         case 0: return .failure
@@ -100,20 +100,20 @@ public enum Whoop5EcgProbe {
     }
 
     /// One command in the turn-on sequence and what came back.
-    public struct Step: Equatable, Sendable {
-        public let label: String
-        public let outcome: CommandOutcome
+    package struct Step: Equatable, Sendable {
+        package let label: String
+        package let outcome: CommandOutcome
         /// Whether this command, with the argument it was actually sent with, could have made the strap
         /// emit realtime ECG data — `Whoop5Ecg.requestsRealtimeData(cmd:arg:)`.
         ///
         /// Deliberately has NO default: every construction site must state it, because the verdicts that
         /// read silence as evidence turn on this flag and a silently-omitted `true` is exactly the bug
         /// this field exists to prevent.
-        public let requestsRealtimeData: Bool
+        package let requestsRealtimeData: Bool
         /// The reply frame as hex, when one arrived.
-        public let replyHex: String?
+        package let replyHex: String?
 
-        public init(label: String,
+        package init(label: String,
                     outcome: CommandOutcome,
                     requestsRealtimeData: Bool,
                     replyHex: String? = nil) {
@@ -124,14 +124,14 @@ public enum Whoop5EcgProbe {
         }
 
         /// How the report annotates the step, so a reader can see WHY the verdict is what it is.
-        public var roleNote: String {
+        package var roleNote: String {
             requestsRealtimeData ? "asks for realtime ECG data"
                                  : "cannot produce ECG data (configuration or OFF)"
         }
     }
 
     /// The gate verdict, kept separate from the report text so it is assertable in a test.
-    public enum Verdict: Equatable, Sendable {
+    package enum Verdict: Equatable, Sendable {
         /// Revision-17 Labrador records arrived. Stronger than it used to be: the old structural
         /// heuristic could match an unrelated packet, whereas `Whoop5Ecg.isLabradorR17Frame` requires
         /// both CRCs, `inner[0] == 43`, `inner[1] == 17` and a sample block that fits. Still called a
@@ -160,7 +160,7 @@ public enum Whoop5EcgProbe {
         /// A mixed or unmapped set of codes that none of the above describes.
         case inconclusive
 
-        public var headline: String {
+        package var headline: String {
             switch self {
             case .ecgCandidatesArrived(let packets):
                 return "\(packets) revision-17 ECG packet(s) decoded. The strap IS producing the filtered "
@@ -232,15 +232,15 @@ public enum Whoop5EcgProbe {
     /// What the window must not do is let an unset field be reported as a value, and that is a property
     /// of the reader rather than of the duration. An `0xffff` at the end of the grace is UNAVAILABLE: not
     /// zero, and not a reading that failed to complete.
-    public enum Window {
-        public static let selectOrStop = 30
-        public static let capture = 60
-        public static let terminalGrace = 10
+    package enum Window {
+        package static let selectOrStop = 30
+        package static let capture = 60
+        package static let terminalGrace = 10
     }
 
     /// Cap on the per-packet candidate lines one run records. Each line is rendered into both the report
     /// and the strap log, so a chatty stream must not grow either without bound.
-    public static let maxCandidateLines = 12
+    package static let maxCandidateLines = 12
 
     /// Slots a run keeps in reserve for TERMINAL frames once `maxCandidateLines` is spent.
     ///
@@ -249,7 +249,7 @@ public enum Whoop5EcgProbe {
     /// frame, which means the flat cap threw away the single frame carrying the answer and kept twelve
     /// that could not. A reserve rather than a bigger cap: the point is not more evidence, it is the RIGHT
     /// evidence, and the ceiling stays bounded at `maxCandidateLines + maxTerminalCandidateLines`.
-    public static let maxTerminalCandidateLines = 4
+    package static let maxTerminalCandidateLines = 4
 
     /// Whether a decoded frame's line is kept, given what the run has already recorded.
     ///
@@ -257,7 +257,7 @@ public enum Whoop5EcgProbe {
     /// one reserve slot, so a run can never record more than the ceiling either way.
     ///
     /// Kotlin twin: `Whoop5EcgProbe.retainsCandidate`.
-    public static func retainsCandidate(linesKept: Int,
+    package static func retainsCandidate(linesKept: Int,
                                         terminalLinesKept: Int,
                                         isTerminal: Bool) -> Bool {
         if linesKept < maxCandidateLines { return true }
@@ -272,7 +272,7 @@ public enum Whoop5EcgProbe {
     /// render.
     ///
     /// Kotlin twin: `Whoop5EcgProbe.terminalGraceSeconds`.
-    public static func terminalGraceSeconds(isTerminal: Bool, alreadyExtended: Bool) -> Int? {
+    package static func terminalGraceSeconds(isTerminal: Bool, alreadyExtended: Bool) -> Int? {
         guard isTerminal, !alreadyExtended else { return nil }
         return Window.terminalGrace
     }
@@ -293,7 +293,7 @@ public enum Whoop5EcgProbe {
     /// made when the run exercised the ECG data path. A `FAILURE` on a command that asks for no data is
     /// a refusal of that write; silence after a run that asked for no data is the expected outcome. Both
     /// get their own verdict rather than being folded into the block case — see the type doc.
-    public static func verdict(steps: [Step], ecgPacketsSeen: Int, windowSeconds: Int) -> Verdict {
+    package static func verdict(steps: [Step], ecgPacketsSeen: Int, windowSeconds: Int) -> Verdict {
         let failures = steps.filter { $0.outcome == .failure }
         if !failures.isEmpty {
             // A refusal is only evidence about the BLOCK question when what was refused asked for data.
@@ -324,7 +324,7 @@ public enum Whoop5EcgProbe {
     /// `candidateFrames` are the per-packet lines for frames `Whoop5Ecg.r17FromFrame` decoded — the
     /// sequence, progress and presence of each accepted record, which is what tells a clean run apart
     /// from one the electrodes kept dropping.
-    public static func report(steps: [Step],
+    package static func report(steps: [Step],
                               ecgPacketsSeen: Int,
                               candidateFrames: [String],
                               windowSeconds: Int) -> String {

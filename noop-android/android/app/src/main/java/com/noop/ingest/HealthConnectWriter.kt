@@ -13,19 +13,21 @@ import androidx.health.connect.client.records.ExerciseRoute
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
-import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
+import com.noop.core.CoreRead
+import com.noop.core.requireStore
+import com.noop.data.SleepSession
 import com.noop.data.DailyMetric
 import com.noop.data.MetricSeriesRow
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.units.Length
-import androidx.health.connect.client.units.Percentage
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
+import com.noop.domain.GooseSessionClocks
 import com.noop.location.RoutePoint
 import com.noop.location.RoutePointStore
 import com.noop.prefs.NoopPrefs
@@ -88,8 +90,8 @@ internal fun formatWritebackFailureDetail(concern: String, t: Throwable): String
 }
 
 /**
- * OPT-IN writeback: pushes NOOP's on-device computed nightly metrics (resting HR, HRV RMSSD, sleep
- * SpO2, respiratory rate) INTO Health Connect, so other apps can see what the strap measured.
+ * OPT-IN writeback: pushes NOOP's on-device computed nightly metrics (resting HR, HRV RMSSD,
+ * respiratory rate) INTO Health Connect. The strap does not supply calibrated blood oxygen.
  * Inverse of [HealthConnectImporter]; default OFF (NoopPrefs.hcWriteback), toggled in Data Sources.
  *
  * Two deliberate scope limits:
@@ -112,29 +114,34 @@ object HealthConnectWriter {
     internal const val RHR_MAX_BPM = 300
     internal const val HRV_MIN_MS = 1.0
     internal const val HRV_MAX_MS = 200.0
-    internal const val SPO2_MIN_PCT = 0.0
-    internal const val SPO2_MAX_PCT = 100.0
     internal const val RESP_MIN_BPM = 0.0
     internal const val RESP_MAX_BPM = 1000.0
     internal const val VO2MAX_MAX = 100.0
 
+    /** [metric] says which records go in one insert: those of one kind, so one permission decides over it. */
     internal data class PlannedRecord(
+        val metric: String,
         val entry: HealthExportLedger.Entry,
         val build: (revision: Long) -> Record,
     )
 
-    private val WRITE_RECORDS: List<KClass<out Record>> = listOf(
-        RestingHeartRateRecord::class,
-        HeartRateVariabilityRmssdRecord::class,
-        OxygenSaturationRecord::class,
-        RespiratoryRateRecord::class,
-        HeartRateRecord::class,
-        SleepSessionRecord::class,
+    private fun permissionsFor(vararg records: KClass<out Record>): Set<String> =
+        records.map { HealthPermission.getWritePermission(it) }.toSet()
+
+    /**
+     * What [write] and [writeExercise] need, by what it is about. **Every insert has records of one kind, so it needs one permission,
+     * and one that is not allowed costs only its own kind.** [HealthConnectSaves] tells from that what goes out.
+     */
+    internal val RECOVERY_PERMISSIONS: Set<String> = permissionsFor(
+        RestingHeartRateRecord::class, HeartRateVariabilityRmssdRecord::class, RespiratoryRateRecord::class, HeartRateRecord::class,
     )
+    internal val SLEEP_PERMISSIONS: Set<String> = permissionsFor(SleepSessionRecord::class)
+
+    /** A workout. Its distance goes after it and never without it, see [EXERCISE_PERMISSIONS]. */
+    internal val WORKOUT_PERMISSION: String = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
 
     /** The write-permission strings the UI must request before calling [write]. */
-    val PERMISSIONS: Set<String> =
-        WRITE_RECORDS.map { HealthPermission.getWritePermission(it) }.toSet()
+    val PERMISSIONS: Set<String> = RECOVERY_PERMISSIONS + SLEEP_PERMISSIONS
 
     /**
      * #1677: exports are serialized. Three callers can start one - the post-sync hook in WhoopBleClient
@@ -184,7 +191,7 @@ object HealthConnectWriter {
         if (!everything && backoff.deferred(nowMs)) {
             return WritebackResult(0, listOf(WritebackFailure.REMOTE_ERROR), deferredUntilMs = backoff.untilMs)
         }
-        if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
+        if (HealthConnectImporter.sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
 
         val dailyFullWrite = !everything && HealthExportLedger.fullWriteDue(NoopPrefs.hcFullWriteAtMs(context), nowMs)
         val forceAll = everything || dailyFullWrite
@@ -193,7 +200,7 @@ object HealthConnectWriter {
         // below are guarded, so a provider race or DB error can't throw PAST recordStatus and leave the
         // UI showing a stale "OK" while sharing is actually broken (#660). Cancellation still propagates.
         val (client, days) = runCatchingCancellable {
-            val c = HealthConnectClient.getOrCreate(context)
+            val c = HealthConnectImporter.client(context)
             val cutoff = LocalDate.now().minusDays(WINDOW_DAYS).toString()
             c to repo.days(repo.computedDeviceId(deviceId)).filter { it.day >= cutoff }
         }.getOrElse { t ->
@@ -220,14 +227,18 @@ object HealthConnectWriter {
         // night, from the same plan the sleep write exports. A day without a night keeps local noon. A failed read
         // only costs the in-night stamp.
         val nowSec = nowMs / 1000L
-        val vitalsAt: Map<String, Long> = runCatchingCancellable {
-            val sessions = repo.sleepSessionsMerged(deviceId, from = nowSec - WINDOW_DAYS * 86_400, to = nowSec)
-                .map { HealthExportPlan.SleepInput(it.startTs, it.effectiveStartTs, it.endTs, it.stagesJSON) }
-            val offsetSec = (java.util.TimeZone.getDefault().getOffset(nowSec * 1000) / 1000).toLong()
-            HealthExportPlan.vitalsInstantByDay(HealthExportPlan.sleepSessions(sessions, nowSec, offsetSec)) {
-                Instant.ofEpochSecond(it).atZone(zone).toLocalDate().toString()
-            }
-        }.getOrDefault(emptyMap())
+        val sleepPlan = runCatchingCancellable {
+            val floor = nowSec - WINDOW_DAYS * 86_400
+            val sessions = repo.sleepSessionsMerged(deviceId, from = floor, to = nowSec)
+            val nights = if (sessions.any { it.deviceId.endsWith("-noop") }) {
+                CoreRead.nightsResult(floor, nowSec).toBridgeResult().requireStore().orEmpty()
+            } else emptyList()
+            val offset = zone.rules.getOffset(Instant.ofEpochSecond(nowSec)).totalSeconds.toLong()
+            HealthExportPlan.sleepSessions(sleepInputs(sessions, nights), nowSec, offset)
+        }
+        val vitalsAt = HealthExportPlan.vitalsInstantByDay(sleepPlan.getOrDefault(emptyList())) {
+            Instant.ofEpochSecond(it).atZone(zone).toLocalDate().toString()
+        }
 
         val vitalCandidates = buildDailyVitalCandidates(days, vitalsAt, zone)
 
@@ -255,13 +266,14 @@ object HealthConnectWriter {
             kinds += kind
         }
 
-        if (vitalCandidates.isNotEmpty()) {
+        // One insert for each vital. Together, one that is not allowed would hold back the others.
+        for ((metric, candidates) in vitalCandidates.groupBy { it.metric }) {
             runCatchingCancellable {
-                val planned = HealthExportLedger.plan(vitalCandidates.map { it.entry }, versionFloorSec = version)
+                val planned = HealthExportLedger.plan(candidates.map { it.entry }, versionFloorSec = version)
                 if (planned == null) corePlanUsed = false
-                val byId = vitalCandidates.associateBy { it.entry.id }
+                val byId = candidates.associateBy { it.entry.id }
                 val selected = HealthExportLedger.selectForWrite(
-                    entries = vitalCandidates.map { it.entry },
+                    entries = candidates.map { it.entry },
                     planned = planned,
                     fallbackVersionSec = version,
                     forceAll = forceAll,
@@ -272,16 +284,14 @@ object HealthConnectWriter {
                     if (planned != null) HealthExportLedger.commit(selected.map { it.second })
                     inserted
                 }
-            }.fold({ total += it }, { noteFailure("vitals", it) })
+            }.fold({ total += it }, { noteFailure("vitals $metric", it) })
         }
         runCatchingCancellable { writeHeartRate(client, context, repo, deviceId, version) }
             .fold({ total += it }, { noteFailure("heartRate", it) })
         runCatchingCancellable {
-            writeSleep(client, context, repo, deviceId, forceAll = forceAll) { corePlanUsed = false }
+            writeSleep(client, context, sleepPlan.getOrThrow(), deviceId, nowSec, forceAll = forceAll) { corePlanUsed = false }
         }.fold({ total += it }, { noteFailure("sleep", it) })
-        // #1525: separate attempt on purpose. The daily records above go in ONE insertRecords call, so a
-        // missing permission there loses resting HR, HRV, SpO2 and respiratory rate together. On its own,
-        // an ungranted VO2 max permission costs only VO2 max and is categorized like any other failure.
+        // #1525: separate attempt on purpose, as each vital above: an ungranted VO2 max permission costs only VO2 max.
         runCatchingCancellable {
             writeVo2Max(client, repo, deviceId, version, forceAll = forceAll) { corePlanUsed = false }
         }.fold({ total += it }, { noteFailure("vo2max", it) })
@@ -302,7 +312,7 @@ object HealthConnectWriter {
     }
 
     /**
-     * Pure: build in-range daily vital candidates (`rhr`, `hrv`, `spo2`, `resp`) with stable
+     * Pure: build in-range daily vital candidates (`rhr`, `hrv`, `resp`) with stable
      * fingerprints. Metrics outside Health Connect SDK bounds are skipped individually so one bad
      * value never aborts valid siblings in the same batch (`RC-H4.1a`).
      */
@@ -325,6 +335,7 @@ object HealthConnectWriter {
                 if (bpm in RHR_MIN_BPM..RHR_MAX_BPM) {
                     val id = "noop-rhr-${d.day}"
                     out.add(PlannedRecord(
+                        metric = "rhr",
                         entry = HealthExportLedger.Entry(id, HealthExportLedger.rhrFingerprint(d.day, instantSec, bpm)),
                         build = { rev ->
                             RestingHeartRateRecord(
@@ -339,6 +350,7 @@ object HealthConnectWriter {
                 if (hrv.isFinite() && hrv in HRV_MIN_MS..HRV_MAX_MS) {
                     val id = "noop-hrv-${d.day}"
                     out.add(PlannedRecord(
+                        metric = "hrv",
                         entry = HealthExportLedger.Entry(id, HealthExportLedger.vitalFingerprint("hrv", d.day, instantSec, hrv)),
                         build = { rev ->
                             HeartRateVariabilityRmssdRecord(
@@ -349,24 +361,11 @@ object HealthConnectWriter {
                     ))
                 }
             }
-            d.spo2Pct?.let { spo2 ->
-                if (spo2.isFinite() && spo2 in SPO2_MIN_PCT..SPO2_MAX_PCT) {
-                    val id = "noop-spo2-${d.day}"
-                    out.add(PlannedRecord(
-                        entry = HealthExportLedger.Entry(id, HealthExportLedger.vitalFingerprint("spo2", d.day, instantSec, spo2)),
-                        build = { rev ->
-                            OxygenSaturationRecord(
-                                time = instant, zoneOffset = offset, percentage = Percentage(spo2),
-                                metadata = meta("spo2", d.day, rev),
-                            )
-                        },
-                    ))
-                }
-            }
             d.respRateBpm?.let { resp ->
                 if (resp.isFinite() && resp in RESP_MIN_BPM..RESP_MAX_BPM) {
                     val id = "noop-resp-${d.day}"
                     out.add(PlannedRecord(
+                        metric = "resp",
                         entry = HealthExportLedger.Entry(id, HealthExportLedger.vitalFingerprint("resp", d.day, instantSec, resp)),
                         build = { rev ->
                             RespiratoryRateRecord(
@@ -454,30 +453,51 @@ object HealthConnectWriter {
         return n
     }
 
+    /** A computed gap needs positive evidence of wake from the same core night and edited block.
+     * An unscored interval, missing projection or different strap must never create a wake stage.
+     * Imported sessions have no strap coverage to subtract, as in StoreReader.unreadParts. */
+    internal fun sleepInputs(
+        sessions: List<SleepSession>,
+        nights: List<CoreRead.Night>,
+    ): List<HealthExportPlan.SleepInput> = sessions.map { row ->
+        val onset = row.effectiveStartTs
+        val unread = if (!row.deviceId.endsWith("-noop")) emptyList() else {
+            val previous = sessions.asSequence().filter { it.effectiveStartTs < it.endTs && it.endTs <= onset }
+                .maxByOrNull { it.endTs }
+            fun CoreRead.Night.containsBlock(session: SleepSession) = actionBlocks.any {
+                it.detectedStartTs == session.startTs && it.startTs == session.effectiveStartTs && it.endTs == session.endTs
+            }
+            val night = nights.singleOrNull {
+                previous != null && previous.deviceId == row.deviceId && it.nightRef?.ownerId == row.deviceId &&
+                    it.containsBlock(previous) && it.containsBlock(row)
+            }
+            val measuredWake = night?.stages.orEmpty().filter { it.stage == "wake" || it.stage == "awake" }
+                .map { it.start until it.end }
+            HealthExportPlan.readParts((previous?.endTs ?: onset) until onset, measuredWake)
+        }
+        HealthExportPlan.SleepInput(row.startTs, onset, row.endTs, row.stagesJSON, unreadBefore = unread)
+    }
+
     /**
      * #528 — export finalized sleep sessions with the detailed stage timeline NOOP computed. Uses the
      * MERGED view (imported wins, on-device-computed gap-fills) so a
      * strap-only user's locally-computed nights (stored under the "-noop" computed id) are included.
      * #364 — fragments are grouped into BRIDGED NIGHTS (the same #561 bridge the daily totals score
-     * with), so a night split by a brief mid-night wake exports as ONE record whose gap is an AWAKE
-     * stage; the clientRecordId keys off the group's earliest fragment's immutable detected startTs,
+     * with), so a night split by a brief mid-night wake exports as ONE record with measured wake
+     * between blocks; the clientRecordId keys off the group's earliest fragment's immutable detected startTs,
      * and the absorbed fragments' old per-fragment records are DELETED (HC upserts by id but never
      * removes an id we stop writing).
      */
     private suspend fun writeSleep(
         client: HealthConnectClient,
         context: Context,
-        repo: WhoopRepository,
+        plans: List<HealthExportPlan.SleepPlan>,
         deviceId: String,
+        now: Long,
         forceAll: Boolean,
         onCorePlanUnavailable: () -> Unit,
     ): Int {
-        val now = System.currentTimeMillis() / 1000
         val floor = now - WINDOW_DAYS * 86_400
-        val sessions = repo.sleepSessionsMerged(deviceId, from = floor, to = now)
-            .map { HealthExportPlan.SleepInput(it.startTs, it.effectiveStartTs, it.endTs, it.stagesJSON) }
-        val offsetSec = (java.util.TimeZone.getDefault().getOffset(now * 1000) / 1000).toLong()
-        val plans = HealthExportPlan.sleepSessions(sessions, now, offsetSec)
         // Deliberately BEFORE the ledger below. "No plans" is not the same statement as "the user has no
         // sleep": a read that came back empty for any reason would, with retraction enabled, delete every
         // night this window covers. Saying nothing is the recoverable failure; deleting is not.
@@ -640,6 +660,7 @@ object HealthConnectWriter {
         val instant = time.toInstant()
         val id = "noop-vo2max-${row.day}"
         PlannedRecord(
+            metric = "vo2max",
             entry = HealthExportLedger.Entry(id, HealthExportLedger.vo2MaxFingerprint(row.day, instant.epochSecond, row.value)),
             build = { rev ->
                 Vo2MaxRecord(
@@ -671,18 +692,15 @@ object HealthConnectWriter {
     // --- Workout (ExerciseSession) writeback (GPS workouts, v1.71) ---
 
     /**
-     * Write permission for VO2 max (#1525). Deliberately NOT in [WRITE_RECORDS]: that set feeds both the
-     * daily batch and the UI's `containsAll` gate, so adding it there would re-prompt every existing user
+     * Write permission for VO2 max (#1525). Deliberately NOT in [PERMISSIONS]: that set feeds the UI's
+     * `containsAll` gate, so adding it there would re-prompt every existing user
      * and block ALL writeback until they re-granted. Requested alongside the others, but its records are
      * written in their own attempt, so a decline costs only VO2 max.
      */
     val VO2MAX_PERMISSIONS: Set<String> = setOf(HealthPermission.getWritePermission(Vo2MaxRecord::class))
 
     /** Write-permission strings for exercise sessions + distance; union into the writeback request. */
-    val EXERCISE_PERMISSIONS: Set<String> = setOf(
-        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
-        HealthPermission.getWritePermission(DistanceRecord::class),
-    )
+    val EXERCISE_PERMISSIONS: Set<String> = setOf(WORKOUT_PERMISSION) + permissionsFor(DistanceRecord::class)
 
     /**
      * Write permission for a session's GPS route. Kept out of [EXERCISE_PERMISSIONS] for the reason
@@ -710,15 +728,19 @@ object HealthConnectWriter {
         return if (locations.size >= 2) ExerciseRoute(locations) else null
     }
 
-    /** Pure: build the records for one workout (testable without a client). [route] rides on the session. */
+    /** Build the session (including [route]) first so a distance retry can skip it. */
     fun buildExerciseRecords(row: WorkoutRow, exerciseType: Int, route: ExerciseRoute? = null): List<Record> {
         val start = Instant.ofEpochSecond(row.startTs)
         val end = Instant.ofEpochSecond(row.endTs)
-        val offset = ZoneId.systemDefault().rules.getOffset(start)
+        // WorkoutRow has no recorded zone or offsets. The session zone is a Health Connect
+        // fallback only. Resolve clock changes at each instant. Past travel remains unknown.
+        val rules = GooseSessionClocks.current().zone.rules
+        val startOffset = rules.getOffset(start)
+        val endOffset = rules.getOffset(end)
         val out = ArrayList<Record>()
         out.add(
             ExerciseSessionRecord(
-                startTime = start, startZoneOffset = offset, endTime = end, endZoneOffset = offset,
+                startTime = start, startZoneOffset = startOffset, endTime = end, endZoneOffset = endOffset,
                 exerciseType = exerciseType, title = row.sport,
                 metadata = Metadata(clientRecordId = "noop-workout-${row.startTs}", clientRecordVersion = row.endTs),
                 exerciseRoute = route,
@@ -727,7 +749,7 @@ object HealthConnectWriter {
         row.distanceM?.let {
             out.add(
                 DistanceRecord(
-                    startTime = start, startZoneOffset = offset, endTime = end, endZoneOffset = offset,
+                    startTime = start, startZoneOffset = startOffset, endTime = end, endZoneOffset = endOffset,
                     distance = Length.meters(it),
                     metadata = Metadata(clientRecordId = "noop-workout-dist-${row.startTs}", clientRecordVersion = row.endTs),
                 ),
@@ -737,44 +759,66 @@ object HealthConnectWriter {
     }
 
     /** Insert one workout's records into Health Connect. Opt-in caller. Returns a [WritebackResult] so a
-     *  failed exercise share is visible instead of silently swallowed, and records the outcome (#660). */
-    suspend fun writeExercise(context: Context, row: WorkoutRow, exerciseType: Int): WritebackResult {
-        if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
-        val client = HealthConnectClient.getOrCreate(context)
-        // The measured route, only where the wearer granted route writing; a session without it still goes.
-        val route = RoutePointStore.load(context, row.startTs, row.sport)?.let { points ->
-            val granted = runCatchingCancellable { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
-            if (granted.containsAll(EXERCISE_ROUTE_PERMISSIONS)) exerciseRoute(row, points) else null
-        }
-        val recs = buildExerciseRecords(row, exerciseType, route)
-        val result = runCatchingCancellable { client.insertRecords(recs); recs.size }
-            .fold(
-                { WritebackResult(it, emptyList()) },
-                { t ->
-                    val cat = t.writebackCategory()
-                    val detail = formatWritebackFailureDetail("exercise", t)
-                    Log.w("HealthConnect", "writeback failed ($detail)")
-                    WritebackResult(0, listOf(cat), failureDetails = listOf(detail))
-                },
-            )
+     *  failed exercise share is visible instead of silently swallowed, and records the outcome (#660).
+     *  The session goes on its own: a distance that is not allowed costs only the distance. */
+    suspend fun writeExercise(
+        context: Context,
+        row: WorkoutRow,
+        exerciseType: Int,
+        skipSession: Boolean = false,
+    ): WritebackResult {
+        val result = runCatchingCancellable {
+            if (HealthConnectImporter.sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
+            val client = HealthConnectImporter.client(context)
+            // The route is part of the session. A distance retry must leave both intact.
+            val route = if (skipSession) null else RoutePointStore.load(context, row.startTs, row.sport)?.let { points ->
+                val granted = runCatchingCancellable { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+                if (granted.containsAll(EXERCISE_ROUTE_PERMISSIONS)) exerciseRoute(row, points) else null
+            }
+            val records = buildExerciseRecords(row, exerciseType, route)
+            insertInOrder(if (skipSession) records.drop(1) else records) { client.insertRecords(listOf(it)) }
+        }.getOrElse { exerciseFailure("exercise", it) }
         recordStatus(context, result)
         return result
     }
 
-    /** Remove a workout's session + distance records from Health Connect by client-record id (the same ids
-     *  [buildExerciseRecords] assigns: "noop-workout-$startTs" + "-dist"). Used when an edit MOVES the start
-     *  time so the old record doesn't orphan beside the new one — mirroring the iOS delete-before-write.
-     *  Best-effort; a missing record is a no-op. (#1195) */
-    suspend fun deleteExercise(context: Context, startTs: Long) {
-        if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return
-        val client = HealthConnectClient.getOrCreate(context)
-        runCatchingCancellable {
-            client.deleteRecords(ExerciseSessionRecord::class,
-                recordIdsList = emptyList(), clientRecordIdsList = listOf("noop-workout-$startTs"))
+    private fun exerciseFailure(operation: String, error: Throwable) = WritebackResult(
+        written = 0,
+        failures = listOf(error.writebackCategory()),
+        failureDetails = listOf(formatWritebackFailureDetail(operation, error)),
+    )
+
+    /** Inserts each of [records] on its own. After one that fails the rest stay: a distance says nothing without its workout. */
+    internal suspend fun insertInOrder(records: List<Record>, insert: suspend (Record) -> Unit): WritebackResult {
+        records.forEachIndexed { written, record ->
+            val failure = runCatchingCancellable { insert(record) }.exceptionOrNull() ?: return@forEachIndexed
+            val detail = formatWritebackFailureDetail("exercise", failure)
+            Log.w("HealthConnect", "writeback failed ($detail)")
+            return WritebackResult(written, listOf(failure.writebackCategory()), failureDetails = listOf(detail))
         }
-        runCatchingCancellable {
-            client.deleteRecords(DistanceRecord::class,
-                recordIdsList = emptyList(), clientRecordIdsList = listOf("noop-workout-dist-$startTs"))
-        }
+        return WritebackResult(records.size, emptyList())
+    }
+
+    /** Retry by the original client IDs. A failed distance delete must not hide a failed session delete. */
+    suspend fun deleteExerciseChecked(context: Context, startTs: Long): WritebackResult {
+        val result = runCatchingCancellable {
+            if (HealthConnectImporter.sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return WritebackResult.UNAVAILABLE
+            val client = HealthConnectImporter.client(context)
+            val failures = mutableListOf<WritebackFailure>()
+            val details = mutableListOf<String>()
+            suspend fun remove(type: KClass<out Record>, id: String, concern: String) {
+                runCatchingCancellable {
+                    client.deleteRecords(type, recordIdsList = emptyList(), clientRecordIdsList = listOf(id))
+                }.onFailure {
+                    failures += it.writebackCategory()
+                    details += formatWritebackFailureDetail(concern, it)
+                }
+            }
+            remove(ExerciseSessionRecord::class, "noop-workout-$startTs", "delete exercise")
+            remove(DistanceRecord::class, "noop-workout-dist-$startTs", "delete distance")
+            WritebackResult(2 - failures.size, failures, failureDetails = details)
+        }.getOrElse { exerciseFailure("delete workout", it) }
+        recordStatus(context, result)
+        return result
     }
 }

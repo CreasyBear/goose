@@ -5,10 +5,14 @@ import WhoopProtocol
 
 final class Whoop5RRStoreTests: XCTestCase {
     private let id = "my-whoop"
-    private func registry(_ store: WhoopStore, model: String, brand: String = "WHOOP") throws {
-        try store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE pairedDevice SET model = ?, brand = ? WHERE id = ?",
-                           arguments: [model, brand, id])
+    private func registry(_ store: WhoopStore, model: String, brand: String = "WHOOP") async throws {
+        if brand == "WHOOP" {
+            try store.deviceRegistry.setModel(id, model: model)
+        } else {
+            try await store.syncWrite { [id] db in
+                try db.execute(sql: "UPDATE pairedDevice SET model = ?, brand = ? WHERE id = ?",
+                               arguments: [model, brand, id])
+            }
         }
     }
     private func read(_ store: WhoopStore, from: Int = 0, to: Int = 1000, limit: Int = 100) async throws -> [RRInterval] {
@@ -19,7 +23,7 @@ final class Whoop5RRStoreTests: XCTestCase {
     /// stamps excluded, and nil rather than a fabricated epoch when nothing labelled has been banked yet.
     func testFirstLabelledTimestampCountsOnlyLabelledChannels() async throws {
         let store = try await WhoopStore.inMemory()
-        try registry(store, model: "5.0 MG")
+        try await registry(store, model: "5.0 MG")
         // Legacy unlabelled beats only: nothing labelled yet.
         _ = try await store.insert(Streams(rr: (100..<110).map { RRInterval(ts: $0, rrMs: 1000) }), deviceId: id)
         var first = try await store.firstLabelledWhoop5RRTimestamp(deviceId: id)
@@ -34,7 +38,7 @@ final class Whoop5RRStoreTests: XCTestCase {
         XCTAssertNil(first)
         // A future-stamped beat is excluded from scoring (#1073), so it cannot name the day either.
         let device = id
-        try await store.dbWriter.write { db in
+        try await store.syncWrite { db in
             try db.execute(sql: """
                 INSERT OR REPLACE INTO rrInterval(deviceId, ts, rrMs, seq, synced, ord, srcChannel, tsSuspect)
                 VALUES (?, 300, 1000, 0, 0, 0, 7, 1)
@@ -63,14 +67,14 @@ final class Whoop5RRStoreTests: XCTestCase {
 
     func testHistoricalCanonicalOwnerAfterRePairingKeepsLegacyBeats() async throws {
         let store = try await WhoopStore.inMemory()
-        try registry(store, model: "WHOOP")
+        try await registry(store, model: "WHOOP")
         _ = try await store.insert(Streams(rr: [RRInterval(ts: 100, rrMs: 1024)]), deviceId: "my-whoop")
         let strict = try await store.isWhoop5RRSource(deviceId: "my-whoop", unlabelledAliasOfWhoop5: true)
         XCTAssertTrue(strict)
         let kept = try await store.rrIntervals(deviceId: "my-whoop", from: 0, to: 1000, limit: 100,
                                               unlabelledAliasOfWhoop5: true)
         XCTAssertEqual(kept.map(\.rrMs), [1024], "unlabelled WHOOP 5 alias history is read, never withheld")
-        try registry(store, model: "4.0")
+        try await registry(store, model: "4.0")
         let confirmedFour = try await store.isWhoop5RRSource(deviceId: "my-whoop", unlabelledAliasOfWhoop5: true)
         XCTAssertFalse(confirmedFour)
         let legacy = try await store.rrIntervals(deviceId: "my-whoop", from: 0, to: 1000, limit: 100,
@@ -80,8 +84,8 @@ final class Whoop5RRStoreTests: XCTestCase {
 
     func testOrdinaryReadsAndFingerprintsFollowActiveAliasPolicy() async throws {
         let store = try await WhoopStore.inMemory()
-        try registry(store, model: "WHOOP")
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        try await registry(store, model: "WHOOP")
+        let registry = store.deviceRegistry
         for (owner, model) in [("old-four", "4.0"), ("new-five", "5.0 MG")] {
             try registry.add(PairedDevice(id: owner, brand: "WHOOP", model: model,
                 sourceKind: .liveBLE, capabilities: [.hr, .hrv], status: .paired, addedAt: 1, lastSeenAt: 1))
@@ -99,7 +103,7 @@ final class Whoop5RRStoreTests: XCTestCase {
         let changedDay = try await store.dayStreamFingerprint(deviceId: id, from: 0, to: 1000)
         XCTAssertNotEqual(global, changedGlobal)
         XCTAssertNotEqual(day, changedDay)
-        try self.registry(store, model: "4.0")
+        try await self.registry(store, model: "4.0")
         let confirmedFour = try await read(store)
         XCTAssertEqual(confirmedFour.map(\.rrMs), [1000])
     }
@@ -107,19 +111,19 @@ final class Whoop5RRStoreTests: XCTestCase {
     func testOwnerPolicyKeepsLegacyAndPrefersLabelledPerBeatWithoutChangingStoredRows() async throws {
         let s = try await WhoopStore.inMemory()
         _ = try await s.insert(Streams(rr: [RRInterval(ts: 100, rrMs: 1000)]), deviceId: id)
-        try registry(s, model: "5.0 MG")
+        try await registry(s, model: "5.0 MG")
         var rows = try await read(s)
         XCTAssertEqual(rows.map(\.rrMs), [1000], "legacy beats nothing labelled covers are kept")
-        try registry(s, model: "4.0")
+        try await registry(s, model: "4.0")
         rows = try await read(s)
         XCTAssertEqual(rows.map(\.rrMs), [1000])
-        try registry(s, model: "WHOOP")
+        try await registry(s, model: "WHOOP")
         rows = try await read(s)
         XCTAssertEqual(rows.map(\.rrMs), [1000])
         _ = try await s.insert(Streams(rr: [RRInterval(ts: 101, rrMs: 977, srcChannel: .whoop5Standard)]), deviceId: id)
         rows = try await read(s)
         XCTAssertEqual(rows.map(\.rrMs), [977], "the labelled beat one second away replaces the legacy one")
-        try registry(s, model: "5.0 MG", brand: "Oura")
+        try await registry(s, model: "5.0 MG", brand: "Oura")
         rows = try await read(s)
         XCTAssertEqual(rows.map(\.rrMs), [1000, 977], "stray tags cannot override a different device brand")
         let stored = try await s.rrRowsWithChannelForTest(deviceId: id)
@@ -130,7 +134,7 @@ final class Whoop5RRStoreTests: XCTestCase {
     /// labelled history nine tenths of it, native live only segment 1.
     func testSegmentPrecedenceSharesBoundsAndQuarantine() async throws {
         let s = try await WhoopStore.inMemory()
-        try registry(s, model: "5.0 MG")
+        try await registry(s, model: "5.0 MG")
         let rows = (0..<300).map { RRInterval(ts: $0, rrMs: 1000, srcChannel: .whoop5Standard) }
             + (0..<270).map { RRInterval(ts: $0, rrMs: 900, srcChannel: .whoop5Historical) }
             + [RRInterval(ts: 400, rrMs: 800, srcChannel: .whoop5Realtime)]
@@ -142,7 +146,7 @@ final class Whoop5RRStoreTests: XCTestCase {
         selected = try await read(s, to: 199, limit: 1_000)
         XCTAssertEqual(selected.map(\.rrMs), Array(repeating: 900, count: 200),
                        "a window inside a segment reads the segment's own choice")
-        try await s.registryWriter.write { db in
+        try await s.syncWrite { db in
             try db.execute(sql: "UPDATE rrInterval SET tsSuspect = 1 WHERE srcChannel = 5 AND ts < 100")
         }
         selected = try await read(s, to: 299, limit: 1_000)
@@ -154,7 +158,7 @@ final class Whoop5RRStoreTests: XCTestCase {
 
     func testZeroInsertPromotionRestoresHistoricalOrderAndInvalidatesBothCaches() async throws {
         let s = try await WhoopStore.inMemory()
-        try registry(s, model: "5.0 MG")
+        try await registry(s, model: "5.0 MG")
         let legacy = [700, 900, 900, 800].map { RRInterval(ts: 100, rrMs: $0) }
         _ = try await s.insert(Streams(rr: legacy), deviceId: id)
         let beforeGlobal = try await s.analysisFingerprint()
@@ -194,7 +198,7 @@ final class Whoop5RRStoreTests: XCTestCase {
         for lowerSource: RRSourceChannel? in [nil, .whoop5Realtime] {
             for standardFirst in [false, true] {
                 let s = try await WhoopStore.inMemory()
-                try registry(s, model: "5.0 MG")
+                try await registry(s, model: "5.0 MG")
                 let lower = [700, 900, 900, 800].map { RRInterval(ts: 100, rrMs: $0, srcChannel: lowerSource) }
                 let standard = [900, 700, 900, 800].map { RRInterval(ts: 100, rrMs: $0, srcChannel: .whoop5Standard) }
                 let first = try await s.insert(Streams(rr: standardFirst ? standard : lower), deviceId: id)
@@ -254,12 +258,12 @@ final class Whoop5RRStoreTests: XCTestCase {
         XCTAssertEqual(stored.map(\.srcChannel), [1])
         let g0 = try await s.analysisFingerprint()
         let d0 = try await s.dayStreamFingerprint(deviceId: id, from: 0, to: 1000)
-        try registry(s, model: "5.0 MG")
+        try await registry(s, model: "5.0 MG")
         let g1 = try await s.analysisFingerprint()
         let d1 = try await s.dayStreamFingerprint(deviceId: id, from: 0, to: 1000)
         XCTAssertNotEqual(g0, g1)
         XCTAssertNotEqual(d0, d1)
-        try await s.registryWriter.write { db in try db.execute(sql: "UPDATE pairedDevice SET lastSeenAt = 999") }
+        try s.deviceRegistry.touchLastSeen(id, at: 999)
         let g2 = try await s.analysisFingerprint()
         let d2 = try await s.dayStreamFingerprint(deviceId: id, from: 0, to: 1000)
         XCTAssertEqual(g1, g2, "routine last-seen writes do not force rescoring")
@@ -269,11 +273,11 @@ final class Whoop5RRStoreTests: XCTestCase {
     func testFirstTagOutsideDayAndSuspectPromotionInvalidateOwnerPolicyCachesWithoutDroppingLegacy() async throws {
         for suspect in [false, true] {
             let s = try await WhoopStore.inMemory()
-            try registry(s, model: "WHOOP")
+            try await registry(s, model: "WHOOP")
             _ = try await s.insert(Streams(rr: [RRInterval(ts: 100, rrMs: 800),
                                                RRInterval(ts: 2000, rrMs: 900)]), deviceId: id)
             if suspect {
-                try await s.registryWriter.write { db in
+                try await s.syncWrite { db in
                     try db.execute(sql: "UPDATE rrInterval SET tsSuspect = 1 WHERE ts = 2000")
                 }
             }

@@ -19,41 +19,41 @@ class LowRefreshCadenceTest {
 
     @Test
     fun baseIsThirtyMinutesWhenOff() {
-        assertEquals(1_800_000L, WhoopBleClient.baseBackfillIntervalMs(lowRefresh = false))
+        assertEquals(1_800_000L, baseBackfillIntervalMs(lowRefresh = false))
     }
 
     @Test
     fun baseIsHourlyWhenOn() {
         assertEquals(
-            WhoopBleClient.LOW_REFRESH_BACKFILL_INTERVAL_MS,
-            WhoopBleClient.baseBackfillIntervalMs(lowRefresh = true),
+            LOW_REFRESH_BACKFILL_INTERVAL_MS,
+            baseBackfillIntervalMs(lowRefresh = true),
         )
-        assertEquals(3_600_000L, WhoopBleClient.LOW_REFRESH_BACKFILL_INTERVAL_MS)
+        assertEquals(3_600_000L, LOW_REFRESH_BACKFILL_INTERVAL_MS)
     }
 
     /** The low-battery lever (45 min) is SHORTER than low refresh (60 min): composed with `max` it must
      *  leave the hourly cadence alone rather than speeding it back up. */
     @Test
     fun lowBatteryLeverNeverShortensLowRefresh() {
-        val base = WhoopBleClient.baseBackfillIntervalMs(lowRefresh = true)
-        val composed = WhoopBleClient.offloadIntervalMsFor(
+        val base = baseBackfillIntervalMs(lowRefresh = true)
+        val composed = offloadIntervalMsFor(
             baseMs = base,
             lowBatteryMs = maxOf(base, 2_700_000L),
             batteryPct = 10,
             charging = false,
             thresholdPct = 20,   // lever fully engaged
         )
-        assertEquals(WhoopBleClient.LOW_REFRESH_BACKFILL_INTERVAL_MS, composed)
+        assertEquals(LOW_REFRESH_BACKFILL_INTERVAL_MS, composed)
     }
 
     /** With low refresh off the same engaged lever still stretches 15 -> 45 min: inert for everyone who
      *  does not turn it on. */
     @Test
     fun defaultBehaviourIsUnchangedWhenOff() {
-        val base = WhoopBleClient.baseBackfillIntervalMs(lowRefresh = false)
+        val base = baseBackfillIntervalMs(lowRefresh = false)
         assertEquals(
             2_700_000L,
-            WhoopBleClient.offloadIntervalMsFor(
+            offloadIntervalMsFor(
                 baseMs = base, lowBatteryMs = maxOf(base, 2_700_000L),
                 batteryPct = 10, charging = false, thresholdPct = 20,
             ),
@@ -61,7 +61,7 @@ class LowRefreshCadenceTest {
         // …and an idle/charged strap keeps the plain 30-min cadence (T2-5).
         assertEquals(
             1_800_000L,
-            WhoopBleClient.offloadIntervalMsFor(
+            offloadIntervalMsFor(
                 baseMs = base, lowBatteryMs = maxOf(base, 2_700_000L),
                 batteryPct = 90, charging = false, thresholdPct = 20,
             ),
@@ -71,10 +71,10 @@ class LowRefreshCadenceTest {
     /** The 5/MG empty-history stretch (45 min) composes the same way. */
     @Test
     fun whoop5EmptyHistoryStretchNeverShortensLowRefresh() {
-        val base = WhoopBleClient.baseBackfillIntervalMs(lowRefresh = true)
+        val base = baseBackfillIntervalMs(lowRefresh = true)
         assertEquals(
-            WhoopBleClient.LOW_REFRESH_BACKFILL_INTERVAL_MS,
-            WhoopBleClient.whoop5EmptyHistoryBackfillIntervalMs(
+            LOW_REFRESH_BACKFILL_INTERVAL_MS,
+            whoop5EmptyHistoryBackfillIntervalMs(
                 baseMs = base,
                 lowBatteryMs = maxOf(base, 2_700_000L),
                 historyEmpty = true,

@@ -93,7 +93,7 @@
           "raw_batch_id": "hist-1010-5a4476c6",
           "raw_sha256": "5a4476c60af754c4c3b4176210f507d445d4e9f870901f409eae9729feb72553",
           "withheld_step": null,
-          "withheld_reason": null,
+          "withheld_reason": "frameBroken",
           "ack_disposition": null
         }
       ]

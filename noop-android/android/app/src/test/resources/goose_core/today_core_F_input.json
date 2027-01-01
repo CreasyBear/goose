@@ -1,0 +1,41 @@
+{
+  "momentumDays": [],
+  "doses": [
+    {
+      "amount": 1,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1772907300,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "late-melatonin",
+      "compoundId": "melatonin_ir",
+      "doseUnknown": false
+    },
+    {
+      "amount": 100,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1772827500,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "early-caffeine",
+      "compoundId": "caffeine",
+      "doseUnknown": false
+    }
+  ],
+  "compoundOverrides": [],
+  "mainNight": {
+    "startEpochSec": 1772907300,
+    "endEpochSec": 1772911200
+  },
+  "archive": [],
+  "activeStackCount": 0,
+  "mealEpochsSec": [1772907300],
+  "zone": {"offsetSec": 28800},
+  "schedules": [],
+  "plannedBedtimeEpochSec": 1772907300,
+  "dayIso": "2026-03-07",
+  "nowEpochSec": 1772911800,
+  "metrics": {"source": "PRIMARY_STRAP"}
+}

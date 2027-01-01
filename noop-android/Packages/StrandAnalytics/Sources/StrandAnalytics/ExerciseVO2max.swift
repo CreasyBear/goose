@@ -38,24 +38,24 @@ import Foundation
 public enum ExerciseVO2max {
 
     /// Resting oxygen uptake, ml/kg/min — the 3.5 in both ACSM equations and in the extrapolation.
-    public static let restingVO2 = 3.5
+    static let restingVO2 = 3.5
     /// Walking equation range, m/min (3.0–6.0 km/h).
-    public static let walkingSpeedRange: ClosedRange<Double> = 50...100
+    static let walkingSpeedRange: ClosedRange<Double> = 50...100
     /// Running equation lower bound, m/min (8.04 km/h, 5 mph).
-    public static let runningMinimumSpeed = 134.0
+    static let runningMinimumSpeed = 134.0
     /// Shorter sessions are dominated by the ramp in and out of the effort.
-    public static let minimumMinutes = 20.0
+    static let minimumMinutes = 20.0
     /// The share of heart-rate reserve over which heart rate and oxygen uptake rise linearly enough to
     /// extrapolate from. Below it heart rate is noisy against a small reserve; above it the relation
     /// bends and cardiac drift dominates.
-    public static let intensityRange: ClosedRange<Double> = 0.40...0.85
+    static let intensityRange: ClosedRange<Double> = 0.40...0.85
 
-    public enum Gait: String, Equatable, Sendable, Codable {
+    enum Gait: String, Equatable, Sendable, Codable {
         case walking, running
     }
 
     /// Why a session gave no estimate.
-    public enum Exclusion: String, Equatable, Sendable, Codable, CaseIterable {
+    package enum Exclusion: String, Equatable, Sendable, Codable, CaseIterable {
         case notOnFoot
         case noDistance
         case tooShort
@@ -69,22 +69,22 @@ public enum ExerciseVO2max {
     }
 
     /// One session as the estimator reads it.
-    public struct SessionInput: Equatable, Sendable {
-        public let day: String
-        public let startTs: Int
-        public let modality: CardioModality
-        public let distanceM: Double?
-        public let durationS: Double?
-        public let averageHR: Double?
+    package struct SessionInput: Equatable, Sendable {
+        package let day: String
+        package let startTs: Int
+        package let modality: CardioModality
+        package let distanceM: Double?
+        package let durationS: Double?
+        package let averageHR: Double?
         /// True when the session's heart rate came from a measured trace (band or watch), not an
         /// average-only estimate.
-        public let heartRateMeasured: Bool
-        public let restingHR: Double
-        public let maxHR: Double
+        let heartRateMeasured: Bool
+        package let restingHR: Double
+        package let maxHR: Double
         /// Metres climbed over the session, when measured; nil means the grade is unknown.
-        public let ascentM: Double?
+        package let ascentM: Double?
 
-        public init(day: String, startTs: Int, modality: CardioModality, distanceM: Double?, durationS: Double?,
+        package init(day: String, startTs: Int, modality: CardioModality, distanceM: Double?, durationS: Double?,
                     averageHR: Double?, heartRateMeasured: Bool, restingHR: Double, maxHR: Double,
                     ascentM: Double? = nil) {
             self.day = day; self.startTs = startTs; self.modality = modality
@@ -97,37 +97,37 @@ public enum ExerciseVO2max {
     public struct SessionEstimate: Equatable, Sendable {
         public let day: String
         public let startTs: Int
-        public let gait: Gait
-        public let speedMPerMin: Double
+        let gait: Gait
+        let speedMPerMin: Double
         /// (HR − HRrest) / (HRmax − HRrest).
-        public let fractionOfReserve: Double
+        let fractionOfReserve: Double
         /// The session's oxygen cost, ml/kg/min.
-        public let vo2: Double
+        package let vo2: Double
         public let vo2max: Double
         /// True when the session's measured climb entered the oxygen cost; false when grade was assumed flat.
-        public var gradeIncluded: Bool = false
+        var gradeIncluded: Bool = false
     }
 
-    public enum Outcome: Equatable, Sendable {
+    package enum Outcome: Equatable, Sendable {
         case estimate(SessionEstimate)
         case excluded(Exclusion)
     }
 
     /// One Monday–Sunday week: the median of its session estimates.
-    public struct WeeklyEstimate: Equatable, Sendable {
-        public let mondayKey: String
+    struct WeeklyEstimate: Equatable, Sendable {
+        let mondayKey: String
         /// The last day with an estimate in that week — what a comparison pairs by.
-        public let lastDay: String
-        public let value: Double
-        public let sessions: Int
+        let lastDay: String
+        let value: Double
+        let sessions: Int
         /// How many of `sessions` had their measured climb included.
-        public var sessionsWithGrade: Int = 0
+        var sessionsWithGrade: Int = 0
     }
 
     // MARK: - The equations
 
     /// The ACSM oxygen cost of moving at `speed` m/min on `grade` (a fraction), ml/kg/min.
-    public static func acsmVO2(speedMPerMin speed: Double, grade: Double = 0, gait: Gait) -> Double {
+    static func acsmVO2(speedMPerMin speed: Double, grade: Double = 0, gait: Gait) -> Double {
         switch gait {
         case .walking: return 0.1 * speed + 1.8 * speed * grade + restingVO2
         case .running: return 0.2 * speed + 0.9 * speed * grade + restingVO2
@@ -135,26 +135,26 @@ public enum ExerciseVO2max {
     }
 
     /// The ACSM uphill term for a session: the coefficient of S · G times the metres climbed per minute.
-    public static func climbVO2(ascentM: Double, minutes: Double, gait: Gait) -> Double {
+    static func climbVO2(ascentM: Double, minutes: Double, gait: Gait) -> Double {
         guard ascentM.isFinite, ascentM > 0, minutes > 0 else { return 0 }
         return (gait == .walking ? 1.8 : 0.9) * ascentM / minutes
     }
 
     /// The equation a speed belongs to, or nil between the two ranges and outside them.
-    public static func gait(speedMPerMin speed: Double) -> Gait? {
+    static func gait(speedMPerMin speed: Double) -> Gait? {
         if walkingSpeedRange.contains(speed) { return .walking }
         if speed > runningMinimumSpeed { return .running }
         return nil
     }
 
     /// %HRR = %VO₂R extrapolated to maximum.
-    public static func extrapolate(vo2: Double, fractionOfReserve: Double) -> Double {
+    static func extrapolate(vo2: Double, fractionOfReserve: Double) -> Double {
         restingVO2 + (vo2 - restingVO2) / fractionOfReserve
     }
 
     // MARK: - One session
 
-    public static func estimate(_ input: SessionInput) -> Outcome {
+    package static func estimate(_ input: SessionInput) -> Outcome {
         guard input.modality == .foot else { return .excluded(.notOnFoot) }
         guard let distance = input.distanceM, distance > 0 else { return .excluded(.noDistance) }
         guard let seconds = input.durationS, seconds / 60 >= minimumMinutes else { return .excluded(.tooShort) }
@@ -180,7 +180,7 @@ public enum ExerciseVO2max {
     // MARK: - Weeks
 
     /// The median estimate of each Monday–Sunday week that has one, oldest first.
-    public static func weekly(_ estimates: [SessionEstimate]) -> [WeeklyEstimate] {
+    static func weekly(_ estimates: [SessionEstimate]) -> [WeeklyEstimate] {
         var byWeek: [String: [SessionEstimate]] = [:]
         for estimate in estimates {
             byWeek[mondayKey(estimate.day), default: []].append(estimate)
@@ -196,29 +196,29 @@ public enum ExerciseVO2max {
     // MARK: - Validation (fixed before looking at any data)
 
     /// Week pairs with an Apple Watch reading needed before a verdict on the instrument.
-    public static let validationMinimumPairs = 8
+    static let validationMinimumPairs = 8
     /// The largest mean absolute difference from Apple's measured VO₂max that passes, ml/kg/min.
-    public static let validationMaximumError = 3.5
+    static let validationMaximumError = 3.5
     /// The share of week-to-week changes whose direction must agree with Apple's.
-    public static let validationMinimumAgreement = 0.70
+    static let validationMinimumAgreement = 0.70
     /// How far apart an estimate and an Apple reading may be to form a pair.
-    public static let validationPairingDays = 7
+    static let validationPairingDays = 7
     /// Apple changes smaller than this are not counted as a direction.
-    public static let validationMinimumAppleChange = 0.5
+    static let validationMinimumAppleChange = 0.5
 
-    public struct ValidationReport: Equatable, Sendable {
-        public let pairs: Int
-        public let meanAbsoluteError: Double?
+    struct ValidationReport: Equatable, Sendable {
+        let pairs: Int
+        let meanAbsoluteError: Double?
         /// Consecutive pairs whose Apple change was large enough to have a direction.
-        public let directionSteps: Int
-        public let directionAgreement: Double?
-        public let passes: Bool
+        let directionSteps: Int
+        let directionAgreement: Double?
+        let passes: Bool
     }
 
     /// Pairs each weekly estimate with the nearest Apple reading within `validationPairingDays` and applies
     /// the rule: enough pairs, a small mean error, and changes that move with Apple's. Both conditions
     /// matter — a level that matches once is not an instrument that tracks (CLAUDE.md).
-    public static func validate(weekly: [WeeklyEstimate], apple: [VO2maxReading]) -> ValidationReport {
+    static func validate(weekly: [WeeklyEstimate], apple: [VO2maxReading]) -> ValidationReport {
         let readings = apple.filter { $0.value > 0 }
         var pairs: [(estimate: Double, apple: Double)] = []
         for week in weekly {

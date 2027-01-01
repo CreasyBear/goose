@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * W6.2 P11 — Deterministic SQLite WAL contention model & Tier 1 zero-DDL scope guard.
+ * W6.2 P11 — Deterministic SQLite WAL contention model.
  *
  * Evidence scope: plain-JVM file-backed sqlite-jdbc WAL contention model (native GRDB/WorkManager
  * concurrency remains PENDING until live Android runtime verification).
@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
  *  - A held reader transaction causes `PRAGMA wal_checkpoint(TRUNCATE)` to report `busy = 1`
  *    (which must be inspected via result columns rather than assuming moveToFirst == success).
  *  - Releasing the reader allows the subsequent checkpoint to finish with `busy = 0`.
- *  - Zero Tier 2 DDL (`CREATE INDEX`, `DROP INDEX`, `ALTER TABLE`) exists in W6.2 Kotlin core/data seams.
+ *  - CoreDaoBridgeTest checks the schema version across real repository reads.
  */
 class WalContentionAndScopeGuardTest {
 
@@ -105,24 +105,6 @@ class WalContentionAndScopeGuardTest {
         } finally {
             pool.shutdownNow()
             dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun tier1ZeroDdlGuardInCoreReadCacheAndRepository() {
-        val candidates = listOf(
-            File("src/main/java/com/noop/core/CoreReadCache.kt"),
-            File("src/main/java/com/noop/core/CoreDb.kt"),
-            File("src/main/java/com/noop/data/WhoopRepository.kt"),
-        )
-        val ddlPattern = Regex("""\bCREATE\s+(?:UNIQUE\s+)?INDEX\b|\bDROP\s+INDEX\b|\bALTER\s+TABLE\b""", RegexOption.IGNORE_CASE)
-        for (file in candidates) {
-            if (!file.isFile) continue
-            val content = file.readText()
-            assertFalse(
-                "Tier 1 violation: forbidden DDL found in ${file.path}",
-                ddlPattern.containsMatchIn(content),
-            )
         }
     }
 }

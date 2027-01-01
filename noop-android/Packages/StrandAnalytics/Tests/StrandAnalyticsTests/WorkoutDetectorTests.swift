@@ -101,10 +101,13 @@ final class WorkoutDetectorTests: XCTestCase {
         let dur = 20 * 60
         let (hr, grav) = workoutDay(workoutStart: start, workoutDur: dur)
         let profile = UserProfile(weightKg: 80, heightCm: 180, age: 30, sex: "male")
-        let sessions = WorkoutDetector.detect(hr: hr, gravity: grav, age: 30, profile: profile)
+        let sessions = WorkoutDetector.detect(hr: hr, gravity: grav, restingHR: 60, age: 30, profile: profile, peakMET: 12)
         XCTAssertEqual(sessions.count, 1)
-        XCTAssertNotNil(sessions[0].caloriesKcal)
-        XCTAssertGreaterThan(sessions[0].caloriesKcal!, 0)
+        XCTAssertGreaterThan(sessions.first?.caloriesKcal ?? 0, 0)
+        // These go into a stored workout, so what the sport usually costs is not among them.
+        let unpriced = WorkoutDetector.detect(hr: hr, gravity: grav, restingHR: 60, age: 30, profile: profile)
+        XCTAssertEqual(unpriced.count, 1)
+        XCTAssertNil(unpriced.first?.caloriesKcal)
     }
 
     func testDetectRejectsShortBout() {

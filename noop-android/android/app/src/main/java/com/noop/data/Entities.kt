@@ -58,7 +58,7 @@ data class HrSample(
 
 /**
  * HR derived from the WHOOP 5/MG **v26** optical PPG waveform (#156). The v26 record stores no
- * per-second bpm (HR is PPG-derived on-device), so [com.noop.protocol.PpgHr] reconstructs it by
+ * per-second bpm (HR is PPG-derived on-device), so `PpgHr` in the core reconstructs it by
  * autocorrelation. Kept in its own table (NOT merged into `hrSample`) so a real sensor HR is never
  * confused with a derived estimate; [conf] (0…1) records the autocorrelation strength. PK
  * (deviceId, ts) = one estimate per window-centre second; [hrBuckets][WhoopDao.hrBuckets] COALESCE-
@@ -259,7 +259,7 @@ data class SkinTempSample(
  * per-sample delta, the daily step total is derived in AnalyticsEngine by summing positive
  * consecutive deltas (with u16 wraparound handling). Mirrors SkinTempSample exactly (IGNORE-dedupe
  * by natural key). APPROXIMATE: @57's step semantics are an on-device estimate, unverified against
- * the official WHOOP app (see HistoricalStreams.decodeWhoop5Historical comments). (#78)
+ * the official WHOOP app (see `Interpreter.swift` in the core). (#78)
  */
 @Entity(tableName = "stepSample", primaryKeys = ["deviceId", "ts"])
 data class StepSample(
@@ -468,22 +468,6 @@ data class ScoreInputProvenanceRow(
     @ColumnInfo(name = "key") val key: String,
     val sourceId: String,
 )
-
-/** Estimator identity persisted beside a `vo2max_est` point in [ScoreInputProvenanceRow.sourceId].
- *  Existing points have no such row and therefore remain explicitly unknown; never infer their method
- *  from the user's current profile because a waist measurement may have changed since they were scored. */
-enum class Vo2MaxEstimator(val provenanceId: String) {
-    NES("nes"),
-    UTH("uth");
-
-    companion object {
-        fun fromProvenanceId(value: String?): Vo2MaxEstimator? = entries.firstOrNull {
-            it.provenanceId == value
-        }
-
-        fun forWaistCm(waistCm: Double): Vo2MaxEstimator = if (waistCm > 0.0) NES else UTH
-    }
-}
 
 /**
  * Lab Book marker reading (Health Records pillar). Swift `labMarker` (Database.swift v17 /
@@ -823,7 +807,7 @@ data class LiveSessionRow(
  * Every remaining 5/MG v18 per-second field the decoder produces and the extractor used to DROP
  * (MIGRATION_24_25 / Swift WhoopStore `v31-deep-capture-channels`).
  *
- * `extractHistoricalStreams` names a dozen fields and silently discards the rest; the strap trims its
+ * The reader names a dozen fields and silently discards the rest; the strap trims its
  * banked history as soon as NOOP acks the offload, so a field not banked here is gone permanently and can
  * never be censused, correlated, or validated. [fields] is a compact blob of the fifteen leftover slots
  * (see [V18AuxCodec] for the wire format and the column-vs-blob tradeoff) rather than fifteen nullable

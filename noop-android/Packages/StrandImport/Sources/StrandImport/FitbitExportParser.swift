@@ -20,43 +20,51 @@ import Foundation
 
 enum FitbitExportParser {
 
-    static func parse(_ files: [String: Data]) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
+    static func parse(_ files: [String: Data], _ count: ImportCount = ImportCount()) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
         var byDay: [String: WearableDailyRow] = [:]
         var sleeps: [WearableSleepSession] = []
+        // The night of a day is the log that Fitbit calls its main sleep, else the longest one, and never a nap that comes first in the file.
+        var nights: [String: (isMain: Bool, minutes: Double)] = [:]
         func day(_ key: String) -> WearableDailyRow { byDay[key] ?? WearableDailyRow(day: key) }
 
-        for (name, data) in files {
+        for (name, data) in files where !name.hasSuffix(".csv") {
             let base = (name as NSString).lastPathComponent
             if base.hasPrefix("sleep") || base.contains("sleep") {
-                for log in WearableJSON.array(data)?.compactMap({ $0 as? [String: Any] }) ?? [] {
-                    guard let session = sleepSession(log) else { continue }
+                for log in WearableJSON.records(data, count) {
+                    guard let session = sleepSession(log) else { count.records += 1; continue }
                     sleeps.append(session)
                     let key = WearableJSON.str(log, "dateOfSleep") ?? WearableExportImporter.dayString(session.end)
+                    let night = (isMain: log["isMainSleep"] as? Bool ?? false,
+                                 minutes: session.totalSleepMin ?? session.end.timeIntervalSince(session.start) / 60)
+                    if let other = nights[key], other.isMain == night.isMain ? other.minutes >= night.minutes : other.isMain { continue }
+                    nights[key] = night
                     var row = day(key)
-                    row.totalSleepMin = row.totalSleepMin ?? session.totalSleepMin
-                    row.deepMin = row.deepMin ?? session.deepMin
-                    row.lightMin = row.lightMin ?? session.lightMin
-                    row.remMin = row.remMin ?? session.remMin
-                    row.awakeMin = row.awakeMin ?? session.awakeMin
-                    row.efficiencyPct = row.efficiencyPct ?? session.efficiencyPct
+                    row.totalSleepMin = session.totalSleepMin
+                    row.deepMin = session.deepMin
+                    row.lightMin = session.lightMin
+                    row.remMin = session.remMin
+                    row.awakeMin = session.awakeMin
+                    row.efficiencyPct = session.efficiencyPct
                     byDay[key] = row
                 }
             } else if base.hasPrefix("resting_heart_rate") || base.contains("resting_heart_rate") {
-                for e in WearableJSON.array(data)?.compactMap({ $0 as? [String: Any] }) ?? [] {
-                    guard let key = dayKey(WearableJSON.str(e, "dateTime")) else { continue }
+                for e in WearableJSON.records(data, count) {
+                    guard let key = dayKey(WearableJSON.str(e, "dateTime")) else { count.records += 1; continue }
                     // resting_heart_rate value is nested: { value: { date, value, error } }.
-                    let rhr: Int?
-                    if let v = e["value"] as? [String: Any] { rhr = WearableJSON.posInt(v, "value") }
-                    else { rhr = WearableJSON.posInt(e, "value") }
-                    guard let rhr else { continue }
+                    let container = (e["value"] as? [String: Any]) ?? e
+                    if WearableJSON.dbl(container, "value") == 0 { continue }
+                    guard let rhr = WearableJSON.posInt(container, "value") else {
+                        count.records += 1
+                        continue
+                    }
                     var row = day(key); row.restingHr = rhr; byDay[key] = row
                 }
             } else if base.hasPrefix("steps") || base.contains("steps") {
                 // A per-day file holds intraday step events; the daily total is their sum.
                 var totals: [String: Int] = [:]
-                for e in WearableJSON.array(data)?.compactMap({ $0 as? [String: Any] }) ?? [] {
+                for e in WearableJSON.records(data, count) {
                     guard let key = dayKey(WearableJSON.str(e, "dateTime")),
-                          let v = WearableJSON.int(e, "value"), v >= 0 else { continue }
+                          let v = WearableJSON.int(e, "value"), v >= 0 else { count.records += 1; continue }
                     totals[key, default: 0] += v
                 }
                 for (key, total) in totals where total > 0 {
@@ -73,8 +81,13 @@ enum FitbitExportParser {
 
     private static func sleepSession(_ log: [String: Any]) -> WearableSleepSession? {
         guard let start = fitbitTime(WearableJSON.str(log, "startTime")),
-              let end = fitbitTime(WearableJSON.str(log, "endTime")),
-              end > start else { return nil }
+              var end = fitbitTime(WearableJSON.str(log, "endTime")) else { return nil }
+        // The times are local and without an offset, so a sleep over the hour that comes twice in autumn can end before it starts. Its
+        // length is in the log as well.
+        if end <= start {
+            guard let minutes = WearableJSON.posDbl(log, "timeInBed") else { return nil }
+            end = start.addingTimeInterval(minutes * 60)
+        }
 
         // levels.summary.{deep,light,rem,wake}.minutes — the modern "stages" log. Falls back to the
         // legacy "asleep/restless/awake" summary when stages are absent (older Fitbit devices).
@@ -110,7 +123,7 @@ enum FitbitExportParser {
             remMin: rem,
             awakeMin: awakeMin,
             totalSleepMin: asleep,
-            efficiencyPct: WearableJSON.posDbl(log, "efficiency"),
+            efficiencyPct: WearableJSON.posDbl(log, "efficiency").map { min(1.0, max(0.0, $0 > 1.0 ? $0 / 100.0 : $0)) },
             avgHr: nil,                 // Takeout sleep logs carry no avg HR
             lowestHr: nil,
             avgHrvMs: nil,

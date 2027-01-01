@@ -3,27 +3,27 @@ import WhoopProtocol
 
 // SleepChallengers.swift — Clean-room shadow sleep-staging challengers & read-only A/B runner (W5.3, #67).
 //
-// `SleepStager.Challenger` is strictly separate from `SleepStager.Method` (which remains `{v1, v2, v3}`),
+// `SleepStager.Challenger` is strictly separate from `SleepStager.Method` (`{v2, v3}`),
 // so no stored preference can accidentally select an unpromoted challenger. Challengers run ONLY through
 // pure `SleepStager.shadow(_:...)` / `read.sleepAbCompare` and NEVER mutate stored sleep sessions.
 //
 // Clean-room implementation inspired by van Hees et al. (2018) z-angle / HDCZA statistics
 // (DOI: 10.1038/s41598-018-31266-z); no third-party source code or weights copied.
 
-public extension SleepStager {
+extension SleepStager {
     /// Shadow sleep-staging challengers (not selectable as shipped default `Method`).
-    enum Challenger: String, CaseIterable, Codable, Sendable {
+    package enum Challenger: String, CaseIterable, Codable, Sendable {
         /// Clean-room adaptive 5-second z-angle window detector paired with V2 phase staging.
         case hdczaWindow = "adaptive-zangle-v1"
     }
 
     /// Output of the adaptive z-angle window detector (`S12`).
-    struct AdaptiveZAngleWindowResult: Equatable, Sendable {
-        public let q10Deg: Double?
-        public let thresholdDeg: Double?
-        public let runs: [(start: Int, end: Int)]
+    package struct AdaptiveZAngleWindowResult: Equatable, Sendable {
+        package let q10Deg: Double?
+        package let thresholdDeg: Double?
+        package let runs: [(start: Int, end: Int)]
 
-        public static func == (lhs: AdaptiveZAngleWindowResult, rhs: AdaptiveZAngleWindowResult) -> Bool {
+        package static func == (lhs: AdaptiveZAngleWindowResult, rhs: AdaptiveZAngleWindowResult) -> Bool {
             lhs.q10Deg == rhs.q10Deg
                 && lhs.thresholdDeg == rhs.thresholdDeg
                 && lhs.runs.count == rhs.runs.count
@@ -42,7 +42,7 @@ public extension SleepStager {
     ///   `theta = clamp(15 * q10, 0.13°, 0.50°)`.
     /// - Emits maximal contiguous runs with `m_j <= theta` and duration `>= 60 min` (`3600 s`),
     ///   ranked longest then earliest start.
-    static func detectAdaptiveZAngleWindows(
+    package static func detectAdaptiveZAngleWindows(
         gravity: [GravitySample],
         minDurationS: Int = 3600
     ) -> AdaptiveZAngleWindowResult {
@@ -158,7 +158,7 @@ public extension SleepStager {
     }
 
     /// Pure shadow runner for a challenger over raw streams. Never writes to any store.
-    static func shadow(
+    package static func shadow(
         _ challenger: Challenger,
         hr: [HRSample],
         rr: [RRInterval] = [],
@@ -192,10 +192,10 @@ public extension SleepStager {
                     start: p.start, end: p.end, grav: gravity, hr: hrS, rr: rr, resp: resp
                 )
                 let eff = efficiency(start: p.start, end: p.end, stages: stages)
-                let avgHrv = sessionAvgHRV(start: p.start, end: p.end, rr: rr)
+                let figures = nightFigures(start: p.start, end: p.end, hr: hrS, rr: rr)
                 sessions.append(SleepSession(
-                    start: p.start, end: p.end, efficiency: eff,
-                    stages: stages, restingHR: resting, avgHRV: avgHrv
+                    start: p.start, end: p.end, efficiency: eff, stages: stages,
+                    restingHR: figures.restingHR, avgHRV: figures.avgHRV, readings: figures.readings
                 ))
             }
             return sessions.sorted { $0.start < $1.start }

@@ -36,32 +36,3 @@ data class WakeReadback(
         }
     }
 }
-
-/**
- * The per-strap answer to "what does the strap have armed" (read-back 67), or its honest capability state.
- * Only an arm sent to [activeDeviceId] is judged; [com.noop.analytics.AlarmReadback] refuses cross-strap or stale
- * pairs, and those say nothing rather than a wrong verdict. The 5/MG is not asked for 67 at all, so it says so.
- */
-internal fun strapAlarmReadbackLine(
-    isWhoop5: Boolean,
-    activeDeviceId: String?,
-    sentEpoch: Long,
-    sentDeviceId: String?,
-    sentAt: Long,
-    reportedEpoch: Long,
-    reportedDeviceId: String?,
-    reportedAt: Long,
-    clock: (Long) -> String,
-): String? {
-    if (isWhoop5) return "This strap does not answer an alarm read-back. The phone alarm is the check."
-    if (sentEpoch <= 0L || activeDeviceId == null || sentDeviceId != activeDeviceId) return null
-    val verdict = com.noop.analytics.AlarmReadback.verdict(
-        sentEpoch, reportedEpoch, sentDeviceId, reportedDeviceId, sentAt = sentAt, reportedAt = reportedAt,
-    )
-    return when (verdict) {
-        com.noop.analytics.AlarmReadback.Verdict.MATCHES -> "Strap reports ${clock(reportedEpoch * 1000L)} armed"
-        com.noop.analytics.AlarmReadback.Verdict.MISMATCH ->
-            "Strap reports ${clock(reportedEpoch * 1000L)}, not the ${clock(sentEpoch * 1000L)} sent"
-        else -> "No read-back from this strap for the last alarm yet"
-    }
-}

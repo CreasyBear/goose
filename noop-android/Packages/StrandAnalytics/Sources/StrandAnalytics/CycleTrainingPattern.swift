@@ -13,12 +13,12 @@ import Foundation
 // wording only; it never changes a score.
 public enum CycleTrainingPattern {
 
-    public static let minCycles = 3
-    public static let minSessionsPerPhase = 4
-    public static let rpeThreshold = 0.7
-    public static let volumeThreshold = 0.10
+    package static let minCycles = 3
+    package static let minSessionsPerPhase = 4
+    package static let rpeThreshold = 0.7
+    static let volumeThreshold = 0.10
     /// A logged start further back than this does not anchor the following days.
-    public static let maxCycleDays = 45
+    static let maxCycleDays = 45
 
     public enum Phase: String, CaseIterable, Sendable { case period, follicular, luteal }
 
@@ -27,7 +27,7 @@ public enum CycleTrainingPattern {
     public struct Cycle: Equatable, Sendable {
         public let start: String
         public let shift: String?
-        public let periodDays: Int
+        package let periodDays: Int
         public init(start: String, shift: String?, periodDays: Int = 5) {
             self.start = start; self.shift = shift; self.periodDays = periodDays
         }
@@ -35,23 +35,23 @@ public enum CycleTrainingPattern {
 
     /// One training session. `rpe` is the whole-session rating when there is one, else the mean set RPE.
     /// `volumeKg` and `kind` (the routine or workout title) feed the volume comparison when both are known.
-    public struct Session: Equatable, Sendable {
-        public let day: String
-        public let rpe: Double?
-        public let volumeKg: Double?
-        public let kind: String?
-        public init(day: String, rpe: Double?, volumeKg: Double? = nil, kind: String? = nil) {
+    package struct Session: Equatable, Sendable {
+        package let day: String
+        package let rpe: Double?
+        package let volumeKg: Double?
+        package let kind: String?
+        package init(day: String, rpe: Double?, volumeKg: Double? = nil, kind: String? = nil) {
             self.day = day; self.rpe = rpe; self.volumeKg = volumeKg; self.kind = kind
         }
     }
 
-    public struct PhaseStats: Equatable, Sendable {
-        public let sessions: Int
-        public let ratedSessions: Int
-        public let meanRPE: Double?
-        public let volumeSessions: Int
+    package struct PhaseStats: Equatable, Sendable {
+        package let sessions: Int
+        let ratedSessions: Int
+        let meanRPE: Double?
+        let volumeSessions: Int
         /// Mean of each session's volume over the median of the same workout, so 0.9 is 10 % under usual.
-        public let meanVolumeRatio: Double?
+        let meanVolumeRatio: Double?
     }
 
     public enum Verdict: Equatable, Sendable {
@@ -63,8 +63,8 @@ public enum CycleTrainingPattern {
     }
 
     public struct Result: Equatable, Sendable {
-        public let cyclesUsed: Int
-        public let stats: [Phase: PhaseStats]
+        package let cyclesUsed: Int
+        package let stats: [Phase: PhaseStats]
 
         /// This phase against the follicular phase (the follicular phase against the luteal one).
         public func verdict(for phase: Phase) -> Verdict {
@@ -97,7 +97,7 @@ public enum CycleTrainingPattern {
 
     /// The phase of `day`, or nil when it falls around the shift, outside any anchored cycle, or in a cycle
     /// without a detected shift (after its period days).
-    public static func phase(of day: String, cycles: [Cycle]) -> Phase? {
+    static func phase(of day: String, cycles: [Cycle]) -> Phase? {
         let sorted = cycles.sorted { $0.start < $1.start }
         guard let index = sorted.lastIndex(where: { $0.start <= day }) else { return nil }
         let cycle = sorted[index]
@@ -111,7 +111,7 @@ public enum CycleTrainingPattern {
 
     // MARK: - Analysis
 
-    public static func analyse(sessions: [Session], cycles: [Cycle]) -> Result {
+    package static func analyse(sessions: [Session], cycles: [Cycle]) -> Result {
         // Each session's volume against the median of the same workout, where that workout recurs.
         var byKind: [String: [Double]] = [:]
         for s in sessions { if let k = s.kind, let v = s.volumeKg, v > 0 { byKind[k, default: []].append(v) } }

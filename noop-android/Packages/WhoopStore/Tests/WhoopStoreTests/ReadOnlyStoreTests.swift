@@ -18,22 +18,25 @@ final class ReadOnlyStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
     }
 
-    func testDoesNotMigrateOrAdoptAnOldSchema() throws {
+    func testDoesNotMigrateOrAdoptAnOldSchema() async throws {
         let dir = try directory(); defer { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("old.sqlite").path
         do {
             let queue = try DatabaseQueue(path: path)
-            try queue.write { try $0.execute(sql: "CREATE TABLE marker (value INTEGER)") }
+            try await queue.write { try $0.execute(sql: "CREATE TABLE marker (value INTEGER)") }
+            try queue.close()
         }
         let before = try Data(contentsOf: URL(fileURLWithPath: path))
         let read = try WhoopStore.readOnly(path: path)
-        let tables = try read.registryWriter.read { db in
-            try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type='table'")
-        }
+        defer { try? read.close() }
+        let tables = try await read.tableNames()
         XCTAssertEqual(tables, ["marker"])
-        XCTAssertThrowsError(try read.registryWriter.write {
-            try $0.execute(sql: "INSERT INTO marker VALUES (1)")
-        })
+        do {
+            try await read.syncWrite {
+                try $0.execute(sql: "INSERT INTO marker VALUES (1)")
+            }
+            XCTFail("Expected read-only store to reject writes")
+        } catch {}
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), before)
     }
 
@@ -42,7 +45,7 @@ final class ReadOnlyStoreTests: XCTestCase {
         let path = dir.appendingPathComponent("store.sqlite").path
         let writer = try await WhoopStore(path: path)
         try await writer.upsertDevice(id: "strap", mac: nil, name: nil)
-        try await writer.registryWriter.writeWithoutTransaction {
+        try await writer.dbWriter.writeWithoutTransaction {
             try $0.execute(sql: "PRAGMA wal_autocheckpoint=0")
         }
         for drift in [2, 3, 5] {

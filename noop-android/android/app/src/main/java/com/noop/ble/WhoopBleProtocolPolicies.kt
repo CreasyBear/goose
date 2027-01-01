@@ -3,12 +3,33 @@ package com.noop.ble
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.le.ScanSettings
+import com.noop.protocol.BatteryPackInfo
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
 import java.util.UUID
 import com.noop.ble.gatt.GattQueue
 import com.noop.ble.link.LinkController
+
+// Keep the existing nested binary names until the Kotlin toolchain supports nested aliases.
+typealias DiscoveredWhoop = WhoopBleClient.DiscoveredWhoop
+typealias StrapQuestion = WhoopBleClient.StrapQuestion
+typealias ClockQuestion = WhoopBleClient.ClockQuestion
+typealias LinkIdentitySnapshot = WhoopBleClient.LinkIdentitySnapshot
+typealias SerialOrigin = WhoopBleClient.SerialOrigin
+
+open class WhoopProtocolDefaults internal constructor() {
+    val DEFAULT_DEVICE_ID = com.noop.ble.DEFAULT_DEVICE_ID
+    val WHOOP4_SERVICE get() = com.noop.ble.WHOOP4_SERVICE
+    val WHOOP5_SERVICE get() = com.noop.ble.WHOOP5_SERVICE
+    val WHOOP5_CMD_WRITE_CHAR get() = com.noop.ble.WHOOP5_CMD_WRITE_CHAR
+    val WHOOP5_CAPTURE_FILE = com.noop.ble.WHOOP5_CAPTURE_FILE
+    val CAPTURE_LOG_FILE = com.noop.ble.CAPTURE_LOG_FILE
+    val WAITING_DEVICE_CONFIG_PROBE = com.noop.ble.WAITING_DEVICE_CONFIG_PROBE
+    fun rssiReadingIsUsable(rssi: Int): Boolean = com.noop.ble.rssiReadingIsUsable(rssi)
+    fun isOffloadFrame(frame: ByteArray, family: DeviceFamily): Boolean = com.noop.ble.isOffloadFrame(frame, family)
+    internal fun maverickHapticBody(payload: ByteArray): ByteArray = com.noop.ble.maverickHapticBody(payload)
+}
 
 internal const val TAG = "WhoopBleClient"
 
@@ -62,8 +83,29 @@ internal fun shouldLogStandardHrNotify(
 internal fun sessionEndedOutcome(reason: String, bankedRows: Boolean): String =
     if (reason != "timeout") "" else if (bankedRows) " outcome=drained" else " outcome=nothing-banked"
 
-internal fun shouldNotifySuccessfulOffload(reason: String, bankedRows: Boolean): Boolean =
-    reason == "HISTORY_COMPLETE" || (reason == "timeout" && bankedRows)
+internal fun shouldNotifySuccessfulOffload(
+    reason: String,
+    bankedRows: Boolean,
+    attemptHeld: Boolean = false,
+): Boolean = !attemptHeld && (reason == "HISTORY_COMPLETE" || (reason == "timeout" && bankedRows))
+
+/**
+ * Pure post-offload pending-sync predicate shared by [WhoopHistoryStore] and unit tests.
+ * A held attempt (`heldBecause != null || firstHeldBecause != null || isStalled`) that banks 0 new
+ * rows on retry is NOT a phantom gap — the strap is re-sending an unresolved held block while real
+ * backlog sits behind it, so the gap stays visible when not future-dated.
+ */
+internal fun postOffloadPendingSync(
+    newestUnix: Long?,
+    frontierUnix: Long?,
+    wallNowUnix: Long,
+    persistedSensorRows: Boolean,
+    attemptHeld: Boolean,
+    thresholdSec: Long = AUTO_CONTINUE_BEHIND_GAP_SECONDS,
+): Boolean = newestUnix != null && frontierUnix != null &&
+    !isFutureDatedNewest(newestUnix, wallNowUnix) &&
+    (persistedSensorRows || attemptHeld) &&
+    (newestUnix - frontierUnix) > thresholdSec
 /**
  * Cap on the in-app strap-log ring buffer (for the "Share strap log" diagnostics export).
  * Raised from the old ~1h (2,000 lines) to retain a rolling ~24h of activity (#510 —
@@ -142,12 +184,36 @@ internal val WHOOP5_CMD_WRITE_CHAR: UUID = UUID.fromString("fd4b0002-cce1-4033-9
 // WHOOP 5.0/MG ("puffin") notify chars — realtime HR rides these as REALTIME_DATA frames, NOT
 // the standard 0x2A37 profile. They require an encrypted/bonded link, so they're subscribed
 // only AFTER the CLIENT_HELLO confirmed-write bonds (mirrors macOS whoop5NotifyChars). (#17)
+internal val WHOOP5_DATA_NOTIFY_CHAR: UUID = UUID.fromString("fd4b0005-cce1-4033-93ce-002d5875f58a")  // data (fragmented)
+/** Nobody has said what the strap sends here. */
+internal val WHOOP5_UNNAMED_NOTIFY_CHAR: UUID = UUID.fromString("fd4b0007-cce1-4033-93ce-002d5875f58a")
 internal val WHOOP5_NOTIFY_CHARS: List<UUID> = listOf(
     UUID.fromString("fd4b0003-cce1-4033-93ce-002d5875f58a"),
     UUID.fromString("fd4b0004-cce1-4033-93ce-002d5875f58a"),
-    UUID.fromString("fd4b0005-cce1-4033-93ce-002d5875f58a"),
-    UUID.fromString("fd4b0007-cce1-4033-93ce-002d5875f58a"),
+    WHOOP5_DATA_NOTIFY_CHAR,
+    WHOOP5_UNNAMED_NOTIFY_CHAR,
 )
+
+/** Evaluated for every subscribed channel in the current receipt, including the unnamed channel. */
+internal enum class ChannelCoverage { COMPLETE, MISSING, UNRESOLVED }
+
+internal fun coverageAtEnd(channel: UUID, input: com.noop.protocol.Reassembler): ChannelCoverage =
+    when {
+        channel != DATA_NOTIFY_CHAR && channel != WHOOP5_DATA_NOTIFY_CHAR -> ChannelCoverage.COMPLETE
+        input.hasUnheardLoss -> ChannelCoverage.MISSING
+        input.noteHalfFrame() -> ChannelCoverage.MISSING
+        else -> ChannelCoverage.COMPLETE
+    }
+
+/** History body frames and loss markers are admitted strictly from the family's DATA_05 notify channel. */
+internal fun isHistoryDataChannel(channel: com.noop.ble.offload.NotifyChannel): Boolean =
+    channel == com.noop.ble.offload.NotifyChannel.W4_DATA_05 ||
+        channel == com.noop.ble.offload.NotifyChannel.W5_DATA_05
+
+/** Command notify channel (`CMD_03`) admits strictly intact verified history metadata (`49`/`56`), never records/events/wrappers/broken frames. */
+internal fun isHistoryCommandChannel(channel: com.noop.ble.offload.NotifyChannel): Boolean =
+    channel == com.noop.ble.offload.NotifyChannel.W4_CMD_03 ||
+        channel == com.noop.ble.offload.NotifyChannel.W5_CMD_03
 
 // Standard BLE profiles. HR + R-R works UNBONDED; battery is a plain %.
 internal val HEART_RATE_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
@@ -291,7 +357,7 @@ internal fun rawCaptureHighPriority(captureActive: Boolean, backfilling: Boolean
  * #1007 had to be counted by hand out of a raw capture ("3193 frames / 90 s"), which is not something
  * a reporter can be asked to do twice.
  *
- * Frames rather than records: [offloadFramesThisSession] counts genuine offload frames (47/48/49/50),
+ * Frames rather than records: [offloadFramesThisSession] counts the frames of history (47/49/52/56),
  * which is what the levers actually move, and is the same numerator #1007 measured. A non-positive
  * elapsed yields the count WITHOUT a rate rather than a fabricated one. Locale-fixed so a decimal
  * comma cannot follow the phone language into a log someone pastes into an issue.
@@ -600,10 +666,13 @@ internal const val SCAN_TIMEOUT_MS = 20_000L
  *  preference went stale after an update/restore. Mirrors macOS scanFallbackDelaySeconds. (PR#195) */
 internal const val SCAN_FALLBACK_DELAY_MS = 8_000L
 
-// MARK: Live-persistence cadence (port of Swift CollectorPolicy.default).
-/** Flush the live buffer after this many frames OR [FLUSH_MAX_INTERVAL_MS], whichever first. */
+// MARK: Live-persistence cadence.
+/**
+ * Flush the live buffer after this many frames OR [FLUSH_MAX_INTERVAL_MS], whichever first. Until then each one has a copy on
+ * the disk ([com.noop.core.LiveWaiting]).
+ */
 internal const val FLUSH_MAX_FRAMES = 64
-internal const val FLUSH_MAX_INTERVAL_MS = 30_000L
+internal const val FLUSH_MAX_INTERVAL_MS = 5_000L
 
 // MARK: Historical-offload timers (ported from BLEManager.swift, same constants).
 /** Periodic re-offload of the type-47 store while connected+bonded. 1800s = 30 min (T2-5:
@@ -815,7 +884,7 @@ internal const val BOND_REFUSAL_HINT_THRESHOLD = 2
  *  it's still bonded to the official WHOOP app (#78). Plain, country-neutral wording; Android
  *  settings path. Parity with the macOS pairingHint text. */
 internal const val PAIRING_HINT_TEXT =
-    "Your WHOOP won't pair because it's still bonded to the official WHOOP app. To fix it: " +
+    "Your WHOOP won't pair. It is likely still held by the official WHOOP app, or this phone keeps an old pairing. To fix it: " +
         "1. Close the official WHOOP app (or turn off Bluetooth on that phone). " +
         "2. Hold or tap the band until its LEDs flash blue (pairing mode). " +
         "3. Open Settings > Bluetooth, find your WHOOP, and choose Forget This Device. " +
@@ -922,27 +991,41 @@ internal const val WRITE_RESPONSE_WATCHDOG_MS = GattQueue.TIMEOUT_MS
 internal const val RSSI_READ_DELAY_MS = 3000L
 
 /**
- * True when a frame is part of the historical offload (HISTORICAL_DATA=47, EVENT=48,
- * METADATA=49, CONSOLE_LOGS=50) rather than the live stream (REALTIME_DATA=40,
- * REALTIME_RAW_DATA=43). The live type-43 raw flood streams continuously and unprompted on
- * this firmware, so the backfill idle-watchdog must NOT be re-armed by it — only by genuine
- * offload progress. Port of Swift `BLEManager.isOffloadFrame`.
+ * Whether an intact frame that comes while a sync runs belongs to the block that is open, by its type. The answers to commands and
+ * the live streams do not. Everything else does, also a type that nobody has mapped: the strap may free it with the block, and the
+ * END counts it. The same rule as `belongsToSync` in the core, which also takes a broken frame ([canBeAnyType] says that here).
+ *
+ * The type stands at byte 8 on a WHOOP 5/MG and at byte 4 on a 4.0 (#78).
  */
 internal fun isOffloadFrame(frame: ByteArray, family: DeviceFamily): Boolean {
-    // WHOOP 5/MG's inner record starts at byte 8 (+4 envelope), and its HISTORY_END/COMPLETE
-    // can use either METADATA=49 or PUFFIN_METADATA=56. Reading frame[4] with {47,48,49,50} (the old WHOOP4-only
-    // form) drops every 5/MG offload-closing frame as live-flood, so the strap never trims and
-    // offload never completes. Matches the hardware-proven Swift isOffloadFrame
-    // (BLEManager.swift:500, "case 47,48,49,50,56"). (#78)
     val typeIndex = if (family == DeviceFamily.WHOOP5) 8 else 4
     if (frame.size <= typeIndex) return false
     return when (frame[typeIndex].toInt() and 0xFF) {
-        47, 48, 49, 50, 56 -> true // HISTORICAL_DATA / EVENT / METADATA / CONSOLE_LOGS / PUFFIN_METADATA
-        // HISTORICAL_IMU_DATA_STREAM — a genuine 5/MG history BODY type (observed in bulk in
-        // real ACK-enabled hardware captures, #78 fork). 5/MG-only; never seen from a WHOOP 4.
-        52 -> family == DeviceFamily.WHOOP5
-        else -> false // 40 REALTIME_DATA, 43 REALTIME_RAW_DATA (live flood)
+        35, 36, 37, 38 -> false       // commands and their answers
+        40, 41, 43, 51 -> false       // live heart rate, steps, raw data and motion
+        else -> true
     }
+}
+
+/**
+ * Whether a frame arriving on `DATA_NOTIFY_CHAR` (`W4_DATA_05` / `W5_DATA_05`) during a sync
+ * failed integrity verification (CRC, length, framing, or disallowed routing — excluding only
+ * intact verified frames and wire-valid WHOOP 5 history body frames on `W5_DATA_05`).
+ *
+ * Evaluated BEFORE excluding intact commands/live by raw type so a corrupt or unfamiliar-routing
+ * `DATA_05` frame claiming type `36`/`40`/`49`/`56` routes to `BROKEN` (0 ACKs) instead of being
+ * silently bypassed. Type `47` still enters history unconditionally via [isOffloadFrame] so its
+ * CRC check stays off the GATT binder thread.
+ */
+internal fun canBeAnyType(frame: ByteArray, family: DeviceFamily): Boolean {
+    if (com.noop.protocol.HistoryMetadata.rawType(frame, family) == com.noop.protocol.PacketType.HISTORICAL_DATA.rawValue) {
+        return false
+    }
+    if (com.noop.protocol.Framing.verifyFrame(frame, family).ok) return false
+    if (family == DeviceFamily.WHOOP5 && com.noop.protocol.Framing.isWireValidWhoop5HistoryBodyFrame(frame, family)) {
+        return false
+    }
+    return true
 }
 
 /**
@@ -1108,17 +1191,14 @@ internal fun shouldReArmRealtimeAfterDrop(droppedCmd: CommandNumber?): Boolean =
  * The LiveState the teardown path publishes after the link drops (#314). Pure model of the
  * `connected = false` + biometrics-cleared transition so a test can assert the UI flips to
  * disconnected without a live instance. Mirrors what `handleDisconnect` applies via
- * `LiveState.clearedBiometrics().copy(...)`.
+ * `LiveState.linkEnded().copy(...)`.
  */
 internal fun disconnectedLiveState(previous: LiveState): LiveState =
-    previous.clearedBiometrics().copy(
-        connected = false, bonded = false, encryptedBond = false, hrLinked = false,
+    previous.linkEnded().copy(
+        bonded = false, encryptedBond = false, hrLinked = false,
         backfilling = false, syncChunksThisSession = 0, decodedChunksThisSession = 0, charging = null,
         // Stale firmware/layout readouts must not outlive the dropped link.
         strapFirmware = null, historyLayoutVersion = null,
-        // #580: the 5/MG "history experimental" note is per-link — a fresh connect re-derives it
-        // from the next offload, so it must not outlive the dropped link.
-        historySyncExperimental = false,
         // #689/#815: the backlog sample is "at connect" by definition, so it must not survive the
         // link it was taken on — a stale figure under a fresh connection would be a plain lie.
         pagesBehindAtConnect = null,
@@ -1165,8 +1245,8 @@ internal fun smartAlarmFiredForEvent(event: String, replayedOffload: Boolean): B
  * live instance. Mirrors iOS forgetDevice's state clears.
  */
 internal fun releasedLiveState(previous: LiveState): LiveState =
-    previous.clearedBiometrics().copy(
-        connected = false, bonded = false, encryptedBond = false, hrLinked = false,
+    previous.linkEnded().copy(
+        bonded = false, encryptedBond = false, hrLinked = false,
         charging = null, strapFirmware = null, historyLayoutVersion = null,
         pagesBehindAtConnect = null, backlogAtConnect = null,
         pairingHint = null, scanning = false,
@@ -1206,6 +1286,17 @@ internal fun timeoutSyncError(futureClockBanner: String?, bankedThisOffload: Boo
     futureClockBanner
         ?: if (bankedThisOffload) null
         else "Sync interrupted - the strap went quiet. It will retry on the next sync."
+
+/** What the strap page says of a 5/MG that stays connected and sent no history several times in a row (strap-51). */
+internal fun whoop5NoHistoryLine(empty: Boolean): String? =
+    "The strap is connected and sent no history. Goose asks for it again.".takeIf { empty }
+
+/** What the strap page says of a sync that the phone could not store. It holds back everything after it (strap-127). The iPhone's words. */
+internal const val SYNC_NOT_STORED = "The phone could not store the history. Free some space and sync again."
+
+/** And of one that came to its end with something still on the strap. The iPhone's words. */
+internal const val SYNC_NOT_WHOLE =
+    "Part of the history did not arrive whole. The strap still has it, and Goose asks for it again at the next sync."
 
 /**
  * Pure classification of a COMPLETED (HISTORY_COMPLETE) offload, extracted from exitBackfilling
@@ -1415,17 +1506,19 @@ internal fun maskPackAddrInDump(rawHex: String, cmdOff: Int, decoded: Boolean): 
  * Event 109 (the pushed pack record, see BatteryPackInfo) carries the pack's BT address at
  * payload offset 5..10. `redactStrapLogPii` lifts an ASCII serial out of a hex run but has no
  * rule that reaches a colon-less address, so without this the census publishes the address in
- * every shared strap log. Same rule as [maskPackAddrInDump]: blanked only once `decodeEventFrame`
- * has confirmed a present pack at the expected layout — for any other event, or an undecodable
- * 109, the payload stays whole, because there the bytes ARE the evidence the census exists for.
+ * every shared strap log. The present flag and a complete address are enough to redact;
+ * a truncated serial or charge field does not make the address public.
  */
 internal fun maskPackAddrInEventPayload(payloadHex: String, frame: ByteArray): String {
-    if (frame.size <= 10 || (frame[10].toInt() and 0xFF) != com.noop.protocol.BatteryPackInfo.PACK_INFO_EVENT) return payloadHex
-    val info = com.noop.protocol.BatteryPackInfo.decodeEventFrame(frame)
-    if (info == null || !info.present) return payloadHex
-    val from = 5 * 2
-    val to = from + 12
-    if (to > payloadHex.length) return payloadHex
+    val recordBase = BatteryPackInfo.EVENT_RECORD_BASE
+    val end = recordBase + 1 + 6
+    val limit = Framing.payloadLimit(frame, DeviceFamily.WHOOP5)
+    if (BatteryPackInfo.WHOOP5_EVENT_PAYLOAD_START + end > limit || end * 2 > payloadHex.length) return payloadHex
+    if ((frame[10].toInt() and 0xFF) != BatteryPackInfo.PACK_INFO_EVENT ||
+        frame[BatteryPackInfo.WHOOP5_EVENT_PAYLOAD_START + recordBase] != 1.toByte()
+    ) return payloadHex
+    val from = (recordBase + 1) * 2
+    val to = end * 2
     return payloadHex.substring(0, from) + "••••••••••••" + payloadHex.substring(to)
 }
 
@@ -1644,9 +1737,9 @@ internal const val AUTO_CONTINUE_FUTURE_SKEW_SECONDS = 48L * 3600L
 
 /**
  * #1012: is the strap-reported "newest banked record" FUTURE-dated beyond the skew allowance —
- * more than [futureSkewSeconds] past the wall clock? The strap's clock is then almost certainly
- * set in the future (#928), so its range answer AND its freshly-persisted rows are untrustworthy
- * as backlog evidence. Pure, and shared between [shouldAutoContinue] (it gates 2a AND 2b) and the
+ * more than [futureSkewSeconds] past the wall clock? The strap's clock was then ahead when it wrote
+ * that record (#928), so its range answer AND its freshly-persisted rows are untrustworthy
+ * as backlog evidence. It says nothing about what the clock shows now. Pure, and shared between [shouldAutoContinue] (it gates 2a AND 2b) and the
  * call site's honest stop log so the two can never disagree on the reason. null ⇒ false: an
  * unanswered range is UNKNOWN, not future-dated, and 2b's stale-epoch rescue (#451) still applies
  * to it. Mirrors the Swift `BackfillContinuation.isFutureDatedNewest`.
@@ -1658,39 +1751,14 @@ internal fun isFutureDatedNewest(
 ): Boolean = strapNewestTs != null && strapNewestTs > wallNowUnix + futureSkewSeconds
 
 /**
- * #1598: may a GET_CLOCK correlation be DERIVED for this family? WHOOP 4.0 only.
- *
- * A 5/MG never establishes one by design — its historical (type-47) and live (puffin REALTIME)
- * records both carry the strap RTC's own real-unix seconds, so the Backfiller's identity default
- * ([ClockRef.identityNow], offset 0) is the CORRECT decode for it, not a degraded one.
- *
- * [beginBackfill] used to seed a correlation from [strapNewestTs] for EVERY family. On a 4.0 that
- * difference is the RTC skew, which is the point of #700. On a 5/MG `newest` is already real-unix,
- * so `wall - newest` is merely HOW LONG THE STRAP WENT UNRECORDED (unworn, charging, flat) —
- * applied as a clock offset it shifts that offload's history forward by exactly that gap once it
- * clears the decoder's 1-day staleness threshold, landing a weekend's backfill on the wrong days.
- *
- * Mirrors the Swift `BackfillContinuation.derivesClockCorrelation`.
+ * What the page says when the strap's newest record is dated ahead of the phone ([isFutureDatedNewest]); null otherwise.
+ * It speaks of the records and not of the strap's clock. The clock can be right again while the old records still lead, and
+ * only the strap's own answer says what it shows (`StrapClock.kt`, which also asks the user before it is set).
  */
-internal fun derivesClockCorrelation(family: DeviceFamily): Boolean = family == DeviceFamily.WHOOP4
-
-/**
- * #324/#928: the post-sync banner for a strap whose clock is set in the FUTURE. Unlike the
- * "clock lost / not banking" case ([classifyCompletedOffload]'s bankedNothing), this strap DOES
- * bank records every pass — but its RTC relatched to a future base, so every banked timestamp
- * reads ahead of the wall clock and NOOP won't import them (importing would misfile the night
- * days or years ahead). The clock-lost banner is gated on empty syncs and never fires here, so
- * this failure mode was silent (#324). Returns the user-facing string when the strap-reported
- * newest is future-dated beyond the 48 h skew allowance ([isFutureDatedNewest]), else null. Pure
- * and deterministic — one detection is decisive (nothing legitimate banks 48 h ahead), so no
- * streak gate is needed. Mirrors the Swift `BLEManager.futureDatedStrapBanner`.
- */
-internal fun futureDatedStrapBanner(strapNewestTs: Long?, wallNowUnix: Long, ackMode: Boolean = true): String? =
+internal fun futureDatedRecordsBanner(strapNewestTs: Long?, wallNowUnix: Long): String? =
     if (!isFutureDatedNewest(strapNewestTs, wallNowUnix)) null
-    else "${if (ackMode) "Synced" else "Peeked"}, but your strap's clock is set in the future - its banked history is dated ahead of " +
-        "today, so NOOP can't trust those timestamps and didn't import them (importing them would " +
-        "misfile your data days or years ahead). Fully charge the strap to 100% and power-cycle it so " +
-        "its clock re-syncs, then reconnect."
+    else "The strap holds records dated ahead of today. Goose cannot tell when they were measured, so it leaves them out of " +
+        "your days. Records with the right date still arrive."
 
 /**
  * Decides whether a backfill session that ended on the 60s IDLE cap (NOT a true HISTORY_COMPLETE)
@@ -1744,7 +1812,7 @@ internal fun shouldAutoContinue(
     // re-fires to the full cap in empty offloads (the storm re-observed on a real 4.0 in the 260810
     // capture — 145 re-kicks/hr). `lastTrimAdvanced` (3) doesn't catch it — the trim u32 climbs on
     // empty ENDs. `persistedSensorRows` is `sessionRowsPersisted > 0` (the frontier ADVANCED this pass)
-    // captured ONCE in `exitBackfilling` — NOT a fresh `backfiller.sessionRowsPersisted` re-read at the
+    // captured ONCE in `exitBackfilling` — NOT a fresh read of `sync.totals` at the
     // decision site (that live counter, mutated by trailing frames / a re-kicked session across the
     // main-looper↔BLE-thread boundary, disagreed with the empty verdict and spun to the cap), and NOT
     // `decodedChunks`/`bankedSensorRecords` (a dup-only or reject-frame re-offload DECODES frames but

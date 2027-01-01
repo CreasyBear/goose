@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.noop.stability.WorkManagerAccess
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -40,7 +40,7 @@ object DebugExportScheduler {
      * change and from app start / boot so the schedule self-heals.
      */
     fun reschedule(context: Context, settings: DebugExportSettings = DebugExportSettings.from(context)) {
-        val wm = WorkManager.getInstance(context.applicationContext)
+        val wm = WorkManagerAccess.orNull(context, "debug export schedule") ?: return
         if (!settings.enabled) {
             wm.cancelUniqueWork(WORK_NAME)
             return
@@ -57,13 +57,13 @@ object DebugExportScheduler {
     /** Force a fresh schedule (cancel then enqueue) — used when the chosen time-of-day changes so the new
      *  time takes effect immediately rather than waiting out the old period. */
     fun applyTimeChange(context: Context, settings: DebugExportSettings = DebugExportSettings.from(context)) {
-        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+        WorkManagerAccess.orNull(context, "debug export time change")?.cancelUniqueWork(WORK_NAME)
         reschedule(context, settings)
     }
 
     /** Cancel the daily export entirely. */
     fun cancel(context: Context) {
-        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+        WorkManagerAccess.orNull(context, "debug export cancel")?.cancelUniqueWork(WORK_NAME)
     }
 
     /**

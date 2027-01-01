@@ -169,6 +169,16 @@ final class DietPlanTests: XCTestCase {
         XCTAssertGreaterThan(faster.changeKcal, 0)
         let onPlan = DietAdjust.weekly(plan: p, result: r, weighIns: weighIns(from: 100, perWeek: -0.5), loggedDays: 6, today: "2026-11-30")
         XCTAssertEqual(onPlan.hold, .onPlan)
+
+        // The step says what a kilogram stood for: the general figure, or the wearer's own with the days that it rests on.
+        XCTAssertEqual([faster.kcalPerKg, onPlan.kcalPerKg], [DietTargets.defaultKcalPerKg, DietTargets.defaultKcalPerKg])
+        XCTAssertEqual(faster.kcalPerKgBasis, .general)
+        let own = DietAdjust.weekly(plan: p, result: r, weighIns: weighIns(from: 100, perWeek: -0.6), loggedDays: 6, today: "2026-11-30",
+                                    kcalPerKg: 6_000, measuredDays: 18)
+        XCTAssertEqual(own.kcalPerKg, 6_000)
+        XCTAssertEqual(own.kcalPerKgBasis, .observed)
+        XCTAssertEqual([own.measuredDays, own.neededDays], [18, 14])
+        XCTAssertLessThan(own.changeKcal, faster.changeKcal)
     }
 
     func testTheWeekIsNotTrustedWithoutDataOrTooEarly() {
@@ -176,7 +186,19 @@ final class DietPlanTests: XCTestCase {
         let r = DietTargets.resolve(p, person: big, burnKcal: 4_200)
         XCTAssertEqual(DietAdjust.weekly(plan: p, result: r, weighIns: weighIns(from: 200, perWeek: 0), loggedDays: 7, today: "2026-11-10").hold, .tooEarly)
         XCTAssertEqual(DietAdjust.weekly(plan: p, result: r, weighIns: weighIns(from: 200, perWeek: 0), loggedDays: 4, today: "2026-11-30").hold, .fewLoggedDays)
+        let few = [(day: "2026-11-10", kg: 200.0), (day: "2026-11-15", kg: 199.0), (day: "2026-11-22", kg: 198.0), (day: "2026-11-28", kg: 197.0)]
+        XCTAssertNotNil(DietAdjust.slopePerWeek(few, halves: "2026-11-20"))
+        XCTAssertNil(DietAdjust.slopePerWeek(few, halves: "2026-11-15"), "one weigh-in before the middle")
         XCTAssertEqual(DietAdjust.weekly(plan: p, result: r, weighIns: [("2026-11-29", 199)], loggedDays: 7, today: "2026-11-30").hold, .fewWeighIns)
+        // Five weigh-ins are enough when two of them lie before the last week, 24 to 30 November. Six of one week are not.
+        func step(_ days: [Int]) -> DietAdjust.Outcome {
+            DietAdjust.weekly(plan: p, result: r, weighIns: days.map { (String(format: "2026-11-%02d", $0), 200) }, loggedDays: 7, today: "2026-11-30")
+        }
+        let five = step([12, 23, 24, 27, 30]), oneWeek = step([24, 25, 26, 27, 28, 30]), oneBefore = step([23, 24, 26, 28, 30])
+        XCTAssertNotEqual(five.hold, .fewWeighIns)
+        XCTAssertEqual([oneWeek.hold, oneBefore.hold], [.fewWeighIns, .fewWeighIns])
+        XCTAssertEqual([five, oneWeek, oneBefore].map { [$0.weighInsBefore, $0.weighInsLastWeek] }, [[2, 3], [0, 6], [1, 4]])
+        XCTAssertEqual([five.weighInsBeforeNeeded, five.weighInsLastWeekNeeded], [2, 3])
         var recent = p
         recent.lastAdjustedDay = "2026-11-27"
         XCTAssertEqual(DietAdjust.weekly(plan: recent, result: r, weighIns: weighIns(from: 200, perWeek: 0), loggedDays: 7, today: "2026-11-30").hold, .notAWeekYet)

@@ -1,44 +1,76 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.biohack.createDoseEventForSpec
-import com.noop.ui.biohack.formatOvernightPkSummaryAtEpoch
-import com.noop.ui.recovery.stressReadout
-import com.noop.ui.today.GooseDayChartMath
-import com.noop.ui.today.GooseUnifiedDayProfileMath
-import com.noop.ui.today.UnifiedDayLens
+import android.app.Application
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import com.noop.analytics.DaytimeStress
 import com.noop.biohack.InMemoryBiohackStore
+import com.noop.biohack.MetabolicDayLog
 import com.noop.biohack.PkNocturnalSleepRaw
 import com.noop.biohack.PkSnapshotLoader
 import com.noop.biohack.PkTelemetrySource
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.Route
 import com.noop.core.CoreEnergyDetail
 import com.noop.core.CoreFood
 import com.noop.core.CoreRead
+import com.noop.data.applySerializedMetabolicMutation
+import com.noop.domain.GooseChartTimeMath
+import com.noop.domain.TimedDatum
+import com.noop.ui.biohack.createDoseEventForSpec
+import com.noop.ui.biohack.formatOvernightPkSummaryAtEpoch
+import com.noop.ui.daytimeline.BiologicalDayTrackData
+import com.noop.ui.daytimeline.DayClockBiologicalOverview
+import com.noop.ui.daytimeline.DaySleepRibbonSeg
+import com.noop.ui.daytimeline.DaySleepRibbonStage
+import com.noop.ui.daytimeline.GooseDayChartMath
+import com.noop.ui.daytimeline.GooseDayOnBoardMath
+import com.noop.ui.daytimeline.GooseUnifiedDayProfileMath
+import com.noop.ui.daytimeline.UNIFIED_LOWER_HEIGHT_DP
+import com.noop.ui.daytimeline.UNIFIED_SEAM_HEIGHT_DP
+import com.noop.ui.daytimeline.UNIFIED_UPPER_HEIGHT_DP
+import com.noop.ui.daytimeline.UnifiedDayLens
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.PlotSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
-import com.noop.ui.today.UNIFIED_LEFT_GUTTER_DP
-import com.noop.ui.today.UNIFIED_LOWER_HEIGHT_DP
-import com.noop.ui.today.UNIFIED_RIGHT_GUTTER_DP
-import com.noop.ui.today.UNIFIED_SEAM_HEIGHT_DP
-import com.noop.ui.today.UNIFIED_UPPER_HEIGHT_DP
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GooseUnifiedDayProfileChartTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
+
+    @get:Rule val compose = createComposeRule()
 
     private class StubTelemetry(
         private val sleep: PkNocturnalSleepRaw? = null,
@@ -49,24 +81,12 @@ class GooseUnifiedDayProfileChartTest {
         override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId): PkNocturnalSleepRaw? = sleep
     }
 
-    private fun locateGooseDir(): File {
-        val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
-        )
-        return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
-            "Unable to locate com/noop/ui/goose directory"
-        }
-    }
-
     @Test
     fun plotXAlignmentSharesExact34DpLeftAndRightGuttersAndRejectsNarrowWidths() {
         val px = GooseUnifiedDayProfileMath.computePlotX(
             totalWidthPx = 400f,
-            leftGutterPx = UNIFIED_LEFT_GUTTER_DP,
-            rightGutterPx = UNIFIED_RIGHT_GUTTER_DP,
+            leftGutterPx = 34f,
+            rightGutterPx = 34f,
         )
         assertTrue(px.isValid)
         assertEquals(34.0, px.leftPx, 1e-6)
@@ -86,7 +106,7 @@ class GooseUnifiedDayProfileChartTest {
     }
 
     @Test
-    fun lowerRailCollapsesToZeroDpWhenUnloggedAndExpandsTo26DpWith4DpSeamWhenLogged() = runBlocking {
+    fun lowerRailCollapsesToZeroDpWhenUnloggedAndExpandsTo17DpWith4DpSeamWhenLogged() = runBlocking {
         val zone = ZoneOffset.UTC
         val day = LocalDate.of(2026, 12, 1)
         val dayChart = GooseDayChartMath.prepareDayChart(
@@ -111,7 +131,7 @@ class GooseUnifiedDayProfileChartTest {
         assertEquals(0f, unlogged.seamHeightDp, 1e-6f)
         assertEquals(UNIFIED_UPPER_HEIGHT_DP, unlogged.totalCanvasHeightDp, 1e-6f)
 
-        // Meal-only logged -> lower rail expands to 26dp + 4dp seam
+        // Meal-only logged -> lower rail expands to 17dp + 4dp seam
         val lunch = CoreFood.Meal(
             kind = "lunch",
             start = day.atTime(13, 0).atZone(zone).toEpochSecond(),
@@ -134,7 +154,7 @@ class GooseUnifiedDayProfileChartTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "tirz_d2",
-                spec = PkCompoundCatalog.TIRZEPATIDE_SC,
+                spec = ClinicalCatalog.TIRZEPATIDE_SC,
                 quantity = DoseQuantity(5.0, DoseUnit.MG),
                 takenAtEpochSec = day.minusDays(2).atTime(8, 0).atZone(zone).toEpochSecond(),
                 route = Route.SUBCUTANEOUS,
@@ -147,7 +167,28 @@ class GooseUnifiedDayProfileChartTest {
         assertNotNull(withDepot.weeklyDepot)
         assertEquals("Tirzepatide · D2 peak", withDepot.weeklyDepot!!.label)
         assertTrue(withDepot.weeklyDepot!!.isPeakWindow)
-        assertNull(withDepot.pkStrip)
+        assertTrue(withDepot.onBoard?.series.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun overnightCalloutsCountHiddenCompoundsWithoutReservingAnExtraRail() = runBlocking {
+        val f = PkDisplayFixture()
+        val compounds = listOf(ClinicalCatalog.CAFFEINE, ClinicalCatalog.L_THEANINE,
+            ClinicalCatalog.ETHANOL, ClinicalCatalog.MELATONIN_IR)
+        compounds.forEach { f.dose(it, f.at(22)) }
+        val profile = f.profile(f.snapshot())
+        val model = checkNotNull(profile.onBoard)
+        val summary = GooseDayOnBoardMath.callouts(model.series, expanded = false)
+        assertEquals("+2 more", summary.more)
+        assertEquals(2, summary.shown.size)
+        assertEquals(compounds.map { it.id }.toSet(), model.series.map { it.compoundId }.toSet())
+        assertEquals(17f, profile.lowerRailHeightDp, 0f)
+        val expanded = GooseDayOnBoardMath.callouts(model.series, expanded = true)
+        assertEquals(model.series, expanded.shown)
+        assertNull(expanded.more)
+        val visible = GooseDayOnBoardMath.callouts(model.series.take(3), expanded = false)
+        assertEquals(3, visible.shown.size)
+        assertNull(visible.more)
     }
 
     @Test
@@ -196,7 +237,7 @@ class GooseUnifiedDayProfileChartTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "caf_am",
-                spec = PkCompoundCatalog.CAFFEINE,
+                spec = ClinicalCatalog.CAFFEINE,
                 quantity = DoseQuantity(150.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(10, 0).atZone(zone).toEpochSecond(),
             ),
@@ -266,49 +307,113 @@ class GooseUnifiedDayProfileChartTest {
     }
 
     @Test
-    fun overnightDockedPkSummaryAndLaneASubtractiveArchitectureGuardsPass() = runBlocking {
+    fun overnightDockedPkSummaryAndLaneASubtractiveArchitectureGuardsPass() {
         val zone = ZoneOffset.UTC
         val day = LocalDate.of(2026, 12, 1)
         val sleepStart = day.minusDays(1).atTime(23, 0).atZone(zone).toEpochSecond()
         val sleepEnd = day.atTime(7, 0).atZone(zone).toEpochSecond()
+        val bioStartMs = day.atTime(4, 0).atZone(zone).toInstant().toEpochMilli()
+        val bioEndMs = day.plusDays(1).atTime(4, 0).atZone(zone).toInstant().toEpochMilli()
 
         val store = InMemoryBiohackStore()
-        store.logDose(
-            createDoseEventForSpec(
-                id = "caf_pm",
-                spec = PkCompoundCatalog.CAFFEINE,
-                quantity = DoseQuantity(110.0, DoseUnit.MG),
-                takenAtEpochSec = day.minusDays(1).atTime(16, 0).atZone(zone).toEpochSecond(),
-            ),
-        )
+        runBlocking {
+            store.logDose(
+                createDoseEventForSpec(
+                    id = "caf_pm",
+                    spec = ClinicalCatalog.CAFFEINE,
+                    quantity = DoseQuantity(110.0, DoseUnit.MG),
+                    takenAtEpochSec = day.minusDays(1).atTime(16, 0).atZone(zone).toEpochSecond(),
+                ),
+            )
+        }
         val loader = PkSnapshotLoader(store, StubTelemetry(), Dispatchers.Unconfined)
-        val preSleep = loader.loadPreSleepContext(sleepStart, sleepEnd, day, zone)
-        val overnightSummary = formatOvernightPkSummaryAtEpoch(preSleep, sleepStart + 3_600L)
-        assertNotNull(overnightSummary)
-        assertTrue("Expected Caffeine overnight estimate, got $overnightSummary", overnightSummary!!.contains("Caffeine"))
+        val initialPreSleep = runBlocking { loader.loadPreSleepContext(sleepStart, sleepEnd, day, zone) }
+        val initialOvernightSummary = formatOvernightPkSummaryAtEpoch(initialPreSleep, sleepStart + 3_600L)
+        assertNotNull(initialOvernightSummary)
+        assertTrue("Expected Caffeine overnight estimate, got $initialOvernightSummary", initialOvernightSummary!!.contains("Caffeine"))
 
-        // Subtractive architecture guards: deleted legacy charts & zero vertical gradients
-        val gooseDir = locateGooseDir()
-        val uiDir = requireNotNull(gooseDir.parentFile)
-        assertFalse("GoosePkTimelineChart.kt must be deleted", File(gooseDir, "GoosePkTimelineChart.kt").exists())
+        val initialSnap = runBlocking { loader.load24hSnapshot(day, zone, stepSec = 1_800L) }
+        val cafCurvePts = (initialSnap.curvesByCompoundId[ClinicalCatalog.CAFFEINE.id] as? PkCurveResult.SystemicMassCurve)?.points.orEmpty()
+        assertTrue("Prior-evening Caffeine must carry continuing overnight trace into selected day", cafCurvePts.isNotEmpty())
 
-        val unifiedSrc = File(uiDir, "today/DayClockChart.kt").readText(Charsets.UTF_8)
-        assertFalse("Zero vertical gradients on unified chart", unifiedSrc.contains("verticalGradient"))
-        assertFalse("Zero Canvas allocation on unified chart", unifiedSrc.contains("Canvas("))
-        assertTrue("Day clock chart must delegate to GooseScrubbableChart", unifiedSrc.contains("GooseScrubbableChart("))
-        assertTrue("Day clock chart must use shared scrub holder", unifiedSrc.contains("rememberGooseScrubState(datasetKey)"))
+        val hrSamples = (0..12).map { i ->
+            PlotSpec.Sample(bioStartMs + i * 7_200_000L, 54.0 + (i % 5) * 4.0, source = "Strap")
+        }
+        val cafPlotSamples = (0..12).map { i ->
+            PlotSpec.Sample(bioStartMs + i * 7_200_000L, (0.65 - i * 0.05).coerceAtLeast(0.0), source = "Caffeine")
+        }
 
-        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
-        assertFalse("Standalone GooseSleepPkOvernightPanel card must be deleted", panelSrc.contains("fun GooseSleepPkOvernightPanel("))
-        assertTrue("Card-free SleepOvernightSummary expected", panelSrc.contains("fun SleepOvernightSummary("))
+        fun buildTrackData(withDose: Boolean): BiologicalDayTrackData = BiologicalDayTrackData(
+            selectedDate = day,
+            zone = zone,
+            bioStartMs = bioStartMs,
+            bioEndMs = bioEndMs,
+            measuredCutoffMs = bioEndMs - 3_600_000L,
+            hrSamples = hrSamples,
+            averageHrBpm = 62,
+            sleepHrBpm = 51,
+            dayHrBpm = 67,
+            peakHrBpm = 98,
+            primaryCompoundLabel = if (withDose) "CAFFEINE \u00B7 EXPOSURE" else "EXPOSURE \u00B7 24H",
+            primaryExposureSamples = if (withDose) cafPlotSamples else emptyList(),
+            primaryCompoundId = if (withDose) ClinicalCatalog.CAFFEINE.id else null,
+            secondaryExposureLabel = null,
+            secondaryExposureSamples = emptyList(),
+            secondaryCompoundId = null,
+            sleepSegments = listOf(DaySleepRibbonSeg(0f, 0.12f, DaySleepRibbonStage.Deep)),
+            sleepSummaryLabel = "Sleep: 8h 00m",
+            mealHourOffsets = emptyList(),
+            mealsSummaryLabel = "Meals: none",
+        )
 
-        val timingSrc = File(gooseDir.parentFile, "biohack/GooseTimingComponents.kt").readText(Charsets.UTF_8)
-        assertFalse("GoosePharmacokineticEveningRibbon must be deleted", timingSrc.contains("GoosePharmacokineticEveningRibbon"))
-        assertFalse("CaffeineDecaySparkline must be deleted", timingSrc.contains("CaffeineDecaySparkline"))
-        assertFalse("Zero vertical gradients in GooseTimingComponents", timingSrc.contains("verticalGradient"))
+        var activeSummary by mutableStateOf<String?>(initialOvernightSummary)
+        var trackData by mutableStateOf(buildTrackData(withDose = true))
 
-        assertFalse(File(gooseDir, "GoosePkRibbonChart.kt").exists())
-        assertTrue(waveDSource(gooseDir, "GoosePkLuminanceStrip.kt").contains("drawPkLuminanceStrip("))
-        assertFalse(unifiedSrc.contains("PK_OVER_HR"))
+        compose.setContent {
+            GooseTheme {
+                Column {
+                    activeSummary?.let { Text(it) }
+                    DayClockBiologicalOverview(data = trackData, onBack = {})
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Positive: docked overnight summary describes Caffeine and DayClockBiologicalOverview plots the selected day's trace cleanly.
+        compose.onNodeWithText(initialOvernightSummary).assertIsDisplayed()
+        compose.onNodeWithText("CAFFEINE \u00B7 EXPOSURE").assertIsDisplayed()
+        compose.onNodeWithText("Sleep: 8h 00m").assertIsDisplayed()
+
+        // Serialized metabolic day mutation remains atomic.
+        runBlocking {
+            var mutatedLog = MetabolicDayLog(date = day.toString())
+            val updatedLog = applySerializedMetabolicMutation(
+                mutex = Mutex(),
+                readLatest = { mutatedLog },
+                writeUpdated = { mutatedLog = it },
+                transform = { it.copy(electrolytesMg = 500.0) },
+            )
+            assertEquals(500.0, updatedLog.electrolytesMg, 1e-6)
+        }
+
+        // Negative control: remove ONLY the prior-evening dose -> docked overnight summary clears to null and DayClockBiologicalOverview
+        // drops the Caffeine curve cleanly rather than retaining a stale prior-day curve or adding a second plot.
+        val clearedPreSleep = runBlocking {
+            store.deleteDose("caf_pm")
+            loader.loadPreSleepContext(sleepStart, sleepEnd, day, zone)
+        }
+        val clearedSummary = formatOvernightPkSummaryAtEpoch(clearedPreSleep, sleepStart + 3_600L)
+        assertNull("Removing prior-evening dose must clear overnight PK summary", clearedSummary)
+
+        compose.runOnIdle {
+            activeSummary = clearedSummary
+            trackData = buildTrackData(withDose = false)
+        }
+        compose.waitForIdle()
+
+        assertEquals(0, compose.onAllNodesWithText(initialOvernightSummary).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("CAFFEINE \u00B7 EXPOSURE").fetchSemanticsNodes().size)
+        compose.onNodeWithText("EXPOSURE \u00B7 24H").assertIsDisplayed()
+        compose.onNodeWithText("Sleep: 8h 00m").assertIsDisplayed()
     }
 }

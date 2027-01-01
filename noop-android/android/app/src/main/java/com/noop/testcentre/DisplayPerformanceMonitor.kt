@@ -1,5 +1,6 @@
 package com.noop.testcentre
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Debug
@@ -91,7 +92,7 @@ object DisplayPerformanceMonitor {
     suspend fun emitDataVolume() {
         if (!running) return
         val provider = dataVolumeProvider ?: return
-        val volume = runCatching { provider() }.getOrNull() ?: return
+        val volume = runCatchingCancellable { provider() }.getOrNull() ?: return
         sink?.invoke(DisplayTrace.dataVolumeLine(volume))
     }
 

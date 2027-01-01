@@ -1,0 +1,30 @@
+{
+  "riverStartEpochSec": 1772827200,
+  "riverEndEpochSec": 1772913600,
+  "sampleCount": 2,
+  "nowEpochSec": 1772911800,
+  "rivers": [
+    {
+      "compoundId": "caffeine",
+      "slot": 3,
+      "displayUnitLabel": "mg",
+      "peakCanonical": 96.25,
+      "centralSamples": "AAAgQgAAoEE=",
+      "totalSamples": "AAAkQgAAqEE="
+    }
+  ],
+  "onBoard": [
+    {
+      "compoundId": "caffeine",
+      "displayUnitLabel": "mg",
+      "activeNowCanonical": 20.0,
+      "clearBelowEpochSec": 1772931600,
+      "halfLifeHours": 5.5,
+      "fractionRemainingInOneHour": 0.8815892
+    }
+  ],
+  "onBoardMassTotalMg": 21.0,
+  "forecasts": [],
+  "overlaps": [],
+  "dueCheckIns": []
+}

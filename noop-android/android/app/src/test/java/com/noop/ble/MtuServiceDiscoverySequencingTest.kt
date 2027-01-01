@@ -10,7 +10,7 @@ class MtuServiceDiscoverySequencingTest {
     @Test
     fun currentConnectedGatt_isAllowedAfterSettleWindow() {
         assertTrue(
-            WhoopBleClient.serviceDiscoveryAttemptAllowed(
+            serviceDiscoveryAttemptAllowed(
                 expectedGeneration = 7,
                 currentGeneration = 7,
                 isCurrentGatt = true,
@@ -23,7 +23,7 @@ class MtuServiceDiscoverySequencingTest {
     @Test
     fun staleGeneration_isRejectedAfterReconnect() {
         assertFalse(
-            WhoopBleClient.serviceDiscoveryAttemptAllowed(
+            serviceDiscoveryAttemptAllowed(
                 expectedGeneration = 7,
                 currentGeneration = 8,
                 isCurrentGatt = true,
@@ -36,7 +36,7 @@ class MtuServiceDiscoverySequencingTest {
     @Test
     fun replacedGatt_isRejectedEvenAtSameGeneration() {
         assertFalse(
-            WhoopBleClient.serviceDiscoveryAttemptAllowed(
+            serviceDiscoveryAttemptAllowed(
                 expectedGeneration = 7,
                 currentGeneration = 7,
                 isCurrentGatt = false,
@@ -49,10 +49,10 @@ class MtuServiceDiscoverySequencingTest {
     @Test
     fun disconnectedOrMissingOps_isRejected() {
         assertFalse(
-            WhoopBleClient.serviceDiscoveryAttemptAllowed(7, 7, true, false, true),
+            serviceDiscoveryAttemptAllowed(7, 7, true, false, true),
         )
         assertFalse(
-            WhoopBleClient.serviceDiscoveryAttemptAllowed(7, 7, true, true, false),
+            serviceDiscoveryAttemptAllowed(7, 7, true, true, false),
         )
     }
 }

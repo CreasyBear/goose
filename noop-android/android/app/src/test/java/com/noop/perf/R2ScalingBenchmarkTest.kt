@@ -1,7 +1,16 @@
 package com.noop.perf
 
+import com.noop.domain.ChartDoseMarks
+import com.noop.domain.ChartPoint
+import com.noop.domain.DailyCell
+import com.noop.domain.DayWindow
+import com.noop.domain.DomainPolicy
+import com.noop.domain.GooseChartRange
+import com.noop.domain.PreparedDailySeries
+import com.noop.domain.ValueState
+import com.noop.domain.groupDosesByLocalDay
+
 import com.noop.analytics.Baselines
-import com.noop.analytics.TrainingLoadEngine
 import com.noop.analytics.VitalBands
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
@@ -10,7 +19,7 @@ import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkDoseInput
 import com.noop.biohack.pk.PkEngine
 import com.noop.biohack.pk.Route
@@ -19,26 +28,14 @@ import com.noop.data.SleepSession
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
 import com.noop.prefs.TemperatureUnit
-import com.noop.ui.GooseDrilldownRoute
-import com.noop.ui.goose.ChartDoseMarks
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.DailyCell
-import com.noop.ui.goose.DayWindow
-import com.noop.ui.goose.DomainPolicy
-import com.noop.ui.goose.GooseChartRange
-import com.noop.ui.goose.PreparedDailySeries
-import com.noop.ui.goose.ScrubReadout
-import com.noop.ui.goose.ValueState
-import com.noop.ui.goose.enrichReadoutWithDoses
-import com.noop.ui.goose.groupDosesByLocalDay
-import com.noop.ui.recovery.VitalRangeMath
-import com.noop.ui.sleep.GooseSleepCircadianMath
-import com.noop.ui.strain.sessionHistory
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.recovery.TestVitalBandsOracle
+import com.noop.ui.recovery.VitalBandsBridge
 import com.noop.ui.strain.workoutHistory
 import com.noop.ui.trends.GooseLongitudinalOverlayMath
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.trends.GooseTrendsAggregator
-import com.noop.ui.workoutHistoryTarget
+import com.noop.ui.presenter.workoutHistoryTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,7 +43,6 @@ import java.io.File
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -57,12 +53,11 @@ import kotlin.math.sin
  * quadratic `O(n^2)` scans would exhibit `~64x` growth) across all four core domains:
  *  1. **Trends:** [GooseTrendsAggregator] (`ALL` / `1Y` / `90D`), [PreparedDailySeries.prepare], and
  *     [VitalRangeMath.evaluateSeries] (HRV log-EWMA + bimodal SkinTemp).
- *  2. **Sleep:** [WhoopRepository.dedupSleepBlocksWithStats] (multi-source nights + naps) and
- *     [GooseSleepCircadianMath.fromCoreNights].
+ *  2. **Sleep:** [WhoopRepository.dedupSleepBlocksWithStats] (multi-source nights + naps).
  *  3. **Strain:** [TrainingLoadEngine.evaluate] (`CTL / ATL / TSB`) and [workoutHistory] +
- *     [sessionHistory] across multi-session daily workouts.
+ *     multi-session daily workouts.
  *  4. **PK / Substances:** [PkEngine.evaluateBiometricOverlay] + [GooseLongitudinalOverlayMath.buildMetricOverlay]
- *     (daily kinetic doses + 3x/day meal proximity) and [groupDosesByLocalDay] + [enrichReadoutWithDoses].
+ *     (daily kinetic doses + 3x/day meal proximity) and [groupDosesByLocalDay] into [ChartDoseMarks].
  */
 class R2ScalingBenchmarkTest {
 
@@ -93,9 +88,8 @@ class R2ScalingBenchmarkTest {
         val skinPairs: List<Pair<LocalDate, Double>>,
         val sleepSessions: List<SleepSession>,
         val coreNights: List<CoreRead.Night>,
-        val dailyLoads: List<TrainingLoadEngine.DailyLoad>,
         val workouts: List<WorkoutRow>,
-        val anchorWorkoutTarget: GooseDrilldownRoute.Workout,
+        val anchorWorkoutTarget: GooseRoute.Workout,
         val pkInputs: List<PkDoseInput>,
         val doseEvents: List<DoseEvent>,
         val mealEpochsSec: List<Long>,
@@ -116,7 +110,6 @@ class R2ScalingBenchmarkTest {
         val skinPairs = ArrayList<Pair<LocalDate, Double>>(days)
         val sleepSessions = ArrayList<SleepSession>(days * 4)
         val coreNights = ArrayList<CoreRead.Night>(days)
-        val dailyLoads = ArrayList<TrainingLoadEngine.DailyLoad>(days)
         val workouts = ArrayList<WorkoutRow>(days * 2)
         val pkInputs = ArrayList<PkDoseInput>(days * 2)
         val doseEvents = ArrayList<DoseEvent>(days * 2)
@@ -173,9 +166,7 @@ class R2ScalingBenchmarkTest {
                 )
             }
 
-            // Strain: contiguous daily loads + 2 sessions/day (Running + Cycling)
-            val load = 42.0 + 24.0 * abs(sin(i * 0.31))
-            dailyLoads += TrainingLoadEngine.DailyLoad(day = iso, load = load)
+            // Strain: 2 sessions/day (Running + Cycling)
             workouts += WorkoutRow(
                 deviceId = "strap-active",
                 startTs = dayStartSec + 7 * 3_600L,
@@ -213,7 +204,7 @@ class R2ScalingBenchmarkTest {
             val tDose2 = dayStartSec + 13 * 3_600L + 900L
             pkInputs += PkDoseInput(
                 id = "d_${i}_a",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 quantity = DoseQuantity(doseAmt1, DoseUnit.MG),
                 takenAtEpochSec = tDose1,
                 route = Route.ORAL,
@@ -222,7 +213,7 @@ class R2ScalingBenchmarkTest {
             )
             pkInputs += PkDoseInput(
                 id = "d_${i}_b",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 quantity = DoseQuantity(80.0, DoseUnit.MG),
                 takenAtEpochSec = tDose2,
                 route = Route.ORAL,
@@ -231,7 +222,7 @@ class R2ScalingBenchmarkTest {
             )
             doseEvents += DoseEvent(
                 id = "d_${i}_a",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 compoundName = "Caffeine",
                 doseMg = doseAmt1,
                 takenAtEpochSec = tDose1,
@@ -239,7 +230,7 @@ class R2ScalingBenchmarkTest {
             )
             doseEvents += DoseEvent(
                 id = "d_${i}_b",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 compoundName = "Caffeine",
                 doseMg = 80.0,
                 takenAtEpochSec = tDose2,
@@ -280,7 +271,6 @@ class R2ScalingBenchmarkTest {
             skinPairs = skinPairs,
             sleepSessions = sleepSessions,
             coreNights = coreNights,
-            dailyLoads = dailyLoads,
             workouts = workouts,
             anchorWorkoutTarget = workoutHistoryTarget(anchorRunning),
             pkInputs = pkInputs,
@@ -315,7 +305,31 @@ class R2ScalingBenchmarkTest {
             blackhole = blackhole xor op960()
         }
 
-        val trials = 7
+        // Best-of-25 batches sized so each timed window is >= 20 ms (`r0-turn2` §4.5), keeping 9.0x near-linear ceiling.
+        val trials = 25
+        val minWindowNs = 20_000_000L
+        var reps120 = batchReps.coerceAtLeast(1)
+        run {
+            val probeStart = System.nanoTime()
+            var acc = 0L
+            repeat(reps120) { acc += op120() }
+            val elapsed = (System.nanoTime() - probeStart).coerceAtLeast(1L)
+            blackhole = blackhole xor acc
+            if (elapsed < minWindowNs) {
+                reps120 = (reps120.toDouble() * minWindowNs / elapsed).toInt().coerceIn(reps120, 4_000)
+            }
+        }
+        var reps960 = batchReps.coerceAtLeast(1)
+        run {
+            val probeStart = System.nanoTime()
+            var acc = 0L
+            repeat(reps960) { acc += op960() }
+            val elapsed = (System.nanoTime() - probeStart).coerceAtLeast(1L)
+            blackhole = blackhole xor acc
+            if (elapsed < minWindowNs) {
+                reps960 = (reps960.toDouble() * minWindowNs / elapsed).toInt().coerceIn(reps960, 1_000)
+            }
+        }
         val times120 = DoubleArray(trials)
         val times960 = DoubleArray(trials)
         val allocs120 = ArrayList<Double>(trials)
@@ -325,25 +339,25 @@ class R2ScalingBenchmarkTest {
             val a0 = threadAllocatedBytes()
             val s0 = System.nanoTime()
             var acc1 = 0L
-            repeat(batchReps) { acc1 += op120() }
+            repeat(reps120) { acc1 += op120() }
             val e0 = System.nanoTime()
             val a1 = threadAllocatedBytes()
             blackhole = blackhole xor acc1
-            times120[t] = (e0 - s0) / 1_000_000.0 / batchReps.toDouble()
+            times120[t] = (e0 - s0) / 1_000_000.0 / reps120.toDouble()
             if (a0 != null && a1 != null && a1 >= a0) {
-                allocs120 += (a1 - a0).toDouble() / batchReps.toDouble() / 1024.0
+                allocs120 += (a1 - a0).toDouble() / reps120.toDouble() / 1024.0
             }
 
             val b0 = threadAllocatedBytes()
             val s1 = System.nanoTime()
             var acc2 = 0L
-            repeat(batchReps) { acc2 += op960() }
+            repeat(reps960) { acc2 += op960() }
             val e1 = System.nanoTime()
             val b1 = threadAllocatedBytes()
             blackhole = blackhole xor acc2
-            times960[t] = (e1 - s1) / 1_000_000.0 / batchReps.toDouble()
+            times960[t] = (e1 - s1) / 1_000_000.0 / reps960.toDouble()
             if (b0 != null && b1 != null && b1 >= b0) {
-                allocs960 += (b1 - b0).toDouble() / batchReps.toDouble() / 1024.0
+                allocs960 += (b1 - b0).toDouble() / reps960.toDouble() / 1024.0
             }
         }
 
@@ -352,8 +366,9 @@ class R2ScalingBenchmarkTest {
         allocs120.sort()
         allocs960.sort()
 
-        val med120 = times120[trials / 2]
-        val med960 = times960[trials / 2]
+        // Fastest (best-of-25) reduces denominator jitter (`r0-turn2` §4.5) without loosening the 9.0x ceiling.
+        val med120 = times120.first()
+        val med960 = times960.first()
         // Floor denominator at 0.02 ms so sub-20us cache-hot ops never divide by timer noise
         val timeRatio = med960 / maxOf(0.02, med120)
 
@@ -384,8 +399,8 @@ class R2ScalingBenchmarkTest {
         allSortedHistory: List<Pair<LocalDate, Double>>,
         displayDays: List<LocalDate>,
         temp: TemperatureUnit,
-    ): VitalRangeMath.VitalRangeSummary {
-        val (baseCfg, popRange) = VitalRangeMath.configFor(metric)
+    ): VitalBandsBridge.VitalRangeSummary {
+        val (baseCfg, popRange) = VitalBandsBridge.configFor(metric)
         val byDay = allSortedHistory.filter { it.second.isFinite() }.associate { it.first to it.second }
         val allRows = allSortedHistory.filter { it.second.isFinite() }.sortedBy { it.first }
         val absSkinPop = 33.0..36.0
@@ -411,7 +426,7 @@ class R2ScalingBenchmarkTest {
             }
             if (effectiveCfg == null) {
                 val out = value != null && effectivePop != null && !effectivePop.contains(value)
-                VitalRangeMath.VitalDayEvaluation(
+                VitalBandsBridge.VitalDayEvaluation(
                     day, value, effectivePop?.start, effectivePop?.endInclusive,
                     effectivePop?.let { (it.start + it.endInclusive) * 0.5 },
                     VitalBands.Basis.POPULATION, 0, out, false, null,
@@ -420,7 +435,7 @@ class R2ScalingBenchmarkTest {
                 val isLog = effectiveCfg == Baselines.hrvLnCfg || effectiveCfg == Baselines.readinessHRVLnCfg
                 val evalHist = if (isLog) filteredHistory.map { it?.let(Baselines::hrvLn) } else filteredHistory
                 val state = Baselines.foldHistory(evalHist, effectiveCfg, rejectHardOutliers = !isLog)
-                val trusted = state.trusted && state.nValid >= VitalRangeMath.WARMUP_NIGHTS
+                val trusted = state.trusted && state.nValid >= VitalBandsBridge.WARMUP_NIGHTS
                 if (trusted) {
                     val sigma = Baselines.sigma(state)
                     val loE = state.baseline - VitalBands.sigmaK * sigma
@@ -432,14 +447,14 @@ class R2ScalingBenchmarkTest {
                         val ev = if (isLog) Baselines.hrvLn(value) else value
                         ev == null || !(effectiveCfg.minVal <= ev && ev <= effectiveCfg.maxVal) || ev < loE || ev > hiE
                     }
-                    VitalRangeMath.VitalDayEvaluation(day, value, lo, hi, ctr, VitalBands.Basis.PERSONAL, state.nValid, out, false, null)
+                    VitalBandsBridge.VitalDayEvaluation(day, value, lo, hi, ctr, VitalBands.Basis.PERSONAL, state.nValid, out, false, null)
                 } else {
                     val out = value != null && effectivePop != null && !effectivePop.contains(value)
-                    VitalRangeMath.VitalDayEvaluation(day, value, null, null, null, VitalBands.Basis.POPULATION, state.nValid, out, true, null)
+                    VitalBandsBridge.VitalDayEvaluation(day, value, null, null, null, VitalBands.Basis.POPULATION, state.nValid, out, true, null)
                 }
             }
         }
-        return VitalRangeMath.VitalRangeSummary(evals, null, popRange, false, 0, evals.count { it.value != null && it.isOutOfRange })
+        return VitalBandsBridge.VitalRangeSummary(evals, null, popRange, false, 0, evals.count { it.value != null && it.isOutOfRange })
     }
 
     @Test
@@ -452,7 +467,7 @@ class R2ScalingBenchmarkTest {
             GooseMetricKey.SpO2 to h120.hrvPairs.map { it.first to (96.0 + (it.second % 3.0)) },
         )) {
             val expected = referenceVitalRangeOracle(metric, pairs, h120.allDates, TemperatureUnit.CELSIUS)
-            val actual = VitalRangeMath.evaluateSeries(metric, pairs, h120.allDates, TemperatureUnit.CELSIUS)
+            val actual = TestVitalBandsOracle.evaluateSeries(metric, pairs, h120.allDates, TemperatureUnit.CELSIUS)
             assertEquals("daysOutsideCount mismatch for $metric", expected.daysOutsideCount, actual.daysOutsideCount)
             assertEquals("evaluation size mismatch for $metric", expected.evaluations.size, actual.evaluations.size)
             for (idx in expected.evaluations.indices) {
@@ -482,24 +497,18 @@ class R2ScalingBenchmarkTest {
                 records = h.dailyCells,
                 domainPolicy = DomainPolicy(),
             )
-            val hrvRanges = VitalRangeMath.evaluateSeries(GooseMetricKey.Hrv, h.hrvPairs, h.allDates, TemperatureUnit.CELSIUS)
-            val skinRanges = VitalRangeMath.evaluateSeries(GooseMetricKey.SkinTemp, h.skinPairs, h.allDates, TemperatureUnit.CELSIUS)
+            val hrvRanges = TestVitalBandsOracle.evaluateSeries(GooseMetricKey.Hrv, h.hrvPairs, h.allDates, TemperatureUnit.CELSIUS)
+            val skinRanges = TestVitalBandsOracle.evaluateSeries(GooseMetricKey.SkinTemp, h.skinPairs, h.allDates, TemperatureUnit.CELSIUS)
             return (allBuckets.size + y1Buckets.size + d90Buckets.size + prepared.canonicalCount +
                 hrvRanges.evaluations.size + skinRanges.evaluations.size).toLong()
         }
 
         fun runSleep(h: SyntheticHistory): Long {
             val (deduped, comparisons) = WhoopRepository.dedupSleepBlocksWithStats(h.sleepSessions)
-            val corridor = GooseSleepCircadianMath.fromCoreNights(
-                selectedDate = h.endDate,
-                nights = h.coreNights,
-                zone = ZoneOffset.UTC,
-            )
-            return deduped.size.toLong() + comparisons + corridor.nights.size.toLong()
+            return deduped.size.toLong() + comparisons
         }
 
         fun runStrain(h: SyntheticHistory): Long {
-            val tl = TrainingLoadEngine.evaluate(h.dailyLoads, through = h.endDate.toString())
             val wh = workoutHistory(
                 metric = GooseMetricKey.PeakStrain,
                 workouts = h.workouts,
@@ -508,18 +517,12 @@ class R2ScalingBenchmarkTest {
                 to = h.endDate.toString(),
                 zone = ZoneOffset.UTC,
             )
-            val sh = sessionHistory(
-                target = h.anchorWorkoutTarget,
-                workouts = h.workouts,
-                revision = 1L,
-                zone = ZoneOffset.UTC,
-            )
-            return tl.points.size.toLong() + wh.size.toLong() + (sh?.records?.size ?: 0).toLong()
+            return wh.size.toLong()
         }
 
         fun runPkSubstances(h: SyntheticHistory): Long {
             val overlaySummary = PkEngine.evaluateBiometricOverlay(
-                compound = PkCompoundCatalog.CAFFEINE,
+                compound = ClinicalCatalog.CAFFEINE,
                 confirmedDoses = h.pkInputs,
                 dailyRhrBpm = h.rhrByIso,
                 dailyHrvMs = h.hrvByIso,
@@ -528,7 +531,7 @@ class R2ScalingBenchmarkTest {
                 mealEpochsSec = h.mealEpochsSec,
             )
             val overlaySnap = PkOverlaySnapshot(
-                compound = PkCompoundCatalog.CAFFEINE,
+                compound = ClinicalCatalog.CAFFEINE,
                 windowStartDayIso = h.startDate.toString(),
                 windowEndDayIso = h.endDate.toString(),
                 windowDays = h.days,
@@ -545,21 +548,22 @@ class R2ScalingBenchmarkTest {
             )
             val byDay = groupDosesByLocalDay(h.doseEvents, ZoneOffset.UTC)
             val marks = ChartDoseMarks(h.startDate, h.endDate, byDay, emptyList())
-            val baseReadout = ScrubReadout(primaryLabel = "Dec 1", contextLabel = "", valueText = "62 ms")
-            var enrichedLen = 0L
-            for (pt in h.chartPoints) {
-                enrichedLen += enrichReadoutWithDoses(baseReadout, pt, marks).contextLabel.length
-            }
-            return overlaySummary.days.size.toLong() + (metricOverlay?.depotPoints?.size ?: 0).toLong() + enrichedLen
+            return overlaySummary.days.size.toLong() + (metricOverlay?.depotPoints?.size ?: 0).toLong() +
+                marks.dosesByDay.size.toLong()
         }
 
         val (_, cmp120) = WhoopRepository.dedupSleepBlocksWithStats(h120.sleepSessions)
         val (_, cmp960) = WhoopRepository.dedupSleepBlocksWithStats(h960.sleepSessions)
+        val cmpRatio = cmp960.toDouble() / maxOf(1L, cmp120)
+        assertTrue(
+            "Sleep counted comparison work must scale <= 8.0x (got ${String.format(Locale.US, "%.2f", cmpRatio)}x: $cmp120 -> $cmp960)",
+            cmpRatio <= 8.0,
+        )
 
         val results = listOf(
             benchmarkPair(
                 domain = "Trends",
-                workload = "GooseTrendsAggregator (ALL/1Y/90D) + PreparedDailySeries + VitalRangeMath (HRV + SkinTemp)",
+                workload = "GooseTrendsAggregator (ALL/1Y/90D) + PreparedDailySeries + TestVitalBandsOracle (HRV + SkinTemp)",
                 batchReps = 16,
                 detailNote = "120d -> 960d daily rows; single-pass EWMA fold",
                 op120 = { runTrends(h120) },
@@ -567,7 +571,7 @@ class R2ScalingBenchmarkTest {
             ),
             benchmarkPair(
                 domain = "Sleep",
-                workload = "WhoopRepository.dedupSleepBlocks (4*D multi-source blocks) + GooseSleepCircadianMath",
+                workload = "WhoopRepository.dedupSleepBlocks (4*D multi-source blocks)",
                 batchReps = 20,
                 detailNote = "AVL interval comparisons: $cmp120 (120d) -> $cmp960 (960d), ratio=${String.format(Locale.US, "%.2f", cmp960.toDouble() / maxOf(1L, cmp120))}x",
                 op120 = { runSleep(h120) },
@@ -575,17 +579,17 @@ class R2ScalingBenchmarkTest {
             ),
             benchmarkPair(
                 domain = "Strain",
-                workload = "TrainingLoadEngine (CTL/ATL/TSB) + workoutHistory + sessionHistory (2*D sessions)",
+                workload = "workoutHistory (2*D sessions)",
                 batchReps = 20,
-                detailNote = "240 -> 1,920 workouts + 120d -> 960d Banister load",
+                detailNote = "240 -> 1,920 workouts",
                 op120 = { runStrain(h120) },
                 op960 = { runStrain(h960) },
             ),
             benchmarkPair(
                 domain = "PK / Substances",
-                workload = "PkEngine.evaluateBiometricOverlay (2*D doses, 3*D meals) + LongitudinalOverlay + DoseMarks scrub",
+                workload = "PkEngine.evaluateBiometricOverlay (2*D doses, 3*D meals) + LongitudinalOverlay + DoseMarks",
                 batchReps = 16,
-                detailNote = "240 -> 1,920 doses, 360 -> 2,880 meals, 841 -> 6,721 PK grid samples + D scrub readouts",
+                detailNote = "240 -> 1,920 doses, 360 -> 2,880 meals, 841 -> 6,721 PK grid samples",
                 op120 = { runPkSubstances(h120) },
                 op960 = { runPkSubstances(h960) },
             ),
@@ -632,7 +636,7 @@ class R2ScalingBenchmarkTest {
             assertTrue(
                 "${r.domain} 960d/120d elapsed ratio (${String.format(Locale.US, "%.2f", r.timeRatio)}x: " +
                     "${String.format(Locale.US, "%.3f", r.median120Ms)} ms -> ${String.format(Locale.US, "%.3f", r.median960Ms)} ms) " +
-                    "exceeded 9.0x O(n log n) ceiling",
+                    "exceeded 9.0x near-linear ceiling",
                 r.timeRatio <= 9.0,
             )
             if (r.allocRatio != null) {

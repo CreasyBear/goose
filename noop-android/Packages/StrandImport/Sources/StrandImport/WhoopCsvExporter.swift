@@ -16,7 +16,7 @@ import WhoopStore
 /// on-device computed rows as "noop (APPROXIMATE)" per the house rules. A noop_metric_series.json
 /// sidecar carries the full metricSeries for fidelity and is deliberately NOT re-imported — the
 /// .sqlite backup remains the lossless restore path; this zip is the portable, WHOOP-shaped one.
-public enum WhoopCsvExporter {
+enum WhoopCsvExporter {
 
     // MARK: - Primitives
 
@@ -135,7 +135,7 @@ public enum WhoopCsvExporter {
     /// physiological_cycles.csv. `series` is day -> (metricSeries key -> value), carrying the
     /// cycles-only columns DailyMetric doesn't store (sleep performance/consistency/need/debt,
     /// in-bed, energy, avg/max HR). `sourceByDay` feeds the trailing, parser-ignored Source column.
-    public static func cyclesCSV(days: [DailyMetric],
+    static func cyclesCSV(days: [DailyMetric],
                                  series: [String: [String: Double]],
                                  sourceByDay: [String: String] = [:]) -> String {
         var out = "Cycle start time,Cycle end time,Cycle timezone,Recovery score %,"
@@ -147,12 +147,15 @@ public enum WhoopCsvExporter {
             + "Sleep efficiency %,Sleep consistency %,Sleep need (min),Sleep debt (min),Source\r\n"
         for d in days.sorted(by: { $0.day < $1.day }) {
             let s = series[d.day] ?? [:]
+            let source = sourceByDay[d.day]
+            let oxygen = source == "noop (APPROXIMATE)" || source?.hasSuffix("-noop") == true
+                ? nil : d.spo2Pct.flatMap { (50.0...100.0).contains($0) ? $0 : nil }
             let cols: [String] = [
                 d.day + " 00:00:00", "", "UTC+00:00",
                 // "Skin temp (celsius)" is an absolute: `skinTempC`, else an absolute an older import or an
                 // Apple row left in the deviation column (>= 20 °C), never a deviation.
                 num(d.recovery), num(d.restingHr), num(d.avgHrv),
-                num(d.skinTempC ?? d.skinTempDevC.flatMap { $0 >= 20 ? $0 : nil }), num(d.spo2Pct),
+                num(d.skinTempC ?? d.skinTempDevC.flatMap { $0 >= 20 ? $0 : nil }), num(oxygen),
                 // Day Strain column is WHOOP's 0–21 scale → convert our 0–100 Effort down so the CSV is
                 // WHOOP-format and a NOOP→NOOP round-trip is lossless (importer scales it back up).
                 num(WhoopExportImporter.whoopDayStrainFromEffort(d.strain)), num(s["energy_kcal"]), num(s["max_hr"]), num(s["avg_hr"]),
@@ -167,7 +170,7 @@ public enum WhoopCsvExporter {
                 // mirroring the Day Strain conversion above (importer scales it back down).
                 num(WhoopExportImporter.whoopEfficiencyPctFromFraction(d.efficiency)), num(s["sleep_consistency"]), num(s["sleep_need_min"]),
                 num(s["sleep_debt_min"]),
-                field(sourceByDay[d.day]),
+                field(source),
             ]
             out += cols.joined(separator: ",") + "\r\n"
         }
@@ -182,7 +185,7 @@ public enum WhoopCsvExporter {
     /// two CSVs reconcile by cycle. The previous `utc(startTs)` put a non-UTC user's night on a different
     /// date than its cycle (#715). Onset/Wake stay the real UTC session times — the round-trip is unchanged
     /// (the importer keys on `sleep_onset`, not Cycle start time).
-    public static func sleepsCSV(_ sessions: [CachedSleepSession],
+    static func sleepsCSV(_ sessions: [CachedSleepSession],
                                  cycleStart: (CachedSleepSession) -> String,
                                  sourceBySession: (CachedSleepSession) -> String = { _ in "" }) -> String {
         var out = "Cycle start time,Sleep onset,Wake onset,Cycle timezone,Nap,Sleep performance %,"
@@ -209,7 +212,7 @@ public enum WhoopCsvExporter {
     }
 
     /// workouts.csv. `sourceLabel` classifies each row for the trailing Source column.
-    public static func workoutsCSV(_ rows: [WorkoutRow],
+    static func workoutsCSV(_ rows: [WorkoutRow],
                                    sourceLabel: (WorkoutRow) -> String = { _ in "" }) -> String {
         var out = "Cycle start time,Workout start time,Workout end time,Cycle timezone,"
             + "Activity name,Activity Strain,Energy burned (cal),Max HR (bpm),"
@@ -231,7 +234,7 @@ public enum WhoopCsvExporter {
 
     /// journal_entries.csv. The importer reads the answer as `lowercased() == "true"`, so the
     /// answer column MUST be the literal "true"/"false" — never prettify it to Yes/No.
-    public static func journalCSV(_ rows: [JournalEntry]) -> String {
+    static func journalCSV(_ rows: [JournalEntry]) -> String {
         var out = "Cycle start time,Cycle timezone,Question text,Answered yes/no,Notes\r\n"
         for e in rows.sorted(by: { ($0.day, $0.question) < ($1.day, $1.question) }) {
             let cols: [String] = [
@@ -244,25 +247,11 @@ public enum WhoopCsvExporter {
         return out
     }
 
-    /// Full-fidelity metricSeries dump ({deviceId, day, key, value}). The sidecar is documentation /
-    /// fidelity only; the importers deliberately ignore it (they only read the four CSVs). Sorted
-    /// for a stable, diffable file.
-    public static func metricSeriesJSON(_ points: [String: [MetricPoint]]) -> Data {
-        var rows: [[String: Any]] = []
-        for deviceId in points.keys.sorted() {
-            for p in (points[deviceId] ?? []).sorted(by: { ($0.day, $0.key) < ($1.day, $1.key) }) {
-                rows.append(["deviceId": deviceId, "day": p.day, "key": p.key, "value": p.value])
-            }
-        }
-        return (try? JSONSerialization.data(withJSONObject: rows,
-                                            options: [.prettyPrinted, .sortedKeys])) ?? Data("[]".utf8)
-    }
-
     // MARK: - Archive
 
     /// Write the entries into a fresh zip at `url`. Each entry's bytes are provided in slices via
     /// ZIPFoundation's provider closure (the data is already fully in memory).
-    public static func writeArchive(entries: [(name: String, data: Data)], to url: URL) throws {
+    static func writeArchive(entries: [(name: String, data: Data)], to url: URL) throws {
         let archive = try Archive(url: url, accessMode: .create)
         for e in entries {
             try archive.addEntry(with: e.name, type: .file,

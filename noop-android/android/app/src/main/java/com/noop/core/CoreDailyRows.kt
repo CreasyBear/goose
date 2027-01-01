@@ -25,26 +25,57 @@ object CoreDailyRows {
      * have, so it went on offering to pair a strap that was already streaming. iOS asks the same question
      * of the same merge (`repo.days.isEmpty`). Null without a core, which the caller reads as "say nothing".
      */
-    fun hasAnyDay(): Boolean? {
-        if (!CoreRuntime.available) return null
-        return CoreReadCache.shared.getOrCompute(
+    fun hasAnyDayResult(cache: CoreReadCache = CoreReadCache.shared): ReadResult<Boolean> {
+        if (!CoreRuntime.available) {
+            return CoreJniReply.fail(CoreStoreError.Unavailable, op = "read.hasAnyDay", wireCode = "unavailable")
+        }
+        return CoreJniReply.cachedRead(
             key = CoreReadCache.key("read.hasAnyDay", "any"),
+            cache = cache,
             estimateBytes = { 64L },
         ) {
-            val json = CoreRuntime.call("read.hasAnyDay", "{}") ?: return@getOrCompute null
-            runCatching { JSONObject(json).optBoolean("any") }.getOrNull()
+            CoreJniReply.decodeObject(
+                op = "read.hasAnyDay",
+                call = { CoreRuntime.call("read.hasAnyDay", "{}") },
+            ) { obj ->
+                if (!obj.has("any") || obj.isNull("any")) {
+                    CoreJniReply.fail(CoreStoreError.Decode, op = "read.hasAnyDay", wireCode = "missingField", cause = "Missing boolean 'any'")
+                } else {
+                    ReadResult.Ready(obj.getBoolean("any"))
+                }
+            }
+        }
+    }
+
+    fun hasAnyDay(): Boolean? = hasAnyDayResult().valueOrNull()
+
+    fun rowsResult(
+        from: String,
+        to: String,
+        deviceId: String,
+        cache: CoreReadCache = CoreReadCache.shared,
+    ): ReadResult<List<DailyMetric>> {
+        if (!CoreRuntime.available) {
+            return CoreJniReply.fail(CoreStoreError.Unavailable, op = "read.dailyRows", wireCode = "unavailable")
+        }
+        return CoreJniReply.cachedRead(
+            key = CoreReadCache.key("read.dailyRows", "$deviceId:$from..$to"),
+            cache = cache,
+            estimateBytes = { list -> 256L + list.size * 256L },
+        ) {
+            val payload = JSONObject().put("from", from).put("to", to).toString()
+            CoreJniReply.decodeArray(
+                op = "read.dailyRows",
+                call = { CoreRuntime.call("read.dailyRows", payload) },
+            ) { arr ->
+                ReadResult.Ready(parseArray(arr, deviceId))
+            }
         }
     }
 
     /** The core's merged rows between [from] and [to] (day keys), oldest first, tagged with [deviceId]; null without a core. */
-    fun rows(from: String, to: String, deviceId: String): List<DailyMetric>? {
-        if (!CoreRuntime.available) return null
-        return rowsCached(from, to, deviceId) {
-            val json = CoreRuntime.call("read.dailyRows", JSONObject().put("from", from).put("to", to).toString())
-                ?: return@rowsCached null
-            parse(json, deviceId)
-        }
-    }
+    fun rows(from: String, to: String, deviceId: String): List<DailyMetric>? =
+        rowsResult(from, to, deviceId).valueOrNull()
 
     internal fun rowsCached(
         from: String,
@@ -58,9 +89,25 @@ object CoreDailyRows {
         loader = loader,
     )
 
+    /**
+     * Normalizes SpO2 readings once into `[50.0, 100.0]` percentage scale:
+     * - Fractional ratios (`(0.0, 1.0]`, e.g. `0.97` from Apple Health / HealthKit) -> `97.0`.
+     * - Already-percent values (`[50.0, 100.0]`, e.g. `97.0`) -> `97.0` (idempotent).
+     * - Non-finite or out-of-range values -> `null`.
+     */
+    internal fun normalizeSpo2Pct(raw: Double?): Double? {
+        if (raw == null || !raw.isFinite() || raw <= 0.0) return null
+        val pct = if (raw <= 1.0) raw * 100.0 else raw
+        return pct.takeIf { it in 50.0..100.0 }
+    }
+
     internal fun parse(json: String, deviceId: String): List<DailyMetric>? {
         val a = runCatching { JSONArray(json) }.getOrNull() ?: return null
-        return (0 until a.length()).map { i ->
+        return runCatching { parseArray(a, deviceId) }.getOrNull()
+    }
+
+    private fun parseArray(a: JSONArray, deviceId: String): List<DailyMetric> =
+        (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
             fun d(k: String) = if (o.has(k) && !o.isNull(k)) o.getDouble(k) else null
             fun n(k: String) = if (o.has(k) && !o.isNull(k)) o.getInt(k) else null
@@ -68,14 +115,13 @@ object CoreDailyRows {
                 deviceId = deviceId, day = o.getString("day"), totalSleepMin = d("totalSleepMin"), efficiency = d("efficiency"),
                 deepMin = d("deepMin"), remMin = d("remMin"), lightMin = d("lightMin"), disturbances = n("disturbances"),
                 restingHr = n("restingHr"), avgHrv = d("avgHrv"), recovery = d("recovery"), strain = d("strain"),
-                exerciseCount = n("exerciseCount"), spo2Pct = d("spo2Pct"), skinTempDevC = d("skinTempDevC"),
+                exerciseCount = n("exerciseCount"), spo2Pct = normalizeSpo2Pct(d("spo2Pct")), skinTempDevC = d("skinTempDevC"),
                 respRateBpm = d("respRateBpm"), steps = n("steps"), activeKcalEst = d("activeKcalEst"),
                 spo2Red = n("spo2Red"), spo2Ir = n("spo2Ir"),
                 avgSdnn = d("avgSdnn"), skinTempC = d("skinTempC"),
                 sleepHrOnly = if (o.has("sleepHrOnly") && !o.isNull("sleepHrOnly")) o.getBoolean("sleepHrOnly") else null,
             )
         }
-    }
 
     /** One field of one day where the two reads disagree. */
     data class Deviation(val day: String, val field: String, val room: String, val core: String)

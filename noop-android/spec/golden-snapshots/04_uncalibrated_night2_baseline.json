@@ -1,0 +1,763 @@
+{
+  "adherenceSummary" : {
+    "adherence28dPct" : null,
+    "adherence7dPct" : null,
+    "completeDays" : 1,
+    "cycleOffDays" : 0,
+    "days" : [
+      {
+        "dayIso" : "2026-03-07",
+        "dueCount" : 1,
+        "meanTimingDeltaMinutes" : 0,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "COMPLETE",
+        "takenCount" : 1,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-08",
+        "dueCount" : 1,
+        "meanTimingDeltaMinutes" : null,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "FUTURE_PLANNED",
+        "takenCount" : 0,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      }
+    ],
+    "fromDayIso" : "2026-03-07",
+    "meanAbsTimingDeltaMinutes" : 0,
+    "missedDays" : 0,
+    "partialDays" : 0,
+    "programAdherencePct" : null,
+    "toDayIso" : "2026-03-08",
+    "totalDueItems" : 1,
+    "totalTakenItems" : 1,
+    "washoutDays" : 0
+  },
+  "alignedNights" : [
+    {
+      "compoundId" : "magnesium_glycinate",
+      "eventCount" : 1,
+      "hrvDeltaMs" : null,
+      "isAbstained" : true,
+      "leftOut" : 0,
+      "nights" : [
+
+      ],
+      "requiredEvents" : 3,
+      "rhrDeltaBpm" : null,
+      "sleepDeltaMinutes" : null
+    }
+  ],
+  "baselineComparisons" : [
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 0,
+        "max" : null,
+        "mean" : null,
+        "median" : null,
+        "min" : null,
+        "p25" : null,
+        "p75" : null,
+        "sd" : null
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "RECOVERY",
+      "latest" : null,
+      "zScore" : null
+    },
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 2,
+        "max" : 437,
+        "mean" : 314,
+        "median" : 314,
+        "min" : 191,
+        "p25" : 252.5,
+        "p75" : 375.5,
+        "sd" : 173.9482681718907
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "SLEEP",
+      "latest" : null,
+      "zScore" : null
+    },
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 1,
+        "max" : 61,
+        "mean" : 61,
+        "median" : 61,
+        "min" : 61,
+        "p25" : 61,
+        "p75" : 61,
+        "sd" : null
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "HRV",
+      "latest" : null,
+      "zScore" : null
+    },
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 1,
+        "max" : 53,
+        "mean" : 53,
+        "median" : 53,
+        "min" : 53,
+        "p25" : 53,
+        "p75" : 53,
+        "sd" : null
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "RESTING_HR",
+      "latest" : null,
+      "zScore" : null
+    },
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 0,
+        "max" : null,
+        "mean" : null,
+        "median" : null,
+        "min" : null,
+        "p25" : null,
+        "p75" : null,
+        "sd" : null
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "SPO2",
+      "latest" : null,
+      "zScore" : null
+    }
+  ],
+  "biologicalDay" : "2026-03-08",
+  "calibration" : {
+    "currentNights" : 1,
+    "isCalibrated" : false,
+    "progressDescriptor" : "Night 1 of 4 · Calibrating HRV & RHR",
+    "requiredNights" : 4,
+    "stage" : "SEEDING",
+    "trustedNights" : 14
+  },
+  "capturedAtUtcIso" : "2026-03-08T07:00:00.000Z",
+  "doseDetails" : [
+
+  ],
+  "fixtureId" : "04_uncalibrated_night2_baseline",
+  "metricAvailability" : [
+    {
+      "availability" : "MISSING",
+      "days" : 21,
+      "delta" : null,
+      "key" : "RECOVERY",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : null,
+      "key" : "SLEEP",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 2
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : null,
+      "key" : "HRV",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 1
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : null,
+      "key" : "RESTING_HR",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 1
+    },
+    {
+      "availability" : "MISSING",
+      "days" : 21,
+      "delta" : null,
+      "key" : "SPO2",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    },
+    {
+      "availability" : "MISSING",
+      "days" : 90,
+      "delta" : null,
+      "key" : "RECOVERY",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : null,
+      "key" : "SLEEP",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 2
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : null,
+      "key" : "HRV",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 1
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : null,
+      "key" : "RESTING_HR",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 1
+    },
+    {
+      "availability" : "MISSING",
+      "days" : 90,
+      "delta" : null,
+      "key" : "SPO2",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    }
+  ],
+  "pkOverlay" : {
+    "endEpochSec" : 1773014400,
+    "epochsSec" : [
+      1772841600,
+      1772844000,
+      1772846400,
+      1772848800,
+      1772851200,
+      1772853600,
+      1772856000,
+      1772858400,
+      1772860800,
+      1772863200,
+      1772865600,
+      1772868000,
+      1772870400,
+      1772872800,
+      1772875200,
+      1772877600,
+      1772880000,
+      1772882400,
+      1772884800,
+      1772887200,
+      1772889600,
+      1772892000,
+      1772894400,
+      1772896800,
+      1772899200,
+      1772901600,
+      1772904000,
+      1772906400,
+      1772908800,
+      1772911200,
+      1772913600,
+      1772916000,
+      1772918400,
+      1772920800,
+      1772923200,
+      1772925600,
+      1772928000,
+      1772930400,
+      1772932800,
+      1772935200,
+      1772937600,
+      1772940000,
+      1772942400,
+      1772944800,
+      1772947200,
+      1772949600,
+      1772952000,
+      1772954400,
+      1772956800,
+      1772959200,
+      1772961600,
+      1772964000,
+      1772966400,
+      1772968800,
+      1772971200,
+      1772973600,
+      1772976000,
+      1772978400,
+      1772980800,
+      1772983200,
+      1772985600,
+      1772988000,
+      1772990400,
+      1772992800,
+      1772995200,
+      1772997600,
+      1773000000,
+      1773002400,
+      1773004800,
+      1773007200,
+      1773009600,
+      1773012000,
+      1773014400
+    ],
+    "lanes" : [
+
+    ],
+    "startEpochSec" : 1772841600,
+    "weightAssumed" : null
+  },
+  "programRollups" : [
+    {
+      "adherencePct" : null,
+      "biomarkerDeltas" : [
+
+      ],
+      "bodyWeightDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 0
+      },
+      "bodyWeightDeltaKg" : null,
+      "deepDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 1
+      },
+      "dosesPlanned" : 1,
+      "dosesTaken" : 1,
+      "endDayIso" : null,
+      "hrvDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 1
+      },
+      "onProgramMetricDays" : 1,
+      "preProgramBaselineDays" : 0,
+      "programId" : "prog-night2",
+      "progressBanner" : "BUILDING: 0/14 baseline, needs 7 · 1 active days, needs 4",
+      "recoveryDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 0
+      },
+      "remDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 1
+      },
+      "rhrDelta" : {
+        "baselineIqr" : null,
+        "baselineMean" : null,
+        "baselineMedian" : null,
+        "baselineSampleCount" : 0,
+        "deltaMean" : null,
+        "isAbstained" : true,
+        "onProgramIqr" : null,
+        "onProgramMean" : null,
+        "onProgramMedian" : null,
+        "onProgramSampleCount" : 1
+      },
+      "startDayIso" : "2026-03-07",
+      "title" : "Evening magnesium",
+      "trialStatusBadge" : null
+    }
+  ],
+  "schemaVersion" : 3,
+  "substances" : {
+    "dueCheckIns" : [
+      {
+        "compoundId" : "magnesium_glycinate",
+        "doseAmount" : 400,
+        "doseUnit" : "MG",
+        "isWeeklyOrMultiDay" : false,
+        "sameCompoundTakenTodayMg" : null,
+        "scheduleId" : "sched-night2",
+        "scheduledEpochSec" : 1773003600,
+        "slotKey" : "sched:sched-night2:2026-03-08",
+        "stepIndex" : 0
+      }
+    ],
+    "forecasts" : [
+
+    ],
+    "inventoryLots" : [
+
+    ],
+    "nowEpochSec" : 1772953200,
+    "onBoard" : [
+
+    ],
+    "onBoardMassTotalMg" : 0,
+    "overlaps" : [
+
+    ],
+    "programs" : [
+
+    ],
+    "riverEndEpochSec" : 1773014400,
+    "riverStartEpochSec" : 1772841600,
+    "rivers" : [
+
+    ],
+    "sampleCount" : 512,
+    "siteRecommendations" : {
+
+    },
+    "stackRecipes" : [
+
+    ]
+  },
+  "timeZoneId" : "UTC",
+  "today" : {
+    "activeLotAlerts" : [
+
+    ],
+    "bedtimeEpochSec" : 1773010800,
+    "caffeine" : {
+      "activeNowMg" : 0,
+      "atBedtimeMg" : 0
+    },
+    "channels" : [
+
+    ],
+    "dayIso" : "2026-03-08",
+    "doseMarks" : [
+
+    ],
+    "dueCheckIns" : [
+      {
+        "compoundId" : "magnesium_glycinate",
+        "doseAmount" : 400,
+        "doseUnit" : "MG",
+        "isWeeklyOrMultiDay" : false,
+        "sameCompoundTakenTodayMg" : null,
+        "scheduleId" : "sched-night2",
+        "scheduledEpochSec" : 1773003600,
+        "slotKey" : "sched:sched-night2:2026-03-08",
+        "stepIndex" : 0
+      }
+    ],
+    "dueGroups" : [
+      {
+        "dayIso" : "2026-03-08",
+        "dueAtEpochSec" : 1772953200,
+        "id" : "due:2026-03-08",
+        "items" : [
+          {
+            "amount" : 400,
+            "compoundId" : "magnesium_glycinate",
+            "compoundName" : "Magnesium Bisglycinate",
+            "formulation" : "IMMEDIATE_RELEASE",
+            "recommendedSite" : null,
+            "route" : "ORAL",
+            "scheduleId" : "sched-night2",
+            "slotKey" : "sched:sched-night2:2026-03-08",
+            "stepLabel" : "400 mg",
+            "unit" : "MG"
+          }
+        ],
+        "programId" : null,
+        "stackRecipeId" : null,
+        "title" : "Magnesium Bisglycinate"
+      }
+    ],
+    "empiricalResponseCues" : [
+
+    ],
+    "metrics" : {
+      "dayStrain" : 2.1,
+      "hrvMs" : null,
+      "provenance" : null,
+      "recoveryPct" : null,
+      "respRateBpm" : null,
+      "restingHrBpm" : null,
+      "skinTempDevC" : null,
+      "sleepMinutes" : 191,
+      "sleepNeedMinutes" : null,
+      "source" : "PRIMARY_STRAP",
+      "spo2Pct" : null
+    },
+    "milestones" : [
+      {
+        "epochSec" : 1772953200,
+        "kind" : "NOW"
+      },
+      {
+        "epochSec" : 1773010800,
+        "kind" : "BED"
+      }
+    ],
+    "momentum" : {
+      "dayIso" : "2026-03-08",
+      "metLast7" : 0,
+      "metToday" : false,
+      "streakDays" : 0
+    },
+    "nowEpochSec" : 1772953200,
+    "sampleCount" : 512,
+    "sleepArc" : {
+      "endEpochSec" : 1772931600,
+      "startEpochSec" : 1772917200
+    },
+    "streamWindowEndEpochSec" : 1773028800,
+    "streamWindowStartEpochSec" : 1772942400,
+    "twin" : {
+      "landmarks" : [
+        {
+          "id" : "MOON_SHRINE",
+          "slot" : "NORTH_RIDGE",
+          "tier" : 0
+        },
+        {
+          "id" : "ESPRESSO_SHACK",
+          "slot" : "NORTHEAST_TERRACE",
+          "tier" : 0
+        },
+        {
+          "id" : "SAILING_PIER",
+          "slot" : "SOUTH_PIER",
+          "tier" : 0
+        },
+        {
+          "id" : "COZY_CAMPFIRE",
+          "slot" : "WEST_BANK",
+          "tier" : 0
+        },
+        {
+          "id" : "CEDAR_TRACK",
+          "slot" : "EAST_CLEARING",
+          "tier" : 0
+        },
+        {
+          "id" : "LAB_GREENHOUSE",
+          "slot" : "SOUTHWEST_SPIT",
+          "tier" : 0
+        }
+      ],
+      "level" : 1,
+      "lifetimeXp" : 0,
+      "unlockedGearMask" : 262144,
+      "unlockedProps" : [
+
+      ],
+      "wornDays" : 0
+    }
+  },
+  "trends" : {
+    "biomarkerDeltas" : [
+
+    ],
+    "daysLeftOut" : [
+
+    ],
+    "endDayIso" : "2026-03-08",
+    "overlays" : [
+
+    ],
+    "series" : [
+      {
+        "days" : 21,
+        "metric" : "HRV",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAdEIAAMB/"
+      },
+      {
+        "days" : 90,
+        "metric" : "HRV",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAdEIAAMB/"
+      },
+      {
+        "days" : 21,
+        "metric" : "RESTING_HR",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAVEIAAMB/"
+      },
+      {
+        "days" : 90,
+        "metric" : "RESTING_HR",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAVEIAAMB/"
+      },
+      {
+        "days" : 21,
+        "metric" : "SLEEP",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwCA2kMAAD9D"
+      },
+      {
+        "days" : 90,
+        "metric" : "SLEEP",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwCA2kMAAD9D"
+      },
+      {
+        "days" : 21,
+        "metric" : "RECOVERY",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/"
+      },
+      {
+        "days" : 90,
+        "metric" : "RECOVERY",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/"
+      },
+      {
+        "days" : 21,
+        "metric" : "STRAIN",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAf83MzEBmZgZA"
+      },
+      {
+        "days" : 90,
+        "metric" : "STRAIN",
+        "rolling7" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAfwAAwH8AAMB/AADAf83MzEBmZgZA"
+      }
+    ],
+    "similarDayMatches" : [
+
+    ],
+    "spo2Lanes" : null,
+    "spo2Summary" : null,
+    "summaries" : [
+      {
+        "delta" : null,
+        "last7Count" : 1,
+        "last7Mean" : null,
+        "metric" : "HRV",
+        "prior7Count" : 0,
+        "prior7Mean" : null
+      },
+      {
+        "delta" : null,
+        "last7Count" : 1,
+        "last7Mean" : null,
+        "metric" : "RESTING_HR",
+        "prior7Count" : 0,
+        "prior7Mean" : null
+      },
+      {
+        "delta" : null,
+        "last7Count" : 2,
+        "last7Mean" : null,
+        "metric" : "SLEEP",
+        "prior7Count" : 0,
+        "prior7Mean" : null
+      },
+      {
+        "delta" : null,
+        "last7Count" : 0,
+        "last7Mean" : null,
+        "metric" : "RECOVERY",
+        "prior7Count" : 0,
+        "prior7Mean" : null
+      },
+      {
+        "delta" : null,
+        "last7Count" : 2,
+        "last7Mean" : null,
+        "metric" : "STRAIN",
+        "prior7Count" : 0,
+        "prior7Mean" : null
+      }
+    ]
+  },
+  "zoneTimeline" : [
+    {
+      "startsAtUtcIso" : null,
+      "timeZoneId" : "UTC"
+    }
+  ]
+}

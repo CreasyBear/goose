@@ -29,6 +29,7 @@ final class BackupSettingsTests: XCTestCase {
             "units.system": "imperial",
             "units.distance": "metric",
             "units.temperature": "celsius",
+            "units.skinTempDisplay": "absolute",
             "effort.scale": "whoop",
             "dayCycle.mode": "sleep_onset",
             // #today-hosted-cards: the one layout pref carried, a JSON [String] stored under the String kind.
@@ -48,6 +49,7 @@ final class BackupSettingsTests: XCTestCase {
         XCTAssertEqual(back["profile.hrMax"] as? Int, 191)
         XCTAssertEqual(back["profile.hrZoneThresholds"] as? String, "95,118,142,168,184")
         XCTAssertEqual(back["units.system"] as? String, "imperial")
+        XCTAssertEqual(back["units.skinTempDisplay"] as? String, "absolute")
         XCTAssertEqual(back["units.distance"] as? String, "metric")
         XCTAssertEqual(back["units.temperature"] as? String, "celsius")
         XCTAssertEqual(back["effort.scale"] as? String, "whoop")
@@ -134,9 +136,9 @@ final class BackupSettingsTests: XCTestCase {
 
     func testSnapshotOmitsUnsetKeysAndMapsHrMaxOverride() throws {
         let defaults = try freshDefaults()
-        defaults.set(29, forKey: "profile.age")
+        defaults.set(29, forKey: "profile.ageYears")
         defaults.set(82.5, forKey: "profile.weightKg")
-        defaults.set(198, forKey: "profile.hrMaxOverride") // storage key, not the canonical name
+        defaults.set(198, forKey: "profile.maxHrBpm") // storage key, not the canonical name
         defaults.set("imperial", forKey: "units.system")
         defaults.set("metric", forKey: "units.distance")
         defaults.set("pounds", forKey: "training.weightUnit")
@@ -144,7 +146,7 @@ final class BackupSettingsTests: XCTestCase {
         let snap = BackupSettings.snapshot(from: defaults)
         XCTAssertEqual(snap["profile.age"] as? Int, 29)
         XCTAssertEqual(snap["profile.weightKg"] as? Double, 82.5)
-        XCTAssertEqual(snap["profile.hrMax"] as? Int, 198, "hrMaxOverride surfaces under the canonical key")
+        XCTAssertEqual(snap["profile.hrMax"] as? Int, 198)
         XCTAssertEqual(snap["units.system"] as? String, "imperial")
         XCTAssertEqual(snap["units.distance"] as? String, "metric")
         XCTAssertEqual(snap["training.weightUnit"] as? String, "pounds")
@@ -163,9 +165,8 @@ final class BackupSettingsTests: XCTestCase {
             "training.weightUnit": "pounds",
         ], to: defaults)
 
-        XCTAssertEqual(defaults.object(forKey: "profile.age") as? Int, 41)
-        XCTAssertEqual(defaults.object(forKey: "profile.hrMaxOverride") as? Int, 187,
-                       "Canonical profile.hrMax lands on the profile.hrMaxOverride storage key")
+        XCTAssertEqual(defaults.object(forKey: "profile.ageYears") as? Int, 41)
+        XCTAssertEqual(defaults.object(forKey: "profile.maxHrBpm") as? Int, 187)
         XCTAssertEqual(defaults.string(forKey: "units.temperature"), "fahrenheit")
         XCTAssertEqual(defaults.string(forKey: "training.weightUnit"), "pounds")
         XCTAssertEqual(defaults.object(forKey: "profile.heightCm") as? Double, 175.0,
@@ -174,49 +175,43 @@ final class BackupSettingsTests: XCTestCase {
                      "The canonical name itself is never written to defaults")
     }
 
-    /// #146: applying a restored age must clear a pre-existing `profile.dateOfBirth`, so the target's
-    /// old DOB can't silently override the restore — `ProfileStore` re-derives the DOB from the
-    /// restored age on the forced post-restore relaunch.
-    func testApplyClearsStaleDateOfBirthWhenAgeRestored() throws {
+    /// #146: the year of birth that is on the phone would give another age than the restored one.
+    func testApplyClearsStaleBirthYearWhenAgeRestored() throws {
         let defaults = try freshDefaults()
-        defaults.set(Date(timeIntervalSince1970: 0), forKey: "profile.dateOfBirth") // target's own DOB
+        defaults.set(1960, forKey: "profile.birthYear")
 
         BackupSettings.apply(["profile.age": 44], to: defaults)
 
-        XCTAssertEqual(defaults.object(forKey: "profile.age") as? Int, 44)
-        XCTAssertNil(defaults.object(forKey: "profile.dateOfBirth"),
-                     "A restored age must clear the target's stale DOB so it re-derives from the restore")
+        XCTAssertEqual(defaults.object(forKey: "profile.ageYears") as? Int, 44)
+        XCTAssertNil(defaults.object(forKey: "profile.birthYear"))
     }
 
-    /// A restore payload with no age must leave a target's date of birth alone.
-    func testApplyLeavesDateOfBirthWhenNoAgeInPayload() throws {
+    func testApplyLeavesBirthYearWhenNoAgeInPayload() throws {
         let defaults = try freshDefaults()
-        let dob = Date(timeIntervalSince1970: 500_000_000)
-        defaults.set(dob, forKey: "profile.dateOfBirth")
+        defaults.set(1985, forKey: "profile.birthYear")
 
         BackupSettings.apply(["profile.weightKg": 70.0], to: defaults)
 
-        XCTAssertEqual(defaults.object(forKey: "profile.dateOfBirth") as? Date, dob,
-                       "No age in the payload → the target's DOB is untouched")
+        XCTAssertEqual(defaults.integer(forKey: "profile.birthYear"), 1985)
     }
 
     func testFullExportImportShapedRoundTripThroughDefaults() throws {
         // Device A: user-set values → snapshot → encode (what export writes into the zip).
         let deviceA = try freshDefaults()
-        deviceA.set(52, forKey: "profile.age")
+        deviceA.set(52, forKey: "profile.ageYears")
         deviceA.set("nonbinary", forKey: "profile.sex")
         deviceA.set(90.25, forKey: "profile.weightKg")
-        deviceA.set(0, forKey: "profile.hrMaxOverride") // explicit "auto" is still a value
+        deviceA.set(0, forKey: "profile.maxHrBpm") // explicit "auto" is still a value
         let payload = try XCTUnwrap(BackupSettings.encode(BackupSettings.snapshot(from: deviceA)))
 
         // Device B: decode → apply (what restore does after the DB swap succeeds).
         let deviceB = try freshDefaults()
         BackupSettings.apply(BackupSettings.decode(payload), to: deviceB)
 
-        XCTAssertEqual(deviceB.object(forKey: "profile.age") as? Int, 52)
+        XCTAssertEqual(deviceB.object(forKey: "profile.ageYears") as? Int, 52)
         XCTAssertEqual(deviceB.string(forKey: "profile.sex"), "nonbinary")
         XCTAssertEqual(deviceB.object(forKey: "profile.weightKg") as? Double, 90.25)
-        XCTAssertEqual(deviceB.object(forKey: "profile.hrMaxOverride") as? Int, 0)
+        XCTAssertEqual(deviceB.object(forKey: "profile.maxHrBpm") as? Int, 0)
     }
 
     /// The user's own HR zone bands survive a backup under their own canonical keys, with identity
@@ -259,7 +254,7 @@ final class BackupSettingsTests: XCTestCase {
     /// backup — "not customised" travels as absence, never as a literal copy of the default set.
     func testUncustomisedHrZoneBandsAreOmitted() throws {
         let defaults = try freshDefaults()
-        defaults.set(29, forKey: "profile.age")
+        defaults.set(29, forKey: "profile.ageYears")
 
         let snap = BackupSettings.snapshot(from: defaults)
         XCTAssertNil(snap["profile.zoneMode"])

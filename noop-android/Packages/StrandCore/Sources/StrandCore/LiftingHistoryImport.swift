@@ -4,12 +4,12 @@ import WhoopStore
 
 /// Full offline lifting history shared by the Apple and Android import hosts.
 /// Only explicit imports write inputs; no physiological score or synthetic HR is created.
-public enum LiftingHistoryImport {
-    public static let maximumBytes = 64 * 1024 * 1024
+package enum LiftingHistoryImport {
+    package static let maximumBytes = 64 * 1024 * 1024
 
-    public enum ImportError: Error { case tooLarge, noWorkouts }
+    package enum ImportError: Error { case tooLarge, noWorkouts }
 
-    public static func run(data: Data, store: WhoopStore, zone: TimeZone = .current) async throws -> LiftingImportResult {
+    package static func run(data: Data, store: WhoopStore, zone: TimeZone = .current) async throws -> LiftingImportResult {
         guard data.count <= maximumBytes else { throw ImportError.tooLarge }
         let result = LiftingImporter.parse(data: data, zone: zone)
         guard result.sessionCount > 0 else { throw ImportError.noWorkouts }
@@ -18,7 +18,7 @@ public enum LiftingHistoryImport {
     }
 
     /// Persists the parser's complete transcript and its list projection using the same source identity.
-    public static func save(_ result: LiftingImportResult, store: WhoopStore) async throws {
+    package static func save(_ result: LiftingImportResult, store: WhoopStore) async throws {
         let catalogue = (try? await store.hevyExerciseTemplates()) ?? [:]
         let catalogueByTitle = Dictionary(
             catalogue.values.map { (normalizedExerciseTitle($0.title), $0.id) },
@@ -44,7 +44,7 @@ public enum LiftingHistoryImport {
     }
 
     /// The compatibility projection used while classic Android screens still read Room.
-    public static func workoutRows(_ result: LiftingImportResult) -> [WorkoutRow] {
+    package static func workoutRows(_ result: LiftingImportResult) -> [WorkoutRow] {
         result.sessions.map { s in
             WorkoutRow(
                 startTs: Int(s.start.timeIntervalSince1970),

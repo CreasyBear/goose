@@ -75,7 +75,7 @@ class ClientHelloOutcomeTest {
         for (code in listOf(1, 2, 3)) {
             assertTrue(
                 "code $code should not share a label across the two domains",
-                gattStatusLabel(code) != WhoopBleClient.writeStatusLabel(code),
+                gattStatusLabel(code) != writeStatusLabel(code),
             )
         }
     }

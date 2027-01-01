@@ -6,51 +6,51 @@ import WhoopStore
 /// the Today prompt, the inbox rows, the logging sheet's suggestions and the notifications all ask
 /// `ActivitySuggestions.resolve`, so an answer given in one place is the answer everywhere and a span is
 /// never offered twice. Suggestions are shown, never scored.
-public enum ActivitySuggestions {
+package enum ActivitySuggestions {
 
     /// How many days the inbox lists.
-    public static let listDays = 14
+    package static let listDays = 14
     /// A suggestion is asked about only once the stored data reaches this far past its end. By then it can no
     /// longer grow: the walk track waits out `walkStopMinutes`, the heart-rate track `joinGapMinutes`.
-    public static let settleSeconds = 15 * 60
+    package static let settleSeconds = 15 * 60
     /// Newest minute the last `refresh` read, by device. The stored spans end where their data ended, so the wait
     /// is measured here and not on the clock: a span computed mid-walk looks finished as time passes.
     static func dataThroughCursor(_ deviceId: String) -> String { "activityCandidates.dataThrough:" + deviceId }
     /// Share of a suggestion a logged workout must cover for the suggestion to count as logged.
-    public static let loggedCoverage = 0.5
+    package static let loggedCoverage = 0.5
 
-    public enum State: Equatable, Sendable {
+    package enum State: Equatable, Sendable {
         case open
         case answered(ActivitySuggestionAnswer.Answer)
         /// A workout from any source already covers it, so it is never asked about.
         case logged
     }
 
-    public struct Suggestion: Equatable, Sendable, Identifiable {
-        public let track: ActivityCandidates.Track
-        public let start: Int
-        public let end: Int
-        public let avgBpm: Int?
-        public let load: Double
-        public let kinds: [ActivityDetectionScore.Kind]
-        public let ruleVersion: String
-        public let state: State
+    package struct Suggestion: Equatable, Sendable, Identifiable {
+        package let track: ActivityCandidates.Track
+        package let start: Int
+        package let end: Int
+        package let avgBpm: Int?
+        package let load: Double
+        package let kinds: [ActivityDetectionScore.Kind]
+        package let ruleVersion: String
+        package let state: State
         /// Whether it is asked about at the wearer's level (`ActivityCandidates.Candidate.asks`).
-        public let asks: Bool
+        package let asks: Bool
         /// Newest minute of data the suggestion was computed against; nil before a refresh recorded one.
-        public let dataThrough: Int?
+        package let dataThrough: Int?
 
-        public var id: String { "\(track.rawValue):\(start)" }
-        public var durationMinutes: Int { (end - start) / 60 }
-        public var likelyKind: ActivityDetectionScore.Kind { kinds.first ?? .other }
+        package var id: String { "\(track.rawValue):\(start)" }
+        package var durationMinutes: Int { (end - start) / 60 }
+        package var likelyKind: ActivityDetectionScore.Kind { kinds.first ?? .other }
         /// Whether the data already reaches `settleSeconds` past its end.
-        public func isSettled(now: Int) -> Bool { end + settleSeconds <= min(now, dataThrough ?? now) }
+        package func isSettled(now: Int) -> Bool { end + settleSeconds <= min(now, dataThrough ?? now) }
     }
 
-    public struct Settings: Equatable, Sendable {
-        public var level: ActivityCandidates.Level
-        public var walks: Bool
-        public init(level: ActivityCandidates.Level = .balanced, walks: Bool = true) {
+    package struct Settings: Equatable, Sendable {
+        package var level: ActivityCandidates.Level
+        package var walks: Bool
+        package init(level: ActivityCandidates.Level = .balanced, walks: Bool = true) {
             self.level = level
             self.walks = walks
         }
@@ -58,7 +58,7 @@ public enum ActivitySuggestions {
 
     /// Every stored suggestion with its state. `legacyDismissed` are the spans the old Today card was told
     /// to forget; they stay forgotten. Walk suggestions are left out when walks are switched off.
-    public static func resolve(candidates: [ActivityCandidateRow], answers: [ActivitySuggestionAnswer],
+    package static func resolve(candidates: [ActivityCandidateRow], answers: [ActivitySuggestionAnswer],
                                workouts: [WorkoutRow], legacyDismissed: [Range<Int>] = [],
                                settings: Settings, dataThrough: Int? = nil) -> [Suggestion] {
         let logged = workouts.filter { WorkoutSource.classify($0.source) != .detected && $0.endTs > $0.startTs }
@@ -89,20 +89,20 @@ public enum ActivitySuggestions {
 
     /// The answers a span resolves to: those of its track over the same stretch, not only those with its exact
     /// start. A new rule can move a start or join two spans, and what the wearer said still stands.
-    public static func answers(_ all: [ActivitySuggestionAnswer], track: ActivitySuggestionAnswer.Track,
+    package static func answers(_ all: [ActivitySuggestionAnswer], track: ActivitySuggestionAnswer.Track,
                                start: Int, end: Int) -> [ActivitySuggestionAnswer] {
         all.filter { $0.track == track && $0.candidateStartTs < end && $0.candidateEndTs > start }
     }
 
     /// What the Today prompt and a notification ask about: open suggestions above the level that are settled,
     /// newest first. `snoozed` are ids the wearer put off with "Later" in this launch.
-    public static func toAsk(_ all: [Suggestion], now: Int, snoozed: Set<String> = []) -> [Suggestion] {
+    package static func toAsk(_ all: [Suggestion], now: Int, snoozed: Set<String> = []) -> [Suggestion] {
         all.filter { $0.state == .open && $0.asks && $0.isSettled(now: now) && !snoozed.contains($0.id) }
             .sorted { $0.start > $1.start }
     }
 
     /// The inbox rows: the last `listDays` days, open first (newest first), then answered and logged ones.
-    public static func inbox(_ all: [Suggestion], now: Int) -> [Suggestion] {
+    package static func inbox(_ all: [Suggestion], now: Int) -> [Suggestion] {
         let recent = all.filter { $0.end > now - listDays * 86_400 && $0.isSettled(now: now) }
         let open = recent.filter { $0.state == .open }.sorted { $0.start > $1.start }
         let rest = recent.filter { $0.state != .open }.sorted { $0.start > $1.start }
@@ -111,17 +111,17 @@ public enum ActivitySuggestions {
 
     /// The logging sheet's chips for a day: every open suggestion of that day, below the level too, so a
     /// wearer logging by hand can pick the span the detector saw.
-    public static func forSheet(_ all: [Suggestion], dayStart: Int, dayEnd: Int) -> [Suggestion] {
+    package static func forSheet(_ all: [Suggestion], dayStart: Int, dayEnd: Int) -> [Suggestion] {
         all.filter { $0.state == .open && $0.start < dayEnd && $0.end > dayStart }.sorted { $0.start < $1.start }
     }
 
     /// What the last `refresh` of this device saw, for `resolve`.
-    public static func dataThrough(store: WhoopStore, deviceId: String) async -> Int? {
-        try? await store.cursor(dataThroughCursor(deviceId))
+    package static func dataThrough(store: WhoopStore, deviceId: String) async throws -> Int? {
+        try await store.cursor(dataThroughCursor(deviceId))
     }
 
     /// The answer row for a suggestion, with what was shown and when.
-    public static func answer(_ s: Suggestion, _ answer: ActivitySuggestionAnswer.Answer, sport: String?,
+    package static func answer(_ s: Suggestion, _ answer: ActivitySuggestionAnswer.Answer, sport: String?,
                               origin: ActivitySuggestionAnswer.Origin, shownAt: Int?, now: Int,
                               workout: ActivitySuggestionAnswer.WorkoutKey?) -> ActivitySuggestionAnswer {
         ActivitySuggestionAnswer(
@@ -135,78 +135,51 @@ public enum ActivitySuggestions {
 
     /// The stored switch for activity detection (the same key the old Today card used, so a wearer who had
     /// it on keeps it on). Off, the pass computes nothing and every surface stays empty.
-    public static let enabledKey = "noopAutoDetectWorkouts"
-    public static let walksKey = "noop.activityDetection.walks"
-    public static let levelKey = "noop.activityDetection.level"
-    public static let notificationsKey = "noop.activityDetection.notifications"
+    package static let enabledKey = "noopAutoDetectWorkouts"
+    package static let walksKey = "noop.activityDetection.walks"
+    package static let levelKey = "noop.activityDetection.level"
+    package static let notificationsKey = "noop.activityDetection.notifications"
 
     /// How many recent days every pass recomputes. Older days of the window are recomputed only when the
     /// rule changed, since their data no longer moves.
-    public static let refreshDays = 3
+    package static let refreshDays = 3
 
-    /// Recomputes the suggestions of the recent days from the stored minutes and writes them. Each day reads
+    /// Recomputes the suggestions of the recent days (`GooseDay`) from the stored minutes and writes them. Each day reads
     /// only the two weeks before it for the everyday level and the resting heart rate measured that morning
     /// (else the day before), so a day's suggestions never depend on a later day.
     @discardableResult
-    public static func refresh(store: WhoopStore, deviceId: String, computedId: String, hrMax: Int, now: Int,
-                               calendar: Calendar = .current) async throws -> [ActivityCandidates.Candidate] {
-        // Day boundaries come from the calendar, never from 86,400-second steps: across a clock change a day is
-        // 23 or 25 hours, and a fixed step lands beside midnight and skips today.
-        let todayDate = calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(now)))
-        let today = Int(todayDate.timeIntervalSince1970)
-        func daysBefore(_ n: Int) -> Int {
-            Int(calendar.date(byAdding: .day, value: -n, to: todayDate)!.timeIntervalSince1970)
-        }
-        let windowStart = daysBefore(listDays - 1)
+    package static func refresh(store: WhoopStore, deviceId: String, computedId: String, hrMax: Int, now: Int)
+        async throws -> [ActivityCandidates.Candidate] {
+        let today = GooseDay(of: now)
+        func start(daysAgo: Int) -> Int { today.adding(-daysAgo)?.span?.lowerBound ?? now - daysAgo * 86_400 }
+        let windowStart = start(daysAgo: listDays - 1)
         let stored = try await store.activityCandidates(deviceId: deviceId, from: windowStart, to: now + 1)
         let stale = stored.isEmpty || stored.contains { $0.ruleVersion != ActivityCandidates.ruleVersion }
-        let firstDay = stale ? windowStart : daysBefore(refreshDays - 1)
+        let daysBack = (stale ? listDays : refreshDays) - 1
 
-        let readFrom = firstDay - 14 * 86_400
+        let readFrom = start(daysAgo: daysBack) - 14 * 86_400
         let minutes = try await activityMinutes(store: store, deviceId: deviceId, computedId: computedId,
                                                 from: readFrom, to: now + 1)
         let restingByDay = try await restingByDay(store: store, deviceId: deviceId, computedId: computedId,
-                                                  from: dayKey(readFrom, calendar), to: dayKey(now, calendar))
+                                                  from: GooseDay(of: readFrom).iso, to: today.iso)
 
         var found: [ActivityCandidates.Candidate] = []
-        var day = firstDay
-        while day <= today {
-            let next = Int(calendar.date(byAdding: .day, value: 1, to: Date(timeIntervalSince1970: TimeInterval(day)))!
-                .timeIntervalSince1970)
-            let key = dayKey(day, calendar), previous = dayKey(day - 43_200, calendar)
-            if let rest = restingByDay[key] ?? restingByDay[previous] {
-                let dayMinutes = slice(minutes, day, next)
-                let everyday = ActivityCandidates.everydayHRR(history: slice(minutes, day - 14 * 86_400, day),
-                                                              restingHR: rest, hrMax: hrMax)
-                found += ActivityCandidates.candidates(dayMinutes, restingHR: rest, hrMax: hrMax, everydayHRR: everyday)
-            }
-            day = next
+        for back in (0...daysBack).reversed() {
+            guard let day = today.adding(-back), let span = day.span,
+                  let rest = restingByDay[day.iso] ?? day.adding(-1).flatMap({ restingByDay[$0.iso] }) else { continue }
+            let dayMinutes = day.only(slice(minutes, span.lowerBound, span.upperBound)) { $0.ts }
+            let everyday = ActivityCandidates.everydayHRR(history: slice(minutes, span.lowerBound - 14 * 86_400, span.lowerBound),
+                                                          restingHR: rest, hrMax: hrMax)
+            found += ActivityCandidates.candidates(dayMinutes, restingHR: rest, hrMax: hrMax, everydayHRR: everyday)
         }
-        try await store.replaceActivityCandidates(deviceId: deviceId, from: firstDay, to: now + 1,
+        try await store.replaceActivityCandidates(deviceId: deviceId, from: start(daysAgo: daysBack), to: now + 1,
                                                   rows: found.map { row($0, deviceId: deviceId) })
         if let newest = minutes.last?.ts { try await store.setCursor(dataThroughCursor(deviceId), newest) }
         return found
     }
 
-    /// One day's suggestions computed on demand, for the logging sheet when detection is off or the day is
-    /// older than the stored window. The same reads and rules as `refresh`, never written anywhere.
-    public static func dayCandidates(store: WhoopStore, deviceId: String, computedId: String, hrMax: Int,
-                                     dayStart: Int, dayEnd: Int, calendar: Calendar = .current) async throws
-        -> [ActivityCandidates.Candidate] {
-        let minutes = try await activityMinutes(store: store, deviceId: deviceId, computedId: computedId,
-                                                from: dayStart - 14 * 86_400, to: dayEnd)
-        let resting = try await restingByDay(store: store, deviceId: deviceId, computedId: computedId,
-                                             from: dayKey(dayStart - 43_200, calendar), to: dayKey(dayStart, calendar))
-        guard let rest = resting[dayKey(dayStart, calendar)] ?? resting[dayKey(dayStart - 43_200, calendar)]
-        else { return [] }
-        let everyday = ActivityCandidates.everydayHRR(history: slice(minutes, dayStart - 14 * 86_400, dayStart),
-                                                      restingHR: rest, hrMax: hrMax)
-        return ActivityCandidates.candidates(slice(minutes, dayStart, dayEnd), restingHR: rest, hrMax: hrMax,
-                                             everydayHRR: everyday)
-    }
-
     /// The stored row of a computed candidate.
-    public static func row(_ c: ActivityCandidates.Candidate, deviceId: String) -> ActivityCandidateRow {
+    package static func row(_ c: ActivityCandidates.Candidate, deviceId: String) -> ActivityCandidateRow {
         ActivityCandidateRow(deviceId: deviceId, track: c.track.rawValue, startTs: c.start, endTs: c.end,
                              ruleVersion: ActivityCandidates.ruleVersion, avgBpm: c.avgBpm, peakBpm: c.peakBpm,
                              load: c.load, cadence: c.cadence, locomotionShare: c.locomotionShare,
@@ -258,10 +231,5 @@ public enum ActivitySuggestions {
             return lo
         }
         return Array(minutes[first(from) ..< first(to)])
-    }
-
-    public static func dayKey(_ ts: Int, _ calendar: Calendar) -> String {
-        let c = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: TimeInterval(ts)))
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 }

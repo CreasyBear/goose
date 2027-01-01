@@ -37,12 +37,16 @@ public enum EcgControlPlan {
     }
 
     public static func start(wrist: Whoop5Ecg.WristSelection) -> [Command] {
-        [Command(opcode: 123, payload: Whoop5Ecg.selectWristPayload(wrist)),
-         Command(opcode: 139, payload: Whoop5Ecg.togglePayload(on: true)),
-         Command(opcode: 125, payload: Whoop5Ecg.togglePayload(on: true)),
-         Command(opcode: 20, payload: [0]),
-         Command(opcode: 124, payload: Whoop5Ecg.controlPayload(.start))]
+        [Command(opcode: 123, payload: Whoop5Ecg.selectWristPayload(wrist))] + startWithoutWristChange
     }
+
+    /// Clasp recording leaves the persistent wrist selection alone, as on Android.
+    public static let startWithoutWristChange = [
+        Command(opcode: 139, payload: Whoop5Ecg.togglePayload(on: true)),
+        Command(opcode: 125, payload: Whoop5Ecg.togglePayload(on: true)),
+        Command(opcode: 20, payload: [0]),
+        Command(opcode: 124, payload: Whoop5Ecg.controlPayload(.start))
+    ]
 
     public static let restart = [Command(opcode: 20, payload: [0]),
                                  Command(opcode: 124, payload: Whoop5Ecg.commandPayload(arg: 3))]

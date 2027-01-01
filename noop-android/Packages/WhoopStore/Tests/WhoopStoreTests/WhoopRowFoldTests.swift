@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import WhoopProtocol
 @testable import WhoopStore
 
 /// The one-WHOOP fold: every other WHOOP id's rows move onto `my-whoop`, the extra registry rows go, and
@@ -62,6 +63,28 @@ final class WhoopRowFoldTests: XCTestCase {
             XCTAssertEqual(try String.fetchOne(db, sql: "SELECT deviceId FROM dayOwnership WHERE day = '2026-10-02'"),
                            "my-whoop")
             XCTAssertEqual(try String.fetchOne(db, sql: "SELECT sourceId FROM scoreInputProvenance"), "my-whoop")
+        }
+    }
+
+    /// A recording moves in the same step as its workout: the store refuses the one without the other.
+    func testFoldMovesRecordedWorkoutsWithTheirRecordings() throws {
+        let dbq = try makeDB()
+        try dbq.write { db in
+            for start in [100, 200, 300] {
+                try db.execute(sql: "INSERT INTO workout (deviceId, startTs, endTs, sport, source) VALUES (?, ?, ?, 'Running', 'manual')",
+                               arguments: [oldStrap, start, start + 50])
+                try db.execute(sql: "INSERT INTO workoutRecording (deviceId, startTs, sport, payloadJSON) VALUES (?, ?, 'Running', '{}')",
+                               arguments: [oldStrap, start])
+            }
+            try db.execute(sql: "INSERT INTO workout (deviceId, startTs, endTs, sport, source) VALUES ('my-whoop', 200, 250, 'Running', 'manual')")
+        }
+        _ = try WhoopRowFold.fold(writer: dbq, identityFrom: newStrap, chunkSize: 2)
+        try dbq.read { db in
+            for table in ["workout", "workoutRecording"] {
+                XCTAssertEqual(try Int.fetchAll(db, sql: "SELECT startTs FROM \(table) WHERE deviceId = 'my-whoop' ORDER BY startTs"),
+                               [100, 200, 300], table)
+                XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)"), 3, table)
+            }
         }
     }
 
@@ -186,6 +209,34 @@ final class WhoopRowFoldTests: XCTestCase {
         XCTAssertFalse(try store.all().contains { $0.id == WhoopRowFold.canonicalId })
     }
 
+    /// The list after each tap: pair, forget, pair the same again, and pair another one in its place.
+    func testAStrapThatWasForgottenFindsItsDaysAndAnotherOneTakesItsPlace() throws {
+        let dbq = try makeDB()
+        try dbq.write { db in try db.execute(sql: "DELETE FROM pairedDevice WHERE id != 'my-whoop'") }
+        let store = DeviceRegistryStore(dbQueue: dbq)
+        func entries() throws -> [String] {
+            try store.all().map { "\($0.id) \($0.peripheralId ?? "-") \($0.status.rawValue)" }.sorted()
+        }
+        XCTAssertEqual(try store.pairWhoop(peripheralId: "FIRST", model: "WHOOP 4.0", nickname: nil, at: 1), "my-whoop")
+        XCTAssertEqual(try entries(), ["my-whoop FIRST active"])
+
+        try store.archive("my-whoop")
+        XCTAssertEqual(try entries(), ["my-whoop FIRST archived"], "a reading that still comes finds its entry by the strap")
+        XCTAssertNil(try store.activeDeviceId())
+        XCTAssertEqual(try store.pairWhoop(peripheralId: "first", model: "WHOOP 4.0", nickname: nil, at: 2), "my-whoop")
+        XCTAssertEqual(try entries(), ["my-whoop FIRST active"])
+
+        try store.archive("my-whoop")
+        XCTAssertEqual(try store.pairWhoop(peripheralId: "SECOND", model: "WHOOP 5.0 / MG", nickname: "WHOOP 5AG0123456", at: 3), "my-whoop")
+        XCTAssertEqual(try entries(), ["my-whoop SECOND active"], "the days of both stand together")
+
+        // A second person's strap, and then the first one again.
+        XCTAssertEqual(try store.pairWhoop(peripheralId: "THIRD", model: "WHOOP 4.0", nickname: " ", replaces: false, at: 4), "whoop-THIRD")
+        XCTAssertEqual(try entries(), ["my-whoop SECOND paired", "whoop-THIRD THIRD active"])
+        XCTAssertEqual(try store.pairWhoop(peripheralId: "SECOND", model: "WHOOP 5.0 / MG", nickname: nil, at: 5), "my-whoop")
+        XCTAssertEqual(try entries(), ["my-whoop SECOND active", "whoop-THIRD THIRD paired"])
+    }
+
     /// An interrupted fold leaves every row under exactly one id; running it again finishes the job.
     func testFoldIsResumableAndIdempotent() throws {
         let dbq = try makeDB()
@@ -200,5 +251,30 @@ final class WhoopRowFoldTests: XCTestCase {
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM hrSample WHERE deviceId = 'my-whoop'")
         }
         XCTAssertEqual(count, 6)
+    }
+
+    /// A reading that waited on a phone while the entries became one still says an id from before: the entry's own, or the one
+    /// that the strap had before its serial was read (strap-97).
+    func testAReadingThatWaitedDuringTheFoldIsStoredUnderTheOneWhoop() async throws {
+        let store = try await WhoopStore.inMemory(), registry = store.deviceRegistry
+        let provisional = "whoop-4DD70E24"
+        try registry.add(PairedDevice(id: provisional, brand: "WHOOP", model: "MG", nickname: nil, peripheralId: "P", sourceKind: .liveBLE,
+                                      capabilities: [.hr], status: .active, addedAt: 100, lastSeenAt: 200))
+        XCTAssertTrue(try registry.adoptSerialIdentity(from: provisional, to: newStrap))
+        _ = try store.foldWhoopRows(identityFrom: newStrap)
+        for (ts, id) in [(10, provisional), (20, newStrap), (30, WhoopRowFold.canonicalId)] {
+            _ = try await store.insert(Streams(hr: [HRSample(ts: ts, bpm: 60)]), deviceId: id, clock: .strapClockRaw)
+        }
+        let rows = try await store.syncRead { db in
+            try String.fetchAll(db, sql: "SELECT deviceId || ' ' || ts FROM hrSample ORDER BY ts")
+        }
+        XCTAssertEqual(rows, ["my-whoop 10", "my-whoop 20", "my-whoop 30"])
+
+        // The user deletes it. What waits under any of the three does not come back.
+        _ = try await registry.forgetDevice(WhoopRowFold.canonicalId)
+        for id in [provisional, newStrap, WhoopRowFold.canonicalId] {
+            let late = try await store.insert(Streams(hr: [HRSample(ts: 40, bpm: 60)]), deviceId: id, clock: .strapClockRaw)
+            XCTAssertEqual(late.hr, 0, id)
+        }
     }
 }

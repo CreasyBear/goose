@@ -1,28 +1,28 @@
 import Foundation
 
-public struct MuscleFatigueReading: Equatable, Sendable, Identifiable {
-    public let muscleId: String
-    public let residualStimulus: Double
-    public let relativeToTypicalSession: Double
-    public let tauSeconds: Double
-    public let usesPersonalTau: Bool
-    public let evidence: [MuscleMetricEvidence]
+struct MuscleFatigueReading: Equatable, Sendable, Identifiable {
+    let muscleId: String
+    let residualStimulus: Double
+    let relativeToTypicalSession: Double
+    let tauSeconds: Double
+    let usesPersonalTau: Bool
+    let evidence: [MuscleMetricEvidence]
 
-    public var id: String { muscleId }
+    var id: String { muscleId }
 }
 
-public struct MuscleFatigueResult: Equatable, Sendable {
-    public let readings: [MuscleFatigueReading]
-    public let coverage: MuscleMetricCoverage
+struct MuscleFatigueResult: Equatable, Sendable {
+    let readings: [MuscleFatigueReading]
+    let coverage: MuscleMetricCoverage
 }
 
 /// Residual estimated stimulus, not measured recovery. The caller supplies the same default or fitted
 /// decay constants used by NOOP's established recovery model.
-public enum MuscleFatigueMetric {
+enum MuscleFatigueMetric {
     /// Eight time constants leave less than 0.04% of a session's original contribution.
     static let decayHorizonMultiples = 8.0
 
-    public static func calculate(sets: [MuscleMetricSet], now: Int,
+    static func calculate(sets: [MuscleMetricSet], now: Int,
                                  tauByMuscle: [String: Double],
                                  personallyFittedMuscles: Set<String> = []) -> MuscleFatigueResult {
         let longestTau = max(72 * 3_600, tauByMuscle.values.max() ?? 0)

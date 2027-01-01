@@ -139,7 +139,7 @@ def build_params_for_case(profile: str, days: int, window_name: str) -> Tuple[st
     if profile == "hr_buckets":
         return "named", {"deviceId": "my-whoop", "from": ts_short_from, "to": ts_short_to, "bucketSeconds": 3600}
     if profile == "hr_buckets_pos":
-        return "pos", [3600, 3600, "my-whoop", ts_short_from, ts_short_to, "my-whoop", ts_short_from, ts_short_to, 3600]
+        return "pos", ["my-whoop", ts_short_from, ts_short_to] * 2
     if profile == "sw_rr_named":
         return "named", {
             "d": "my-whoop",

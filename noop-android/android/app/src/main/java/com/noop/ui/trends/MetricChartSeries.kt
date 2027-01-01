@@ -1,27 +1,28 @@
 package com.noop.ui.trends
 
+import com.noop.domain.BaselineResult
+import com.noop.domain.ChartBand
+import com.noop.domain.ChartPoint
+import com.noop.domain.DatasetKey
+import com.noop.domain.DailyCell
+import com.noop.domain.DayWindow
+import com.noop.domain.GooseBaselineMath
+import com.noop.domain.GooseChartMath
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseChartSeries
+import com.noop.domain.GooseLogic
+import com.noop.domain.PointQuality
+import com.noop.domain.PreparedDailySeries
+import com.noop.domain.ValueState
+
 import com.noop.analytics.ChargeProvenance
 import com.noop.analytics.VitalBands
-import com.noop.core.CoreRead
+import com.noop.data.CoreReadPoint
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.designsystem.GooseChartSeries
 import com.noop.ui.designsystem.GooseDateFormats
-import com.noop.ui.goose.BaselineResult
-import com.noop.ui.goose.ChartBand
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.DatasetKey
-import com.noop.ui.goose.DayWindow
-import com.noop.ui.goose.GooseBaselineMath
 import com.noop.ui.recovery.GooseChargeProvenanceText
-import com.noop.ui.GooseLogic
-import com.noop.ui.recovery.VitalRangeMath
-import com.noop.ui.goose.PointQuality
-import com.noop.ui.goose.ValueState
-import com.noop.ui.designsystem.chartRangeStats
-import com.noop.ui.designsystem.chartWindowStats
-import com.noop.ui.designsystem.prepareMeasuredDailySeries
+import com.noop.ui.recovery.VitalBandsBridge
 import com.noop.ui.trends.GooseMetricSeriesLoader.buildXTicks
 import com.noop.ui.trends.GooseMetricSeriesLoader.computeDisplayWindow
 import java.time.LocalDate
@@ -35,11 +36,11 @@ internal fun buildMetricChartSeries(
     anchorDate: LocalDate,
     zone: ZoneId,
     revision: Long,
-    rawPoints: List<CoreRead.Point>,
+    rawPoints: List<CoreReadPoint>,
     rawHistory: List<Pair<LocalDate, Double>>,
-    secondaryRawPoints: List<CoreRead.Point>,
+    secondaryRawPoints: List<CoreReadPoint>,
     provByDay: Map<LocalDate, ChargeProvenance>,
-    vitalRange: VitalRangeMath.VitalRangeSummary?,
+    vitalRange: VitalBandsBridge.VitalRangeSummary?,
     spo2TagByDay: Map<LocalDate, String>,
     sourceIdentity: String,
     personalStressBaseline: Boolean,
@@ -50,16 +51,19 @@ internal fun buildMetricChartSeries(
 ): GooseChartSeries {
     val isBucketed = range == GooseChartRange.Y1 || range == GooseChartRange.ALL
     val coverageUnit = if (metric.group == GooseMetricGroup.LOAD || metric == GooseMetricKey.Weight) "DAYS" else "NIGHTS"
-    val buckets = GooseTrendsAggregator.aggregate(rawPoints, range, anchorDate)
+    // A day that is not over is drawn on its own day, marked, and left out of every average, band and range.
+    val openDays = rawPoints.filter { it.isOpen }.mapNotNull { runCatching { LocalDate.parse(it.day) }.getOrNull() }.toSet()
+    val finished = rawHistory.filterNot { it.first in openDays }
+    val buckets = GooseTrendsAggregator.aggregate(if (isBucketed) rawPoints.filterNot { it.isOpen } else rawPoints, range, anchorDate)
     val overlayBuckets = if (secondaryRawPoints.isNotEmpty()) {
-        GooseTrendsAggregator.aggregate(secondaryRawPoints, range, anchorDate)
+        GooseTrendsAggregator.aggregate(if (isBucketed) secondaryRawPoints.filterNot { it.isOpen } else secondaryRawPoints, range, anchorDate)
     } else emptyList()
     val overlayByStart = overlayBuckets.associateBy { it.startDay }
 
     val vitalEvalByDay = vitalRange?.evaluations?.associateBy { it.day }.orEmpty()
     val isPersonalVital = vitalRange != null && metric != GooseMetricKey.SpO2
 
-    fun isTrustedPersonalEval(ev: VitalRangeMath.VitalDayEvaluation?): Boolean =
+    fun isTrustedPersonalEval(ev: VitalBandsBridge.VitalDayEvaluation?): Boolean =
         ev != null && ev.basis == VitalBands.Basis.PERSONAL && !ev.isWarmingUp &&
             ev.lowerEdge != null && ev.upperEdge != null
 
@@ -73,9 +77,9 @@ internal fun buildMetricChartSeries(
         return true
     }
 
-    fun bucketWarmupEval(startD: LocalDate?, endD: LocalDate?): VitalRangeMath.VitalDayEvaluation? {
+    fun bucketWarmupEval(startD: LocalDate?, endD: LocalDate?): VitalBandsBridge.VitalDayEvaluation? {
         if (startD == null || endD == null || endD.isBefore(startD)) return null
-        var lastWarmup: VitalRangeMath.VitalDayEvaluation? = null
+        var lastWarmup: VitalBandsBridge.VitalDayEvaluation? = null
         var d: LocalDate = startD
         while (!d.isAfter(endD)) {
             val ev = vitalEvalByDay[d]
@@ -90,7 +94,7 @@ internal fun buildMetricChartSeries(
     // Rolling leak-free baseline per daily point
     val displayDays = buckets.mapNotNull { runCatching { LocalDate.parse(it.endDay) }.getOrNull() }
     val rollingBaselines = if (!isBucketed && displayDays.isNotEmpty()) {
-        GooseBaselineMath.rollingPriorBands(rawHistory, displayDays, windowDays = 30, minN = 7)
+        GooseBaselineMath.rollingPriorBands(finished, displayDays, windowDays = 30, minN = 7)
     } else emptyList()
 
     // Canonical daily calendar window spanning the displayed buckets (`C10`)
@@ -101,7 +105,11 @@ internal fun buildMetricChartSeries(
     } else {
         computeDisplayWindow(range, anchorDate, rawHistory)
     }
-    val canonicalDaily = prepareMeasuredDailySeries(displayWindow, rawHistory, metric.domainPolicy())
+    val canonicalDaily = PreparedDailySeries.prepare(
+        window = displayWindow,
+        records = rawHistory.map { (d, v) -> DailyCell(d, if (d in openDays) ValueState.Unsure(v, metric.openWord) else ValueState.Measured(v)) },
+        domainPolicy = metric.domainPolicy(),
+    )
     val totalSpanDays = displayWindow.dayCount.coerceAtLeast(1).toDouble()
 
     val n = buckets.size.coerceAtLeast(1)
@@ -136,7 +144,12 @@ internal fun buildMetricChartSeries(
         val qualityTag: String?
         var isOutOfRange = false
 
+        val isOpen = !isBucketed && !b.isGap && endD in openDays
         when {
+            isOpen -> {
+                quality = PointQuality.UNSURE
+                qualityTag = metric.openWord
+            }
             b.isGap -> {
                 quality = if (metric == GooseMetricKey.Charge && prov != null) {
                     PointQuality.UNSCORED
@@ -178,7 +191,7 @@ internal fun buildMetricChartSeries(
         }
 
         val deltaText: String? = when {
-            b.isGap -> null
+            b.isGap || isOpen -> null
             vEval != null && !vEval.isWarmingUp && vEval.center != null -> {
                 val dStr = metric.formatDelta(b.value!! - vEval.center, system, temp)
                 if (vEval.isOutOfRange) vEval.deviationText else dStr?.let { "$it vs baseline" }
@@ -267,31 +280,30 @@ internal fun buildMetricChartSeries(
             label = "95–100% range",
             isPersonalRange = true,
         )
-        metric == GooseMetricKey.Strain -> GooseLogic.strainTargetBand(strainTargetCharge).let {
-            // Printed with Today's one-decimal format: the low tier is 0.0–9.9, not a rounded 0–10.
-            ChartBand(it.min, it.max, "${GooseLogic.formatStrain(it.min)}–${GooseLogic.formatStrain(it.max)} target")
+        metric == GooseMetricKey.Strain -> GooseBaselines.strainTarget(strainTargetCharge)?.let {
+            ChartBand(it.low, it.high, "${GooseLogic.formatStrain(it.low)}–${GooseLogic.formatStrain(it.high)} target")
         }
         else -> null
     }
 
     // Compute window MIN/AVG/MAX from underlying finite raw days (or count-weighted bucket stats, `P2 #6`).
-    val windowRawValues = if (firstBucketStart != null && lastBucketEnd != null && rawHistory.isNotEmpty()) {
-        rawHistory
+    val windowRawValues = if (firstBucketStart != null && lastBucketEnd != null && finished.isNotEmpty()) {
+        finished
             .filter { !it.first.isBefore(firstBucketStart) && !it.first.isAfter(lastBucketEnd) }
             .map { it.second }
     } else emptyList()
-    val stats = chartRangeStats(windowRawValues)
-        ?: chartWindowStats(chartPoints)
+    val stats = GooseChartMath.rangeStats(windowRawValues)
+        ?: GooseChartMath.windowStatsFromPoints(chartPoints.filter { it.quality != PointQuality.UNSURE })
 
     val windowOverlayValues = if (firstBucketStart != null && lastBucketEnd != null && secondaryRawPoints.isNotEmpty()) {
         secondaryRawPoints.mapNotNull { pt ->
-            if (!pt.value.isFinite()) return@mapNotNull null
+            if (pt.isOpen || !pt.value.isFinite()) return@mapNotNull null
             val d = runCatching { LocalDate.parse(pt.day) }.getOrNull() ?: return@mapNotNull null
             if (!d.isBefore(firstBucketStart) && !d.isAfter(lastBucketEnd)) pt.value else null
         }
     } else emptyList()
     val secondaryStats = if (secondaryPoints.isNotEmpty()) {
-        chartRangeStats(windowOverlayValues) ?: chartWindowStats(secondaryPoints)
+        GooseChartMath.rangeStats(windowOverlayValues) ?: GooseChartMath.windowStatsFromPoints(secondaryPoints)
     } else null
 
     val (explicitDomain, explicitTicks) = metricYAxis(metric, chartPoints, secondaryPoints, staticBand, fallbackDashedBand, perPointBands, stats?.max)

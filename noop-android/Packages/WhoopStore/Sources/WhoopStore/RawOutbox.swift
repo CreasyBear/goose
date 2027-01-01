@@ -4,7 +4,7 @@ import Compression
 import GRDB
 import WhoopProtocol
 
-public struct RawBatchMeta: Equatable {
+public struct RawBatchMeta: Equatable, Sendable {
     public let batchId: String
     public let deviceId: String
     public let clockRef: ClockRef
@@ -40,7 +40,11 @@ extension WhoopStore {
         return buf
     }
 
-    static func unpackFrames(_ data: Data) -> [[UInt8]] {
+    static func unpackFrames(_ data: Data) -> [[UInt8]] { unpackCounting(data).frames }
+
+    /// The frames, and how many the batch says it holds beyond them. A length that runs past the end makes the
+    /// rest unreadable: nothing says where the next frame starts.
+    static func unpackCounting(_ data: Data) -> (frames: [[UInt8]], missing: Int) {
         let bytes = [UInt8](data)
         var off = 0
         func readU32() -> Int? {
@@ -50,7 +54,11 @@ extension WhoopStore {
             off += 4
             return v
         }
-        guard let count = readU32() else { return [] }
+        guard let declared = readU32() else { return ([], 0) }
+        // Each frame takes at least its four length bytes, so a larger number is itself damaged. It says that
+        // something is missing, and not how much.
+        let mostPossible = (bytes.count - off) / 4
+        let count = min(declared, mostPossible)
         var out: [[UInt8]] = []
         out.reserveCapacity(count)
         for _ in 0..<count {
@@ -58,7 +66,7 @@ extension WhoopStore {
             out.append(Array(bytes[off..<off + len]))
             off += len
         }
-        return out
+        return (out, declared > mostPossible ? 1 : declared - out.count)
     }
 
     // MARK: - zlib helpers using Apple Compression framework
@@ -125,16 +133,22 @@ extension WhoopStore {
     }
 
     /// Decompress and return the exact frame bytes for a batch (empty if unknown).
-    public func rawFrames(batchId: String) async throws -> [[UInt8]] {
+    public func rawFrames(batchId: String) async throws -> [[UInt8]] { try rawBatch(batchId: batchId).frames }
+
+    /// The same, with how many frames of the batch could not be read.
+    public func rawBatch(batchId: String) throws -> (frames: [[UInt8]], leftOut: LeftOut) {
         let row: Row? = try syncRead { db in
             try Row.fetchOne(db,
                 sql: "SELECT framesBlob FROM rawBatch WHERE batchId = ?",
                 arguments: [batchId])
         }
-        guard let row = row else { return [] }
+        var leftOut = LeftOut()
+        guard let row = row else { return ([], leftOut) }
         let blob: Data = row["framesBlob"]
         let raw = try WhoopStore.zlibDecompressWithLength(blob)
-        return WhoopStore.unpackFrames(raw)
+        let (frames, missing) = WhoopStore.unpackCounting(raw)
+        leftOut.add(.badLength, missing)
+        return (frames, leftOut)
     }
 
     private static func metaFromRow(_ row: Row) -> RawBatchMeta {
@@ -230,11 +244,15 @@ extension WhoopStore {
                 }
             }
             if !evict.isEmpty {
-                let placeholders = evict.map { _ in "?" }.joined(separator: ",")
-                try db.execute(
-                    sql: "DELETE FROM rawBatch WHERE rowid IN (\(placeholders))",
-                    arguments: StatementArguments(evict))
-                pruned += db.changesCount
+                let chunkSize = 500
+                for start in stride(from: 0, to: evict.count, by: chunkSize) {
+                    let chunk = Array(evict[start..<min(start + chunkSize, evict.count)])
+                    let placeholders = chunk.map { _ in "?" }.joined(separator: ",")
+                    try db.execute(
+                        sql: "DELETE FROM rawBatch WHERE rowid IN (\(placeholders))",
+                        arguments: StatementArguments(chunk))
+                    pruned += db.changesCount
+                }
             }
             return pruned
         }

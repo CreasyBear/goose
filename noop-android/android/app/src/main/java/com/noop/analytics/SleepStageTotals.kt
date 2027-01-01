@@ -342,26 +342,31 @@ object SleepStageTotals {
      *  stages, so "asleep minutes" is the clock span — preserving the prior duration semantics for callers
      *  that rank by span (`analyzeDay`). Mirrors Swift `mainNightIndex`. (#525 / #547) */
     fun mainNightIndex(blocks: List<NightBlock>, offsetSec: Long, habitualMidsleepSec: Long? = null): Int? {
-        if (blocks.isEmpty()) return null
+        return chooseNight(blocks, offsetSec, habitualMidsleepSec) { block ->
+            NightEvidence(block.start, block.midpointSec, block.durationS / 60.0)
+        }
+    }
+
+    private data class NightEvidence(val onset: Long, val midpoint: Long, val asleepMinutes: Double)
+
+    /** Preserve the original block index. Decode each candidate once, breaking exact ties by effective onset. */
+    private inline fun <T> chooseNight(
+        blocks: List<T>, offsetSec: Long, habitualMidsleepSec: Long?, evidence: (T) -> NightEvidence,
+    ): Int? {
         val target = targetMidsleepSec(habitualMidsleepSec)
-        fun score(b: NightBlock): Double {
-            val asleepMin = b.durationS.toDouble() / 60.0
-            val midSec = localSecOfDay(b.midpointSec, offsetSec)
-            return asleepMin + alignmentBonusMinutes(midSec, target)
-        }
-        var bestIdx = 0
-        for (i in 1 until blocks.size) {
-            val cand = blocks[i]
-            val best = blocks[bestIdx]
-            val cs = score(cand)
-            val bs = score(best)
-            val candWins = when {
-                cs != bs -> cs > bs                    // higher score wins
-                else -> cand.start < best.start        // exact tie → earlier onset (stable)
+        var winner: Int? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        var earliest = Long.MAX_VALUE
+        for ((index, block) in blocks.withIndex()) {
+            val row = evidence(block)
+            val score = row.asleepMinutes + alignmentBonusMinutes(localSecOfDay(row.midpoint, offsetSec), target)
+            if (winner == null || score > bestScore || (score == bestScore && row.onset < earliest)) {
+                winner = index
+                bestScore = score
+                earliest = row.onset
             }
-            if (candWins) bestIdx = i
         }
-        return bestIdx
+        return winner
     }
 
     // ── Selection REASON (explainability — why THIS block won) ───────────────────────────────────────
@@ -682,29 +687,12 @@ object SleepStageTotals {
         offsetSec: Long,
         habitualMidsleepSec: Long? = null,
     ): Int? {
-        if (blocks.isEmpty()) return null
-        val target = targetMidsleepSec(habitualMidsleepSec)
-        fun onset(b: Pair<Long, String?>): Long = onsetByStart[b.first] ?: b.first
-        fun score(b: Pair<Long, String?>): Double {
-            val m = minutes(b.second)
-            val asleepMin = m?.asleep ?: 0.0
-            val inBedSec = ((m?.inBed ?: 0.0) * 60.0).toLong()
-            val midSec = localSecOfDay(onset(b) + inBedSec / 2, offsetSec)
-            return asleepMin + alignmentBonusMinutes(midSec, target)
+        return chooseNight(blocks, offsetSec, habitualMidsleepSec) { (start, json) ->
+            val onset = onsetByStart[start] ?: start
+            val decoded = minutes(json)
+            val inBedSec = ((decoded?.inBed ?: 0.0) * 60.0).toLong()
+            NightEvidence(onset, onset + inBedSec / 2, decoded?.asleep ?: 0.0)
         }
-        var bestIdx = 0
-        for (i in 1 until blocks.size) {
-            val cand = blocks[i]
-            val best = blocks[bestIdx]
-            val cs = score(cand)
-            val bs = score(best)
-            val candWins = when {
-                cs != bs -> cs > bs
-                else -> onset(cand) < onset(best)
-            }
-            if (candWins) bestIdx = i
-        }
-        return bestIdx
     }
 
     // ── Habitual midsleep (learned timing — non-circular dependency) ──────────────────────────────

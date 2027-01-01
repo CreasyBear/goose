@@ -1,7 +1,9 @@
 package com.noop.ui.goose
 
+import com.noop.domain.DatasetKey
+import com.noop.domain.GooseDayProvenance
 
-import com.noop.ui.GooseDayProvenance
+
 import com.noop.ui.RecoveryStateReducer
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.recovery.GooseChargeProvenanceText
@@ -13,14 +15,18 @@ import com.noop.analytics.ChargeReason
 import com.noop.analytics.ChargeReasonDetail
 import com.noop.core.CoreChargeDrivers
 import com.noop.core.CoreRead
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 import java.time.LocalDate
+import com.noop.ui.today.GooseTodaySnapshot
 import com.noop.ui.today.TODAY_UNSETTLED_POLL_INTERVAL_MS
 import com.noop.ui.today.TodayHeroLoadResult
 import com.noop.ui.today.TodaySecondaryLoadResult
@@ -109,18 +115,6 @@ class GooseTodayChargeLoadTest {
         challengers = null,
         recalSnapshot = null,
     )
-
-    private fun locateAppDir(): File {
-        val candidates = listOf(
-            File("."),
-            File("app"),
-            File("android/app"),
-            File("noop-android/android/app"),
-        )
-        return requireNotNull(candidates.firstOrNull { File(it, "src/main/java/com/noop/ui/goose").isDirectory }) {
-            "Unable to locate android/app directory"
-        }
-    }
 
     @Test
     fun todayChargeStaysVisibleAcrossCoreRevisionChurnAndMatchesRecoveryDrilldown() {
@@ -450,37 +444,140 @@ class GooseTodayChargeLoadTest {
     }
 
     @Test
-    fun todayHeroLoaderIsDecoupledFromHeavyMainActorSecondaryReadsAndTracksZoneAndSettledTtl() {
-        val src = File(locateAppDir(), "src/main/java/com/noop/ui/today/TodayUiState.kt").readText(Charsets.UTF_8)
-        val heroBlockStart = src.indexOf("private suspend fun loadTodayHeroCore(")
-        val secondaryBlockStart = src.indexOf("private suspend fun loadTodaySecondaryEnrichments(")
-        val secondaryBlockEnd = src.indexOf("internal data class TodayQuietMeterDeltas(")
-        assertTrue("loadTodayHeroCore must exist", heroBlockStart > 0)
-        assertTrue("loadTodaySecondaryEnrichments must exist", secondaryBlockStart > heroBlockStart)
-        assertTrue("TodayQuietMeterDeltas must follow secondary loader", secondaryBlockEnd > secondaryBlockStart)
+    fun todayHeroLoaderIsDecoupledFromHeavyMainActorSecondaryReadsAndTracksZoneAndSettledTtl() = runBlocking {
+        val dayA = LocalDate.of(2026, 12, 1)
+        val dayB = LocalDate.of(2026, 12, 2)
+        val keySingapore = DatasetKey("whoop-mg-1", "today", dayA.toString(), "Asia/Singapore", 1L)
 
-        val heroBlock = src.substring(heroBlockStart, secondaryBlockStart)
-        val secondaryBlock = src.substring(secondaryBlockStart, secondaryBlockEnd)
-        assertTrue("Hero loader must open core and read CoreRead.day", heroBlock.contains("CoreRead.day(dayKey)"))
-        assertTrue("Hero loader must read CoreChargeProvenance.forDay", heroBlock.contains("CoreChargeProvenance.forDay(dayKey)"))
-        assertFalse("Hero loader must NOT block on @MainActor CoreStress.day", heroBlock.contains("CoreStress.day("))
-        assertFalse("Hero loader must NOT block on CoreFood.day", heroBlock.contains("CoreFood.day("))
-        assertFalse("Hero loader must NOT block on 24h CoreRead.heartRate", heroBlock.contains("CoreRead.heartRate("))
-        assertFalse("Today must read effort only through CoreRead.day, with no second effort path", src.contains("liveEffort", ignoreCase = true))
+        // Frozen clock shorter than settled cache TTL (CoreRead.TIME_SENSITIVE_DAY_TTL_MS = 60_000 ms),
+        // while TODAY_UNSETTLED_POLL_INTERVAL_MS strictly exceeds the cache TTL so foreground refresh crosses expiry.
+        var clockMs = 1_764_547_200_000L
+        assertTrue(
+            "Unsettled poll interval must exceed CoreRead time-sensitive day TTL",
+            TODAY_UNSETTLED_POLL_INTERVAL_MS > CoreRead.TIME_SENSITIVE_DAY_TTL_MS,
+        )
 
-        // L1: ensureActive() checks between blocking JNI steps in both Stage 1 and Stage 2
-        assertTrue("Hero loader must check ensureActive() across blocking steps", heroBlock.split("coroutineContext.ensureActive()").size - 1 >= 4)
-        assertTrue("Secondary loader must check ensureActive() before each blocking JNI step", secondaryBlock.split("coroutineContext.ensureActive()").size - 1 >= 7)
+        var activeDate = dayA
+        var activeKey = keySingapore
+        var currentSnapshot: GooseTodaySnapshot? = null
+        val heldSecondary = CompletableDeferred<TodaySecondaryLoadResult>()
 
-        // M1 + L2: lifecycle-gated STARTED poll with +1s TTL margin and settledPollTick isolated to Stage 1
-        assertTrue("zone must refresh on coreRevision so TZ sync never freezes expectedKey", src.contains("remember(coreRevision) { ZoneId.systemDefault() }"))
-        assertTrue("unsettled poll interval must exceed CoreReadCache 60s TTL", TODAY_UNSETTLED_POLL_INTERVAL_MS > CoreRead.TIME_SENSITIVE_DAY_TTL_MS)
-        assertTrue("unsettled poll must be lifecycle-gated with repeatOnLifecycle(Lifecycle.State.STARTED)", src.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
-        val loadStages = src.substringAfter("// Stage 1 (fast critical path)").substringBefore("// Lifecycle-gated foreground TTL poll")
-        val effectKeys = Regex("LaunchedEffect\\(([^)]+)\\)").findAll(loadStages)
-            .map { match -> match.groupValues[1].split(',').map(String::trim) }.toList()
-        assertEquals("Today must have two load stages", 2, effectKeys.size)
-        assertTrue("Stage 1 LaunchedEffect must key on settledPollTick", "settledPollTick" in effectKeys[0])
-        assertFalse("Stage 2 LaunchedEffect must NOT key on settledPollTick", "settledPollTick" in effectKeys[1])
+        // Launch Stage 2 secondary read suspended behind heldSecondary while Stage 1 fast hero returns immediately.
+        val secondaryJob = async(start = CoroutineStart.UNDISPATCHED) {
+            val result = heldSecondary.await()
+            mergeTodaySecondarySnapshot(
+                current = currentSnapshot,
+                selectedDate = dayA,
+                expectedKey = keySingapore,
+                secondary = result,
+            )
+        }
+
+        val fastHeroDay = sampleDay(day = dayA.toString(), charge = 81.0, effort = 38.0, sleepSettled = false)
+        val fastHeroProv = GooseChargeProvenanceText.forHeadline(
+            sampleProvenance(day = dayA.toString(), scoreRaw = 81.0),
+            fastHeroDay,
+        )
+        currentSnapshot = mergeTodayHeroSnapshot(
+            previous = currentSnapshot,
+            datasetKey = activeKey,
+            date = activeDate,
+            hero = TodayHeroLoadResult(
+                day = fastHeroDay,
+                baselines = mapOf(CoreRead.Metric.Hrv to 68.0),
+                provenance = GooseDayProvenance.MgLive,
+                chargeProvenance = fastHeroProv,
+            ),
+        )
+
+        // The fast read carries a provisional charge, but the hero withholds it until sleep settles.
+        assertFalse("Secondary read must still be suspended", heldSecondary.isCompleted)
+        val matchedBeforeSecondary = resolveMatchedTodaySnapshot(currentSnapshot, activeDate, activeKey)
+        assertNotNull(matchedBeforeSecondary)
+        val heroState = resolveTodayHeroRecoveryState(matchedBeforeSecondary, TemperatureUnit.CELSIUS)
+        assertEquals(81.0, matchedBeforeSecondary?.day?.charge ?: -1.0, 0.001)
+        assertTrue("Unsettled sleep must keep the provisional charge off the hero", heroState is RecoveryUiState.Settling)
+        assertEquals(38.0, matchedBeforeSecondary?.day?.effort ?: -1.0, 0.001)
+        assertNull(matchedBeforeSecondary?.daytimeStressMean)
+
+        // Positive 2: Advancing frozen clock by 30s (< 60s TTL) keeps cached unsettled hero without re-running secondary stage;
+        // crossing TODAY_UNSETTLED_POLL_INTERVAL_MS (> 60s TTL) and settling sleep updates the hero cleanly.
+        clockMs += 30_000L
+        assertTrue(clockMs - 1_764_547_200_000L < CoreRead.TIME_SENSITIVE_DAY_TTL_MS)
+        val unsettledToken = TodayHeroCommitToken(activeKey, refreshTick = 0, sleepSettled = false)
+        assertFalse(
+            shouldRunTodaySecondaryStage(
+                committed = unsettledToken,
+                expectedKey = activeKey,
+                expectedRefreshTick = 0,
+                lastSecondaryRun = unsettledToken,
+                needsLandscapeHr = false,
+            ),
+        )
+
+        clockMs += TODAY_UNSETTLED_POLL_INTERVAL_MS
+        assertTrue(clockMs - 1_764_547_200_000L > CoreRead.TIME_SENSITIVE_DAY_TTL_MS)
+        val settledHeroDay = fastHeroDay.copy(charge = 83.0, sleepSettled = true)
+        currentSnapshot = mergeTodayHeroSnapshot(
+            previous = currentSnapshot,
+            datasetKey = activeKey.copy(revision = 2L),
+            date = activeDate,
+            hero = TodayHeroLoadResult(
+                day = settledHeroDay,
+                baselines = mapOf(CoreRead.Metric.Hrv to 68.0),
+                provenance = GooseDayProvenance.MgLive,
+                chargeProvenance = GooseChargeProvenanceText.forHeadline(
+                    sampleProvenance(day = dayA.toString(), scoreRaw = 83.0),
+                    settledHeroDay,
+                ),
+            ),
+        )
+        assertFalse("Settled score must publish before the secondary read completes", heldSecondary.isCompleted)
+        assertEquals(
+            83.0,
+            (resolveTodayHeroRecoveryState(
+                resolveMatchedTodaySnapshot(currentSnapshot, activeDate, activeKey.copy(revision = 2L)),
+                TemperatureUnit.CELSIUS,
+            ) as RecoveryUiState.Scored).score,
+            0.001,
+        )
+
+        // Negative control: change logical zone & day during the held Stage 2 request (Asia/Singapore Dec 1 -> UTC Dec 2),
+        // commit Dec 2's hero (67%), then release Dec 1's late secondary result -> late result CANNOT overwrite Dec 2's hero or fields!
+        activeDate = dayB
+        activeKey = DatasetKey("whoop-mg-1", "today", dayB.toString(), "UTC", 3L)
+        assertNull("Zone/day change must gate unmatched snapshot before new hero arrives", resolveMatchedTodaySnapshot(currentSnapshot, activeDate, activeKey))
+
+        val dayBHero = sampleDay(day = dayB.toString(), charge = 67.0, effort = 19.0, sleepSettled = true)
+        currentSnapshot = mergeTodayHeroSnapshot(
+            previous = currentSnapshot,
+            datasetKey = activeKey,
+            date = activeDate,
+            hero = TodayHeroLoadResult(
+                day = dayBHero,
+                baselines = emptyMap(),
+                provenance = GooseDayProvenance.MgLive,
+                chargeProvenance = GooseChargeProvenanceText.forHeadline(
+                    sampleProvenance(day = dayB.toString(), scoreRaw = 67.0),
+                    dayBHero,
+                ),
+            ),
+        )
+
+        heldSecondary.complete(
+            TodaySecondaryLoadResult(
+                journalCount = 5,
+                daytimeStressMean = 2.7,
+                bedtimeEpochSec = 9999L,
+            ),
+        )
+        currentSnapshot = secondaryJob.await()
+
+        val matchedDayB = resolveMatchedTodaySnapshot(currentSnapshot, activeDate, activeKey)
+        assertNotNull(matchedDayB)
+        assertEquals(67.0, (resolveTodayHeroRecoveryState(matchedDayB, TemperatureUnit.CELSIUS) as RecoveryUiState.Scored).score, 0.001)
+        assertEquals(0, matchedDayB?.journalCount)
+        assertNull("Late prior-zone/day secondary result must never leak into new day", matchedDayB?.daytimeStressMean)
+        assertNull(matchedDayB?.bedtimeEpochSec)
     }
 }

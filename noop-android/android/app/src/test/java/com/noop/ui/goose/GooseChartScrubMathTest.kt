@@ -1,8 +1,38 @@
 package com.noop.ui.goose
 
+import com.noop.domain.BaselineMethod
+import com.noop.domain.BaselineResult
+import com.noop.domain.ChartHit
+import com.noop.domain.ChartPoint
+import com.noop.domain.DailyCell
+import com.noop.domain.DatasetKey
+import com.noop.domain.DayWindow
+import com.noop.domain.DomainPolicy
+import com.noop.domain.EpochWindow
+import com.noop.domain.ExclusionReason
+import com.noop.domain.Extremum
+import com.noop.domain.GapPolicy
+import com.noop.domain.GapReason
+import com.noop.domain.GooseBaselineMath
+import com.noop.domain.GooseChartMath
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseChartTimeMath
+import com.noop.domain.PlotX
+import com.noop.domain.PreparedDailySeries
+import com.noop.domain.PreparedInterval
+import com.noop.domain.PreparedIntervalSeries
+import com.noop.domain.PreparedTimedSeries
+import com.noop.domain.TimedDatum
+import com.noop.domain.ValueState
+import com.noop.ui.designsystem.ScrubEngage
+import com.noop.ui.designsystem.ScrubFeel
+import com.noop.ui.designsystem.scrubEngage
+import com.noop.ui.designsystem.scrubTapUnpins
+
 
 import com.noop.ui.sleep.HypnogramStage
-import com.noop.ui.today.GooseDayChartMath
+import com.noop.ui.daytimeline.GooseDayChartMath
+import com.noop.ui.strain.CannedZones
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.trends.GooseMetricSeriesLoader
 import com.noop.ui.recovery.*
@@ -70,17 +100,10 @@ class GooseChartScrubMathTest {
         assertNull(delta.absoluteDelta)
         assertNull(delta.zScore)
 
-        val key = DatasetKey("strap-A", "hr", "100:200", "UTC", 1L)
-        var state = ChartScrubState(key)
-        assertEquals(ScrubMode.Idle, state.mode)
-
-        // Tapping in-domain gap pins a Gap, never sample 0 or synthetic 0 bpm
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(key, 1L, 120.0, 50.0), prepared, plot, 8.0).state
-        state = ScrubArbiter.reduce(state, ScrubEvent.Up(key, 1L, 120.0, 50.0), prepared, plot, 8.0).state
-        assertTrue(state.mode is ScrubMode.Pinned)
-        val pinnedHit = (state.mode as ScrubMode.Pinned).hit
-        assertTrue(pinnedHit is ChartHit.Gap)
-        assertNull(pinnedHit.numericValue)
+        // A tap in the domain's gap hits a Gap, never sample 0 or a synthetic 0 bpm
+        val tappedHit = prepared.hitAtX(plot, 120.0)
+        assertTrue(tappedHit is ChartHit.Gap)
+        assertNull(tappedHit.numericValue)
 
         // Invalid / zero-width PlotX and non-finite x reject as OutsidePlot
         assertEquals(ChartHit.OutsidePlot, prepared.hitAtX(PlotX(20.0, 20.0), 20.0))
@@ -129,7 +152,7 @@ class GooseChartScrubMathTest {
         val slices = WorkoutZoneMath.computeActiveZoneSlicesFromSamples(
             samples = listOf(TimedDatum(150L, 150.0)),
             activeWindow = window,
-            maxHr = 200,
+            zoneModel = CannedZones.OF_200,
         )
         assertEquals(0.0, slices.sumOf { it.minutes }, epsDomain)
     }
@@ -664,7 +687,7 @@ class GooseChartScrubMathTest {
         assertTrue(segs.none { seg -> seg.contains(49) && seg.contains(50) })
         assertTrue(segs.none { seg -> seg.contains(50) && seg.contains(51) })
 
-        // Production buildChartSeries + PreparedPointListChart 1,000-day check (`P2 #5 & #6`)
+        // Production buildChartSeries 1,000-day check (`P2 #5 & #6`)
         val rawPts = records.mapNotNull { c ->
             c.state.numericValue?.let { CoreRead.Point(c.day.toString(), it) }
         }
@@ -681,15 +704,13 @@ class GooseChartScrubMathTest {
             rawPoints = rawPts,
             rawHistory = rawHistory,
         )
-        val prodAdapter = PreparedPointListChart(prodSeries.points)
         val minBucketIdx = prodSeries.points.indexOfFirst { it.min == 20.0 }
         val maxBucketIdx = prodSeries.points.indexOfFirst { it.max == 300.0 }
         assertTrue(minBucketIdx >= 0)
         assertTrue(maxBucketIdx >= 0)
-        val minHit = prodAdapter.hitAtCanonicalIndex(minBucketIdx) as ChartHit.BucketCell
-        val maxHit = prodAdapter.hitAtCanonicalIndex(maxBucketIdx) as ChartHit.BucketCell
-        assertEquals("Min extremum date must be interior day 123, not bucket endpoint", start.plusDays(123), minHit.minDay)
-        assertEquals("Max extremum date must be interior day 877, not bucket endpoint", start.plusDays(877), maxHit.maxDay)
+        // The buckets carry their extremum days (the deleted chart's hit adapter only copied these fields).
+        assertEquals("Min extremum date must be interior day 123, not bucket endpoint", start.plusDays(123), prodSeries.points[minBucketIdx].minDay)
+        assertEquals("Max extremum date must be interior day 877, not bucket endpoint", start.plusDays(877), prodSeries.points[maxBucketIdx].maxDay)
 
         // Line segments must break across the bucket containing missing day 505 and the 10-day hole
         val gap505BucketIdx = prodSeries.points.indexOfFirst { pt ->
@@ -719,8 +740,9 @@ class GooseChartScrubMathTest {
     }
 
     @Test
-    fun c10_liveBucketedScrubOverMissingDayInMonthlyAllBucketResolvesToMissing() {
-        // Residual P2 #5: Multi-year ALL series produces monthly buckets.
+    fun c10_monthlyAllBucketCountsItsMissingDay() {
+        // Residual P2 #5: Multi-year ALL series produces monthly buckets. (Scrubbing them was the deleted chart's own
+        // hit adapter; no screen draws these buckets now, so only the bucket's own counts are checked.)
         // July 2025 is partially populated (30 of 31 days; 2025-07-15 is missing).
         val start = LocalDate.of(2025, 1, 1)
         val anchor = LocalDate.of(2026, 2, 15)
@@ -756,78 +778,16 @@ class GooseChartScrubMathTest {
         assertNotNull(julyBucket.value)
 
         val canonical = series.canonicalDaily!!
-        val adapter = PreparedPointListChart(series.points, canonical)
-        val plot = PlotX(0.0, canonical.cells.size.toDouble())
         val missingIdx = java.time.temporal.ChronoUnit.DAYS.between(start, missingDay).toInt()
-
-        // Direct hitAtX on missing day 2025-07-15 inside populated July bucket MUST resolve to Missing
-        // while keeping canonicalIndex in the bucket coordinate system (`0 until canonicalCount`).
-        val missingHit = adapter.hitAtX(plot, missingIdx + 0.5)
-        assertTrue("Expected DayCell(Missing) on missing day inside monthly bucket, got $missingHit", missingHit is ChartHit.DayCell)
-        missingHit as ChartHit.DayCell
-        assertEquals(missingDay, missingHit.day)
-        assertEquals(julyBucketIdx, missingHit.canonicalIndex)
-        assertEquals(ValueState.Missing, missingHit.state)
-        assertTrue(missingHit.isGap)
-        assertNull("Missing calendar day must NEVER return populated bucket mean", missingHit.numericValue)
-
-        // Live ScrubArbiter drag onto the missing day produces Missing with null numericValue
-        val key = series.datasetKey
-        var scrub = ChartScrubState(key)
-        scrub = ScrubArbiter.reduce(scrub, ScrubEvent.Down(key, 1L, missingIdx - 10.0, 20.0), adapter, plot, 8.0).state
-        scrub = ScrubArbiter.reduce(scrub, ScrubEvent.Move(key, 1L, missingIdx + 0.5, 20.0), adapter, plot, 8.0).state
-        assertTrue(scrub.isDragging)
-        val dragHit = scrub.activeHit as ChartHit.DayCell
-        assertEquals(missingDay, dragHit.day)
-        assertEquals(julyBucketIdx, dragHit.canonicalIndex)
-        assertEquals(ValueState.Missing, dragHit.state)
-        assertNull(dragHit.numericValue)
-
-        // Accessibility SelectPrevious / SelectNext from the missing-day hit must step across
-        // adjacent buckets (June 2025 / August 2025), never clamping to the terminal Feb 2026 bucket.
-        val pinnedMissing = ScrubArbiter.reduce(
-            ScrubArbiter.reduce(ChartScrubState(key), ScrubEvent.Down(key, 2L, missingIdx + 0.5, 20.0), adapter, plot, 8.0).state,
-            ScrubEvent.Up(key, 2L, missingIdx + 0.5, 20.0),
-            adapter,
-            plot,
-            8.0,
-        ).state
-        assertTrue(pinnedMissing.isPinned)
-        assertEquals(missingDay, (pinnedMissing.activeHit as ChartHit.DayCell).day)
-
-        val prevState = ScrubArbiter.reduce(pinnedMissing, ScrubEvent.SelectPrevious(key), adapter, plot, 8.0).state
-        assertTrue(prevState.isPinned)
-        val prevBucket = prevState.activeHit as ChartHit.BucketCell
-        assertEquals("SelectPrevious must step backward to June 2025 bucket", julyBucketIdx - 1, prevBucket.bucketIndex)
-        assertEquals(LocalDate.of(2025, 6, 1), prevBucket.startDay)
-        assertEquals(LocalDate.of(2025, 6, 30), prevBucket.endDay)
-
-        val nextState = ScrubArbiter.reduce(pinnedMissing, ScrubEvent.SelectNext(key), adapter, plot, 8.0).state
-        assertTrue(nextState.isPinned)
-        val nextBucket = nextState.activeHit as ChartHit.BucketCell
-        assertEquals("SelectNext must step forward to August 2025 bucket", julyBucketIdx + 1, nextBucket.bucketIndex)
-        assertEquals(LocalDate.of(2025, 8, 1), nextBucket.startDay)
-        assertEquals(LocalDate.of(2025, 8, 31), nextBucket.endDay)
-
-        // Adjacent observed days in the SAME July 2025 monthly bucket resolve to the populated BucketCell
-        for (adjOffset in listOf(missingIdx - 1, missingIdx + 1)) {
-            val adjHit = adapter.hitAtX(plot, adjOffset + 0.5)
-            assertTrue("Expected BucketCell on observed day inside July bucket, got $adjHit", adjHit is ChartHit.BucketCell)
-            adjHit as ChartHit.BucketCell
-            assertEquals(LocalDate.of(2025, 7, 1), adjHit.startDay)
-            assertEquals(LocalDate.of(2025, 7, 31), adjHit.endDay)
-            assertEquals(30, adjHit.observedDays)
-            assertEquals(31, adjHit.expectedDays)
-            assertEquals(julyBucket.value!!, adjHit.mean!!, epsDomain)
-        }
+        assertEquals(missingDay, canonical.cells[missingIdx].day)
+        assertEquals(ValueState.Missing, canonical.cells[missingIdx].state)
     }
 
     // =========================================================================
-    // C11 — scrubStateResetsByIdentityAndHonorsDirectionLock
+    // C11 — tapsHitTheirDayAndTheDirectionLockHolds
     // =========================================================================
     @Test
-    fun c11_scrubStateResetsByIdentityAndHonorsDirectionLock() {
-        val baseKey = DatasetKey("strap-A", "hrv", "2026-11-24:7D", "UTC", 1L)
+    fun c11_tapsHitTheirDayAndTheDirectionLockHolds() {
         val start = LocalDate.of(2026, 11, 18)
         val prepared = PreparedDailySeries.prepare(
             window = DayWindow(start, start.plusDays(7)),
@@ -840,102 +800,24 @@ class GooseChartScrubMathTest {
             ),
         )
         val plot = PlotX(0.0, 70.0)
-        val slop = 8.0
-        var state = ChartScrubState(baseKey)
 
-        // 1. Tap measured day 0 (x=5) -> Pinned; same-cell tap -> Idle; tap gap day 2 (x=25) -> Pinned(Gap)
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 1L, 5.0, 20.0), prepared, plot, slop).state
-        state = ScrubArbiter.reduce(state, ScrubEvent.Up(baseKey, 1L, 5.0, 20.0), prepared, plot, slop).state
-        assertTrue(state.mode is ScrubMode.Pinned)
-        assertEquals(0, ((state.mode as ScrubMode.Pinned).hit as ChartHit.DayCell).canonicalIndex)
+        // 1. A tap on measured day 0 (x=5) hits that day; a tap on the gap day 2 (x=25) hits a Gap with no value.
+        assertEquals(0, (prepared.hitAtX(plot, 5.0) as ChartHit.DayCell).canonicalIndex)
+        val gapHit = prepared.hitAtX(plot, 25.0)
+        assertTrue(gapHit.isGap)
+        assertNull(gapHit.numericValue)
+        // The same day tapped again unpins (the old arbiter's same-selection rule, now ScrubFeel.tapAgainUnpins).
+        val sevenDays = ScrubFeel(slots = 7, tapAgainUnpins = true)
+        assertTrue(scrubTapUnpins(sevenDays, 5.0 / 70, 5.0 / 70))
+        assertFalse(scrubTapUnpins(sevenDays, 25.0 / 70, 5.0 / 70))
 
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 2L, 5.0, 20.0), prepared, plot, slop).state
-        state = ScrubArbiter.reduce(state, ScrubEvent.Up(baseKey, 2L, 5.0, 20.0), prepared, plot, slop).state
-        assertEquals(ScrubMode.Idle, state.mode)
-
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 3L, 25.0, 20.0), prepared, plot, slop).state
-        state = ScrubArbiter.reduce(state, ScrubEvent.Up(baseKey, 3L, 25.0, 20.0), prepared, plot, slop).state
-        assertTrue(state.mode is ScrubMode.Pinned)
-        val gapPin = (state.mode as ScrubMode.Pinned).hit
-        assertTrue(gapPin.isGap)
-        assertNull(gapPin.numericValue)
-
-        // 2. Vertical drag Down(20,20), Move(23,29) -> Vertical, consume=false; Up restores earlier pin
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 4L, 20.0, 20.0), prepared, plot, slop).state
-        val vertRed = ScrubArbiter.reduce(state, ScrubEvent.Move(baseKey, 4L, 23.0, 29.0), prepared, plot, slop)
-        assertTrue(vertRed.state.mode is ScrubMode.Vertical)
-        assertFalse(vertRed.consumeHorizontalChange)
-        state = ScrubArbiter.reduce(vertRed.state, ScrubEvent.Up(baseKey, 4L, 23.0, 29.0), prepared, plot, slop).state
-        assertTrue(state.mode is ScrubMode.Pinned)
-        assertEquals(gapPin, (state.mode as ScrubMode.Pinned).hit)
-
-        // 2b. Production adapter-exit settlement (`P2 #7`): breaking pointer loop on ScrubMode.Vertical
-        // invokes settleGestureExitIfNeeded -> Cancel settles Vertical cleanly back to Pinned (or Idle)
-        val holder = GooseScrubStateHolder(baseKey)
-        holder.dispatch(ScrubEvent.PinHit(baseKey, gapPin), prepared, plot, slop)
-        assertTrue(holder.state.isPinned)
-        val gidVert = holder.nextGesture()
-        holder.dispatch(ScrubEvent.Down(baseKey, gidVert, 20.0, 20.0), prepared, plot, slop)
-        val moveVert = holder.dispatch(ScrubEvent.Move(baseKey, gidVert, 23.0, 29.0), prepared, plot, slop)
-        assertTrue(moveVert.state.mode is ScrubMode.Vertical)
-        assertFalse(moveVert.state.isPinned)
-        // Adapter breaks loop and runs finally -> settleGestureExitIfNeeded
-        settleGestureExitIfNeeded(holder, baseKey, gidVert, prepared, plot, slop, preservePinOnDragRelease = true)
-        assertTrue("Vertical exit must settle back to Pinned so Back clears pin", holder.state.isPinned)
-        assertEquals(gapPin, holder.state.activeHit)
-
-        val idleHolder = GooseScrubStateHolder(baseKey)
-        val gidIdleVert = idleHolder.nextGesture()
-        idleHolder.dispatch(ScrubEvent.Down(baseKey, gidIdleVert, 20.0, 20.0), prepared, plot, slop)
-        idleHolder.dispatch(ScrubEvent.Move(baseKey, gidIdleVert, 23.0, 29.0), prepared, plot, slop)
-        assertTrue(idleHolder.state.mode is ScrubMode.Vertical)
-        settleGestureExitIfNeeded(idleHolder, baseKey, gidIdleVert, prepared, plot, slop, preservePinOnDragRelease = true)
-        assertEquals(ScrubMode.Idle, idleHolder.state.mode)
-        assertNull(idleHolder.state.activeHit)
-
-        // 3. Horizontal drag Down(20,20), Move(29,23) -> Dragging, consume=true; Move(31,80) stays horizontal; Up -> Idle
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 5L, 20.0, 20.0), prepared, plot, slop).state
-        val horizRed = ScrubArbiter.reduce(state, ScrubEvent.Move(baseKey, 5L, 29.0, 23.0), prepared, plot, slop)
-        assertTrue(horizRed.state.mode is ScrubMode.Dragging)
-        assertTrue(horizRed.consumeHorizontalChange)
-        val driftRed = ScrubArbiter.reduce(horizRed.state, ScrubEvent.Move(baseKey, 5L, 31.0, 80.0), prepared, plot, slop)
-        assertTrue(driftRed.state.mode is ScrubMode.Dragging)
-        assertTrue(driftRed.consumeHorizontalChange)
-        state = ScrubArbiter.reduce(driftRed.state, ScrubEvent.Up(baseKey, 5L, 31.0, 80.0), prepared, plot, slop).state
-        assertEquals(ScrubMode.Idle, state.mode)
-
-        // 4. Exact diagonal tie Down(20,20), Move(29,29) -> Vertical
-        state = ScrubArbiter.reduce(state, ScrubEvent.Down(baseKey, 6L, 20.0, 20.0), prepared, plot, slop).state
-        val tieRed = ScrubArbiter.reduce(state, ScrubEvent.Move(baseKey, 6L, 29.0, 29.0), prepared, plot, slop)
-        assertTrue(tieRed.state.mode is ScrubMode.Vertical)
-        assertFalse(tieRed.consumeHorizontalChange)
-
-        // 5. DatasetChanged across every identity field resets both Pinned and Dragging to Idle; same key preserves
-        val changedKeys = listOf(
-            baseKey.copy(windowKey = "2026-11-25:7D"),
-            baseKey.copy(windowKey = "2026-11-24:30D"),
-            baseKey.copy(metricKey = "rhr"),
-            baseKey.copy(sourceIdentity = "strap-B"),
-            baseKey.copy(zoneId = "America/New_York"),
-            baseKey.copy(revision = 2L),
-        )
-        for (newKey in changedKeys) {
-            val pinnedState = ChartScrubState(baseKey, ScrubMode.Pinned(prepared.hitAtCanonicalIndex(0)!!))
-            assertEquals(ScrubMode.Idle, ScrubArbiter.reduce(pinnedState, ScrubEvent.DatasetChanged(newKey), prepared, plot, slop).state.mode)
-
-            val draggingState = ChartScrubState(baseKey, ScrubMode.Dragging(prepared.hitAtCanonicalIndex(0)!!, null, false, 99L))
-            val reset = ScrubArbiter.reduce(draggingState, ScrubEvent.DatasetChanged(newKey), prepared, plot, slop).state
-            assertEquals(ScrubMode.Idle, reset.mode)
-            assertEquals(newKey, reset.key)
-
-            // 6. Stale Move/Up from old key/gesture after reset is ignored
-            val afterStaleMove = ScrubArbiter.reduce(reset, ScrubEvent.Move(baseKey, 99L, 35.0, 20.0), prepared, plot, slop).state
-            assertEquals(ScrubMode.Idle, afterStaleMove.mode)
-            val afterStaleUp = ScrubArbiter.reduce(reset, ScrubEvent.Up(baseKey, 99L, 35.0, 20.0), prepared, plot, slop).state
-            assertEquals(ScrubMode.Idle, afterStaleUp.mode)
-        }
-        val pinnedPreserved = ChartScrubState(baseKey, ScrubMode.Pinned(prepared.hitAtCanonicalIndex(0)!!))
-        assertEquals(pinnedPreserved, ScrubArbiter.reduce(pinnedPreserved, ScrubEvent.DatasetChanged(baseKey), prepared, plot, slop).state)
+        // 2-4. The direction lock, with the old arbiter's moves at an 8 px slop (now ScrubFeel.holdToScrub):
+        // Down(20,20) Move(23,29) is upright, left to the page; Move(29,23) scrubs; the exact tie Move(29,29) is upright.
+        val held = ScrubFeel(holdToScrub = true)
+        assertEquals(ScrubEngage.Leave, scrubEngage(3f, 9f, 8f, held))
+        assertEquals(ScrubEngage.Scrub, scrubEngage(9f, 3f, 8f, held))
+        assertEquals(ScrubEngage.Leave, scrubEngage(9f, 9f, 8f, held))
+        // 5. A new dataset starts unpinned: rememberPlotPin(datasetKey), tested in GooseDayVisitReturnTest.anotherDatasetStartsUnpinned.
     }
 
     // =========================================================================
@@ -1013,8 +895,6 @@ class GooseChartScrubMathTest {
     fun c13_workoutZonesAndHrrMarkersShareAnAuthoritativeTimeAxis() {
         val activeWin = EpochWindow(1000L, 1120L)
         val plot = PlotX(0.0, 300.0)
-        val maxHr = 200
-
         // Supported active intervals [1000,1060)=100 (Z1), [1060,1120)=160 (Z4)
         val secs = WorkoutZoneMath.computeActiveZoneExposureSeconds(
             intervals = listOf(
@@ -1024,7 +904,7 @@ class GooseChartScrubMathTest {
                 GooseWorkoutHrMath.SupportedHrInterval(1120L, 1180L, 150.0),
             ),
             activeWindow = activeWin,
-            maxHr = maxHr,
+            zoneModel = CannedZones.OF_200,
         )
         assertEquals(60L, secs[0])
         assertEquals(0L, secs[1])
@@ -1037,7 +917,7 @@ class GooseChartScrubMathTest {
         val shortSecs = WorkoutZoneMath.computeActiveZoneExposureSeconds(
             intervals = listOf(GooseWorkoutHrMath.SupportedHrInterval(1000L, 1300L, 160.0)),
             activeWindow = EpochWindow(1000L, 1030L),
-            maxHr = maxHr,
+            zoneModel = CannedZones.OF_200,
         )
         assertEquals(30L, shortSecs.sum())
 
@@ -1128,10 +1008,10 @@ class GooseChartScrubMathTest {
             effort = authoritativeEffort,
             fallbackSamples = listOf(TimedDatum(1000L, 175.0), TimedDatum(1120L, 175.0)),
             activeWindow = activeWin,
-            fallbackMaxHr = 190,
+            pageModel = CannedZones.REST_60_MAX_200,
         )
         assertTrue(resolved.isAuthoritative)
-        assertTrue(resolved.zoneModel.isHrr)
+        assertTrue(resolved.zoneModel.known)
         assertEquals(12.0, resolved.z0Minutes!!, epsDomain)
         assertEquals(5, resolved.slices.size)
         // Indices 1..5 map explicitly to Z1..Z5 (never Z0..Z4 and never chart-sample fallback)
@@ -1145,7 +1025,6 @@ class GooseChartScrubMathTest {
         assertEquals(144.0, bands[0].highBpm, epsDomain)
         assertEquals(186.0, bands[4].lowBpm, epsDomain)
         assertEquals(1, GooseWorkoutHrMath.zoneForBpm(140.0, resolved.zoneModel))
-        assertEquals(3, GooseWorkoutHrMath.zoneForBpm(140.0, 200))
         val hudTag = GooseWorkoutHrMath.intensityTag(140.0, resolved.zoneModel)
         assertTrue("Expected Z1 HRR tag, got $hudTag", hudTag.startsWith("Z1") && hudTag.contains("% HRR"))
 
@@ -1160,50 +1039,10 @@ class GooseChartScrubMathTest {
             effort = refusedEffort,
             fallbackSamples = listOf(TimedDatum(1000L, 175.0), TimedDatum(1120L, 175.0)),
             activeWindow = activeWin,
-            fallbackMaxHr = 200,
+            pageModel = CannedZones.REST_60_MAX_200,
         )
         assertTrue(refusedResolved.isAuthoritative)
         assertTrue(refusedResolved.slices.isEmpty())
         assertEquals("Heart rate range not set", refusedResolved.refusalTag)
-    }
-
-    // =========================================================================
-    // A secondary axis reserves a left gutter; drawing and scrubbing share the shifted plot
-    // =========================================================================
-    @Test
-    fun secondaryAxisGutterShiftsThePlotAndTheScrubMapping() {
-        val fourDp = 7f
-        val rightGutter = 73.5f
-        val bare = computePlotHorizontalBounds(totalWidthPx = 600f, secTickMaxWidthPx = 0f, fourDpPx = fourDp, rightGutterPx = rightGutter)
-        assertEquals("no secondary axis, no gutter", 0.0, bare.leftPx, epsPx)
-        assertEquals(526.5, bare.rightPx, epsPx)
-
-        val secTickWidth = 61.4f
-        val plot = computePlotHorizontalBounds(600f, secTickWidth, fourDp, rightGutter)
-        assertTrue("the plot starts past the widest secondary tick and its 4 dp gap", plot.leftPx >= secTickWidth + fourDp)
-        assertEquals("the gutter lands on a whole pixel so the padded layers and the scrub agree", 69.0, plot.leftPx, epsPx)
-        assertEquals(526.5, plot.rightPx, epsPx)
-
-        val points = (0 until 7).map { i -> ChartPoint(xKey = "d$i", xFraction = (i + 0.5) / 7.0, value = 50.0 + i) }
-        val prepared = PreparedPointListChart(points)
-        fun index(x: Double) = (prepared.hitAtX(plot, x) as ChartHit.DayCell).canonicalIndex
-        assertEquals(0, index(plot.leftPx))
-        assertEquals(points.lastIndex, index(plot.rightPx))
-        assertEquals("the first bar's slot begins at the plot edge, right of the labels", 0, index(plot.leftPx + plot.widthPx / 7.0 - 0.5))
-        assertEquals("a touch on the tick labels selects nothing", ChartHit.OutsidePlot, prepared.hitAtX(plot, plot.leftPx - 1.0))
-        assertTrue("a chart narrower than its gutters keeps a valid plot", computePlotHorizontalBounds(40f, secTickWidth, fourDp, rightGutter).isValid)
-    }
-
-    @Test
-    fun xAxisLabelsKeepAGapAndTheFirstAndLastWin() {
-        val gap = 14f
-        fun spans(vararg lefts: Float) = lefts.map { it to 80f }
-        assertEquals("labels with room all stay", listOf(0, 1, 2), nonCollidingTickIndices(spans(0f, 100f, 200f), gap))
-        assertEquals("a label inside the gap of the one before it is dropped", listOf(0, 2), nonCollidingTickIndices(spans(0f, 90f, 200f), gap))
-        // Recovery 14D at 1.3x: Nov 23, Nov 26, Nov 30, Dec 3, Dec 6. The newest date stays; Dec 3 gives way to it.
-        assertEquals(listOf(0, 2, 4), nonCollidingTickIndices(spans(0f, 86f, 220f, 331f, 424f), gap))
-        assertEquals("the last label never removes the first", listOf(0), nonCollidingTickIndices(spans(0f, 40f), gap))
-        assertEquals(listOf(0), nonCollidingTickIndices(spans(0f), gap))
-        assertEquals(emptyList<Int>(), nonCollidingTickIndices(emptyList(), gap))
     }
 }

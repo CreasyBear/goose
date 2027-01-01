@@ -1,7 +1,7 @@
 package com.noop.core
 
 import android.app.Application
-import com.noop.data.CoreWhoopDao
+import com.noop.data.StoreWhoopDao
 import com.noop.data.GravitySample
 import com.noop.data.GravityWitness
 import com.noop.data.HrBucket
@@ -53,7 +53,7 @@ class CoreHydratedStoreTest {
     }
 
     @Test
-    fun `all 42 CoreWhoopDao compacted-table reads route through the 8 hydrated SwiftCore RPCs`() = runBlocking {
+    fun `all 42 StoreWhoopDao compacted-table reads route through the 8 hydrated SwiftCore RPCs`() = runBlocking {
         val seenOps = LinkedHashSet<String>()
         val dev = "whoop-a3"
         val tOld = 1_740_000_000L
@@ -123,7 +123,7 @@ class CoreHydratedStoreTest {
             }
         }
 
-        val dao = CoreWhoopDao()
+        val dao = StoreWhoopDao()
         // 1-6: HR & differing seconds
         assertEquals(
             listOf(HrSample(dev, tOld, 62, 1), HrSample(dev, tOld + 1, 65, 0)),

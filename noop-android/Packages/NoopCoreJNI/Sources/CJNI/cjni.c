@@ -1,4 +1,4 @@
-// Android only: libdispatch's main queue on Android's main looper (see cjni.h).
+// Android only: libdispatch's main queue on the SwiftCoreActor looper (see cjni.h).
 #include "cjni.h"
 
 #if defined(__ANDROID__)

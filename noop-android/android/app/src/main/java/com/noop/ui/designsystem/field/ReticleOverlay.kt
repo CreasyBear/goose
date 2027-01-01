@@ -1,5 +1,9 @@
 package com.noop.ui.designsystem.field
 
+import com.noop.domain.GooseSessionClocks
+
+import com.noop.ui.designsystem.rememberGooseDateFormats
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -28,15 +32,15 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import com.noop.ui.designsystem.GooseLevelFormat
 import com.noop.ui.designsystem.GooseMotion
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.LocalGooseHighContrast
 import com.noop.ui.designsystem.LocalGooseReducedMotion
+import com.noop.ui.designsystem.levelReadout
 import com.noop.ui.designsystem.performGooseClockTick
 import com.noop.ui.designsystem.performGooseGestureEnd
-import com.noop.ui.goose.rememberGooseDateFormats
-import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -65,7 +69,7 @@ fun ReticleOverlay(
     val highContrast = LocalGooseHighContrast.current
     val reducedMotion = LocalGooseReducedMotion.current
     val dates = rememberGooseDateFormats()
-    val zone = remember { ZoneId.systemDefault() }
+    val zone = GooseSessionClocks.current().zone
     val textMeasurer = rememberTextMeasurer()
     val scope = rememberCoroutineScope()
 
@@ -395,7 +399,7 @@ private fun measureCardinalTelemetry(
 
     val (domChannel, domAmount) = series.sampleSummaryAt(focus.xFraction)
     val eastStr = if (domChannel != null && domAmount != null) {
-        "${domChannel.label} ${formatTelemetryAmount(domAmount, domChannel.displayUnitLabel)}"
+        "${domChannel.label} ${formatTelemetryLevel(domAmount, domChannel.displayUnitLabel)}"
     } else {
         "clear"
     }
@@ -519,6 +523,13 @@ internal fun resolveCardinalRects(
     }
     return ring2
 }
+
+/**
+ * A PK level the field prints as a reading (the scrub callout, the `Peak` caption), whole: `83 mg est.`, `4.2 µg est.`
+ * ([levelReadout]). A unit no level has, such as `%`, keeps its own number. The axis ticks keep [formatTelemetryAmount].
+ */
+internal fun formatTelemetryLevel(amount: Double, unitLabel: String): String =
+    levelReadout(amount, unitLabel)?.text ?: "${GooseLevelFormat.level(amount)} $unitLabel".trim()
 
 internal fun formatTelemetryAmount(amount: Double, unitLabel: String): String {
     val safe = amount.coerceAtLeast(0.0)

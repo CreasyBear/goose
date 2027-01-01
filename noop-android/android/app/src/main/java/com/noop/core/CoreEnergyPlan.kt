@@ -40,8 +40,8 @@ object CoreEnergyPlan {
     fun plan(context: Context, dismissedWorkouts: List<String>): Plan? {
         if (!CoreRuntime.available) return null
         CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val args = JSONObject().withGoalProfile(profile).withGoalHostSettings(context).put("sex", profile.sex)
+        val body = CoreWearerBody.read() ?: return null
+        val args = JSONObject().withGoalProfile(body, ProfileStore.from(context)).withGoalHostSettings(context)
             .put("lastSync", goalLastSync(context)).put("dismissedWorkouts", JSONArray(dismissedWorkouts))
             .put("activity", activity(context)).put("targetKgPerWeek", targetKgPerWeek(context))
         return parse(CoreRuntime.call("energy.plan", args.toString()) ?: return null)

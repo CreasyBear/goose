@@ -1,14 +1,12 @@
 package com.noop.ui.goose
 
+import com.noop.ui.biohack.createDoseEventForSpec
 import com.noop.ui.biohack.*
-import com.noop.biohack.DoseEvent
-import com.noop.biohack.PkPreset
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSchedule
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCurveResult
-import com.noop.biohack.pk.PkPresetMode
 import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.TitrationStep
 import org.junit.Assert.assertEquals
@@ -25,13 +23,13 @@ class GoosePkErgonomicsAndPolishTest {
 
     private fun locateGooseDir(): File {
         val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
+            File("src/main/java/com/noop/ui"),
+            File("app/src/main/java/com/noop/ui"),
+            File("android/app/src/main/java/com/noop/ui"),
+            File("noop-android/android/app/src/main/java/com/noop/ui"),
         )
         return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
-            "Unable to locate com/noop/ui/goose directory"
+            "Unable to locate com/noop/ui directory"
         }
     }
 
@@ -46,7 +44,7 @@ class GoosePkErgonomicsAndPolishTest {
                 add(
                     createDoseEventForSpec(
                         id = "caf_$day",
-                        spec = PkCompoundCatalog.CAFFEINE,
+                        spec = ClinicalCatalog.CAFFEINE,
                         quantity = DoseQuantity(120.0, DoseUnit.MG),
                         takenAtEpochSec = nov.atDay(day).atTime(8, 0).atZone(zone).toEpochSecond(),
                     ),
@@ -57,7 +55,7 @@ class GoosePkErgonomicsAndPolishTest {
                 add(
                     createDoseEventForSpec(
                         id = "tirz_$d",
-                        spec = PkCompoundCatalog.TIRZEPATIDE_SC,
+                        spec = ClinicalCatalog.TIRZEPATIDE_SC,
                         quantity = DoseQuantity(mg, DoseUnit.MG),
                         takenAtEpochSec = nov.atDay(d).atTime(8, 0).atZone(zone).toEpochSecond(),
                     ),
@@ -66,7 +64,7 @@ class GoosePkErgonomicsAndPolishTest {
         }
         val schedule = DoseSchedule(
             id = "sched_tirz",
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
+            compoundId = ClinicalCatalog.TIRZEPATIDE_SC.id,
             startEpochSec = nov.atDay(3).atTime(8, 0).atZone(zone).toEpochSecond(),
             active = true,
             steps = listOf(
@@ -80,14 +78,14 @@ class GoosePkErgonomicsAndPolishTest {
             yearMonth = nov,
             allDoses = doses,
             activeSchedules = listOf(schedule),
-            catalog = PkCompoundCatalog.ALL,
-            selectedCompoundIds = null,
+            catalog = ClinicalCatalog.ALL,
+            selectedFilterIds = null,
             zone = zone,
         )
 
         // Default filter selects Tirzepatide and excludes daily Caffeine so grid never turns into dot soup
-        assertEquals(setOf(PkCompoundCatalog.TIRZEPATIDE_SC.id), model.activeCompoundIds)
-        assertFalse(PkCompoundCatalog.CAFFEINE.id in model.activeCompoundIds)
+        assertEquals(setOf(ClinicalCatalog.TIRZEPATIDE_SC.id), model.activeCompoundIds)
+        assertFalse(ClinicalCatalog.CAFFEINE.id in model.activeCompoundIds)
 
         // Step-up badge "2.5→5" appears strictly on Nov 17
         assertEquals("2.5→5", model.stepUpByDate[LocalDate.of(2026, 11, 17)])
@@ -104,24 +102,24 @@ class GoosePkErgonomicsAndPolishTest {
             yearMonth = nov,
             allDoses = doses,
             activeSchedules = listOf(schedule),
-            catalog = PkCompoundCatalog.ALL,
-            selectedCompoundIds = emptySet(),
+            catalog = ClinicalCatalog.ALL,
+            selectedFilterIds = emptySet(),
             zone = zone,
         )
-        assertTrue(PkCompoundCatalog.CAFFEINE.id in allModel.activeCompoundIds)
+        assertTrue(ClinicalCatalog.CAFFEINE.id in allModel.activeCompoundIds)
     }
 
     @Test
-    fun polishItemsChipDisambiguationShortTabLabelsBorgStrainAndPresetResolutionHold() {
+    fun polishItemsChipDisambiguationShortTabLabelsAndPresetResolutionHold() {
         // Polish #2: Semaglutide SC vs Oral disambiguated cleanly
-        val semaSc = formatPkChipLabel(PkCompoundCatalog.SEMAGLUTIDE_SC)
-        val semaOral = formatPkChipLabel(PkCompoundCatalog.SEMAGLUTIDE_ORAL)
+        val semaSc = formatPkChipLabel(ClinicalCatalog.SEMAGLUTIDE_SC)
+        val semaOral = formatPkChipLabel(ClinicalCatalog.SEMAGLUTIDE_ORAL)
         assertEquals("Semaglutide", semaSc)
         assertEquals("Semaglutide oral", semaOral)
         assertNotEquals(semaSc, semaOral)
         assertNotEquals(
-            formatPkChipLabel(PkCompoundCatalog.MELATONIN_IR),
-            formatPkChipLabel(PkCompoundCatalog.MELATONIN_ER),
+            formatPkChipLabel(ClinicalCatalog.MELATONIN_IR),
+            formatPkChipLabel(ClinicalCatalog.MELATONIN_ER),
         )
 
         // Polish #3: Tab labels never exceed 8 chars so none clip mid-word on narrow phones
@@ -133,35 +131,6 @@ class GoosePkErgonomicsAndPolishTest {
             assertFalse("Tab must not contain clipped '&'", tab.label.contains("&"))
         }
         assertTrue(GoosePkTab.entries.any { it == GoosePkTab.CALENDAR })
-
-        // Polish #6: Borg 0–21 strain formatting matches Today / Workout Detail (35.7 effort -> STR 7.5/21)
-        assertEquals("STR 7.5/21", formatPkWorkoutBorgStrain(35.7))
-        assertEquals("STR 13.4/21", formatPkWorkoutBorgStrain(63.8))
-        assertEquals("Session", formatPkWorkoutBorgStrain(null))
-
-        // Preset quantity resolution for Vial, Capsule, and Click-Pen presets
-        val vialPreset = PkPreset(
-            id = "p_vial",
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-            label = "Tirz 2.5mg · 50u",
-            mode = PkPresetMode.VIAL_RECONSTITUTION,
-            vialMg = 10.0,
-            diluentMl = 2.0,
-            defaultCountOrDose = 2.5,
-            unit = DoseUnit.MG,
-        )
-        assertEquals(DoseQuantity(2.5, DoseUnit.MG), resolvePresetDoseQuantity(vialPreset))
-
-        val capPreset = PkPreset(
-            id = "p_cap",
-            compoundId = PkCompoundCatalog.L_THEANINE.id,
-            label = "200mg × 2",
-            mode = PkPresetMode.CAPSULE_TABLET,
-            unitStrengthMg = 200.0,
-            defaultCountOrDose = 2.0,
-            unit = DoseUnit.MG,
-        )
-        assertEquals(DoseQuantity(400.0, DoseUnit.MG), resolvePresetDoseQuantity(capPreset))
     }
 
     @Test
@@ -184,37 +153,30 @@ class GoosePkErgonomicsAndPolishTest {
             Regex("""\btake\s+\d+\s*(mg|mcg|µg|g|iu)\b""", RegexOption.IGNORE_CASE),
         )
         for (name in files) {
-            val src = waveDSource(gooseDir, name)
+            val src = movedGooseSource(gooseDir, name)
             for (rx in forbidden) {
                 assertFalse("Guard violation in $name matching '${rx.pattern}'", rx.containsMatchIn(src))
             }
-            assertFalse("$name must not use runCatching", src.contains("runCatching"))
+            assertFalse("$name must not use runCatching", Regex("""\brunCatching\s*[({]""").containsMatchIn(src))
         }
 
-        // Verify Polish #1, #4, #5, #6 structural presence
-        val detailSrc = waveDSource(gooseDir, "GoosePkDoseDetailScreen.kt") + "\n" + waveDSource(gooseDir, "DoseDetailSections.kt")
-        assertTrue(waveDSource(gooseDir, "GoosePkVerticalWaterfallMath.kt").contains("PK_PLUME_LEGEND_POPULATION"))
-        assertTrue("Polish #6: Workout row must use Borg 0–21 helper", detailSrc.contains("formatPkWorkoutBorgStrain("))
+        // Verify Polish #1, #4, #5 structural presence
+        val panelSrc = movedGooseSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
+        assertTrue("Polish #4: Sleep & Recovery panels must use GooseCoreNavRow", panelSrc.contains("GooseCoreNavRow("))
 
-        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
-        assertTrue("Polish #4: Sleep & Recovery panels must use GooseRecordRow", panelSrc.contains("GooseRecordRow("))
-
-        val reconSrc = waveDSource(gooseDir, "GoosePkReconstitutionSheet.kt")
+        val reconSrc = movedGooseSource(gooseDir, "GoosePkReconstitutionSheet.kt")
         assertTrue("Reconstitution sheet must display arithmetic disclaimer", reconSrc.contains("PkReconstitutionMath.ARITHMETIC_DISCLAIMER"))
 
         // Real-device UX Fix #1: Cabinet/preset selection populates/stages form (never calls onSaveDose directly) + Options collapsed
-        val sheetSrc = waveDSource(gooseDir, "GoosePkDoseSheet.kt")
-        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
-        val cabinetSectionBlock = doseLoggerSrc
-            .substringAfter("internal fun DoseCompoundSearchAndCabinetBlock", "")
-            .substringBefore("internal fun DoseStepperBlock", "")
-        assertTrue("Expected DoseCompoundSearchAndCabinetBlock in DoseLoggerComponents.kt", cabinetSectionBlock.isNotEmpty())
-        assertFalse("Fix #1: Cabinet/preset rows must never call onSaveDose directly", cabinetSectionBlock.contains("onSaveDose"))
-        assertTrue("Fix #1: Secondary logger fields must collapse behind DoseOptionsBlock", doseLoggerSrc.contains("private fun DoseOptionsBlock(") && doseLoggerSrc.contains("if (!controller.optionsExpanded) {"))
-        assertTrue("Fix #1: Primary CTA must guard against duplicate double-tap submission", doseLoggerSrc.contains("!controller.submitting"))
+        val sheetSrc = movedGooseSource(gooseDir, "GoosePkDoseSheet.kt")
+        val doseLoggerSrc = movedGooseSource(gooseDir, "GooseDoseLoggerScreen.kt")
+        assertTrue("Options must push a pane on the same capture deck", doseLoggerSrc.contains("push(\"options\")"))
+        assertTrue("Amount edits must be applied to the draft", doseLoggerSrc.contains("controller.amountText = it"))
+        assertTrue("Primary action must refuse duplicate submission", doseLoggerSrc.contains("if (busy ||"))
+        assertFalse("Advanced options must not invoke the retired host", doseLoggerSrc.contains("DoseLoggerScreen("))
 
         // Real-device UX Fix #2 & #3: Empty 30D-90D state, LIBRARY tab, collapsed Source toggle
-        val screenSrc = waveDSource(gooseDir, "GoosePkScreen.kt")
+        val screenSrc = movedGooseSource(gooseDir, "GoosePkScreen.kt")
         assertEquals("LIBRARY", GoosePkTab.LEDGER_SCHEDULES.label)
         assertTrue("Fix #2: Empty 30D-90D overlay must show clean 1-line prompt", screenSrc.contains("Log a recurring compound to see 30d–90d trends"))
         assertTrue("Fix #3: Library rows must collapse citations behind sourceExpanded toggle", screenSrc.contains("sourceExpanded = !sourceExpanded"))
@@ -227,37 +189,37 @@ class GoosePkErgonomicsAndPolishTest {
         val day = LocalDate.of(2026, 12, 1)
 
         // With 0 logged doses, 30D-90D selectable compounds is strictly empty (no flat 0 ug Tirzepatide!)
-        assertTrue(selectLoggedOverlayCompounds(PkCompoundCatalog.ALL, emptyList()).isEmpty())
+        assertTrue(selectLoggedOverlayCompounds(ClinicalCatalog.ALL, emptyList()).isEmpty())
 
         // With only Caffeine logged, overlay offers ONLY Caffeine (not unlogged Tirzepatide/Creatine/VitD)
         val caffDose = createDoseEventForSpec(
             id = "c1",
-            spec = PkCompoundCatalog.CAFFEINE,
+            spec = ClinicalCatalog.CAFFEINE,
             quantity = DoseQuantity(95.0, DoseUnit.MG),
             takenAtEpochSec = day.atTime(8, 0).atZone(zone).toEpochSecond(),
         )
-        val loggedOnly = selectLoggedOverlayCompounds(PkCompoundCatalog.ALL, listOf(caffDose))
-        assertEquals(listOf(PkCompoundCatalog.CAFFEINE.id), loggedOnly.map { it.id })
+        val loggedOnly = selectLoggedOverlayCompounds(ClinicalCatalog.ALL, listOf(caffDose))
+        assertEquals(listOf(ClinicalCatalog.CAFFEINE.id), loggedOnly.map { it.id })
 
         // Unlogged 0% Creatine SaturationTimeline & unlogged Vitamin D3 TissueStore are strictly omitted
         val fakeCurves = mapOf<String, PkCurveResult>(
-            PkCompoundCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
-                compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
+            ClinicalCatalog.CREATINE_MONOHYDRATE.id to PkCurveResult.SaturationTimeline(
+                compoundId = ClinicalCatalog.CREATINE_MONOHYDRATE.id,
                 dailySaturationFraction = listOf("2026-12-01" to 0.0),
                 currentSaturationPct = 0.0,
                 estimatedWashoutDays = 30,
             ),
-            PkCompoundCatalog.VITAMIN_D3.id to PkCurveResult.NonKinetic(
-                compoundId = PkCompoundCatalog.VITAMIN_D3.id,
+            ClinicalCatalog.VITAMIN_D3.id to PkCurveResult.NonKinetic(
+                compoundId = ClinicalCatalog.VITAMIN_D3.id,
                 reason = "Tissue-stored",
                 linkedBiomarkerKey = "Vitamin D",
             ),
         )
         val cards = buildPkHonestyCards(
-            allCompounds = PkCompoundCatalog.ALL,
+            allCompounds = ClinicalCatalog.ALL,
             curvesByCompoundId = fakeCurves,
             todayDoses = emptyList(),
-            loggedCompoundIds = setOf(PkCompoundCatalog.CAFFEINE.id),
+            loggedCompoundIds = setOf(ClinicalCatalog.CAFFEINE.id),
             zone = zone,
         )
         assertTrue("Unlogged 0% Creatine & unlogged Vitamin D3 must not emit honesty cards: $cards", cards.isEmpty())

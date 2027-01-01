@@ -3,20 +3,6 @@ package com.noop.ingest
 import com.noop.data.DailyMetric
 
 /**
- * The metric columns the coverage line reports, in the order it reports them.
- *
- * This order is part of the emitted string, so it is a cross-platform contract: the Swift twin
- * (`StrandImport.importColumnLabels`) lists the same labels in the same order, and both are pinned by a
- * test. Adding a column means adding it to both, in the same position.
- *
- * Scoped to the seven daily PHYSIOLOGICAL metrics — the ones a vitals card reads, and so the ones behind
- * "why is this card empty". Sleep-duration columns belong to their own stage and are not folded in here,
- * where they would dilute the signal the line exists to carry.
- */
-internal val IMPORT_COLUMN_LABELS =
-    listOf("recovery", "rhr", "hrv", "skin_temp", "spo2", "strain", "resp")
-
-/**
  * Count, per metric column, how many of these parsed rows carried a usable value.
  *
  * Counted on the PARSED rows rather than inside the parse loop: the rows already hold the answer, so this

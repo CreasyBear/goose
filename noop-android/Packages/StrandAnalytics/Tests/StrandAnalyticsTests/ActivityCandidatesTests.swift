@@ -291,8 +291,10 @@ final class ActivityCandidatesTests: XCTestCase {
 
     func testEdwardsLoadAndTheLevelsGateOnlyHeartRateSpans() {
         let minutes = day(30) { i in i < 10 ? (95, 0, 0, 0, 60) : i < 20 ? (130, 0, 0, 0, 60) : (165, 0, 0, 0, 60) }
-        // 95/180 = 53 % → 1, 130/180 = 72 % → 3, 165/180 = 92 % → 5.
-        XCTAssertEqual(A.edwardsLoad(minutes, hrMax: 180), 90)
+        // The zones are shares of the room between 55 and 180 (`HRZones`): 95 lies below zone 1 (117.5), 130 is the
+        // first beat of zone 2, 165 lies in zone 4 (155 to 167.5). Ten minutes of each: 0 + 20 + 40.
+        XCTAssertEqual(A.edwardsLoad(minutes, restingHR: 55, hrMax: 180), 60)
+        XCTAssertEqual(A.edwardsLoad(minutes, hrMax: 180), 0, "no zones without a measured resting rate")
         let hr = A.Candidate(track: .heartRate, start: 0, end: 1_800, avgBpm: 130, peakBpm: 165, load: 90,
                              cadence: nil, locomotionShare: nil, kinds: [.strength])
         XCTAssertTrue(hr.asks(at: .more))

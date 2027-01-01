@@ -17285,17 +17285,6 @@
 
     <issue
         id="UnusedResources"
-        message="The resource `R.string.l10n_test_centre_screen_hr_from_ppg_sub_lag_interpolation_a3ed1536` appears to be unused"
-        errorLine1="    &lt;string name=&quot;l10n_test_centre_screen_hr_from_ppg_sub_lag_interpolation_a3ed1536&quot;>HR-from-PPG sub-lag interpolation (v26 gap-fill)&lt;/string>"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/strings.xml"
-            line="1077"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
         message="The resource `R.string.l10n_test_centre_screen_hrv_readiness_experimental_924f61bc` appears to be unused"
         errorLine1="    &lt;string name=&quot;l10n_test_centre_screen_hrv_readiness_experimental_924f61bc&quot;>HRV readiness (experimental)&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">

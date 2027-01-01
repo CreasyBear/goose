@@ -1,5 +1,6 @@
 package com.noop.core
 
+import com.noop.domain.GooseSessionClocks
 import java.util.LinkedHashMap
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -151,7 +152,7 @@ class CoreReadCache(
         val existing = suspendInFlight.putIfAbsent(key, mine)
         if (existing != null) {
             coalesced.incrementAndGet()
-            return runCatching { existing.await() as T? }.getOrNull()
+            return runCatchingCancellable { existing.await() as T? }.getOrNull()
         }
 
         return try {
@@ -233,28 +234,43 @@ class CoreReadCache(
         /** Process-wide shared cache for CoreRead / CoreDailyRows / CoreChargeProvenance. */
         val shared = CoreReadCache()
 
+        private fun defaultLogicalDay(zoneId: String): String {
+            val zone = runCatching { java.time.ZoneId.of(zoneId) }
+                .getOrDefault(GooseSessionClocks.current().zone)
+            return com.noop.domain.LogicalDay.of(
+                java.time.Instant.ofEpochMilli(clockMillisProvider()),
+                zone,
+            ).toString()
+        }
+
+        private val sessionDay = { defaultLogicalDay(zoneProvider()) }
+
         /** Injectable test hooks for deterministic zone/day/revision/clock testing without Android mocks. */
         @Volatile internal var revisionProvider: () -> Long = { CoreRuntime.dataRevision.value }
-        @Volatile internal var zoneProvider: () -> String = { java.util.TimeZone.getDefault().id }
-        @Volatile internal var dayBoundaryProvider: () -> String = { java.time.LocalDate.now().toString() }
+        @Volatile internal var zoneProvider: () -> String = { GooseSessionClocks.current().zone.id }
+        @Volatile internal var clockMillisProvider: () -> Long = { GooseSessionClocks.current().nowMs() }
+        @Volatile internal var dayBoundaryProvider: () -> String = sessionDay
         @Volatile internal var storeScopeProvider: () -> String = { CoreRuntime.readerScopeToken() }
-        @Volatile internal var clockMillisProvider: () -> Long = { System.currentTimeMillis() }
 
         internal fun resetProvidersForTest() {
             revisionProvider = { CoreRuntime.dataRevision.value }
-            zoneProvider = { java.util.TimeZone.getDefault().id }
-            dayBoundaryProvider = { java.time.LocalDate.now().toString() }
+            zoneProvider = { GooseSessionClocks.current().zone.id }
+            clockMillisProvider = { GooseSessionClocks.current().nowMs() }
+            dayBoundaryProvider = sessionDay
             storeScopeProvider = { CoreRuntime.readerScopeToken() }
-            clockMillisProvider = { System.currentTimeMillis() }
         }
 
-        internal fun key(kind: String, args: String): Key = Key(
-            storeScope = storeScopeProvider(),
-            revision = revisionProvider(),
-            zoneId = zoneProvider(),
-            dayBoundary = dayBoundaryProvider(),
-            kind = kind,
-            args = args,
-        )
+        internal fun key(kind: String, args: String): Key {
+            val zone = zoneProvider()
+            val boundary = dayBoundaryProvider
+            return Key(
+                storeScope = storeScopeProvider(),
+                revision = revisionProvider(),
+                zoneId = zone,
+                dayBoundary = if (boundary === sessionDay) defaultLogicalDay(zone) else boundary(),
+                kind = kind,
+                args = args,
+            )
+        }
     }
 }

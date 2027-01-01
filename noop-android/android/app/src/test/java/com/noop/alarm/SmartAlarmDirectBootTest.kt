@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.util.Calendar
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -61,7 +62,7 @@ class SmartAlarmDirectBootTest {
         org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val store = SmartAlarmStore.from(ctx)
         store.enabled = true
-        val deadline = System.currentTimeMillis() + 3_600_000L
+        val deadline = checkNotNull(dueBy(store)).timeInMillis
         store.scheduledDeadlineMs = deadline
         assertNull(am.nextAlarmClock)
 
@@ -69,6 +70,36 @@ class SmartAlarmDirectBootTest {
 
         assertNotNull(am.nextAlarmClock)
         assertEquals(deadline, am.nextAlarmClock.triggerTime)
+    }
+
+    private fun dueBy(store: SmartAlarmStore, now: Calendar = Calendar.getInstance(), afterFire: Boolean = false) =
+        SmartAlarmScheduler.nextDeadline(now, store.weekdays, store.windowMinutes, afterFire) { store.targetFor(it) }
+
+    /** The process died between the saved setting and the alarm: the new time stood on the page, and the old one rang. */
+    @Test fun aSettingWhoseAlarmWasNeverSetIsCaughtUpAtTheNextStart() {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val store = SmartAlarmStore.from(ctx)
+        store.enabled = true
+        store.targetMinutes = 420
+        SmartAlarmScheduler.arm(ctx, store)
+        assertFalse(SmartAlarmScheduler.followSettings(ctx, store))
+        store.targetOverrides = (1..7).associateWith { 300 }
+
+        assertTrue(SmartAlarmScheduler.followSettings(ctx, store))
+        assertEquals(checkNotNull(dueBy(store)).timeInMillis, am.nextAlarmClock.triggerTime)
+        assertEquals(am.nextAlarmClock.triggerTime, store.scheduledDeadlineMs)
+        assertFalse(SmartAlarmScheduler.followSettings(ctx, store))
+    }
+
+    @Test fun oneThatRangEarlyDoesNotRingAgainOnTheSameMorning() {
+        val store = SmartAlarmStore.from(ctx)
+        store.enabled = true
+        store.targetMinutes = 420
+        val now = Calendar.getInstance().apply { set(2030, Calendar.JANUARY, 7, 7, 5, 0) }
+        store.lastFiredDeadlineMs = checkNotNull(dueBy(store, now)).timeInMillis
+        store.scheduledDeadlineMs = checkNotNull(dueBy(store, now, afterFire = true)).timeInMillis
+        assertFalse(SmartAlarmScheduler.followSettings(ctx, store, now))
     }
 
     @Test fun lockedBootLeavesADisabledAlarmAlone() {

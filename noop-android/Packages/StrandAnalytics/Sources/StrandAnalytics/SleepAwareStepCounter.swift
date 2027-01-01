@@ -2,30 +2,30 @@ import Foundation
 import WhoopProtocol
 
 /// Sleep-context twin of Kotlin `SleepAwareStepCounter`. Counter decisions stay orientation-independent.
-public enum SleepAwareStepCounter {
-    public static let maxSecondsBetweenGaitDeltas = 3
-    public static let minGaitBoutDurationSeconds = 4
-    public static let minGaitBoutActiveSamples = 5
-    public static let minGaitBoutTicks = 6
+package enum SleepAwareStepCounter {
+    static let maxSecondsBetweenGaitDeltas = 3
+    static let minGaitBoutDurationSeconds = 4
+    static let minGaitBoutActiveSamples = 5
+    static let minGaitBoutTicks = 6
 
-    public struct Count: Equatable, Sendable {
-        public let totalTicks: Int
-        public let acceptedOutsideSleepTicks: Int
-        public let acceptedAwakeGapTicks: Int
-        public let acceptedSleepBoutTicks: Int
-        public let rejectedIsolatedSleepTicks: Int
-        public let rejectedActivityClassTicks: Int
-        public let rejectedImplausibleTicks: Int
-        public let gravitySamplesAvailable: Int
-        public let auxSamplesAvailable: Int
+    package struct Count: Equatable, Sendable {
+        package let totalTicks: Int
+        package let acceptedOutsideSleepTicks: Int
+        package let acceptedAwakeGapTicks: Int
+        package let acceptedSleepBoutTicks: Int
+        package let rejectedIsolatedSleepTicks: Int
+        package let rejectedActivityClassTicks: Int
+        package let rejectedImplausibleTicks: Int
+        package let gravitySamplesAvailable: Int
+        package let auxSamplesAvailable: Int
 
-        public static let empty = Count(totalTicks: 0, acceptedOutsideSleepTicks: 0,
+        package static let empty = Count(totalTicks: 0, acceptedOutsideSleepTicks: 0,
             acceptedAwakeGapTicks: 0, acceptedSleepBoutTicks: 0, rejectedIsolatedSleepTicks: 0,
             rejectedActivityClassTicks: 0, rejectedImplausibleTicks: 0,
             gravitySamplesAvailable: 0, auxSamplesAvailable: 0)
 
         /// Kotlin twin: `SleepAwareStepCounter.Count.plus`.
-        public func adding(_ other: Count) -> Count {
+        package func adding(_ other: Count) -> Count {
             Count(totalTicks: totalTicks + other.totalTicks,
                 acceptedOutsideSleepTicks: acceptedOutsideSleepTicks + other.acceptedOutsideSleepTicks,
                 acceptedAwakeGapTicks: acceptedAwakeGapTicks + other.acceptedAwakeGapTicks,
@@ -39,7 +39,7 @@ public enum SleepAwareStepCounter {
     }
 
     /// Stateful, overlap-safe counter for database windows read in ascending pages.
-    public final class Accumulator {
+    package final class Accumulator {
         private let sessions: [SleepSession]
         private let hasClasses: Bool
         private var previous: StepSample?
@@ -49,13 +49,13 @@ public enum SleepAwareStepCounter {
         private var pending: [(ts: Int, ticks: Int)] = []
         private var finished = false
 
-        public init(sleepSessions: [SleepSession], hasActivityClasses: Bool) {
+        package init(sleepSessions: [SleepSession], hasActivityClasses: Bool) {
             sessions = sleepSessions.sorted { $0.start < $1.start }
             hasClasses = hasActivityClasses
         }
 
         /// Kotlin twin: `SleepAwareStepCounter.Accumulator.acceptPage`.
-        @discardableResult public func acceptPage(_ samples: [StepSample]) -> Accumulator {
+        @discardableResult package func acceptPage(_ samples: [StepSample]) -> Accumulator {
             precondition(!finished)
             for current in samples.sorted(by: { $0.ts < $1.ts }) {
                 guard let prior = previous else { previous = current; continue }
@@ -82,7 +82,7 @@ public enum SleepAwareStepCounter {
         }
 
         /// Kotlin twin: `SleepAwareStepCounter.Accumulator.observeMotionPage`.
-        @discardableResult public func observeMotion(gravityCount: Int, auxCount: Int) -> Accumulator {
+        @discardableResult package func observeMotion(gravityCount: Int, auxCount: Int) -> Accumulator {
             precondition(!finished)
             gravityAvailable += gravityCount
             auxAvailable += auxCount
@@ -90,7 +90,7 @@ public enum SleepAwareStepCounter {
         }
 
         /// Kotlin twin: `SleepAwareStepCounter.Accumulator.finish`.
-        public func finish() -> Count {
+        package func finish() -> Count {
             if !finished { flush(); finished = true }
             return Count(totalTicks: outside + awake + sleep, acceptedOutsideSleepTicks: outside,
                          acceptedAwakeGapTicks: awake, acceptedSleepBoutTicks: sleep,
@@ -114,13 +114,13 @@ public enum SleepAwareStepCounter {
     }
 
     /// Kotlin twin: `SleepAwareStepCounter.stepsInWindow`.
-    public static func stepsInWindow(_ samples: [StepSample], sleepSessions: [SleepSession]) -> Int? {
+    static func stepsInWindow(_ samples: [StepSample], sleepSessions: [SleepSession]) -> Int? {
         let count = count(samples, sleepSessions: sleepSessions)
         return count.totalTicks > 0 ? count.totalTicks : nil
     }
 
     /// Kotlin twin: `SleepAwareStepCounter.count`.
-    public static func count(_ samples: [StepSample], sleepSessions: [SleepSession]) -> Count {
+    static func count(_ samples: [StepSample], sleepSessions: [SleepSession]) -> Count {
         let sorted = samples.sorted { $0.ts < $1.ts }
         return Accumulator(sleepSessions: sleepSessions,
                            hasActivityClasses: StepsCounter.hasActivityClasses(sorted))

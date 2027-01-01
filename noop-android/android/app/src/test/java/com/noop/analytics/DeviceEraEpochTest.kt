@@ -137,8 +137,8 @@ class DeviceEraEpochTest {
             for (d in 16..21) add("2026-05-%02d".format(d) to "my-whoop")
         }
         val eraEpoch = Baselines.deviceEraEpoch(sourceDays)
-        val mixed = Baselines.foldHistory(values, dayKeys, Baselines.hrvCfg, 0.0)
-        val gated = Baselines.foldHistory(values, dayKeys, Baselines.hrvCfg, eraEpoch)
+        val mixed = Baselines.History.dated(values, dayKeys, 0.0).fold(Baselines.hrvCfg)
+        val gated = Baselines.History.dated(values, dayKeys, eraEpoch).fold(Baselines.hrvCfg)
         assertTrue("era-gated baseline sits near the WHOOP era, not the Oura-inflated mean",
             gated.baseline < mixed.baseline)
         assertTrue("era-gated baseline is close to the WHOOP nightly level", gated.baseline <= 100.0)

@@ -12,16 +12,16 @@ import Foundation
 // and counted, never fatal — mirroring the tolerant ethos of the WHOOP/Apple importers.
 
 /// One parsed day of nutrition totals. `day` is canonical `yyyy-MM-dd`.
-public struct NutritionDayRow: Sendable, Equatable {
-    public var day: String
-    public var caloriesIn: Double?
-    public var proteinG: Double?
-    public var carbsG: Double?
-    public var fatG: Double?
+struct NutritionDayRow: Sendable, Equatable {
+    var day: String
+    var caloriesIn: Double?
+    var proteinG: Double?
+    var carbsG: Double?
+    var fatG: Double?
     /// Optional body weight, stored as-is (the export's own unit).
-    public var weight: Double?
+    var weight: Double?
 
-    public init(
+    init(
         day: String,
         caloriesIn: Double? = nil,
         proteinG: Double? = nil,
@@ -38,7 +38,7 @@ public struct NutritionDayRow: Sendable, Equatable {
     }
 
     /// True when at least one nutrition value is present.
-    public var hasAnyValue: Bool {
+    var hasAnyValue: Bool {
         caloriesIn != nil || proteinG != nil || carbsG != nil || fatG != nil || weight != nil
     }
 }
@@ -46,11 +46,11 @@ public struct NutritionDayRow: Sendable, Equatable {
 /// A long-format (day, key, value) projection of a nutrition row, shaped for the
 /// metric-series store. Kept as a plain value type here so StrandImport stays
 /// store-agnostic; the app layer maps these 1:1 onto `MetricPoint`.
-public struct NutritionMetricPoint: Sendable, Equatable {
-    public let day: String
-    public let key: String
-    public let value: Double
-    public init(day: String, key: String, value: Double) {
+struct NutritionMetricPoint: Sendable, Equatable {
+    let day: String
+    let key: String
+    let value: Double
+    init(day: String, key: String, value: Double) {
         self.day = day; self.key = key; self.value = value
     }
 }
@@ -58,15 +58,15 @@ public struct NutritionMetricPoint: Sendable, Equatable {
 /// Result of parsing a nutrition CSV: one row per day (later duplicate-day rows
 /// overwrite earlier non-nil fields, matching the store's latest-wins upsert),
 /// plus imported/skipped counts and the day span.
-public struct NutritionImportResult: Sendable, Equatable {
+struct NutritionImportResult: Sendable, Equatable {
     /// Parsed days, oldest first.
-    public var rows: [NutritionDayRow]
+    var rows: [NutritionDayRow]
     /// Data rows dropped: unparseable/missing date, or no usable numeric value.
-    public var skippedRows: Int
-    public var earliestDay: String?
-    public var latestDay: String?
+    var skippedRows: Int
+    var earliestDay: String?
+    var latestDay: String?
 
-    public init(rows: [NutritionDayRow], skippedRows: Int, earliestDay: String?, latestDay: String?) {
+    init(rows: [NutritionDayRow], skippedRows: Int, earliestDay: String?, latestDay: String?) {
         self.rows = rows
         self.skippedRows = skippedRows
         self.earliestDay = earliestDay
@@ -74,10 +74,10 @@ public struct NutritionImportResult: Sendable, Equatable {
     }
 
     /// Number of distinct days imported.
-    public var importedDays: Int { rows.count }
+    var importedDays: Int { rows.count }
 
     /// Long-format projection for `upsertMetricSeries`.
-    public var metricPoints: [NutritionMetricPoint] {
+    var metricPoints: [NutritionMetricPoint] {
         var pts: [NutritionMetricPoint] = []
         pts.reserveCapacity(rows.count * 5)
         for r in rows {
@@ -91,27 +91,27 @@ public struct NutritionImportResult: Sendable, Equatable {
     }
 }
 
-public enum NutritionCsvImporter {
+enum NutritionCsvImporter {
 
     /// Provenance/source id the app uses as the metric-series `deviceId`.
-    public static let sourceId = "nutrition-csv"
+    static let sourceId = "nutrition-csv"
 
     /// Metric-series keys this importer emits.
-    public enum Keys {
-        public static let caloriesIn = "calories_in"
-        public static let proteinG = "protein_g"
-        public static let carbsG = "carbs_g"
-        public static let fatG = "fat_g"
-        public static let weight = "weight"
+    enum Keys {
+        static let caloriesIn = "calories_in"
+        static let proteinG = "protein_g"
+        static let carbsG = "carbs_g"
+        static let fatG = "fat_g"
+        static let weight = "weight"
     }
 
     /// Parse raw CSV bytes (UTF-8, BOM-tolerant, latin-1 fallback — same as `CSVTable`).
-    public static func parse(data: Data) -> NutritionImportResult {
+    static func parse(data: Data) -> NutritionImportResult {
         parseTable(CSVTable(data: data))
     }
 
     /// Parse CSV text.
-    public static func parse(text: String) -> NutritionImportResult {
+    static func parse(text: String) -> NutritionImportResult {
         parseTable(CSVTable(text: text))
     }
 

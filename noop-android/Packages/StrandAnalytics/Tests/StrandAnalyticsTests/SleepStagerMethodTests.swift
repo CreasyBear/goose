@@ -3,30 +3,13 @@ import XCTest
 import WhoopProtocol
 
 final class SleepStagerMethodTests: XCTestCase {
-    func testMethodValuesAreStableAndV3UsesTheExistingV2PhaseEngine() {
-        XCTAssertEqual(SleepStager.Method.v1.rawValue, "v1")
-        XCTAssertEqual(SleepStager.Method.v2.rawValue, "v2")
-        XCTAssertEqual(SleepStager.Method.v3.rawValue, "v3")
-        XCTAssertFalse(SleepStager.Method.v1.usesV2Stages)
-        XCTAssertTrue(SleepStager.Method.v2.usesV2Stages)
-        XCTAssertTrue(SleepStager.Method.v3.usesV2Stages)
-    }
-
-    func testExplicitValidPreferenceWinsOverEveryLegacyValue() {
-        for method in [SleepStager.Method.v1, .v2, .v3] {
-            for legacy in [nil, false, true] as [Bool?] {
-                XCTAssertEqual(SleepStager.Method.resolvedPreference(rawValue: method.rawValue,
-                                                                    legacyV2: legacy), method)
-            }
-        }
-    }
-
-    func testOnlyAnExplicitClassicPreferenceKeepsTheOldDefault() {
-        for raw in [nil, "", "unknown-method"] as [String?] {
-            XCTAssertEqual(SleepStager.Method.resolvedPreference(rawValue: raw, legacyV2: nil), .v3)
-            XCTAssertEqual(SleepStager.Method.resolvedPreference(rawValue: raw, legacyV2: true), .v3)
-            XCTAssertEqual(SleepStager.Method.resolvedPreference(rawValue: raw, legacyV2: false), .v1)
-        }
+    func testAStoredChoiceThatIsGoneIsV3() throws {
+        XCTAssertEqual(SleepStager.Method.allCases.map(\.rawValue), ["v2", "v3"])
+        for method in SleepStager.Method.allCases { XCTAssertEqual(SleepStager.Method.stored(method.rawValue), method) }
+        for raw in [nil, "", "unknown-method", "v1"] as [String?] { XCTAssertEqual(SleepStager.Method.stored(raw), .v3) }
+        XCTAssertEqual(try JSONDecoder().decode([SleepStager.Method].self, from: Data(#"["v1","v2","v3"]"#.utf8)), [.v3, .v2, .v3],
+                       "stored settings that name it still decode")
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode([SleepStager.Method.v2, .v3]), as: UTF8.self), #"["v2","v3"]"#)
     }
 
     private struct Fixture {
@@ -67,27 +50,15 @@ final class SleepStagerMethodTests: XCTestCase {
         return Fixture(start: start, mainStart: mainStart, end: end, hr: hr, gravity: gravity)
     }
 
-    private func detect(_ input: Fixture, method: SleepStager.Method,
-                        legacyV2: Bool = false) -> [SleepSession] {
-        SleepStager.detectSleep(hr: input.hr, gravity: input.gravity,
-                                useSleepStagerV2: legacyV2, method: method)
+    private func detect(_ input: Fixture, method: SleepStager.Method) -> [SleepSession] {
+        SleepStager.detectSleep(hr: input.hr, gravity: input.gravity, method: method)
     }
 
-    func testNilMethodPreservesBothLegacyBooleanPipelines() throws {
+    func testACallWithoutAMethodKeepsTheOriginalDetector() throws {
         let input = leadingRestFixture()
-        for (flag, method) in [(false, SleepStager.Method.v1), (true, .v2)] {
-            let oldCall = SleepStager.detectSleep(hr: input.hr, gravity: input.gravity,
-                                                  useSleepStagerV2: flag)
-            let explicitNil = SleepStager.detectSleep(hr: input.hr, gravity: input.gravity,
-                                                      useSleepStagerV2: flag, method: nil)
-            let explicitMethod = detect(input, method: method, legacyV2: !flag)
-            XCTAssertEqual(oldCall, explicitNil)
-            XCTAssertEqual(oldCall, explicitMethod,
-                           "An explicit method overrides the compatibility Boolean")
-            let night = try XCTUnwrap(oldCall.first)
-            XCTAssertEqual(night.start, input.start,
-                           "V1 and V2 retain their original leading-rest bridge behavior")
-        }
+        let plain = SleepStager.detectSleep(hr: input.hr, gravity: input.gravity)
+        XCTAssertEqual(plain, detect(input, method: .v2))
+        XCTAssertEqual(try XCTUnwrap(plain.first).start, input.start, "V2 retains the original leading-rest bridge behavior")
     }
 
     func testSwitchingBetweenV2AndV3CannotReuseTheOtherMethodsDetectedWindow() throws {
@@ -102,8 +73,7 @@ final class SleepStagerMethodTests: XCTestCase {
                                     "The interior bathroom trip stays inside the night")
 
         XCTAssertEqual(detect(input, method: .v2), previous)
-        XCTAssertEqual(detect(input, method: .v3, legacyV2: true), current)
-        XCTAssertEqual(detect(input, method: .v2, legacyV2: true), previous)
+        XCTAssertEqual(detect(input, method: .v3), current)
         XCTAssertNotEqual(previous, current)
     }
 
@@ -127,18 +97,17 @@ final class SleepStagerMethodTests: XCTestCase {
                        "V3 versions detection; it must not silently introduce different phase formulas")
     }
 
-    func testAnalyzeDayThreadsTheExplicitPipelineAndLegacyDefault() {
+    func testAnalyzeDayThreadsTheMethod() {
         let input = leadingRestFixture()
         let profile = UserProfile(weightKg: 75, heightCm: 178, age: 30, sex: "male")
-        let legacy = AnalyticsEngine.analyzeDay(day: "2025-06-10", hr: input.hr,
-                                                gravity: input.gravity, profile: profile,
-                                                useSleepStagerV2: true)
+        let plain = AnalyticsEngine.analyzeDay(day: "2025-06-10", hr: input.hr,
+                                               gravity: input.gravity, profile: profile)
         let v2 = AnalyticsEngine.analyzeDay(day: "2025-06-10", hr: input.hr,
                                             gravity: input.gravity, profile: profile, method: .v2)
         let v3 = AnalyticsEngine.analyzeDay(day: "2025-06-10", hr: input.hr,
                                             gravity: input.gravity, profile: profile, method: .v3)
-        XCTAssertEqual(legacy.sleepSessions, detect(input, method: .v2))
-        XCTAssertEqual(v2.sleepSessions, legacy.sleepSessions)
+        XCTAssertEqual(plain.sleepSessions, detect(input, method: .v2))
+        XCTAssertEqual(v2.sleepSessions, plain.sleepSessions)
         XCTAssertEqual(v3.sleepSessions, detect(input, method: .v3))
         XCTAssertNotEqual(v3.sleepSessions, v2.sleepSessions)
     }

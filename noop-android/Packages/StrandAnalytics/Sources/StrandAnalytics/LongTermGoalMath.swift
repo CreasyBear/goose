@@ -14,7 +14,7 @@ import Foundation
 /// - a week the wearer protected (paused, ill) neither counts for nor against them.
 ///
 /// Pure: no store, no clock of its own, no formatting.
-public enum LongTermGoalMath {
+enum LongTermGoalMath {
 
     static let secondsPerDay: TimeInterval = 86_400
     static let daysPerWeek = 7.0
@@ -23,51 +23,51 @@ public enum LongTermGoalMath {
 
     /// The furthest ahead any date is projected. A date two years out from a four-week trend is
     /// arithmetic, not a forecast.
-    public static let maxProjectionDays = 365
+    static let maxProjectionDays = 365
 
     // MARK: - Sum
 
     /// Lead over the planned share that reads as "ahead", as a fraction of that share.
-    public static let sumAheadMargin = 0.15
+    static let sumAheadMargin = 0.15
     /// Shortfall against the planned share that still reads as "on track".
-    public static let sumOnTrackTolerance = 0.05
+    static let sumOnTrackTolerance = 0.05
     /// Shortfall that reads as "close" rather than "behind".
-    public static let sumCloseTolerance = 0.15
+    static let sumCloseTolerance = 0.15
     /// Complete weeks of history the recent pace needs before it may project a finish.
-    public static let paceWeeks = 4
+    static let paceWeeks = 4
     /// Days after the start during which a sum goal is "starting" rather than judged.
-    public static let sumStartingDays = 7
+    static let sumStartingDays = 7
 
-    public struct SumReading: Equatable, Sendable {
-        public let total: Double
-        public let target: Double
+    struct SumReading: Equatable, Sendable {
+        let total: Double
+        let target: Double
         /// `total / target`, unclamped: above 1 once the target is passed.
-        public let fraction: Double
+        let fraction: Double
         /// The target's linear share at `now`: where an even pace from start to end would stand.
-        public let plannedByNow: Double
+        let plannedByNow: Double
         /// Still to collect, never below zero.
-        public let remaining: Double
+        let remaining: Double
         /// Whole weeks left until the end, at least one while the goal runs; 0 once it ended.
-        public let weeksLeft: Double
+        let weeksLeft: Double
         /// What each remaining week needs for the target, or nil once reached or ended.
-        public let neededPerWeek: Double?
+        let neededPerWeek: Double?
         /// Mean of the last `paceWeeks` complete weeks, or nil with fewer weeks of history.
-        public let recentWeeklyAverage: Double?
+        let recentWeeklyAverage: Double?
         /// The weekly target to suggest: what is needed, but never more than the cap above the recent
         /// average. Nil when nothing is needed any more.
-        public let suggestedWeeklyTarget: Double?
+        let suggestedWeeklyTarget: Double?
         /// True when the needed weekly amount is above the cap, so the page says it is getting tight.
-        public let catchUpExceedsCap: Bool
+        let catchUpExceedsCap: Bool
         /// When the recent pace would reach the target, nil without a pace or beyond a year.
-        public let projectedFinish: Date?
-        public let state: PeriodGoalState
+        let projectedFinish: Date?
+        let state: PeriodGoalState
     }
 
     /// - Parameters:
     ///   - recentWeeklyTotals: the amounts of the last complete weeks, oldest first. Weeks without any
     ///     activity are a real 0 and must be passed; only the most recent `paceWeeks` are used.
     ///   - capFraction: how far above the recent average a suggested week may go (0.10 for running).
-    public static func sum(total: Double, target: Double, start: Date, end: Date, now: Date,
+    static func sum(total: Double, target: Double, start: Date, end: Date, now: Date,
                            recentWeeklyTotals: [Double], capFraction: Double) -> SumReading? {
         guard target > 0, total.isFinite, end > start else { return nil }
         let span = end.timeIntervalSince(start)
@@ -126,27 +126,27 @@ public enum LongTermGoalMath {
 
     /// Waypoints for a goal without a date are finer than a dated route's: the band shows five at a
     /// time, so a long way (217 → 100 kg) can carry ten-kilo steps without crowding.
-    public static let undatedPreferredCount = 12
+    static let undatedPreferredCount = 12
     /// The fine route skips the 2.5 rung. With twice the waypoints it would otherwise cut a short goal
     /// into quarter steps (3 kg in 0.25 kg); without it a short goal keeps the dated route's steps.
-    public static let undatedLadder: [Double] = [1, 2, 5, 10]
+    static let undatedLadder: [Double] = [1, 2, 5, 10]
 
-    public struct MilestoneWindow: Equatable, Sendable {
+    struct MilestoneWindow: Equatable, Sendable {
         /// Every waypoint, ordered from start to target.
-        public let values: [Double]
+        let values: [Double]
         /// How many of them are already reached (always a prefix along the direction of travel).
-        public let reachedCount: Int
+        let reachedCount: Int
         /// The indices the band shows: two reached, the next one, two to come, shifted at the ends.
-        public let visible: Range<Int>
+        let visible: Range<Int>
         /// The first waypoint not yet reached, nil once all are.
-        public var next: Double? { reachedCount < values.count ? values[reachedCount] : nil }
+        var next: Double? { reachedCount < values.count ? values[reachedCount] : nil }
     }
 
     /// The route between `baseline` and `target` and the five waypoints the band shows around `current`.
     ///
     /// `step` fixes the spacing instead of fitting about a dozen marks to the span: weight passes 0.5 or
     /// 1 kg, so a 40 kg goal is a long route of small marks rather than nine 5 kg ones months apart.
-    public static func milestoneWindow(baseline: Double, target: Double, current: Double,
+    static func milestoneWindow(baseline: Double, target: Double, current: Double,
                                        preferredCount: Int = undatedPreferredCount,
                                        step: Double? = nil,
                                        size: Int = 5) -> MilestoneWindow? {
@@ -169,13 +169,13 @@ public enum LongTermGoalMath {
 
     /// The spacing of weight marks: half a kilo up to a 10 kg change, a whole kilo beyond, so the next
     /// mark is always a week or two away at a sustainable pace.
-    public static func weightMilestoneStep(baseline: Double, target: Double) -> Double {
+    static func weightMilestoneStep(baseline: Double, target: Double) -> Double {
         abs(target - baseline) > 10 ? 1 : 0.5
     }
 
     /// When the measured trend reaches `mark`, or nil: no trend, a trend that points away, or a date
     /// further out than `maxDays`. Used for the next waypoint and, within a year, for the target.
-    public static func projectedDate(current: Double, mark: Double, ratePerDay: Double?, now: Date,
+    static func projectedDate(current: Double, mark: Double, ratePerDay: Double?, now: Date,
                                      maxDays: Int = maxProjectionDays) -> Date? {
         guard let ratePerDay, ratePerDay.isFinite, abs(ratePerDay) > 1e-12, current.isFinite else { return nil }
         let days = (mark - current) / ratePerDay
@@ -185,7 +185,7 @@ public enum LongTermGoalMath {
 
     /// The state of a target-value goal with no date to plan against: it can only say whether the
     /// trend is heading the right way. Nil without a trend.
-    public static func undatedState(baseline: Double, target: Double, current: Double,
+    static func undatedState(baseline: Double, target: Double, current: Double,
                                     ratePerDay: Double?) -> PeriodGoalState? {
         let ascending = target > baseline
         if ascending ? current >= target : current <= target { return .achieved }
@@ -197,25 +197,25 @@ public enum LongTermGoalMath {
     // MARK: - Maintain
 
     /// Share of readings inside the band that reads as "on track", and as "close".
-    public static let maintainOnTrackShare = 0.8
-    public static let maintainCloseShare = 0.6
+    static let maintainOnTrackShare = 0.8
+    static let maintainCloseShare = 0.6
     /// Readings a maintain goal needs inside its window before it is judged. Weigh-ins are sparse.
-    public static let maintainMinReadings = 4
+    static let maintainMinReadings = 4
 
-    public struct MaintainReading: Equatable, Sendable {
-        public let readings: Int
+    struct MaintainReading: Equatable, Sendable {
+        let readings: Int
         /// Share of readings within `center ± band`, nil without readings.
-        public let inBandShare: Double?
-        public let latest: Double?
+        let inBandShare: Double?
+        let latest: Double?
         /// `latest - center`.
-        public let deviation: Double?
+        let deviation: Double?
         /// Highest minus lowest reading in the window.
-        public let spread: Double?
-        public let state: PeriodGoalState
+        let spread: Double?
+        let state: PeriodGoalState
     }
 
     /// - Parameter samples: the smoothed series, so a day of water weight does not leave the band.
-    public static func maintain(samples: [GoalMilestones.Sample], center: Double, band: Double,
+    static func maintain(samples: [GoalMilestones.Sample], center: Double, band: Double,
                                 now: Date, windowDays: Int = 28) -> MaintainReading {
         let window = recent(samples, now: now, days: windowDays)
         let values = window.map(\.value)
@@ -243,36 +243,36 @@ public enum LongTermGoalMath {
 
     // MARK: - Best value
 
-    public struct BestReading: Equatable, Sendable {
+    struct BestReading: Equatable, Sendable {
         /// The best value since the goal started, nil before the first one.
-        public let best: Double?
-        public let bestDate: Date?
-        public let daysSinceBest: Int?
+        let best: Double?
+        let bestDate: Date?
+        let daysSinceBest: Int?
         /// The best value inside the recent window, for "longest run of the last four weeks". It reads
         /// the whole window, before the start too: a goal set today still has a last four weeks.
-        public let recentBest: Double?
+        let recentBest: Double?
         /// The best value before the goal started, shown beside it for context.
-        public let earlierBest: Double?
+        let earlierBest: Double?
         /// `best / target` for a higher-is-better goal, `target / best` otherwise; unclamped.
-        public let fraction: Double?
+        let fraction: Double?
         /// Nil when the goal has no date to plan against and is not reached yet: a best effort comes
         /// when it comes, and there is nothing honest to call late.
-        public let state: PeriodGoalState?
+        let state: PeriodGoalState?
     }
 
     /// A planned route for a dated best-value goal: the start value at `start`, the target at `end`.
-    public struct BestPlan: Equatable, Sendable {
-        public let baseline: Double
-        public let start: Date
-        public let end: Date
-        public init(baseline: Double, start: Date, end: Date) {
+    struct BestPlan: Equatable, Sendable {
+        let baseline: Double
+        let start: Date
+        let end: Date
+        init(baseline: Double, start: Date, end: Date) {
             self.baseline = baseline
             self.start = start
             self.end = end
         }
     }
 
-    public static func best(samples: [GoalMilestones.Sample], since: Date, target: Double,
+    static func best(samples: [GoalMilestones.Sample], since: Date, target: Double,
                             higherIsBetter: Bool = true, plan: BestPlan? = nil, now: Date,
                             recentDays: Int = 28) -> BestReading {
         func better(_ a: GoalMilestones.Sample, _ b: GoalMilestones.Sample) -> Bool {
@@ -327,29 +327,29 @@ public enum LongTermGoalMath {
     // MARK: - Consistency
 
     /// Share of evaluated weeks hit that reads as "on track" by default, and as "close".
-    public static let adherenceTarget = 0.8
-    public static let adherenceCloseShare = 0.6
+    static let adherenceTarget = 0.8
+    static let adherenceCloseShare = 0.6
     /// Weeks of rhythm that must be evaluated before the share is judged.
-    public static let adherenceMinWeeks = 4
+    static let adherenceMinWeeks = 4
     /// The rolling window of an open-ended consistency goal.
-    public static let adherenceWindowWeeks = 12
+    static let adherenceWindowWeeks = 12
 
-    public struct AdherenceReading: Equatable, Sendable {
+    struct AdherenceReading: Equatable, Sendable {
         /// Weeks that reached the weekly target inside the window.
-        public let hit: Int
+        let hit: Int
         /// Weeks that count: reached, almost or missed. Protected weeks and weeks without data do not.
-        public let evaluated: Int
+        let evaluated: Int
         /// `hit / evaluated`, nil with nothing evaluated.
-        public let share: Double?
-        public let currentStreak: Int
-        public let bestStreak: Int
-        public let state: PeriodGoalState
+        let share: Double?
+        let currentStreak: Int
+        let bestStreak: Int
+        let state: PeriodGoalState
     }
 
     /// - Parameters:
     ///   - weeks: finished weeks, oldest first, without the running one.
     ///   - window: how many recent weeks count; pass `weeks.count` for a goal with a fixed end.
-    public static func adherence(weeks: [PeriodOutcome], target: Double = adherenceTarget,
+    static func adherence(weeks: [PeriodOutcome], target: Double = adherenceTarget,
                                  window: Int = adherenceWindowWeeks) -> AdherenceReading {
         let inWindow = Array(weeks.suffix(max(0, window)))
         let hit = inWindow.filter { $0 == .achieved }.count
@@ -372,7 +372,7 @@ public enum LongTermGoalMath {
 
     /// The weekday most events fall on and its share, from one day key per event. Nil with fewer than
     /// `minEvents` events or a tie for first place, where naming one day would be a coin toss.
-    public static func strongestWeekday(eventDays: [String], minEvents: Int = 4) -> (weekday: Int, share: Double)? {
+    static func strongestWeekday(eventDays: [String], minEvents: Int = 4) -> (weekday: Int, share: Double)? {
         let weekdays = eventDays.compactMap(PeriodCalendar.weekday)
         guard weekdays.count >= minEvents else { return nil }
         var counts: [Int: Int] = [:]
@@ -386,29 +386,29 @@ public enum LongTermGoalMath {
     // MARK: - Average
 
     /// Values the rolling mean needs before it is shown at all.
-    public static let averageMinValues = 14
+    static let averageMinValues = 14
     /// The trend is fitted over this many days and needs this many values.
-    public static let trendWindowDays = 56
-    public static let trendMinValues = 28
+    static let trendWindowDays = 56
+    static let trendMinValues = 28
     /// A monthly trend smaller than this share of the target counts as flat.
-    public static let flatTrendShare = 0.01
+    static let flatTrendShare = 0.01
     /// A flat trend this close to the target reads as "close" rather than "behind".
-    public static let averageCloseShare = 0.05
+    static let averageCloseShare = 0.05
 
-    public struct AverageReading: Equatable, Sendable {
-        public let mean: Double?
+    struct AverageReading: Equatable, Sendable {
+        let mean: Double?
         /// Values inside the window.
-        public let values: Int
+        let values: Int
         /// Values inside the window that met the target.
-        public let atTarget: Int
+        let atTarget: Int
         /// Still to go toward the target in the goal's direction, never below zero; nil without a mean.
-        public let gap: Double?
+        let gap: Double?
         /// Fitted change per month, signed in the goal's unit; nil without enough values.
-        public let trendPerMonth: Double?
-        public let state: PeriodGoalState
+        let trendPerMonth: Double?
+        let state: PeriodGoalState
     }
 
-    public static func average(samples: [GoalMilestones.Sample], target: Double, higherIsBetter: Bool = true,
+    static func average(samples: [GoalMilestones.Sample], target: Double, higherIsBetter: Bool = true,
                                now: Date, windowDays: Int = 28) -> AverageReading {
         let window = recent(samples, now: now, days: windowDays).map(\.value)
         let mean = window.count >= averageMinValues ? window.reduce(0, +) / Double(window.count) : nil
@@ -445,11 +445,11 @@ public enum LongTermGoalMath {
 
     // MARK: - Running pace
 
-    public struct RunSample: Equatable, Sendable {
-        public let date: Date
-        public let distanceM: Double
-        public let durationS: Double
-        public init(date: Date, distanceM: Double, durationS: Double) {
+    struct RunSample: Equatable, Sendable {
+        let date: Date
+        let distanceM: Double
+        let durationS: Double
+        init(date: Date, distanceM: Double, durationS: Double) {
             self.date = date
             self.distanceM = distanceM
             self.durationS = durationS
@@ -458,7 +458,7 @@ public enum LongTermGoalMath {
 
     /// Seconds per kilometre over every qualifying run in the window: total time over total distance,
     /// so a long run weighs as much as its kilometres. Nil without a qualifying run.
-    public static func pace(runs: [RunSample], minDistanceM: Double = 3_000, now: Date,
+    static func pace(runs: [RunSample], minDistanceM: Double = 3_000, now: Date,
                             windowDays: Int = 28) -> (secondsPerKm: Double, runs: Int)? {
         let cutoff = now.addingTimeInterval(-Double(windowDays) * secondsPerDay)
         let counted = runs.filter {
@@ -474,10 +474,10 @@ public enum LongTermGoalMath {
     /// Pace as an average-shaped reading for a "run faster" goal (lower is better): the weighted pace of
     /// the window's qualifying runs, the runs at or under the target pace, and a monthly trend fitted on
     /// each run's own pace. Runs are sparse, so the minimums count runs, not days.
-    public static let paceMinRuns = 2
-    public static let paceTrendMinRuns = 4
+    static let paceMinRuns = 2
+    static let paceTrendMinRuns = 4
 
-    public static func paceAverage(runs: [RunSample], targetSecondsPerKm: Double, minDistanceM: Double = 3_000,
+    static func paceAverage(runs: [RunSample], targetSecondsPerKm: Double, minDistanceM: Double = 3_000,
                                    now: Date, windowDays: Int = 28) -> AverageReading {
         let qualifying = runs.filter {
             $0.distanceM >= minDistanceM && $0.durationS > 0 && $0.distanceM.isFinite && $0.durationS.isFinite
@@ -522,13 +522,13 @@ public enum LongTermGoalMath {
     /// Where a measured series stands now, for target-value goals that are not weight: the mean of the
     /// readings inside the window, so one reading cannot swing the verdict. Fewer than `minValues`
     /// readings still give a value, marked provisional: it is shown, never judged.
-    public struct Level: Equatable, Sendable {
-        public let value: Double
-        public let readings: Int
-        public let isProvisional: Bool
+    struct Level: Equatable, Sendable {
+        let value: Double
+        let readings: Int
+        let isProvisional: Bool
     }
 
-    public static func level(samples: [GoalMilestones.Sample], now: Date, windowDays: Int,
+    static func level(samples: [GoalMilestones.Sample], now: Date, windowDays: Int,
                              minValues: Int) -> Level? {
         let window = recent(samples, now: now, days: windowDays)
         if window.isEmpty {

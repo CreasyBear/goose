@@ -24,7 +24,8 @@ package com.noop.protocol
  * - ON may be generous. The wearer asked for it in that moment, the service is what a working strap has
  *   on anyway, and the advertising flag plausibly needs it (unproven, see below).
  * - OFF must be frugal. It touches the advertising flag and nothing else, so stopping the broadcast can
- *   never cost somebody their live heart rate.
+ *   never cost somebody their live heart rate. On Android a service that ON had switched on goes back to
+ *   what it was before, once the strap says that the flag is off (`StrapSettingState.givenBack`).
  *
  * The service keeps its own reversal path in the Test Centre, separate from sharing: what this app can
  * switch on, it must be able to switch off (the BLE safety contract's reversibility test), and after the

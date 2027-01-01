@@ -1,57 +1,43 @@
 package com.noop.ui.trends
 
+import com.noop.biohack.format.noWeekChange
+import com.noop.biohack.format.GooseUncomparedMetric
+import com.noop.biohack.format.GooseMissing
+import com.noop.biohack.format.GooseFormatter
+import com.noop.ui.trends.GooseBaselines
+import com.noop.ui.presenter.loadSnapshot
+import com.noop.ui.presenter.rememberGooseSnapshot
+import com.noop.ui.presenter.rememberGooseSnapshotKeyInputs
+
+import com.noop.data.GooseSnapshotKeyInputs
+import com.noop.data.GooseSnapshotKeys
+
+import com.noop.domain.ChartMarkStyle
+import com.noop.domain.ChartMarker
+
 import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import com.noop.core.CoreJournal
 import com.noop.core.runCatchingCancellable
+import com.noop.data.TrendsAndPhysiologyStore
+import com.noop.domain.GooseChartMath
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseChartSeries
 import com.noop.prefs.TemperatureUnit
+import com.noop.ui.presenter.TrendsPresenter
 import com.noop.prefs.UnitSystem
 import com.noop.ui.AppViewModel
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.designsystem.GooseChartSeries
-import com.noop.ui.designsystem.GooseCompoundColors
 import com.noop.ui.designsystem.GooseDateFormats
-import com.noop.ui.designsystem.GooseShapes
-import com.noop.ui.designsystem.GooseSpacing
 import com.noop.ui.designsystem.GooseStatCell
-import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
 import com.noop.ui.glossary.GooseGlossary
-import com.noop.ui.goose.ChartMarkStyle
-import com.noop.ui.goose.ChartMarker
-import com.noop.ui.goose.DayWindow
-import com.noop.ui.designsystem.DoseMarks
-import com.noop.ui.GooseSnapshotKeyInputs
-import com.noop.ui.GooseSnapshotKeys
-import com.noop.ui.goose.PositionedXTick
-import com.noop.ui.goose.attachDoseMarks
-import com.noop.ui.designsystem.chartWindowStats
-import com.noop.ui.loadSnapshot
-import com.noop.ui.rememberGooseSnapshot
-import com.noop.ui.rememberGooseSnapshotKeyInputs
-import com.noop.ui.logicalDayNow
+import com.noop.biohack.logicalDayNow
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.TextStyle
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
@@ -97,12 +83,23 @@ internal data class TrendsRowSummary(
     val latestDay: LocalDate?,
     val delta: Double?,
     val spark: List<Double?>,
+    /** [GooseMetricKey.dayNote] of the latest value. */
+    val note: String? = null,
+    /** [delta] could not be worked out: the days it leaves out could not be read. */
+    val comparisonNotLoaded: Boolean = false,
+    /** `goose.trends` answers this row and could not be read. The phone makes no row in its place. */
+    val notLoaded: Boolean = false,
 )
 
 internal val EMPTY_TRENDS_ROW = TrendsRowSummary(null, null, null, emptyList())
 
 /** Same window for the headline and the rows, so one metric shows one latest value and one delta everywhere. */
-internal fun trendsRowSummary(raw: List<Pair<LocalDate, Double>>, anchor: LocalDate, baseline: Double?): TrendsRowSummary {
+internal fun trendsRowSummary(
+    raw: List<Pair<LocalDate, Double>>,
+    anchor: LocalDate,
+    baseline: Double?,
+    openDays: Set<LocalDate> = emptySet(),
+): TrendsRowSummary {
     val window = raw
         .filter { !it.first.isAfter(anchor) && it.first.isAfter(anchor.minusDays(30)) && it.second.isFinite() }
         .sortedBy { it.first }
@@ -119,7 +116,8 @@ internal fun trendsRowSummary(raw: List<Pair<LocalDate, Double>>, anchor: LocalD
     return TrendsRowSummary(
         latest = latest.second,
         latestDay = latest.first,
-        delta = baseline?.let { latest.second - it },
+        // A day that is not over is not compared with whole days.
+        delta = baseline?.takeUnless { latest.first in openDays }?.let { latest.second - it },
         spark = spark,
     )
 }
@@ -145,14 +143,43 @@ internal suspend fun loadTrendsRowsSnapshot(
     coreRevision: Long,
     zone: ZoneId,
 ): TrendsRowsSnapshot = withContext(ioDispatcher) {
-    val byMetric = GooseMetricKey.trendsSwitcherMetrics.associateWith { m ->
-        runCatchingCancellable {
-            val raw = GooseMetricSeriesLoader.loadRawHistory(context, viewModel, m, anchor, coreRevision, zone)
-            trendsRowSummary(raw, anchor, GooseMetricSeriesLoader.sevenDayBaselineFor(m, raw, anchor))
+    val sampleActive = com.noop.ui.today.GooseSampleSandbox.isSampleActive(context)
+    val points = GooseMetricKey.trendsSwitcherMetrics.associateWith { m ->
+        runCatchingCancellable { GooseMetricSeriesLoader.loadDayPoints(context, viewModel, m, anchor, coreRevision, zone) }.getOrNull()
+    }
+    val raws = points.mapValues { (_, pts) -> pts?.map { LocalDate.parse(it.day) to it.value } }
+    // goose.trends owns the change of every row it covers. The phone works none out, except for sample data.
+    val swift = if (sampleActive) null else {
+        TrendsPresenter.loadTrendsSnapshot(
+            context,
+            raws.mapNotNull { (m, raw) -> raw?.let { m.name to it } }.toMap(),
+            anchor,
+            zone,
+        )
+    }
+    val byMetric = raws.mapValues { (m, raw) ->
+        if (raw == null) return@mapValues EMPTY_TRENDS_ROW
+        val summary = TrendsPresenter.rowSummary(swift, m.name)?.let {
+            TrendsRowSummary(it.latest, it.latestDay, it.delta, it.spark, comparisonNotLoaded = it.comparisonNotLoaded)
+        }
+        val coreOwns = !sampleActive && TrendsPresenter.coversMetric(m.name)
+        val openDays = points[m].orEmpty().filter { it.isOpen }.map { LocalDate.parse(it.day) }.toSet()
+        val row = summary ?: if (coreOwns) {
+            // With no answer at all the row says so; an answer without this metric has nothing for it.
+            EMPTY_TRENDS_ROW.copy(notLoaded = swift == null && raw.isNotEmpty())
+        } else runCatchingCancellable {
+            // Sleep debt, sleep consistency and daytime stress: the core leaves their change out, so there is none. Sample
+            // data has no core, and so no mean either.
+            trendsRowSummary(raw, anchor, null, openDays)
         }.getOrDefault(EMPTY_TRENDS_ROW)
+        row.copy(note = points[m].orEmpty().lastOrNull { it.day == row.latestDay?.toString() }?.let(m::dayNote))
+    }
+    if (sampleActive) {
+        return@withContext TrendsRowsSnapshot(anchor, byMetric, 18, sleepDebtText(-12.0))
     }
     val journal = runCatchingCancellable {
-        CoreJournal.day(anchor.minusDays(29).toString(), anchor.toString()).orEmpty().map { it.day }.distinct().size
+        TrendsAndPhysiologyStore.readJournalDays(context, anchor.minusDays(29).toString(), anchor.toString())
+            .map { it.day }.distinct().size
     }.getOrDefault(0)
     val debt = runCatchingCancellable { GooseMetricSeriesLoader.loadSleepDebtLedger(anchor) }
         .getOrNull()?.takeIf { it.balanceText.isNotBlank() }?.let { sleepDebtText(it.balanceMin) }
@@ -170,7 +197,7 @@ internal fun rememberTrendsRowsSnapshot(viewModel: AppViewModel, anchor: LocalDa
     val inputs = rememberGooseSnapshotKeyInputs(viewModel)
     val zone = ZoneId.of(inputs.zoneId)
     val cache = viewModel.gooseSnapshots
-    val key = trendsRowsSnapshotKey(inputs, anchor, com.noop.ui.logicalDayNow(zone))
+    val key = trendsRowsSnapshotKey(inputs, anchor, com.noop.biohack.logicalDayNow(zone))
     var snapshot by rememberGooseSnapshot<TrendsRowsSnapshot>(cache, key)
     LaunchedEffect(key) {
         snapshot = cache.loadSnapshot(key, approxBytes = TrendsRowsSnapshot::approxBytes) {
@@ -196,7 +223,7 @@ internal data class TrendsDoor(val title: String, val trailing: String?, val sub
 
 /** "Lowest", "Highest" and the usual range (the day's target for Strain) for the window the chart shows. */
 internal fun trendsFigureCells(metric: GooseMetricKey, series: GooseChartSeries, system: UnitSystem, temp: TemperatureUnit): List<GooseStatCell> {
-    val stats = series.windowStats ?: chartWindowStats(series.points) ?: return emptyList()
+    val stats = series.windowStats ?: GooseChartMath.windowStatsFromPoints(series.points) ?: return emptyList()
     val fmt = { v: Double -> metric.formatValue(v, system = system, temp = temp) }
     val band = series.baselineBand?.let { it.low to it.high } ?: series.perPointBands.lastOrNull { it != null }
     return listOfNotNull(
@@ -214,24 +241,6 @@ internal fun compactBand(low: String, high: String): String {
     else "$low–$high"
 }
 
-/** Week chart: weekday names under the bars; thins to every other day at large font scale while keeping Wed visible. */
-internal fun withWeekdayTicks(
-    series: GooseChartSeries,
-    range: GooseChartRange,
-    compactForLargeFont: Boolean = false,
-): GooseChartSeries {
-    if (range != GooseChartRange.D7 || series.points.size > 7) return series
-    val style = if (compactForLargeFont) TextStyle.NARROW else TextStyle.SHORT
-    val ticks = series.points.mapNotNull { p ->
-        p.day?.let { d -> PositionedXTick(p.xFraction, d.dayOfWeek.getDisplayName(style, Locale.getDefault())) }
-    }
-    if (ticks.isEmpty()) return series
-    return series.copy(
-        xTicks = ticks,
-        showBarValues = false,
-    )
-}
-
 /** "62–78 ms": the personal band the chart draws, from the last point that has one. */
 internal fun usualBandText(metric: GooseMetricKey, series: GooseChartSeries, system: UnitSystem, temp: TemperatureUnit): String? {
     val format = { v: Double -> metric.formatValue(v, system = system, temp = temp) }
@@ -244,15 +253,13 @@ internal fun usualBandText(metric: GooseMetricKey, series: GooseChartSeries, sys
 /** The shaded band is the person's usual range, except for Strain, where it is the day's target. */
 internal fun usualBandName(metric: GooseMetricKey): String = if (metric == GooseMetricKey.Strain) "Target" else "Usual"
 
-internal fun usualRangeText(metric: GooseMetricKey, series: GooseChartSeries, system: UnitSystem, temp: TemperatureUnit): String? =
-    usualBandText(metric, series, system, temp)?.let { "${usualBandName(metric)} $it" }
-
-/**
+/*
  * A row's reading. Sleep debt is the Sleep tab's balance in words; skin temperature is a deviation and says so
  * ("−0.9 °F vs usual"), so it never reads as a body temperature; the rest add their distance from the 7-day baseline.
  */
-internal fun trendsRowValueText(m: GooseMetricKey, s: TrendsRowSummary?, debtBalance: String?, system: UnitSystem, temp: TemperatureUnit): String {
+private fun trendsRowReading(m: GooseMetricKey, s: TrendsRowSummary?, debtBalance: String?, system: UnitSystem, temp: TemperatureUnit): String {
     if (m == GooseMetricKey.SleepDebt && debtBalance != null) return debtBalance
+    if (s?.notLoaded == true) return GooseMissing.NotLoaded.text
     val latest = s?.latest ?: run {
         val lastSpark = s?.spark?.filterNotNull()?.lastOrNull()
         return if (lastSpark != null) {
@@ -266,113 +273,24 @@ internal fun trendsRowValueText(m: GooseMetricKey, s: TrendsRowSummary?, debtBal
     val value = m.formatValue(latest, system = system, temp = temp)
     if (m == GooseMetricKey.SkinTemp && abs(latest) < 20.0) return "$value vs usual"
     val delta = m.formatDelta(s.delta, system, temp)
-    return if (delta == null || delta == value) value else "$value  $delta ${GooseBaselines.SEVEN_DAY_LABEL}"
-}
-
-/** Under the chart at rest, one plain-words line ("Recovery %, with HRV line · 14d avg 80 ms"). A one-series chart is not labelled. */
-internal fun trendsLegendText(metric: GooseMetricKey, series: GooseChartSeries, range: GooseChartRange? = null): String? {
-    val second = series.secondaryLabel ?: return null
-    val avg = series.restLegendText?.takeIf { it.startsWith("$second ") && it.endsWith(" avg") }
-        ?.removePrefix("$second ")?.removeSuffix(" avg")?.takeIf { it.isNotBlank() }
-    val primary = if (metric == GooseMetricKey.Charge) "${GooseGlossary.RECOVERY} %" else metric.shortLabel
-    val base = "$primary, with $second line"
-    return if (avg != null && range != null) "$base · ${range.label.lowercase(Locale.US)} avg $avg" else if (avg != null) "$base · avg $avg" else base
-}
-
-/** Attaches dose marks with a clean mark-lane label and keeps [baseLegend] single-line. */
-internal fun withCleanDoseMarks(series: GooseChartSeries, doseMarks: DoseMarks?, baseLegend: String?): GooseChartSeries {
-    val attached = attachDoseMarks(series, doseMarks)
-    val markers = if (attached.entryMarks.isNotEmpty() && attached.markers.isEmpty()) {
-        listOf(ChartMarker(fraction = attached.entryMarks.first().fraction, instantS = 0L, label = GooseGlossary.DOSES))
-    } else {
-        attached.markers
+    val reading = when {
+        s.comparisonNotLoaded -> "$value  ${GooseFormatter.comparisonNotLoaded(GooseBaselines.SEVEN_DAY_LABEL)}"
+        delta == null || delta == value -> value
+        else -> "$value  $delta ${GooseBaselines.SEVEN_DAY_LABEL}"
     }
-    return attached.copy(markers = markers, restLegendText = baseLegend)
+    return listOfNotNull(reading, s.note).joinToString(" \u00B7 ")
 }
 
-/** "26 Nov – 2 Dec": the window the chart covers, used under a one-series chart. */
-internal fun trendsSpanText(series: GooseChartSeries, dates: GooseDateFormats = GooseMetricSeriesLoader.tickDates): String? {
-    val w = series.canonicalDaily?.window?.takeIf { it.isValid } ?: return null
-    return dates.dateRange(w.start, w.endExclusive.minusDays(1))
-}
-
-/** "Nov '25": a month across a year boundary. */
-private fun shortMonthYear(d: LocalDate): String =
-    "${d.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())} '${"%02d".format(d.year % 100)}"
-
-/**
- * The date span beside the headline: the exact calendar bounds when zoomed into an older bucket
- * ("18 NOV – 24 NOV"), or the day count on the long "All" window ("900D WINDOW"). Null on an ordinary window.
- */
-internal fun formatTrendsWindowCaption(
-    range: GooseChartRange,
-    anchorDate: LocalDate,
-    window: DayWindow?,
-    isZoomed: Boolean,
-    dates: GooseDateFormats = GooseMetricSeriesLoader.tickDates,
-): String? {
-    val start: LocalDate
-    val end: LocalDate
-    if (window != null && window.isValid) {
-        start = window.start
-        end = window.endExclusive.minusDays(1)
-    } else if (range == GooseChartRange.ALL) {
-        return null
-    } else {
-        start = anchorDate.minusDays((range.days - 1L).coerceAtLeast(0L))
-        end = anchorDate
+/** A row's reading, and for the three rows that have no change from the week before, the core's reason. */
+internal fun trendsRowValueText(m: GooseMetricKey, s: TrendsRowSummary?, debtBalance: String?, system: UnitSystem, temp: TemperatureUnit): String {
+    val reading = trendsRowReading(m, s, debtBalance, system, temp)
+    val why = when (m) {
+        GooseMetricKey.SleepDebt -> GooseUncomparedMetric.SleepDebt
+        GooseMetricKey.Sri -> GooseUncomparedMetric.SleepConsistency
+        GooseMetricKey.Stress -> GooseUncomparedMetric.DaytimeStress
+        else -> null
     }
-
-    val spanDays = window?.dayCount ?: (java.time.temporal.ChronoUnit.DAYS.between(start, end).toInt() + 1)
-    if (range == GooseChartRange.ALL && !isZoomed && spanDays >= 180) {
-        return "${spanDays}D WINDOW"
-    }
-    if (!isZoomed && range != GooseChartRange.ALL) {
-        return null
-    }
-    val label = if (start.year == end.year) { d: LocalDate -> dates.dayMonth(d) } else { d: LocalDate -> shortMonthYear(d) }
-    return "${label(start).uppercase(Locale.getDefault())} – ${label(end).uppercase(Locale.getDefault())}"
-}
-
-/** Distinct `(displayName, color)` legend entries for dose marks drawn on a wearable time chart. */
-internal fun extractCompoundLegendEntries(
-    doseMarks: DoseMarks?,
-    tokens: com.noop.ui.designsystem.GooseTokens,
-): List<Pair<String, Color>> {
-    if (doseMarks == null || doseMarks.isEmpty) return emptyList()
-    val seen = LinkedHashSet<String>()
-    return doseMarks.dosesByDay.values.asSequence().flatten().mapNotNull { dose ->
-        val canonical = GooseGlossary.resolveCanonicalCompoundId(dose.compoundId) ?: dose.compoundId
-        if (seen.add(canonical)) {
-            GooseGlossary.formatCompoundName(dose.compoundId, dose.compoundName) to
-                GooseCompoundColors.forCompound(canonical, tokens)
-        } else null
-    }.toList()
-}
-
-/** Compact inline colour + compound-name legend shown below Trends and Metric History charts whenever dose dots appear. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun CompoundDoseLegend(
-    doseMarks: DoseMarks?,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = GooseTheme.tokens
-    val entries = remember(doseMarks, tokens) { extractCompoundLegendEntries(doseMarks, tokens) }
-    if (entries.isEmpty()) return
-    FlowRow(
-        modifier = modifier.fillMaxWidth().padding(top = GooseSpacing.S4),
-        horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S12),
-        verticalArrangement = Arrangement.spacedBy(GooseSpacing.S4),
-    ) {
-        entries.forEach { (name, color) ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4),
-            ) {
-                Box(Modifier.size(GooseSpacing.S8).background(color, GooseShapes.Subtle))
-                Text(name, style = GooseType.Caption.copy(color = tokens.contentSecondary))
-            }
-        }
-    }
+    // A row with no reading says that, and nothing about a change.
+    val hasReading = s?.latest != null || (m == GooseMetricKey.SleepDebt && debtBalance != null)
+    return if (why == null || !hasReading) reading else "$reading · ${GooseFormatter.noWeekChange(why)}"
 }

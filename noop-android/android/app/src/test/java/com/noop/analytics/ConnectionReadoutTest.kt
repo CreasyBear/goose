@@ -47,13 +47,6 @@ class ConnectionTraceTest {
         assertEquals("firmware layout=v30 UNMAPPED (no motion/HR decoded)", ConnectionTrace.firmwareLine(30, false))
     }
 
-    @Test fun noCursorLine() {
-        assertEquals(
-            "offload trim=0xFFFFFFFF noCursor (strap has no banked history to offload)",
-            ConnectionTrace.noCursorLine(),
-        )
-    }
-
     // #990: the -363 d drift that used to print "clockOk". Beyond the 48 h behind-tolerance the line
     // must carry a clock warning naming the day count. Twin of the Swift vector.
     @Test fun clockDriftLineFarBehindIsWarning() {

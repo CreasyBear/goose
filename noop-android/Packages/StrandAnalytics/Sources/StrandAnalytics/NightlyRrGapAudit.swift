@@ -2,16 +2,16 @@ import Foundation
 
 /// Within-night dropout telemetry. The caller supplies one night's beats, with one optional
 /// categorical label per beat. Transitions between different labels contribute only to overall.
-public enum NightlyRrGapAudit {
-    public struct Beat: Sendable {
-        public let timestampSec: Double
-        public let rrMs: Double
-        public let stratum: String?
+package enum NightlyRrGapAudit {
+    package struct Beat: Sendable {
+        package let timestampSec: Double
+        package let rrMs: Double
+        let stratum: String?
 
         /// Proven within-timestamp sequence number, when available.
-        public let ordinal: Int?
+        package let ordinal: Int?
 
-        public init(timestampSec: Double, rrMs: Double, stratum: String? = nil, ordinal: Int? = nil) {
+        package init(timestampSec: Double, rrMs: Double, stratum: String? = nil, ordinal: Int? = nil) {
             self.timestampSec = timestampSec
             self.rrMs = rrMs
             self.stratum = stratum
@@ -19,31 +19,31 @@ public enum NightlyRrGapAudit {
         }
     }
 
-    public struct Summary: Equatable, Sendable {
-        public let observedBeatCount: Int
-        public let estimatedMissingBeats: Int
-        public var expectedBeatCount: Int { observedBeatCount + estimatedMissingBeats }
-        public var missingFraction: Double? {
+    package struct Summary: Equatable, Sendable {
+        package let observedBeatCount: Int
+        package let estimatedMissingBeats: Int
+        package var expectedBeatCount: Int { observedBeatCount + estimatedMissingBeats }
+        package var missingFraction: Double? {
             expectedBeatCount > 0 ? Double(estimatedMissingBeats) / Double(expectedBeatCount) : nil
         }
-        public fileprivate(set) var mnarRiskFlag = false
-        public let exposureSec: Double
-        public let gapRunCount: Int
-        public let gapDurationSecTotal: Double
-        public let gapDurationSecMax: Double
-        public let gapDurationP50Sec: Double?
-        public let gapDurationP95Sec: Double?
+        package fileprivate(set) var mnarRiskFlag = false
+        package let exposureSec: Double
+        package let gapRunCount: Int
+        package let gapDurationSecTotal: Double
+        package let gapDurationSecMax: Double
+        package let gapDurationP50Sec: Double?
+        package let gapDurationP95Sec: Double?
     }
 
-    public struct Result: Equatable, Sendable {
+    package struct Result: Equatable, Sendable {
         /// Number of withheld adjacent-beat edges touching an unresolved timestamp group,
         /// including same-timestamp edges. All valid beat events still count as observed.
-        public let ambiguousEdgeCount: Int
-        public let overall: Summary
-        public let strata: [String: Summary]
+        package let ambiguousEdgeCount: Int
+        package let overall: Summary
+        package let strata: [String: Summary]
         /// At least two strata with >=300 s of within-label exposure, differing by >=10 percentage
         /// points in estimated missing fraction. A screening signal, not identification of MNAR.
-        public var mnarRiskFlag: Bool { overall.mnarRiskFlag }
+        package var mnarRiskFlag: Bool { overall.mnarRiskFlag }
     }
 
     private struct Bucket {
@@ -73,7 +73,7 @@ public enum NightlyRrGapAudit {
     /// sorted; only finite timestamps in the Int64 epoch-second domain and 300...2000 ms RR enter.
     /// Gap duration excludes the observed closing RR. Divide by the median RR of the two flanking
     /// beats and round down; cap imputation at 24 h per gap while preserving elapsed gap seconds.
-    public static func evaluate(_ beats: [Beat]) -> Result {
+    package static func evaluate(_ beats: [Beat]) -> Result {
         let valid = beats.filter {
             abs($0.timestampSec) < Double(Int64.max) && (300...2000).contains($0.rrMs)
         }.sorted {

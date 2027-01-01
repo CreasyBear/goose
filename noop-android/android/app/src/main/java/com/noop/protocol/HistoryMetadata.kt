@@ -22,6 +22,9 @@ internal object HistoryMetadata {
     fun isEnd(frame: ByteArray, family: DeviceFamily) =
         subtype(frame, family) == MetadataType.HISTORY_END.rawValue
 
+    fun isComplete(frame: ByteArray, family: DeviceFamily) =
+        subtype(frame, family) == MetadataType.HISTORY_COMPLETE.rawValue && Framing.verifyFrame(frame, family).ok
+
     /** Called only for a verified END. Type aliases, transport sequence and checksums are immaterial. */
     fun endBody(frame: ByteArray, family: DeviceFamily): String =
         frame.copyOfRange(typeIndex(family) + 2, Framing.payloadLimit(frame, family)).toHexLower()

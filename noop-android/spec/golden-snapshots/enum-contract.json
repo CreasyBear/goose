@@ -1,0 +1,176 @@
+{
+  "AdherenceDayState" : [
+    "COMPLETE",
+    "PARTIAL",
+    "MISSED",
+    "SKIPPED",
+    "CYCLE_OFF",
+    "CLEAN_WASHOUT",
+    "UNSCHEDULED_EXTRA",
+    "FUTURE_PLANNED",
+    "INACTIVE"
+  ],
+  "DoseUnit" : [
+    "MCG",
+    "MG",
+    "G",
+    "ML",
+    "IU"
+  ],
+  "EffectSignalTone" : [
+    "NEUTRAL_SILVER",
+    "FAVORABLE_EMERALD",
+    "UNFAVORABLE_AMBER"
+  ],
+  "Formulation" : [
+    "IMMEDIATE_RELEASE",
+    "EXTENDED_BIMODAL"
+  ],
+  "GooseCalibrationStage" : [
+    "DAY0_EMPTY",
+    "SEEDING",
+    "PROVISIONAL",
+    "REFINING",
+    "CALIBRATED",
+    "STALE"
+  ],
+  "GooseDataSourceKind" : [
+    "PRIMARY_STRAP",
+    "IMPORTED_HISTORY",
+    "HEALTH_CONNECT",
+    "MODEL_ESTIMATE",
+    "USER_EDITED"
+  ],
+  "GooseMetricAvailability" : [
+    "MEASURED",
+    "MISSING"
+  ],
+  "GooseMetricSourceKind" : [
+    "PRIMARY_STRAP",
+    "WHOOP_ARCHIVE",
+    "APPLE_HEALTH",
+    "HEALTH_CONNECT",
+    "CSV_IMPORT"
+  ],
+  "GooseMetricUnit" : [
+    "PERCENT",
+    "SCORE",
+    "MINUTES",
+    "MILLISECONDS",
+    "BEATS_PER_MINUTE",
+    "BREATHS_PER_MINUTE",
+    "DEGREES_CELSIUS"
+  ],
+  "GooseOverlapKind" : [
+    "GLP1_ORAL_ABSORPTION_TIMING",
+    "MULTIPLE_STIMULANTS_PRE_SLEEP",
+    "ETHANOL_CNS_ACTIVE_OVERLAP"
+  ],
+  "GooseTrendLane" : [
+    "RECOVERY",
+    "SLEEP",
+    "HRV",
+    "RESTING_HR",
+    "SPO2"
+  ],
+  "GooseTrendMetric" : [
+    "HRV",
+    "RESTING_HR",
+    "SLEEP",
+    "RECOVERY",
+    "STRAIN"
+  ],
+  "HrvMethod" : [
+    "RMSSD",
+    "SDNN"
+  ],
+  "InjectionSite" : [
+    "ABDOMEN_UL",
+    "ABDOMEN_UR",
+    "ABDOMEN_LR",
+    "ABDOMEN_LL",
+    "LEFT_DELT",
+    "RIGHT_DELT",
+    "LEFT_QUAD",
+    "RIGHT_QUAD",
+    "LEFT_GLUTE",
+    "RIGHT_GLUTE",
+    "VENTROGLUTE_L",
+    "VENTROGLUTE_R",
+    "SUBLINGUAL",
+    "ORAL"
+  ],
+  "MetricPolarity" : [
+    "HIGHER_IS_FAVORABLE",
+    "LOWER_IS_FAVORABLE"
+  ],
+  "PkPresetMode" : [
+    "VIAL_RECONSTITUTION",
+    "CAPSULE_TABLET",
+    "CLICK_PEN"
+  ],
+  "PondLandmarkId" : [
+    "MOON_SHRINE",
+    "ESPRESSO_SHACK",
+    "SAILING_PIER",
+    "COZY_CAMPFIRE",
+    "CEDAR_TRACK",
+    "LAB_GREENHOUSE"
+  ],
+  "PondSlotId" : [
+    "NORTH_RIDGE",
+    "NORTHEAST_TERRACE",
+    "WEST_BANK",
+    "EAST_CLEARING",
+    "SOUTHWEST_SPIT",
+    "SOUTH_PIER"
+  ],
+  "ProgramKind" : [
+    "STACK",
+    "TITRATION",
+    "CYCLE",
+    "NOF1_TRIAL"
+  ],
+  "Route" : [
+    "ORAL",
+    "SUBCUTANEOUS",
+    "BUCCAL",
+    "SUBLINGUAL",
+    "IV_BOLUS",
+    "INSUFFLATED",
+    "INHALED",
+    "INTRAMUSCULAR",
+    "RECTAL",
+    "TRANSDERMAL"
+  ],
+  "TodayMilestoneKind" : [
+    "NOW",
+    "BED",
+    "NADIR",
+    "WAKE"
+  ],
+  "TwinPropId" : [
+    "CAPTAINS_HAT",
+    "TACKING_DINGHY_MOUNT",
+    "SEA_SPRAY_AURA",
+    "CARBON_RUNNING_SHOES",
+    "TERRY_SWEATBAND",
+    "SPEED_LINES_AURA",
+    "PIXEL_ROAD_BICYCLE",
+    "TRI_AERO_HELMET",
+    "DRAFTING_TUCK_CAPE",
+    "TINY_KETTLEBELL",
+    "CHALK_CLAP_AURA",
+    "KNITTED_BAYER_BLANKET",
+    "CAMPFIRE_CHAIR",
+    "SLEEP_CAP",
+    "LAB_GOGGLES",
+    "MOKA_ESPRESSO_POT",
+    "MINING_HEADLAMP_0142",
+    "TINFOIL_NOOTROPIC_CROWN",
+    "COACH_PEEK_BUBBLE",
+    "SOURDOUGH_LOAF",
+    "OCCAMS_RAZOR_CREST",
+    "POLARIZED_YACHT_SHADES"
+  ]
+}

@@ -28,6 +28,10 @@ final class CoreEcgTests: XCTestCase {
         XCTAssertNil(json["analysis"] as? [String: Any], "a flat strip has no beats to measure")
 
         let after = await CoreEcg.run("ecg.delete", args: ["id": "r1"], store: store)
-        XCTAssertEqual(after, #"{"readings":[]}"#)
+        let left = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(after.utf8)) as? [String: Any])
+        XCTAssertEqual((left["readings"] as? [Any])?.count, 0)
+        XCTAssertEqual((left["undoId"] as? String)?.hasPrefix(UndoTap.prefix), true, "a delete can be undone")
+        let again = await CoreEcg.run("ecg.delete", args: ["id": "r1"], store: store)
+        XCTAssertEqual(again, #"{"readings":[]}"#)
     }
 }

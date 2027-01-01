@@ -53,6 +53,21 @@ fun rememberRequestScan(onGranted: () -> Unit): () -> Unit {
 }
 
 /**
+ * The permissions of a workout's route. Both together: Android 12 and later ignore a request for the precise location that
+ * does not also ask for the approximate one. The approximate one alone gives no route, because GPS needs the precise one.
+ */
+internal val routePermissions = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+/** Asks for the precise location when "Track route with GPS" is switched on, and says what the user answered. */
+@Composable
+fun rememberRequestLocation(onAnswer: (allowed: Boolean) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    fun allowed() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onAnswer(allowed()) }
+    return { if (allowed()) onAnswer(true) else launcher.launch(routePermissions) }
+}
+
+/**
  * The runtime permissions needed to BROADCAST as a BLE peripheral on this OS version. Android 12+
  * (API 31) needs BLUETOOTH_ADVERTISE (to advertise) plus BLUETOOTH_CONNECT (to run the GATT server);
  * API <= 30 used the install-time BLUETOOTH/BLUETOOTH_ADMIN perms, so there's nothing to request.

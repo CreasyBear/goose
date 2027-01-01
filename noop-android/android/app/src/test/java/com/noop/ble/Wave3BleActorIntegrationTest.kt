@@ -13,6 +13,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import com.noop.NoopApplication
+import com.noop.ProcessWriterAdmission
 import com.noop.ble.gatt.GattOps
 import com.noop.ble.gatt.GattQueue
 import com.noop.ble.offload.AckDisposition
@@ -23,6 +24,7 @@ import com.noop.protocol.Framing
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -249,7 +251,7 @@ class Wave3BleActorIntegrationTest {
 
             // Launch an IO receipt (adoptSourceIdentity) for gatt1 held behind an explicit barrier.
             val releaseIoReceipt = CompletableDeferred<Unit>()
-            val ioJob = client.adoptSourceIdentity(gatt1) {
+            val ioJob = client.assembly.adoptSourceIdentity(gatt1) {
                 releaseIoReceipt.await()
                 listOf(
                     PairedDeviceRow(
@@ -312,7 +314,7 @@ class Wave3BleActorIntegrationTest {
             assertSame("Replacement GATT handle must remain active", gatt2, BleTestAccess.getField<BluetoothGatt>(client, "gatt"))
             assertTrue("Replacement link must stay connected", client.state.value.connected)
             assertEquals("Stale callbacks must not append link transitions", ledgerOnGen2, client.linkLedger().size)
-            assertEquals("Stale HR notification must not mutate LiveState", null, client.state.value.heartRate)
+            assertEquals("Stale HR notification must not reach the live heart rate", null, client.keptHeart())
             assertEquals("Stale IO receipt must not overwrite active deviceId", "whoop-initial", BleTestAccess.getField<String>(client, "deviceId"))
             assertEquals("Stale IO receipt must not overwrite registryLinkOwner", null, client.assembly.projection.registryLinkOwner)
 
@@ -380,7 +382,10 @@ class Wave3BleActorIntegrationTest {
     @Test
     fun productionHandlerThreadPersistsAcrossRepeatedServiceCyclesAndDisposesCleanly() {
         val host = RuntimeEnvironment.getApplication()
-        val resources = java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
+        val resources = listOf(
+            "build/intermediates/processed_res/fullDebug/processFullDebugResources/out/resources-fullDebug.ap_",
+            "build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_",
+        ).map { java.io.File(it) }.firstOrNull { it.isFile } ?: java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
         if (resources.isFile) {
             android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
                 .invoke(host.assets, resources.absolutePath)
@@ -500,12 +505,24 @@ class Wave3BleActorIntegrationTest {
             Shadows.shadowOf(BluetoothAdapter.getDefaultAdapter()).setEnabled(true)
 
             val ops = RecordingOps()
+            // This isolated actor uses a plain Application, with no process writer of its own.
+            val admission = ProcessWriterAdmission()
             val client = WhoopBleClient(
                 app,
                 gattOpsFactory = { ops },
                 bleLooper = loop.looper,
+                writerAdmission = admission,
             )
             loop.idle()
+
+            runBlocking { admission.enterSampleMode(java.time.LocalDate.of(2026, 1, 1)) }
+            client.connect(WhoopModel.WHOOP5_MG)
+            client.scanForWhoops(WhoopModel.WHOOP5_MG)
+            loop.idle()
+            assertFalse(client.state.value.scanning)
+            assertFalse(client.assembly.probes.scanningForList)
+            assertTrue(client.assembly.link.scanCleanup.isEmpty())
+            runBlocking { admission.exitSampleMode() }
 
             // 1. connect() + scanForWhoops() + stopWhoopScan() + stopScan() called from Main must NOT mutate
             //    unsynchronized scanCleanup/heardStraps/scanning fields on Main.
@@ -516,6 +533,7 @@ class Wave3BleActorIntegrationTest {
 
             loop.idle()
             assertTrue("connect() starts scan on actor looper", client.state.value.scanning)
+            assertNotNull("actor installed the scan callback", client.assembly.link.activeScan)
 
             client.scanForWhoops(WhoopModel.WHOOP5_MG)
             loop.idleMain()
@@ -533,8 +551,8 @@ class Wave3BleActorIntegrationTest {
             // 2. Device-config & sharing gates (setEcgRawDataGate, setBroadcastHr) marshal to actor before mutating
             //    ecgGateReport / broadcastHrGateReport / writing GATT.
             attachReadyWhoop5Link(client, ops, address = "AA:BB:CC:DD:EE:78")
-            client.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
-            client.mgConfigSnapshotStore.recordBaseline(
+            client.assembly.commands.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
+            client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
                 client.assembly.mgGateDeviceId(),
                 listOf(
                     MgConfigSnapshotStore.Entry(
@@ -560,12 +578,16 @@ class Wave3BleActorIntegrationTest {
                 assertEquals("setEcgRawDataGate writes on actor", 1, ops.writtenPayloads.size)
                 assertSame(loop.looper, ops.writeLoopers[0])
 
-                // While ECG gate verification is in flight, setBroadcastHr called from Main must defer on actor (never mutate deferredSharingWish on Main).
+                // While ECG gate verification is in flight, setBroadcastHr called from Main must defer on actor (nothing is noted or sent on Main).
                 client.setBroadcastHr(true)
                 loop.idleMain()
-                assertEquals("applyStrapSharing must not mutate deferredSharingWish on Main", null, client.assembly.sharing.deferredSharingWish)
+                assertFalse("setBroadcastHr must not note the wish on Main", client.assembly.strapSetting(StrapSetting.BROADCAST).isOwed)
                 loop.idle()
-                assertEquals("applyStrapSharing records deferredSharingWish on actor", true, client.assembly.sharing.deferredSharingWish)
+                assertEquals(
+                    "setBroadcastHr keeps the wish on actor",
+                    StrapSettingState(wish = true), client.assembly.strapSetting(StrapSetting.BROADCAST),
+                )
+                assertEquals("and it waits for the ECG check", 1, ops.writtenPayloads.size)
             } finally {
                 NoopPrefs.setStrapSettingWritesEnabled(app, false)
                 exp.ecgRawData = false
@@ -636,8 +658,8 @@ class Wave3BleActorIntegrationTest {
             loop.idle()
 
             attachReadyWhoop5Link(client, ops, address = "AA:BB:CC:DD:EE:79")
-            client.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
-            client.mgConfigSnapshotStore.recordBaseline(
+            client.assembly.commands.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
+            client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
                 client.assembly.mgGateDeviceId(),
                 listOf(
                     MgConfigSnapshotStore.Entry(
@@ -655,7 +677,7 @@ class Wave3BleActorIntegrationTest {
                 // from Main: M1 fix must refuse it fail-closed without mutating queuedRenameArmToken or issuing a write.
                 loop.handler.post { client.assembly.probes.advertisingNameWriteArmed = true }
                 loop.idle()
-                val armedGateBefore = client.currentWriteArmingGate()
+                val armedGateBefore = client.assembly.currentWriteArmingGate()
                 assertTrue(armedGateBefore is WriteArmingGate.Armed)
 
                 val payload = byteArrayOf(0, 0) + "OffActor".toByteArray() + byteArrayOf(0)
@@ -671,7 +693,7 @@ class Wave3BleActorIntegrationTest {
                 client.renameStrap("GooseBand")
                 loop.idleMain()
                 assertEquals("renameStrap() must not arm or write on Main", 0, ops.writtenPayloads.size)
-                assertEquals(WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+                assertEquals(WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
 
                 loop.idle()
                 assertEquals("renameStrap() must claim arm and write on actor looper", 1, ops.writtenPayloads.size)

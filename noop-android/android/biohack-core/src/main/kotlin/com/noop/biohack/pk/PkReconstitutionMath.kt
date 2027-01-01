@@ -1,5 +1,7 @@
 package com.noop.biohack.pk
 
+import com.noop.biohack.format.GooseDraw
+import com.noop.biohack.format.GooseFormatter
 import java.util.Locale
 import kotlin.math.floor
 
@@ -37,14 +39,15 @@ data class VialReconstitutionResult(
     val wholeDosesPerVial: Int,
     val mgPerTenU100Units: Double,
 ) {
-    fun formatConcentration(): String =
-        "${PkReconstitutionMath.formatNumber(concentrationMgPerMl, maxDecimals = 2)} mg/mL"
+    /** The one owner of what a draw reads (`GooseFormatter.draw`): every digit, and `rounded` where one is dropped. */
+    private val drawn: GooseDraw
+        get() = GooseFormatter.draw(units = u100SyringeUnits, milliliters = drawMl, vial = "vial", strength = concentrationMgPerMl)
 
-    fun formatDrawMl(): String =
-        "${String.format(Locale.US, "%.2f", drawMl)} mL"
+    fun formatConcentration(): String = GooseFormatter.vialMeasure(concentrationMgPerMl, "mg/mL").text
 
-    fun formatU100Units(): String =
-        "${PkReconstitutionMath.formatNumber(u100SyringeUnits, maxDecimals = 1)} units"
+    fun formatDrawMl(): String = GooseFormatter.amount(drawMl, DoseUnit.ML).text
+
+    fun formatU100Units(): String = drawn.value.text
 
     fun formatDosesPerVial(): String =
         "${PkReconstitutionMath.formatNumber(dosesPerVial, maxDecimals = 1)} doses / vial"
@@ -73,8 +76,9 @@ data class UnitPresetConversionResult(
         }
     }
 
+    /** The total of a preset is a stored amount: every digit of it (`GooseFormatter.amount`). */
     fun formatCompact(preferredUnit: DoseUnit = DoseUnit.MG): String =
-        toCanonicalQuantity(preferredUnit).formatCompact()
+        toCanonicalQuantity(preferredUnit).let { GooseFormatter.amount(it.amount, it.unit).text }
 }
 
 /**

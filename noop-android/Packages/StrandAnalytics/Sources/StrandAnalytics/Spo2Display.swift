@@ -20,12 +20,12 @@ import Foundation
 // So the order is by RECENCY first and strength second: today's measurement, else today's estimate,
 // else the old measurement. The estimate only ever displaces a reading from an EARLIER day, never
 // one from the day being shown, and it never loses its label on the way.
-public enum Spo2Display {
+enum Spo2Display {
 
     /// What the shown number is, so a surface can caption it. The distinction between the two
     /// measured cases is not cosmetic: one is the day on screen, the other is a carry that the
     /// surface stamps with its own date.
-    public enum Provenance: Equatable, Sendable {
+    enum Provenance: Equatable, Sendable {
         /// A calibrated reading for the day being shown.
         case measured
         /// A calibrated reading carried from an earlier day.
@@ -35,11 +35,11 @@ public enum Spo2Display {
         case candidate
     }
 
-    public struct Resolved: Equatable, Sendable {
-        public let percent: Double
-        public let provenance: Provenance
+    struct Resolved: Equatable, Sendable {
+        let percent: Double
+        let provenance: Provenance
 
-        public init(percent: Double, provenance: Provenance) {
+        init(percent: Double, provenance: Provenance) {
             self.percent = percent
             self.provenance = provenance
         }
@@ -51,7 +51,7 @@ public enum Spo2Display {
     ///   - candidateEnabled: the experimental toggle. Off means the candidate does not exist as far
     ///     as this decision is concerned — not that it loses a tie.
     ///   - carriedPct: the freshest calibrated reading from an EARLIER day.
-    public static func resolve(todayPct: Double?,
+    static func resolve(todayPct: Double?,
                                candidatePct: Double?,
                                candidateEnabled: Bool,
                                carriedPct: Double?) -> Resolved? {

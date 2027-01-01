@@ -1,4 +1,5 @@
 import Foundation
+import enum StrandAnalytics.MeanStretch
 import WhoopStore
 
 /// Where the plan's weight is heading, as a band rather than a line (decision 2026-11-09).
@@ -81,46 +82,86 @@ public enum DietAdjust {
         /// The trend's change a week (negative is losing), when it could be measured.
         public var trendKgPerWeek: Double?
         public var plannedKgPerWeek: Double
+        /// What a kilogram stood for in `changeKcal`: the wearer's own figure, or the general one. Both nil when it was not asked.
+        public var kcalPerKg: Double?
+        public var kcalPerKgBasis: KcalPerKgBasis?
+        /// The measured days of the last 30 (`CoreEnergyPlan`), when the caller says them, and how many the own figure needs.
+        public var measuredDays: Int?
+        public var neededDays = MeanStretch(days: CoreEnergyPlan.windowDays).daysNeeded
+        /// The weigh-ins of the last week and those before it, and how many of each the step needs. nil when it was held before
+        /// they were counted.
+        public var weighInsLastWeek: Int?
+        public var weighInsBefore: Int?
+        public var weighInsLastWeekNeeded = MeanStretch.weeklyStepLastWeek.daysNeeded
+        public var weighInsBeforeNeeded = MeanStretch.readingsByHand
+    }
+
+    public enum KcalPerKgBasis: String, Sendable, Codable {
+        /// From what the wearer ate, burned and weighed (`EnergyPlanning.observedKcalPerKg`).
+        case observed
+        /// `DietTargets.defaultKcalPerKg`: too few measured days, or a weight that hardly moved.
+        case general
     }
 
     public static let maxChangeKcal: Double = 150
     /// Recomposition's weekly step when the weight trend leaves its band.
     public static let recompStepKcal: Double = 100
 
-    /// `weighIns` are (day, kg) of the last 21 days; `loggedDays` counts days with a food log in the last 7.
+    /// `weighIns` are (day, kg) of the last 21 days; `loggedDays` counts days with a food log in the last 7. `kcalPerKg` is the
+    /// wearer's own figure, nil without one, and `measuredDays` the days it rests on or those there are so far.
     public static func weekly(plan: DietPlan, result: DietTargets.Result, weighIns: [(day: String, kg: Double)],
-                              loggedDays: Int, today: String, kcalPerKg: Double = DietTargets.defaultKcalPerKg,
+                              loggedDays: Int, today: String, kcalPerKg: Double? = nil, measuredDays: Int? = nil,
                               phase: DietProgram.Phase = .main) -> Outcome {
         let planned = result.paceKgPerWeek
-        func hold(_ h: Hold, trend: Double? = nil) -> Outcome {
-            Outcome(changeKcal: 0, hold: h, trendKgPerWeek: trend, plannedKgPerWeek: planned)
+        var weighed: (lastWeek: Int, before: Int)?
+        func answer(_ changeKcal: Double, hold: Hold?, trend: Double?, planned: Double) -> Outcome {
+            var outcome = Outcome(changeKcal: changeKcal, hold: hold, trendKgPerWeek: trend, plannedKgPerWeek: planned)
+            outcome.weighInsLastWeek = weighed?.lastWeek
+            outcome.weighInsBefore = weighed?.before
+            return outcome
         }
+        func hold(_ h: Hold, trend: Double? = nil) -> Outcome { answer(0, hold: h, trend: trend, planned: planned) }
         guard plan.steering != .manual else { return hold(.manualSteering) }
         // A break week eats the burn on purpose; judging its trend against the deficit would cut calories wrongly.
         guard phase != .dietBreak else { return hold(.dietBreak) }
         guard let todayDate = HostTimeZone.noon(forDayKey: today), let start = HostTimeZone.noon(forDayKey: plan.startDay),
               todayDate.timeIntervalSince(start) >= 14 * 86_400 else { return hold(.tooEarly) }
-        if let last = plan.lastAdjustedDay.flatMap { HostTimeZone.noon(forDayKey: $0) }, todayDate.timeIntervalSince(last) < 7 * 86_400 {
+        if let last = plan.lastAdjustedDay.flatMap({ HostTimeZone.noon(forDayKey: $0) }), todayDate.timeIntervalSince(last) < 7 * 86_400 {
             return hold(.notAWeekYet)
         }
         guard loggedDays >= 5 else { return hold(.fewLoggedDays) }
         let lastWeek = weighIns.filter { w in
             HostTimeZone.noon(forDayKey: w.day).map { todayDate.timeIntervalSince($0) < 7 * 86_400 } ?? false
-        }
-        guard lastWeek.count >= 3, weighIns.count >= 5, let trend = slopePerWeek(weighIns) else { return hold(.fewWeighIns) }
+        }.count
+        let before = weighIns.count - lastWeek
+        weighed = (lastWeek, before)
+        guard weighIns.count >= MeanStretch.weeklyStep.daysNeeded, lastWeek >= MeanStretch.weeklyStepLastWeek.daysNeeded,
+              before >= MeanStretch.readingsByHand, let trend = slopePerWeek(weighIns) else { return hold(.fewWeighIns) }
         // Recomposition and holding (also after the goal is reached) keep the weight in a band (0 ± 0.25 % a week)
         // and step 100 kcal when the trend leaves it.
         if result.goal == .recomp || result.goal == .maintain || phase == .holding || phase == .transition {
             let band = (weighIns.last?.kg ?? 0) * 0.0025
             guard abs(trend) > band else { return hold(.onPlan, trend: trend) }
-            return Outcome(changeKcal: trend < 0 ? recompStepKcal : -recompStepKcal, hold: nil, trendKgPerWeek: trend,
-                           plannedKgPerWeek: 0)
+            return answer(trend < 0 ? recompStepKcal : -recompStepKcal, hold: nil, trend: trend, planned: 0)
         }
         // Positive gap: the body moves less (or the wrong way) than planned in the plan's own direction.
         let gap = trend - planned
-        let change = (-gap * kcalPerKg / 7).clamped(-maxChangeKcal, maxChangeKcal)
-        guard abs(change) >= 25 else { return hold(.onPlan, trend: trend) }
-        return Outcome(changeKcal: (change / 5).rounded() * 5, hold: nil, trendKgPerWeek: trend, plannedKgPerWeek: planned)
+        let perKg = kcalPerKg ?? DietTargets.defaultKcalPerKg
+        let change = (-gap * perKg / 7).clamped(-maxChangeKcal, maxChangeKcal)
+        var outcome = abs(change) >= 25
+            ? answer((change / 5).rounded() * 5, hold: nil, trend: trend, planned: planned)
+            : hold(.onPlan, trend: trend)
+        outcome.kcalPerKg = perKg
+        outcome.kcalPerKgBasis = kcalPerKg == nil ? .general : .observed
+        outcome.measuredDays = measuredDays
+        return outcome
+    }
+
+    /// The slope for an answer that says how the weight moves: nil with fewer than two weigh-ins (`MeanStretch.readingsByHand`)
+    /// before `middle`, or from that day on.
+    public static func slopePerWeek(_ points: [(day: String, kg: Double)], halves middle: String) -> Double? {
+        let later = points.filter { $0.day >= middle }.count
+        return min(later, points.count - later) >= MeanStretch.readingsByHand ? slopePerWeek(points) : nil
     }
 
     /// Least-squares slope of the weigh-ins, in kilograms a week: the trend, never one reading.

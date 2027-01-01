@@ -219,7 +219,7 @@ class GoosePondWindowTest {
                             emptyList(), mono, { mono = !mono },
                             onNavigatePortal = { portal ->
                                 dispatchPondPortalNavigation(portal, { open = false },
-                                    { directPortals += QuipPortal.RECOVERY_DETAIL }, {}, {})
+                                    { directPortals += QuipPortal.RECOVERY_DETAIL }, {})
                             },
                             onDismiss = { open = false },
                         )

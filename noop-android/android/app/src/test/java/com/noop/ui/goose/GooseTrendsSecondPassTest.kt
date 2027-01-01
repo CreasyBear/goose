@@ -1,5 +1,13 @@
 package com.noop.ui.goose
 
+import com.noop.domain.ChartBand
+import com.noop.domain.ChartMarkStyle
+import com.noop.domain.ChartPoint
+import com.noop.domain.DatasetKey
+import com.noop.domain.GooseChartColorRole
+import com.noop.domain.GooseChartSeries
+import com.noop.ui.designsystem.GooseStatCell
+
 
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.trends.GooseMetricSeriesLoader
@@ -8,12 +16,10 @@ import com.noop.prefs.UnitSystem
 import com.noop.ui.trends.TrendsRowSummary
 import com.noop.ui.trends.compactBand
 import com.noop.ui.trends.trendsFigureCells
-import com.noop.ui.trends.trendsLegendText
 import com.noop.ui.trends.trendsRowSummary
 import com.noop.ui.trends.trendsRowValueText
 import com.noop.ui.trends.sleepDebtText
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.LocalDate
 
@@ -56,9 +62,12 @@ class GooseTrendsSecondPassTest {
     @Test
     fun sleepDebtRowQuotesTheSleepTabBalance() {
         val s = TrendsRowSummary(latest = -57.0, latestDay = day, delta = 5.0, spark = emptyList())
-        assertEquals("48m debt", sleepDebtText(-48.0))
+        assertEquals("48 min debt", sleepDebtText(-48.0))
         assertEquals("On target", sleepDebtText(12.0))
-        assertEquals("48m debt", trendsRowValueText(GooseMetricKey.SleepDebt, s, "48m debt", UnitSystem.METRIC, TemperatureUnit.CELSIUS))
+        assertEquals(
+            "48 min debt · No weekly change. Each day adds up the nights before it, so two weeks would share nights",
+            trendsRowValueText(GooseMetricKey.SleepDebt, s, "48 min debt", UnitSystem.METRIC, TemperatureUnit.CELSIUS),
+        )
     }
 
     @Test
@@ -77,24 +86,5 @@ class GooseTrendsSecondPassTest {
         assertEquals(emptyList<GooseStatCell>(), trendsFigureCells(GooseMetricKey.Charge, series(emptyList()), UnitSystem.METRIC, TemperatureUnit.CELSIUS))
         assertEquals("62–78 ms", compactBand("62 ms", "78 ms"))
         assertEquals("6h 27m–7h 12m", compactBand("6h 27m", "7h 12m"))
-    }
-
-    @Test
-    fun legendNamesTheSecondSeriesOnlyWhenThereIsOne() {
-        assertEquals("Recovery %, with HRV line", trendsLegendText(GooseMetricKey.Charge, series(listOf(40.0), secondary = "HRV")))
-        assertEquals(
-            "Recovery %, with HRV line · 14d avg 80 ms",
-            trendsLegendText(GooseMetricKey.Charge, series(listOf(40.0), secondary = "HRV").copy(restLegendText = "HRV 80 ms avg"), GooseChartRange.D14),
-        )
-        assertNull(trendsLegendText(GooseMetricKey.Charge, series(listOf(40.0))))
-    }
-
-    @Test
-    fun aMetricWithoutACoreSeriesGetsTheSameSevenDayDeltaOnTrendsAndTheHistoryPage() = kotlinx.coroutines.runBlocking {
-        val raw = (0..8).map { day.minusDays((8 - it).toLong()) to (100.0 + it) }
-        val base = GooseMetricSeriesLoader.sevenDayBaselineFor(GooseMetricKey.CaloriesBurned, raw, day)
-        // Prior 7 days of 101..107, the shown day (108) left out.
-        assertEquals(104.0, base!!, 1e-9)
-        assertEquals(4.0, trendsRowSummary(raw, day, base).delta!!, 1e-9)
     }
 }

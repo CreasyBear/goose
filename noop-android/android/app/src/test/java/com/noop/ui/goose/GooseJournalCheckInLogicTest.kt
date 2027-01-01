@@ -1,40 +1,72 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.JournalImpactItemUi
-import com.noop.ui.JournalImpactUiReducer
-import com.noop.ui.displayName
-import com.noop.ui.biohack.*
 import android.app.Application
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.noop.biohack.CaffeineDoseProposal
 import com.noop.biohack.JournalProposal
-import com.noop.biohack.JournalProposalOrigin
 import com.noop.biohack.JournalSentenceParser
 import com.noop.biohack.MealTimingClass
 import com.noop.biohack.MealTimingProposal
+import com.noop.biohack.format.GooseStrapState
+import com.noop.data.BackupSettingsBridge
+import com.noop.data.EditableJournalProposal
+import com.noop.data.GooseBackupPrefsCodec
+import com.noop.data.JournalAnswer
 import com.noop.data.JournalEntry
+import com.noop.data.JournalImpactOutcomeFilter
+import com.noop.data.ReducedBehaviourImpact
+import com.noop.data.buildJournalCatalogAliasIndex
+import com.noop.data.countLoggedBehaviorsExcludingDailyNote
+import com.noop.data.extractDailyNoteText
+import com.noop.data.filterStructuredJournalCatalog
+import com.noop.data.formatImpactDeltaWithUnit
+import com.noop.data.isImpactPositiveFavorable
+import com.noop.data.mapJournalAnswersById
+import com.noop.data.partitionJournalImpactTiers
+import com.noop.data.resolveConfirmedCheckInPayload
+import com.noop.data.toParserDescriptor
+import com.noop.domain.JournalKind
 import com.noop.prefs.NoopPrefs
 import com.noop.ui.DAILY_NOTE_CANONICAL
 import com.noop.ui.JOURNAL_DEVICE_ID
-import com.noop.ui.JournalAnswer
 import com.noop.ui.JournalCatalogItem
-import com.noop.ui.JournalKind
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.device.GooseMoreActions
+import com.noop.ui.device.GooseMorePage
+import com.noop.ui.device.MoreReads
+import com.noop.ui.device.MoreSettings
 import com.noop.ui.normJournalKey
+import com.noop.ui.today.TodayAnswer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import com.noop.ui.today.buildJournalCatalogAliasIndex
-import com.noop.ui.today.mapJournalAnswersById
+import org.robolectric.annotation.GraphicsMode
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GooseJournalCheckInLogicTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
+
+    @get:Rule val compose = createComposeRule()
 
     private fun ranked(
         canonical: String,
@@ -43,7 +75,7 @@ class GooseJournalCheckInLogicTest {
         delta: Double,
         excludesZero: Boolean,
         fdrSignificant: Boolean,
-    ): JournalImpactItemUi.ImpactRanked = JournalImpactItemUi.ImpactRanked(
+    ): ReducedBehaviourImpact.Ranked = ReducedBehaviourImpact.Ranked(
         canonical = canonical,
         displayName = displayName,
         outcome = outcome,
@@ -55,7 +87,7 @@ class GooseJournalCheckInLogicTest {
         nYes = 18,
         nNo = 24,
         lagLabel = "next morning",
-        isPositiveForOutcome = JournalImpactUiReducer.isPositiveFavorable(outcome, delta),
+        isPositiveForOutcome = isImpactPositiveFavorable(outcome, delta),
     )
 
     private fun building(
@@ -63,7 +95,7 @@ class GooseJournalCheckInLogicTest {
         displayName: String,
         outcome: String,
         minGroupCount: Int,
-    ): JournalImpactItemUi.ImpactBuilding = JournalImpactItemUi.ImpactBuilding(
+    ): ReducedBehaviourImpact.Building = ReducedBehaviourImpact.Building(
         canonical = canonical,
         displayName = displayName,
         outcome = outcome,
@@ -126,13 +158,6 @@ class GooseJournalCheckInLogicTest {
     }
 
     @Test
-    fun formatBehaviorPillLabelTrimsTrailingQuestionMarksAndUsesMiddleDot() {
-        assertEquals("Any alcohol · NO", formatJournalBehaviorPillLabel("Any alcohol?", "NO"))
-        assertEquals("Caffeine after 4pm · YES", formatJournalBehaviorPillLabel("Caffeine after 4pm? ", "YES"))
-        assertEquals("Magnesium · 400 mg", formatJournalBehaviorPillLabel("Magnesium", "400 mg"))
-    }
-
-    @Test
     fun formatImpactDeltaWithUnitEmitsExactOutcomeUnits() {
         assertEquals("+6.4 ms", formatImpactDeltaWithUnit("HRV (ms)", 6.4))
         assertEquals("-2.1 bpm", formatImpactDeltaWithUnit("Resting HR", -2.1))
@@ -166,40 +191,80 @@ class GooseJournalCheckInLogicTest {
         assertNull(extractDailyNoteText(listOf(JournalEntry(JOURNAL_DEVICE_ID, "2026-11-28", DAILY_NOTE_CANONICAL, true, notes = "   "))))
     }
 
-    @Test
-    fun mergeRefinedProposalsTagsCoachOriginAndPreservesExistingLocalRows() {
-        val localMag = EditableJournalProposal(
-            proposal = JournalProposal(
-                canonical = "Did you take magnesium?",
-                displayName = "Magnesium",
-                answeredYes = true,
-                sourceClause = "took magnesium",
-                origin = JournalProposalOrigin.LOCAL,
-            ),
-            answeredYes = true,
-        )
-        val coachSauna = JournalProposal(
-            canonical = "Did you use a sauna?",
-            displayName = "Sauna",
-            answeredYes = true,
-            sourceClause = "heat session",
-            origin = JournalProposalOrigin.LOCAL,
-        )
-        val merged = mergeRefinedProposals(listOf(localMag), listOf(coachSauna))
-        assertEquals(2, merged.size)
-        assertEquals(JournalProposalOrigin.LOCAL, merged[0].proposal.origin)
-        assertEquals(JournalProposalOrigin.COACH, merged[1].proposal.origin)
-        assertEquals("Did you use a sauna?", merged[1].proposal.canonical)
-    }
-
     /** R5-07 (H5): the N-of-1 Lab needs no gate; More always opens it, and the old key only rides in backups. */
     @Test
     fun theLabIsUngatedAndTheRetiredKeyOnlyRestores() {
-        val main = listOf("src/main/java/com/noop", "app/src/main/java/com/noop").map { java.io.File(it) }.first { it.isDirectory }
-        val sources = main.walkTopDown().filter { it.extension == "kt" }.associate { it.relativeTo(main).path to it.readText() }
-        assertEquals(setOf("prefs/NoopPrefs.kt", "data/BackupSettings.kt"), sources.filterValues { "KEY_STRUCTURED_EXPERIMENTS" in it }.keys)
-        assertTrue(sources.getValue("ui/device/SettingsProfile.kt").contains("Triple(\"N-of-1 Lab\", labSubtitle(live.trial), onOpenLab)"))
-        assertFalse(sources.getValue("ui/device/DiagnosticsSystem.kt").contains("Structured experiments"))
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefs = NoopPrefs.of(ctx)
+        prefs.edit().clear().commit()
+        try {
+            // Arm 1: freshly reset scratch preferences have no KEY_STRUCTURED_EXPERIMENTS value, yet Lab ("Trials") is reachable from More.
+            assertFalse(prefs.contains(NoopPrefs.KEY_STRUCTURED_EXPERIMENTS))
+            var labOpenedCount = 0
+            val actions = GooseMoreActions(
+                onOpenDataSources = {},
+                onOpenStrapHub = {},
+                onOpenSleepPlanner = {},
+                onOpenWristAlerts = {},
+                onOpenLocalBackup = {},
+                onOpenProfile = {},
+                onOpenHealthMonitor = {},
+                onOpenBloodworkVault = {},
+                onOpenLab = { labOpenedCount++ },
+                onOpenHealthspan = {},
+                onOpenSettings = {},
+                onOpenAbout = {},
+            )
+            compose.setContent {
+                GooseTheme {
+                    GooseMorePage(
+                        strap = GooseStrapState.NonePaired,
+                        synced = null,
+                        reads = MoreReads(trials = TodayAnswer.Known(MoreReads.Trials(running = 1, startingLater = 0))),
+                        settings = MoreSettings(),
+                        version = "0.3.0",
+                        today = LocalDate.of(2026, 11, 28),
+                        isSample = false,
+                        actions = actions,
+                        openStrap = {},
+                    )
+                }
+            }
+            compose.waitForIdle()
+            compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("more.trials"))
+            compose.onNodeWithTag("more.trials").assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            assertEquals("Trials row on More must open Lab without any preference gate", 1, labOpenedCount)
+            assertEquals(
+                "No shipping 'Structured experiments' toggle may appear on More",
+                0,
+                compose.onAllNodesWithText("Structured experiments").fetchSemanticsNodes().size,
+            )
+
+            // Arm 2: legacy backup sidecar containing retired KEY_STRUCTURED_EXPERIMENTS=false restores cleanly without gating Lab.
+            val legacySidecarJson = requireNotNull(
+                GooseBackupPrefsCodec.encode(mapOf(NoopPrefs.KEY_STRUCTURED_EXPERIMENTS to false)),
+            )
+            BackupSettingsBridge.applyGoosePrefs(ctx, legacySidecarJson)
+            assertTrue(prefs.contains(NoopPrefs.KEY_STRUCTURED_EXPERIMENTS))
+            assertFalse(prefs.getBoolean(NoopPrefs.KEY_STRUCTURED_EXPERIMENTS, true))
+            val roundTripped = requireNotNull(BackupSettingsBridge.goosePrefsSnapshotJson(ctx))
+            assertEquals(false, GooseBackupPrefsCodec.decode(roundTripped)[NoopPrefs.KEY_STRUCTURED_EXPERIMENTS])
+
+            compose.onNodeWithTag("more.trials").performClick()
+            compose.waitForIdle()
+            assertEquals("Restoring retired KEY_STRUCTURED_EXPERIMENTS=false must never block Lab access", 2, labOpenedCount)
+
+            // Negative control: active diagnostic preference toggles independently of the retired key and reflects observable state changes.
+            assertFalse(NoopPrefs.conciergeComposerEnabled(ctx))
+            NoopPrefs.setConciergeComposerEnabled(ctx, true)
+            assertTrue(NoopPrefs.conciergeComposerEnabled(ctx))
+            assertFalse("Active diagnostic toggle must not mutate retired key", prefs.getBoolean(NoopPrefs.KEY_STRUCTURED_EXPERIMENTS, true))
+            NoopPrefs.setConciergeComposerEnabled(ctx, false)
+            assertFalse(NoopPrefs.conciergeComposerEnabled(ctx))
+        } finally {
+            prefs.edit().clear().commit()
+        }
     }
 
     @Test
@@ -358,7 +423,7 @@ class GooseJournalCheckInLogicTest {
     }
 
     @Test
-    fun coreJournalDistinctQuestionsQueriesDistinctSqlWithBoundedFallbackWindow() = kotlinx.coroutines.runBlocking {
+    fun coreJournalDistinctQuestionsReadsDistinctQuestionsWithBoundedFallbackWindow() = kotlinx.coroutines.runBlocking {
         assertEquals(90L, com.noop.core.CoreJournal.CATALOG_FALLBACK_WINDOW_DAYS)
 
         // Empty sources short-circuit without hitting SQLite.
@@ -367,23 +432,21 @@ class GooseJournalCheckInLogicTest {
         // Unavailable core returns null cleanly so callers fall back to the bounded 90-day window.
         assertNull(com.noop.core.CoreJournal.distinctQuestions(listOf("my-whoop"), coreAvailable = false))
 
-        var capturedSql: String? = null
-        var capturedParams: Map<String, Any?>? = null
+        val calls = mutableListOf<List<String>>()
         val questions = com.noop.core.CoreJournal.distinctQuestions(
             deviceIds = listOf("whoop-1", "my-whoop", "whoop-1", " "),
-            queryRunner = { sql, params ->
-                capturedSql = sql
-                capturedParams = params
-                listOf("Did you take magnesium?", " ", "Did you take magnesium?", "Any alcohol?")
+            reads = com.noop.core.JournalReads { request ->
+                calls += request.devices.map { it.value }
+                val answers = listOf("Did you take magnesium?", " ", "Did you take magnesium?", "Any alcohol?")
+                com.noop.core.Result.Ok(com.noop.core.DistinctQuestionsReply(answers.map { com.noop.core.JournalQuestion(it) }))
             },
             coreAvailable = true,
         )
-        assertTrue(
-            "Expected SELECT DISTINCT question query, got $capturedSql",
-            capturedSql?.contains("SELECT DISTINCT question FROM journal WHERE deviceId IN (:ids)") == true,
-        )
-        assertEquals(listOf("whoop-1", "my-whoop"), capturedParams?.get("ids"))
-        assertEquals(listOf("Did you take magnesium?", "Any alcohol?"), questions)
+        assertEquals(listOf(listOf("whoop-1", "my-whoop")), calls)
+        assertEquals(listOf("Any alcohol?", "Did you take magnesium?"), questions)
+        assertNull(com.noop.core.CoreJournal.distinctQuestions(
+            listOf("whoop-1"), com.noop.core.JournalReads { com.noop.core.Result.Err(com.noop.core.CoreStoreError.Stale) }, true,
+        ))
     }
 
     @Test
@@ -420,14 +483,4 @@ class GooseJournalCheckInLogicTest {
         assertFalse(mapped.containsKey(normJournalKey("Daily note")))
     }
 
-    @Test fun checkInDoseSavedTwiceUpdatesAndSkipsARemovedDose() {
-        val store = com.noop.biohack.InMemoryBiohackStore()
-        val dose = com.noop.biohack.DoseEvent("journal_caf_d_1", "caffeine", "Coffee", 160.0, 1_796_268_060L, 5.0)
-        store.saveCheckInDose(dose)
-        store.saveCheckInDose(dose.copy(doseMg = 80.0))
-        assertEquals(80.0, store.getDoseById(dose.id)!!.doseMg, 0.0)
-        store.deleteDose(dose.id)
-        store.saveCheckInDose(dose)
-        assertNull(store.getDoseById(dose.id))
-    }
 }

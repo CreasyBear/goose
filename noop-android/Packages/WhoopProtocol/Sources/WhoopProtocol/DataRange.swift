@@ -1,5 +1,44 @@
 import Foundation
 
+/// Wrap-safe circular ring range proof extracted from a correlated, successful `GET_DATA_RANGE`
+/// reply (or delivered via Android JNI). Used strictly to prove whether a held block's trim cursor
+/// sits outside the strap's current active backlog `[readPointer, writePointer)`.
+public struct ExternalTrimRange: Equatable, Hashable, Sendable, Codable {
+    public let readPointer: UInt32
+    public let writePointer: UInt32
+    public let capacity: UInt32
+
+    public init?(readPointer: UInt32, writePointer: UInt32, capacity: UInt32) {
+        guard capacity > 0, capacity <= 0x00FF_FFFF,
+              readPointer < capacity, writePointer < capacity else { return nil }
+        self.readPointer = readPointer
+        self.writePointer = writePointer
+        self.capacity = capacity
+    }
+
+    /// Forward circular distance from `start` to `end` on a ring of size `capacity`.
+    public static func circularDistance(from start: UInt32, to end: UInt32, capacity: UInt32) -> UInt32 {
+        end >= start ? (end - start) : (capacity - start + end)
+    }
+
+    /// Active backlog length `[readPointer, writePointer)`.
+    public var backlog: UInt32 {
+        Self.circularDistance(from: readPointer, to: writePointer, capacity: capacity)
+    }
+
+    /// True IFF `heldTrim` is strictly outside the active backlog `[readPointer, writePointer)` AND
+    /// `incomingTrim` is inside (or at the write boundary of) `[readPointer, writePointer)`, with
+    /// non-empty, non-full backlog (`0 < backlog < capacity`).
+    public func provesExternallyTrimmed(heldTrim: UInt32, incomingTrim: UInt32) -> Bool {
+        guard heldTrim < capacity, incomingTrim < capacity else { return false }
+        let active = backlog
+        guard active > 0, active < capacity else { return false }
+        let heldDist = Self.circularDistance(from: readPointer, to: heldTrim, capacity: capacity)
+        let incomingDist = Self.circularDistance(from: readPointer, to: incomingTrim, capacity: capacity)
+        return heldDist >= active && incomingDist <= active
+    }
+}
+
 /// GET_DATA_RANGE frame parsing. Pure + byte-identical to the Kotlin twin `com.noop.protocol.DataRange`.
 ///
 /// Extracted from `BLEManager`/`WhoopBleClient` (#286 follow-up): the newest-record read gates automatic
@@ -85,6 +124,36 @@ public enum DataRange {
         return behind
     }
 
+    /// True when a `GET_DATA_RANGE` `COMMAND_RESPONSE` carries `SUCCESS(1)` at `cmdOff + 2`,
+    /// bounded strictly inside the payload (excluding the 4-byte CRC32 trailer).
+    public static func isSuccessResponse(_ frame: [UInt8], cmdOff: Int) -> Bool {
+        let payloadLimit = frame.count - 4
+        guard cmdOff >= 0, cmdOff + 2 < payloadLimit else { return false }
+        return frame[cmdOff + 2] == 1
+    }
+
+    /// Wrap-safe circular ring pointers `(readPointer, writePointer, capacity)` extracted from a
+    /// `SUCCESS(1)` `GET_DATA_RANGE` reply, bounded strictly inside the frame payload (excluding
+    /// the 4-byte CRC32 trailer). Returns nil for failed, pending, truncated, or implausible frames.
+    public static func externalTrimRange(from frame: [UInt8], cmdOff: Int) -> ExternalTrimRange? {
+        let payloadLimit = frame.count - 4
+        guard cmdOff >= 0, isSuccessResponse(frame, cmdOff: cmdOff) else { return nil }
+        let payloadOffset = cmdOff + 1
+        let wOff = payloadOffset + 11, uOff = payloadOffset + 15, tOff = payloadOffset + 23
+        guard tOff + 4 <= payloadLimit else { return nil }
+        func u32(_ o: Int) -> UInt32 {
+            UInt32(frame[o]) | (UInt32(frame[o + 1]) << 8)
+                | (UInt32(frame[o + 2]) << 16) | (UInt32(frame[o + 3]) << 24)
+        }
+        return ExternalTrimRange(readPointer: u32(uOff), writePointer: u32(wOff), capacity: u32(tOff))
+    }
+
+    /// The strap's reported read/trim pointer (`U = V(3)` at `cmdOff + 16`) from a `SUCCESS(1)`
+    /// `GET_DATA_RANGE` reply, bounded strictly inside the payload (excluding the 4-byte CRC32 trailer).
+    public static func readPointer(from frame: [UInt8], cmdOff: Int) -> UInt32? {
+        externalTrimRange(from: frame, cmdOff: cmdOff)?.readPointer
+    }
+
     /// The BLE seam's decision on a GET_DATA_RANGE COMMAND_RESPONSE: is this a reply to `opcode`, and
     /// may it move state? A reply is accepted only on the verifier's FULL verdict.
     ///
@@ -100,7 +169,8 @@ public enum DataRange {
     /// than restated here: the command table lives with the caller.
     public static func acceptsReply(_ frame: [UInt8], cmdOff: Int, opcode: UInt8,
                                     verdictOK: @autoclosure () -> Bool) -> Bool {
-        guard cmdOff >= 0, cmdOff < frame.count, frame[cmdOff] == opcode else { return false }
+        let payloadLimit = frame.count - 4
+        guard cmdOff >= 0, cmdOff < payloadLimit, frame[cmdOff] == opcode else { return false }
         return verdictOK()
     }
 
@@ -111,11 +181,11 @@ public enum DataRange {
     /// (which carries no ring pointers by construction) decoded to nil and logged as a decode FAILURE once
     /// per sync.
     ///
-    /// The result byte sits at `cmdOff + 2`, after the echoed opcode and the origin sequence. A frame too
-    /// short to hold one is not a PENDING ack, so it stays false and the caller keeps its existing
-    /// too-short handling.
+    /// The result byte sits at `cmdOff + 2`, after the echoed opcode and the origin sequence, strictly
+    /// before the 4-byte CRC32 trailer. A frame too short to hold one is not a PENDING ack.
     public static func isPendingResponse(_ frame: [UInt8], cmdOff: Int) -> Bool {
-        guard cmdOff >= 0, cmdOff + 2 < frame.count else { return false }
+        let payloadLimit = frame.count - 4
+        guard cmdOff >= 0, cmdOff + 2 < payloadLimit else { return false }
         return frame[cmdOff + 2] == 2
     }
 }

@@ -1,6 +1,8 @@
 package com.noop.core
 
 import com.noop.analytics.ReadinessEngine
+import com.noop.analytics.RestTraitLookup
+import com.noop.data.DailyMetric
 import com.noop.data.toCoreJson
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,15 +39,16 @@ object CoreMath {
     fun strain(
         hr: List<com.noop.data.HrSample>,
         maxHR: Double?,
-        restingHR: Double,
+        restingHR: Double?,
         lowIntensity: com.noop.analytics.EffortScore.LowIntensity =
             com.noop.analytics.EffortScore.LowIntensity.CountedIn(emptyList()),
         strengthLoad: Double = 0.0,
     ): Answer<Double?>? {
         if (!enabled()) return null
         // JSON cannot encode these. Return the invalid-reserve refusal without a transport call.
-        if (!restingHR.isFinite() || maxHR?.isFinite() == false) return Answer(null)
-        val args = JSONObject().put("hr", hr(hr, { it.ts }, { it.bpm })).put("restingHR", restingHR)
+        if (restingHR?.isFinite() == false || maxHR?.isFinite() == false) return Answer(null)
+        val args = JSONObject().put("hr", hr(hr, { it.ts }, { it.bpm }))
+        if (restingHR != null) args.put("restingHR", restingHR)
         if (maxHR != null) args.put("maxHR", maxHR)
         when (lowIntensity) {
             is com.noop.analytics.EffortScore.LowIntensity.Counted -> args.put("counted", true)
@@ -64,29 +67,17 @@ object CoreMath {
         return Answer(optDouble(answer, "value"))
     }
 
-    /** An HRmax and where it came from: `override`, `measured`, `gellish` or `default` (`MaxHeartRate.Source`). */
+    /** An HRmax and where it came from: `override`, `measured`, `gellish`, or `missing` with 0 bpm (`MaxHeartRate.Source`). */
     data class HrMax(val bpm: Int, val source: String)
 
     /**
      * `CoreAnalysis.passHRmax` in the core: the wearer's setting, then the level the last pass measured, then Gellish,
      * the yardstick every Strain is scored against. Blocking (JNI and SQLite): off the main thread only, through
-     * `ProfileStore.refreshHrMax`. Without the core (JVM tests) [hrMaxWithoutLevel].
+     * `ProfileStore.refreshHrMax`. Null when the core gave no answer: Kotlin has no rule of its own for it.
      */
-    fun hrMax(overrideBpm: Int, age: Int): HrMax {
-        call("math.hrMax", JSONObject().put("hrMaxOverride", overrideBpm).put("age", age))?.let { a ->
-            val bpm = a.optInt("bpm")
-            if (bpm > 0) return HrMax(bpm, a.optString("source"))
-        }
-        return hrMaxWithoutLevel(overrideBpm, age)
-    }
-
-    /** The same rule without the measured level, which only the core's pass stores: pure, safe on any thread. */
-    fun hrMaxWithoutLevel(overrideBpm: Int, age: Int): HrMax =
-        when {
-            overrideBpm > 0 -> HrMax(overrideBpm, "override")
-            age > 0 -> HrMax(Math.round(192.0 - 0.007 * age * age).toInt(), "gellish")
-            else -> HrMax(com.noop.analytics.StrainScorer.defaultMaxHR(), "default")
-        }
+    fun hrMax(overrideBpm: Int, age: Int): HrMax? =
+        call("math.hrMax", JSONObject().put("hrMaxOverride", overrideBpm).put("age", age))
+            ?.let { a -> HrMax(a.optInt("bpm"), a.optString("source")) }
 
     fun profile(p: com.noop.analytics.UserProfile): JSONObject = JSONObject().put("weightKg", p.weightKg)
         .put("heightCm", p.heightCm).put("age", p.age).put("sex", p.sex).put("stepTicksPerStep", p.stepTicksPerStep)
@@ -148,11 +139,13 @@ object CoreMath {
         )
     }
 
-    /** A night staged by the core (`sleep.restage`) with [method] and [motionAwareWake]. */
-    fun restage(deviceId: String, start: Long, end: Long, method: String, motionAwareWake: Boolean): Answer<String?>? {
-        if (!CoreRuntime.running) return null
-        val a = call("sleep.restage", JSONObject().put("deviceId", deviceId).put("start", start).put("end", end)
-            .put("method", method).put("motionAwareWake", motionAwareWake)) ?: return null
-        return Answer(if (a.isNull("stages")) null else a.optString("stages").ifEmpty { null })
+    /** Rest from a banked night when its metricSeries point has not been projected yet. Call off main. */
+    fun restFromDaily(day: DailyMetric, traits: RestTraitLookup): Double? {
+        val minutes = day.totalSleepMin?.takeIf { it > 0.0 } ?: return null
+        val efficiency = day.efficiency ?: return null
+        val args = JSONObject().put("sleepMinutes", minutes).put("efficiency", efficiency)
+            .put("deepMinutes", day.deepMin).put("remMinutes", day.remMin)
+            .put("needHours", traits.needHoursFor(day.day)).put("consistency", traits.consistencyFor(day.day))
+        return call("math.rest", args)?.let { optDouble(it, "value") }
     }
 }

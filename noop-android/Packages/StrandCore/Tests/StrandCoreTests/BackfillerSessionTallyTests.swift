@@ -6,7 +6,7 @@ import WhoopStore
 /// Pins the success-side observability the log forensics flagged as the blind spot (#150): NOOP logged
 /// FAILURES (decoded-to-0) but never SUCCESSES, so a strap log couldn't tell a banking strap from a
 /// broken one. These cover the pure tally + summary helpers that drive the new
-/// "Backfill: session persisted N rows (M with motion) across K night(s)" line.
+/// "Backfill: session persisted N rows (M with motion) across K day(s)" line.
 final class BackfillerSessionTallyTests: XCTestCase {
 
     // rows = biometric streams only (HR, R-R, SpO2, skin-temp, resp, gravity) — battery/events are
@@ -19,14 +19,11 @@ final class BackfillerSessionTallyTests: XCTestCase {
         XCTAssertTrue(tally.nights.isEmpty)
     }
 
-    // nights collapse timestamps to distinct day-keys (ts / 86400), so a chunk spanning a day boundary
-    // counts two nights and same-day samples count once.
-    func testChunkTallyNightsAreDistinctDayKeys() {
-        let day0 = 1_700_000_000
-        let sameDay = day0 + 3_600
-        let nextDay = day0 + 86_400
-        let tally = Backfiller.chunkTally(counts: (0, 0, 0, 0, 0, 0, 0, 0), timestamps: [day0, sameDay, nextDay])
-        XCTAssertEqual(tally.nights, Set([day0 / 86_400, nextDay / 86_400]))
+    // The days are the app's own, local and from 04:00 to 04:00. By UTC a night in Perth fell on two of them at 08:00.
+    func testTheDaysOfABlockAreTheDaysOfTheApp() {
+        let first = 1_700_000_000
+        let tally = Backfiller.chunkTally(counts: (0, 0, 0, 0, 0, 0, 0, 0), timestamps: [first, first + 60, first + 86_400])
+        XCTAssertEqual(tally.nights, Set([first, first + 86_400].map { LogicalDay.key(Date(timeIntervalSince1970: Double($0))) }))
         XCTAssertEqual(tally.nights.count, 2)
     }
 
@@ -39,7 +36,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
     func testSessionSummaryFormat() {
         XCTAssertEqual(
             Backfiller.sessionSummaryLine(rows: 240, motion: 180, skinTemp: 12, nights: 3),
-            "Backfill: session persisted 240 rows (180 with motion, 12 skin-temp) across 3 night(s).")
+            "Backfill: session persisted 240 rows (180 with motion, 12 skin-temp) across 3 day(s).")
     }
 
     // #727: a strap banking HR/RR-only records (no DSP sleep block) persists rows but ZERO skin-temp,
@@ -47,7 +44,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
     func testSessionSummaryShowsZeroSkinTemp() {
         XCTAssertEqual(
             Backfiller.sessionSummaryLine(rows: 872, motion: 172, skinTemp: 0, nights: 1),
-            "Backfill: session persisted 872 rows (172 with motion, 0 skin-temp) across 1 night(s).")
+            "Backfill: session persisted 872 rows (172 with motion, 0 skin-temp) across 1 day(s).")
     }
 
     // MARK: - #67 offload clock-diagnostic line (WHERE rows landed + WHY)
@@ -58,10 +55,9 @@ final class BackfillerSessionTallyTests: XCTestCase {
     }
 
     // The #67 signature: rows landed years in the past AND the offload used the identity fallback (no
-    // GET_CLOCK correlation), so the stale-RTC correction never engaged. Day-key formats as a UTC date.
+    // GET_CLOCK correlation), so the stale-RTC correction never engaged.
     func testClockDiagIdentityFallbackShowsPastDateAndCorrectionOff() {
-        let marchDay = 1_711_276_123 / 86_400          // 2024-03-24
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [marchDay],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2024-03-24"],
                                                    device: 1_783_486_611, wall: 1_783_486_611,
                                                    usedIdentityRef: true, family: .whoop4)
         XCTAssertEqual(line, "Backfill: rows landed on 2024-03-24 · clock ref: IDENTITY fallback (no clock correlation at decode) - stale-record correction OFF")
@@ -69,8 +65,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
 
     // A genuinely stale-but-correlated ref: the correction IS engaged and the behind-by days are named.
     func testClockDiagCorrelatedStaleRefReportsCorrectionEngaged() {
-        let day = 1_711_276_123 / 86_400
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [day],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2026-07-07"],
                                                    device: 1_711_276_123, wall: 1_783_486_123,
                                                    usedIdentityRef: false, family: .whoop4)
         XCTAssertNotNil(line)
@@ -79,19 +74,16 @@ final class BackfillerSessionTallyTests: XCTestCase {
 
     // A healthy strap: in-sync ref, single night, and the date range collapses to one day.
     func testClockDiagInSyncSingleDay() {
-        let day = 1_783_400_000 / 86_400
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [day],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2026-07-07"],
                                                    device: 1_783_400_000, wall: 1_783_400_050,
                                                    usedIdentityRef: false, family: .whoop4)
         XCTAssertTrue(line!.hasSuffix("· clock ref in sync"), line ?? "")
         XCTAssertFalse(line!.contains("…"))   // one day, not a range
     }
 
-    // Multi-night chunk shows a lo…hi UTC range.
+    // A chunk over several days shows the first and the last.
     func testClockDiagMultiNightRange() {
-        let d0 = 1_711_276_123 / 86_400
-        let d1 = d0 + 2
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [d0, d1], device: nil, wall: nil, usedIdentityRef: false, family: .whoop4)
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2024-03-26", "2024-03-24"], device: nil, wall: nil, usedIdentityRef: false, family: .whoop4)
         XCTAssertTrue(line!.contains("2024-03-24…2024-03-26"), line ?? "")
     }
 
@@ -99,8 +91,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
     // records carry real-unix seconds. It must not be reported as the #700 "IDENTITY fallback" bug —
     // every healthy 5/MG session sets usedIdentityRef, and that line sent triage down a dead end.
     func testClockDiagIdentityOnWhoop5ReadsAsByDesignNotFallback() {
-        let day = 1_783_400_000 / 86_400
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [day],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2026-07-07"],
                                                    device: 1_783_400_000, wall: 1_783_400_000,
                                                    usedIdentityRef: true, family: .whoop5)
         XCTAssertNotNil(line)
@@ -111,8 +102,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
 
     // ...and the 4.0 warning is untouched by that carve-out — same inputs, different family.
     func testClockDiagIdentityStillWarnsOnWhoop4() {
-        let day = 1_783_400_000 / 86_400
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [day],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2026-07-07"],
                                                    device: 1_783_400_000, wall: 1_783_400_000,
                                                    usedIdentityRef: true, family: .whoop4)
         XCTAssertTrue(line!.contains("IDENTITY fallback"), line ?? "")
@@ -121,8 +111,7 @@ final class BackfillerSessionTallyTests: XCTestCase {
     // The 5/MG carve-out is gated on usedIdentityRef, not on the family alone: a 5/MG that somehow
     // decoded with a real correlation still reports the ordinary in-sync/stale verdicts.
     func testClockDiagWhoop5WithRealRefStillReportsInSync() {
-        let day = 1_783_400_000 / 86_400
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [day],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2026-07-07"],
                                                    device: 1_783_400_000, wall: 1_783_400_050,
                                                    usedIdentityRef: false, family: .whoop5)
         XCTAssertTrue(line!.hasSuffix("· clock ref in sync"), line ?? "")
@@ -130,11 +119,11 @@ final class BackfillerSessionTallyTests: XCTestCase {
 
     // No em-dash leaks (matches the noCursorLine/futureRtcLine convention).
     func testClockDiagHasNoEmDash() {
-        let line = Backfiller.sessionClockDiagLine(nightKeys: [1_711_276_123 / 86_400],
+        let line = Backfiller.sessionClockDiagLine(nightKeys: ["2024-03-24"],
                                                    device: 1_783_486_611, wall: 1_783_486_611, usedIdentityRef: true, family: .whoop4)
         XCTAssertFalse(line!.contains("\u{2014}"))
         // #1598's 5/MG variant is held to the same convention.
-        let w5 = Backfiller.sessionClockDiagLine(nightKeys: [1_711_276_123 / 86_400],
+        let w5 = Backfiller.sessionClockDiagLine(nightKeys: ["2024-03-24"],
                                                  device: 1_783_486_611, wall: 1_783_486_611, usedIdentityRef: true, family: .whoop5)
         XCTAssertFalse(w5!.contains("\u{2014}"))
     }
@@ -244,12 +233,12 @@ final class BackfillerSessionTallyTests: XCTestCase {
     }
 
     /// Build a real WHOOP4 HISTORY_END frame (type 49, cmd 2) carrying the given trim. Payload layout is
-    /// unix(4) + subsec(2) + unk0(4) + trim(4), matching the metadata post-hook (HistoricalMetaTests).
+    /// unix(4) + subsec(2) + unk0(4) + trim(4) + second word(4), before CRC32.
     private func historyEndFrame(trim: UInt32, unix: UInt32 = 1_700_000_000) -> [UInt8] {
         func le32(_ v: UInt32) -> [UInt8] {
             [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
         }
-        let payload = le32(unix) + [0, 0] + le32(0) + le32(trim)
+        let payload = le32(unix) + [0, 0] + le32(0) + le32(trim) + [1, 2, 3, 4]
         return frameFromPayload(payload, type: 49, seq: 0, cmd: 2)
     }
 
@@ -323,14 +312,14 @@ final class BackfillerSessionTallyTests: XCTestCase {
         XCTAssertFalse(Backfiller.isStaleNewestRecord(newestUnix: now + 86_400, wallNowUnix: now))
     }
 
-    /// The numbers from the #1683 capture: newest stored record 1785692420 against a wall clock of
-    /// 1787820941. The user was told only "banked no sensor history"; this says three weeks.
+    /// The wall clock of the #1683 capture, and a newest record from 24 days before. The user was told only "banked no sensor history"; this says three weeks.
     func testStaleRecordLineReportsTheRealCaptureAsTwentyFourDays() {
-        let line = Backfiller.staleRecordLine(newestUnix: 1_785_692_420, wallNowUnix: 1_787_820_941)
+        let line = Backfiller.staleRecordLine(newestUnix: 1_787_820_941 - 24 * 86_400, wallNowUnix: 1_787_820_941)
         XCTAssertTrue(line.contains("about 24 day(s) old"), line)
         XCTAssertTrue(line.contains("stopped saving history"), line)
-        // The part the old advice omitted: charging alone has already been retried every connect.
-        XCTAssertTrue(line.contains("re-sends the clock on every connect"), line)
+        XCTAssertTrue(line.contains("Charging alone may not be enough"), line)
+        // The app sets the strap's clock only when it has to.
+        XCTAssertFalse(line.contains("every connect"), line)
         // The test that tells the user whether NOOP is even involved.
         XCTAssertTrue(line.contains("official WHOOP app"), line)
         XCTAssertFalse(line.contains("\u{2014}"))
@@ -344,15 +333,12 @@ final class BackfillerSessionTallyTests: XCTestCase {
         XCTAssertTrue(line.contains("If you have worn it"), line)
     }
 
-    /// The banner is what the user READS; the log line needs a capture export. The standing banner
-    /// omitted the age entirely and PROMISED that charging "should" work - advice NOOP has effectively
-    /// retried on every connect for weeks, since it re-sends SET_CLOCK each time.
-    func testStaleRecordBannerDatesTheSilenceAndPromisesNothing() {
-        let line = Backfiller.staleRecordBanner(newestUnix: 1_785_692_420, wallNowUnix: 1_787_820_941)
-        XCTAssertTrue(line.contains("about 24 day(s) old"), line)
-        XCTAssertTrue(line.contains("If you have been wearing it"), line)
-        XCTAssertTrue(line.contains("official WHOOP app"), line)
-        XCTAssertFalse(line.contains("should start banking again"), line)
+    /// The banner is what the user READS. It gives the age and both things that can mean, and claims neither.
+    func testStaleRecordBannerSaysHowOldAndClaimsNothing() {
+        let line = Backfiller.staleRecordBanner(newestUnix: 1_787_820_941 - 24 * 86_400, wallNowUnix: 1_787_820_941)
+        XCTAssertTrue(line.contains("24 days old"), line)
+        XCTAssertTrue(line.contains("either its clock is wrong or it has stopped saving"), line)
+        XCTAssertFalse(line.contains("Synced"), "a look without acknowledgement ends here as well")
         XCTAssertFalse(line.contains("\u{2014}"))
     }
 

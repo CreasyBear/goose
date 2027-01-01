@@ -1,7 +1,8 @@
 package com.noop.ui.strain
 
+import com.noop.domain.GooseLogic
+
 import com.noop.data.WorkoutRow
-import com.noop.ui.GooseLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [WhoopBleClient.dataRangeNewestUnix] offset/future-date correctness (#451/#928/#1012).
+ * [dataRangeNewestUnix] offset/future-date correctness (#451/#928/#1012).
  *
  * Regression fixtures are David's REAL WHOOP 4.0 GET_DATA_RANGE frames captured 2026-07-11: the newest
  * banked record is 2026-07-11 16:00 (unix 1_783_785_625) and it sits at BYTE OFFSET 8 — off the old
@@ -44,7 +44,7 @@ class DataRangeScanTest {
             assertEquals(
                 "newest for $h should be its offset-8 value, not null",
                 ts,
-                WhoopBleClient.dataRangeNewestUnix(hex(h), WALL_NOW),
+                dataRangeNewestUnix(hex(h), WALL_NOW),
             )
         }
     }
@@ -55,7 +55,7 @@ class DataRangeScanTest {
         val future = WALL_NOW + 400L * 86_400L
         val frame = frameWithU32(16, 4, REAL_NEWEST)
         for (k in 0..3) frame[10 + k] = ((future shr (8 * k)) and 0xFF).toByte()
-        assertEquals(REAL_NEWEST, WhoopBleClient.dataRangeNewestUnix(frame, WALL_NOW))
+        assertEquals(REAL_NEWEST, dataRangeNewestUnix(frame, WALL_NOW))
     }
 
     @Test
@@ -63,38 +63,38 @@ class DataRangeScanTest {
         // The strap's ONLY plausible-unix word is future → return it so isFutureDatedNewest detects the
         // real bad-clock case and the periodic/auto-continue guards correctly refuse the range (#928).
         val future = WALL_NOW + 400L * 86_400L
-        assertEquals(future, WhoopBleClient.dataRangeNewestUnix(frameWithU32(12, 4, future), WALL_NOW))
+        assertEquals(future, dataRangeNewestUnix(frameWithU32(12, 4, future), WALL_NOW))
     }
 
     @Test
     fun `a value just inside the 48h skew is treated as present, not future`() {
         val within = WALL_NOW + 40L * 3600L   // 40h ahead, under the 48h AUTO_CONTINUE_FUTURE_SKEW
-        assertEquals(within, WhoopBleClient.dataRangeNewestUnix(frameWithU32(12, 4, within), WALL_NOW))
+        assertEquals(within, dataRangeNewestUnix(frameWithU32(12, 4, within), WALL_NOW))
     }
 
     // oldestUnix — aligned-from-7 (asymmetric with dataRangeNewestUnix by design)
 
     /**
-     * The whole reason [WhoopBleClient.dataRangeOldestUnix] scans the aligned grid, not every offset: the
+     * The whole reason [dataRangeOldestUnix] scans the aligned grid, not every offset: the
      * real WHOOP 4.0 frame carries a spurious plausible straddle at byte offset 6 (1_754_857_506, ~11 months
      * BEFORE the true newest at offset 8). An any-offset MIN would return it → a bogus deep backlog. The
      * aligned grid skips it, so this frame (no distinct oldest word) → null. Guards a future "consistency" refactor.
      */
     @Test
     fun `oldest aligned scan skips the spurious offset-6 straddle`() {
-        assertEquals(null, WhoopBleClient.dataRangeOldestUnix(hex("aa100057305d22009968526a083900001d2e2263")))
+        assertEquals(null, dataRangeOldestUnix(hex("aa100057305d22009968526a083900001d2e2263")))
     }
 
     @Test
     fun `oldest reads a grid-aligned word`() {
-        assertEquals(1_750_000_000L, WhoopBleClient.dataRangeOldestUnix(frameWithU32(12, 7, 1_750_000_000L)))
+        assertEquals(1_750_000_000L, dataRangeOldestUnix(frameWithU32(12, 7, 1_750_000_000L)))
     }
 
     @Test
     fun `oldest keeps the minimum across grid words`() {
         val frame = frameWithU32(16, 7, 1_800_000_000L)                 // grid offset 7
         for (k in 0..3) frame[11 + k] = ((1_750_000_000L shr (8 * k)) and 0xFF).toByte() // grid offset 11
-        assertEquals(1_750_000_000L, WhoopBleClient.dataRangeOldestUnix(frame))
+        assertEquals(1_750_000_000L, dataRangeOldestUnix(frame))
     }
 
     // #689/#815 pagesBehind (ring backlog): byte-parity twin of the Swift DataRangeTests cases.

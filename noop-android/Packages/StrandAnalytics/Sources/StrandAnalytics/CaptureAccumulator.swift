@@ -21,7 +21,7 @@ import Foundation
 // stamps that are already in the log). The Kotlin twin is CaptureAccumulator.kt, kept aligned by a parity
 // test (same day-token map, same fold). No em-dashes.
 
-public enum CaptureAccumulator {
+enum CaptureAccumulator {
 
     /// Per-domain "how a captured day shows up in the log". `.dayKey` domains write an explicit
     /// `day=YYYY-MM-DD` on their trace line (the day the night/score is attributed to); `.epoch` domains
@@ -60,7 +60,7 @@ public enum CaptureAccumulator {
     /// sample to a local day (via `tzOffsetSeconds`, seconds EAST of UTC, the same convention
     /// `AnalyticsEngine.dayString(_:offsetSec:)` uses). A domain with no marker, or whose trace never landed,
     /// returns 0. Pure: no clock, no I/O.
-    public static func capturedDays(domain: TestDomain, reportText: String, tzOffsetSeconds: Int) -> Int {
+    static func capturedDays(domain: TestDomain, reportText: String, tzOffsetSeconds: Int) -> Int {
         capturedDayKeys(domain: domain, reportText: reportText, tzOffsetSeconds: tzOffsetSeconds).count
     }
 

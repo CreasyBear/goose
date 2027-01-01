@@ -124,4 +124,85 @@ final class ReassemblerTests: XCTestCase {
         XCTAssertEqual(out, [], "nothing to emit")
         XCTAssertEqual(r.headerChecksumDrops, 1, "the bad 5/MG header must be counted and resynced")
     }
+
+    // MARK: - What is dropped is heard
+
+    /// A block of history is acknowledged only when each of its frames is there, and `outOfStep` is what says that one is not.
+    func testEveryRunOfDroppedBytesIsHeard() {
+        let frame = frameFromPayload([1, 2, 3, 4], type: 47)
+        func drops(_ pieces: [[UInt8]]) -> Int {
+            let r = Reassembler()
+            for piece in pieces { _ = r.feed(piece) }
+            return r.outOfStep
+        }
+        XCTAssertEqual(drops([[1, 2, 3]]), 1, "a piece without a start")
+        XCTAssertEqual(drops([frame + [7]]), 1, "what follows a frame")
+        XCTAssertEqual(drops([[7] + frame]), 1, "what stands before a start")
+        XCTAssertEqual(drops([frame, [7], [8], frame]), 2)
+        XCTAssertEqual(drops([[0xAA, 0xFF, 0xFF, 0x00]]), 2, "a start that is none, and what is left of it")
+        XCTAssertEqual(drops([frame + [0, 0, 0], [0, 0], frame]), 0, "a strap may fill up a piece with zeros")
+    }
+
+    /// One piece can end a block and begin the next. Which of the two may lack a frame, only the place says.
+    func testWhatIsDroppedIsMarkedInItsPlace() {
+        let one = frameFromPayload([1, 2, 3, 4], type: 47), other = frameFromPayload([5, 6], type: 49)
+        func marked(_ pieces: [[UInt8]]) -> [[UInt8]] {
+            let r = Reassembler()
+            return pieces.flatMap { r.feedMarkingLoss($0) }
+        }
+        XCTAssertEqual(marked([one + [7] + other]), [one, [], other])
+        XCTAssertEqual(marked([[7] + one + other + [7]]), [[], one, other, []])
+        XCTAssertEqual(marked([one + [0xAA, 0xFF, 0xFF, 0x00] + other]), [one, [], other], "one place, whatever was dropped there")
+        XCTAssertEqual(marked([one, [7, 8], other]), [one, [], other])
+        XCTAssertEqual(marked([one + [0, 0] + other]), [one, other])
+        let r = Reassembler()
+        XCTAssertEqual(r.feed(one + [7] + other), [one, other], "whoever does not ask for the places gets frames alone")
+    }
+
+    /// Its rest is lost, and nothing else comes on this channel to say so. The strap ends the block on another one.
+    func testHalfAFrameIsHeardWhenItIsAskedForAndDroppedOnceItIsOverdue() {
+        let frame = frameFromPayload([1, 2, 3, 4], type: 47), other = frameFromPayload([5, 6], type: 48)
+        let r = Reassembler()
+        XCTAssertFalse(r.noteHalfFrame())
+        XCTAssertEqual(r.feed(Array(frame[..<6])), [])
+        XCTAssertTrue(r.noteHalfFrame())
+        XCTAssertEqual(r.feed(Array(frame[6..<8])), [])
+        XCTAssertTrue(r.noteHalfFrame(), "more came, so it can still become whole")
+        XCTAssertEqual(r.feed(Array(frame[8...])), [frame])
+        XCTAssertFalse(r.noteHalfFrame())
+        XCTAssertEqual(r.leftOut.total, 0)
+
+        XCTAssertEqual(r.feed(Array(frame[..<6])), [])
+        XCTAssertTrue(r.noteHalfFrame())
+        XCTAssertTrue(r.noteHalfFrame(), "nothing came, so it goes")
+        XCTAssertFalse(r.noteHalfFrame())
+        XCTAssertEqual(r.leftOut.total, 1)
+        XCTAssertEqual(r.feedMarkingLoss(other), [other], "it did not swallow the next frame")
+    }
+
+    func testAStreamInStepDropsNothingHoweverItIsCut() {
+        let frames = [bigFrame(), frameFromPayload([0xAA, 0xAA, 1], type: 48), frameFromPayload([], type: 49), bigFrame()]
+        let stream = frames.flatMap { $0 }
+        for size in [1, 3, 20, 182, 244, 509, 5_000] {
+            let r = Reassembler()
+            XCTAssertFalse(r.hasBroughtFrame)
+            let out = stride(from: 0, to: stream.count, by: size).flatMap { r.feed(Array(stream[$0..<min($0 + size, stream.count)])) }
+            XCTAssertEqual(out, frames, "\(size) at a time")
+            XCTAssertEqual(r.outOfStep, 0, "\(size) at a time")
+            XCTAssertTrue(r.hasBroughtFrame)
+        }
+    }
+
+    /// Whichever piece of a long record is lost, something says so before the frames behind it are through.
+    func testALostPieceIsNeverSilent() {
+        let long = bigFrame(), behind = (0..<12).map { _ in bigFrame() }
+        let pieces = stride(from: 0, to: long.count, by: 244).map { Array(long[$0..<min($0 + 244, long.count)]) }
+        for lost in pieces.indices {
+            let r = Reassembler()
+            var out: [[UInt8]] = []
+            for (place, piece) in pieces.enumerated() where place != lost { out += r.feed(piece) }
+            for frame in behind { out += r.feed(frame) }
+            XCTAssertTrue(r.outOfStep > 0 || out.contains { !verifyFrame($0, family: .whoop4).ok }, "piece \(lost)")
+        }
+    }
 }

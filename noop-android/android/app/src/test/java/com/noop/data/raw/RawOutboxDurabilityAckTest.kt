@@ -7,8 +7,10 @@ import android.app.Application
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
-import com.noop.ble.Backfiller
+import com.noop.ble.HistoryCoreStandIn
+import com.noop.ble.HistorySync
 import com.noop.ble.WhoopBleClient
+import com.noop.ble.give
 import com.noop.ble.ClockRef
 import com.noop.ble.offload.InMemoryHistoryOffloadLedger
 import com.noop.ble.offload.OffloadAttempt
@@ -36,24 +38,25 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * Verifies the fsync-before-ACK durability contract in [WhoopBleClient] / [Backfiller] (issue #65):
+ * Verifies the fsync-before-ACK durability contract in [WhoopBleClient] / [HistorySync] (issue #65):
  * 1. With ACK 23 OFF (fresh install default): raw chunks ARE durably persisted to [RawOutboxStore]
  *    and ZERO opcode-23 frames are sent on the wire.
  * 2. With ACK 23 ON (owner-enabled): raw chunks MUST be durably committed to [RawOutboxStore]
  *    STRICTLY BEFORE any opcode-23 ACK frame is written to the GATT transport.
- * 3. If [RawOutboxStore.enqueueRawBatch] fails (e.g. I/O error): `persistStalled` latches and ZERO
- *    opcode-23 frames are sent (even for subsequent empty HISTORY_END chunks), so the strap retains
- *    the data.
+ * 3. Any raw archive write failure (disk full, I/O error, content conflict) AND any mandatory
+ *    core archive failure MUST withhold ACK and latch across all later ENDs, including empty ones.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class RawOutboxDurabilityAckTest {
+    @get:org.junit.Rule val historyAckOffered = com.noop.ble.HistoryAckOffered()
 
     private class RecordingOps(
         private val family: DeviceFamily,
         val writes: MutableList<ByteArray>,
         val timeline: MutableList<String>,
+        val complete: (BluetoothGattCharacteristic) -> Unit,
     ) : GattOps {
         override fun writeCharacteristicCompat(
             ch: BluetoothGattCharacteristic,
@@ -65,6 +68,7 @@ class RawOutboxDurabilityAckTest {
             if (value.size > idx && (value[idx].toInt() and 0xFF) == CommandNumber.HISTORICAL_DATA_RESULT.rawValue) {
                 timeline += "ACK_23"
             }
+            android.os.Handler(Looper.getMainLooper()).post { complete(ch) }
             return true
         }
 
@@ -92,17 +96,20 @@ class RawOutboxDurabilityAckTest {
         outbox: RawOutboxStore,
     ): WhoopBleClient {
         val c = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
-        setField(c, "gatt", Shadow.newInstanceOf(BluetoothGatt::class.java))
-        setField(c, "gattOps", RecordingOps(family, writes, timeline))
+        val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
+        setField(c, "gatt", gatt)
+        setField(c, "gattOps", RecordingOps(family, writes, timeline) { ch ->
+            c.assembly.decoder.gattCallback.onCharacteristicWrite(gatt, ch, BluetoothGatt.GATT_SUCCESS)
+        })
         setField(c, "cmdCharacteristic", BluetoothGattCharacteristic(UUID.randomUUID(), 0, 0))
         setField(c, "connectedFamily", family)
-        c.coreBankedForAck = { true }
+        c.historyCore = HistoryCoreStandIn()
         c.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         c.rawOutbox = outbox
         return c
     }
 
-    private fun beginAttempt(client: WhoopBleClient, backfiller: Backfiller, family: DeviceFamily) {
+    private fun beginAttempt(client: WhoopBleClient, sync: HistorySync, family: DeviceFamily) {
         val ctx = RuntimeEnvironment.getApplication()
         val generation = (getField(client, "offloadGeneration") as java.util.concurrent.atomic.AtomicInteger).incrementAndGet()
         val mode = if (NoopPrefs.historyAckEnabled(ctx)) OffloadMode.ACK else OffloadMode.PEEK
@@ -114,17 +121,17 @@ class RawOutboxDurabilityAckTest {
         setField(client, "activeOffloadAttemptId", attempt)
         setField(client, "activeOffloadMode", mode)
         setField(client, "offloadAckRevision", NoopPrefs.historyAckRevision())
-        backfiller.begin(family, attemptId = attempt, generation = generation)
+        sync.begin(family, attemptId = attempt, generation = generation, mayTell = mode == OffloadMode.ACK)
     }
 
     private fun completeAllWrites(c: WhoopBleClient) {
         val queue = getField(c, "writeQueue") as java.util.Queue<*>
-        var guard = 0
-        while ((queue.isNotEmpty() || getField(c, "pendingRetry") != null) && guard++ < 1000) {
-            setField(c, "writeInFlight", false)
-            com.noop.ble.BleTestAccess.invokeMethod(c, "drainWriteQueue", emptyArray())
+        val scheduler = org.robolectric.Shadows.shadowOf(Looper.getMainLooper())
+        repeat(32) {
+            scheduler.idleFor(5, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (queue.isEmpty() && getField(c, "pendingRetry") == null && getField(c, "writeInFlight") == false) return
         }
-        setField(c, "writeInFlight", false)
+        throw AssertionError("BLE writes did not settle after 32 scheduler ticks")
     }
 
     private fun putU32(f: ByteArray, off: Int, v: Long) {
@@ -234,14 +241,14 @@ class RawOutboxDurabilityAckTest {
             }
             val writes = mutableListOf<ByteArray>()
             val client = buildClient(family, writes, timeline, trackedOutbox)
-            val backfiller = getField(client, "backfiller") as Backfiller
+            val sync = getField(client, "sync") as HistorySync
 
             try {
                 // Phase 1: ACK 23 default OFF -> raw frames durably stored, ZERO ACK 23 writes.
-                beginAttempt(client, backfiller, family)
+                beginAttempt(client, sync, family)
                 val chunk1 = syntheticChunk(family, 501L)
                 val expectedId1 = "hist-my-whoop-501-${RawOutboxCodec.sha256Hex(chunk1[1]).take(8)}"
-                for (f in chunk1) backfiller.ingest(f)
+                for (f in chunk1) sync.give(f)
                 completeAllWrites(client)
                 assertEquals("zero ACKs while default-off ($family)", 0, ackCount(writes, family))
                 assertEquals(listOf("RAW_COMMIT:$expectedId1"), timeline)
@@ -249,17 +256,17 @@ class RawOutboxDurabilityAckTest {
                 assertEquals(1, saved1.size)
                 assertArrayEquals(chunk1[1], saved1[0])
                 assertTrue(
-                    "Backfiller must stamp syncedAt once decoded rows and raw batch commit durably ($family)",
+                    "the raw copy may be thinned out once the rows are stored as well ($family)",
                     backing.batchMeta(expectedId1)?.syncedAt != null,
                 )
 
                 // Phase 2: Owner enables ACK 23 -> RAW_COMMIT must precede ACK_23 on every chunk.
                 timeline.clear()
                 NoopPrefs.setHistoryAckEnabled(ctx, true)
-                beginAttempt(client, backfiller, family)
+                beginAttempt(client, sync, family)
                 val chunk2 = syntheticChunk(family, 502L)
                 val expectedId2 = "hist-my-whoop-502-${RawOutboxCodec.sha256Hex(chunk2[1]).take(8)}"
-                for (f in chunk2) backfiller.ingest(f)
+                for (f in chunk2) sync.give(f)
                 completeAllWrites(client)
                 assertEquals("one ACK when owner-enabled ($family)", 1, ackCount(writes, family))
                 assertEquals(
@@ -267,13 +274,14 @@ class RawOutboxDurabilityAckTest {
                     timeline,
                 )
             } finally {
+                client.shutdown()
                 backing.close()
             }
         }
     }
 
     @Test
-    fun rawOutboxCommitFailureHoldsAck23EvenWhenOwnerEnabled() = runBlocking {
+    fun aRawCopyThatCannotBeWrittenWithholdsAckAndLatchesLaterEmptyEnds() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         for (family in DeviceFamily.entries) {
             NoopPrefs.of(ctx).edit().clear().commit()
@@ -287,16 +295,48 @@ class RawOutboxDurabilityAckTest {
             val writes = mutableListOf<ByteArray>()
             val timeline = mutableListOf<String>()
             val client = buildClient(family, writes, timeline, failingOutbox)
-            val backfiller = getField(client, "backfiller") as Backfiller
+            val sync = getField(client, "sync") as HistorySync
 
-            beginAttempt(client, backfiller, family)
-            for (f in syntheticChunk(family, 601L)) backfiller.ingest(f)
-            // Even a subsequent empty metadata-only END must stay blocked once persistStalled latches.
-            backfiller.ingest(emptyEndFrame(family, 602L))
-            completeAllWrites(client)
+            try {
+                beginAttempt(client, sync, family)
+                for (f in syntheticChunk(family, 601L)) sync.give(f)
+                completeAllWrites(client)
+                sync.give(emptyEndFrame(family, 602L))
+                completeAllWrites(client)
 
-            assertTrue("persistStalled must latch on raw outbox failure ($family)", backfiller.persistStalled)
-            assertEquals("zero ACK 23 writes allowed after raw outbox failure ($family)", 0, ackCount(writes, family))
+                // A non-empty block whose raw copy failed to persist MUST hold ACK and latch across later ENDs.
+                assertTrue("raw archive failure must stall the sync ($family)", sync.totals.isStalled)
+                assertEquals("rawNotStored", sync.totals.heldBecause)
+                assertEquals("zero ACKs when raw block could not be persisted ($family)", 0, ackCount(writes, family))
+                assertEquals(0, sync.totals.framesInRawCopy)
+            } finally {
+                client.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun mandatoryArchiveFailureHoldsTheNextEmptyEnd() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        for (family in DeviceFamily.entries) {
+            NoopPrefs.of(context).edit().clear().commit()
+            NoopPrefs.setHistoryAckEnabled(context, true)
+            val writes = mutableListOf<ByteArray>()
+            val client = buildClient(family, writes, mutableListOf(), InMemoryRawOutbox())
+            try {
+                client.historyCore = HistoryCoreStandIn().apply { holds += "notArchived" }
+                val sync = client.assembly.history.sync
+                beginAttempt(client, sync, family)
+                for (frame in syntheticChunk(family, 701L)) sync.give(frame)
+                completeAllWrites(client)
+                assertEquals("notArchived", sync.totals.heldBecause)
+                assertEquals(0, ackCount(writes, family))
+                sync.give(emptyEndFrame(family, 702L))
+                completeAllWrites(client)
+                assertEquals(0, ackCount(writes, family))
+            } finally {
+                client.shutdown()
+            }
         }
     }
 

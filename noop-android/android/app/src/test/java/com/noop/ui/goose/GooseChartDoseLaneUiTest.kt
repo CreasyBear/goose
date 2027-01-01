@@ -1,5 +1,21 @@
 package com.noop.ui.goose
 
+import com.noop.domain.ChartDoseMarkTarget
+import com.noop.domain.ChartDoseMarks
+import com.noop.domain.ChartMarkStyle
+import com.noop.domain.ChartPoint
+import com.noop.domain.DatasetKey
+import com.noop.domain.GooseChartColorRole
+import com.noop.domain.GooseChartSeries
+import com.noop.domain.attachDoseMarks
+import com.noop.domain.groupDosesByLocalDay
+import com.noop.domain.openDoseEntryMark
+import com.noop.ui.designsystem.GooseDateFormats
+import com.noop.ui.designsystem.GoosePlotEntryMarks
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.PlotEntryMark
+import com.noop.ui.designsystem.timeAt
+
 import android.app.Application
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -56,35 +72,36 @@ class GooseChartDoseLaneUiTest {
         val opened = mutableListOf<ChartDoseMarkTarget>()
         // Drive the clock by hand so the press-scale spring cannot keep the idling check busy.
         compose.mainClock.autoAdvance = false
-        compose.setContent {
-            GooseTheme {
-                GooseScrubbableChart(
-                    series = attachDoseMarks(series, marks),
-                    showHeader = false,
-                    showRangeStrip = false,
-                    onEntryMarkTap = { key -> openDoseEntryMark(key, marks) { opened += it } },
-                )
+        try {
+            // The marks attachDoseMarks builds, each at its day's instant on a week-long plot, in the lane a plot carries.
+            val domain = 0L..6 * 86_400_000L
+            val entries = attachDoseMarks(series, marks, GooseDateFormats()::weekdayDayMonth).entryMarks.map { PlotEntryMark(timeAt(it.fraction, domain), it.tapKey, it.description, it.entryIds) }
+            compose.setContent {
+                GooseTheme {
+                    GoosePlotEntryMarks(domain, entries, onTap = { key -> openDoseEntryMark(key, marks) { opened += it } })
+                }
             }
+            compose.mainClock.advanceTimeBy(100)
+
+            compose.onNodeWithContentDescription(
+                GooseDateFormats().weekdayDayMonth(java.time.LocalDate.of(2026, 11, 26)),
+                substring = true,
+                useUnmergedTree = true,
+            ).performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.onNodeWithContentDescription(
+                GooseDateFormats().weekdayDayMonth(java.time.LocalDate.of(2026, 12, 2)),
+                substring = true,
+                useUnmergedTree = true,
+            ).performClick()
+            compose.mainClock.advanceTimeBy(1_000)
+
+            assertEquals(
+                listOf(ChartDoseMarkTarget.Dose("tz", thu.toEpochDay()), ChartDoseMarkTarget.Day(wed.toEpochDay())),
+                opened,
+            )
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
-        compose.mainClock.advanceTimeBy(100)
-
-        compose.onNodeWithContentDescription(
-            GooseDateFormats(is24Hour = true).weekdayDayMonth(java.time.LocalDate.of(2026, 11, 26)),
-            substring = true,
-            useUnmergedTree = true,
-        ).performClick()
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.onNodeWithContentDescription(
-            GooseDateFormats(is24Hour = true).weekdayDayMonth(java.time.LocalDate.of(2026, 12, 2)),
-            substring = true,
-            useUnmergedTree = true,
-        ).performClick()
-        compose.mainClock.advanceTimeBy(1_000)
-
-        assertEquals(
-            listOf(ChartDoseMarkTarget.Dose("tz", thu.toEpochDay()), ChartDoseMarkTarget.Day(wed.toEpochDay())),
-            opened,
-        )
-        compose.mainClock.autoAdvance = true
     }
 }

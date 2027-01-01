@@ -186,11 +186,11 @@ final class HealthspanZoneMinutesTests: XCTestCase {
         XCTAssertEqual(m.zone45, 3, accuracy: 1e-9)   // 164, 180, 190
     }
 
-    /// Dropouts are credited at most 2 minutes, the same rule strain uses.
-    func testGapsAreCappedLikeStrain() {
+    /// A dropout longer than 2 minutes earns no zone time, the same rule strain uses.
+    func testGapsAreNotCreditedLikeStrain() {
         let hr = [HRSample(ts: 0, bpm: 140), HRSample(ts: 600, bpm: 140), HRSample(ts: 660, bpm: 140)]
         let m = HealthspanEngine.zoneMinutes(hr: hr, restingHR: 60, maxHR: 190)!
-        XCTAssertEqual(m.zone13, 2 + 1 + 1, accuracy: 1e-9)
+        XCTAssertEqual(m.zone13, 0 + 1 + 1, accuracy: 1e-9)
     }
 
     func testInvalidReserveIsNil() {

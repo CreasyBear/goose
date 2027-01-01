@@ -18,29 +18,29 @@ import Foundation
 //
 // We never claim it "lowers your heart rate" as a therapeutic outcome — it offers a rhythm to relax toward.
 
-public enum HRDownPacer {
+enum HRDownPacer {
 
     // MARK: - Config
 
     /// The L2 safety + behaviour envelope. Defaults are conservative (spec §L2 / Open Q4); the caller may
     /// expose a subset. All bpm values are beats/min; durations are seconds.
-    public struct Config: Equatable, Sendable {
+    struct Config: Equatable, Sendable {
         /// Initial Δ below live HR at session start (gentle).
-        public var startDeltaBpm: Double
+        var startDeltaBpm: Double
         /// Maximum Δ below live HR (a felt cue, never a shock).
-        public var maxDeltaBpm: Double
+        var maxDeltaBpm: Double
         /// Seconds over which Δ ramps from start → max.
-        public var deltaRampSeconds: Double
+        var deltaRampSeconds: Double
         /// Absolute floor for the target tempo — never pace below this rate.
-        public var hrFloorBpm: Double
+        var hrFloorBpm: Double
         /// Recompute the target every this-many seconds from fresh smoothed HR (the cue trails the heart).
-        public var recomputeSeconds: Double
+        var recomputeSeconds: Double
         /// Stop once smoothed HR is at/under this calm target (the session has done its job).
-        public var calmTargetBpm: Double
+        var calmTargetBpm: Double
         /// Hard cap on session length.
-        public var maxDurationSeconds: Double
+        var maxDurationSeconds: Double
 
-        public init(startDeltaBpm: Double = 3.0,
+        init(startDeltaBpm: Double = 3.0,
                     maxDeltaBpm: Double = 8.0,
                     deltaRampSeconds: Double = 120.0,
                     hrFloorBpm: Double = 50.0,
@@ -57,7 +57,7 @@ public enum HRDownPacer {
         }
 
         /// The conservative shipped default envelope.
-        public static let `default` = Config()
+        static let `default` = Config()
     }
 
     // MARK: - Step output
@@ -65,24 +65,24 @@ public enum HRDownPacer {
     /// The next step the metronome should take: either fire a pulse at `intervalMs` (one light buzz per
     /// target beat), or `stop` with a reason. When `stop`, `intervalMs` is nil. `targetBpm` is the tempo
     /// the controller settled on this step (for the live "78 → settling" UI / logs).
-    public struct Step: Equatable, Sendable {
+    struct Step: Equatable, Sendable {
         /// Inter-pulse interval in ms (60000 / targetBpm), or nil when stopping.
-        public let intervalMs: Int?
+        let intervalMs: Int?
         /// True when the session should end now.
-        public let stop: Bool
+        let stop: Bool
         /// The target tempo (bpm) chosen this step, or nil when stopping with no tempo.
-        public let targetBpm: Double?
+        let targetBpm: Double?
         /// Why we stopped (nil while running) — for an honest outcome line.
-        public let stopReason: StopReason?
+        let stopReason: StopReason?
 
-        public init(intervalMs: Int?, stop: Bool, targetBpm: Double?, stopReason: StopReason?) {
+        init(intervalMs: Int?, stop: Bool, targetBpm: Double?, stopReason: StopReason?) {
             self.intervalMs = intervalMs; self.stop = stop
             self.targetBpm = targetBpm; self.stopReason = stopReason
         }
     }
 
     /// Why an L2 session ended — drives the honest outcome copy.
-    public enum StopReason: String, Equatable, Sendable {
+    enum StopReason: String, Equatable, Sendable {
         /// HR reached the calm target — the session did its job.
         case settled
         /// The max-duration cap was hit.
@@ -102,7 +102,7 @@ public enum HRDownPacer {
     /// `currentHR − Δ(elapsed)`, BOUNDED below by `hrFloorBpm` and by `currentHR − maxDeltaBpm`. Stops
     /// (settled / timeout / invalidHR). Pure + monotone in the documented sense: for a given config a
     /// non-increasing HR trajectory yields non-increasing target tempos, so the cue only ever trails down.
-    public static func next(currentHR: Double, elapsed: Double, config: Config = .default) -> Step {
+    static func next(currentHR: Double, elapsed: Double, config: Config = .default) -> Step {
         // Implausible HR (caller should gate on the resting band; this is the last-ditch guard).
         guard currentHR.isFinite, currentHR > 0 else {
             return Step(intervalMs: nil, stop: true, targetBpm: nil, stopReason: .invalidHR)
@@ -131,7 +131,7 @@ public enum HRDownPacer {
 
     /// The Δ-below-HR for a given elapsed time: linear ramp `startDeltaBpm → maxDeltaBpm` over
     /// `deltaRampSeconds`, clamped to `maxDeltaBpm` after. Exposed for tests / the UI ramp readout.
-    public static func rampedDelta(elapsed: Double, config: Config = .default) -> Double {
+    static func rampedDelta(elapsed: Double, config: Config = .default) -> Double {
         guard config.deltaRampSeconds > 0 else { return config.maxDeltaBpm }
         let t = min(max(elapsed, 0), config.deltaRampSeconds) / config.deltaRampSeconds
         return config.startDeltaBpm + (config.maxDeltaBpm - config.startDeltaBpm) * t

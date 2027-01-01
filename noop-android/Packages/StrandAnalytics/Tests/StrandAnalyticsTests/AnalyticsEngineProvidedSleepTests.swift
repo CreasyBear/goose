@@ -118,7 +118,6 @@ final class AnalyticsEngineProvidedSleepTests: XCTestCase {
             sleepConsistency: nil,
             habitualMidsleepSec: nil,
             bandSleepState: [],
-            useSleepStagerV2: false,
             useMotionAwareWake: false,
             providedSleep: provided,
             sleepProvenance: .measured,

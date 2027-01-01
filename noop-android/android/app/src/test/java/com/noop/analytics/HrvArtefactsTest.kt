@@ -15,14 +15,14 @@ class HrvArtefactsTest {
     fun e01ArithmeticAndZeroDiffBoundaries() {
         val nn = listOf(800.0, 850.0, 925.0, 900.0)
         val contig = listOf(false, true, true, true)
-        assertEquals(sqrt(8750.0 / 3.0), HrvAnalyzer.rmssdGapAware(nn, contig)!!, 1e-9)
-        assertEquals(sqrt(9218.75 / 3.0), HrvAnalyzer.sdnnRaw(nn)!!, 1e-9)
-        assertEquals(100.0 / 3.0, HrvAnalyzer.pnn50GapAware(nn, contig)!!, 1e-9)
+        assertEquals(sqrt(8750.0 / 3.0), HrvArtefacts.rmssdGapAware(nn, contig)!!, 1e-9)
+        assertEquals(sqrt(9218.75 / 3.0), HrvArtefacts.sdnnRaw(nn)!!, 1e-9)
+        assertEquals(100.0 / 3.0, HrvArtefacts.pnn50GapAware(nn, contig)!!, 1e-9)
 
-        assertNull(HrvAnalyzer.rmssdGapAware(listOf(800.0, 900.0), listOf(false, false)))
-        assertNull(HrvAnalyzer.pnn50GapAware(listOf(800.0, 900.0), listOf(false, false)))
-        assertNull(HrvAnalyzer.sdnnRaw(listOf(1000.0)))
-        assertEquals(0.0, HrvAnalyzer.rmssdGapAware(listOf(1000.0, 1000.0), listOf(false, true))!!, 1e-12)
+        assertNull(HrvArtefacts.rmssdGapAware(listOf(800.0, 900.0), listOf(false, false)))
+        assertNull(HrvArtefacts.pnn50GapAware(listOf(800.0, 900.0), listOf(false, false)))
+        assertNull(HrvArtefacts.sdnnRaw(listOf(1000.0)))
+        assertEquals(0.0, HrvArtefacts.rmssdGapAware(listOf(1000.0, 1000.0), listOf(false, true))!!, 1e-12)
     }
 
     // E02: Linear quantile kernel, ramp medians, flat-series floor m/100, short run (<5)
@@ -67,7 +67,7 @@ class HrvArtefactsTest {
         assertEquals(1, res.counts.affectedOriginalCount)
         assertEquals(122, res.series.nn.size)
         assertEquals(rr.sum(), res.series.nn.sum(), 1e-9)
-        assertEquals(0.0, HrvAnalyzer.rmssdGapAware(res.series.nn, res.series.contiguous)!!, 1e-12)
+        assertEquals(0.0, HrvArtefacts.rmssdGapAware(res.series.nn, res.series.contiguous)!!, 1e-12)
     }
 
     @Test
@@ -96,7 +96,7 @@ class HrvArtefactsTest {
         assertEquals(2, res.counts.affectedOriginalCount)
         assertEquals(120, res.series.nn.size)
         assertEquals(rr.sum(), res.series.nn.sum(), 1e-9)
-        assertEquals(0.0, HrvAnalyzer.rmssdGapAware(res.series.nn, res.series.contiguous)!!, 1e-12)
+        assertEquals(0.0, HrvArtefacts.rmssdGapAware(res.series.nn, res.series.contiguous)!!, 1e-12)
 
         val boundary = MutableList(121) { 1000.0 }.also { it[55] = 400.0; it[56] = 610.0 }
         val bRes = HrvArtefacts.clean(boundary)
@@ -115,7 +115,7 @@ class HrvArtefactsTest {
         assertEquals(3, det.counts.affectedOriginalCount)
         assertEquals(118, det.series.nn.size)
         assertFalse(det.series.contiguous[55])
-        assertEquals(0.0, HrvAnalyzer.rmssdGapAware(det.series.nn, det.series.contiguous)!!, 1e-12)
+        assertEquals(0.0, HrvArtefacts.rmssdGapAware(det.series.nn, det.series.contiguous)!!, 1e-12)
 
         val isolatedClasses = MutableList(121) { HrvArtefacts.BeatClass.NORMAL }.also {
             it[55] = HrvArtefacts.BeatClass.ECTOPIC

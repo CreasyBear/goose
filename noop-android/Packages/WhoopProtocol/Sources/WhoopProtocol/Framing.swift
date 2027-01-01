@@ -102,6 +102,8 @@ public enum FrameRejectReason: String, Codable, Equatable, Sendable, CaseIterabl
     case headerChecksumMismatch
     /// The payload CRC32 was computed and disagreed.
     case payloadCRCMismatch
+    /// A verified 5/MG envelope carried an unrecognised routing word.
+    case invalidRouting
 }
 
 /// The family lower bounds a frame must clear before any of its bytes are read as fields.
@@ -156,12 +158,12 @@ private func integrityRejectReason(headerCRCOK: Bool, payloadCRCOK: Bool) -> Fra
 }
 
 @inline(__always)
-private func u16le(_ bytes: [UInt8], _ off: Int) -> Int {
+func u16le(_ bytes: [UInt8], _ off: Int) -> Int {
     Int(bytes[off]) | (Int(bytes[off + 1]) << 8)
 }
 
 @inline(__always)
-private func u32le(_ bytes: [UInt8], _ off: Int) -> UInt32 {
+func u32le(_ bytes: [UInt8], _ off: Int) -> UInt32 {
     UInt32(bytes[off]) | (UInt32(bytes[off + 1]) << 8)
         | (UInt32(bytes[off + 2]) << 16) | (UInt32(bytes[off + 3]) << 24)
 }
@@ -205,6 +207,76 @@ public func verifyFrame(_ frame: [UInt8]) -> FrameCheck {
                       reason: reason)
 }
 
+extension PuffinPacketType {
+    /// WHOOP 5/MG Format 1 historical Puffin wrapper packet types (`whoop_protocol.json`:
+    /// `53` = `RELATIVE_PUFFIN_EVENTS`, `54` = `PUFFIN_EVENTS_FROM_STRAP`,
+    /// `55` = `RELATIVE_BATTERY_PACK_CONSOLE_LOGS`).
+    /// Real WHOOP 5/MG firmware includes these wrappers inside historical `DATA_05` blocks counted by
+    /// `HISTORY_END`, carrying variable 2-byte offset-4 routing words outside the 3-value allowlist.
+    public static let puffinHistoryWrapperTypes: Set<UInt8> = [53, 54, 55]
+
+    /// Packet types that MUST ALWAYS satisfy strict 3-value routing (`{0, 1, 0x0100}`) even on
+    /// `DATA_05`: commands/responses (`35, 36, 37, 38`), live streams (`40, 41, 43, 51`), and
+    /// history metadata delimiters (`49, 56`) so an unfamiliar-routing frame can NEVER spoof
+    /// `HISTORY_START`, `HISTORY_END`, `HISTORY_COMPLETE`, or command replies.
+    public static let strictRoutingRequiredTypes: Set<UInt8> = [35, 36, 37, 38, 40, 41, 43, 49, 51, 56]
+}
+
+@inline(__always)
+internal func isWireValidWhoop5HistoryBodyFrame(_ frame: [UInt8], family: DeviceFamily,
+                                                check: FrameCheck) -> Bool {
+    family == .whoop5
+        && check.reason == .invalidRouting
+        && check.crc8OK == true
+        && check.crc32OK == true
+        && frame.count >= FrameLimits.whoop5MinimumFrameBytes
+        && frame[1] == 0x01
+        && !PuffinPacketType.strictRoutingRequiredTypes.contains(frame[8])
+}
+
+/// True IFF `frame` is ANY WHOOP 5/MG Format 1 (`frame[1] == 0x01`) non-control, non-metadata
+/// historical body frame (covering `53`, `54`, `55`, and any other non-control/non-metadata body
+/// type — explicitly excluding `{35, 36, 37, 38, 40, 41, 43, 49, 51, 56}`) whose SOF (`0xAA`),
+/// minimum/exact length, CRC-16 Modbus header checksum, and CRC-32 payload checksum ALL pass, and
+/// whose ONLY failure under strict `verifyFrame(_:family:)` is `.invalidRouting`.
+///
+/// Callers MUST restrict admission to frames proven to have arrived on `DATA_05`
+/// (`origin == .dataChannel`) inside an accepted WHOOP 5/MG historical offload.
+public func isWireValidWhoop5HistoryBodyFrame(_ frame: [UInt8], family: DeviceFamily) -> Bool {
+    guard family == .whoop5,
+          frame.count >= FrameLimits.whoop5MinimumFrameBytes,
+          frame[1] == 0x01,
+          !PuffinPacketType.strictRoutingRequiredTypes.contains(frame[8]) else {
+        return false
+    }
+    return isWireValidWhoop5HistoryBodyFrame(frame, family: .whoop5,
+                                             check: verifyFrame(frame, family: .whoop5))
+}
+
+@inline(__always)
+internal func isWireValidPuffinHistoryWrapper(_ frame: [UInt8], family: DeviceFamily,
+                                              check: FrameCheck) -> Bool {
+    isWireValidWhoop5HistoryBodyFrame(frame, family: family, check: check)
+        && PuffinPacketType.puffinHistoryWrapperTypes.contains(frame[8])
+}
+
+/// True IFF `frame` is a WHOOP 5/MG Format 1 historical Puffin wrapper (`53`/`54`/`55`) whose SOF
+/// (`0xAA`), minimum/exact length, CRC-16 header checksum, and CRC-32 payload checksum ALL pass,
+/// and whose ONLY failure under strict `verifyFrame(_:family:)` is `.invalidRouting`.
+///
+/// Callers MUST restrict admission to frames proven to have arrived on `DATA_05`
+/// (`origin == .dataChannel`) inside an accepted WHOOP 5/MG historical offload.
+public func isWireValidPuffinHistoryWrapper(_ frame: [UInt8], family: DeviceFamily) -> Bool {
+    guard family == .whoop5,
+          frame.count >= FrameLimits.whoop5MinimumFrameBytes,
+          frame[1] == 0x01,
+          PuffinPacketType.puffinHistoryWrapperTypes.contains(frame[8]) else {
+        return false
+    }
+    return isWireValidPuffinHistoryWrapper(frame, family: .whoop5,
+                                           check: verifyFrame(frame, family: .whoop5))
+}
+
 /// Family-aware frame validation.
 ///
 /// `whoop4` behaves EXACTLY like the no-family `verifyFrame(_:)` above (back-compat). `whoop5`
@@ -228,6 +300,23 @@ public func verifyFrame(_ frame: [UInt8], family: DeviceFamily) -> FrameCheck {
     case .whoop5:
         return verifyFrameWhoop5(frame)
     }
+}
+
+/// Family-aware frame validation with explicit opt-in admission for wire-valid WHOOP 5/MG Format 1
+/// non-control, non-metadata historical body frames (`isWireValidWhoop5HistoryBodyFrame`) whose
+/// ONLY strict failure is `.invalidRouting`.
+///
+/// Default `verifyFrame(_:family:)` keeps strict 3-value routing everywhere else (commands, metadata
+/// `49`/`56`, live consumers, WHOOP 4, and non-`DATA_05` channels).
+public func verifyFrame(_ frame: [UInt8], family: DeviceFamily,
+                        allowUnfamiliarHistoryWrapperRouting: Bool) -> FrameCheck {
+    let check = verifyFrame(frame, family: family)
+    if allowUnfamiliarHistoryWrapperRouting,
+       isWireValidWhoop5HistoryBodyFrame(frame, family: family, check: check) {
+        return FrameCheck(ok: true, length: check.length, crc8OK: check.crc8OK,
+                          crc32OK: check.crc32OK, reason: .none)
+    }
+    return check
 }
 
 private func verifyFrameWhoop5(_ frame: [UInt8]) -> FrameCheck {
@@ -266,8 +355,12 @@ private func verifyFrameWhoop5(_ frame: [UInt8]) -> FrameCheck {
     // Exact size plus the configured 13-byte floor proves at least one byte before the CRC trailer.
     let payloadEnd = total - 4
     let crc32OK = crc32(frame, 8, payloadEnd) == u32le(frame, payloadEnd)
-    let reason = integrityRejectReason(headerCRCOK: headerCRCOK, payloadCRCOK: crc32OK)
-    // Report the header outcome through crc8OK so callers have a single header-CRC signal.
+    let routing = u16le(frame, 4)
+    let integrityReason = integrityRejectReason(headerCRCOK: headerCRCOK, payloadCRCOK: crc32OK)
+    // 0 is used by existing CRC-valid offload replays, including ACK durability tests.
+    let validRouting = routing == 0 || routing == 1 || routing == 0x0100
+    let reason: FrameRejectReason = integrityReason == .none && !validRouting
+        ? .invalidRouting : integrityReason
     return FrameCheck(ok: reason == .none, length: declaredLength, crc8OK: headerCRCOK,
                       crc32OK: crc32OK, reason: reason)
 }
@@ -350,12 +443,64 @@ public final class Reassembler {
     /// frames nothing else can read. Monotonic for the lifetime of the reassembler.
     public private(set) var belowMinimumLengthDrops = 0
 
+    /// How many start-of-frame bytes were dropped because the total length they declared was larger than any real
+    /// frame. Monotonic for the lifetime of the reassembler.
+    public private(set) var aboveMaximumLengthDrops = 0
+
+    /// The places where bytes became no frame, one for all that is dropped between two frames. It says that the link lost
+    /// something there, not how many readings. Only ever grows; see `LeftOut.growth(since:)`.
+    public var leftOut: LeftOut {
+        var out = LeftOut()
+        out.add(.badLength, lossPlaces)
+        return out
+    }
+    private var lossPlaces = 0
+    /// Bytes were dropped since the last frame came out.
+    private var isAtLoss = false
+
+    private func noteLoss() {
+        if !isAtLoss { lossPlaces += 1 }
+        isAtLoss = true
+    }
+
     /// How many start-of-frame bytes were dropped because the header checksum over their own length
     /// field did not match. That is a 0xAA which is not a frame start: payload data, or the tail of a
     /// frame the stream desynced inside. Counted separately from [belowMinimumLengthDrops] because the
     /// two say different things about a link — a floor drop is a malformed frame, this is a misplaced
     /// read cursor. Monotonic for the lifetime of the reassembler.
     public private(set) var headerChecksumDrops = 0
+
+    /// How many times bytes were dropped that belong to no frame: a whole piece without a start, what follows a frame, or
+    /// what stands before the next start. They are the rest of a frame whose first piece was lost. A run of zeros alone is
+    /// not counted: a strap may fill up a piece with them, and a frame ends in its checksum.
+    private var strayDrops = 0
+
+    /// Grows each time bytes were dropped here, for whichever reason. The stream was read out of step then, and a frame can be
+    /// missing. During a sync ask `feedMarkingLoss`, which also says where. A frame that was lost whole leaves no sign here. Only
+    /// the number in the END of its block shows it (`StrapFrameCount`). Twin of the Kotlin `outOfStep`.
+    public var outOfStep: Int { belowMinimumLengthDrops + aboveMaximumLengthDrops + headerChecksumDrops + strayDrops }
+
+    /// Whether a frame has come out of here yet. What comes on a channel that never brought one can be something else.
+    public private(set) var hasBroughtFrame = false
+
+    /// Nothing came since `noteHalfFrame` was asked last.
+    private var isOverdue = false
+
+    /// Whether half a frame waits here for its rest. One that has got nothing more since this was last asked is dropped: its rest
+    /// is lost, and it would swallow the frame that comes next. Ask every other channel when an END comes on one: what waits there
+    /// can be of the block that ends. Twin of the Kotlin `noteHalfFrame`.
+    public func noteHalfFrame() -> Bool {
+        guard !buf.isEmpty else { return false }
+        if isOverdue {
+            buf.removeAll(keepingCapacity: true)
+            isOverdue = false
+            strayDrops += 1
+            noteLoss()
+        } else {
+            isOverdue = true
+        }
+        return true
+    }
 
     /// `family` selects the frame-length convention:
     /// - WHOOP 4.0 reads a u16 length at `buf[1..3]`, total = `length + 4`.
@@ -368,18 +513,38 @@ public final class Reassembler {
         self.family = family
     }
 
-    public func feed(_ fragment: [UInt8]) -> [[UInt8]] {
+    public func feed(_ fragment: [UInt8]) -> [[UInt8]] { feed(fragment, marksLoss: false) }
+
+    /// The same frames, with an empty one in each place where bytes were dropped. One piece can end a block and begin the next,
+    /// so only the place says which of the two may lack a frame (`Backfiller.take`).
+    public func feedMarkingLoss(_ fragment: [UInt8]) -> [[UInt8]] { feed(fragment, marksLoss: true) }
+
+    private func feed(_ fragment: [UInt8], marksLoss: Bool) -> [[UInt8]] {
+        isOverdue = false
         buf.append(contentsOf: fragment)
         var out: [[UInt8]] = []
+        var heard = outOfStep
+        /// What was dropped since the last call stood behind the last frame of `out` and in front of the next.
+        func markLoss() {
+            guard outOfStep > heard else { return }
+            heard = outOfStep
+            noteLoss()
+            if marksLoss, out.last != [] { out.append([]) }
+        }
         while true {
+            markLoss()
             guard let sof = indexOfSOF() else {
                 // No SOF left in the window: nothing here is salvageable, so drop it all.
+                noteStray(until: buf.count)
+                markLoss()
                 buf.removeAll(keepingCapacity: true)
                 head = 0
                 break
             }
             // Skip any leading bytes ahead of the SOF instead of physically removing them.
-            if sof > head { head = sof }
+            noteStray(until: sof)
+            markLoss()
+            head = sof
             let avail = buf.count - head
             // Both families need at least 4 bytes to read their declared length.
             if avail < 4 {
@@ -403,6 +568,7 @@ public final class Reassembler {
             if total > Reassembler.maxFrameBytes {
                 // Impossibly large declared length → this 0xAA is garbage. Drop it and resync to the
                 // next SOF instead of stalling the live stream until a reconnect.
+                aboveMaximumLengthDrops += 1
                 head += 1
                 continue
             }
@@ -442,10 +608,17 @@ public final class Reassembler {
                 break
             }
             out.append(Array(buf[head..<(head + total)]))
+            hasBroughtFrame = true
+            isAtLoss = false
             head += total
         }
         compact()
         return out
+    }
+
+    /// The bytes from `head` to `until` are about to be dropped.
+    private func noteStray(until: Int) {
+        if buf[head..<until].contains(where: { $0 != 0 }) { strayDrops += 1 }
     }
 
     /// Index of the first 0xAA at or after `head` in the live window, or nil if none remain.

@@ -10,7 +10,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
 
 // MARK: - Target-strain notification (#593)
 //
@@ -67,7 +67,7 @@ object StrainTargetNotifier {
      * target off the #43 optimal band). No-op on every path that fails the policy, so the caller can fire it
      * freely each time the days collector republishes.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onStrainTarget(context: Context, day: String, dayStrain21: Double?, target21: Int?) {
         if (!StrainTargetPolicy.shouldNotify(
                 enabled = NoopPrefs.strainTargetEnabled(context),
@@ -80,7 +80,7 @@ object StrainTargetNotifier {
         // Non-null: shouldNotify above required target != null before returning true.
         val copy = StrainTargetPolicy.copy(target21!!)
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             post(context, STRAIN_TARGET_NOTIF_ID, copy.first, copy.second)
             // Mark fired only after a successful post, so a notifications-disabled day still notifies once

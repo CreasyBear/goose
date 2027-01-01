@@ -13,21 +13,6 @@ import org.junit.Test
 
 /** The lane-0 shared APIs: baselines come back in display units, skin temperature follows the unit, the ledger is numeric. */
 class GooseSpineApiTest {
-    @Test fun effortBaselineIsInStrainUnitsSoItSubtractsFromADisplayedValue() {
-        val pts = listOf(CoreRead.Point("2026-12-01", 22.0), CoreRead.Point("2026-12-02", 24.0))
-        val base = GooseBaselines.baselineFromPoints(CoreRead.Metric.Effort, pts)!!
-        assertEquals(23.0 * 21.0 / 100.0, base, 1e-9)
-        assertEquals(60.0, GooseBaselines.baselineFromPoints(CoreRead.Metric.Hrv, listOf(CoreRead.Point("d", 58.0), CoreRead.Point("e", 62.0)))!!, 1e-9)
-        assertNull(GooseBaselines.baselineFromPoints(CoreRead.Metric.Effort, emptyList()))
-    }
-
-    @Test fun valuesOverloadExcludesTheShownDayAndAnythingOlderThanSeven() {
-        val day = LocalDate.parse("2026-12-05")
-        val v = listOf(
-            day.minusDays(8) to 100.0, day.minusDays(7) to 10.0, day.minusDays(1) to 20.0, day to 999.0,
-        )
-        assertEquals(15.0, GooseBaselines.sevenDayBaseline(v, day)!!, 1e-9)
-    }
 
     @Test fun skinTempReadsTheSameInFahrenheitEverywhere() {
         val f = TemperatureUnit.FAHRENHEIT
@@ -62,11 +47,6 @@ class GooseSpineApiTest {
         assertEquals(GooseMetricKey.SkinTemp, GooseMetricKey.fromWire("skin_temp"))
         assertEquals(GooseMetricKey.SleepMinutes, GooseMetricKey.fromWire("sleep_total_min"))
         assertEquals(GooseMetricKey.SleepEfficiency, GooseMetricKey.fromWire("sleep_efficiency"))
-    }
-
-    @Test fun skinTempBaselineDoesNotMixAbsoluteReadingsWithDeviations() {
-        val pts = listOf(CoreRead.Point("2026-12-01", 34.0), CoreRead.Point("2026-12-02", 0.2), CoreRead.Point("2026-12-03", 0.4))
-        assertEquals(0.3, GooseBaselines.baselineFromPoints(CoreRead.Metric.SkinTemp, pts)!!, 1e-9)
     }
 
     @Test fun ledgerAsOfHasOneTodayRuleAndThatDaysNeed() {

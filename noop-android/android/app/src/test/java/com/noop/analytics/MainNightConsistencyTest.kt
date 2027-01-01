@@ -36,7 +36,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(napStart, napStart + 5 * 3600),    // 5h daytime
             SleepStageTotals.NightBlock(nightStart, nightStart + 4 * 3600), // 4h overnight
         )
-        assertEquals(1, SleepStageTotals.mainNightIndex(blocks, 0L))
+        assertEquals(1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     @Test
@@ -47,7 +47,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(a, a + 3 * 3600),  // 3h
             SleepStageTotals.NightBlock(b, b + 6 * 3600),  // 6h longer overnight wins
         )
-        assertEquals(1, SleepStageTotals.mainNightIndex(blocks, 0L))
+        assertEquals(1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** #555 regression: a biphasic / briefly-interrupted main night (fragments split by short wakes)
@@ -71,7 +71,7 @@ class MainNightConsistencyTest {
             "all three bridged night fragments are the main group; the afternoon nap is excluded",
             listOf(0, 1, 2), SleepStageTotals.mainNightGroupIndices(blocks, 0L),
         )
-        val single = SleepStageTotals.mainNightIndex(blocks, 0L)
+        val single = SleepStageTotals.mainNightSelection(blocks, 0L)?.index
         assertNotNull(single)
         assertTrue("the bare winner is one of the night fragments, never the nap", single!! in listOf(0, 1, 2))
         assertTrue(
@@ -82,7 +82,7 @@ class MainNightConsistencyTest {
 
     @Test
     fun mainNightEmptyAndTieAreDeterministic() {
-        assertNull(SleepStageTotals.mainNightIndex(emptyList(), 0L))
+        assertNull(SleepStageTotals.mainNightSelection(emptyList(), 0L)?.index)
         // Two SCORE-TIED blocks (equal duration AND equal circular distance to the cold-start anchor,
         // mirrored either side of 03:30) → the EARLIER onset breaks the tie (stable across platforms).
         // early: 00:30 onset, 4h → mid 02:30 (1h before 03:30). late: 02:30 onset, 4h → mid 04:30 (1h after).
@@ -92,7 +92,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(late, late + 4 * 3600),
             SleepStageTotals.NightBlock(early, early + 4 * 3600),
         )
-        assertEquals(1, SleepStageTotals.mainNightIndex(blocks, 0L))
+        assertEquals(1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     // ── the #525 seam invariant: total == main night, not the sum ────────────────────────────────
@@ -233,7 +233,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(nightFrag, nightFrag + 90 * 60),    // 90 + up-to-90 bonus
         )
         assertEquals("7h daytime sleep outscores a 1.5h overnight fragment", 0,
-            SleepStageTotals.mainNightIndex(blocks, 0L))
+            SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** The reconciled window: a 10:30 onset is overnight under [20:00,11:00) (off-by-one fixed), so it no
@@ -248,7 +248,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(early, early + 3 * 3600),
         )
         assertEquals("score tie → earlier onset; the [10,11) boundary no longer disagrees", 1,
-            SleepStageTotals.mainNightIndex(blocks, 0L))
+            SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** A late/shift sleeper: a 14:00 habitual midsleep makes a daytime sleep the MAIN block. */
@@ -262,9 +262,9 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(dayBlock, dayBlock + 6 * 3600),
         )
         assertEquals("with a 14:00 habitual midsleep the daytime sleep is main", 1,
-            SleepStageTotals.mainNightIndex(blocks, 0L, habitual))
+            SleepStageTotals.mainNightSelection(blocks, 0L, habitual)?.index)
         assertEquals("cold-start band still favors the overnight block", 0,
-            SleepStageTotals.mainNightIndex(blocks, 0L))
+            SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** #518 intent preserved via TIMING, not a gate: a 4h habitual-night block beats a 5h afternoon block. */
@@ -278,7 +278,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(night, night + 4 * 3600),
         )
         assertEquals("habitual-aligned 4h night beats a 5h afternoon (timing, not a hard floor)", 1,
-            SleepStageTotals.mainNightIndex(blocks, 0L, habitual))
+            SleepStageTotals.mainNightSelection(blocks, 0L, habitual)?.index)
     }
 
     // ── #518 invariant (R1): a realistic daytime nap can NEVER out-rank the real night ───────────────
@@ -308,7 +308,7 @@ class MainNightConsistencyTest {
             )
             assertEquals(
                 "cold-start: a ${pm}min nap must NOT out-rank a ${nh}h night",
-                1, SleepStageTotals.mainNightIndex(blocks, 0L),
+                1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index,
             )
         }
     }
@@ -329,7 +329,7 @@ class MainNightConsistencyTest {
             )
             assertEquals(
                 "learned: a ${pm}min nap must NOT out-rank a ${nh}h night",
-                1, SleepStageTotals.mainNightIndex(blocks, 0L, habitual),
+                1, SleepStageTotals.mainNightSelection(blocks, 0L, habitual)?.index,
             )
         }
     }
@@ -347,7 +347,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(night, night + 4 * 3600L),
         )
         assertEquals("worst-case realistic doze (210) still loses to a barely-timed 4h night (240)",
-            1, SleepStageTotals.mainNightIndex(blocks, 0L))
+            1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** The genuinely-ambiguous case is NOT a regression and is DEFENSIBLE: a short 4h night + a LONG 6h
@@ -364,7 +364,7 @@ class MainNightConsistencyTest {
         )
         assertEquals(
             "a 6h daytime sleep (360) beats a 4h night even WITH its bonus (315) — longest wins, by design",
-            1, SleepStageTotals.mainNightIndex(blocks, 0L),
+            1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index,
         )
     }
 
@@ -372,8 +372,8 @@ class MainNightConsistencyTest {
     @Test
     fun napOnlyDayResolvesToTheNapAsMain() {
         val nap = atHour(13)  // 40 min daytime nap, the only block
-        assertEquals(0, SleepStageTotals.mainNightIndex(
-            listOf(SleepStageTotals.NightBlock(nap, nap + 40 * 60)), 0L))
+        assertEquals(0, SleepStageTotals.mainNightSelection(
+            listOf(SleepStageTotals.NightBlock(nap, nap + 40 * 60)), 0L)?.index)
         val r = SleepStageTotals.dailyAggregateHonoringEdits(
             detected = listOf(nap to """{"awake":2,"light":24,"deep":8,"rem":6}"""),
             edited = emptyMap(),
@@ -412,7 +412,7 @@ class MainNightConsistencyTest {
             SleepStageTotals.NightBlock(nap, nap + 1 * 3600),
             SleepStageTotals.NightBlock(night, night + 6 * 3600),
         )
-        assertEquals(1, SleepStageTotals.mainNightIndex(blocks, 0L))
+        assertEquals(1, SleepStageTotals.mainNightSelection(blocks, 0L)?.index)
     }
 
     /** Circular-time correctness: 23:30 and 00:30 are an HOUR apart, not 23h. */
@@ -507,13 +507,13 @@ class MainNightConsistencyTest {
         )
 
         // The shared selector WITH the learned habitual (what BOTH the UI hero AND the engine now use).
-        val withHabitual = SleepStageTotals.mainNightIndex(blocks, 0L, habitual)
+        val withHabitual = SleepStageTotals.mainNightSelection(blocks, 0L, habitual)?.index
         assertEquals("with the learned ~15:00 habitual, the afternoon block is main (engine + UI agree)",
             1, withHabitual)
 
         // The OLD cold-start UI call (null habitual) diverged — it picked the overnight block. This is the
         // exact bug Caveat A removes by feeding the same learned habitual to the UI selector.
-        val coldStart = SleepStageTotals.mainNightIndex(blocks, 0L)
+        val coldStart = SleepStageTotals.mainNightSelection(blocks, 0L)?.index
         assertEquals("cold-start band picks the overnight block — the pre-fix UI/engine divergence",
             0, coldStart)
         assertNotEquals("the learned habitual is exactly what makes the UI agree with the engine",

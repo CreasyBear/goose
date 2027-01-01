@@ -1,0 +1,132 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "riverStartEpochSec": 1773115200,
+  "riverEndEpochSec": 1773201600,
+  "nowEpochSec": 1773154800,
+  "bedtimeEpochSec": 1773183600,
+  "doses": [
+    {
+      "id": "A-1-caffeine",
+      "compoundId": "caffeine",
+      "amount": 95,
+      "unit": "MG",
+      "takenAtEpochSec": 1773129600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-2-l_theanine",
+      "compoundId": "l_theanine",
+      "amount": 200,
+      "unit": "MG",
+      "takenAtEpochSec": 1773129600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-6-magnesium_glycinate",
+      "compoundId": "magnesium_glycinate",
+      "amount": 400,
+      "unit": "MG",
+      "takenAtEpochSec": 1773144000,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-3-caffeine",
+      "compoundId": "caffeine",
+      "amount": 80,
+      "unit": "MG",
+      "takenAtEpochSec": 1773151200,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-5-melatonin_ir",
+      "compoundId": "melatonin_ir",
+      "amount": 0.5,
+      "unit": "MG",
+      "takenAtEpochSec": 1773180000,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-4-semaglutide_sc",
+      "compoundId": "semaglutide_sc",
+      "amount": 0.5,
+      "unit": "MG",
+      "takenAtEpochSec": 1772874000,
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "A-0-caffeine",
+      "compoundId": "caffeine",
+      "amount": 120,
+      "unit": "MG",
+      "takenAtEpochSec": 1773093600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    }
+  ],
+  "mealEpochsSec": [
+    1773127800,
+    1773145800,
+    1773169200
+  ],
+  "schedules": [
+    {
+      "id": "caf-daily",
+      "compoundId": "caffeine",
+      "startEpochSec": 1771401600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 100,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 56,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "sema-weekly",
+      "compoundId": "semaglutide_sc",
+      "startEpochSec": 1772269200,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 0.5,
+          "unit": "MG",
+          "intervalHours": 168,
+          "durationDays": 56,
+          "label": ""
+        }
+      ],
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE"
+    }
+  ],
+  "forecastDays": 7
+}

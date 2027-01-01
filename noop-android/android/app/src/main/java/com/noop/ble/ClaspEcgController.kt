@@ -7,11 +7,11 @@ import com.noop.core.CoreRuntime
 import com.noop.core.StrapNativeSession
 import com.noop.core.StrapActiveSelection
 import com.noop.core.CoreEcg
+import com.noop.core.runCatchingCancellable
 import com.noop.data.mg.*
 import com.noop.mgcore.*
 import com.noop.protocol.Whoop5Ecg
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
@@ -43,6 +43,7 @@ internal class ClaspEcgController(
     val archive: ClaspEcgArchive = ClaspEcgArchive(context,MgWaveIndexStore(context)),
     private val onAcquired: () -> Unit = {},
     private val bleDispatcher: CoroutineDispatcher,
+    private val consent: () -> Boolean = { true },
 ) {
     constructor(
         context: Context, scope: CoroutineScope, device: () -> String, generation: () -> Int,
@@ -64,10 +65,10 @@ internal class ClaspEcgController(
     private val message = MutableStateFlow<String?>(null)
     val status = message.asStateFlow()
     @Volatile private var owner: JournalEntry? = null
-    private var frames: Channel<ClaspEcgRawJournal.Frame>? = null
-    private var admission: CaptureJournalAdmission? = null
+    private data class Recording(val handoff: ClaspStartDispatch, val queue: ClaspJournalQueue, val writer: Job)
+    private var recording: Recording? = null
+    private var displayedDevice: String? = null
     private var sealTask: Job? = null
-    private var writer: Job? = null
     private var clock: Job? = null
     private var preparing = false
     private var stopInFlight = false
@@ -85,18 +86,17 @@ internal class ClaspEcgController(
     private fun reflectLatchOnActor() {
         val id = device()
         lease.selectDevice(id)
-        if (owner?.device != null && owner?.device != id) {
+        if (displayedDevice != null && displayedDevice != id) {
             sealTask?.cancel()
             sealTask = null
-            admission?.seal()
-            admission = null
-            frames?.close()
+            recording?.queue?.close()
             clock?.cancel()
             owner = null
-            frames = null
+            message.value = null
             live.value = emptyList()
             model.value = ClaspSession()
         }
+        displayedDevice = id
         if (owner == null && !preparing && id !in cleaningUnsent) {
             val persisted = latch().stateFor(id)
             if (persisted.mayBeRunning && (lease.holdsEcg(id) || lease.beginEcg(id))) {
@@ -108,19 +108,30 @@ internal class ClaspEcgController(
     private fun acquireRecordLease(id: String): Long? =
         if (id in cleaningUnsent || historyTerminationUnconfirmed()) null else lease.beginEcgTicket(id)?.also { onAcquired() }
 
+    private fun whatHasTheStrap(id: String) = when {
+        id in cleaningUnsent -> "The last start is still being undone. Try again in a moment."
+        lease.owner == CaptureTransferLease.Owner.IMU_SESSION -> "Motion recording in progress"
+        else -> "History transfer in progress"
+    }
+
     fun tryAcquireRecordLease() = acquireRecordLease(device()) != null
 
     fun start() {
         scope.launch(bleDispatcher) {
             if (preparing || device() in recovering || blocksHistory || model.value.phase == CapturePhase.Persisting || !allowed(true)) return@launch
+            if (recording?.writer?.isCompleted == false) {
+                message.value = "Finishing the previous ECG recording"
+                return@launch
+            }
             val selection = StrapNativeSession.activeSelection
             val id = device()
             val ticket = acquireRecordLease(id)
-            if (ticket == null) { message.value = "History transfer in progress"; return@launch }
+            if (ticket == null) { message.value = whatHasTheStrap(id); return@launch }
             val entry = JournalEntry(UUID.randomUUID().toString(),id,System.currentTimeMillis())
             val link = generation()
             val began = SystemClock.elapsedRealtime()
             preparing = true
+            displayedDevice = id
             owner = entry
             event(ClaspEvent.Start)
             message.value = null
@@ -155,26 +166,27 @@ internal class ClaspEcgController(
                     }
                 } ?: return@launch
                 try {
-                    val pipe = Channel<ClaspEcgRawJournal.Frame>(64)
-                    val gate = CaptureJournalAdmission(SystemClock::elapsedRealtime)
-                    admission = gate
-                    frames = pipe
-                    writer = scope.launch(Dispatchers.IO) {
-                        try {
-                            val journal = archive.journal(entry)
-                            for (f in pipe) if (gate.accepts) journal.append(f.receivedMs,f.raw)
-                        } catch (e: java.io.IOException) {
-                            withContext(bleDispatcher) { if (owner == entry) writerFailed("Journal write failed") }
+                    val queue = ClaspJournalQueue(entry, CaptureJournalAdmission(SystemClock::elapsedRealtime))
+                    // Register the cancellation drain before START can admit its first frame.
+                    val writer = scope.launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                        archive.write(queue)
+                        queue.failure?.let { reason ->
+                            withContext(bleDispatcher) {
+                                if (recording?.queue === queue && owner == entry && device() == entry.device) writerFailed(reason)
+                            }
                         }
                     }
+                    // Registration runs undispatched. Never send START without a reserved FIFO.
+                    if (!queue.accepts) {
+                        message.value = queue.failure
+                        return@launch
+                    }
+                    recording = Recording(handoff, queue, writer)
                     preparing = false
                     dispatched = true // A throwing sender may already have submitted part of the burst.
                     if (!startSender.submit(handoff)) {
                         dispatched = false
-                        gate.seal()
-                        pipe.close()
-                        admission = null
-                        frames = null
+                        queue.close()
                         return@launch
                     }
                 } finally {
@@ -227,11 +239,23 @@ internal class ClaspEcgController(
     }
 
     fun packet(raw: ByteArray, ms: Long) {
-        val pipe = frames ?: return
-        if (owner?.device != device() || admission?.accepts != true) return
+        val capture = recording ?: return
+        val queue = capture.queue
+        if (owner != queue.entry || !queue.accepts) return
+        if (!capture.writer.isActive || !capture.handoff.matches(device(), generation()) ||
+            !lease.holdsEcg(queue.entry.device, capture.handoff.leaseTicket)) {
+            queue.close()
+            return
+        }
+        if (!consent()) {
+            queue.close()
+            if (model.value.phase in setOf(CapturePhase.Arming, CapturePhase.Recording))
+                stopOnActor(device(), generation(), persistedOnly = false)
+            return
+        }
         val packet = Whoop5Ecg.r17FromFrame(raw)?.takeIf { it.packetType == 43 } ?: return
-        if (!pipe.trySend(ClaspEcgRawJournal.Frame(System.currentTimeMillis(),raw.copyOf())).isSuccess) {
-            writerFailed("Journal queue full")
+        if (!queue.offer(System.currentTimeMillis(), raw)) {
+            queue.failure?.let(::writerFailed)
             return
         }
         val input = packet.event(ms)
@@ -242,15 +266,12 @@ internal class ClaspEcgController(
             ClaspEcgSessionReducer.WindowStep.SKIP -> Unit
             else -> live.value = (live.value + packet.samples).takeLast(300)
         }
+        if (step == ClaspEcgSessionReducer.WindowStep.TERMINAL) queue.close()
         if ((packet.isInvalid || step == ClaspEcgSessionReducer.WindowStep.TERMINAL) &&
             model.value.phase in setOf(CapturePhase.Arming,CapturePhase.Recording)) stopOnActor(device(), generation(), persistedOnly = false)
     }
 
     private fun writerFailed(reason: String) {
-        if (frames == null) return
-        admission?.seal()
-        frames?.close()
-        frames = null
         message.value = reason
         if (model.value.phase in setOf(CapturePhase.Arming,CapturePhase.Recording)) stopOnActor(device(), generation(), persistedOnly = false)
     }
@@ -258,12 +279,12 @@ internal class ClaspEcgController(
     fun sealAfterStop() {
         event(ClaspEvent.Stop)
         event(ClaspEvent.AwaitCessation)
-        val gate = admission ?: return
+        val queue = recording?.queue?.takeIf { it.entry == owner && it.accepts } ?: return
         if (sealTask != null) return
-        gate.stop()
+        queue.stop()
         sealTask = scope.launch(bleDispatcher) {
             delay(5_000)
-            if (admission === gate) { frames?.close(); frames = null }
+            queue.close()
         }
     }
 
@@ -303,19 +324,17 @@ internal class ClaspEcgController(
 
     fun verified(id: String) {
         if (device() != id) return
+        if (displayedDevice != id) reflectLatchOnActor()
         if (model.value.blocksHistory) { event(ClaspEvent.Stop); event(ClaspEvent.AwaitCessation) }
         event(ClaspEvent.CessationVerified)
         lease.endEcg(id)
         sealTask?.cancel()
         sealTask = null
-        admission = null
-        frames?.close()
-        frames = null
+        recording?.queue?.close()
         clock?.cancel()
-        val closing = writer
-        writer = null
+        val recorded = owner?.id
         owner = null
-        recover(id,closing)
+        recover(id,recorded)
     }
 
     suspend fun readings() = withContext(Dispatchers.IO) {
@@ -328,14 +347,20 @@ internal class ClaspEcgController(
         CoreEcg.readings()?.let { archive.visibleReadings(it) }
     }
 
-    suspend fun delete(id: String) {
+    /** Deletes a strip at once. Its Undo ([com.noop.core.CoreUndo]), or null when it could not be deleted, which this says itself. */
+    suspend fun delete(id: String): com.noop.biohack.UndoableOperation? {
         try {
             archive.delete(id)
+            // The newest of its kind is this one.
+            return com.noop.core.runCatchingCancellable {
+                com.noop.core.CoreUndo.all().firstOrNull { it.kind == "recording.deleted" }
+            }.getOrNull()
         } catch (e: Exception) {
             if (e !is java.io.IOException && e !is SQLException) throw e
             androidx.core.content.ContextCompat.getMainExecutor(context).execute {
                 android.widget.Toast.makeText(context,"Could not finish deleting strip",android.widget.Toast.LENGTH_LONG).show()
             }
+            return null
         }
     }
 
@@ -344,29 +369,55 @@ internal class ClaspEcgController(
             reflectLatchOnActor()
             if (owner == null && !preparing && !blocksHistory) recover(device(), null)
         }
+        scope.launch(Dispatchers.IO) { runCatchingCancellable { archive.compareAll() } }
     }
 
-    private fun recover(id: String, closing: Job?) {
+    /** [recorded] is the strip of the capture that just ended. What becomes of an earlier one says nothing about it. */
+    private fun recover(id: String, recorded: String?) {
         if (!recovering.add(id)) return
+        val closing = recording?.takeIf { it.queue.entry.device == id }
         scope.launch(bleDispatcher) {
             try {
-                closing?.join()
+                closing?.writer?.join()
+                if (recording === closing) recording = null
                 archive.recoverDeletions()
                 var saved = false
+                var isFoundAgain = false
+                var hasEarlierFailed = false
+                // Only what broke this capture, or fails now, speaks against the strip: the message on the page can be
+                // that of an earlier try.
+                var failure = closing?.queue?.failure
                 for (entry in index.unfinished(id)) {
                     if (owner == entry || latch().mayBeRunning(id)) continue
+                    // Verification can resume a refused write. An ingress failure (e.g. the
+                    // size limit) still cannot be repaired by replaying the accepted prefix.
+                    if (closing != null && entry.id == closing.queue.entry.id && closing.queue.failure != null) {
+                        if (closing.queue.ingressFailure != null) continue
+                        failure = null
+                    }
                     if (device() == id && owner == null && model.value.phase != CapturePhase.Persisting) {
                         model.value = ClaspSession(CapturePhase.Persisting)
                     }
+                    val isEarlier = recorded != null && entry.id != recorded
                     try {
-                        saved = withContext(Dispatchers.IO) { archive.commit(entry) } || saved
+                        val isSaved = withContext(Dispatchers.IO) { archive.commit(entry) }
+                        if (!isEarlier) saved = isSaved || saved
+                        isFoundAgain = (isSaved && entry.isFoundAgain) || isFoundAgain
                     } catch (e: java.io.IOException) {
-                        if (device() == id) message.value = e.message
+                        if (isEarlier) hasEarlierFailed = true else if (failure == null) failure = e.message ?: "Could not save strip"
                     }
                 }
-                if (device() == id && owner == null) event(ClaspEvent.Persisted(saved && message.value == null))
+                if (device() == id && owner == null) {
+                    if (saved || failure != null || hasEarlierFailed) message.value = when {
+                        failure != null -> failure
+                        hasEarlierFailed -> "An earlier strip could not be saved. Its recording is still on this phone."
+                        isFoundAgain -> "A strip that was not saved was found again and is saved now."
+                        else -> null
+                    }
+                    event(ClaspEvent.Persisted(saved && failure == null))
+                }
             } catch (e: Exception) {
-                if (device() == id) { message.value = e.message; event(ClaspEvent.Persisted(false)) }
+                if (device() == id && owner == null) { message.value = e.message; event(ClaspEvent.Persisted(false)) }
             } finally { recovering.remove(id) }
         }
     }

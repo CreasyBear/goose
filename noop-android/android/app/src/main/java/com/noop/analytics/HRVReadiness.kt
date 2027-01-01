@@ -26,7 +26,7 @@ import kotlin.math.max
  * OUTPUT ([HRVReadinessResult]): the tier (primed / normal / suppressed), the 7-night baseline and the
  * personal normal band (all back in ms via exp), and an informational overreaching-watch flag. Returns
  * null (the honest ".calibrating" edge) below [MIN_NIGHTS] valid nights: never a fabricated number.
- * Mirrors the WatchRecovery nil+.calibrating honesty pattern.
+ * Mirrors the ImportRecovery nil+.calibrating honesty pattern.
  *
  * This is a rough / early experiment: it is NOT yet validated against varying real data (n=1). Outputs
  * are APPROXIMATE wellness estimates, not medical advice.
@@ -72,8 +72,8 @@ object HRVReadiness {
 
     /**
      * Minimum VALID nights before a reading is offered (else null + the honest calibrating edge). Its OWN
-     * constant — deliberately NOT aliased to [WatchRecovery.minBaselineNights]: the SWC band needs a longer
-     * warm-up than the watch-recovery gate. It only mirrors WatchRecovery's nil+.calibrating HONESTY
+     * constant — deliberately NOT aliased to `ImportRecovery.minBaselineNights` (Swift): the SWC band needs a longer
+     * warm-up than the import's gate. It only mirrors ImportRecovery's nil+.calibrating HONESTY
      * pattern, not its value.
      */
     const val MIN_NIGHTS: Int = 14
@@ -100,9 +100,7 @@ object HRVReadiness {
     fun evaluate(avgHrv: List<Double?>): HRVReadinessResult? {
         val cfg = Baselines.hrvCfg
         // Drop nulls + physiologically implausible nights (shared bounds), keep order oldest -> newest.
-        val valid = avgHrv.mapNotNull { v ->
-            if (v != null && cfg.minVal <= v && v <= cfg.maxVal) v else null
-        }
+        val valid = Baselines.eligible(avgHrv, cfg)
         // Honesty gate: below MIN_NIGHTS valid nights we refuse to score (calibrating). Never fabricate.
         if (valid.size < MIN_NIGHTS) return null
 
@@ -110,16 +108,16 @@ object HRVReadiness {
         val ell = valid.map { ln(max(it, 1.0)) }
 
         // 7-night rolling baseline (the short, robust HRV baseline).
-        val baseline7 = RecoveryForecaster.mean(ell.takeLast(ROLL_WINDOW))
+        val baseline7 = mean(ell.takeLast(ROLL_WINDOW))
 
         // Long personal-normal window: LONG_WINDOW if we have that many valid nights, else the 30-night fallback.
         val longWin = if (valid.size >= LONG_WINDOW) LONG_WINDOW else LONG_WINDOW_FALLBACK
         val longEll = ell.takeLast(longWin)
-        val longMean = RecoveryForecaster.mean(longEll)
+        val longMean = mean(longEll)
         // SD over the long window; if fewer than 2 long nights, fall back to the 7-night SD; floored so a
         // flat history gives a deterministic tiny band rather than an ULP-fragile zero-width one.
-        val longSDraw = if (longEll.size >= 2) RecoveryForecaster.sampleSD(longEll)
-        else RecoveryForecaster.sampleSD(ell.takeLast(ROLL_WINDOW))
+        val longSDraw = if (longEll.size >= 2) sampleSD(longEll)
+        else sampleSD(ell.takeLast(ROLL_WINDOW))
         val longSD = max(longSDraw, LONG_SD_FLOOR)
 
         // Smallest-worthwhile-change band (±0.5 SD in the log domain).
@@ -142,11 +140,11 @@ object HRVReadiness {
         val cvStart = max(ROLL_WINDOW - 1, ell.size - CV_TREND_WINDOW)
         for (i in cvStart until ell.size) {
             val w = ell.subList(i - ROLL_WINDOW + 1, i + 1)
-            val m = RecoveryForecaster.mean(w)
-            val cv = if (m != 0.0) 100.0 * RecoveryForecaster.sampleSD(w) / m else 0.0
+            val m = mean(w)
+            val cv = if (m != 0.0) 100.0 * sampleSD(w) / m else 0.0
             cvSeries.add(cv)
         }
-        val cvSlope = RecoveryForecaster.leastSquaresSlope(cvSeries)
+        val cvSlope = leastSquaresSlope(cvSeries)
         val overreachingWatch = cvSlope < 0.0 && baseline7 < longMean
 
         return HRVReadinessResult(
@@ -156,5 +154,35 @@ object HRVReadiness {
             normalHighMs = exp(normalHigh),
             overreachingWatch = overreachingWatch,
         )
+    }
+
+    private fun mean(values: List<Double>): Double =
+        if (values.isEmpty()) 0.0 else values.sum() / values.size
+
+    private fun sampleSD(values: List<Double>): Double {
+        val n = values.size
+        if (n < 2) return 0.0
+        val m = mean(values)
+        var ss = 0.0
+        for (v in values) {
+            val d = v - m
+            ss += d * d
+        }
+        return kotlin.math.sqrt(ss / (n - 1))
+    }
+
+    private fun leastSquaresSlope(values: List<Double>): Double {
+        val n = values.size
+        if (n < 2) return 0.0
+        val meanX = (n - 1) / 2.0
+        val meanY = mean(values)
+        var num = 0.0
+        var den = 0.0
+        values.forEachIndexed { i, v ->
+            val dx = i - meanX
+            num += dx * (v - meanY)
+            den += dx * dx
+        }
+        return if (den == 0.0) 0.0 else num / den
     }
 }

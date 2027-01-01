@@ -25,6 +25,21 @@ final class CoreCycleTests: XCTestCase {
         XCTAssertEqual(luteal.phase(onDay: 10), .follicular)
     }
 
+    /// The rise is on day 15, so days 6 to 13 are set against days 17 to 25: eight days that need four nights, and nine that need five.
+    func testEachHalfOfACycleNeedsHalfOfItsNights() {
+        func compare(_ nightsNow: ClosedRange<Int>) -> CycleSnapshot.Compare? {
+            let nights = (Array(6...9) + Array(nightsNow)).map { d in
+                DailyMetric(day: String(format: "2026-11-%02d", d), totalSleepMin: 420, efficiency: 0.9, deepMin: nil, remMin: nil,
+                            lightMin: nil, disturbances: 0, restingHr: d < 15 ? 50 : 54, avgHrv: nil, recovery: nil, strain: nil,
+                            exerciseCount: 0)
+            }
+            return CycleSnapshot.make(result: result(["2026-11-15"]), starts: ["2026-11-01"], log: [:], days: nights,
+                                      today: "2026-11-25").compare
+        }
+        XCTAssertEqual([compare(17...20)?.rhrDelta, compare(17...21)?.rhrDelta], [nil, 4])
+        XCTAssertEqual([compare(17...20)?.nightsNow, compare(17...20)?.nightsBefore], [4, 4])
+    }
+
     func testPastRisesAndTheTestDayGiveTheFertileWindow() {
         let starts = ["2026-08-08", "2026-09-05", "2026-10-03", "2026-10-31", "2026-11-12"]
         let shifts = ["2026-08-22", "2026-09-19", "2026-10-17", "2026-11-10"]

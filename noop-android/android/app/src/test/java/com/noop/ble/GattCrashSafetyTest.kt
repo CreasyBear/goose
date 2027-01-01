@@ -1,9 +1,6 @@
 package com.noop.ble
 
 import com.noop.data.RrRow
-import com.noop.oura.OuraHistoryDrain
-import com.noop.oura.OuraEvent
-import com.noop.oura.OuraIBI
 import com.noop.prefs.NoopPrefs
 import android.os.Message
 import android.os.SystemClock
@@ -14,17 +11,15 @@ import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
-import com.noop.data.CoreWhoopDao
+import com.noop.data.StoreWhoopDao
 import com.noop.data.PairedDeviceRow
 import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
-import com.noop.oura.OuraDriver
-import com.noop.oura.OuraDriverPhase
-import com.noop.oura.OuraAuthWatchdog
-import com.noop.oura.OuraRingGen
-import com.noop.oura.OuraTransition
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -67,7 +62,7 @@ import org.junit.Test
  *   2. CRASH — the raw `writeCharacteristic` (and the other GATT calls) had no try/catch, so once the
  *      binder died they threw `DeadObjectException` (an unchecked RuntimeException) and crashed the app
  *      on the next buzz/write. Every raw GATT call is now wrapped in `safeGatt`, whose catch policy is
- *      single-sourced in [WhoopBleClient.shouldTeardownOnGattThrow] and which routes into the existing
+ *      single-sourced in [shouldTeardownOnGattThrow] and which routes into the existing
  *      disconnect/teardown path.
  *
  * Synthetic GATT handles exercise both missing terminal callbacks and throwing disconnects.
@@ -106,9 +101,8 @@ class GattCrashSafetyTest {
         val app = RuntimeEnvironment.getApplication()
         val owners = listOf(
             FtmsSource(app, {}),
-            StandardHrSource(app, "fixture", { _, _ -> }, { _, _, _ -> }),
-            HuamiHrSource(app, "fixture", {}),
-            OuraLiveSource(app, "fixture", com.noop.oura.OuraRingGen.GEN3, { _, _ -> }, { null }),
+            StandardHrSource(app, "fixture", { _, _, _ -> }, { _, _ -> }),
+            HuamiHrSource(app, "fixture", { _, _ -> }),
         )
         repeat(40) { cycle ->
             for (owner in owners) {
@@ -157,6 +151,37 @@ class GattCrashSafetyTest {
         client.releaseStrap()
         ShadowLooper.idleMainLooper()
         assertEquals(1, replacement.closes)
+    }
+
+    /** The user forgets a WHOOP that is on the link while another one is the chosen one (strap-97). */
+    @Test fun aForgottenStrapLeavesTheLinkAndIsNotComeBackTo() {
+        val chosen = "11:22:33:44:55:66"
+        val client = WhoopBleClient(app, bleLooper = Looper.getMainLooper())
+        val old = attach(client, false)
+        field(client, "lastDevice").set(client, radio().getRemoteDevice(address))
+        NoopPrefs.setLastDevice(app, address, WhoopModel.WHOOP4)
+        client.preferredAddress = chosen
+        client.assembly.link.lastBondedAddress = address
+        client.assembly.projection.registryLinkOwner = "whoop-b"
+        assertEquals("whoop-b", client.assembly.linkedStrapId())
+
+        fun letGoOf(id: String, its: String?): Boolean {
+            val end = CoroutineScope(Dispatchers.IO).async { client.assembly.letGoOf(id, its) }
+            while (!end.isCompleted) { ShadowLooper.idleMainLooper(); Thread.sleep(5) }
+            return runBlocking { end.await() }
+        }
+        assertFalse("another entry of the list", letGoOf("whoop-c", "99:88:77:66:55:44"))
+        assertTrue(field(client, "gatt").get(client) != null)
+        assertEquals(address, client.assembly.link.lastBondedAddress)
+
+        assertTrue(letGoOf("whoop-b", address.lowercase()))
+        assertNull(field(client, "gatt").get(client))
+        assertEquals("what comes now is not filed under it", client.assembly.deviceId, client.assembly.linkedStrapId())
+        assertNull("nor is it the one to come back to when the chosen one refuses", client.assembly.link.lastBondedAddress)
+        assertNull("nor at the next start", NoopPrefs.lastDevice(app))
+        assertEquals("the chosen one stays", chosen, client.preferredAddress)
+        ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
+        assertEquals(1, old.closes)
     }
 
     private val app get() = RuntimeEnvironment.getApplication()
@@ -209,7 +234,7 @@ class GattCrashSafetyTest {
         field(client, "gatt").set(client, retired)
         val old = Shadow.extract<Handle>(retired)
         var replacementOpens = 0
-        client.platformGatt = { _, _ -> replacementOpens++; null }
+        client.assembly.link.platformGatt = { _, _ -> replacementOpens++; null }
         reserve?.invoke(client)
         val pending = field(client, "pendingReconnectRunnable")
         var reconnectWasQueued = false
@@ -263,7 +288,7 @@ class GattCrashSafetyTest {
         shadowOf(radio()).setBondedDevices(setOf(device))
         val entered = CompletableDeferred<Job>()
         val proceed = CompletableDeferred<Unit>()
-        val dao = object : WhoopDao by CoreWhoopDao() {
+        val dao = object : WhoopDao by StoreWhoopDao() {
             override suspend fun pairedDevices(): List<PairedDeviceRow> {
                 entered.complete(currentCoroutineContext().job)
                 proceed.await()
@@ -306,9 +331,8 @@ class GattCrashSafetyTest {
     @Test fun stale133AndPreviouslyQueuedRetriesCannotReopenOrReplaceAnOwner() {
         radio()
         val owners = listOf(
-            StandardHrSource(app, "fixture", { _, _ -> }, { _, _, _ -> }), FtmsSource(app, {}),
-            HuamiHrSource(app, "fixture", {}),
-            OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { null }),
+            StandardHrSource(app, "fixture", { _, _, _ -> }, { _, _ -> }), FtmsSource(app, {}),
+            HuamiHrSource(app, "fixture", { _, _ -> }),
         )
         for (owner in owners) {
             val current = field(owner, "gatt")
@@ -339,68 +363,6 @@ class GattCrashSafetyTest {
         }
     }
 
-    @Suppress("DEPRECATION") // Exercise the pre-33 notification entry point too.
-    @Test fun reconnectRingFinalizesParkedHistoryWithOldAnchorBeforeReplacingSession() {
-        radio()
-        val persisted = mutableListOf<RrRow>()
-        val batteryReadings = mutableListOf<Int>()
-        val source = OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { null },
-            persist = { batch, _, _ -> persisted.addAll(batch.rr) }, onBattery = { batteryReadings.add(it) })
-        source.connect(address)
-        val current = field(source, "gatt")
-        val retired = current.get(source) as BluetoothGatt
-        val driver = field(source, "driver").get(source) as OuraDriver
-        val ticks = 2_000L
-        val epoch = 1_700_000_000L
-        driver.nextStep(OuraTransition.StartHistoryFetch(0))
-        assertTrue(driver.adoptSyncTimeAnchor(ticks, epoch))
-        (field(source, "drain").get(source) as OuraHistoryDrain).noteStoredRingTime(ticks, 0)
-        @Suppress("UNCHECKED_CAST")
-        val parked = field(source, "pendingAnchorEvents").get(source) as MutableList<Pair<OuraEvent, Long>>
-        parked += OuraEvent.Ibi(OuraIBI(ticks, 820)) to ticks
-        val callback = field(source, "gattCallback").get(source) as BluetoothGattCallback
-        val notify = BluetoothGattCharacteristic(OuraLiveSource.NOTIFY_UUID, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
-        val battery = byteArrayOf(0x0d, 3, 65, 0, 0)
-        callback.onCharacteristicChanged(retired, notify, byteArrayOf(0x0d, 3, 71, 0, 0))
-        assertEquals(71, source.batteryPct.value)
-
-        source.reconnect()
-        val replacement = current.get(source) as BluetoothGatt
-        assertTrue(replacement !== retired)
-        assertEquals(1, Shadow.extract<Handle>(retired).closes)
-        assertEquals(listOf(epoch to 820), persisted.map { it.ts to it.rrMs })
-        assertEquals(ticks, OuraHistoryCursorStore.read(app, "fixture"))
-        assertEquals(ticks, field(source, "historyCursor").get(source))
-        assertNull(source.batteryPct.value)
-        val history = byteArrayOf(0x6e, 10, 0x34, 0x12, 0, 0, 0, 100, 0, 0, 0, 0)
-        notify.value = history
-        callback.onCharacteristicChanged(retired, notify)
-        callback.onCharacteristicChanged(retired, notify, battery)
-        callback.onServicesDiscovered(retired, BluetoothGatt.GATT_SUCCESS)
-        callback.onMtuChanged(retired, 185, BluetoothGatt.GATT_SUCCESS)
-        callback.onDescriptorWrite(retired, cccd(), BluetoothGatt.GATT_FAILURE)
-        ShadowLooper.idleMainLooper()
-        assertNull(source.batteryPct.value)
-        assertTrue(batteryReadings.isEmpty())
-        assertNull(source.needsPairing.value)
-        assertTrue(parked.isEmpty())
-        assertEquals(ticks, OuraHistoryCursorStore.read(app, "fixture"))
-
-        callback.onCharacteristicChanged(replacement, notify, history)
-        notify.value = battery
-        callback.onCharacteristicChanged(replacement, notify)
-        ShadowLooper.idleMainLooper()
-        assertEquals(65, source.batteryPct.value)
-        assertEquals(listOf(65), batteryReadings)
-        assertEquals(0x1234L, parked.single().second)
-        callback.onConnectionStateChange(retired, 133, BluetoothProfile.STATE_DISCONNECTED)
-        ShadowLooper.idleMainLooper(60, TimeUnit.SECONDS)
-        assertSame(replacement, current.get(source))
-        assertEquals(0, field(source, "failedReconnectAttempts").get(source))
-        assertEquals(1, persisted.size)
-        source.stop()
-    }
-
     /** Keep the actual posted callback even when Android has already removed it from its queue. */
     private class TimerQueue : Handler(Looper.getMainLooper()) {
         private val posted = java.util.concurrent.ConcurrentHashMap<Long, Runnable>()
@@ -413,124 +375,11 @@ class GattCrashSafetyTest {
 
     private fun timerQueue(source: Any) = TimerQueue().also { field(source, "handler").set(source, it) }
 
-    private fun ringCallback(source: OuraLiveSource) = field(source, "gattCallback").get(source) as BluetoothGattCallback
-    private fun ringHandle(source: OuraLiveSource) = field(source, "gatt").get(source) as BluetoothGatt
-    private fun ringDriver(source: OuraLiveSource) = field(source, "driver").get(source) as OuraDriver
-
-    private fun notification(source: OuraLiveSource, bytes: ByteArray) {
-        val ch = BluetoothGattCharacteristic(OuraLiveSource.NOTIFY_UUID, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
-        ringCallback(source).onCharacteristicChanged(ringHandle(source), ch, bytes)
-    }
-
-    private fun cccd() = BluetoothGattDescriptor(java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"),
-        BluetoothGattDescriptor.PERMISSION_WRITE)
-
-    private fun expireNonceTimer(source: OuraLiveSource, queue: TimerQueue, escalation: Int) {
-        ringCallback(source).onDescriptorWrite(ringHandle(source), cccd(), BluetoothGatt.GATT_SUCCESS)
-        field(source, "authEscalations").setInt(source, escalation)
-        field(source, "authNonceRequestedAt").set(source, System.currentTimeMillis() - 11_000)
-        queue.dequeue(OuraAuthWatchdog.NONCE_TIMEOUT_MS).run()
-    }
-
-    private val moreHistory = byteArrayOf(0x11, 8, 1, 0, 5, 0, 0, 0, 0, 0)
-
-    @Test fun terminalRacingDequeuedQuietWindowCannotReauthenticateClosedRing() {
-        radio()
-        lateinit var source: OuraLiveSource
-        lateinit var terminal: FutureTask<Unit>
-        val deliveryStarted = java.util.concurrent.CountDownLatch(1)
-        var streamSetups = 0
-        source = OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { null }, log = { message ->
-            if (message.contains("history batch made no cursor progress")) {
-                Thread(terminal, "synthetic terminal").start()
-                check(deliveryStarted.await(5, TimeUnit.SECONDS))
-                // Let an unprotected timer lose to teardown. A serialized timer must finish before
-                // the terminal callback can enter, so join that delivery after Main returns.
-                if (!Thread.holdsLock(source)) terminal.get(5, TimeUnit.SECONDS)
-            }
-            if (message.contains("live HR enabled - streaming")) streamSetups++
-        })
-        val queue = timerQueue(source)
-        source.connect(address)
-        val old = ringHandle(source)
-        terminal = FutureTask {
-            deliveryStarted.countDown()
-            ringCallback(source).onConnectionStateChange(old, 133, BluetoothProfile.STATE_DISCONNECTED)
-        }
-        field(source, "reachedStreaming").setBoolean(source, true)
-        ringDriver(source).nextStep(OuraTransition.StartHistoryFetch(0))
-        notification(source, moreHistory)
-        queue.dequeue(1_500).run()
-        terminal.get(5, TimeUnit.SECONDS)
-        assertNull(field(source, "gatt").get(source))
-        assertEquals(OuraLiveSource.LinkPhase.DISCONNECTED, source.linkPhase.value)
-        assertEquals(0, streamSetups)
-        source.stop()
-    }
-
-    @Test fun notificationExtendsQuietWindowEvenIfPreviousWindowWasDequeued() {
-        radio()
-        val source = OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { null })
-        val queue = timerQueue(source)
-        source.connect(address)
-        ringDriver(source).nextStep(OuraTransition.StartHistoryFetch(0))
-        notification(source, moreHistory)
-        val earlier = queue.dequeue(1_500)
-        notification(source, byteArrayOf(0x6e, 10, 0x34, 0x12, 0, 0, 0, 100, 0, 0, 0, 0))
-        val extended = queue.dequeue(1_500)
-        earlier.run()
-        assertEquals(0L, field(source, "lastRequestCursor").getLong(source))
-        extended.run()
-        assertEquals(0x1235L, field(source, "lastRequestCursor").getLong(source))
-        source.stop()
-    }
-
-    @Test fun retiredProtocolTimersCannotWriteOrStartDrainOnReplacement() {
-        radio()
-        val source = OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { IntArray(16) })
-        val queue = timerQueue(source)
-        source.connect(address)
-        val retired = Shadow.extract<Handle>(ringHandle(source))
-        val notify = BluetoothGattCharacteristic(OuraLiveSource.NOTIFY_UUID, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
-        notify.addDescriptor(cccd())
-        field(source, "notifyChar").set(source, notify)
-        expireNonceTimer(source, queue, escalation = 1)
-        val reenable = queue.dequeue(OuraLiveSource.AUTH_TOGGLE_GAP_MS)
-        assertEquals(listOf(notify to false), retired.toggles)
-        // Completing a drain starts the first-stream setup and arms both periodic timers.
-        ringDriver(source).nextStep(OuraTransition.StartHistoryFetch(0))
-        notification(source, byteArrayOf(0x11, 8, 1, 0, 0, 0, 0, 0, 0, 0))
-        val reengage = queue.dequeue(15_000)
-        val periodic = queue.dequeue(300_000)
-        // Interrupt the newly started history pass with backlog, which arms the chained fetch.
-        field(source, "drainStartedAtMs").set(source, System.currentTimeMillis() - 301_000)
-        notification(source, moreHistory)
-        val chained = queue.dequeue(5_000)
-
-        source.reconnect()
-        val active = Shadow.extract<Handle>(ringHandle(source))
-        val driver = ringDriver(source)
-        driver.nextStep(OuraTransition.HistoryCursorAdvanced(0, false))
-        field(source, "writeChar").set(source, BluetoothGattCharacteristic(OuraLiveSource.WRITE_UUID, 0, 0))
-        field(source, "authToggleCccdPending").setInt(source, 1)
-        reenable.run()
-        reengage.run()
-        periodic.run()
-        chained.run()
-        assertTrue(active.toggles.isEmpty())
-        assertEquals(0, active.writes)
-        assertEquals(1, retired.toggles.size)
-        assertEquals(0, retired.writes)
-        assertEquals(OuraDriverPhase.Streaming, driver.phase)
-        source.stop()
-    }
-
     @Test fun dequeued133RetryCannotClaimALaterDisconnectedSession() {
         radio()
         val owners = listOf(
-            StandardHrSource(app, "fixture", { _, _ -> }, { _, _, _ -> }), FtmsSource(app, {}),
-            HuamiHrSource(app, "fixture", {}),
-            OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { null }),
+            StandardHrSource(app, "fixture", { _, _, _ -> }, { _, _ -> }), FtmsSource(app, {}),
+            HuamiHrSource(app, "fixture", { _, _ -> }),
         )
         for (owner in owners) {
             val current = field(owner, "gatt")
@@ -552,54 +401,32 @@ class GattCrashSafetyTest {
         }
     }
 
-    @Test fun bothAuthWatchdogExitsCloseAndScheduleOneInvoluntaryReconnect() {
-        radio()
-        for (step in listOf(1, 2)) for (throws in listOf(false, true)) {
-            val source = OuraLiveSource(app, "fixture", OuraRingGen.GEN3, { _, _ -> }, { IntArray(16) })
-            val queue = timerQueue(source)
-            source.connect(address)
-            val current = field(source, "gatt")
-            val g = current.get(source) as BluetoothGatt
-            val old = Shadow.extract<Handle>(g)
-            old.failDisconnect = throws
-            expireNonceTimer(source, queue, escalation = step)
-            assertEquals(if (throws) 1 else 0, old.closes)
-            if (!throws) ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
-            assertEquals(1, old.closes)
-            assertNull(current.get(source))
-            assertEquals(1, field(source, "failedReconnectAttempts").get(source))
-            ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
-            assertTrue(current.get(source) is BluetoothGatt)
-            source.stop()
-        }
-    }
-
     // --- Catch policy: every GATT throw must route to teardown (never crash) -------------------------
 
     @Test
     fun deadObjectException_triggersTeardown() {
         // THE #314 crash: the binder died, writeCharacteristic threw DeadObjectException. Must tear down.
-        assertTrue(WhoopBleClient.shouldTeardownOnGattThrow(DeadObjectException()))
+        assertTrue(shouldTeardownOnGattThrow(DeadObjectException()))
     }
 
     @Test
     fun illegalStateException_triggersTeardown() {
         // Adapter/stack in a bad state once Bluetooth is going down.
-        assertTrue(WhoopBleClient.shouldTeardownOnGattThrow(IllegalStateException("adapter off")))
+        assertTrue(shouldTeardownOnGattThrow(IllegalStateException("adapter off")))
     }
 
     @Test
     fun securityException_triggersTeardown() {
         // BLUETOOTH_CONNECT permission revoked mid-link.
-        assertTrue(WhoopBleClient.shouldTeardownOnGattThrow(SecurityException("permission revoked")))
+        assertTrue(shouldTeardownOnGattThrow(SecurityException("permission revoked")))
     }
 
     @Test
     fun anyOtherThrowable_triggersTeardown() {
         // There is no recoverable GATT throw: continuing to drive a throwing binder is never correct,
         // so the safe response is always teardown rather than crash.
-        assertTrue(WhoopBleClient.shouldTeardownOnGattThrow(RuntimeException("unexpected")))
-        assertTrue(WhoopBleClient.shouldTeardownOnGattThrow(NullPointerException()))
+        assertTrue(shouldTeardownOnGattThrow(RuntimeException("unexpected")))
+        assertTrue(shouldTeardownOnGattThrow(NullPointerException()))
     }
 
     // --- Stale-connection: teardown publishes a genuinely disconnected LiveState --------------------
@@ -612,9 +439,7 @@ class GattCrashSafetyTest {
             connected = true,
             bonded = true,
             encryptedBond = true,
-            heartRate = 72,
             rr = listOf(820, 815),
-            rrRecent = listOf(820, 815, 810),
             batteryPct = 64.0,
             charging = true,
             strapFirmware = "41.17.6.0",
@@ -623,16 +448,14 @@ class GattCrashSafetyTest {
             syncChunksThisSession = 12,
         )
 
-        val after = WhoopBleClient.disconnectedLiveState(live)
+        val after = disconnectedLiveState(live)
 
         // The single most important assertion (the user-visible bug): the UI must read DISCONNECTED.
         assertFalse("link must read disconnected after teardown", after.connected)
         assertFalse(after.bonded)
         assertFalse(after.encryptedBond)
         // Stale biometrics must not outlive the link — no phantom HR/RR after the radio goes off.
-        assertNull("heart rate must clear so the UI can't show a stale BPM", after.heartRate)
         assertTrue(after.rr.isEmpty())
-        assertTrue(after.rrRecent.isEmpty())
         // The "Syncing strap history…" pill must clear too (a dropped link mid-offload can't stay stuck).
         assertFalse(after.backfilling)
         assertEquals(0, after.syncChunksThisSession)
@@ -646,10 +469,10 @@ class GattCrashSafetyTest {
     fun teardown_isIdempotent_onAnAlreadyDisconnectedState() {
         // Calling the teardown transition again (e.g. STATE_TURNING_OFF then STATE_OFF both arrive)
         // must stay disconnected — no flip back to connected.
-        val once = WhoopBleClient.disconnectedLiveState(LiveState(connected = true, heartRate = 80))
-        val twice = WhoopBleClient.disconnectedLiveState(once)
+        val once = disconnectedLiveState(LiveState(connected = true, rr = listOf(750)))
+        val twice = disconnectedLiveState(once)
         assertFalse(twice.connected)
-        assertNull(twice.heartRate)
+        assertTrue(twice.rr.isEmpty())
     }
 
     // --- Not-connected guard: a buzz after the radio is off must never reach a GATT write -----------
@@ -661,10 +484,10 @@ class GattCrashSafetyTest {
         // canRequestSync is the offload twin of that guard and is the pure predicate available here:
         // every kick/sync path is gated on `connected`, so once teardown sets connected = false, no
         // command path fires. (The send() guard itself needs a live instance — see the infra note.)
-        val afterTeardown = WhoopBleClient.disconnectedLiveState(LiveState(connected = true, bonded = true))
+        val afterTeardown = disconnectedLiveState(LiveState(connected = true, bonded = true))
         assertFalse(
             "no sync/command may fire once the radio-off teardown set connected = false",
-            WhoopBleClient.canRequestSync(
+            canRequestSync(
                 connected = afterTeardown.connected,
                 bonded = afterTeardown.bonded,
                 backfilling = afterTeardown.backfilling,

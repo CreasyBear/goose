@@ -27,7 +27,7 @@ data class ServiceLifecycleSnapshot(
 )
 
 sealed class ServiceInput {
-    data class StartRequested(val bgEnabled: Boolean, val btEnabled: Boolean) : ServiceInput()
+    data class StartRequested(val bgEnabled: Boolean, val btEnabled: Boolean, val workout: Boolean = false) : ServiceInput()
     object WorkoutLocationStarted : ServiceInput()
     object WorkoutLocationStopped : ServiceInput()
     data class BluetoothAdapterStateChanged(val adapterState: Int) : ServiceInput()
@@ -66,8 +66,8 @@ object StrapControl {
     fun shouldStopForBluetoothState(adapterState: Int): Boolean =
         ConnectionServiceStateMachine.shouldStopForBluetoothState(adapterState)
 
-    fun canStartService(bgEnabled: Boolean, btEnabled: Boolean): Boolean =
-        ConnectionServiceStateMachine.canStart(bgEnabled, btEnabled)
+    fun canStartService(bgEnabled: Boolean, btEnabled: Boolean, workout: Boolean = false): Boolean =
+        ConnectionServiceStateMachine.canStart(bgEnabled, btEnabled, workout)
 
     fun createServiceController(): ConnectionServiceController = DefaultConnectionServiceController()
 
@@ -92,7 +92,7 @@ private class DefaultConnectionServiceController : ConnectionServiceController {
 }
 
 private fun ServiceInput.toInternal(): ConnectionServiceEvent = when (this) {
-    is ServiceInput.StartRequested -> ConnectionServiceEvent.StartRequested(bgEnabled, btEnabled)
+    is ServiceInput.StartRequested -> ConnectionServiceEvent.StartRequested(bgEnabled, btEnabled, workout)
     ServiceInput.WorkoutLocationStarted -> ConnectionServiceEvent.WorkoutLocationStarted
     ServiceInput.WorkoutLocationStopped -> ConnectionServiceEvent.WorkoutLocationStopped
     is ServiceInput.BluetoothAdapterStateChanged -> ConnectionServiceEvent.BluetoothAdapterStateChanged(adapterState)

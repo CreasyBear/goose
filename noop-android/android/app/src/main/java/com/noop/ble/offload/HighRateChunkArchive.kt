@@ -1,65 +1,12 @@
 package com.noop.ble.offload
 
-import com.noop.data.mg.atomicSidecar
-import com.noop.data.raw.RawBatchMeta
-import com.noop.data.raw.RawOutboxCodec
-import com.noop.mgcore.ImuPayload
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Full-chunk receipt retains the original interleaving and both durable object references. */
-internal class HighRateChunkArchive(private val root: () -> File, private val daily: RawChunkArchiveSink) : RawChunkArchiveSink {
-    constructor(root: File, daily: RawChunkArchiveSink) : this({ root },daily)
-    override suspend fun archive(meta: RawBatchMeta, frames: List<ByteArray>): RawArchiveResult {
-        if (meta.family != "whoop5" || frames.none(::bankedHighRate)) return daily.archive(meta,frames)
-        return withContext(Dispatchers.IO) {
-            val root = root()
-            val (high, rest) = frames.partition(::bankedHighRate)
-            val bytes = RawOutboxCodec.packFrames(high)
-            val hash = RawOutboxCodec.sha256Hex(bytes)
-            val file = File(root,"$hash.frames")
-            if (!file.exists()) atomicSidecar(file) { it.write(bytes) }
-            check(ImuPayload.sha256(file) == hash) { "high-rate-sidecar-corrupt" }
-            val dailyReceipt = if (rest.isEmpty()) null else when (val result = daily.archive(meta,rest)) {
-                is RawArchiveResult.Durable -> result.receipt
-                else -> return@withContext result
-            }
-            val digest = RawOutboxCodec.sha256Hex(RawOutboxCodec.packFrames(frames))
-            val receipt = buildString {
-                appendLine(hash)
-                appendLine(dailyReceipt?.batchId.orEmpty())
-                appendLine(dailyReceipt?.sha256.orEmpty())
-                frames.forEach { append(if (bankedHighRate(it)) 'H' else 'D') }
-            }
-            val receiptId = RawOutboxCodec.sha256Hex(receipt.toByteArray())
-            atomicSidecar(File(root,"$receiptId.index")) { it.write(receipt.toByteArray()) }
-            RawArchiveResult.Durable(RawArchiveReceipt("sidecar-$receiptId",digest,frames.size,frames.sumOf { it.size }))
-        }
-    }
-
-    override suspend fun markDecodedDurable(batchId: String, atSec: Long) {
-        if (!batchId.startsWith("sidecar-")) {
-            daily.markDecodedDurable(batchId, atSec)
-            return
-        }
-        val dailyBatchId = withContext(Dispatchers.IO) {
-            val indexFile = File(root(), "${batchId.removePrefix("sidecar-")}.index")
-            if (!indexFile.isFile) return@withContext ""
-            try {
-                indexFile.bufferedReader().use { reader ->
-                    reader.readLine() // line 1: high-rate frames hash
-                    reader.readLine()?.trim().orEmpty() // line 2: daily outbox batchId
-                }
-            } catch (_: Exception) {
-                ""
-            }
-        }
-        if (dailyBatchId.isNotEmpty()) {
-            daily.markDecodedDurable(dailyBatchId, atSec)
-        }
-    }
-
+/**
+ * The files into which Goose put high-rate records until 24 December 2026. The core keeps them now (`RawHistoryArchive.keepHighRate`), and
+ * nothing writes or reads here any more. What is left goes when it is seven days old.
+ */
+internal class HighRateChunkArchive private constructor() {
     companion object {
         const val DIRECTORY_NAME = "banked-high-rate"
         const val DEFAULT_MAX_AGE_MS: Long = 7L * 86_400_000L
@@ -176,7 +123,7 @@ internal class HighRateChunkArchive(private val root: () -> File, private val da
 
 /**
  * WHOOP 5/MG banked high-rate bodies: packet type 52 (the historical IMU stream) and the type 47 v20/v21
- * optical and IMU records. They go to the sidecar and never to the daily ring or the core.
+ * optical and IMU records. The core keeps them, and they are not in the raw copy. Twin of Swift `isHighRateHistoryFrame`.
  */
 internal fun bankedHighRate(frame: ByteArray) = frame.size >= 10 && when (frame[8].toInt()) {
     52 -> true

@@ -75,8 +75,8 @@ class MergeSleepLocalDayTest {
         val wake = 1_781_389_800L
         val offsetSec = (TimeZone.getDefault().getOffset(wake * 1000) / 1000).toLong()
         // The keyer the fix relies on: local day is 2026-06-14, the UTC day would be 2026-06-13.
-        assertEquals("2026-06-14", com.noop.analytics.AnalyticsEngine.dayString(wake, offsetSec))
-        assertEquals("2026-06-13", com.noop.analytics.AnalyticsEngine.dayString(wake)) // old UTC behaviour
+        assertEquals("2026-06-14", com.noop.analytics.DayTimeCodec.dayString(wake, offsetSec))
+        assertEquals("2026-06-13", com.noop.analytics.DayTimeCodec.dayString(wake)) // old UTC behaviour
 
         // An imported night on that local day wins over a computed night on the SAME local day.
         val imported = session(startUtc = wake - 6 * 3600L, endUtc = wake).copy(efficiency = 95.0)

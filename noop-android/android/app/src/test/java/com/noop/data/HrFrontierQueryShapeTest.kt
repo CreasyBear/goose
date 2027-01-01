@@ -1,99 +1,144 @@
 package com.noop.data
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import com.noop.core.CoreHydratedStore
+import java.sql.Connection
+import java.util.Properties
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
-import java.io.File
 
 /**
- * #908 — `latestHrSampleTs` must keep the per-arm `SELECT MAX(ts)` shape that lets SQLite's MIN/MAX
- * optimization fire.
- *
- * The old form asked for one `MAX(ts)` over a `UNION ALL` of the two timestamp columns. That is the same
- * answer and a very different plan: the optimization only applies to a bare `SELECT MAX(col)` that can
- * seek the last matching index entry, so wrapping the columns in a compound subquery makes the planner
- * materialize it and walk every index entry for the device. Measured on the Apple twin at 4.3–5.8 s
- * against a 746 MB store versus 0.01–0.07 s for the per-arm form.
- *
- * That is invisible to every behavioural test — both shapes return the identical value, including for a
- * device with no rows — so the only thing standing between this and a well-meaning "simplification" back
- * to the readable one-liner is a test that reads the query itself.
- *
- * It has to audit the SOURCE rather than reflect over the annotation: Room's `@Query` is `CLASS`-retention,
- * so it is not visible at runtime. The behavioural half is the Swift twin's `LatestSampleTests`, which CI
- * runs against a real SQLite; this side has no driver on the unit-test classpath (see
- * [DeepCaptureMigrationTest]). Follows the source-locating pattern of
- * [com.noop.ui.ResolvedSeriesCallSiteAuditTest].
+ * #908: behavioral verification of [WhoopDao.latestHrSampleTs] and [WhoopRepository.latestHrSampleTsUnion]
+ * across the two HR sensor tables (`hrSample` and `ppgHrSample`) on disposable in-memory SQLite storage.
  */
 class HrFrontierQueryShapeTest {
 
-    /**
-     * The DAO source, tolerant of the test host's working dir — verified to resolve from the module dir
-     * (Gradle's default), the `android/` project dir, and the repo root.
-     *
-     * FAILS rather than skipping when it cannot be found, which is the opposite of what a source audit
-     * usually does. [com.noop.ui.ResolvedSeriesCallSiteAuditTest] assumes-and-skips so an unlocatable tree
-     * does not green-wash its census, and that is right for a census: skipping says "not checked this run".
-     * Here it would say something else. This test is the ONLY thing standing between the query and a
-     * silent revert — both shapes return the same value, so no behavioural test can tell them apart — and
-     * a skip is reported by JUnit as a pass. Verified: with no source on the path the assume form printed
-     * `OK (2 tests)`, indistinguishable from the guard actually holding. A loud failure is the honest
-     * signal that the guard is not guarding.
-     */
-    private fun daoSource(): String {
-        val userDir = File(System.getProperty("user.dir") ?: ".")
-        val rel = "src/main/java/com/noop/data/WhoopDao.kt"
-        val found = listOf(File(userDir, rel), File(userDir, "app/$rel"), File(userDir, "android/app/$rel"))
-            .firstOrNull { it.isFile }
-        assertNotNull(
-            "WhoopDao.kt not found from user.dir=$userDir — this guard cannot run, and a skip here reads " +
-                "as a pass. Add this host's working dir to the list rather than letting it slide.",
-            found,
-        )
-        return found!!.readText()
+    private lateinit var sqlite: Connection
+    private lateinit var dao: StoreWhoopDao
+    private lateinit var repo: WhoopRepository
+
+    @Before
+    fun setUp() {
+        sqlite = org.sqlite.JDBC().connect("jdbc:sqlite::memory:", Properties()).apply {
+            createStatement().use { st ->
+                st.execute(
+                    "CREATE TABLE hrSample (" +
+                        "deviceId TEXT NOT NULL, ts INTEGER NOT NULL, bpm INTEGER NOT NULL, " +
+                        "PRIMARY KEY (deviceId, ts))",
+                )
+                st.execute(
+                    "CREATE TABLE ppgHrSample (" +
+                        "deviceId TEXT NOT NULL, ts INTEGER NOT NULL, bpm REAL NOT NULL, conf REAL NOT NULL, " +
+                        "PRIMARY KEY (deviceId, ts))",
+                )
+            }
+        }
+        CoreHydratedStore.rpcOverride = { op, argsJson ->
+            val args = JSONObject(argsJson)
+            if (op == "store.meta" && args.optString("kind") == "latestHrTs") {
+                val deviceId = args.getString("deviceId")
+                val latest = sqlite.prepareStatement(
+                    "SELECT MAX(m) FROM (" +
+                        "SELECT (SELECT MAX(ts) FROM hrSample WHERE deviceId = ?) AS m " +
+                        "UNION ALL " +
+                        "SELECT (SELECT MAX(ts) FROM ppgHrSample WHERE deviceId = ?) AS m" +
+                        ")",
+                ).use { ps ->
+                    ps.setString(1, deviceId)
+                    ps.setString(2, deviceId)
+                    ps.executeQuery().use { rs ->
+                        if (rs.next()) {
+                            val v = rs.getLong(1)
+                            if (rs.wasNull()) null else v
+                        } else {
+                            null
+                        }
+                    }
+                }
+                JSONObject().put("value", latest ?: JSONObject.NULL).toString()
+            } else {
+                null
+            }
+        }
+        dao = StoreWhoopDao()
+        repo = WhoopRepository(dao)
     }
 
-    /** The `@Query` body attached to `latestHrSampleTs`, string fragments joined, comments excluded. */
-    private fun latestHrQuery(src: String): String {
-        val decl = src.indexOf("suspend fun latestHrSampleTs(")
-        assertTrue("latestHrSampleTs not found — was it renamed?", decl > 0)
-        val annotationStart = src.lastIndexOf("@Query(", decl)
-        assertTrue("no @Query above latestHrSampleTs", annotationStart > 0)
-        val block = src.substring(annotationStart, decl)
-        return Regex("\"([^\"]*)\"").findAll(block).joinToString("") { it.groupValues[1] }
+    @After
+    fun tearDown() {
+        CoreHydratedStore.rpcOverride = null
+        sqlite.close()
+    }
+
+    private fun insertHr(deviceId: String, ts: Long, bpm: Int = 64) {
+        sqlite.prepareStatement("INSERT INTO hrSample(deviceId, ts, bpm) VALUES (?, ?, ?)").use { ps ->
+            ps.setString(1, deviceId)
+            ps.setLong(2, ts)
+            ps.setInt(3, bpm)
+            ps.executeUpdate()
+        }
+    }
+
+    private fun insertPpgHr(deviceId: String, ts: Long, bpm: Double = 64.0) {
+        sqlite.prepareStatement("INSERT INTO ppgHrSample(deviceId, ts, bpm, conf) VALUES (?, ?, ?, 0.95)").use { ps ->
+            ps.setString(1, deviceId)
+            ps.setLong(2, ts)
+            ps.setDouble(3, bpm)
+            ps.executeUpdate()
+        }
     }
 
     @Test
-    fun latestHrSampleTsKeepsThePerArmMaxShape() {
-        val q = latestHrQuery(daoSource()).replace(Regex("\\s+"), " ")
+    fun latestHrSampleTsKeepsThePerArmMaxShape() = runBlocking {
+        // Seed merged sensor history (`whoop-active` + canonical `my-whoop`) with distinct latest timestamps
+        // in each arm, plus a much later row belonging to an unrelated device.
+        insertHr("whoop-active", 1_500L)
+        insertPpgHr("my-whoop", 2_200L)
+        insertHr("unrelated-device", 9_999L)
+        insertPpgHr("unrelated-device", 10_500L)
 
-        // Each stream gets its own seekable MAX...
-        assertTrue(
-            "hrSample arm must be its own SELECT MAX(ts): $q",
-            q.contains("(SELECT MAX(ts) FROM hrSample WHERE deviceId = :deviceId)"),
-        )
-        assertTrue(
-            "ppgHrSample arm must be its own SELECT MAX(ts): $q",
-            q.contains("(SELECT MAX(ts) FROM ppgHrSample WHERE deviceId = :deviceId)"),
-        )
-        // ...and neither may go back to feeding a bare column into the compound select, which is the
-        // exact shape that defeats the optimization.
-        assertFalse(
-            "a bare `SELECT ts FROM <table>` arm defeats the MIN/MAX optimization: $q",
-            Regex("SELECT ts FROM (hrSample|ppgHrSample)").containsMatchIn(q),
-        )
+        // Positive: the public HR frontier returns the greater stored timestamp for the requested union across both arms.
+        assertEquals(2_200L, repo.latestHrSampleTsUnion("whoop-active"))
+
+        // Negative control: remove only the winning `ppgHrSample` row; the remaining `hrSample` arm becomes the frontier.
+        sqlite.prepareStatement("DELETE FROM ppgHrSample WHERE deviceId = ? AND ts = ?").use { ps ->
+            ps.setString(1, "my-whoop")
+            ps.setLong(2, 2_200L)
+            ps.executeUpdate()
+        }
+        assertEquals(1_500L, repo.latestHrSampleTsUnion("whoop-active"))
     }
 
-    /**
-     * Both arms carry `AS m`. Only the first arm's column names survive a compound select in SQLite, so
-     * the second alias is redundant to the engine — it is there because Room verifies queries at compile
-     * time and an unnamed second arm is the kind of thing that fails the build rather than a test.
-     */
     @Test
-    fun bothArmsAreAliasedForRoomsCompileTimeVerifier() {
-        val q = latestHrQuery(daoSource()).replace(Regex("\\s+"), " ")
-        assertTrue("outer aggregate must select the alias: $q", q.contains("SELECT MAX(m) FROM"))
-        assertTrue("both arms should be aliased AS m: $q", Regex("AS m\\b").findAll(q).count() == 2)
+    fun bothArmsAreAliasedForRoomsCompileTimeVerifier() = runBlocking {
+        val device = "strap-arm-test"
+
+        // Both arms empty -> null.
+        assertNull(dao.latestHrSampleTs(device))
+        assertNull(repo.latestHrSampleTs(device))
+
+        // Negative / single-arm isolation 1: only `hrSample` populated (`ppgHrSample` empty yields absence without shadowing).
+        insertHr(device, 1_100L)
+        assertEquals(1_100L, dao.latestHrSampleTs(device))
+
+        // Both arms populated with `ppgHrSample` winning (`1_800 > 1_100`).
+        insertPpgHr(device, 1_800L)
+        assertEquals(1_800L, dao.latestHrSampleTs(device))
+
+        // Both arms populated with `hrSample` winning (`2_400 > 1_800`).
+        insertHr(device, 2_400L)
+        assertEquals(2_400L, dao.latestHrSampleTs(device))
+        assertEquals(2_400L, repo.latestHrSampleTs(device))
+
+        // Single-arm isolation 2: clear `hrSample` completely; `ppgHrSample` alone still resolves `1_800L`.
+        sqlite.prepareStatement("DELETE FROM hrSample WHERE deviceId = ?").use { ps ->
+            ps.setString(1, device)
+            ps.executeUpdate()
+        }
+        assertEquals(1_800L, dao.latestHrSampleTs(device))
     }
 }

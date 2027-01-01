@@ -1,5 +1,6 @@
 package com.noop.data.mg
 
+import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.noop.data.ExportPublicationDestination
@@ -9,6 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.*
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -25,12 +29,33 @@ internal fun createImuTable(db: SQLiteDatabase) {
     db.execSQL("CREATE TABLE imu_marker(session TEXT NOT NULL, elapsed INTEGER NOT NULL, kind TEXT NOT NULL)")
 }
 
-/** The last recovery or reclaim failure for one row. Null once that row recovers. */
 internal fun addImuFault(db: SQLiteDatabase) = db.execSQL("ALTER TABLE imu_session ADD COLUMN fault TEXT")
 
+/** [fault] is the last failure to recover or reclaim this one, and null once that works. */
 internal data class ImuEntry(val id: String, val device: String, val started: Long, val stage: ImuStage,
-    val partial: Boolean, val frames: Int, val dropped: Int, val digest: String?, val receipt: String?, val deleting: Boolean,
-    val fault: String? = null)
+    val partial: Boolean = false, val frames: Int = 0, val dropped: Int = 0, val digest: String? = null, val receipt: String? = null,
+    val deleting: Boolean = false, val fault: String? = null, val markers: List<ImuMarker> = emptyList()) {
+    /** Only its folder was there. What was recorded is whole, and which strap it came from is not known. */
+    val isFoundAgain get() = device.isEmpty()
+}
+
+private fun markersOf(facts: JSONObject?): List<ImuMarker> {
+    val all = facts?.optJSONArray("markers") ?: return emptyList()
+    return (0 until all.length()).map { all.getJSONObject(it) }
+        .map { ImuMarker(it.getLong("elapsedMs"),Manoeuvre.valueOf(it.getString("kind"))) }
+}
+
+/** The sessions that an earlier version listed in the index alone. */
+private fun indexedSessions(db: SQLiteDatabase): List<ImuEntry> {
+    val markers = db.rawQuery("SELECT session,elapsed,kind FROM imu_marker ORDER BY rowid",null).use {
+        buildList { while (it.moveToNext()) add(it.getString(0) to ImuMarker(it.getLong(1),Manoeuvre.valueOf(it.getString(2)))) }
+    }.groupBy({ it.first },{ it.second })
+    return db.rawQuery("SELECT id,device,started,state,partial,frames,dropped,digest,receipt,deleting,fault FROM imu_session",null).use {
+        buildList { while (it.moveToNext()) add(ImuEntry(it.getString(0),it.getString(1),it.getLong(2),
+            ImuStage.valueOf(it.getString(3)),it.getInt(4)!=0,it.getInt(5),it.getInt(6),it.getString(7),it.getString(8),it.getInt(9)!=0,
+            it.getString(10),markers[it.getString(0)].orEmpty())) }
+    }
+}
 
 internal fun atomicSidecar(file: File, write: (FileOutputStream) -> Unit) {
     val directory = requireNotNull(file.parentFile)
@@ -59,7 +84,7 @@ private fun forceDirectory(directory: File) {
 private val durableDirectories = ConcurrentHashMap.newKeySet<File>()
 
 /**
- * Makes [dir] exist durably before a receipt, manifest or OPEN row relies on it. Each missing component is
+ * Makes [dir] exist durably before a receipt, a manifest or the facts of a recording rely on it. Each missing component is
  * created, then synced together with the parent that owns its new entry. A directory found on disk is synced
  * once per process, because an earlier process may have died between its mkdir and that sync.
  */
@@ -76,7 +101,12 @@ internal fun ensureDirDurable(dir: File) {
     durableDirectories.add(path)
 }
 
-/** The active payload has one writer. Seal follows its drain; archive actions serialize with recovery. */
+/**
+ * The motion recordings. Each has a folder with what was recorded, and `<id>.json` beside that folder with all else that is known of
+ * it. That file is the only place for it: there is no list that could lose a recording. Its manifest is written from it.
+ *
+ * The active payload has one writer. Seal follows its drain; archive actions serialize with recovery.
+ */
 internal class ImuArchive(private val root: () -> File, private val index: MgWaveIndexStore,
     private val remove: (File) -> Boolean = File::deleteRecursively) {
     constructor(root: File,index: MgWaveIndexStore,remove: (File) -> Boolean = File::deleteRecursively) : this({ root },index,remove)
@@ -84,26 +114,33 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
     private fun dir(id: String) = File(root(), id)
     private fun payload(id: String) = File(dir(id), "session.imus")
     private fun manifest(id: String) = File(dir(id), "manifest.json")
-    private suspend fun rows() = index.useDb { db ->
-        db.rawQuery("SELECT id,device,started,state,partial,frames,dropped,digest,receipt,deleting,fault FROM imu_session ORDER BY started DESC",null).use {
-            buildList { while (it.moveToNext()) add(ImuEntry(it.getString(0),it.getString(1),it.getLong(2),
-                ImuStage.valueOf(it.getString(3)),it.getInt(4)!=0,it.getInt(5),it.getInt(6),it.getString(7),it.getString(8),it.getInt(9)!=0,it.getString(10))) }
-        }
+    private fun facts(id: String) = File(root(), "$id.json")
+    private fun save(e: ImuEntry) = writeFacts(facts(e.id),JSONObject().put("device",e.device).put("started",e.started)
+        .put("stage",e.stage.name).put("partial",e.partial).put("frames",e.frames).put("dropped",e.dropped).put("digest",e.digest)
+        .put("receipt",e.receipt).put("deleting",e.deleting).put("fault",e.fault)
+        .put("markers",JSONArray(e.markers.map { JSONObject().put("elapsedMs",it.elapsedMs).put("kind",it.kind.name) })))
+    private fun entry(id: String): ImuEntry? = readFacts(facts(id))?.let {
+        try {
+            ImuEntry(id,it.getString("device"),it.getLong("started"),ImuStage.valueOf(it.getString("stage")),it.getBoolean("partial"),
+                it.getInt("frames"),it.getInt("dropped"),it.textOrNull("digest"),it.textOrNull("receipt"),it.getBoolean("deleting"),
+                it.textOrNull("fault"),markersOf(it))
+        } catch (x: JSONException) { null } catch (x: IllegalArgumentException) { null }
     }
-    suspend fun list(device: String) = rows().filter { it.device == device && !it.deleting }
-    private suspend fun row(id: String) = rows().first { it.id == id }
-    private suspend fun writeManifest(entry: ImuEntry) {
-        val markers = index.useDb { db -> db.rawQuery("SELECT elapsed,kind FROM imu_marker WHERE session=? ORDER BY rowid", arrayOf(entry.id)).use {
-            buildList { while(it.moveToNext()) add(ImuMarker(it.getLong(0),Manoeuvre.valueOf(it.getString(1)))) }
-        } }
-        atomicSidecar(manifest(entry.id)) { it.write(ImuLedger.manifest(entry.frames,entry.dropped,entry.partial,entry.digest,markers).toByteArray()) }
+    private fun rows() = root().listFiles().orEmpty().filter { it.isFile && it.extension == "json" }
+        .mapNotNull { entry(it.nameWithoutExtension) }.sortedByDescending { it.started }
+    /** One whose strap is not known is listed under every strap. */
+    suspend fun list(device: String) = withContext(Dispatchers.IO) { rows().filter { (it.device == device || it.isFoundAgain) && !it.deleting } }
+    private fun row(id: String) = entry(id) ?: throw IOException("Recording unavailable")
+    private fun writeManifest(e: ImuEntry) = atomicSidecar(manifest(e.id)) {
+        it.write(ImuLedger.manifest(e.frames,e.dropped,e.partial,e.digest,e.markers).toByteArray())
     }
     suspend fun open(id: String, device: String, ms: Long) = withContext(Dispatchers.IO) {
         lock.withLock {
             ensureDirDurable(dir(id))
-            index.useDb { it.execSQL("INSERT INTO imu_session(id,device,started,state) VALUES(?,?,?,'OPEN')",arrayOf(id,device,ms)) }
-            ensurePayload(row(id))
-            writeManifest(row(id))
+            val entry = ImuEntry(id,device,ms,ImuStage.OPEN)
+            save(entry)
+            ensurePayload(entry)
+            writeManifest(entry)
             ImuPayload(payload(id))
         }
     }
@@ -118,31 +155,68 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
     }
     suspend fun mark(id: String, elapsed: Long, kind: Manoeuvre) = withContext(Dispatchers.IO) {
         lock.withLock {
-            val entry = row(id)
+            val entry = row(id).let { it.copy(markers=it.markers+ImuMarker(elapsed,kind)) }
             check(entry.stage == ImuStage.OPEN)
-            index.useDb { it.execSQL("INSERT INTO imu_marker VALUES(?,?,?)", arrayOf(id,elapsed,kind.name)) }
+            save(entry)
             writeManifest(entry)
         }
     }
-    suspend fun checkpoint(id: String, dropped: Int) = index.useDb {
-        it.execSQL("UPDATE imu_session SET dropped=? WHERE id=? AND state='OPEN'",arrayOf(dropped,id))
+    suspend fun checkpoint(id: String, dropped: Int) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val entry = row(id)
+            if (entry.stage == ImuStage.OPEN) save(entry.copy(dropped=dropped))
+        }
     }
     suspend fun seal(id: String, dropped: Int, partial: Boolean) = withContext(Dispatchers.IO) {
         lock.withLock { sealLocked(row(id),dropped,partial) }
     }
-    private suspend fun sealLocked(e: ImuEntry, dropped: Int, partial: Boolean) {
+    private fun sealLocked(e: ImuEntry, dropped: Int, partial: Boolean) {
         ensurePayload(e)
         val file = payload(e.id)
         val frames = ImuPayload.scan(file,partial)
         val digest = ImuPayload.sha256(file)
         check(ImuLedger.permits(e.stage,ImuStage.SEALED,digest,null))
-        writeManifest(e.copy(frames=frames,dropped=dropped,partial=partial,digest=digest))
-        index.useDb { it.execSQL("UPDATE imu_session SET state='SEALED',partial=?,frames=?,dropped=?,digest=? WHERE id=?",
-            arrayOf(if(partial) 1 else 0,frames,dropped,digest,e.id)) }
+        val sealed = e.copy(stage=ImuStage.SEALED,frames=frames,dropped=dropped,partial=partial,digest=digest)
+        writeManifest(sealed)
+        save(sealed)
     }
-    /** Each row recovers alone. A failure is recorded on its own row and never reaches another session. */
+    /** What an earlier version listed in the index alone goes to the files, one by one, and leaves the index. */
+    private suspend fun takeFromIndex() {
+        if (!index.exists) return
+        try {
+            for (e in index.useDb(::indexedSessions)) {
+                val known = entry(e.id)
+                if (known == null) {
+                    if (dir(e.id).isDirectory || e.deleting || e.stage == ImuStage.PRUNED) save(e)
+                } else if (known.isFoundAgain) {
+                    save(known.copy(device=e.device,started=e.started,markers=known.markers.ifEmpty { e.markers }))
+                }
+                index.useDb { it.delete("imu_marker","session=?",arrayOf(e.id)); it.delete("imu_session","id=?",arrayOf(e.id)) }
+            }
+        } catch (x: SQLException) {
+            Log.w("ImuArchive","The index of an earlier version cannot be read. Its recordings are found by their folders",x)
+        }
+    }
+    /** What a folder tells of a recording that nothing else is known of. Its time is that of its first second. */
+    private fun foundAgain(id: String): ImuEntry {
+        val manifest = readFacts(manifest(id))
+        val digest = manifest?.textOrNull("sha256")
+        return ImuEntry(id,"",ImuPayload.firstReceivedMs(payload(id)) ?: payload(id).lastModified(),
+            if (digest == null) ImuStage.OPEN else ImuStage.SEALED,manifest?.optBoolean("partial") ?: false,
+            manifest?.optInt("frames") ?: 0,manifest?.optInt("dropped") ?: 0,digest,markers=markersOf(manifest))
+    }
+    private fun findAgain() {
+        for (id in root().listFiles().orEmpty().map { it.name }) if (payload(id).isFile && entry(id) == null) try {
+            save(foundAgain(id))
+        } catch (x: Exception) {
+            Log.w("ImuArchive","One recording could not be listed again",x)
+        }
+    }
+    /** Each session recovers alone. A failure is written down with its own session and never reaches another. */
     suspend fun recover() = withContext(Dispatchers.IO) {
         lock.withLock {
+            takeFromIndex()
+            findAgain()
             for (e in rows()) {
                 val failure = try {
                     when {
@@ -157,10 +231,10 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
                 }
                 if (failure == null && (e.fault == null || e.deleting || e.stage == ImuStage.CORRUPT)) continue
                 // Only an unreadable header is final. Any other failure keeps its state for the next start.
-                val state = if (failure is ImuHeaderCorrupt && !e.deleting) ImuStage.CORRUPT.name else null
-                val fault = failure?.let { it.message ?: it.javaClass.simpleName }
+                val isCorrupt = failure is ImuHeaderCorrupt && !e.deleting
+                val now = entry(e.id) ?: continue
                 try {
-                    index.useDb { it.execSQL("UPDATE imu_session SET fault=?,state=COALESCE(?,state) WHERE id=?",arrayOf(fault,state,e.id)) }
+                    save(now.copy(fault=failure?.let { it.message ?: it.javaClass.simpleName },stage=if (isCorrupt) ImuStage.CORRUPT else now.stage))
                 } catch (x: Exception) {
                     if (x is CancellationException) throw x
                     Log.w("ImuArchive","Recovery outcome for one session was not recorded",x)
@@ -174,7 +248,7 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
             check(e.stage in setOf(ImuStage.SEALED,ImuStage.EXPORTED))
             val file = payload(id)
             check(ImuPayload.sha256(file) == e.digest && ImuPayload.scan(file,false) == e.frames)
-            // Reconstruct the canonical manifest from the ledger before handing bytes to SAF.
+            // Write the canonical manifest again from what is known before handing bytes to SAF.
             writeManifest(e)
             val bundle = File.createTempFile("export-", ".zip",dir(id))
             try {
@@ -194,7 +268,7 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
                 if (written != bundleDigest) throw IOException("Export verification failed")
                 if (e.stage == ImuStage.SEALED) {
                     check(ImuLedger.permits(e.stage,ImuStage.EXPORTED,e.digest,e.digest))
-                    index.useDb { it.execSQL("UPDATE imu_session SET state='EXPORTED',receipt=digest,export_sha256=? WHERE id=?", arrayOf(bundleDigest,id)) }
+                    save(e.copy(stage=ImuStage.EXPORTED,receipt=e.digest))
                 }
             } finally { bundle.delete() }
         }
@@ -204,26 +278,23 @@ internal class ImuArchive(private val root: () -> File, private val index: MgWav
             val e = row(id)
             check(ImuLedger.permits(e.stage,ImuStage.PRUNED,e.digest,e.receipt))
             check(ImuPayload.sha256(payload(id)) == e.digest)
-            index.useDb { it.execSQL("UPDATE imu_session SET state='PRUNED' WHERE id=?",arrayOf(id)) }
+            save(e.copy(stage=ImuStage.PRUNED))
             reclaim(id)
         }
     }
     private fun reclaim(id: String) { check(!dir(id).exists() || remove(dir(id))) { "Local files could not be removed" } }
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         lock.withLock {
-            check(row(id).stage != ImuStage.OPEN)
-            index.useDb { it.execSQL("UPDATE imu_session SET deleting=1 WHERE id=?",arrayOf(id)) }
+            val e = row(id)
+            check(e.stage != ImuStage.OPEN)
+            save(e.copy(deleting=true))
             finishDelete(id)
         }
     }
-    private suspend fun finishDelete(id: String) {
+    /** The facts go last, so that a delete which stops half way is finished at the next start. */
+    private fun finishDelete(id: String) {
         reclaim(id)
-        index.useDb { db ->
-            db.beginTransaction()
-            try {
-                db.delete("imu_marker","session=?",arrayOf(id)); db.delete("imu_session","id=?",arrayOf(id))
-                db.setTransactionSuccessful()
-            } finally { db.endTransaction() }
-        }
+        check(!facts(id).exists() || facts(id).delete()) { "Local files could not be removed" }
+        directorySync(root())
     }
 }

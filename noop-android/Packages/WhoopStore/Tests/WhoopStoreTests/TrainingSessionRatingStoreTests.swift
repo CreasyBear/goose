@@ -63,4 +63,16 @@ final class TrainingSessionRatingStoreTests: XCTestCase {
         XCTAssertEqual(rows, [previous])
     }
 
+    func testARatingThatCannotBeOneIsRefusedAndNotDropped() async throws {
+        let store = try await WhoopStore.inMemory()
+        for rpe in [0, 11, Double.nan] {
+            do {
+                try await store.upsertTrainingSessionRating(.init(id: "a", sessionId: nil, workoutStartTs: 100, ratedAtTs: 200,
+                                                                  rpe: rpe, sport: "Run", source: "manual"))
+                XCTFail("\(rpe) was taken")
+            } catch is TrainingSessionRating.OutOfRange { }
+        }
+        let rows = try await store.trainingSessionRatings(from: 0, to: 1_000)
+        XCTAssertEqual(rows, [])
+    }
 }

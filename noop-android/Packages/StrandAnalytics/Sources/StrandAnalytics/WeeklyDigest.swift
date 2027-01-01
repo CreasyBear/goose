@@ -31,7 +31,7 @@ import Foundation
 // MARK: - Tracked metric
 
 /// The five headline metrics a weekly digest reports on.
-public enum WeeklyMetric: String, CaseIterable, Sendable {
+enum WeeklyMetric: String, CaseIterable, Sendable {
     case charge   // recovery, 0–100
     case effort   // strain / Effort, 0–100
     case rest     // sleep performance composite, 0–100
@@ -39,7 +39,7 @@ public enum WeeklyMetric: String, CaseIterable, Sendable {
     case hrv      // heart-rate variability, ms
 
     /// Human label for the metric (matches the rest of the app's naming).
-    public var label: String {
+    var label: String {
         switch self {
         case .charge: return "Charge"
         case .effort: return "Effort"
@@ -50,7 +50,7 @@ public enum WeeklyMetric: String, CaseIterable, Sendable {
     }
 
     /// Display unit suffix (empty for the unitless 0–100 scores).
-    public var unit: String {
+    var unit: String {
         switch self {
         case .charge, .effort, .rest: return ""
         case .rhr: return "bpm"
@@ -60,7 +60,7 @@ public enum WeeklyMetric: String, CaseIterable, Sendable {
 
     /// True when a HIGHER value is the better outcome. Resting HR is the lone
     /// metric where lower is better, so "up" is framed negatively for it.
-    public var higherIsBetter: Bool {
+    var higherIsBetter: Bool {
         switch self {
         case .rhr: return false
         default:   return true
@@ -71,7 +71,7 @@ public enum WeeklyMetric: String, CaseIterable, Sendable {
     /// so movers on different scales (a 6 ms HRV swing vs a 4 bpm RHR swing) can be
     /// ranked against each other. Deliberately conservative, deterministic constants
     /// (not personal baselines) so ranking is stable and explainable.
-    public var typicalSpread: Double {
+    var typicalSpread: Double {
         switch self {
         case .charge: return 12.0   // recovery points
         case .effort: return 12.0   // Effort points
@@ -85,19 +85,19 @@ public enum WeeklyMetric: String, CaseIterable, Sendable {
 // MARK: - Per-metric line
 
 /// One metric's line in the weekly digest.
-public struct WeeklyMetricSummary: Equatable, Sendable {
-    public let metric: WeeklyMetric
+struct WeeklyMetricSummary: Equatable, Sendable {
+    let metric: WeeklyMetric
     /// This-week stats (Mon–Sun). `.empty` when the week has no readings.
-    public let thisWeek: SeriesStat
+    let thisWeek: SeriesStat
     /// This week vs the immediately preceding Mon–Sun week.
-    public let weekOverWeek: PeriodComparison
+    let weekOverWeek: PeriodComparison
     /// Mean over the trailing baseline window (the `baselineWeeks` complete weeks
     /// before this one), or nil when there were no baseline readings.
-    public let baselineMean: Double?
+    let baselineMean: Double?
     /// thisWeek.mean − baselineMean, or nil when baselineMean is nil.
-    public let vsBaseline: Double?
+    let vsBaseline: Double?
 
-    public init(metric: WeeklyMetric, thisWeek: SeriesStat,
+    init(metric: WeeklyMetric, thisWeek: SeriesStat,
                 weekOverWeek: PeriodComparison, baselineMean: Double?,
                 vsBaseline: Double?) {
         self.metric = metric
@@ -108,12 +108,12 @@ public struct WeeklyMetricSummary: Equatable, Sendable {
     }
 
     /// Signed week-over-week change in the metric's own units (this − last).
-    public var wowDelta: Double { weekOverWeek.delta }
+    var wowDelta: Double { weekOverWeek.delta }
 
     /// Direction of the week-over-week change expressed as GOOD / BAD / FLAT,
     /// folding in `higherIsBetter` (so a RHR rise reads as "worse"). 0 when flat
     /// or a period is empty.
-    public var wowGoodness: Int {
+    var wowGoodness: Int {
         guard weekOverWeek.direction != 0 else { return 0 }
         let up = weekOverWeek.direction > 0
         let good = (up == metric.higherIsBetter)
@@ -122,7 +122,7 @@ public struct WeeklyMetricSummary: Equatable, Sendable {
 
     /// The week-over-week change scaled by the metric's typical spread, so movers
     /// on different units are comparable. 0 when a period is empty.
-    public var normalisedMove: Double {
+    var normalisedMove: Double {
         guard weekOverWeek.current.n > 0, weekOverWeek.previous.n > 0 else { return 0 }
         let s = metric.typicalSpread
         return s > 0 ? wowDelta / s : 0
@@ -133,7 +133,7 @@ public struct WeeklyMetricSummary: Equatable, Sendable {
     /// `WeeklyDigestEngine.minDaysForFocus` days. A rough comparison still shows its
     /// raw arrow + %, but the UI shouldn't dress it in a confident good/bad verdict —
     /// a 43% "drop" off 2 days isn't a trend (the #463 chips-vs-summary contradiction).
-    public var isRoughComparison: Bool {
+    var isRoughComparison: Bool {
         let cur = weekOverWeek.current.n
         let prev = weekOverWeek.previous.n
         guard cur > 0, prev > 0 else { return false }
@@ -145,26 +145,26 @@ public struct WeeklyMetricSummary: Equatable, Sendable {
 // MARK: - Digest
 
 /// The complete week-in-review.
-public struct WeeklyDigest: Equatable, Sendable {
+struct WeeklyDigest: Equatable, Sendable {
     /// The Monday that anchors "this week" ("yyyy-MM-dd").
-    public let weekStart: String
+    let weekStart: String
     /// The Sunday that ends "this week" ("yyyy-MM-dd").
-    public let weekEnd: String
+    let weekEnd: String
     /// Per-metric summaries, in WeeklyMetric.allCases order.
-    public let metrics: [WeeklyMetricSummary]
+    let metrics: [WeeklyMetricSummary]
     /// Number of distinct days this week that carried at least one reading.
-    public let daysWithData: Int
+    let daysWithData: Int
     /// Sleep-consistency: SD of this week's Rest values (lower = steadier). nil when
     /// fewer than 2 Rest nights this week. In Rest points.
-    public let sleepConsistencySD: Double?
+    let sleepConsistencySD: Double?
     /// Strain-vs-recovery balance read for the week (see `BalanceRead`).
-    public let balance: BalanceRead
+    let balance: BalanceRead
     /// 1–2 plain-English focal points, most salient first.
-    public let focalPoints: [String]
+    let focalPoints: [String]
     /// The same statements as facts, for a screen that words them itself.
-    public let focalDetails: [WeeklyFocalPoint]
+    let focalDetails: [WeeklyFocalPoint]
 
-    public init(weekStart: String, weekEnd: String, metrics: [WeeklyMetricSummary],
+    init(weekStart: String, weekEnd: String, metrics: [WeeklyMetricSummary],
                 daysWithData: Int, sleepConsistencySD: Double?, balance: BalanceRead,
                 focalPoints: [String], focalDetails: [WeeklyFocalPoint] = []) {
         self.weekStart = weekStart
@@ -178,24 +178,24 @@ public struct WeeklyDigest: Equatable, Sendable {
     }
 
     /// Look up one metric's summary.
-    public func summary(_ metric: WeeklyMetric) -> WeeklyMetricSummary? {
+    func summary(_ metric: WeeklyMetric) -> WeeklyMetricSummary? {
         metrics.first { $0.metric == metric }
     }
 
     /// True when no metric carried a single reading this week (caller can show an
     /// empty state instead of a digest).
-    public var isEmpty: Bool { daysWithData == 0 }
+    var isEmpty: Bool { daysWithData == 0 }
 }
 
 /// How this week's Effort (strain) sat against this week's Charge (recovery).
-public enum BalanceRead: String, Equatable, Sendable {
+enum BalanceRead: String, Equatable, Sendable {
     case overreaching   // Effort high vs Charge — leaning into the red
     case balanced       // Effort and Charge roughly tracking
     case underloaded    // Effort low vs Charge — lots in the tank, little spent
     case insufficient   // not enough of both to call it
 
     /// Plain-English line for the UI.
-    public var sentence: String {
+    var sentence: String {
         switch self {
         case .overreaching:
             return "Your Effort outpaced your Charge this week: you leaned into the red. Watch for a recovery dip."
@@ -211,7 +211,7 @@ public enum BalanceRead: String, Equatable, Sendable {
 
 /// One digest statement as facts, so a screen can word it in the reader's language. The English
 /// sentences stay what `focalPoints` carries, and both come from one selection.
-public enum WeeklyFocalPoint: Equatable, Sendable {
+enum WeeklyFocalPoint: Equatable, Sendable {
     /// A metric that moved clearly. `percent` is nil when the change has no usable percentage; `points`
     /// is then the absolute move on the display scale.
     case mover(metric: WeeklyMetric, rising: Bool, percent: Int?, points: Double?,
@@ -225,13 +225,13 @@ public enum WeeklyFocalPoint: Equatable, Sendable {
     case steady
 }
 
-public enum WeeklyDigestEngine {
+package enum WeeklyDigestEngine {
 
     /// How many complete weeks before "this week" form the vs-baseline comparison.
-    public static let baselineWeeks: Int = 4
+    static let baselineWeeks: Int = 4
     /// Minimum days each side needs before a week-over-week move is "real" enough
     /// to surface as a focal point (guards against a 1-day week swinging wildly).
-    public static let minDaysForFocus: Int = 3
+    static let minDaysForFocus: Int = 3
 
     // MARK: - Entry point
 
@@ -252,7 +252,7 @@ public enum WeeklyDigestEngine {
     ///   - firstWeekday: the day a week starts on, in `Calendar.firstWeekday` terms (1 = Sunday,
     ///     2 = Monday). Defaults to Monday so existing callers keep their ISO weeks; the app passes the
     ///     wearer's training-week choice so the digest and weekly goals cut the same seven days.
-    public static func build(byMetric: [WeeklyMetric: [String: Double]],
+    static func build(byMetric: [WeeklyMetric: [String: Double]],
                              anchorDay: String,
                              effortDisplayFactor: Double = 1.0,
                              firstWeekday: Int = 2) -> WeeklyDigest {
@@ -466,7 +466,7 @@ public enum WeeklyDigestEngine {
 
     /// The Monday (ISO "yyyy-MM-dd") of the week containing `day`. nil if `day`
     /// can't be parsed as a valid yyyy-MM-dd.
-    public static func mondayOfWeek(containing day: String) -> String? {
+    static func mondayOfWeek(containing day: String) -> String? {
         guard let (y, m, d) = parseYMD(day), let w = weekday(y, m, d) else { return nil }
         // weekday: 0=Sunday … 6=Saturday. Days since Monday: Mon=0 … Sun=6.
         let sinceMonday = (w + 6) % 7
@@ -476,7 +476,7 @@ public enum WeeklyDigestEngine {
     /// The first day of the week containing `day`, for a week that starts on `firstWeekday`
     /// (`Calendar.firstWeekday` convention: 1 = Sunday, 2 = Monday … 7 = Saturday). nil if `day` can't be
     /// parsed or `firstWeekday` is outside 1...7. `firstWeekday == 2` is exactly `mondayOfWeek`.
-    public static func weekStart(containing day: String, firstWeekday: Int) -> String? {
+    static func weekStart(containing day: String, firstWeekday: Int) -> String? {
         guard (1...7).contains(firstWeekday),
               let (y, m, d) = parseYMD(day), let w = weekday(y, m, d) else { return nil }
         // weekday: 0=Sunday … 6=Saturday; firstWeekday - 1 is the same scale.
@@ -486,7 +486,7 @@ public enum WeeklyDigestEngine {
 
     /// Add `n` days (may be negative) to a "yyyy-MM-dd" day, returning "yyyy-MM-dd".
     /// Falls back to the input string if it can't be parsed.
-    public static func addDays(_ day: String, _ n: Int) -> String {
+    package static func addDays(_ day: String, _ n: Int) -> String {
         guard let (y, m, d) = parseYMD(day) else { return day }
         let jdn = julianDayNumber(y, m, d) + n
         let (ny, nm, nd) = fromJulianDayNumber(jdn)
@@ -518,7 +518,7 @@ public enum WeeklyDigestEngine {
     /// Parse "yyyy-MM-dd" into integer components, validating the date is real.
     /// Public so UI layers can format week-range labels without re-implementing the
     /// (timezone-free) date parse.
-    public static func parseYMD(_ s: String) -> (Int, Int, Int)? {
+    static func parseYMD(_ s: String) -> (Int, Int, Int)? {
         let parts = s.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
               let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),

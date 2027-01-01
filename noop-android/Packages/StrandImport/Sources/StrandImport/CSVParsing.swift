@@ -487,35 +487,24 @@ extension Dictionary where Key == String, Value == String {
 enum WhoopTime {
     /// Parse a `Cycle timezone` string like `UTC+01:00`, `UTC-05:00`, `+01:00`,
     /// or `Z` into an offset in **minutes**.
-    static func tzOffsetMinutes(_ raw: String?) -> Int {
-        guard var s = raw?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return 0 }
-        let upper = s.uppercased()
-        if upper == "UTC" || upper == "Z" || upper == "GMT" { return 0 }
-        if upper.hasPrefix("UTC") { s = String(s.dropFirst(3)) }
-        else if upper.hasPrefix("GMT") { s = String(s.dropFirst(3)) }
-        s = s.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty || s == "Z" { return 0 }
-
-        var sign = 1
-        if s.hasPrefix("+") { s.removeFirst() }
-        else if s.hasPrefix("-") { sign = -1; s.removeFirst() }
-
-        // Accept HH:MM or HHMM.
-        let comps = s.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        var hours = 0, minutes = 0
-        if comps.count == 2 {
-            hours = Int(comps[0]) ?? 0
-            minutes = Int(comps[1]) ?? 0
-        } else {
-            let digits = String(s.prefix(while: { $0.isNumber }))
-            if digits.count >= 3 {
-                hours = Int(digits.prefix(digits.count - 2)) ?? 0
-                minutes = Int(digits.suffix(2)) ?? 0
-            } else {
-                hours = Int(digits) ?? 0
-            }
+    static func parseTzOffsetMinutes(_ raw: String?) -> Int? {
+        guard var zone = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else { return nil }
+        if ["UTC", "GMT", "Z"].contains(zone) { return 0 }
+        if zone.hasPrefix("UTC") || zone.hasPrefix("GMT") { zone.removeFirst(3) }
+        guard let sign = zone.first, sign == "+" || sign == "-" else { return nil }
+        var digits = String(zone.dropFirst())
+        if digits.count == 5, digits.dropFirst(2).first == ":" {
+            digits.remove(at: digits.index(digits.startIndex, offsetBy: 2))
         }
-        return sign * (hours * 60 + minutes)
+        guard digits.count == 2 || digits.count == 4,
+              digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              let hours = Int(digits.prefix(2)), let minutes = Int(digits.dropFirst(2).isEmpty ? "00" : digits.suffix(2)),
+              minutes < 60, hours * 60 + minutes <= 18 * 60 else { return nil }
+        return (sign == "-" ? -1 : 1) * (hours * 60 + minutes)
+    }
+
+    static func tzOffsetMinutes(_ raw: String?) -> Int {
+        parseTzOffsetMinutes(raw) ?? 0
     }
 
     /// Parse a Whoop CSV timestamp `YYYY-MM-DD HH:MM:SS` interpreted in the
@@ -527,21 +516,13 @@ enum WhoopTime {
         guard let s0 = raw?.trimmingCharacters(in: .whitespaces), !s0.isEmpty else { return nil }
 
         // 1) ISO-8601 with embedded offset (e.g. "...T...Z", "...+01:00").
-        if let d = isoFormatter.date(from: s0) { return d }
-        if let d = isoFormatterFractional.date(from: s0) { return d }
+        if let d = plainFormatterBox.parseISO(s0) { return d }
 
         // 2) Plain "YYYY-MM-DD HH:MM:SS" or with a 'T'.
+        // A fraction of a second without an offset (`2023-01-05T22:10:00.0`, Garmin) says nothing that is kept.
         let normalized = s0.replacingOccurrences(of: "T", with: " ")
-        // Reuse one formatter (allocating a DateFormatter per CSV row was a measurable cost on
-        // imports with tens of thousands of rows). Imports run on a single thread, so the shared
-        // mutable formatter is safe; only timeZone/dateFormat are set per parse.
-        let fmt = plainFormatter
-        fmt.timeZone = TimeZone(secondsFromGMT: offsetMinutes * 60) ?? TimeZone(identifier: "UTC")!
-        for pattern in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
-            fmt.dateFormat = pattern
-            if let d = fmt.date(from: normalized) { return d }
-        }
-        return nil
+            .replacingOccurrences(of: #"(:\d\d)\.\d+$"#, with: "$1", options: .regularExpression)
+        return plainFormatterBox.parse(normalized, offsetMinutes: offsetMinutes)
     }
 
     /// Parse only an ISO-8601 timestamp that carries an **embedded UTC offset** (e.g. `…Z`,
@@ -550,27 +531,45 @@ enum WhoopTime {
     /// be interpreted in a chosen timezone (used by the Hevy lifting importer, #649).
     static func parseISOWithOffset(_ raw: String?) -> Date? {
         guard let s = raw?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
-        if let d = isoFormatter.date(from: s) { return d }
-        if let d = isoFormatterFractional.date(from: s) { return d }
-        return nil
+        return plainFormatterBox.parseISO(s)
     }
 
-    private static let plainFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        return f
-    }()
+    private final class PlainFormatterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private let formatter: DateFormatter = {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.calendar = Calendar(identifier: .gregorian)
+            return f
+        }()
+        private let isoFormatter: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime]
+            return f
+        }()
+        private let isoFormatterFractional: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
 
-    private static let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+        func parse(_ normalized: String, offsetMinutes: Int) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            formatter.timeZone = TimeZone(secondsFromGMT: offsetMinutes * 60) ?? TimeZone(identifier: "UTC")!
+            for pattern in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"] {
+                formatter.dateFormat = pattern
+                if let d = formatter.date(from: normalized) { return d }
+            }
+            return nil
+        }
 
-    private static let isoFormatterFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+        func parseISO(_ s: String) -> Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            return isoFormatter.date(from: s) ?? isoFormatterFractional.date(from: s)
+        }
+    }
+
+    private static let plainFormatterBox = PlainFormatterBox()
 }

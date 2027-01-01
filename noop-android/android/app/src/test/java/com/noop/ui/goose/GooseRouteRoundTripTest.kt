@@ -1,22 +1,22 @@
 package com.noop.ui.goose
 
+import com.noop.domain.EpochWindow
+import com.noop.domain.GooseChartRange
 
-import com.noop.ui.GooseDrilldownRoute
-import com.noop.ui.GooseRoute
-import com.noop.ui.JournalCohortView
-import com.noop.ui.SleepChartViewMode
-import com.noop.ui.WorkoutChartSection
 import com.noop.ui.biohack.GoosePkTab
-import com.noop.ui.biohack.StackDetail
-import com.noop.ui.decodeRoute
-import com.noop.ui.encodeRoute
-import com.noop.ui.nutrition.FoodEnergySegment
+import com.noop.ui.presenter.FoodChild
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.presenter.JournalCohortView
+import com.noop.ui.presenter.LogicalDay
+import com.noop.ui.presenter.SleepChartViewMode
+import com.noop.ui.presenter.WorkoutChartSection
+import com.noop.ui.presenter.decodeRoute
+import com.noop.ui.presenter.encodeRoute
+import com.noop.ui.presenter.workoutHistoryTarget
 import com.noop.ui.sleep.SleepNightSection
-import com.noop.ui.strain.SailingBiomarkerSegment
 import com.noop.ui.strain.WorkoutResolution
 import com.noop.ui.strain.resolveWorkout
 import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.workoutHistoryTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -25,54 +25,56 @@ import java.time.ZoneOffset
 import java.util.TimeZone
 
 class GooseRouteRoundTripTest {
-    private val journal = GooseDrilldownRoute.JournalEvidence("coffee", "hrv", JournalCohortView.TIMELINE)
-    private val targets = listOf(
-        GooseDrilldownRoute.RecoveryDetail(GooseChartRange.D7, 20772),
-        GooseDrilldownRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D90, 20771, true, false),
-        GooseDrilldownRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D90, 20771, false, true),
-        GooseDrilldownRoute.SleepNight(20770, SleepChartViewMode.TRACKS),
-        GooseDrilldownRoute.DayTimeline(20769, "stress"),
-        GooseDrilldownRoute.Workout("fixture", "demo", "lifting", 120, 360, WorkoutChartSection.ZONES),
-        journal,
-        GooseDrilldownRoute.BloodworkVault("ferritin"),
-    )
+    private val journalSelected = GooseRoute.JournalEvidence("coffee", "hrv", JournalCohortView.TIMELINE, journalSelectionId = "selection-A")
+    private val sampleWorkout = GooseRoute.Workout("fixture", "demo", "lifting", 120, 360, WorkoutChartSection.ZONES)
 
     private val routes = listOf(
+        GooseRoute.RecoveryDetail(GooseChartRange.D7, 20772),
+        GooseRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D90, 20771, true, false),
+        GooseRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D90, 20771, false, true),
+        GooseRoute.SleepNight(20770, SleepChartViewMode.TRACKS),
+        GooseRoute.DayTimeline(20769, "stress"),
+        sampleWorkout,
+        GooseRoute.JournalEvidence("coffee", "hrv", JournalCohortView.TIMELINE),
+        journalSelected,
+        GooseRoute.BloodworkVault("ferritin"),
+        GooseRoute.Timeline36h(20772),
+        GooseRoute.RrOscilloscope(20772, 1),
         GooseRoute.StrainDetail(), GooseRoute.StrainDetail(20772), GooseRoute.StrainDetail(null, true), GooseRoute.StrainDetail(20772, true),
         GooseRoute.Health, GooseRoute.Ecg, GooseRoute.LocalBackupExport, GooseRoute.Journal,
         GooseRoute.LiveHrStress, GooseRoute.StrapHub, GooseRoute.SleepPlanner, GooseRoute.Settings,
         GooseRoute.Stress, GooseRoute.Breathe, GooseRoute.LiveWorkout, GooseRoute.BiohackLab,
         GooseRoute.BodyLoadPk(), GooseRoute.BodyLoadPk(GoosePkTab.CALENDAR, 20772, "caffeine"),
-        GooseRoute.PreviousDoses("d-A"), GooseRoute.PreviousSessions(targets.filterIsInstance<GooseDrilldownRoute.Workout>().single()),
-        GooseRoute.StackDetail("d-A"), GooseRoute.DoseDetail("d-A", 20772), GooseRoute.Coach, GooseRoute.CoachSettings,
-        GooseRoute.FoodEnergy(), GooseRoute.FoodEnergy(FoodEnergySegment.ENERGY),
-        GooseRoute.FoodEnergy(FoodEnergySegment.PLAN), GooseRoute.SailingBiomarkers(),
+        GooseRoute.PreviousDoses("d-A"), GooseRoute.PreviousSessions(sampleWorkout),
+        GooseRoute.StackDetail("d-A"), GooseRoute.DoseDetail("d-A", 20772),
+        requireNotNull(decodeRoute("food_energy\u001FLOG", emptyList())),
+        requireNotNull(decodeRoute("food_energy\u001FENERGY", emptyList())),
+        requireNotNull(decodeRoute("food_energy\u001FPLAN", emptyList())),
+        requireNotNull(decodeRoute("food_energy\u001FQUALITY", emptyList())),
+        requireNotNull(decodeRoute("food_energy\u001FWEEK", emptyList())),
         GooseRoute.SleepHistory(20772),
         GooseRoute.Devices, GooseRoute.DataSources, GooseRoute.Diagnostics,
-        GooseRoute.Goals, GooseRoute.Healthspan, GooseRoute.WristAlerts, GooseRoute.Profile, GooseRoute.About,
-        GooseRoute.Drilldown(journal, journalSelectionId = "selection-A"),
-    ) + targets.map { GooseRoute.Drilldown(it) }
-
-    private fun drilldownBytes(target: GooseDrilldownRoute): String = when (target) {
-        is GooseDrilldownRoute.RecoveryDetail -> "recovery_detail\u001eD7\u001e20772"
-        is GooseDrilldownRoute.MetricHistory -> if (target.showStackedStages) {
-            "metric_drilldown\u001ehrv\u001eD90\u001e20771\u001e0\u001e1"
-        } else {
-            "metric_drilldown\u001ehrv\u001eD90\u001e20771\u001e1\u001e0"
-        }
-        is GooseDrilldownRoute.SleepNight -> "sleep_detail\u001e20770\u001etracks"
-        is GooseDrilldownRoute.DayTimeline -> "day_timeline\u001e20769\u001estress"
-        is GooseDrilldownRoute.Workout -> "workout_detail\u001efixture\u001edemo\u001elifting\u001e120\u001e360\u001ezones"
-        is GooseDrilldownRoute.JournalEvidence -> "journal_impact\u001ecoffee\u001ehrv\u001etimeline"
-        is GooseDrilldownRoute.BloodworkVault -> "bloodwork_vault\u001eferritin"
-    }
+        GooseRoute.Healthspan, GooseRoute.DeltasDetail, GooseRoute.WristAlerts, GooseRoute.Profile, GooseRoute.About,
+    )
 
     private fun rootBytes(route: GooseRoute): String = when (route) {
-        is GooseRoute.Drilldown -> if (route.journalSelectionId == null) {
-            "drilldown\u001f" + drilldownBytes(route.target)
+        is GooseRoute.RecoveryDetail -> "drilldown\u001frecovery_detail\u001eD7\u001e20772"
+        is GooseRoute.MetricHistory -> if (route.showStackedStages) {
+            "drilldown\u001fmetric_drilldown\u001ehrv\u001eD90\u001e20771\u001e0\u001e1"
+        } else {
+            "drilldown\u001fmetric_drilldown\u001ehrv\u001eD90\u001e20771\u001e1\u001e0"
+        }
+        is GooseRoute.SleepNight -> "drilldown\u001fsleep_detail\u001e20770\u001etracks"
+        is GooseRoute.DayTimeline -> "drilldown\u001fday_timeline\u001e20769\u001estress"
+        is GooseRoute.Workout -> "drilldown\u001fworkout_detail\u001efixture\u001edemo\u001elifting\u001e120\u001e360\u001ezones"
+        is GooseRoute.JournalEvidence -> if (route.journalSelectionId == null) {
+            "drilldown\u001fjournal_impact\u001ecoffee\u001ehrv\u001etimeline"
         } else {
             "journal_selection\u001fselection-A\u001fjournal_impact\u001ecoffee\u001ehrv\u001etimeline"
         }
+        is GooseRoute.BloodworkVault -> "drilldown\u001fbloodwork_vault\u001eferritin"
+        is GooseRoute.Timeline36h -> "timeline_36h\u001f20772"
+        is GooseRoute.RrOscilloscope -> "rr_oscilloscope\u001f20772\u001f1"
         is GooseRoute.StrainDetail -> when {
             route.substances && route.epochDay == null -> "substances_week"
             route.substances -> "substances_week\u001f20772"
@@ -98,22 +100,21 @@ class GooseRouteRoundTripTest {
             "body_load_pk\u001fCALENDAR\u001f20772\u001fcaffeine"
         }
         is GooseRoute.PreviousDoses -> "previous_doses\u001fd-A"
-        is GooseRoute.PreviousSessions -> "previous_sessions\u001f" + drilldownBytes(route.workout)
+        is GooseRoute.PreviousSessions -> "previous_sessions\u001fworkout_detail\u001efixture\u001edemo\u001elifting\u001e120\u001e360\u001ezones"
         is GooseRoute.StackDetail -> "stack_detail\u001fd-A"
         is GooseRoute.DoseDetail -> "dose_detail|d-A|20772"
-        GooseRoute.Coach -> "coach"
-        GooseRoute.CoachSettings -> "coach_settings"
-        is GooseRoute.FoodEnergy -> when (route.initialSegment) {
-            FoodEnergySegment.LOG -> "food_energy\u001fLOG"
-            FoodEnergySegment.ENERGY -> "food_energy\u001fENERGY"
-            FoodEnergySegment.PLAN -> "food_energy\u001fPLAN"
+        is GooseRoute.FoodEnergy -> when (route.child) {
+            FoodChild.LOG -> "food_energy\u001fLOG"
+            FoodChild.ENERGY -> "food_energy\u001fENERGY"
+            FoodChild.PLAN -> "food_energy\u001fPLAN"
+            FoodChild.QUALITY -> "food_energy\u001fQUALITY"
+            FoodChild.WEEK -> "food_energy\u001fWEEK"
         }
-        is GooseRoute.SailingBiomarkers -> "sailing\u001fSAILING"
         GooseRoute.Devices -> "devices"
         GooseRoute.DataSources -> "data_sources"
         GooseRoute.Diagnostics -> "diagnostics"
-        GooseRoute.Goals -> "goals"
         GooseRoute.Healthspan -> "healthspan"
+        GooseRoute.DeltasDetail -> "deltas_detail"
         GooseRoute.WristAlerts -> "settings/wrist-alerts"
         GooseRoute.Profile -> "profile"
         GooseRoute.About -> "about"
@@ -129,35 +130,39 @@ class GooseRouteRoundTripTest {
 
     @Test
     fun exactNightAndSectionSurviveColdRestoration() {
-        val night = GooseDrilldownRoute.SleepNight(20772, SleepChartViewMode.TRACKS, SleepNightSection.SOURCE, EpochWindow(1796252400L, 1796281200L))
-        val route = GooseRoute.Drilldown(night)
+        val route = GooseRoute.SleepNight(20772, SleepChartViewMode.TRACKS, SleepNightSection.SOURCE, EpochWindow(1796252400L, 1796281200L))
         assertEquals(route, decodeRoute(requireNotNull(encodeRoute(route)), emptyList()))
     }
 
     @Test
     fun savedFactorsSectionStillDecodes() {
-        val route = GooseRoute.Drilldown(GooseDrilldownRoute.SleepNight(20772, SleepChartViewMode.STAGES, SleepNightSection.FACTORS, null))
+        val route = GooseRoute.SleepNight(20772, SleepChartViewMode.STAGES, SleepNightSection.FACTORS, null)
         assertEquals(route, decodeRoute(requireNotNull(encodeRoute(route)), emptyList()))
+    }
+
+    @Test
+    fun datedFoodEnergyRouteRoundTripsDayAndChild() {
+        val dated = GooseRoute.FoodEnergy(LogicalDay("2026-12-02"), FoodChild.ENERGY)
+        assertEquals(dated, decodeRoute(requireNotNull(encodeRoute(dated)), emptyList()))
     }
 
     @Test
     fun coldWorkoutReferenceNeedsAuthoritativeOwner() {
         val wire = "drilldown\u001fworkout_detail\u001efixture\u001edemo\u001elifting\u001e120\u001e360\u001ezones"
-        val route = decodeRoute(wire, emptyList()) as GooseRoute.Drilldown
+        val route = decodeRoute(wire, emptyList()) as GooseRoute.Workout
         assertNull("An empty cache cannot supply a saved workout", route.workoutSnapshot)
         assertEquals(wire, encodeRoute(route))
     }
 
     @Test
     fun everyPersistedDestinationRestoresItsIdentityWithoutLoadedWorkouts() {
-        for ((base, fixtures) in listOf(GooseRoute::class.java to routes, GooseDrilldownRoute::class.java to targets)) {
-            assertEquals(base.declaredClasses.filter { base in it.interfaces }.toSet(), fixtures.map { it.javaClass }.toSet())
-        }
+        val declared = GooseRoute::class.java.declaredClasses.filter { GooseRoute::class.java in it.interfaces }.toSet()
+        assertEquals(declared, routes.map { it.javaClass }.toSet())
         for (route in routes) {
             val wire = rootBytes(route)
             assertEquals(route.toString(), wire, encodeRoute(route))
             val restored = decodeRoute(wire, emptyList())
-            assertEquals(wire, route, if (restored is GooseRoute.Drilldown) restored.copy(workoutSnapshot = null) else restored)
+            assertEquals(wire, route, if (restored is GooseRoute.Workout) restored.copy(workoutSnapshot = null) else restored)
         }
     }
 
@@ -167,8 +172,7 @@ class GooseRouteRoundTripTest {
         assertEquals(dose, decodeRoute("dose_detail|d-A|20772", emptyList()))
         assertEquals(dose, decodeRoute("dose_detail\u001fd-A\u001f20772", emptyList()))
         assertNull(decodeRoute("dose_detail|d-A|oops", emptyList()))
-        assertEquals("sailing\u001fBIOMARKERS", encodeRoute(GooseRoute.SailingBiomarkers(SailingBiomarkerSegment.BIOMARKERS)))
-        assertEquals(GooseRoute.Drilldown(GooseDrilldownRoute.BloodworkVault()), decodeRoute("sailing\u001fBIOMARKERS", emptyList()))
+        assertEquals(GooseRoute.BloodworkVault(), decodeRoute("sailing\u001fBIOMARKERS", emptyList()))
     }
 
     @Test
@@ -181,7 +185,7 @@ class GooseRouteRoundTripTest {
         val original = TimeZone.getDefault()
         try {
             TimeZone.setDefault(TimeZone.getTimeZone(offset))
-            assertEquals(GooseRoute.Drilldown(GooseDrilldownRoute.DayTimeline(expectedDay)), decodeRoute("telemetry_grid", emptyList()))
+            assertEquals(GooseRoute.DayTimeline(expectedDay), decodeRoute("telemetry_grid", emptyList()))
         } finally {
             TimeZone.setDefault(original)
         }

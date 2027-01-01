@@ -2,7 +2,22 @@ import Foundation
 import GRDB
 
 extension WhoopStore {
+    /// How far the strap's history is stored. Its commit is the last one before the strap is told that it may
+    /// free the block (`Backfiller.finishChunk`), so it takes the block's rows to the disk with it.
+    public static let strapTrimCursor = "strap_trim"
+    /// What the names of the rows begin with that have what a strap's clock said (`StrapTimes`). The app sets the clock right after,
+    /// and then the strap never says it again. So these go to the disk at once as well.
+    public static let strapClockCursor = "strap_clock_answer"
+
     public func setCursor(_ name: String, _ value: Int) async throws {
+        if name == Self.strapTrimCursor || name.hasPrefix(Self.strapClockCursor) {
+            // REPLACE writes the row even when the value is the one that stands there. A strap without a flash
+            // cursor sends the same value with every block, and an unchanged row would sync nothing.
+            return try durableWrite { db in
+                try db.execute(sql: "INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)",
+                               arguments: [name, value])
+            }
+        }
         try syncWrite { db in
             try db.execute(sql: """
                 INSERT INTO cursors (name, value) VALUES (?, ?)
@@ -25,6 +40,24 @@ extension WhoopStore {
                 """, arguments: [name, value])
         }
     }
+
+    // MARK: - First pairing
+
+    /// Keeps when strap `deviceId` was paired. Call it when a pairing succeeds; a later one changes nothing.
+    public func notePaired(_ deviceId: String, at sec: Int) async throws {
+        try await lowerCursor("paired:" + deviceId, to: sec)
+    }
+
+    /// When strap `deviceId` was first paired. For one that was paired before this was kept, it is when its entry in
+    /// the device list was made. That is the pairing itself, or for `my-whoop` the day the store was made, which is
+    /// earlier. So a clock is called lost too seldom, and the user is asked once too often. nil: no such strap.
+    public func firstPaired(_ deviceId: String) async throws -> Int? {
+        try syncRead { db in
+            try Int.fetchOne(db, sql: "SELECT value FROM cursors WHERE name = ?", arguments: ["paired:" + deviceId])
+                ?? Int.fetchOne(db, sql: "SELECT addedAt FROM pairedDevice WHERE id = ?", arguments: [deviceId])
+        }
+    }
+
     /// Remove the cursor only while it still holds `value`: a consumer clears what it read without
     /// dropping a value another writer moved it to in the meantime.
     public func removeCursor(_ name: String, ifEqualTo value: Int) async throws {

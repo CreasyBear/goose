@@ -2,10 +2,10 @@ package com.noop.ui.biohack
 
 import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.DoseEvent
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.DoseQuantity
-import com.noop.biohack.pk.DoseWikiCatalogParser
 import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkEthanolModel
@@ -44,8 +44,8 @@ internal fun buildPkHonestyCards(
                         compoundName = spec.name,
                         kind = PkHonestyCardKind.CREATINE_SATURATION,
                         headline = "$pct% muscle saturation · Day $estDay/$maintenanceDays",
-                        detail = "Intramuscular phosphocreatine saturation model (never acute plasma decay).",
-                        footer = "Washout ~${result.estimatedWashoutDays}d · No plasma half-life curve",
+                        detail = "Phosphocreatine saturation",
+                        footer = "Washout ~${result.estimatedWashoutDays}d · No plasma curve",
                         progressFraction = (result.currentSaturationPct / 100.0).toFloat().coerceIn(0f, 1f),
                     ),
                 )
@@ -53,8 +53,8 @@ internal fun buildPkHonestyCards(
             is PkCurveResult.NonKinetic -> {
                 if (!hasLoggedDose) continue
                 val matchingToday = todayDoses.filter { d ->
-                    val resolved = PkCompoundCatalog.findByIdOrAlias(d.compoundId)?.id
-                        ?: DoseWikiCatalogParser.findByIdOrAlias(allCompounds, d.compoundId)?.id
+                    val resolved = ClinicalCatalog.findByIdOrAlias(d.compoundId)?.id
+                        ?: ClinicalCatalog.findByIdOrAlias(allCompounds, d.compoundId)?.id
                         ?: d.compoundId
                     resolved.equals(spec.id, ignoreCase = true)
                 }
@@ -65,7 +65,7 @@ internal fun buildPkHonestyCards(
                     .sumOf { it.toPkDoseInput().quantity.toCanonical() }
                 val todayLabel = if (todaySum > 0.0) {
                     val qty = DoseQuantity(todaySum / spec.defaultDose.unit.toCanonicalFactor, spec.defaultDose.unit)
-                    "Logged today: ${qty.formatCompact()}"
+                    "Logged today: ${GooseFormatter.amount(qty.amount, qty.unit).text}"
                 } else {
                     "Tracked by daily intake cadence"
                 }

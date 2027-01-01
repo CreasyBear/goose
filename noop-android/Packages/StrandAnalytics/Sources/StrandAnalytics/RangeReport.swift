@@ -31,7 +31,7 @@ import Foundation
 
 /// The metrics a range report can summarise. `workouts` and `stress` (#457) lead the
 /// list so they rank first in the report; the rest keep their established order.
-public enum ReportMetric: String, CaseIterable, Sendable {
+enum ReportMetric: String, CaseIterable, Sendable {
     case workouts     // logged workouts per day, count
     case stress       // daily stress score, 0–3 (lower is calmer)
     case recovery     // Charge / recovery, 0–100
@@ -43,7 +43,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     case skinTempDev  // skin-temperature deviation from baseline, °C (signed)
 
     /// Human label for the metric (matches the rest of the app's naming).
-    public var label: String {
+    var label: String {
         switch self {
         case .workouts:    return "Workouts"
         case .stress:      return "Stress"
@@ -58,7 +58,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     }
 
     /// Display unit suffix (empty for the unitless 0–100 scores and the 0–3 stress index).
-    public var unit: String {
+    var unit: String {
         switch self {
         case .recovery, .strain, .stress: return ""
         case .workouts:          return "/day"
@@ -73,7 +73,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     /// Whether the metric's values are shown to one decimal place (fractional scores /
     /// rates) rather than as whole numbers. Workouts is a whole count; stress is a 0–3
     /// index shown to one decimal so small moves read.
-    public var usesOneDecimal: Bool {
+    var usesOneDecimal: Bool {
         switch self {
         case .sleepHours, .respRate, .skinTempDev, .stress, .workouts: return true
         default:                                                       return false
@@ -83,7 +83,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     /// True when a HIGHER value is the better outcome. Resting HR, respiratory rate and
     /// stress are the metrics where lower is better. (Ignored for valence-free metrics —
     /// see `framesGoodBad`.)
-    public var higherIsBetter: Bool {
+    var higherIsBetter: Bool {
         switch self {
         case .restingHr, .respRate, .stress: return false
         default:                             return true
@@ -95,7 +95,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     /// lifestyle choice, not inherently good/bad) — the report then shows the trend
     /// direction without a "good sign / worth a look" verdict, and colours the change chip
     /// neutrally.
-    public var framesGoodBad: Bool {
+    var framesGoodBad: Bool {
         switch self {
         case .skinTempDev, .workouts: return false
         default:                      return true
@@ -105,7 +105,7 @@ public enum ReportMetric: String, CaseIterable, Sendable {
     /// Minimum |slope-per-day| (in the metric's own units) before a trend is called
     /// rising/falling rather than flat. Deliberately conservative, deterministic
     /// constants (not personal baselines) so the read is stable and explainable.
-    public var trendSlopeThreshold: Double {
+    var trendSlopeThreshold: Double {
         switch self {
         case .workouts:    return 0.03  // workouts / day (~0.2/week — a clear shift in habit)
         case .stress:      return 0.02  // stress points / day (~0.14/week on the 0–3 scale)
@@ -135,24 +135,24 @@ public enum ReportMetric: String, CaseIterable, Sendable {
 /// and is the default everywhere, so an untouched call site is byte-identical to before.
 ///
 /// Twin of `com.noop.analytics.ReportDisplayUnits`.
-public struct ReportDisplayUnits: Equatable, Sendable {
+struct ReportDisplayUnits: Equatable, Sendable {
     /// Render temperatures in °F. A DEVIATION scales ×9/5 with no +32 offset (see `displayValue`).
-    public let fahrenheit: Bool
+    let fahrenheit: Bool
     /// Multiplier onto the stored 0–100 Effort value: 1.0 for NOOP's native axis, 21/100 for WHOOP's
     /// 0–21 Day Strain axis. Matches `UnitFormatter.effortScaleFactor` / the Kotlin twin.
-    public let effortFactor: Double
+    let effortFactor: Double
 
-    public init(fahrenheit: Bool, effortFactor: Double) {
+    init(fahrenheit: Bool, effortFactor: Double) {
         self.fahrenheit = fahrenheit
         self.effortFactor = effortFactor
     }
 
     /// The identity: values exactly as stored (°C, native 0–100 Effort).
-    public static let stored = ReportDisplayUnits(fahrenheit: false, effortFactor: 1.0)
+    static let stored = ReportDisplayUnits(fahrenheit: false, effortFactor: 1.0)
 }
 
 /// Which way a metric moved across the range (by OLS slope vs a small threshold).
-public enum ReportTrend: String, Equatable, Sendable {
+enum ReportTrend: String, Equatable, Sendable {
     case rising
     case falling
     case flat
@@ -161,11 +161,11 @@ public enum ReportTrend: String, Equatable, Sendable {
 // MARK: - A day-stamped value
 
 /// A value paired with the day it fell on ("yyyy-MM-dd").
-public struct DayValue: Equatable, Sendable {
-    public let day: String
-    public let value: Double
+struct DayValue: Equatable, Sendable {
+    let day: String
+    let value: Double
 
-    public init(day: String, value: Double) {
+    init(day: String, value: Double) {
         self.day = day
         self.value = value
     }
@@ -175,26 +175,26 @@ public struct DayValue: Equatable, Sendable {
 
 /// One metric's summary over the report range. Only produced for metrics that carried
 /// at least one value in range (so every field is meaningful — no fabricated zeros).
-public struct MetricRangeStat: Equatable, Sendable {
-    public let metric: ReportMetric
+struct MetricRangeStat: Equatable, Sendable {
+    let metric: ReportMetric
     /// Days carrying a value inside the range.
-    public let n: Int
+    let n: Int
     /// Mean of the in-range values.
-    public let mean: Double
+    let mean: Double
     /// The lowest value and the day it fell on.
-    public let min: DayValue
+    let min: DayValue
     /// The highest value and the day it fell on.
-    public let max: DayValue
+    let max: DayValue
     /// Mean of the first half of the in-range days (by day position).
-    public let firstHalfMean: Double
+    let firstHalfMean: Double
     /// Mean of the second half of the in-range days (by day position).
-    public let secondHalfMean: Double
+    let secondHalfMean: Double
     /// Trend direction over the range (rising / falling / flat).
-    public let trend: ReportTrend
+    let trend: ReportTrend
     /// The value on the latest day present in range.
-    public let latest: DayValue
+    let latest: DayValue
 
-    public init(metric: ReportMetric, n: Int, mean: Double, min: DayValue, max: DayValue,
+    init(metric: ReportMetric, n: Int, mean: Double, min: DayValue, max: DayValue,
                 firstHalfMean: Double, secondHalfMean: Double, trend: ReportTrend,
                 latest: DayValue) {
         self.metric = metric
@@ -210,27 +210,27 @@ public struct MetricRangeStat: Equatable, Sendable {
 
     /// Signed first→second half change (secondHalfMean − firstHalfMean) in the metric's
     /// own units.
-    public var halfDelta: Double { secondHalfMean - firstHalfMean }
+    var halfDelta: Double { secondHalfMean - firstHalfMean }
 }
 
 // MARK: - Report
 
 /// The complete shareable trends report over a date range.
-public struct RangeReport: Equatable, Sendable {
+struct RangeReport: Equatable, Sendable {
     /// Inclusive start day of the range ("yyyy-MM-dd").
-    public let start: String
+    let start: String
     /// Inclusive end day of the range ("yyyy-MM-dd").
-    public let end: String
+    let end: String
     /// Number of calendar days the range spans (inclusive). 0 for an invalid range.
-    public let totalDays: Int
+    let totalDays: Int
     /// Per-metric stats, in ReportMetric.allCases order, for metrics that had ≥ 1 value
     /// in range. Metrics with no in-range data are OMITTED entirely.
-    public let metrics: [MetricRangeStat]
+    let metrics: [MetricRangeStat]
     /// A short headline set the UI can show at the top — one line per present metric,
     /// most-improved/most-notable first, already plain-English.
-    public let headlines: [String]
+    let headlines: [String]
 
-    public init(start: String, end: String, totalDays: Int,
+    init(start: String, end: String, totalDays: Int,
                 metrics: [MetricRangeStat], headlines: [String]) {
         self.start = start
         self.end = end
@@ -240,18 +240,18 @@ public struct RangeReport: Equatable, Sendable {
     }
 
     /// Look up one metric's stat (nil when that metric had no in-range data).
-    public func stat(_ metric: ReportMetric) -> MetricRangeStat? {
+    func stat(_ metric: ReportMetric) -> MetricRangeStat? {
         metrics.first { $0.metric == metric }
     }
 
     /// True when no metric carried a single reading in range (caller can show an empty
     /// state instead of a report).
-    public var isEmpty: Bool { metrics.isEmpty }
+    var isEmpty: Bool { metrics.isEmpty }
 }
 
 // MARK: - Engine
 
-public enum RangeReportEngine {
+enum RangeReportEngine {
 
     // MARK: - Entry point
 
@@ -269,7 +269,7 @@ public enum RangeReportEngine {
     ///     so the statistics remain comparable across settings and nothing on disk depends on a toggle.
     ///
     /// If `end` sorts before `start` the range is treated as empty (no metrics, 0 days).
-    public static func build(metrics: [ReportMetric: [String: Double]],
+    static func build(metrics: [ReportMetric: [String: Double]],
                              start: String, end: String,
                              units: ReportDisplayUnits = .stored) -> RangeReport {
         // A valid window requires start <= end (ISO string compare == chronological).
@@ -340,7 +340,7 @@ public enum RangeReportEngine {
     /// Skin temp is a signed DEVIATION from the personal baseline, so °F scales by 9/5 with NO +32
     /// offset — adding it would be wrong for a difference. Matches `SkinTempDisplay.numberString`
     /// and `UnitFormatter.temperatureDeltaFromCelsius`.
-    public static func displayValue(_ v: Double, metric: ReportMetric,
+    static func displayValue(_ v: Double, metric: ReportMetric,
                                     units: ReportDisplayUnits) -> Double {
         switch metric {
         case .skinTempDev: return units.fahrenheit ? v * 9.0 / 5.0 : v
@@ -356,7 +356,7 @@ public enum RangeReportEngine {
     /// because the row is a deviation and a bare "°C" reads as an absolute wrist temperature. Effort
     /// is unitless on its native 0–100 axis (unchanged), but names its denominator once rescaled —
     /// a bare "12.4" where the reader expects 0–100 is the one thing a rescale must not produce.
-    public static func displayUnit(_ metric: ReportMetric, units: ReportDisplayUnits) -> String {
+    static func displayUnit(_ metric: ReportMetric, units: ReportDisplayUnits) -> String {
         switch metric {
         case .skinTempDev: return units.fahrenheit ? "Δ°F" : "Δ°C"
         case .strain:      return units.effortFactor == 1.0 ? "" : "/ 21"

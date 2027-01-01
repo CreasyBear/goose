@@ -116,64 +116,6 @@ object WakeMotionRefinement {
      */
     private val LOCOMOTION_ACTIVITY_CLASSES = setOf(1, 2) // walk, run
 
-    // ── Public entry points ──────────────────────────────────────────────────────────────────────────
-
-    /**
-     * The core pass: reclassify non-burst minutes of eligible wake segments to `light`. `segments` must
-     * tile a single contiguous window in order (as every `stageSession` in this package returns); `grav`/
-     * `steps` should cover at least that window. Byte-identical passthrough when `segments` is empty, the
-     * window is degenerate, or the density self-gate declines.
-     */
-    fun refine(segments: List<StageSegment>, grav: List<GravitySample>, steps: List<StepSample>): List<StageSegment> {
-        val windowStart = segments.firstOrNull()?.start ?: return segments
-        val windowEnd = segments.lastOrNull()?.end ?: return segments
-        if (windowEnd <= windowStart) return segments
-        if (!isMotionDense(windowStart, windowEnd, grav, steps)) return segments
-
-        val gravByMinute = bucketByMinute(grav) { it.ts }
-        val ticksByMinute = walkClassTicksPerMinute(steps)
-
-        val out = mutableListOf<StageSegment>()
-        for (seg in segments) {
-            for (piece in refineSegment(seg, gravByMinute, ticksByMinute)) {
-                appendMerging(piece, out)
-            }
-        }
-        return out
-    }
-
-    /**
-     * Toggle-shaped convenience: `enabled = false` is a guaranteed byte-identical passthrough (the
-     * [com.noop.ble.PuffinExperiment.motionAwareWake] off-path), `enabled = true` runs [refine].
-     */
-    fun apply(
-        segments: List<StageSegment>,
-        grav: List<GravitySample>,
-        steps: List<StepSample>,
-        enabled: Boolean,
-    ): List<StageSegment> = if (enabled) refine(segments, grav, steps) else segments
-
-    /**
-     * Session-level convenience: refines `session.stages` and recomputes `efficiency` from the result
-     * (efficiency is derived from wake time, so reclassifying wake -> light changes it). `restingHR` and
-     * `avgHRV` are independent of stage labels and are carried over unchanged (via [DetectedSleep.copy]).
-     * Identity passthrough when [refine] makes no change to the stages.
-     */
-    fun refine(session: DetectedSleep, grav: List<GravitySample>, steps: List<StepSample>): DetectedSleep {
-        val newStages = refine(session.stages, grav, steps)
-        if (newStages == session.stages) return session
-        val newEfficiency = SleepStager.efficiency(session.start, session.end, newStages)
-        return session.copy(efficiency = newEfficiency, stages = newStages)
-    }
-
-    /** Toggle-shaped convenience for the session-level overload (see [apply] above). */
-    fun apply(
-        session: DetectedSleep,
-        grav: List<GravitySample>,
-        steps: List<StepSample>,
-        enabled: Boolean,
-    ): DetectedSleep = if (enabled) refine(session, grav, steps) else session
-
     // ── Density self-gate (#345) ─────────────────────────────────────────────────────────────────────
 
     /**
@@ -209,53 +151,7 @@ object WakeMotionRefinement {
 
     // ── Per-segment refinement ───────────────────────────────────────────────────────────────────────
 
-    /**
-     * Refine one [StageSegment]. Non-wake segments, and wake segments shorter than
-     * [MIN_WAKE_SEGMENT_SECONDS], pass through unchanged (wrapped in a single-element list). An eligible
-     * segment that fails EITHER the locomotion gate or the stability gate also passes through unchanged —
-     * this pass only ever acts when BOTH read "hot-but-still".
-     */
-    fun refineSegment(
-        seg: StageSegment,
-        gravByMinute: Map<Long, List<GravitySample>>,
-        ticksByMinute: Map<Long, Int>,
-    ): List<StageSegment> {
-        if (!SleepStageVocabulary.isWake(seg.stage) || seg.end - seg.start < MIN_WAKE_SEGMENT_SECONDS) return listOf(seg)
-        val mins = minutes(seg.start, seg.end)
-        if (mins.isEmpty()) return listOf(seg)
-
-        if (hasLocomotion(mins, ticksByMinute)) return listOf(seg)
-
-        val burstMinutes = stableBurstMinutes(mins, gravByMinute) ?: return listOf(seg)
-
-        // Keep every burst minute plus a +/-BURST_PAD_MINUTES buffer as wake, clamped to this segment's
-        // own bounds (never grows wake past what the stager already called); reclassify everything else.
-        val firstMinute = mins.first()
-        val lastMinute = mins.last()
-        val keepWake = HashSet<Long>()
-        for (m in burstMinutes) {
-            val lo = maxOf(firstMinute, m - BURST_PAD_MINUTES)
-            val hi = minOf(lastMinute, m + BURST_PAD_MINUTES)
-            if (lo <= hi) for (p in lo..hi) keepWake.add(p)
-        }
-
-        val result = mutableListOf<StageSegment>()
-        for ((idx, m) in mins.withIndex()) {
-            val stage = if (keepWake.contains(m)) "wake" else "light"
-            val minuteStart = if (idx == 0) seg.start else m * 60
-            val minuteEnd = if (idx == mins.size - 1) seg.end else (m + 1) * 60
-            appendMerging(StageSegment(minuteStart, minuteEnd, stage), result)
-        }
-        return result
-    }
-
-    /**
-     * The locomotion gate: true when `mins` contains either a single minute at/above
-     * [SINGLE_MINUTE_WALK_TICKS], or [SUSTAINED_WALK_MIN_CONSECUTIVE_MINUTES] consecutive minutes each
-     * at/above [SUSTAINED_WALK_TICKS_PER_MINUTE]. A minute absent from `ticksByMinute` (no step coverage
-     * that minute) reads as 0 ticks and breaks a building streak, matching "no evidence of walking"
-     * rather than crediting it.
-     */
+    /** Walking evidence from consecutively credited minutes or one high-cadence minute. */
     fun hasLocomotion(mins: List<Long>, ticksByMinute: Map<Long, Int>): Boolean {
         var consecutive = 0
         for (m in mins) {
@@ -364,19 +260,5 @@ object WakeMotionRefinement {
         val out = HashMap<Long, MutableList<T>>()
         for (s in samples) out.getOrPut(ts(s) / 60) { mutableListOf() }.add(s)
         return out
-    }
-
-    /**
-     * Append `piece`, merging into the previous element when the stage matches AND the two are
-     * time-contiguous (defensive: every caller here produces pieces in strict chronological order with
-     * no gaps, so this is always a merge when the stage repeats).
-     */
-    fun appendMerging(piece: StageSegment, out: MutableList<StageSegment>) {
-        val last = out.lastOrNull()
-        if (last != null && last.stage == piece.stage && last.end == piece.start) {
-            last.end = piece.end
-        } else {
-            out.add(piece)
-        }
     }
 }

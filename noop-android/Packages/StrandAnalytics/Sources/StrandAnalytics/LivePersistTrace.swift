@@ -2,13 +2,13 @@ import Foundation
 
 /// Maps the app's persistence-relevant lifecycle edges onto the reason carried through Collector logs.
 /// The app and tests call this same seam, so lifecycle routing is exercised without UIKit on Linux.
-public enum StandardHRLifecycleFlush {
-    public enum Event {
+enum StandardHRLifecycleFlush {
+    enum Event {
         case background
         case termination
     }
 
-    public static func run(
+    static func run(
         event: Event,
         flush: (LivePersistTrace.StandardHRFlushReason) async -> Void
     ) async {
@@ -47,7 +47,7 @@ public enum LivePersistTrace {
     /// Bounded standard-HR transport-state diagnostics. These lines describe host observation and
     /// buffer/persistence state only; they carry no physiological measurements and make no claim
     /// about sensor-origin time or unobserved loss.
-    public static func standardHRHostReceivedLine(
+    static func standardHRHostReceivedLine(
         hostUnixSeconds: Int,
         acceptedHRRows: Int, acceptedRRRows: Int,
         rejectedHRRows: Int, rejectedRRRows: Int,
@@ -79,19 +79,19 @@ public enum LivePersistTrace {
     ///
     /// Twin of the Kotlin `StandardHrHostReceivedTrace` (`com.noop.ble`), line for line: same window, same
     /// rules, same rendered text.
-    public struct StandardHRHostReceivedTrace: Sendable {
+    package struct StandardHRHostReceivedTrace: Sendable {
 
         /// One host-received observation: the same fields the per-sample line renders.
-        public struct Sample: Sendable, Equatable {
-            public var hostUnixSeconds: Int
-            public var acceptedHRRows: Int
-            public var acceptedRRRows: Int
-            public var rejectedHRRows: Int
-            public var rejectedRRRows: Int
-            public var pendingHRRows: Int
-            public var pendingRRRows: Int
+        package struct Sample: Sendable, Equatable {
+            var hostUnixSeconds: Int
+            var acceptedHRRows: Int
+            var acceptedRRRows: Int
+            var rejectedHRRows: Int
+            var rejectedRRRows: Int
+            var pendingHRRows: Int
+            var pendingRRRows: Int
 
-            public init(hostUnixSeconds: Int, acceptedHRRows: Int, acceptedRRRows: Int,
+            package init(hostUnixSeconds: Int, acceptedHRRows: Int, acceptedRRRows: Int,
                         rejectedHRRows: Int, rejectedRRRows: Int,
                         pendingHRRows: Int, pendingRRRows: Int) {
                 self.hostUnixSeconds = hostUnixSeconds
@@ -115,13 +115,13 @@ public enum LivePersistTrace {
         private var pendingRR = 0
         private var widestGap = 0
 
-        public init() {}
+        package init() {}
 
         /// The lines to write for this sample, in the order they should appear: a finished window's summary
         /// first, because it describes the samples before this one.
         ///
         /// Twin of the Kotlin `StandardHrHostReceivedTrace.record`.
-        public mutating func record(_ sample: Sample, detailed: Bool) -> [String] {
+        package mutating func record(_ sample: Sample, detailed: Bool) -> [String] {
             var lines: [String] = []
             if let first = firstSecond,
                // 60 s: a window long enough to turn a streaming hour into 60 lines, short enough that a stall
@@ -172,7 +172,7 @@ public enum LivePersistTrace {
         /// session is exactly the part a report is taken for, and it must not leave with the process.
         ///
         /// Twin of the Kotlin `StandardHrHostReceivedTrace.close`.
-        public mutating func close() -> [String] {
+        package mutating func close() -> [String] {
             guard let summary = summaryLine() else { return [] }
             reset()
             return [summary]
@@ -200,14 +200,14 @@ public enum LivePersistTrace {
         }
     }
 
-    public static func standardHRFlushAttemptLine(
+    package static func standardHRFlushAttemptLine(
         reason: StandardHRFlushReason, offeredHRRows: Int, offeredRRRows: Int
     ) -> String {
         "standard-hr transport flush-attempt reason=\(reason.rawValue)"
             + " offeredHRRows=\(offeredHRRows) offeredRRRows=\(offeredRRRows)"
     }
 
-    public static func standardHRFlushSucceededLine(
+    package static func standardHRFlushSucceededLine(
         reason: StandardHRFlushReason, offeredHRRows: Int, offeredRRRows: Int,
         insertedHRRows: Int, insertedRRRows: Int
     ) -> String {
@@ -216,7 +216,7 @@ public enum LivePersistTrace {
             + " insertedHRRows=\(insertedHRRows) insertedRRRows=\(insertedRRRows)"
     }
 
-    public static func standardHRRebufferedForRetryLine(
+    package static func standardHRRebufferedForRetryLine(
         reason: StandardHRFlushReason, attemptedHRRows: Int, attemptedRRRows: Int,
         pendingHRRows: Int, pendingRRRows: Int, consecutiveFailures: Int
     ) -> String {
@@ -236,7 +236,7 @@ public enum LivePersistTrace {
     ///   - consecutiveFailures: matters more than any single error. One failure is the transient the
     ///     re-buffer exists to absorb; a climbing count is a store that will never accept these rows, and
     ///     only the count separates them.
-    public static func liveInsertFailedLine(
+    package static func liveInsertFailedLine(
         transport: String,
         errorName: String,
         message: String?,
@@ -268,7 +268,7 @@ public enum LivePersistTrace {
     /// A zero `lastEmitMs` must emit — the first failure is the one most worth having. A BACKWARDS clock
     /// emits too: wall time can step back, and comparing only forwards would strand `lastEmitMs` in the
     /// future and silence the line until real time caught up. Byte-identical rule to the Kotlin twin.
-    public static func shouldEmitLiveInsertFailure(
+    package static func shouldEmitLiveInsertFailure(
         lastEmitMs: Int64,
         nowMs: Int64,
         minGapMs: Int64 = 60_000

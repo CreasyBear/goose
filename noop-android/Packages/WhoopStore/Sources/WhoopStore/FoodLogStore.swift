@@ -16,7 +16,7 @@ import GRDB
 public typealias FoodNutrientValues = [String: Double]
 
 /// One thing the wearer ate.
-public struct FoodLogEntry: Codable, Equatable, Sendable {
+public struct FoodLogEntry: Codable, Equatable, Hashable, Sendable {
     /// How the entry was made. Kept for the Health record and for later questions about logging habits.
     public enum Origin: String, Codable, Sendable, CaseIterable {
         case search, barcode, label, coach, quick, recipe, copy, online, voice, photo
@@ -33,10 +33,10 @@ public struct FoodLogEntry: Codable, Equatable, Sendable {
     public var foodId: String?
     public var name: String
     public var brand: String?
-    /// The amount eaten; nil for a quick calorie entry.
+    /// The measured weight, absent for an unweighed portion or quick calorie entry.
     public var grams: Double?
     public var portionLabel: String?
-    /// The food's nutrients per 100 g when it was logged; nil for a quick calorie entry.
+    /// The food's nutrients per 100 g when known.
     public var per100g: FoodNutrientValues?
     /// This entry's nutrients.
     public var totals: FoodNutrientValues
@@ -99,22 +99,39 @@ public struct CustomFood: Equatable, Sendable {
     }
 }
 
-/// Foods combined under one name; logged like a food, by the gram.
+/// Foods combined under one name. Only a fully weighed recipe has a known serving weight.
 public struct FoodRecipe: Equatable, Sendable {
     public struct Item: Equatable, Sendable {
+        public enum Basis: Equatable, Sendable {
+            case measured(grams: Double, per100g: FoodNutrientValues)
+            case portion(totals: FoodNutrientValues)
+        }
+
         public var foodId: String?
         public var name: String
-        public var grams: Double
-        public var per100g: FoodNutrientValues
+        public var basis: Basis
 
         public init(foodId: String?, name: String, grams: Double, per100g: FoodNutrientValues) {
-            self.foodId = foodId; self.name = name; self.grams = grams; self.per100g = per100g
+            self.foodId = foodId; self.name = name; basis = .measured(grams: grams, per100g: per100g)
+        }
+
+        public init(foodId: String?, name: String, portionTotals: FoodNutrientValues) {
+            self.foodId = foodId; self.name = name; basis = .portion(totals: portionTotals)
+        }
+
+        fileprivate var isValid: Bool {
+            switch basis {
+            case let .measured(grams, values):
+                return grams.isFinite && grams > 0 && values.values.allSatisfy(\.isFinite)
+            case let .portion(totals):
+                return totals.values.allSatisfy(\.isFinite)
+            }
         }
     }
 
     public var id: String
     public var name: String
-    /// How many portions the items make; a portion is `totalGrams / servings`.
+    /// How many portions the items make, independent of the pot's weight.
     public var servings: Double
     public var items: [Item]
     public var createdAt: Int
@@ -248,6 +265,89 @@ extension WhoopStore {
         return FoodRowVersion(entry: entry, totals: row["totals"], per100g: row["per100g"], estimatedKeys: row["estimatedKeys"])
     }
 
+    /// The admitted journal, session and day form a scope. Operation IDs survive a lost JNI reply.
+    public struct FoodIntakeKey: Sendable {
+        public let scope: String
+        public let operation: String
+
+        public init(scope: String, operation: String) {
+            self.scope = scope
+            self.operation = operation
+        }
+    }
+
+    /// Commit the exact post-images alongside the log and banked totals. A retry always starts at
+    /// part zero, so a partial note, an expired receipt and an undone save all refuse a second write.
+    public func saveFoodIntake(_ entries: [FoodLogEntry], key: FoodIntakeKey, part: Int) throws -> Bool {
+        guard !entries.isEmpty, entries.allSatisfy(Self.isValid), Set(entries.map(\.id)).count == entries.count,
+              !key.scope.isEmpty, !key.operation.isEmpty, part >= 0 else { return false }
+        let now = clockNowMs()
+        return try durableWrite { db in
+            // Lazy for existing stores. Only opaque deduplication keys need to outlive the undo window.
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS foodIntakeReceipt (
+                    scope TEXT NOT NULL, operation TEXT NOT NULL, created INTEGER NOT NULL,
+                    parts INTEGER NOT NULL, versions BLOB, PRIMARY KEY(scope, operation))
+                """)
+            try db.execute(sql: """
+                CREATE INDEX IF NOT EXISTS activeFoodIntake ON foodIntakeReceipt(created) WHERE versions IS NOT NULL
+                """)
+            try db.execute(sql: """
+                UPDATE foodIntakeReceipt SET versions = NULL
+                WHERE versions IS NOT NULL AND (created <= ? OR created > ?)
+                """, arguments: [now - UndoTap.windowMs, now])
+            let prior = try Row.fetchOne(db, sql: "SELECT * FROM foodIntakeReceipt WHERE scope = ? AND operation = ?",
+                                         arguments: [key.scope, key.operation])
+            var versions: [FoodRowVersion] = []
+            if let prior {
+                guard part > 0, part == (prior["parts"] as Int), let data: Data = prior["versions"],
+                      let saved = try Self.matchesFoodIntake(data, in: db) else { return false }
+                versions = saved
+            } else if part != 0 { return false }
+            for entry in entries {
+                let exists = try Int.fetchOne(db, sql: "SELECT 1 FROM foodLogEntry WHERE id = ?", arguments: [entry.id])
+                guard exists == nil else { return false }
+            }
+            try Self.writeFoodLogEntries(entries, in: db)
+            for entry in entries {
+                guard let version = try Self.foodVersion(entry.id, in: db) else { throw DatabaseError(message: "Missing saved food") }
+                versions.append(version)
+            }
+            let data = try JSONEncoder().encode(versions)
+            try db.execute(sql: """
+                INSERT INTO foodIntakeReceipt (scope, operation, created, parts, versions) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(scope, operation) DO UPDATE SET parts = excluded.parts, versions = excluded.versions
+                """, arguments: [key.scope, key.operation, now, part + 1, data])
+            return true
+        }
+    }
+
+    private static func matchesFoodIntake(_ data: Data, in db: Database) throws -> [FoodRowVersion]? {
+        let versions = try JSONDecoder().decode([FoodRowVersion].self, from: data)
+        for version in versions {
+            guard try foodVersion(version.entry.id, in: db) == version else { return nil }
+        }
+        return versions
+    }
+
+    public nonisolated func activeFoodIntakes(scope: String) async throws -> [String: [String]] {
+        let now = clockNowMs()
+        return try await asyncRead { db in
+            guard try db.tableExists("foodIntakeReceipt") else { return [:] }
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT operation, versions FROM foodIntakeReceipt
+                WHERE scope = ? AND created > ? AND created <= ? AND versions IS NOT NULL
+                """, arguments: [scope, now - UndoTap.windowMs, now])
+            var result: [String: [String]] = [:]
+            for row in rows {
+                if let saved = try Self.matchesFoodIntake(row["versions"], in: db) {
+                    result[row["operation"]] = saved.map { $0.entry.id }
+                }
+            }
+            return result
+        }
+    }
+
     public func editFoodVersion(_ expected: FoodLogEntry, with update: FoodLogEntry) async throws
         -> (previous: FoodRowVersion, updated: FoodRowVersion)? {
         guard expected.id == update.id, Self.isValid(update) else { return nil }
@@ -313,8 +413,24 @@ extension WhoopStore {
     /// Health records they carried.
     @discardableResult
     public func deleteFoodLogEntries(ids: [String]) async throws -> [FoodLogEntry] {
+        try await deleteFoodLogEntries(ids: ids, intake: nil)
+    }
+
+    /// Compare and consume in the delete transaction, including edits made within the same second.
+    public func deleteFoodLogEntries(ids: [String], intake: FoodIntakeKey?) async throws -> [FoodLogEntry] {
         guard !ids.isEmpty else { return [] }
-        return try syncWrite { db in
+        let now = clockNowMs()
+        return try syncWrite(durably: intake != nil) { db in
+            if let intake {
+                guard let data = try Data.fetchOne(db, sql: """
+                    SELECT versions FROM foodIntakeReceipt
+                    WHERE scope = ? AND operation = ? AND created > ? AND created <= ?
+                    """, arguments: [intake.scope, intake.operation, now - UndoTap.windowMs, now]),
+                      let saved = try Self.matchesFoodIntake(data, in: db),
+                      saved.map({ $0.entry.id }) == ids else { return [] }
+                try db.execute(sql: "UPDATE foodIntakeReceipt SET versions = NULL WHERE scope = ? AND operation = ?",
+                               arguments: [intake.scope, intake.operation])
+            }
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
             let removed = try Row.fetchAll(db, sql: "SELECT * FROM foodLogEntry WHERE id IN (\(placeholders))",
                                            arguments: StatementArguments(ids)).compactMap(Self.decodeEntry)
@@ -325,9 +441,9 @@ extension WhoopStore {
     }
 
     /// The photo ids among `ids` that some entry still names, so a photo is removed only with its last entry.
-    public func foodPhotoIdsInUse(_ ids: Set<String>) async throws -> Set<String> {
+    public nonisolated func foodPhotoIdsInUse(_ ids: Set<String>) async throws -> Set<String> {
         guard !ids.isEmpty else { return [] }
-        return try syncRead { db in
+        return try await asyncRead { db in
             let list = Array(ids)
             let placeholders = Array(repeating: "?", count: list.count).joined(separator: ",")
             return Set(try String.fetchAll(db, sql: "SELECT DISTINCT photoId FROM foodLogEntry WHERE photoId IN (\(placeholders))",
@@ -336,8 +452,8 @@ extension WhoopStore {
     }
 
     /// Every photo id an entry names, for clearing photos no entry kept (a cart that was never saved).
-    public func allFoodPhotoIds() async throws -> Set<String> {
-        try syncRead { db in
+    public nonisolated func allFoodPhotoIds() async throws -> Set<String> {
+        try await asyncRead { db in
             Set(try String.fetchAll(db, sql: "SELECT DISTINCT photoId FROM foodLogEntry WHERE photoId IS NOT NULL"))
         }
     }
@@ -350,8 +466,8 @@ extension WhoopStore {
     }
 
     /// Entries on days in [from, to], in eating order.
-    public func foodLogEntries(from: String, to: String) async throws -> [FoodLogEntry] {
-        try syncRead { db in
+    public nonisolated func foodLogEntries(from: String, to: String) async throws -> [FoodLogEntry] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM foodLogEntry WHERE day >= ? AND day <= ? ORDER BY loggedAt, createdAt, id
                 """, arguments: [from, to]).compactMap(Self.decodeEntry)
@@ -359,30 +475,40 @@ extension WhoopStore {
     }
 
     /// The entries with these ids, in eating order.
-    public func foodLogEntries(ids: [String]) async throws -> [FoodLogEntry] {
+    public nonisolated func foodLogEntries(ids: [String]) async throws -> [FoodLogEntry] {
         guard !ids.isEmpty else { return [] }
-        return try syncRead { db in
+        return try await asyncRead { db in
             let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
             return try Row.fetchAll(db, sql: "SELECT * FROM foodLogEntry WHERE id IN (\(placeholders)) ORDER BY loggedAt, createdAt, id",
                                     arguments: StatementArguments(ids)).compactMap(Self.decodeEntry)
         }
     }
 
-    public func foodLogEntry(id: String) async throws -> FoodLogEntry? {
-        try syncRead { db in
+    /// Which of these ids are in the food log, also those whose row this build cannot read. Such a meal is there, and no caller may take
+    /// it for one that was deleted.
+    public nonisolated func foodLogIds(among ids: [String]) async throws -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        return try await asyncRead { db in
+            let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+            return Set(try String.fetchAll(db, sql: "SELECT id FROM foodLogEntry WHERE id IN (\(placeholders))", arguments: StatementArguments(ids)))
+        }
+    }
+
+    public nonisolated func foodLogEntry(id: String) async throws -> FoodLogEntry? {
+        try await asyncRead { db in
             try Row.fetchOne(db, sql: "SELECT * FROM foodLogEntry WHERE id = ?", arguments: [id]).flatMap(Self.decodeEntry)
         }
     }
 
     /// Entries that carry a Health record, for the writer's reconciliation.
-    public func foodLogEntriesWithHealthIds(from: String, to: String) async throws -> [FoodLogEntry] {
+    public nonisolated func foodLogEntriesWithHealthIds(from: String, to: String) async throws -> [FoodLogEntry] {
         try await foodLogEntries(from: from, to: to).filter { $0.healthId != nil }
     }
 
     /// Foods eaten most recently, one row per food, newest first. Quick calorie entries have no food and are
     /// left out.
-    public func recentFoods(limit: Int) async throws -> [RecentFood] {
-        try syncRead { db in
+    public nonisolated func recentFoods(limit: Int) async throws -> [RecentFood] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT e.foodId, e.name, e.brand, e.grams, e.per100g, e.loggedAt, c.n FROM foodLogEntry e
                 JOIN (SELECT foodId, MAX(loggedAt) AS last, COUNT(*) AS n FROM foodLogEntry
@@ -467,30 +593,35 @@ extension WhoopStore {
         return true
     }
 
+    /// Meals that were logged from it keep its name and its values. The tap that can be undone, nil when there was no such food.
     @discardableResult
-    public func deleteCustomFood(id: String) async throws -> Bool {
+    public func deleteCustomFood(id: String, nowMs: Int64 = UndoTap.nowMs) async throws -> UndoTap? {
         try syncWrite { db in
-            try db.execute(sql: "DELETE FROM foodCustom WHERE id = ?", arguments: [id])
-            return db.changesCount > 0
+            guard let name = try String.fetchOne(db, sql: "SELECT name FROM foodCustom WHERE id = ?", arguments: [id]) else { return nil }
+            let tap = UndoTap(.food, .deleted, name: name, nowMs: nowMs)
+            return try UndoCopies.change(db, tap, [UndoRows("foodCustom", where: "id = ?", [id])]) {
+                try db.execute(sql: "DELETE FROM foodCustom WHERE id = ?", arguments: [id])
+                return tap
+            }
         }
     }
 
-    public func customFoods() async throws -> [CustomFood] {
-        try syncRead { db in
+    public nonisolated func customFoods() async throws -> [CustomFood] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: "SELECT * FROM foodCustom ORDER BY name COLLATE NOCASE, id")
                 .compactMap(Self.decodeCustomFood)
         }
     }
 
-    public func customFood(id: String) async throws -> CustomFood? {
-        try syncRead { db in
+    public nonisolated func customFood(id: String) async throws -> CustomFood? {
+        try await asyncRead { db in
             try Row.fetchOne(db, sql: "SELECT * FROM foodCustom WHERE id = ?", arguments: [id]).flatMap(Self.decodeCustomFood)
         }
     }
 
     /// The newest custom food carrying this barcode.
-    public func customFood(barcode: String) async throws -> CustomFood? {
-        try syncRead { db in
+    public nonisolated func customFood(barcode: String) async throws -> CustomFood? {
+        try await asyncRead { db in
             try Row.fetchOne(db, sql: "SELECT * FROM foodCustom WHERE barcode = ? ORDER BY updatedAt DESC LIMIT 1",
                              arguments: [barcode]).flatMap(Self.decodeCustomFood)
         }
@@ -508,11 +639,18 @@ extension WhoopStore {
 
     // MARK: - Recipes
 
+    // The original archive table requires both columns. Positive grams retain their original
+    // flat nutrient JSON, including historical 100 g rows. Zero is reserved for this tagged
+    // envelope and is never exposed as a weight.
+    private struct RecipePortion: Codable {
+        let portionTotals: FoodNutrientValues
+    }
+
     @discardableResult
     public func saveFoodRecipe(_ recipe: FoodRecipe) async throws -> Bool {
         guard !recipe.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !recipe.items.isEmpty,
               recipe.servings.isFinite, recipe.servings > 0,
-              recipe.items.allSatisfy({ $0.grams.isFinite && $0.grams > 0 && $0.per100g.values.allSatisfy(\.isFinite) })
+              recipe.items.allSatisfy(\.isValid)
         else { return false }
         try syncWrite { db in
             try db.execute(sql: """
@@ -520,10 +658,20 @@ extension WhoopStore {
                 """, arguments: [recipe.id, recipe.name, recipe.servings, recipe.createdAt, recipe.updatedAt])
             try db.execute(sql: "DELETE FROM foodRecipeItem WHERE recipeId = ?", arguments: [recipe.id])
             for (position, item) in recipe.items.enumerated() {
+                let grams: Double
+                let json: String
+                switch item.basis {
+                case let .measured(weight, values):
+                    grams = weight
+                    json = Self.encodeNutrients(values)
+                case let .portion(totals):
+                    grams = 0
+                    let data = try JSONEncoder().encode(RecipePortion(portionTotals: totals))
+                    json = String(decoding: data, as: UTF8.self)
+                }
                 try db.execute(sql: """
                     INSERT INTO foodRecipeItem (recipeId, position, foodId, name, grams, per100g) VALUES (?, ?, ?, ?, ?, ?)
-                    """, arguments: [recipe.id, position, item.foodId, item.name, item.grams,
-                                     Self.encodeNutrients(item.per100g)])
+                    """, arguments: [recipe.id, position, item.foodId, item.name, grams, json])
             }
         }
         return true
@@ -538,18 +686,29 @@ extension WhoopStore {
         }
     }
 
-    public func foodRecipes() async throws -> [FoodRecipe] {
-        try syncRead { db in
+    public nonisolated func foodRecipes() async throws -> [FoodRecipe] {
+        try await asyncRead { db in
             let items = try Row.fetchAll(db, sql: "SELECT * FROM foodRecipeItem ORDER BY recipeId, position")
             var byRecipe: [String: [FoodRecipe.Item]] = [:]
+            var incomplete = Set<String>()
             for row in items {
-                guard let per100g = Self.decodeNutrients(row["per100g"]) else { continue }
-                byRecipe[row["recipeId"], default: []].append(
-                    .init(foodId: row["foodId"], name: row["name"], grams: row["grams"], per100g: per100g))
+                let id: String = row["recipeId"]
+                let grams: Double = row["grams"]
+                let data = Data((row["per100g"] as String).utf8)
+                if grams > 0, let values = try? JSONDecoder().decode(FoodNutrientValues.self, from: data) {
+                    byRecipe[id, default: []].append(
+                        .init(foodId: row["foodId"], name: row["name"], grams: grams, per100g: values))
+                } else if grams == 0, let portion = try? JSONDecoder().decode(RecipePortion.self, from: data) {
+                    byRecipe[id, default: []].append(
+                        .init(foodId: row["foodId"], name: row["name"], portionTotals: portion.portionTotals))
+                } else {
+                    incomplete.insert(id)
+                }
             }
-            return try Row.fetchAll(db, sql: "SELECT * FROM foodRecipe ORDER BY name COLLATE NOCASE, id").map { row in
+            return try Row.fetchAll(db, sql: "SELECT * FROM foodRecipe ORDER BY name COLLATE NOCASE, id").compactMap { row in
                 let id: String = row["id"]
-                return FoodRecipe(id: id, name: row["name"], servings: row["servings"], items: byRecipe[id] ?? [],
+                guard !incomplete.contains(id), let ingredients = byRecipe[id] else { return nil }
+                return FoodRecipe(id: id, name: row["name"], servings: row["servings"], items: ingredients,
                                   createdAt: row["createdAt"], updatedAt: row["updatedAt"])
             }
         }
@@ -568,8 +727,8 @@ extension WhoopStore {
         }
     }
 
-    public func foodFavourites() async throws -> [FoodFavourite] {
-        try syncRead { db in
+    public nonisolated func foodFavourites() async throws -> [FoodFavourite] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: "SELECT * FROM foodFavourite ORDER BY addedAt DESC, foodId").map {
                 FoodFavourite(foodId: $0["foodId"], name: $0["name"], addedAt: $0["addedAt"])
             }
@@ -597,8 +756,8 @@ extension WhoopStore {
     }
 
     /// The completely logged days from `from` to `to`, both included.
-    public func foodCompleteDays(from: String, to: String) async throws -> Set<String> {
-        try syncRead { db in
+    public nonisolated func foodCompleteDays(from: String, to: String) async throws -> Set<String> {
+        try await asyncRead { db in
             Set(try String.fetchAll(db, sql: "SELECT day FROM foodDayComplete WHERE day >= ? AND day <= ?", arguments: [from, to]))
         }
     }

@@ -30,35 +30,35 @@ import Foundation
 //
 // Pure, deterministic, DB-free. APPROXIMATE, non-clinical, never names a condition.
 
-public enum IllnessDistance {
+enum IllnessDistance {
 
     /// Mahalanobis distance D above which the alternative path considers firing (before the deviating-feature
     /// gate and the caller's confounder suppression). Comparable to the existing per-signal z≈2 firing gate
     /// but in joint standard-deviation units.
-    public static let distanceThreshold: Double = 2.5
+    static let distanceThreshold: Double = 2.5
 
     /// Minimum features that must themselves point ILLNESS-WARD (positive z) before a large D can fire, the
     /// same ≥2 corroboration spirit as IllnessSignalEngine, so one coordinate can't carry the alert.
-    public static let minDeviatingFeatures: Int = 2
+    static let minDeviatingFeatures: Int = 2
 
     /// A feature counts as "deviating illness-ward" once its illness-oriented z reaches this (mirrors
     /// IllnessSignalEngine.signalZThreshold so the two paths agree on what "a signal is up" means).
-    public static let featureZThreshold: Double = 2.0
+    static let featureZThreshold: Double = 2.0
 
     /// Ridge added to the correlation diagonal before inversion for numerical stability (a tiny Tikhonov
     /// term so a near-singular correlation from a short baseline still inverts). Does not meaningfully move a
     /// well-conditioned matrix.
-    public static let ridge: Double = 1e-6
+    static let ridge: Double = 1e-6
 
     /// The four illness signals, in fixed order, each as an illness-ORIENTED z (positive = more illness-like:
     /// RHR ↑, skin-temp ↑, respiration ↑ pass raw z; RMSSD ↓ passes the NEGATED z). nil = signal absent this
     /// window (dropped from the distance, and never counted as a deviating feature).
-    public struct FeatureVector: Equatable, Sendable {
-        public var restingHR: Double?
-        public var rmssd: Double?       // already negated by the caller so positive == drop == illness-ward
-        public var skinTemp: Double?
-        public var respiration: Double?
-        public init(restingHR: Double? = nil, rmssd: Double? = nil,
+    struct FeatureVector: Equatable, Sendable {
+        var restingHR: Double?
+        var rmssd: Double?       // already negated by the caller so positive == drop == illness-ward
+        var skinTemp: Double?
+        var respiration: Double?
+        init(restingHR: Double? = nil, rmssd: Double? = nil,
                     skinTemp: Double? = nil, respiration: Double? = nil) {
             self.restingHR = restingHR; self.rmssd = rmssd
             self.skinTemp = skinTemp; self.respiration = respiration
@@ -70,18 +70,18 @@ public enum IllnessDistance {
         }
     }
 
-    public struct Result: Equatable, Sendable {
+    struct Result: Equatable, Sendable {
         /// Mahalanobis distance D (sqrt of the quadratic form). 0 when no features present.
-        public let distance: Double
+        let distance: Double
         /// Count of present features whose illness-ward z >= featureZThreshold.
-        public let deviatingFeatures: Int
+        let deviatingFeatures: Int
         /// True iff D > distanceThreshold AND deviatingFeatures >= minDeviatingFeatures. The caller still
         /// applies confounder suppression on top of this before surfacing anything.
-        public let fires: Bool
+        let fires: Bool
         /// True when the correlation matrix was singular and the diagonal-inverse fallback was used.
-        public let usedDiagonalFallback: Bool
+        let usedDiagonalFallback: Bool
 
-        public init(distance: Double, deviatingFeatures: Int, fires: Bool, usedDiagonalFallback: Bool) {
+        init(distance: Double, deviatingFeatures: Int, fires: Bool, usedDiagonalFallback: Bool) {
             self.distance = distance; self.deviatingFeatures = deviatingFeatures
             self.fires = fires; self.usedDiagonalFallback = usedDiagonalFallback
         }
@@ -99,7 +99,7 @@ public enum IllnessDistance {
     ///   - features: today's illness-oriented z-vector (absent coordinates dropped).
     ///   - correlation: NxN personal correlation over the present features in fixed order, or nil for
     ///     identity. Must be square with side == features.present.count when non-nil.
-    public static func evaluate(features: FeatureVector,
+    static func evaluate(features: FeatureVector,
                                 correlation: [[Double]]? = nil) -> Result {
         let x = features.present
         let k = x.count

@@ -10,7 +10,7 @@ import WhoopStore
 /// Scoped to the seven daily PHYSIOLOGICAL metrics — the ones a vitals card reads, and so the ones behind
 /// "why is this card empty". Sleep-duration columns belong to their own stage and are not folded in here,
 /// where they would dilute the signal the line exists to carry.
-public let importColumnLabels = ["recovery", "rhr", "hrv", "skin_temp", "spo2", "strain", "resp"]
+let importColumnLabels = ["recovery", "rhr", "hrv", "skin_temp", "spo2", "strain", "resp"]
 
 /// Count, per metric column, how many of these MAPPED daily rows carried a usable value.
 ///
@@ -29,7 +29,7 @@ public let importColumnLabels = ["recovery", "rhr", "hrv", "skin_temp", "spo2", 
 /// path has no local compile on Linux, so the form that has always existed is the right one to pick.
 ///
 /// Kotlin twin: `com.noop.ingest.importColumnCoverage`.
-public func importColumnCoverage(_ rows: [DailyMetric]) -> [(String, Int)] {
+package func importColumnCoverage(_ rows: [DailyMetric]) -> [(String, Int)] {
     [
         ("recovery", rows.filter { $0.recovery != nil }.count),
         ("rhr", rows.filter { $0.restingHr != nil }.count),

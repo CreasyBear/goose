@@ -10,15 +10,15 @@ import Foundation
 public enum HealthspanBasis {
 
     /// A daily measure is thin when fewer than this share of the window's days have it.
-    public static let minimumDayShare = 0.6
+    static let minimumDayShare = 0.6
     /// Banked days of zone minutes before a weekly rate is more than a glimpse: four weeks.
-    public static let minimumZoneDays = 28
+    static let minimumZoneDays = 28
     /// A body-fat reading older than this no longer describes the body the week measured.
-    public static let bodyFatFreshDays = 90
+    static let bodyFatFreshDays = 90
 
     /// Per measure, how many of the window's days stand behind it; for strength, how many sessions. VO₂max and
     /// lean mass come from readings outside the daily values and are not counted here.
-    public static func counts(_ days: [HealthspanDay]) -> [HealthspanEngine.Component: Int] {
+    static func counts(_ days: [HealthspanDay]) -> [HealthspanEngine.Component: Int] {
         func n(_ f: (HealthspanDay) -> Double?) -> Int { days.filter { f($0) != nil }.count }
         return [.sleepDuration: n(\.sleepHours), .sleepConsistency: n(\.sleepConsistencyPct),
                 .dailySteps: n(\.steps), .restingHR: n(\.sleepMeanHR), .zone13: n(\.zone13Min),
@@ -41,13 +41,13 @@ public enum HealthspanBasis {
 
     public struct Line: Equatable, Sendable {
         public let kind: Kind
-        public let isThin: Bool
+        let isThin: Bool
     }
 
     /// The line for one measure; nil when nothing is known about its basis. `count` is the stored count (VO₂max:
     /// its readings), `coveredDays` the week's span of data, `latestDay` the newest VO₂max or body-fat reading
     /// and `weekEnd` the last day of the week's window.
-    public static func line(_ c: HealthspanEngine.Component, count: Int?, coveredDays: Int,
+    package static func line(_ c: HealthspanEngine.Component, count: Int?, coveredDays: Int,
                             vo2Source: HealthspanVO2.Source?, latestDay: String?, weekEnd: String) -> Line? {
         switch c {
         case .sleepDuration, .sleepConsistency, .dailySteps, .restingHR:
@@ -75,13 +75,13 @@ public enum HealthspanBasis {
     // MARK: - Stored days
 
     /// A day key as a number for the metric store, which holds only numbers: "2026-10-03" → 20261003.
-    public static func dayNumber(_ key: String) -> Double? {
+    package static func dayNumber(_ key: String) -> Double? {
         guard HealthspanWindow.date(key) != nil, let n = Int(key.replacingOccurrences(of: "-", with: "")) else { return nil }
         return Double(n)
     }
 
     /// The day key back from `dayNumber`; nil for anything that is not a calendar day.
-    public static func dayKey(number: Double) -> String? {
+    package static func dayKey(number: Double) -> String? {
         let n = Int(number)
         guard Double(n) == number else { return nil }
         let key = String(format: "%04d-%02d-%02d", n / 10_000, n / 100 % 100, n % 100)

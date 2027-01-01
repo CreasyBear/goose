@@ -19,13 +19,13 @@ class TimeoutSyncErrorTest {
     /** The regression: rows landed, so there is nothing to warn about. */
     @Test
     fun productiveTimeoutRaisesNoBanner() {
-        assertNull(WhoopBleClient.timeoutSyncError(null, bankedThisOffload = true))
+        assertNull(timeoutSyncError(null, bankedThisOffload = true))
     }
 
     /** The case the banner exists for: the session held the radio and handed over nothing. */
     @Test
     fun stalledTimeoutStillWarns() {
-        assertEquals(wentQuiet, WhoopBleClient.timeoutSyncError(null, bankedThisOffload = false))
+        assertEquals(wentQuiet, timeoutSyncError(null, bankedThisOffload = false))
     }
 
     /**
@@ -41,11 +41,11 @@ class TimeoutSyncErrorTest {
      */
     @Test
     fun bankedIffSomeCounterMoved() {
-        assertFalse(WhoopBleClient.offloadBankedAnything(chunks = 0, rows = 0, deepPackets = 0))
+        assertFalse(offloadBankedAnything(chunks = 0, rows = 0, deepPackets = 0))
         // ...and the productive night from the same log is banked on rows alone.
-        assertTrue(WhoopBleClient.offloadBankedAnything(chunks = 0, rows = 17_205, deepPackets = 0))
-        assertTrue(WhoopBleClient.offloadBankedAnything(chunks = 3, rows = 0, deepPackets = 0))
-        assertTrue(WhoopBleClient.offloadBankedAnything(chunks = 0, rows = 0, deepPackets = 5))
+        assertTrue(offloadBankedAnything(chunks = 0, rows = 17_205, deepPackets = 0))
+        assertTrue(offloadBankedAnything(chunks = 3, rows = 0, deepPackets = 0))
+        assertTrue(offloadBankedAnything(chunks = 0, rows = 0, deepPackets = 5))
     }
 
     /**
@@ -55,7 +55,7 @@ class TimeoutSyncErrorTest {
     @Test
     fun futureClockBannerOutranksTheGenericWarning() {
         assertEquals("clock is ahead",
-            WhoopBleClient.timeoutSyncError("clock is ahead", bankedThisOffload = false))
+            timeoutSyncError("clock is ahead", bankedThisOffload = false))
     }
 
     /**
@@ -65,7 +65,7 @@ class TimeoutSyncErrorTest {
     @Test
     fun futureClockBannerSurvivesAProductiveTimeout() {
         assertEquals("clock is ahead",
-            WhoopBleClient.timeoutSyncError("clock is ahead", bankedThisOffload = true))
+            timeoutSyncError("clock is ahead", bankedThisOffload = true))
     }
 
     // ── sessionEndedOutcome (#2387) ──────────────────────────────────────────
@@ -74,31 +74,31 @@ class TimeoutSyncErrorTest {
      *  strings are the Swift twin's own output, so the two platforms cannot drift apart in wording. */
     @Test fun aTimeoutThatBankedRowsSaysItDrained() {
         assertEquals(" outcome=drained",
-            WhoopBleClient.sessionEndedOutcome("timeout", bankedRows = true))
+            sessionEndedOutcome("timeout", bankedRows = true))
     }
 
     @Test fun aTimeoutThatBankedNothingSaysSo() {
         assertEquals(" outcome=nothing-banked",
-            WhoopBleClient.sessionEndedOutcome("timeout", bankedRows = false))
+            sessionEndedOutcome("timeout", bankedRows = false))
     }
 
     /** Every other ending is byte-identical to before. */
     @Test fun otherReasonsAreUnchanged() {
         for (reason in listOf("HISTORY_COMPLETE", "disconnected", "aborted by user")) {
-            assertEquals("", WhoopBleClient.sessionEndedOutcome(reason, bankedRows = true))
-            assertEquals("", WhoopBleClient.sessionEndedOutcome(reason, bankedRows = false))
+            assertEquals("", sessionEndedOutcome(reason, bankedRows = true))
+            assertEquals("", sessionEndedOutcome(reason, bankedRows = false))
         }
     }
 
-    /** Deliberately ROWS, where the banner asks [WhoopBleClient.offloadBankedAnything] (chunks OR rows OR
+    /** Deliberately ROWS, where the banner asks [offloadBankedAnything] (chunks OR rows OR
      *  deep packets). A session that acked chunks but persisted nothing is the empty-offload shape: the
      *  banner stays silent because progress was made, the log says nothing-banked because nothing landed.
      *  Pinned so the difference is not later read as a bug. */
     @Test fun outcomeAsksAboutRowsNotProgress() {
         assertEquals(" outcome=nothing-banked",
-            WhoopBleClient.sessionEndedOutcome("timeout", bankedRows = false))
-        assertNull(WhoopBleClient.timeoutSyncError(
+            sessionEndedOutcome("timeout", bankedRows = false))
+        assertNull(timeoutSyncError(
             null,
-            WhoopBleClient.offloadBankedAnything(chunks = 3, rows = 0, deepPackets = 0)))
+            offloadBankedAnything(chunks = 3, rows = 0, deepPackets = 0)))
     }
 }

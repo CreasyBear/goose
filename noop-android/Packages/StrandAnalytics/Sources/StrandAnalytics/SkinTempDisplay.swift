@@ -38,15 +38,15 @@ public enum SkinTempDisplay {
     ///
     /// - Parameter values: the window's values, ascending by day.
     /// - Returns: the kind to keep, or nil for an empty window.
-    public static func dominantKind(valuesAscendingByDay values: [Double]) -> Kind? {
+    package static func dominantKind(valuesAscendingByDay values: [Double]) -> Kind? {
         values.last.map(kind(of:))
     }
 
     /// A resolved reading: the number to show and the scale it is on.
-    public struct Reading: Sendable, Equatable {
-        public let value: Double
-        public let kind: Kind
-        public init(value: Double, kind: Kind) { self.value = value; self.kind = kind }
+    struct Reading: Sendable, Equatable {
+        let value: Double
+        let kind: Kind
+        init(value: Double, kind: Kind) { self.value = value; self.kind = kind }
     }
 
     /// Which of a night's two skin-temp numbers a surface should LEAD with (#1844), the pure form of the
@@ -71,7 +71,7 @@ public enum SkinTempDisplay {
     ///
     /// Both values must come from the SAME row; see `DailyMetric.lastSkinTempReadingDay`. Twin of the
     /// Kotlin `SkinTempDisplay.leadReading`.
-    public static func leadReading(absC: Double?, devC: Double?, prefer: Kind = .absolute) -> Reading? {
+    static func leadReading(absC: Double?, devC: Double?, prefer: Kind = .absolute) -> Reading? {
         let first = prefer == .absolute ? absC : devC
         if let f = first { return Reading(value: f, kind: prefer) }
         let other = prefer == .absolute ? devC : absC
@@ -81,21 +81,21 @@ public enum SkinTempDisplay {
     }
 
     /// Formats whichever number `leadReading` chose, with the unit for THAT scale.
-    public static func formatReading(_ reading: Reading, fahrenheit: Bool, decimals: Int = 1) -> String {
+    static func formatReading(_ reading: Reading, fahrenheit: Bool, decimals: Int = 1) -> String {
         let n = numberString(reading.value, kind: reading.kind, fahrenheit: fahrenheit, decimals: decimals)
         return "\(n) \(unitSymbol(kind: reading.kind, fahrenheit: fahrenheit))"
     }
 
     /// Trailing unit chip: `"°C"` / `"°F"` for absolute, `"Δ°C"` / `"Δ°F"` for deviation.
     public static func unitSymbol(kind: Kind, fahrenheit: Bool) -> String {
-        let base = fahrenheit ? "°F" : "°C"
+        let base = UnitFormatter.temperatureUnit(fahrenheit ? .fahrenheit : .celsius)
         return kind == .absolute ? base : "Δ\(base)"
     }
 
     /// Format the **number only** (no unit suffix). Deviations are always signed (`+0.1` / `-0.1`);
     /// absolute readings are unsigned. Applies °F conversion when `fahrenheit` is true
     /// (full C→F for absolute, ×9/5 only for deviation).
-    public static func numberString(
+    static func numberString(
         _ value: Double,
         kind: Kind,
         fahrenheit: Bool,
@@ -104,8 +104,8 @@ public enum SkinTempDisplay {
         let display: Double
         if fahrenheit {
             display = kind == .absolute
-                ? (value * 9.0 / 5.0 + 32.0)
-                : (value * 9.0 / 5.0)
+                ? UnitFormatter.celsiusToFahrenheit(value)
+                : UnitFormatter.celsiusDeltaToFahrenheit(value)
         } else {
             display = value
         }
@@ -122,7 +122,7 @@ public enum SkinTempDisplay {
     }
 
     /// Full `"34.2 °C"` / `"+0.1 Δ°C"` string for one-shot call sites (Today cards, explorers).
-    public static func format(
+    static func format(
         _ value: Double,
         fahrenheit: Bool,
         decimals: Int = 1

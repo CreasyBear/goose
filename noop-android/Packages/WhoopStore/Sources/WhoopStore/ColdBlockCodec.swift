@@ -1030,7 +1030,7 @@ extension WhoopStore {
                         existingRow["payload"] as Data,
                         expectedSha256: existingRow["sha256"] as String
                     )
-                    merged = Self.mergeColdBlocks(existing: existingBlock, incoming: hotBlock)
+                    merged = try Self.mergeAndPreserveAlternateHr(db, deviceId: dev, existing: existingBlock, incoming: hotBlock)
                 } else {
                     merged = hotBlock.canonicalized()
                 }
@@ -1210,10 +1210,21 @@ extension WhoopStore {
     /// Merge `incoming` rows into canonical `existing` block for the same `hourTs`:
     /// - For `hrSample`, `gravitySample`, `skinTempSample`, `sleepStateSample`, and `stepSample`,
     ///   `existing` wins per-row PK ties (mirroring SQLite `ON CONFLICT DO NOTHING`).
+    ///   HR collisions from a different origin are emitted to `onAlternateHr` for preservation.
     /// - For `rrInterval`, merges PK ties using `mergeRrRow` (`StreamStore.insert` promotion rules).
-    public nonisolated static func mergeColdBlocks(existing: ColdHourBlock, incoming: ColdHourBlock) -> ColdHourBlock {
+    public nonisolated static func mergeColdBlocks(
+        existing: ColdHourBlock, incoming: ColdHourBlock, onAlternateHr: (ColdHrRow, ColdHrRow) throws -> Void = { _, _ in }
+    ) rethrows -> ColdHourBlock {
         var hrByTs = Dictionary(uniqueKeysWithValues: existing.hr.map { ($0.ts, $0) })
-        for row in incoming.hr where hrByTs[row.ts] == nil { hrByTs[row.ts] = row }
+        for row in incoming.hr {
+            if let primary = hrByTs[row.ts] {
+                if isAlternateHr(source: row.tsSource, primarySource: primary.tsSource) {
+                    try onAlternateHr(primary, row)
+                }
+            } else {
+                hrByTs[row.ts] = row
+            }
+        }
 
         var gravByTs = Dictionary(uniqueKeysWithValues: existing.gravity.map { ($0.ts, $0) })
         for row in incoming.gravity where gravByTs[row.ts] == nil { gravByTs[row.ts] = row }
@@ -1248,6 +1259,26 @@ extension WhoopStore {
             steps: Array(stepByTs.values),
             rr: Array(rrByPk.values)
         ).canonicalized()
+    }
+
+    private static func isAlternateHr(source: String, primarySource: String) -> Bool {
+        source != primarySource && primarySource != "unknown-legacy"
+    }
+
+    /// The primary payload stays v1; preserve each colliding origin in the existing alternate table
+    /// in the same transaction, before any hot rows can be dropped.
+    private static func mergeAndPreserveAlternateHr(
+        _ db: Database, deviceId: String, existing: ColdHourBlock, incoming: ColdHourBlock
+    ) throws -> ColdHourBlock {
+        try mergeColdBlocks(existing: existing, incoming: incoming) { primary, row in
+            try db.execute(sql: """
+                INSERT INTO hrSampleAlt (deviceId, ts, ts_source, bpm, recv_ms)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(deviceId, ts, ts_source) DO NOTHING
+                """, arguments: [deviceId, row.ts, row.tsSource, row.bpm, row.recvMs])
+            // A provisional hot primary can have routed a replay of the cold primary to the alt table.
+            try db.execute(sql: "DELETE FROM hrSampleAlt WHERE deviceId = ? AND ts = ? AND ts_source = ?",
+                           arguments: [deviceId, primary.ts, primary.tsSource])
+        }
     }
 
     /// Move (or losslessly merge on colliding `(to, hourTs)`) up to `limit` `coldHourBlock` rows from
@@ -1302,7 +1333,7 @@ extension WhoopStore {
                     srcRow["payload"] as Data,
                     expectedSha256: srcRow["sha256"] as String
                 )
-                let merged = mergeColdBlocks(existing: destBlock, incoming: srcBlock)
+                let merged = try mergeAndPreserveAlternateHr(db, deviceId: to, existing: destBlock, incoming: srcBlock)
                 let encoded = try ColdBlockCodec.encode(merged)
                 let verified = try ColdBlockCodec.decode(encoded.payload, expectedSha256: encoded.sha256)
                 guard verified == merged else {
@@ -2219,7 +2250,7 @@ extension WhoopStore {
 
     /// Hydrated gap-signal probe for `CoreRead.hasBiometricSignalInGap`.
     /// Returns `nil` when no `coldHourBlock` rows overlap `[lo, hi)` so the caller takes its fast SQL path.
-    public nonisolated static func hasBiometricSignalInGapHydrated(
+    package nonisolated static func hasBiometricSignalInGapHydrated(
         _ db: Database, deviceId: String, from lo: Int, to hi: Int
     ) throws -> Bool? {
         guard lo < hi else { return false }
@@ -2274,17 +2305,17 @@ extension WhoopStore {
     }
 
     /// Hydrated row projection for `CoreRead.effortTrace` (keeping `Q14_sw_effort_trace_join` SQL untouched).
-    public struct ColdEffortTraceRow: Sendable {
-        public let ts: Int
-        public let bpm: Int
-        public let tsSource: String
-        public let auxFields: Data?
-        public let sleepRawByte: Int?
-        public let hasAlt: Bool
+    package struct ColdEffortTraceRow: Sendable {
+        package let ts: Int
+        package let bpm: Int
+        package let tsSource: String
+        package let auxFields: Data?
+        package let sleepRawByte: Int?
+        package let hasAlt: Bool
     }
 
     /// Returns `nil` when no `coldHourBlock` overlaps `[from, to]` so `CoreRead.effortTrace` uses its SQL fast path.
-    public nonisolated static func hydrateEffortTraceRows(
+    package nonisolated static func hydrateEffortTraceRows(
         _ db: Database, deviceId: String, from: Int, to: Int
     ) throws -> [ColdEffortTraceRow]? {
         guard from <= to else { return nil }
@@ -2292,27 +2323,14 @@ extension WhoopStore {
         guard !coldBlocks.isEmpty else { return nil }
 
         let f = Int64(from), t = Int64(to)
-        var hrByTs: [Int: (bpm: Int, tsSource: String)] = [:]
+        let (hrByTs, alternateHr) = try mergedTimedHr(db, deviceId: deviceId, from: from, through: to, coldBlocks: coldBlocks)
+        guard !hrByTs.isEmpty else { return [] }
         var sleepRawByTs: [Int: Int] = [:]
         for block in coldBlocks {
-            for row in block.hr where row.ts >= f && row.ts <= t {
-                hrByTs[Int(row.ts)] = (Int(row.bpm), row.tsSource)
-            }
             for row in block.sleepState where row.ts >= f && row.ts <= t {
                 if let rb = row.rawByte { sleepRawByTs[Int(row.ts)] = Int(rb) }
             }
         }
-        let hotHr = try Row.fetchAll(db, sql: """
-            SELECT ts, bpm, ts_source FROM hrSample
-            WHERE deviceId = ? AND ts BETWEEN ? AND ?
-            """, arguments: [deviceId, from, to])
-        for row in hotHr {
-            let ts: Int = row["ts"]
-            if hrByTs[ts] == nil {
-                hrByTs[ts] = (row["bpm"], row["ts_source"])
-            }
-        }
-        guard !hrByTs.isEmpty else { return [] }
 
         let hotSleep = try Row.fetchAll(db, sql: """
             SELECT ts, rawByte FROM sleepStateSample
@@ -2335,10 +2353,7 @@ extension WhoopStore {
             if let blob: Data = row["fields"] { auxByTs[ts] = blob }
         }
 
-        let altTs = Set(try Int.fetchAll(db, sql: """
-            SELECT DISTINCT ts FROM hrSampleAlt
-            WHERE deviceId = ? AND ts BETWEEN ? AND ?
-            """, arguments: [deviceId, from, to]))
+        let altTs = Set(alternateHr.values.map(\.ts))
 
         return hrByTs.keys.sorted().map { ts in
             let hr = hrByTs[ts]!
@@ -2357,7 +2372,7 @@ extension WhoopStore {
 
     /// Hydrated HR trace for `CoreRead.recoveryTrace` (`ts_source = 'phone-receipt' AND recv_ms / 1000 = ts`).
     /// Returns `nil` when no `coldHourBlock` overlaps `[from, to]` so caller takes its SQL fast path.
-    public nonisolated static func hydrateRecoveryTraceHr(
+    package nonisolated static func hydrateRecoveryTraceHr(
         _ db: Database, deviceId: String, from: Int, to: Int
     ) throws -> [HRSample]? {
         guard from <= to else { return nil }
@@ -2393,7 +2408,7 @@ extension WhoopStore {
 
     /// Hydrated `sleepStateSample` map `[ts: state]` over `[from, toExclusive)` for `CoreRead.sleepRegularity`.
     /// Returns `nil` when no `coldHourBlock` overlaps `[from, toExclusive - 1]` so caller takes its SQL fast path.
-    public nonisolated static func hydrateSleepStateMap(
+    package nonisolated static func hydrateSleepStateMap(
         _ db: Database, deviceId: String, from: Int, toExclusive: Int
     ) throws -> [Int: Int]? {
         guard from < toExclusive else { return nil }
@@ -2480,37 +2495,10 @@ extension WhoopStore {
     static func hydrateHrDifferingSeconds(
         _ db: Database, deviceId: String, from: Int, to: Int, coldBlocks: [ColdHourBlock]
     ) throws -> Int {
-        var hrByTs: [Int: Int] = [:]
-        let f = Int64(from), t = Int64(to)
-        for block in coldBlocks {
-            for row in block.hr where row.ts >= f && row.ts <= t {
-                hrByTs[Int(row.ts)] = Int(row.bpm)
-            }
-        }
-        let hotHr = try Row.fetchAll(db, sql: """
-            SELECT ts, bpm FROM hrSample
-            WHERE deviceId = ? AND ts >= ? AND ts <= ?
-            """, arguments: [deviceId, from, to])
-        for row in hotHr {
-            let ts: Int = row["ts"]
-            if hrByTs[ts] == nil {
-                hrByTs[ts] = row["bpm"]
-            }
-        }
-        guard !hrByTs.isEmpty else { return 0 }
-        let alts = try Row.fetchAll(db, sql: """
-            SELECT ts, bpm FROM hrSampleAlt
-            WHERE deviceId = ? AND ts >= ? AND ts <= ?
-            """, arguments: [deviceId, from, to])
-        var differing = Set<Int>()
-        for row in alts {
-            let ts: Int = row["ts"]
-            let altBpm: Int = row["bpm"]
-            if let primary = hrByTs[ts], primary != altBpm {
-                differing.insert(ts)
-            }
-        }
-        return differing.count
+        let (primary, alternate) = try mergedTimedHr(db, deviceId: deviceId, from: from, through: to, coldBlocks: coldBlocks)
+        return Set(alternate.values.lazy.filter { row in
+            primary[row.ts].map { $0.bpm != row.bpm } == true
+        }.map(\.ts)).count
     }
 
     static func hydrateRawSampleCountsByDevice(
@@ -2694,6 +2682,48 @@ extension WhoopStore {
         }
     }
 
+    private struct HrOrigin: Hashable {
+        let ts: Int
+        let source: String
+    }
+
+    private static func mergedTimedHr(
+        _ db: Database, deviceId: String, from: Int, through to: Int, coldBlocks: [ColdHourBlock]
+    ) throws -> ([Int: DaoHrTimedRow], [HrOrigin: DaoHrTimedRow]) {
+        var primary: [Int: DaoHrTimedRow] = [:]
+        var alternate: [HrOrigin: DaoHrTimedRow] = [:]
+        for block in coldBlocks {
+            for row in block.hr where row.ts >= Int64(from) && row.ts <= Int64(to) {
+                let ts = Int(row.ts)
+                primary[ts] = DaoHrTimedRow(ts: ts, bpm: Int(row.bpm), tsSource: row.tsSource, recvMs: row.recvMs, alt: 0)
+            }
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT ts, bpm, ts_source, recv_ms FROM hrSample WHERE deviceId = ? AND ts BETWEEN ? AND ?
+            """, arguments: [deviceId, from, to]) {
+            let ts: Int = row["ts"], source: String = row["ts_source"]
+            if let existing = primary[ts] {
+                if isAlternateHr(source: source, primarySource: existing.tsSource) {
+                    alternate[HrOrigin(ts: ts, source: source)] =
+                        DaoHrTimedRow(ts: ts, bpm: row["bpm"], tsSource: source, recvMs: row["recv_ms"], alt: 1)
+                }
+            } else {
+                primary[ts] = DaoHrTimedRow(ts: ts, bpm: row["bpm"], tsSource: source, recvMs: row["recv_ms"], alt: 0)
+            }
+        }
+        // A stored alternate predates any provisional hot primary with the same origin.
+        for row in try Row.fetchAll(db, sql: """
+            SELECT ts, bpm, ts_source, recv_ms FROM hrSampleAlt WHERE deviceId = ? AND ts BETWEEN ? AND ?
+            """, arguments: [deviceId, from, to]) {
+            let ts: Int = row["ts"], source: String = row["ts_source"]
+            if primary[ts]?.tsSource != source {
+                alternate[HrOrigin(ts: ts, source: source)] =
+                    DaoHrTimedRow(ts: ts, bpm: row["bpm"], tsSource: source, recvMs: row["recv_ms"], alt: 1)
+            }
+        }
+        return (primary, alternate)
+    }
+
     public nonisolated func daoHrTimed(
         deviceId: String, from: Int, to: Int, limit: Int
     ) async throws -> [DaoHrTimedRow] {
@@ -2711,30 +2741,9 @@ extension WhoopStore {
                     """, arguments: [deviceId, from, to, deviceId, from, to, limit])
                     .map { DaoHrTimedRow(ts: $0["ts"], bpm: $0["bpm"], tsSource: $0["ts_source"], recvMs: $0["recv_ms"], alt: $0["alt"]) }
             }
-            let f = Int64(from), t = Int64(to)
-            var primaryByTs: [Int: DaoHrTimedRow] = [:]
-            for block in coldBlocks {
-                for row in block.hr where row.ts >= f && row.ts < t {
-                    let ts = Int(row.ts)
-                    primaryByTs[ts] = DaoHrTimedRow(ts: ts, bpm: Int(row.bpm), tsSource: row.tsSource, recvMs: row.recvMs, alt: 0)
-                }
-            }
-            for row in try Row.fetchAll(db, sql: """
-                SELECT ts, bpm, ts_source, recv_ms FROM hrSample
-                WHERE deviceId = ? AND ts >= ? AND ts < ?
-                """, arguments: [deviceId, from, to]) {
-                let ts: Int = row["ts"]
-                if primaryByTs[ts] == nil {
-                    primaryByTs[ts] = DaoHrTimedRow(ts: ts, bpm: row["bpm"], tsSource: row["ts_source"], recvMs: row["recv_ms"], alt: 0)
-                }
-            }
-            var combined = Array(primaryByTs.values)
-            for row in try Row.fetchAll(db, sql: """
-                SELECT ts, bpm, ts_source, recv_ms FROM hrSampleAlt
-                WHERE deviceId = ? AND ts >= ? AND ts < ?
-                """, arguments: [deviceId, from, to]) {
-                combined.append(DaoHrTimedRow(ts: row["ts"], bpm: row["bpm"], tsSource: row["ts_source"], recvMs: row["recv_ms"], alt: 1))
-            }
+            let (primary, alternate) = try Self.mergedTimedHr(db, deviceId: deviceId, from: from, through: to - 1, coldBlocks: coldBlocks)
+            var combined = Array(primary.values)
+            combined.append(contentsOf: alternate.values)
             combined.sort { a, b in
                 if a.ts != b.ts { return a.ts < b.ts }
                 if a.alt != b.alt { return a.alt < b.alt }

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins [WhoopBleClient.formatFrameTimingSummary] (#1151): the detailed capture now flushes ONE rolling
+ * Pins [formatFrameTimingSummary] (#1151): the detailed capture now flushes ONE rolling
  * summary line for frame timing instead of a line per frame-TYPE transition (which was ~a third of a real
  * capture). Pure formatter → unit-testable without a GATT stack.
  */
@@ -16,7 +16,7 @@ class FrameTimingSummaryTest {
         val counts = linkedMapOf("METADATA" to 14, "EVENT" to 40, "COMMAND_RESPONSE" to 30)
         assertEquals(
             "frameTiming 60s: 84 frame(s) [EVENT×40, COMMAND_RESPONSE×30, METADATA×14]",
-            WhoopBleClient.formatFrameTimingSummary(counts, 60L),
+            formatFrameTimingSummary(counts, 60L),
         )
     }
 
@@ -26,7 +26,7 @@ class FrameTimingSummaryTest {
         val counts = linkedMapOf("EVENT" to 5, "COMMAND_RESPONSE" to 5, "METADATA" to 5)
         assertEquals(
             "frameTiming 30s: 15 frame(s) [COMMAND_RESPONSE×5, EVENT×5, METADATA×5]",
-            WhoopBleClient.formatFrameTimingSummary(counts, 30L),
+            formatFrameTimingSummary(counts, 30L),
         )
     }
 
@@ -34,7 +34,7 @@ class FrameTimingSummaryTest {
     fun singleTypeAndWindowSecondsAreEchoed() {
         assertEquals(
             "frameTiming 75s: 3 frame(s) [EVENT×3]",
-            WhoopBleClient.formatFrameTimingSummary(linkedMapOf("EVENT" to 3), 75L),
+            formatFrameTimingSummary(linkedMapOf("EVENT" to 3), 75L),
         )
     }
 
@@ -42,7 +42,7 @@ class FrameTimingSummaryTest {
     @Test
     fun collapsesManyTransitionsIntoOneLineKeepingTheTotal() {
         val counts = linkedMapOf("EVENT" to 500, "COMMAND_RESPONSE" to 300, "METADATA" to 200)
-        val line = WhoopBleClient.formatFrameTimingSummary(counts, 60L)
+        val line = formatFrameTimingSummary(counts, 60L)
         assertTrue("total must be the sum", line.contains("1000 frame(s)"))
         assertEquals("one line, not 1000", 1, line.lines().size)
     }

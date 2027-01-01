@@ -1,35 +1,45 @@
 package com.noop.ble
 
 import android.os.SystemClock
-import com.noop.data.HrRow
-import com.noop.data.InsertCounts
-import com.noop.data.RrRow
-import com.noop.data.EventEntry
-import com.noop.data.StandardHrMapping
 import com.noop.data.StreamBatch
-import com.noop.data.StreamPersistence
 import com.noop.protocol.DeviceFamily
-import com.noop.protocol.Streams
 import com.noop.protocol.StandardHrContact
-import com.noop.protocol.extractStreams
-import com.noop.core.CoreDb
-import com.noop.core.StrapNativeSession
+import com.noop.core.CoreLiveStore
+import com.noop.core.LiveRows
+import com.noop.core.LiveWaiting
+import com.noop.core.StrapFrame
+import com.noop.core.StrapReading
+import com.noop.core.StrapReadings
+import com.noop.data.BatteryProvenance
+import com.noop.data.BatteryRow
+import com.noop.data.WriteClock
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
-/** A pre-parsed live frame with the receipt identity needed if the native queue did not accept it. */
-internal data class BufferedLiveFrame(
-    val deviceId: String,
-    val parsed: com.noop.protocol.ParsedFrame,
-    val receivedAtSec: Int,
-    val offeredToCore: Boolean,
-)
+/** A live frame of the strap as it came, and whose it is. */
+internal data class BufferedLiveFrame(val deviceId: String, val family: DeviceFamily, val frame: StrapFrame)
 
-/** Standard 0x2A37 HR/RR/contact buffer — the reliable, always-on stream. */
-internal class StandardHrRows {
-    val hr = ArrayList<HrRow>()
-    val rr = ArrayList<RrRow>()
-    val contact = ArrayList<EventEntry>()
+/** A battery level that the strap said by the standard characteristic, whose it is, and its copy on the disk. */
+internal data class BufferedBattery(val deviceId: String, val row: BatteryRow, val kept: LiveWaiting.Segment?)
+
+/** The name of a battery level in [LiveWaiting]. It is no call of the core: the row goes the way of all rows. */
+private const val BATTERY_LEVEL = "battery"
+
+/** What an earlier start of the app left is offered again after this, and then less and less often. */
+internal const val LEFT_AGAIN_MS = 30_000L
+internal const val LEFT_AGAIN_MAX_MS = 3_600_000L
+
+/** One of the ways of live readings to the core, and how it gets on. The log says so now and then, and not each time. */
+internal class LiveWay(val transport: String) {
+    val refusals = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile var lastRefusalLogMs = 0L
+    @Volatile var lastRowsLogSec = 0
 }
 
 internal class WhoopLivePersistenceState(private val a: WhoopClientAssembly) {
@@ -47,27 +57,36 @@ internal class WhoopLivePersistenceState(private val a: WhoopClientAssembly) {
     /** Last whole-percent `0x2A19` reading banked on the current link (change-only dedup, reset per link). */
     internal var lastBanked2a19Pct: Int? = null
 
-    internal var batteryBankAttempt = 0L
-
     internal var batteryBankJob: kotlinx.coroutines.Job? = null
 
-    internal val standardRowsByOwner = mutableMapOf<String, StandardHrRows>()
+    /** Battery levels that the store does not have yet, the oldest first. */
+    internal val batteryRows = ArrayList<BufferedBattery>()
 
-    /** Last standard 0x2A37 contact state recorded per owner (transition-only dedup, matching Swift Collector.swift:321). */
-    internal val lastStandardHrContactByOwner = mutableMapOf<String, StandardHrContact>()
+    /** Readings of the standard heart-rate service that the core does not have yet, the oldest first. */
+    internal val standardReadings = ArrayList<StrapReadings>()
 
-    /** Clear per-link standard HR contact dedup cache on disconnect so each new session records its opening state. */
-    internal fun clearStandardHrContactCache() {
-        synchronized(collectorLock) {
-            lastStandardHrContactByOwner.clear()
-        }
+    /**
+     * Readings go to the core one batch after the other: it dates a word about skin by what it was told before. Whoever
+     * deletes the data of a strap holds this too, so that nothing of it is stored after that ([deletingLiveReadings]).
+     */
+    internal val storing = Mutex()
+
+    /** What the three buffers hold stands here too, for the next start of the app, and so does [StrapClockState.unnamed]. */
+    internal val waiting by lazy {
+        LiveWaiting(File(a.context.filesDir, "live-waiting"), a.ioScope, { a.log(it) },
+            heldFiles = { com.noop.testcentre.ImuSessionFileStore(a.context).heldFiles("live-waiting") })
     }
+
+    internal val retryPending = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** What the strap said last about skin contact on this link. Null until its first reading, and again after the link. */
+    @Volatile internal var contactThisLink: StandardHrContact? = null
 
     // Tests can hold the retiring drain after its COMPLETE reaches the main handler.
     internal var afterHistoryCompletePosted: (suspend () -> Unit)? = null
 
-    /** Ordered queue + generation-safe owner for the serial Backfiller drain. */
-    internal val backfillDrain = BackfillDrainGate<Backfiller.Ingress>()
+    /** Ordered queue + generation-safe owner for the serial drain of a sync. */
+    internal val backfillDrain = BackfillDrainGate<HistorySync.Ingress>()
 
     /** The drain coroutine most recently started, which the next link's drain waits for (see [routeBackfillFrame]). */
     @Volatile internal var lastBackfillDrainJob: kotlinx.coroutines.Job? = null
@@ -140,256 +159,261 @@ internal class WhoopLivePersistenceState(private val a: WhoopClientAssembly) {
 
     @Volatile internal var hrCccdRecovered = false
 
-    /** #1118: last emit of each LIVE R-R census line, unix seconds; 0 = never. See
-     *  [com.noop.analytics.RrEmissionStats.shouldEmitLiveCensus] for why these are rate-limited.
-     *
-     *  Deliberately UNSYNCHRONIZED, unlike the buffers they sit beside. The two flushes can run
-     *  concurrently on the io scope, but a 32-bit write is atomic on the JVM so the worst outcome of a
-     *  stale read is one duplicate diagnostic line — cheaper than taking `collectorLock` on a path whose
-     *  only job is to describe itself. (The Swift twin is @MainActor-isolated and gets the guarantee for
-     *  free; the asymmetry is intentional, not an oversight.)
-     *
-     *  Lifetime, which DIVERGES from the Swift twin and is worth knowing before reading a log:
-     *  `WhoopBleClient` is the process-wide lazy singleton on `NoopApplication`, and a device switch
-     *  mutates `deviceId` via [setActiveDeviceId] rather than rebuilding the client — so these never
-     *  reset for the life of the process, and the 15-minute cadence holds across reconnects. The Swift
-     *  side keeps them on `Collector`, which `BLEManager.bootstrapStore()` REBUILDS (a store rebuild
-     *  after unlock, among other paths), so an iOS log can carry an extra line after one of those.
-     *  Harmless either way — it is a rate-limit on a diagnostic, not a measurement — but a reader
-     *  comparing two logs should not have to work out why one has more lines than the other. */
-    internal var lastStdRrCensusSec: Int = 0
+    /** The strap's own live frames. */
+    internal val frames = LiveWay("live-realtime")
 
-    internal var lastRealtimeRrCensusSec: Int = 0
+    /** The standard heart-rate service. */
+    internal val standard = LiveWay("live-standard")
+
+    /** The standard battery characteristic. */
+    internal val battery = LiveWay("live-battery")
 }
 
 /**
- * Buffer one complete custom-channel frame and flush on the cadence threshold. Port of
- * `Collector.ingest`: append, then when the buffer hits [FLUSH_MAX_FRAMES] or
- * [FLUSH_MAX_INTERVAL_MS] since the last flush, drain it. Unlike the Swift Collector this does
- * NOT gate on a clock ref — the live realtime decode uses an identity clock (the strap rarely
- * serves GET_CLOCK on this firmware) and REALTIME_DATA's `timestamp` is mapped through it; the
- * historical store, which is the real metric source, carries its own unix ts and needs no clock.
+ * A live frame of the strap, also one that comes while a sync runs, and every event of a sync. All of them go this one way:
+ * written down as they came, and kept until the core has stored them ([CoreLiveStore]), with what the strap had said on this
+ * connection about skin and about its clock, because a frame itself says neither.
  */
-internal fun WhoopClientAssembly.ingestLiveFrame(parsed: com.noop.protocol.ParsedFrame, receivedAtSec: Int, offeredToCore: Boolean) =
-    ingestLiveFrame(parsed, receivedAtSec, offeredToCore, StrapNativeSession.withFrameWriter { deviceId })
-
-internal fun WhoopClientAssembly.ingestLiveFrame(
-    parsed: com.noop.protocol.ParsedFrame,
-    receivedAtSec: Int,
-    offeredToCore: Boolean,
-    ownerId: String,
-) {
+internal fun WhoopClientAssembly.ingestLiveFrame(frame: ByteArray, receivedAtSec: Int, ownerId: String) {
     val shouldFlush = synchronized(livePersistence.collectorLock) {
-        livePersistence.liveBuffer.add(BufferedLiveFrame(ownerId, parsed, receivedAtSec, offeredToCore))
+        val buffered = BufferedLiveFrame(projection.waitingStrap ?: ownerId, link.connectedFamily,
+            StrapFrame(frame, receivedAtSec, livePersistence.contactThisLink, commands.strapClock.answeredBehindSec?.toInt()))
+        CoreLiveStore.keep(buffered.deviceId, buffered.family, buffered.frame, livePersistence.waiting)
+        livePersistence.liveBuffer.add(buffered)
         livePersistence.liveBuffer.size >= FLUSH_MAX_FRAMES ||
             (diagnostics.diagnosticElapsedClock() - livePersistence.batchStartedAtMs) >= FLUSH_MAX_INTERVAL_MS
     }
-    if (shouldFlush) ioScope.launch { flushLive() }
+    // The strap may send nothing more, so this one does not wait for the next.
+    if (shouldFlush) ioScope.launch { flushLive() } else offerLiveRowsAgain()
+}
+
+/** What of [buffer] has an owner, taken out of it. The rest waits for the device list to name its strap. */
+private fun <T> WhoopClientAssembly.takeNamed(buffer: ArrayList<T>, strap: (T) -> String): List<T> =
+    synchronized(livePersistence.collectorLock) {
+        val (unnamed, named) = buffer.partition { isWaitingStrap(strap(it)) }
+        buffer.clear()
+        buffer.addAll(unnamed)
+        named
+    }
+
+/** What the core did not store stays, in front of later ones. */
+private fun <T> WhoopClientAssembly.putBack(buffer: ArrayList<T>, refused: List<T>) {
+    if (refused.isEmpty()) return
+    synchronized(livePersistence.collectorLock) { buffer.addAll(0, refused) }
+    offerLiveRowsAgain()
+}
+
+/** Offers the core every frame it does not have yet. */
+internal suspend fun WhoopClientAssembly.flushLive() = livePersistence.storing.withLock {
+    synchronized(livePersistence.collectorLock) { livePersistence.batchStartedAtMs = diagnostics.diagnosticElapsedClock() }
+    val offered = takeNamed(livePersistence.liveBuffer) { it.deviceId }
+    // Two straps have two clocks and may be of two families, so the frames of each are read by themselves.
+    val refused = offered.groupBy { it.deviceId to it.family }.filterNot { (strap, own) ->
+        offerLive(livePersistence.frames, strap.first, readings = own.size, beats = 0) {
+            CoreLiveStore.storeFrames(strap.first, strap.second, own.map { it.frame }, writerAdmission)
+        }.also { isStored -> if (isStored) own.forEach { it.frame.kept?.stored() } }
+    }.values.flatten()
+    putBack(livePersistence.liveBuffer, refused)
 }
 
 /**
- * Decode the buffered live frames and persist them. Snapshot+clear under the lock BEFORE the
- * suspend insert so concurrent ingests accumulate into the next batch (port of Collector.flush).
- */
-internal suspend fun WhoopClientAssembly.flushLive() {
-    val frames = synchronized(livePersistence.collectorLock) {
-        if (livePersistence.liveBuffer.isEmpty()) return
-        val snapshot = ArrayList(livePersistence.liveBuffer)
-        livePersistence.liveBuffer.clear()
-        livePersistence.batchStartedAtMs = diagnostics.diagnosticElapsedClock()
-        snapshot
-    }
-    // REALTIME_DATA carries the strap's OWN timestamp, and we can't trust its absolute value: on a
-    // strap whose RTC is invalid (the same bad clock that blocks history banking — #126) it's a
-    // bogus uptime counter, not unix time, so an identity clock (device==wall==now) would stamp live
-    // HR thousands of days off-today, where the 24h HR trend never finds it (live HR shows fine but
-    // the trend reads empty). Live frames are arriving NOW, so anchor the batch's NEWEST realtime
-    // timestamp to wall-clock `now` and let earlier samples fall relative to it. That lands live HR
-    // on today's timeline whatever the strap's clock says, and is a no-op when the clock is already
-    // valid (newest frame ≈ now). The dense, authoritative source is still the type-47 history store.
-    val now = (diagnostics.linkClock.wallMs() / 1000L).toInt()
-    val parsed = frames.map { it.parsed }   // #47: the dispatcher already decoded these — don't re-parse
-    val wallTimes = frames.map { it.receivedAtSec }
-    val newestRealtimeTs = parsed.asSequence()
-        // The FULL verdict in one condition. `crcOk != false` used to sit beside it and was the
-        // loose half: it passed a frame whose CRC32 could not be computed at all, and said nothing
-        // about the header checksum or the declared length. `ok` now covers all three, so a frame
-        // with a forged timestamp cannot become the anchor this whole batch of live HR is stamped
-        // against.
-        .filter { it.ok && it.typeName == "REALTIME_DATA" }
-        .mapNotNull { (it.parsed["timestamp"] as? Number)?.toInt() }
-        .maxOrNull() ?: now
-    val streams: Streams = extractStreams(parsed, deviceClockRef = newestRealtimeTs,
-        wallClockRef = now, family = link.connectedFamily, frameWallTimes = wallTimes)
-    val batch = StreamPersistence.toBatch(streams)
-    // #1118: the SECOND live transport. The standard 0x2A37 path above stamps a beat at the second
-    // it arrived; this one stamps it from the strap's own record clock. The same beat reaching both
-    // lands on two different seconds, which no same-second de-dup can collapse — the signature every
-    // affected night prints as `crossSecondOverCount`.
-    if (batch.rr.isNotEmpty()) {
-        if (com.noop.analytics.RrEmissionStats.shouldEmitLiveCensus(livePersistence.lastRealtimeRrCensusSec, now)) {
-            livePersistence.lastRealtimeRrCensusSec = now
-            val census = com.noop.analytics.RrEmissionStats.compute(batch.rr.map { it.ts.toInt() to it.rrMs })
-            log(com.noop.analytics.RrEmissionStats.logLine("live-realtime", batch.rr.size, null, census))
-        }
-    }
-    val liveClock = if (newestRealtimeTs != now) {
-        com.noop.data.WriteClock.STRAP_CLOCK_CORRECTED
-    } else {
-        com.noop.data.WriteClock.STRAP_CLOCK_RAW
-    }
-    if (!batch.isEmpty) {
-        try {
-            var hr = batch.hr.size
-            var rr = batch.rr.size
-            if (frames.any { !it.offeredToCore }) {
-                // The receipt-time handoff, not CoreRuntime.running at flush time, owns each frame.
-                for ((owner, missed) in frames.filterNot { it.offeredToCore }.groupBy { it.deviceId }) {
-                    val fallback = if (missed.size == frames.size) batch else StreamPersistence.toBatch(
-                        extractStreams(missed.map { it.parsed }, newestRealtimeTs, now,
-                            link.connectedFamily, missed.map { it.receivedAtSec }),
-                    )
-                    val stored = CoreDb.withoutUiNotification {
-                        repository.insert(fallback, owner, clock = liveClock)
-                    }
-                    hr += stored.hr - fallback.hr.size
-                    rr += stored.rr - fallback.rr.size
-                }
-            }
-            addBankedLive(InsertCounts(hr = hr, rr = rr))
-            link.liveInsertFailuresRealtime.set(0)
-        } catch (t: Throwable) {
-            // Re-buffer at the front so these frames retry on the next cadence (port of Collector).
-            synchronized(livePersistence.collectorLock) { livePersistence.liveBuffer.addAll(0, frames) }
-            // The #1118 SECOND transport, silent for the same reason the standard path was: the
-            // census above reports what was OFFERED, so a store rejecting everything still reads
-            // like a healthy stream.
-            val runLength = link.liveInsertFailuresRealtime.incrementAndGet()
-            val nowMs = System.currentTimeMillis()
-            if (shouldEmitLiveInsertFailure(link.lastRealtimeInsertFailureLogMs, nowMs)) {
-                link.lastRealtimeInsertFailureLogMs = nowMs
-                log(liveInsertFailedLine(
-                    transport = "live-realtime",
-                    throwableName = t.javaClass.simpleName,
-                    message = t.message,
-                    hrFrames = batch.hr.size,
-                    rrFrames = batch.rr.size,
-                    consecutiveFailures = runLength,
-                ))
-            }
-        }
-    }
-}
-
-/**
- * Buffer one standard 0x2A37 reading, dated by its notification receipt rather than a strap clock.
- * Auto-flushes ~every 30 readings. Port of `Collector.ingestStandardHR`.
+ * Keeps one reading of the standard heart-rate service (0x2A37) as it came, until the core has it. Nothing is judged here:
+ * the core says what is a heart rate and what is a beat ([CoreLiveStore]).
  */
 internal fun WhoopClientAssembly.ingestStandardHr(hr: Int, rr: List<Int>, contact: StandardHrContact, recvMs: Long,
                              family: DeviceFamily, ownerId: String) {
-    val ts = recvMs / 1000L
+    val owner = projection.waitingStrap ?: ownerId
     val shouldFlush = synchronized(livePersistence.collectorLock) {
-        val rows = livePersistence.standardRowsByOwner.getOrPut(ownerId, ::StandardHrRows)
-        if (hr in 30..220) rows.hr.add(HrRow(ts, hr, recvMs = recvMs))
-        val source = when (family) {
-            DeviceFamily.WHOOP5 -> com.noop.protocol.RrSourceChannel.WHOOP5_STANDARD
-            DeviceFamily.WHOOP4 -> com.noop.protocol.RrSourceChannel.WHOOP4_STANDARD
-        }
-        for (r in rr) if (r in 250..3000) rows.rr.add(RrRow(ts, r, source, recvMs = recvMs))
-        appendStandardHrContactIfChanged(
-            livePersistence.lastStandardHrContactByOwner,
-            ownerId,
-            ts,
-            contact,
-            rows.contact,
-        )
-        standardHrBufferReachedFlushThreshold(
-            livePersistence.standardRowsByOwner.values.sumOf { it.hr.size },
-            livePersistence.standardRowsByOwner.values.sumOf { it.rr.size },
-            livePersistence.standardRowsByOwner.values.sumOf { it.contact.size },
-        )
+        val said = livePersistence.contactThisLink
+        livePersistence.contactThisLink = contact
+        val kept = livePersistence.standardReadings
+        val batch = kept.lastOrNull { it.deviceId == owner }?.takeIf { said != null && it.family == family }
+            ?: StrapReadings(owner, family, connected = said == null).also { kept += it }
+        val reading = StrapReading(recvMs, hr, rr, contact)
+        CoreLiveStore.keep(StrapReadings(owner, family, connected = said == null, listOf(reading)), livePersistence.waiting)
+        batch.readings += reading
+        // A new word about skin does not wait: the core goes by it for the live frames of the strap, which have none.
+        said != contact || kept.sumOf { it.readings.size } >= STANDARD_READINGS_PER_FLUSH
     }
-    if (shouldFlush) ioScope.launch { flushStandardHr() }
+    if (shouldFlush) ioScope.launch { flushStandardHr() } else offerLiveRowsAgain()
 }
 
-/** Persist the buffered standard HR/RR. Re-buffers on failure. Port of `Collector.flushStandardHR`. */
-internal suspend fun WhoopClientAssembly.flushStandardHr() {
-    val batches = synchronized(livePersistence.collectorLock) {
-        if (livePersistence.standardRowsByOwner.isEmpty()) return
-        livePersistence.standardRowsByOwner.toMap().also { livePersistence.standardRowsByOwner.clear() }
+/**
+ * Keeps one battery level of the standard characteristic (0x2A19) until the store has it. The strap says a level once, when it
+ * changes, so nothing would bring a lost one back.
+ */
+internal fun WhoopClientAssembly.ingestBattery(pct: Int, receivedAtSec: Long, ownerId: String) {
+    val owner = projection.waitingStrap ?: ownerId
+    val row = BatteryRow(ts = receivedAtSec, soc = pct.toDouble(), mv = null, source = BatteryProvenance.STD_2A19)
+    synchronized(livePersistence.collectorLock) {
+        val kept = livePersistence.waiting.add(BATTERY_LEVEL, JSONObject().put("deviceId", owner).put("ts", receivedAtSec).put("pct", pct))
+        livePersistence.batteryRows += BufferedBattery(owner, row, kept)
+        livePersistence.batteryBankJob = ioScope.launch { flushBattery() }
     }
-    for ((ownerId, rows) in batches) persistStandardHr(ownerId, rows)
 }
 
-internal suspend fun WhoopClientAssembly.persistStandardHr(ownerId: String, rows: StandardHrRows) {
-    val hr = rows.hr
-    val rr = rows.rr
-    val contact = rows.contact
-    // #1118: census this batch BEFORE it is stored, exactly as the historical path does, so a
-    // strap log carries one `ratioRep` per transport. If each transport reports ~1.0 while the
-    // stored night reads 2.77, the over-count is the UNION of the transports and no single
-    // decoder is at fault — which is the question this instrumentation exists to settle.
-    if (rr.isNotEmpty()) {
-        val nowSec = (System.currentTimeMillis() / 1000L).toInt()
-        if (com.noop.analytics.RrEmissionStats.shouldEmitLiveCensus(livePersistence.lastStdRrCensusSec, nowSec)) {
-            livePersistence.lastStdRrCensusSec = nowSec
-            val census = com.noop.analytics.RrEmissionStats.compute(rr.map { it.ts.toInt() to it.rrMs })
-            // `inserted` is NULL, not echoed from `offered`: the store's conflict key decides that
-            // and this census runs before the insert. The line renders `inserted=n/a`.
-            log(com.noop.analytics.RrEmissionStats.logLine("live-standard", rr.size, null, census))
+/** Offers the store every battery level it does not have yet. */
+internal suspend fun WhoopClientAssembly.flushBattery() = livePersistence.storing.withLock {
+    val refused = takeNamed(livePersistence.batteryRows) { it.deviceId }.filterNot { battery ->
+        offerLive(livePersistence.battery, battery.deviceId, readings = 1, beats = 0) { storeBattery(battery.deviceId, battery.row) }
+            .also { isStored -> if (isStored) battery.kept?.stored() }
+    }
+    putBack(livePersistence.batteryRows, refused)
+}
+
+private suspend fun WhoopClientAssembly.storeBattery(owner: String, row: BatteryRow): LiveRows {
+    val new = repository.insert(StreamBatch(battery = listOf(row)), owner, clock = WriteClock.PHONE_RECEIPT).battery
+    // The insert has told the pages already.
+    return LiveRows(read = mapOf("battery" to new), new = emptyMap())
+}
+
+/** The device list has said whose readings were waiting. They go to [owner], with their own times, in front of later ones. */
+internal fun WhoopClientAssembly.nameWaitingRows(waiting: String, owner: String) {
+    synchronized(livePersistence.collectorLock) {
+        livePersistence.liveBuffer.replaceAll { if (it.deviceId == waiting) it.copy(deviceId = owner) else it }
+        livePersistence.standardReadings.replaceAll {
+            if (it.deviceId == waiting) StrapReadings(owner, it.family, it.connected, it.readings) else it
+        }
+        livePersistence.batteryRows.replaceAll { if (it.deviceId == waiting) it.copy(deviceId = owner) else it }
+    }
+    offerLiveRowsAgain()
+}
+
+/** What waits in a buffer, new or refused by the store, is offered soon, also when the strap sends nothing more. */
+private fun WhoopClientAssembly.offerLiveRowsAgain() {
+    if (!livePersistence.retryPending.compareAndSet(false, true)) return
+    ioScope.launch {
+        delay(FLUSH_MAX_INTERVAL_MS)
+        livePersistence.retryPending.set(false)
+        flushAllLive()
+    }
+}
+
+/** Offers everything that waits. */
+internal suspend fun WhoopClientAssembly.flushAllLive() {
+    flushLive()
+    flushStandardHr()
+    flushBattery()
+}
+
+/** Offers the core every reading it does not have yet. */
+internal suspend fun WhoopClientAssembly.flushStandardHr() = livePersistence.storing.withLock {
+    val refused = takeNamed(livePersistence.standardReadings) { it.deviceId }.filterNot { batch ->
+        offerLive(livePersistence.standard, batch.deviceId, readings = batch.readings.size, beats = batch.beats) {
+            CoreLiveStore.store(batch, writerAdmission)
+        }.also { isStored -> if (isStored) batch.readings.forEach { it.kept?.stored() } }
+    }
+    putBack(livePersistence.standardReadings, refused)
+}
+
+/** Offers what an earlier start of the app left on the disk, until the core has all of it. */
+internal suspend fun WhoopClientAssembly.offerLeftLiveReadings() {
+    var again = LEFT_AGAIN_MS
+    while (!livePersistence.storing.withLock { livePersistence.waiting.offerLeft { op, args -> storeLeft(op, args) } }) {
+        delay(again)
+        again = (again * 2).coerceAtMost(LEFT_AGAIN_MAX_MS)
+    }
+}
+
+/**
+ * A strap nobody had named yet is looked up by its address. Any other id goes to the core as it was written, also one that is
+ * gone since: every write of the core asks where the rows of that id are now (`DeviceRegistryStore.idNow`).
+ */
+private suspend fun WhoopClientAssembly.storeLeft(op: String, args: JSONObject): Boolean = com.noop.core.runCatchingCancellable {
+    val id = args.getString("deviceId")
+    val registry = (context.applicationContext as? com.noop.NoopApplication)?.deviceRegistry
+    val owner = if (isWaitingStrap(id)) registry?.let { ownerOfWaitingStrap(id, it.all()) } else id
+    if (owner == null) return@runCatchingCancellable false
+    when (op) {
+        BATTERY_LEVEL ->
+            storeBattery(owner, BatteryRow(args.getLong("ts"), args.getDouble("pct"), mv = null, source = BatteryProvenance.STD_2A19))
+        CLOCK_READING ->
+            if (!tellCoreOfClock(args.getLong("strapSec"), args.getLong("phoneSec"), owner)) return@runCatchingCancellable false
+        else -> {
+            val rows = CoreLiveStore.storeLeft(op, args.put("deviceId", owner), writerAdmission)
+            repository.storedByCore(StreamBatch(), owner, rows.new)
         }
     }
+    true
+}.getOrElse {
+    log("Live readings of an earlier start: the store refused them, ${it.javaClass.simpleName}; they are offered again")
+    false
+}
+
+/** While storing is locked, collectors can append or name rows but cannot take a batch.
+ * Freeze positions, including the length of each growing batch. Equality of readings
+ * cannot distinguish a later, identical sample. Never suspend under collectorLock. */
+internal suspend fun <T> WhoopClientAssembly.deletingLiveReadings(
+    ids: Set<String>, address: String?, erasure: LiveWaiting.Erasure? = null, delete: suspend () -> T,
+): T = livePersistence.storing.withLock {
+    with(livePersistence) {
+        val unnamed = address?.let(::waitingStrapId)
+        fun isIts(id: String) = id in ids || id.equals(unnamed, ignoreCase = true)
+        val clocks = commands.strapClock.unnamed
+        val (before, retire) = synchronized(collectorLock) {
+            val frames = liveBuffer.indices.reversed().filter { isIts(liveBuffer[it].deviceId) }
+            val readings = standardReadings.indices.reversed().filter { isIts(standardReadings[it].deviceId) }
+                .map { it to standardReadings[it].readings.size }
+            val levels = batteryRows.indices.reversed().filter { isIts(batteryRows[it].deviceId) }
+            val times = clocks.indices.reversed().filter { isIts(clocks[it].waiting) }
+            waiting.boundary().second to {
+                frames.forEach { liveBuffer.removeAt(it).frame.kept?.stored() }
+                levels.forEach { batteryRows.removeAt(it).kept?.stored() }
+                times.forEach { clocks.removeAt(it).kept?.stored() }
+                for ((index, size) in readings) {
+                    val batch = standardReadings[index].readings
+                    val old = batch.subList(0, size)
+                    old.forEach { it.kept?.stored() }
+                    old.clear()
+                    if (batch.isEmpty()) standardReadings.removeAt(index)
+                }
+            }
+        }
+        val drop = waiting.prepareDrop(before, ::isIts)
+        LiveWaiting.Erasure.during(erasure, drop, { synchronized(collectorLock) { retire() } }, delete)
+    }
+}
+
+/** False when [store] stored nothing. Then the caller still has what it offered, and offers it again. */
+private suspend fun WhoopClientAssembly.offerLive(way: LiveWay, deviceId: String, readings: Int, beats: Int,
+                                                  store: suspend () -> LiveRows): Boolean {
     try {
-        addBankedLive(
-            CoreDb.withoutUiNotification {
-                repository.insert(
-                    StreamBatch(hr = hr, rr = rr, events = contact),
-                    ownerId,
-                    clock = com.noop.data.WriteClock.PHONE_RECEIPT,
-                )
-            },
-        )
-        link.liveInsertFailuresStd.set(0)
-    } catch (t: Throwable) {
-        synchronized(livePersistence.collectorLock) {
-            val pending = livePersistence.standardRowsByOwner.getOrPut(ownerId, ::StandardHrRows)
-            pending.hr.addAll(0, hr)
-            pending.rr.addAll(0, rr)
-            pending.contact.addAll(0, contact)
+        val rows = store()
+        // The pages hear of what is new, and the link counts it.
+        addBankedLive(repository.storedByCore(StreamBatch(), deviceId, rows.new))
+        way.refusals.set(0)
+        val nowSec = (System.currentTimeMillis() / 1000L).toInt()
+        if (com.noop.analytics.RrEmissionStats.shouldEmitLiveCensus(way.lastRowsLogSec, nowSec)) {
+            way.lastRowsLogSec = nowSec
+            log(liveRowsLine(way.transport, readings, rows))
         }
-        // Swallowing this made the instrumentation above read like success: a store failing every
-        // insert produced a log full of `rr emit ... offered=N` and no sign that none of it landed.
-        val runLength = link.liveInsertFailuresStd.incrementAndGet()
+        return true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        // Swallowing this made the log read like success: a store that refuses every reading, and no sign that none landed.
+        val runLength = way.refusals.incrementAndGet()
         val nowMs = System.currentTimeMillis()
-        if (shouldEmitLiveInsertFailure(link.lastStdInsertFailureLogMs, nowMs)) {
-            link.lastStdInsertFailureLogMs = nowMs
+        if (shouldEmitLiveInsertFailure(way.lastRefusalLogMs, nowMs)) {
+            way.lastRefusalLogMs = nowMs
             log(liveInsertFailedLine(
-                transport = "live-standard",
+                transport = way.transport,
                 throwableName = t.javaClass.simpleName,
                 message = t.message,
-                hrFrames = hr.size,
-                rrFrames = rr.size,
+                hrFrames = readings,
+                rrFrames = beats,
                 consecutiveFailures = runLength,
             ))
         }
+        return false
     }
 }
 
-internal fun appendStandardHrContactIfChanged(
-    lastContactByOwner: MutableMap<String, StandardHrContact>,
-    ownerId: String,
-    ts: Long,
-    contact: StandardHrContact,
-    out: MutableList<EventEntry>,
-): Boolean {
-    if (!StandardHrMapping.shouldRecordContact(lastContactByOwner[ownerId], contact)) return false
-    lastContactByOwner[ownerId] = contact
-    out.add(StandardHrMapping.contactEvent(ts, contact))
-    return true
+/** What the core made of live readings. One without skin contact is in the first number and in no other. */
+internal fun liveRowsLine(transport: String, offered: Int, rows: LiveRows): String {
+    fun counts(of: Map<String, Int>) = "hr=${of["hr"] ?: 0} rr=${of["rr"] ?: 0} events=${of["events"] ?: 0}"
+    return "live rows transport=$transport offered=$offered read ${counts(rows.read)} new ${counts(rows.new)}"
 }
 
-internal fun standardHrBufferReachedFlushThreshold(
-    hrCount: Int,
-    rrCount: Int,
-    contactCount: Int,
-): Boolean = hrCount + rrCount + contactCount >= 30
+/** Readings of the standard service that make a batch: the strap sends one each second, so this is [FLUSH_MAX_INTERVAL_MS]. */
+internal const val STANDARD_READINGS_PER_FLUSH = 5

@@ -11,8 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -25,14 +23,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
 import com.noop.biohack.twin.CoreLoopId
 import com.noop.biohack.twin.GoosePondAtlasLut
 import com.noop.biohack.twin.GoosePondBackdropRaster
@@ -57,10 +51,13 @@ import com.noop.biohack.twin.TwinBaseAnim
 import com.noop.biohack.twin.TwinRenderPlan
 import com.noop.biohack.twin.TwinSignalRole
 import com.noop.biohack.twin.TwinStateId
+import com.noop.ui.designsystem.GoosePixelSurface
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseTokens
 import com.noop.ui.designsystem.LocalGoosePureOled
 import com.noop.ui.designsystem.LocalGooseReducedMotion
+import com.noop.ui.designsystem.corePixelDpPx
+import com.noop.ui.designsystem.corePixelHairlinePx
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -320,71 +317,68 @@ internal fun GoosePondScene(
     val latestEcology = rememberUpdatedState(ecology)
     val latestReducedMotion = rememberUpdatedState(reducedMotion)
 
-    val drawing = remember(
-        projection, isNight, tokens, mono, pureOled, topSafeRows, bioluminescentColor, twinAtlas, pondTiles,
-    ) {
-        Modifier.drawWithCache {
-            val spriteFilters = Array(TwinSignalRole.entries.size) {
-                buildTwinSpriteFilter(tokens, TwinSignalRole.entries[it], mono)
-            }
-            val lagoonCenter = projection?.project(GoosePondWorldEngine.COVE_CENTER_X, GoosePondWorldEngine.COVE_CENTER_Y)
-            val lagoonRadius = projection?.let { (52f * it.scale).coerceAtLeast(1f) } ?: 1f
-            val lagoonBrush = lagoonCenter?.let { c ->
-                Brush.radialGradient(
-                    colors = listOf(rippleTint, Color.Transparent),
-                    center = Offset(c.x, c.y),
-                    radius = lagoonRadius,
-                )
-            }
-            onDrawBehind {
-                tick.intValue
-                drawRect(tokens.surfaceVoid)
-                val p = projection ?: return@onDrawBehind
-                val bg = bitmap.value
-                if (bg != null) {
-                    drawImage(
-                        image = bg,
-                        dstSize = IntSize(p.columns * p.scale, p.rows * p.scale),
-                        filterQuality = FilterQuality.None,
-                    )
-                }
-                val h = latestHolder.value
-                drawPondPlayClipped(
-                    p = p,
-                    holder = h,
-                    plan = latestPlan.value,
-                    ecology = latestEcology.value,
-                    isNight = isNight,
-                    mono = mono,
-                    pureOled = pureOled,
-                    reducedMotion = latestReducedMotion.value,
-                    twinAtlas = twinAtlas,
-                    pondTiles = pondTiles,
-                    roleTwinAtlases = roleTwinAtlases,
-                    rolePondTiles = rolePondTiles,
-                    rippleTwinAtlas = rippleTwinAtlas,
-                    ripplePondTiles = ripplePondTiles,
-                    weatherVal = weather.value,
-                    hoveredLandmarkVal = hoveredLandmark.value,
-                    tokens = tokens,
-                    spriteFilters = spriteFilters,
-                    rippleTint = rippleTint,
-                    rippleFilter = rippleFilter,
-                    lagoonCenter = lagoonCenter,
-                    lagoonRadius = lagoonRadius,
-                    lagoonBrush = lagoonBrush,
-                )
-            }
+    val spriteFilters = remember(tokens, mono) {
+        Array(TwinSignalRole.entries.size) {
+            buildTwinSpriteFilter(tokens, TwinSignalRole.entries[it], mono)
         }
     }
-    Box(
-        modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .graphicsLayer()
-            .semantics { contentDescription = "Pocket Pond 192 by 120 biometric cove" }
-            .then(drawing),
-    )
+    val lagoonCenter = remember(projection) {
+        projection?.project(GoosePondWorldEngine.COVE_CENTER_X, GoosePondWorldEngine.COVE_CENTER_Y)
+    }
+    val lagoonRadius = remember(projection) {
+        projection?.let { (52f * it.scale).coerceAtLeast(1f) } ?: 1f
+    }
+    val lagoonBrush = remember(lagoonCenter, lagoonRadius, rippleTint) {
+        lagoonCenter?.let { c ->
+            Brush.radialGradient(
+                colors = listOf(rippleTint, Color.Transparent),
+                center = Offset(c.x, c.y),
+                radius = lagoonRadius,
+            )
+        }
+    }
+    GoosePixelSurface(
+        contentDescription = "Pocket Pond 192 by 120 biometric cove",
+        modifier = modifier,
+    ) {
+        tick.intValue
+        drawRect(tokens.surfaceVoid)
+        val p = projection ?: return@GoosePixelSurface
+        val bg = bitmap.value
+        if (bg != null) {
+            drawImage(
+                image = bg,
+                dstSize = IntSize(p.columns * p.scale, p.rows * p.scale),
+                filterQuality = FilterQuality.None,
+            )
+        }
+        val h = latestHolder.value
+        drawPondPlayClipped(
+            p = p,
+            holder = h,
+            plan = latestPlan.value,
+            ecology = latestEcology.value,
+            isNight = isNight,
+            mono = mono,
+            pureOled = pureOled,
+            reducedMotion = latestReducedMotion.value,
+            twinAtlas = twinAtlas,
+            pondTiles = pondTiles,
+            roleTwinAtlases = roleTwinAtlases,
+            rolePondTiles = rolePondTiles,
+            rippleTwinAtlas = rippleTwinAtlas,
+            ripplePondTiles = ripplePondTiles,
+            weatherVal = weather.value,
+            hoveredLandmarkVal = hoveredLandmark.value,
+            tokens = tokens,
+            spriteFilters = spriteFilters,
+            rippleTint = rippleTint,
+            rippleFilter = rippleFilter,
+            lagoonCenter = lagoonCenter,
+            lagoonRadius = lagoonRadius,
+            lagoonBrush = lagoonBrush,
+        )
+    }
 }
 
 private fun DrawScope.drawPondPlayClipped(
@@ -648,7 +642,7 @@ private fun DrawScope.drawBioluminescentRippleRings(
     val progress = pondRippleProgress(ticksLeft, maxTicks)
     val alpha = pondRippleAlpha(progress, reducedMotion)
     val baseRadius = (10f + 16f * progress) * p.scale
-    val strokePx = 0.5.dp.toPx()
+    val strokePx = corePixelHairlinePx
 
     drawCircle(
         brush = Brush.radialGradient(
@@ -685,7 +679,7 @@ private fun DrawScope.drawLandmarkLeicaReticles(
     mono: Boolean,
     reducedMotion: Boolean,
 ) {
-    val strokePx = 0.5.dp.toPx()
+    val strokePx = corePixelHairlinePx
     val focusedColor = if (mono) tokens.contentPrimary else tokens.lineNow
     val lockTint = if (mono) tokens.contentPrimary else rippleTint
     for (lm in PondLandmarkId.entries) {
@@ -696,7 +690,7 @@ private fun DrawScope.drawLandmarkLeicaReticles(
         val anchor = projection.project(slot.anchorX.toFloat(), slot.anchorY.toFloat())
         val center = Offset(anchor.x, anchor.y)
         val alpha = pondReticleAlpha(mode, worldTick, reducedMotion)
-        val baseRadius = (GoosePondAtlasLut.LANDMARK_CELL_PX * 0.62f * projection.scale).coerceAtLeast(12.dp.toPx())
+        val baseRadius = (GoosePondAtlasLut.LANDMARK_CELL_PX * 0.62f * projection.scale).coerceAtLeast(corePixelDpPx(12f))
         if (mode == PondReticleMode.FOCUSED) {
             drawFocusedLeicaReticle(
                 center = center,
@@ -723,10 +717,10 @@ private fun DrawScope.drawFocusedLeicaReticle(
     lineColor: Color,
     accentColor: Color,
 ) {
-    val tickInner = radius - 3.dp.toPx()
-    val tickOuter = radius + 5.dp.toPx()
-    val gap = 3.dp.toPx()
-    val splitSpan = 6.dp.toPx()
+    val tickInner = radius - corePixelDpPx(3f)
+    val tickOuter = radius + corePixelDpPx(5f)
+    val gap = corePixelDpPx(3f)
+    val splitSpan = corePixelDpPx(6f)
     drawCircle(color = accentColor, radius = radius, center = center, style = Stroke(width = strokePx))
     drawLine(lineColor, Offset(center.x, center.y - tickOuter), Offset(center.x, center.y - tickInner), strokeWidth = strokePx)
     drawLine(lineColor, Offset(center.x, center.y + tickInner), Offset(center.x, center.y + tickOuter), strokeWidth = strokePx)
@@ -742,7 +736,7 @@ private fun DrawScope.drawSurveyLeicaTicks(
     strokePx: Float,
     color: Color,
 ) {
-    val arm = 3.dp.toPx()
+    val arm = corePixelDpPx(3f)
     drawLine(color, Offset(center.x, center.y - radius - arm), Offset(center.x, center.y - radius), strokeWidth = strokePx)
     drawLine(color, Offset(center.x, center.y + radius), Offset(center.x, center.y + radius + arm), strokeWidth = strokePx)
     drawLine(color, Offset(center.x - radius - arm, center.y), Offset(center.x - radius, center.y), strokeWidth = strokePx)
@@ -757,7 +751,7 @@ private fun DrawScope.drawFeedCrumbs(
     rippleTint: Color,
 ) {
     val texel = p.scale.toFloat()
-    val strokePx = 0.5.dp.toPx()
+    val strokePx = corePixelHairlinePx
     for (i in 0 until POND_FEED_CRUMB_COUNT) {
         val st = holder.crumbState[i]
         if (st == 0) continue

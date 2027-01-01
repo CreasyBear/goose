@@ -3,7 +3,6 @@ package com.noop.protocol
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,31 +74,6 @@ class EventCatalogueTest {
     }
 
     /**
-     * The behavioural bug the missing names caused, not just the cosmetic one.
-     *
-     * `DroppedRtcEvent.isRtcStateKind` matches the event LABEL by prefix, and the label is built from this
-     * enum (`"NAME(raw)"`, pinned by [FramingTest]). While events 13/15/16/30 were unnamed on Android their
-     * labels were `0x0D(13)` and friends, which match nothing — so the #324 dropped-RTC diagnostic was dead
-     * code on Android even though it mirrors Swift and iOS has captured it since #324
-     * (`HistoricalTimestampGateTests` pins the very string asserted below). That is the diagnostic which
-     * explains a future-dated strap, exactly the symptom reported in #791.
-     */
-    @Test
-    fun rtcStateDiagnosticCanNowActuallyFire() {
-        // The exact label the Swift twin's test asserts.
-        assertTrue(DroppedRtcEvent.isRtcStateKind("RTC_LOST(13)"))
-        assertTrue(DroppedRtcEvent.isRtcStateKind("BOOT(15)"))
-        assertTrue(DroppedRtcEvent.isRtcStateKind("SET_RTC(16)"))
-        assertTrue(DroppedRtcEvent.isRtcStateKind("BOOT_REPORT(30)"))
-
-        // What Android produced before, and why the diagnostic never fired there.
-        assertFalse(DroppedRtcEvent.isRtcStateKind("0x0D(13)"))
-        // Still correctly excluded: not an RTC-state event.
-        assertFalse(DroppedRtcEvent.isRtcStateKind("BATTERY_LEVEL(3)"))
-        assertFalse(DroppedRtcEvent.isRtcStateKind("0x44(68)"))
-    }
-
-    /**
      * An unnamed number must stay unnamed. Event 68 (`0x44`) was observed on a real WHOOP 4.0 in #791 and is
      * unknown to both platforms; inventing a name — or borrowing one from `CommandNumber`, where 68 is a
      * different thing entirely — would put a fiction in the log, which is worse than a hex code.
@@ -110,5 +84,17 @@ class EventCatalogueTest {
         assertNull(EventNumber.fromRaw(48))
         assertNull(EventNumber.fromRaw(123))
         assertNull(EventNumber.fromRaw(255))
+    }
+
+    /** A type that nobody named must not look like one that somebody did. The same names stand in the core's schema. */
+    @Test
+    fun packetTypeNamesMatchTheSwiftSchema() {
+        assertEquals("REALTIME_IMU_DATA_STREAM", Framing.typeName(51))
+        assertEquals("HISTORICAL_IMU_DATA_STREAM", Framing.typeName(52))
+        assertEquals("RELATIVE_PUFFIN_EVENTS", Framing.typeName(53))
+        assertEquals("PUFFIN_EVENTS_FROM_STRAP", Framing.typeName(54))
+        assertEquals("RELATIVE_BATTERY_PACK_CONSOLE_LOGS", Framing.typeName(55))
+        assertEquals("METADATA", Framing.typeName(56))   // 5/MG puffin alias, both platforms
+        assertEquals("type99", Framing.typeName(99))     // nothing names it
     }
 }

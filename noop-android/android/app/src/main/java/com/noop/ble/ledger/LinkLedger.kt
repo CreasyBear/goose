@@ -4,11 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import com.noop.data.ArchivalGuardStatus
 import com.noop.data.ExportReceipt
 import com.noop.data.ExportReceiptSink
 import com.noop.data.LifecyclePruneResult
+import com.noop.data.OneStore
 import com.noop.data.PersistedCoverageRow
 import com.noop.data.PruneFaultHook
 import com.noop.data.PruneFaultPoint
@@ -19,6 +19,8 @@ import com.noop.data.PruningStore
 import com.noop.data.SqliteStorageLifecycle
 import com.noop.data.StorageLifecycleConstants
 import com.noop.data.StorageLifecycleException
+import com.noop.data.StoreFile
+import com.noop.data.StoreOpenHelper
 import com.noop.data.StoragePressureSnapshot
 import com.noop.protocol.PacketStreamKey
 import com.noop.stability.DbMaintenanceResult
@@ -30,11 +32,6 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.SortedMap
 import java.util.TreeMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.round
 
@@ -287,21 +284,6 @@ interface LinkLedgerStore : ExportReceiptSink {
     /** Close rows a dead process left open at their last durable receipt, or start if none is known. */
     fun closeOrphans(): Int
 
-    /**
-     * Non-blocking orphan close for latency-critical BLE callback threads (RC-H6 T3-2).
-     * Implementations backed by an ordered async IO writer enqueue this in strict FIFO order;
-     * synchronous implementations run [closeOrphans] inline.
-     */
-    fun enqueueCloseOrphans() {
-        closeOrphans()
-    }
-
-    /**
-     * Drain all previously enqueued asynchronous ledger writes before export, disconnect
-     * verification, or shutdown (RC-H6 T3-2). Synchronous implementations return `true` immediately.
-     */
-    fun flush(timeoutMs: Long = DEFAULT_FLUSH_TIMEOUT_MS): Boolean = true
-
     fun pruneOldRecords(
         nowMs: Long,
         maxRecords: Int = DEFAULT_MAX_RECORDS,
@@ -345,7 +327,6 @@ interface LinkLedgerStore : ExportReceiptSink {
     companion object {
         const val DEFAULT_MAX_RECORDS: Int = 2_000
         const val DEFAULT_MAX_AGE_MS: Long = 90L * 86_400_000L
-        const val DEFAULT_FLUSH_TIMEOUT_MS: Long = 10_000L
         internal const val ESTIMATED_ROW_BYTES: Long = 512L
     }
 }
@@ -782,9 +763,7 @@ object LinkLedgerExport {
  * `hasCurrentAcquisitionLedger`. Never touches `noop-core.sqlite`.
  */
 internal class LinkLedgerDb(private val appContext: Context, val dbName: String) :
-    SQLiteOpenHelper(appContext, dbName, null, DB_VERSION) {
-
-    val lock = Any()
+    StoreOpenHelper(appContext, dbName, DB_VERSION) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -948,43 +927,19 @@ internal class LinkLedgerDb(private val appContext: Context, val dbName: String)
 /**
  * SQLite implementation of [LinkLedgerStore] over [LinkLedgerDb] (#89-#91).
  *
- * When [asyncWrites] is enabled (RC-H6 T3-2), [upsert] and [enqueueCloseOrphans] execute in strict
- * FIFO order on a dedicated single-thread IO executor (`goose-link-ledger-io`) so latency-critical
- * BLE callback threads never block on SQLite. Every read/export/prune/snapshot/restore/close
- * flushes pending writes first.
+ * Every call here reads or writes at once. What the BLE thread wants written goes through `diagnosticWrite`, which keeps the
+ * order and tries again what the disk refused.
  */
 class SqliteLinkLedger(
     context: Context,
     private val dbName: String = DEFAULT_DB_NAME,
-    private val asyncWrites: Boolean = false,
 ) : LinkLedgerStore, AutoCloseable {
 
-    internal val db = if (dbName == DEFAULT_DB_NAME) sharedDatabase(context.applicationContext)
-        else LinkLedgerDb(context.applicationContext, dbName)
+    internal val db = if (dbName == DEFAULT_DB_NAME) store.helper(context) else LinkLedgerDb(context.applicationContext, dbName)
     private val file = context.getDatabasePath(dbName)
     private val helper get() = db
-    // Lock order invariant: always `lock` (SQLite I/O) -> `queueLock` (O(1) queue). Never reversed.
     private val lock get() = db.lock
-    private val queueLock = Any()
-    private val pendingWrites = ArrayDeque<() -> Unit>()
-    private var drainScheduled = false
-    private val drainingDepth = ThreadLocal.withInitial { 0 }
     private val autoOpSeq = AtomicLong(0L)
-    private val closed = AtomicBoolean(false)
-    private val writerThreadId = AtomicLong(-1L)
-    private val writeExecutor: ExecutorService? = if (asyncWrites) {
-        Executors.newSingleThreadExecutor { r ->
-            Thread(
-                {
-                    writerThreadId.set(Thread.currentThread().id)
-                    r.run()
-                },
-                "goose-link-ledger-io",
-            ).apply { isDaemon = true }
-        }
-    } else {
-        null
-    }
 
     /** Test-only fault injection hook operating inside real SQLite transactions (L02, L05). */
     @Volatile
@@ -998,127 +953,8 @@ class SqliteLinkLedger(
     @Volatile
     internal var insideImmediateTxHook: ((SQLiteDatabase) -> Unit)? = null
 
-    private fun isOnWriterThread(): Boolean {
-        val id = writerThreadId.get()
-        return id != -1L && Thread.currentThread().id == id
-    }
-
-    private fun isDrainingOnThisThread(): Boolean = (drainingDepth.get() ?: 0) > 0
-
-    private fun enqueueAsync(op: () -> Unit) {
-        val exec = writeExecutor
-        if (exec == null || isOnWriterThread() || isDrainingOnThisThread()) {
-            op()
-            return
-        }
-        if (closed.get() || exec.isShutdown) return
-        var schedule = false
-        synchronized(queueLock) {
-            pendingWrites.addLast(op)
-            if (!drainScheduled) {
-                drainScheduled = true
-                schedule = true
-            }
-        }
-        if (schedule) {
-            val submitted = runCatching { exec.execute(::drainFromExecutor) }.isSuccess
-            if (!submitted) {
-                synchronized(queueLock) { drainScheduled = false }
-            }
-        }
-    }
-
-    private fun drainFromExecutor() {
-        drainQueuedWritesLocked()
-        val reschedule = synchronized(queueLock) {
-            if (pendingWrites.isNotEmpty() && !closed.get()) {
-                true
-            } else {
-                drainScheduled = false
-                false
-            }
-        }
-        if (reschedule) {
-            val exec = writeExecutor
-            if (exec == null || runCatching { exec.execute(::drainFromExecutor) }.isFailure) {
-                synchronized(queueLock) { drainScheduled = false }
-            }
-        }
-    }
-
-    private fun drainQueuedWritesLocked() = synchronized(lock) {
-        val prevDepth = drainingDepth.get() ?: 0
-        drainingDepth.set(prevDepth + 1)
-        try {
-            while (true) {
-                val next = synchronized(queueLock) {
-                    if (pendingWrites.isEmpty()) null else pendingWrites.removeFirst()
-                } ?: break
-                runCatching(next)
-            }
-        } finally {
-            if (prevDepth == 0) drainingDepth.remove() else drainingDepth.set(prevDepth)
-        }
-    }
-
-    override fun enqueueCloseOrphans() {
-        enqueueAsync { closeOrphansSync() }
-    }
-
-    override fun flush(timeoutMs: Long): Boolean {
-        val exec = writeExecutor ?: return true
-        if (isOnWriterThread() || isDrainingOnThisThread()) return true
-        val waitMs = timeoutMs.coerceAtLeast(0L)
-        if (closed.get() || exec.isShutdown) {
-            return runCatching { exec.awaitTermination(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        }
-        val barrier = CountDownLatch(1)
-        var schedule = false
-        val alreadyClosed = synchronized(queueLock) {
-            if (closed.get() || exec.isShutdown) {
-                true
-            } else {
-                pendingWrites.addLast { barrier.countDown() }
-                if (!drainScheduled) {
-                    drainScheduled = true
-                    schedule = true
-                }
-                false
-            }
-        }
-        if (alreadyClosed) {
-            return runCatching { exec.awaitTermination(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-        }
-        if (schedule) {
-            val submitted = runCatching { exec.execute(::drainFromExecutor) }.isSuccess
-            if (!submitted) {
-                synchronized(queueLock) { drainScheduled = false }
-                return false
-            }
-        }
-        return runCatching { barrier.await(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-    }
-
     override fun upsert(record: LinkLedgerRecord): LinkLedgerRecord {
-        val clean = record.sanitized()
-        val exec = writeExecutor
-        if (exec != null && !isOnWriterThread() && !isDrainingOnThisThread()) {
-            enqueueAsync { upsertSync(clean) }
-            return clean
-        }
-        return upsertSync(clean)
-    }
-
-    /**
-     * Synchronous write path for cross-table callers such as [SqliteFirmwareCapabilityStore]
-     * operating inside an already-open [db] transaction (RC-H6 L3): bypasses async enqueue so
-     * link + capability updates remain atomic even when `asyncWrites = true`.
-     */
-    internal fun upsertInTransaction(record: LinkLedgerRecord): LinkLedgerRecord =
-        upsertSync(record.sanitized())
-
-    private fun upsertSync(initialClean: LinkLedgerRecord): LinkLedgerRecord {
-        var clean = initialClean
+        var clean = record.sanitized()
         synchronized(lock) {
             val db = helper.writableDatabase
             db.beginTransaction()
@@ -1179,7 +1015,6 @@ class SqliteLinkLedger(
             .use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
 
     override fun setFirmwareChangedFromOnce(linkId: String, previousFirmware: String): Boolean {
-        flush()
         return synchronized(lock) {
             setFirmwareChangedFromOnce(helper.writableDatabase, linkId, previousFirmware)
         }
@@ -1194,12 +1029,7 @@ class SqliteLinkLedger(
         ) > 0
     }
 
-    override fun closeOrphans(): Int {
-        flush()
-        return closeOrphansSync()
-    }
-
-    private fun closeOrphansSync(): Int = synchronized(lock) {
+    override fun closeOrphans(): Int = synchronized(lock) {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
@@ -1242,7 +1072,6 @@ class SqliteLinkLedger(
     }
 
     override fun findById(linkId: String): LinkLedgerRecord? {
-        flush()
         return synchronized(lock) {
             val cleanId = LinkLedgerRedactor.redact(linkId)
             helper.readableDatabase.rawQuery(
@@ -1253,7 +1082,6 @@ class SqliteLinkLedger(
     }
 
     override fun all(): List<LinkLedgerRecord> {
-        flush()
         return synchronized(lock) {
             helper.readableDatabase.rawQuery(
                 "$SELECT_COLUMNS FROM $TABLE_LINK_LEDGER ORDER BY startedAtMs ASC, linkId ASC",
@@ -1263,7 +1091,6 @@ class SqliteLinkLedger(
     }
 
     override fun recent(limit: Int): List<LinkLedgerRecord> {
-        flush()
         return synchronized(lock) {
             if (limit <= 0) return emptyList()
             helper.readableDatabase.rawQuery(
@@ -1274,7 +1101,6 @@ class SqliteLinkLedger(
     }
 
     override fun latestForDevice(deviceKey: String): LinkLedgerRecord? {
-        flush()
         return synchronized(lock) {
             helper.readableDatabase.rawQuery(
                 "$SELECT_COLUMNS FROM $TABLE_LINK_LEDGER WHERE deviceKey = ? ORDER BY startedAtMs DESC, linkId DESC LIMIT 1",
@@ -1284,7 +1110,6 @@ class SqliteLinkLedger(
     }
 
     override fun count(): Int {
-        flush()
         return synchronized(lock) {
             helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_LINK_LEDGER", null).use { c ->
                 if (c.moveToFirst()) c.getInt(0) else 0
@@ -1293,7 +1118,6 @@ class SqliteLinkLedger(
     }
 
     override fun recordExportReceipts(receipts: List<ExportReceipt>): Int {
-        flush()
         return synchronized(lock) {
             if (receipts.isEmpty()) return 0
             val writable = helper.writableDatabase
@@ -1304,14 +1128,12 @@ class SqliteLinkLedger(
     }
 
     override fun exportReceipts(): List<ExportReceipt> {
-        flush()
         return synchronized(lock) {
             SqliteStorageLifecycle.readAllExportReceipts(helper.readableDatabase, OWNED_STORES)
         }
     }
 
     override fun pruningCoverage(): List<PruningCoverageRecord> {
-        flush()
         return synchronized(lock) {
             SqliteStorageLifecycle.readCoverageRecords(helper.readableDatabase, OWNED_STORES)
         }
@@ -1323,7 +1145,6 @@ class SqliteLinkLedger(
         maxAgeMs: Long,
         pressure: StoragePressureSnapshot,
     ): ArchivalGuardStatus {
-        flush()
         return synchronized(lock) {
             val rows = readCandidateRows(helper.readableDatabase)
             buildLinkPrunePlan(
@@ -1367,7 +1188,6 @@ class SqliteLinkLedger(
         operationId: String,
         maxBatchVictims: Int,
     ): LifecyclePruneResult {
-        flush()
         return synchronized(lock) {
         if (operationId.isBlank()) {
             return@synchronized LifecyclePruneResult.StorageFailure(
@@ -1528,7 +1348,6 @@ class SqliteLinkLedger(
     }
 
     override fun runMaintenance(): DbMaintenanceResult {
-        flush()
         return synchronized(lock) {
             SqliteMaintenance.run(helper.writableDatabase, dbName)
         }
@@ -1536,7 +1355,6 @@ class SqliteLinkLedger(
 
     /** A checkpointed file image, copied while no other app connection can checkpoint or write. */
     internal fun snapshotTo(staged: File) {
-        flush()
         synchronized(lock) {
             if (!file.isFile) return@synchronized
             try {
@@ -1575,7 +1393,6 @@ class SqliteLinkLedger(
             return LinkRestoreResult.IgnoredInvalid
         } ?: return LinkRestoreResult.IgnoredInvalid
 
-        flush()
         return synchronized(lock) {
             val writable = helper.writableDatabase
             val result = SqliteStorageLifecycle.inImmediateTransaction(writable) {
@@ -1693,7 +1510,7 @@ class SqliteLinkLedger(
     )
 
     private fun readValidatedStagedSnapshot(staged: File): StagedRestoreSnapshot? {
-        SQLiteDatabase.openDatabase(staged.path, null, SQLiteDatabase.OPEN_READONLY).use { restored ->
+        StoreFile.open(staged.path, SQLiteDatabase.OPEN_READONLY).use { restored ->
             val version = restored.version
             if (version !in 1..LinkLedgerDb.DB_VERSION) return null
             restored.rawQuery("PRAGMA quick_check", null).use {
@@ -1834,17 +1651,6 @@ class SqliteLinkLedger(
     }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        val exec = writeExecutor
-        if (exec != null) {
-            drainQueuedWritesLocked()
-            runCatching { exec.shutdown() }
-            if (!isOnWriterThread()) {
-                runCatching {
-                    exec.awaitTermination(LinkLedgerStore.DEFAULT_FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                }
-            }
-        }
         synchronized(lock) {
             helper.close()
         }
@@ -1906,18 +1712,7 @@ class SqliteLinkLedger(
         const val TABLE_LINK_LEDGER = LinkLedgerDb.TABLE_LINK_LEDGER
         internal val OWNED_STORES: Set<PruningStore> = setOf(PruningStore.LINK_LEDGER)
         private const val SQLITE_BIND_CHUNK = 500
-        private var defaultDatabase: LinkLedgerDb? = null
-        private var defaultPath: File? = null
-
-        @Synchronized
-        private fun sharedDatabase(app: Context): LinkLedgerDb {
-            val path = app.getDatabasePath(DEFAULT_DB_NAME)
-            if (path == defaultPath) defaultDatabase?.let { return it }
-            return LinkLedgerDb(app, DEFAULT_DB_NAME).also {
-                defaultDatabase = it
-                defaultPath = path
-            }
-        }
+        private val store = OneStore(DEFAULT_DB_NAME, ::LinkLedgerDb)
 
         private const val BASE_COLUMNS =
             "linkId, startedAtMs, endedAtMs, redactedDeviceId, firmwareVersion, hardwareFamily, " +
@@ -2304,13 +2099,14 @@ class LinkSessionAccumulator(
     }
 
     /**
-     * Record a post-`SET_CLOCK` readback (#95). Pre-`SET_CLOCK` probes are ignored; a valid
-     * measurement updates offset/RTT/status (latest valid wins); an invalid measurement stores
+     * Record how far the strap's clock is off, from its own answer (#95). A link whose clock agrees is
+     * never set, so an answer counts with or without a `SET_CLOCK` before it; one that matches no request
+     * of ours does not. A valid measurement updates offset/RTT/status (latest valid wins); an invalid one stores
      * `offset = null`, measured RTT, and `clockStatus = reason` without overwriting an already-valid
      * reading on this link. Returns `true` when the row changed.
      */
     fun recordClockMeasurement(measurement: ClockOffsetMeasurement): Boolean = synchronized(lock) {
-        if (!measurement.postSetClock) return@synchronized false
+        if (measurement.reason == ClockOffsetReason.MISSING_SEND_TIMESTAMP) return@synchronized false
         if (measurement.valid) {
             val changed = clockOffsetMs != measurement.offsetMs ||
                 clockRttMs != measurement.rttMs ||

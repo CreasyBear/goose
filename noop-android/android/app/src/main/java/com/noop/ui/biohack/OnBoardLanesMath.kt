@@ -10,7 +10,6 @@ import com.noop.biohack.pk.PkSamplePoint
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-internal const val PK_LUMINANCE_MAX_LANES = 3
 internal const val PK_LUMINANCE_ALPHA_FLOOR = 0.06f
 internal const val PK_LUMINANCE_ALPHA_SPAN = 0.86f
 internal const val PK_LUMINANCE_GAMMA = 0.75
@@ -115,50 +114,4 @@ internal object GoosePkLuminanceMath {
                 null,
             )
         }
-
-    fun buildStrip(
-        inputs: List<PkLaneCurveInput>, windowStartEpochSec: Long, windowEndEpochSec: Long, bedtimeEpochSec: Long?,
-    ): PkLuminanceStripModel? {
-        val span = windowEndEpochSec - windowStartEpochSec
-        if (span <= 0) return null
-        val lanes = inputs.map { input ->
-            val samples = List(PK_LUMINANCE_BIN_COUNT) { i ->
-                samplePkCurveAt(input.curve, windowStartEpochSec + ((i + 0.5) * span / PK_LUMINANCE_BIN_COUNT).toLong())
-            }
-            val peak = maxOf(samples.maxOf { it?.high ?: 0.0 },
-                samplePkCurveAt(input.curve, windowStartEpochSec)?.high ?: 0.0,
-                samplePkCurveAt(input.curve, windowEndEpochSec)?.high ?: 0.0,
-                peakWithin(input.curve, windowStartEpochSec, windowEndEpochSec))
-            val reference = resolvePkLaneReferenceScale(peak, input.doseReference, input.curve)
-            PkLuminanceLaneModel(input.compoundId, input.label,
-                FloatArray(PK_LUMINANCE_BIN_COUNT) { alphaForNormalized((samples[it]?.nominal ?: 0.0) / reference) })
-        }
-        val capped = if (lanes.size > PK_LUMINANCE_MAX_LANES) {
-            val folded = lanes.drop(2)
-            lanes.take(2) + PkLuminanceLaneModel("aggregate", "+${folded.size} more",
-                FloatArray(PK_LUMINANCE_BIN_COUNT) { i -> folded.maxOf { it.alphas[i] } })
-        } else lanes
-        val present = capped.filter { lane -> lane.alphas.any { it > 0f } }
-        if (present.isEmpty()) return null
-        val bedtime = bedtimeEpochSec?.takeIf { it > windowStartEpochSec && it < windowEndEpochSec }
-        return PkLuminanceStripModel(windowStartEpochSec, windowEndEpochSec, present,
-            bedtime?.let { (it - windowStartEpochSec).toFloat() / span },
-            bedtime != null && inputs.any { input ->
-                val caution = input.bedtimeCaution
-                val high = samplePkCurveAt(input.curve, bedtime)?.high
-                caution != null && high != null && high >= caution
-            })
-    }
-
-    private fun peakWithin(curve: PkCurveResult, start: Long, end: Long): Double = when (curve) {
-        is PkCurveResult.SystemicMassCurve -> massPeak(curve.points, start, end)
-        is PkCurveResult.PhaseEnvelopeCurve -> massPeak(curve.points, start, end)
-        is PkCurveResult.EthanolBacCurve -> curve.points.asSequence().filter { it.epochSec in start..end }
-            .maxOfOrNull { maxOf(it.michaelisMentenGdL, it.mmLowGdL ?: 0.0, it.mmHighGdL ?: 0.0) } ?: 0.0
-        else -> 0.0
-    }
-
-    private fun massPeak(points: List<PkSamplePoint>, start: Long, end: Long): Double =
-        points.asSequence().filter { it.epochSec in start..end }
-            .maxOfOrNull { maxOf(it.centralCanonical, it.centralLowCanonical ?: 0.0, it.centralHighCanonical ?: 0.0) } ?: 0.0
 }

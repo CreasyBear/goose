@@ -20,8 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
@@ -43,17 +48,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,12 +79,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.noop.R
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.twin.CoreLoopId
 import com.noop.biohack.twin.GooseTwinAtlasLut
 import com.noop.biohack.twin.GooseTwinSignalSnapshot
@@ -88,7 +98,9 @@ import com.noop.biohack.twin.TwinBaseAnim
 import com.noop.biohack.twin.TwinModality
 import com.noop.biohack.twin.TwinProp
 import com.noop.biohack.twin.TwinPropId
+import com.noop.biohack.twin.TwinRecoveryTier
 import com.noop.biohack.twin.TwinRenderPlan
+import com.noop.biohack.twin.TwinSignalAccentRole
 import com.noop.biohack.twin.TwinSignalRole
 import com.noop.biohack.twin.TwinSocket
 import com.noop.biohack.twin.TwinStateId
@@ -101,6 +113,9 @@ import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseTokens
 import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.LocalGooseReducedMotion
+import com.noop.ui.designsystem.GooseBatterySaverCadence
+import com.noop.ui.designsystem.components.LocalGooseDialMiddle
+import com.noop.ui.designsystem.rememberBatterySaverOn
 import com.noop.ui.designsystem.field.FieldFocusState
 import com.noop.ui.designsystem.field.PkFieldSeries
 import com.noop.ui.designsystem.field.PkFieldSleepArc
@@ -146,6 +161,9 @@ internal const val TWIN_SPRITE_HIT_TAG: String = "twin-sprite-hit-target"
 private const val MEAL_SCRUB_LAG_FRACTION: Float = 0.03f
 private const val OPAQUE_SILHOUETTE_PIXEL: Int = -1
 
+/** The goose's own rim when it is wired. It is the goose's colour, not a compound's, so the compound palette cannot change it. */
+private val WiredRimColor = Color(0xFF5469F2)
+
 /**
  * Pure live visual state output for the borderless 10x Silly Goose monolith.
  */
@@ -156,7 +174,7 @@ internal data class TwinLiveVisualState(
 )
 
 private fun isStimulantCompoundId(idOrName: String): Boolean =
-    GooseCompoundColors.canonicalKey(idOrName) == PkCompoundCatalog.CAFFEINE.id
+    GooseCompoundColors.canonicalKey(idOrName) == ClinicalCatalog.CAFFEINE.id
 
 private fun resolveWorkoutProp(modality: TwinModality?): TwinPropId = when (modality) {
     TwinModality.STRENGTH -> TwinPropId.TINY_KETTLEBELL
@@ -204,7 +222,6 @@ private fun resolveFocusedVisualState(
     tokens: GooseTokens,
 ): TwinLiveVisualState? {
     val snapped = fieldFocus.snappedMilestone
-    val electricLime = tokens.compoundPalette[1]
 
     if (snapped?.kind == PkMilestoneKind.MEAL ||
         snapped?.label?.contains("meal", ignoreCase = true) == true
@@ -236,7 +253,7 @@ private fun resolveFocusedVisualState(
         return TwinLiveVisualState(
             anim = CoreLoopId.BATEMAN_WIRED_EYE,
             prop = TwinPropId.MOKA_ESPRESSO_POT,
-            rimColor = electricLime,
+            rimColor = WiredRimColor,
         )
     }
 
@@ -251,7 +268,7 @@ private fun resolveFocusedVisualState(
             TwinLiveVisualState(
                 anim = CoreLoopId.BATEMAN_WIRED_EYE,
                 prop = TwinPropId.MOKA_ESPRESSO_POT,
-                rimColor = electricLime,
+                rimColor = WiredRimColor,
             )
         } else {
             TwinLiveVisualState(
@@ -268,7 +285,7 @@ private fun resolveFocusedVisualState(
             TwinLiveVisualState(
                 anim = CoreLoopId.BATEMAN_WIRED_EYE,
                 prop = TwinPropId.MOKA_ESPRESSO_POT,
-                rimColor = electricLime,
+                rimColor = WiredRimColor,
             )
         } else {
             TwinLiveVisualState(
@@ -310,20 +327,18 @@ private fun resolveDominantCompoundAtNow(
 }
 
 /**
- * Pure physiological + What-If state resolver mapping live telemetry, scrubbed 24h field focus,
+ * Pure physiological state resolver mapping live telemetry, scrubbed 24h field focus,
  * and bedtime caffeine projection into `(anim, prop, rimColor)`.
  */
 internal fun resolveTwinLiveVisualState(
     snapshot: GooseTwinSignalSnapshot?,
     fieldSeries: PkFieldSeries?,
     fieldFocus: FieldFocusState,
-    bedtimeCaffeineOverrideMg: Double?,
     tokens: GooseTokens,
     plan: TwinRenderPlan? = null,
 ): TwinLiveVisualState {
-    val effectiveBedtimeCaffMg = (bedtimeCaffeineOverrideMg ?: snapshot?.caffeineAtBedtimeMg ?: 0.0)
+    val effectiveBedtimeCaffMg = (snapshot?.caffeineAtBedtimeMg ?: 0.0)
         .takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    val electricLime = tokens.compoundPalette[1]
 
     if (fieldFocus.active) {
         resolveFocusedVisualState(
@@ -334,11 +349,20 @@ internal fun resolveTwinLiveVisualState(
         )?.let { return it }
     }
 
+    if (plan != null) {
+        return TwinLiveVisualState(
+            anim = plan.loop,
+            prop = null,
+            rimColor = resolveRimColorForPlan(plan = plan, tokens = tokens, snapshot = snapshot),
+        )
+    }
+
     // Sprint needs live Zone 4+ evidence (an active Z4+ workout or a streamed bpm at threshold);
     // a high cumulative day strain is history, not a sprint happening now.
     val liveBpm = snapshot?.liveBpm
-    val isSprint = (snapshot?.activeWorkoutZone ?: 0) >= 4 ||
-        (snapshot != null && liveBpm != null && liveBpm >= snapshot.z4ThresholdBpm) ||
+    // Without zones there is no sprint: not from the heart rate, and not from a chosen target zone.
+    val z4 = snapshot?.z4ThresholdBpm
+    val isSprint = (z4 != null && ((snapshot?.activeWorkoutZone ?: 0) >= 4 || (liveBpm != null && liveBpm >= z4))) ||
         plan?.state == TwinStateId.Z4_Z5_SPRINT
     if (isSprint) {
         val workoutModality = snapshot?.activeWorkoutModality
@@ -364,7 +388,7 @@ internal fun resolveTwinLiveVisualState(
         return TwinLiveVisualState(
             anim = CoreLoopId.BATEMAN_WIRED_EYE,
             prop = TwinPropId.MOKA_ESPRESSO_POT,
-            rimColor = electricLime,
+            rimColor = WiredRimColor,
         )
     }
 
@@ -427,20 +451,41 @@ internal fun resolveTwinLiveVisualState(
     )
 }
 
+internal fun resolveTwinRimRole(
+    accent: TwinSignalAccentRole,
+    snapshot: GooseTwinSignalSnapshot?,
+): TwinSignalRole = when (accent) {
+    TwinSignalAccentRole.RECOVERY_TIER -> {
+        val tier = snapshot?.recoveryTier ?: snapshot?.chargePct?.takeIf { it.isFinite() }?.let { pct ->
+            when {
+                pct >= 66.5 -> TwinRecoveryTier.HIGH
+                pct < 33.5 -> TwinRecoveryTier.LOW
+                else -> TwinRecoveryTier.MEDIUM
+            }
+        }
+        when (tier) {
+            TwinRecoveryTier.HIGH -> TwinSignalRole.RECOVERY_HIGH
+            TwinRecoveryTier.LOW -> TwinSignalRole.RECOVERY_LOW
+            else -> TwinSignalRole.RECOVERY_MID
+        }
+    }
+    TwinSignalAccentRole.LAB_MINT -> TwinSignalRole.LAB_ACTIVE
+    TwinSignalAccentRole.STRAIN_COBALT -> TwinSignalRole.STRAIN
+    TwinSignalAccentRole.SLEEP_SLATE -> TwinSignalRole.SLEEP
+    TwinSignalAccentRole.WARNING_AMBER,
+    TwinSignalAccentRole.NONE_COPPER_ONLY,
+    -> TwinSignalRole.COPPER_WARNING
+}
+
 internal fun resolveRimColorForPlan(
     plan: TwinRenderPlan,
     tokens: GooseTokens,
-): Color = when {
-    plan.state == TwinStateId.OFF_WRIST -> tokens.signalNeutralSilver
-    plan.state == TwinStateId.BATEMAN_WIRED_EYE || plan.state == TwinStateId.CAFFEINE_PEAK ->
-        tokens.compoundPalette[1]
-    plan.state == TwinStateId.SLEEP_LOAF -> tokens.lineBedtime
-    plan.state == TwinStateId.POST_MEAL_PECK_GULP -> tokens.signalFoodWarm
-    plan.state == TwinStateId.Z4_Z5_SPRINT -> tokens.signalBurnCool
-    plan.state == TwinStateId.BREATHWORK_FLOAT || plan.eyeOverlay == TwinPropId.LAB_GOGGLES ->
-        tokens.signalLabActive
-    else -> tokens.signalNeutralSilver
-}
+    snapshot: GooseTwinSignalSnapshot? = null,
+): Color = resolveTwinSignalColor(
+    tokens = tokens,
+    role = resolveTwinRimRole(plan.signalAccent, snapshot),
+    monoLeica1Bit = false,
+)
 
 internal fun applyLiveVisualToPlan(
     basePlan: TwinRenderPlan,
@@ -486,9 +531,13 @@ internal fun applyLiveVisualToPlan(
     }
 
     val finalLoop = if (honkBurstActive) CoreLoopId.HONK_JUMP else liveVisual.anim
-    val finalPeriodMs = when (finalLoop) {
-        CoreLoopId.IDLE_PERCH -> 0L
-        else -> finalLoop.defaultFramePeriodMs
+    val finalPeriodMs = if (finalLoop == basePlan.loop) {
+        basePlan.framePeriodMs
+    } else {
+        when (finalLoop) {
+            CoreLoopId.IDLE_PERCH -> 0L
+            else -> finalLoop.defaultFramePeriodMs
+        }
     }
     val stacked = buildSet {
         addAll(mergedSockets.values)
@@ -594,21 +643,6 @@ internal fun resolveTwinSignalColor(
     }
 }
 
-internal fun buildTwinBackdropFilter(
-    tokens: GooseTokens,
-    monoLeica1Bit: Boolean,
-): ColorFilter {
-    val mid = if (monoLeica1Bit) tokens.surfaceInstrument else tokens.contentSecondary
-    val accent = if (monoLeica1Bit) tokens.contentPrimary else tokens.signalWarning
-    return ColorFilter.colorMatrix(
-        buildOrthonormalBasisColorMatrix(
-            rChannel = mid,
-            gChannel = tokens.contentPrimary,
-            bChannel = accent,
-        ),
-    )
-}
-
 internal fun buildTwinSpriteFilter(
     tokens: GooseTokens,
     role: TwinSignalRole,
@@ -674,17 +708,14 @@ internal fun toAtlasAnim(loop: CoreLoopId): TwinBaseAnim = when (loop) {
 }
 
 /**
- * Pure gaze/micro-lean resolver mapping active 24h scrub focus or What-If projection into
- * bounded integer logical texel offsets (`x in -2..2`, `y in -1..1`; `IntOffset.Zero` at rest).
+ * Pure gaze/micro-lean resolver mapping an active 24h scrub focus into bounded integer logical texel offsets
+ * (`x in -2..2`, `y in -1..1`; `IntOffset.Zero` at rest).
  */
 internal fun resolveTwinFocusGaze(
     fieldFocus: FieldFocusState,
     fieldSeries: PkFieldSeries? = null,
-    whatIfActive: Boolean = false,
 ): IntOffset {
-    if (!fieldFocus.active) {
-        return if (whatIfActive) IntOffset(1, -1) else IntOffset.Zero
-    }
+    if (!fieldFocus.active) return IntOffset.Zero
     val frac = fieldFocus.xFraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
     val x = ((frac - 0.5f) * 4.6f).roundToInt().coerceIn(-2, 2)
     val snappedKind = fieldFocus.snappedMilestone?.kind
@@ -693,7 +724,7 @@ internal fun resolveTwinFocusGaze(
         snappedKind == PkMilestoneKind.MEAL ||
             snappedKind == PkMilestoneKind.HR_NADIR ||
             snappedKind == PkMilestoneKind.HRV_NADIR -> 1
-        snappedKind == PkMilestoneKind.CAFFEINE_PEAK || hasActiveChannel || whatIfActive -> -1
+        snappedKind == PkMilestoneKind.CAFFEINE_PEAK || hasActiveChannel -> -1
         else -> 0
     }
     return IntOffset(x, y)
@@ -733,7 +764,6 @@ internal fun compileDeadpanComboWhisper(
     snapshot: GooseTwinSignalSnapshot?,
     plan: TwinRenderPlan,
     fieldFocus: FieldFocusState = FieldFocusState(),
-    bedtimeCaffeineOverrideMg: Double? = null,
 ): String {
     if (snapshot == null) return "honk · no live telemetry"
     if (plan.state == TwinStateId.OFF_WRIST || snapshot.wearStatus == TwinWearStatus.OFF_WRIST) {
@@ -741,7 +771,6 @@ internal fun compileDeadpanComboWhisper(
     }
     if (fieldFocus.active) {
         val kind = fieldFocus.snappedMilestone?.kind
-        val bedOverride = bedtimeCaffeineOverrideMg?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt()
         return when (kind) {
             PkMilestoneKind.MEAL -> "meal marker · post-meal"
             PkMilestoneKind.CAFFEINE_PEAK -> {
@@ -749,22 +778,14 @@ internal fun compileDeadpanComboWhisper(
                     .takeIf { it.isFinite() && it > 0.0 }?.roundToInt()
                 if (mg != null) "$mg mg caff · scrubbed" else "caff peak · scrubbed"
             }
-            PkMilestoneKind.BEDTIME -> if (bedOverride != null) {
-                "bedtime · $bedOverride mg caff"
-            } else {
-                "bedtime · scrubbed"
-            }
+            PkMilestoneKind.BEDTIME -> "bedtime · scrubbed"
             PkMilestoneKind.HR_NADIR -> "HR nadir · scrubbed"
             PkMilestoneKind.HRV_NADIR -> "HRV nadir · scrubbed"
             PkMilestoneKind.WAKE -> "wake · scrubbed"
             PkMilestoneKind.DOSE -> "dose marker · scrubbed"
-            PkMilestoneKind.NOW -> if (bedOverride != null) "what-if · $bedOverride mg @ bed" else "now · live trace"
-            null -> if (bedOverride != null) "what-if · $bedOverride mg @ bed" else "scrub · 24h trace"
+            PkMilestoneKind.NOW -> "now · live trace"
+            null -> "scrub · 24h trace"
         }
-    }
-    val overrideMg = bedtimeCaffeineOverrideMg?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt()
-    if (overrideMg != null) {
-        return "what-if · $overrideMg mg @ bed"
     }
     return when (plan.state) {
         TwinStateId.Z4_Z5_SPRINT -> {
@@ -883,6 +904,8 @@ internal fun BoxScope.GooseTwinDialAperture(
     onPetRub: (() -> Unit)? = null,
     onComboTap: (() -> Unit)? = null,
     comboWhisperText: String? = null,
+    showsWhisperLine: Boolean = true,
+    onWhisper: ((text: String?, isCombo: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -1002,15 +1025,17 @@ internal fun BoxScope.GooseTwinDialAperture(
         honkFramesLeft = if (honkBurstActive && plan.state != TwinStateId.OFF_WRIST) 1 else 0,
         isModalOccluded = isModalOccluded,
     )
-    LaunchedEffect(lifecycle, gateOpen, plan.loop, plan.framePeriodMs, activeTapPulse) {
+    val batterySaverOn = rememberBatterySaverOn().value
+    LaunchedEffect(lifecycle, gateOpen, plan.loop, plan.framePeriodMs, activeTapPulse, batterySaverOn) {
         if (!gateOpen) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             runApertureShutterLoop(
-                loop = plan.loop,
+                loop = GooseBatterySaverCadence.twinShutterLoop(plan.loop, batterySaverOn),
                 framePeriodMs = plan.framePeriodMs,
                 tickState = tickState,
                 honkFramesState = honkFramesState,
             )
+            if (GooseBatterySaverCadence.holdsTwinStill(batterySaverOn)) tickState.intValue = 0
         }
     }
     LaunchedEffect(lifecycle, gateOpen, reducedMotion, plan.state) {
@@ -1037,6 +1062,12 @@ internal fun BoxScope.GooseTwinDialAperture(
         showHonkWhisper || tapWhisperVisible -> HONK_WHISPER_TEXT
         else -> null
     }
+    // A host that draws the words itself hears each change after it is applied, and null when the twin leaves.
+    val latestOnWhisper by rememberUpdatedState(onWhisper)
+    DisposableEffect(activeWhisperText, showComboWhisper) {
+        latestOnWhisper?.invoke(activeWhisperText, showComboWhisper)
+        onDispose { latestOnWhisper?.invoke(null, false) }
+    }
 
     GooseTwinMipCanvas(
         atlas = atlas,
@@ -1053,7 +1084,7 @@ internal fun BoxScope.GooseTwinDialAperture(
         petProgress = petProgress.asState(),
         portalRippleProgress = portalRippleProgress.asState(),
         gazeOffset = gazeOffset,
-        whisperText = activeWhisperText,
+        whisperText = activeWhisperText.takeIf { showsWhisperLine },
         isComboWhisper = showComboWhisper,
         onSingleTap = { tapUptimeMs ->
             val comboTriggered = recordComboTapAndCheckTrigger(comboTracker, tapUptimeMs)
@@ -1098,7 +1129,8 @@ internal fun BoxScope.GooseTwinDialAperture(
         },
         modifier = Modifier
             .align(Alignment.Center)
-            .offset(y = TWIN_PORTHOLE_OFFSET_Y_DP.dp),
+            .offset(y = TWIN_PORTHOLE_OFFSET_Y_DP.dp)
+            .pondBehind(atlas, toAtlasBackdrop(plan.backdrop), tokens, monoLeica1Bit, LocalGooseDialMiddle.current),
     )
 
     if (valueText.isNotEmpty() || compactTierText.isNotEmpty()) {
@@ -1157,23 +1189,67 @@ internal suspend fun runApertureShutterLoop(
 
 private suspend fun awaitComposeFrameClockMillis(durationMs: Long) {
     if (durationMs <= 0L) return
-    val targetNs = durationMs * 1_000_000L
-    val startNs = withFrameNanos { it }
-    while (withFrameNanos { it } - startNs < targetNs) {
-        // Tracks Compose MonotonicFrameClock so both device Choreography and mainClock stay synced.
-    }
+    delay(durationMs)
 }
 
 /**
- * The waterline ellipse that hints the long-press door to the Pocket Pond: centred under the sprite stage, as wide
- * as 70% of the stage and inside the porthole, so it reads as the pond the goose stands at.
+ * Where the Pond stands on the dial: the picture, twice its size in the atlas, and the circle that is seen of it. It stands round the
+ * middle of the dial and not of the goose, in a circle of 105 with the scene's own middle 36 above it. See "GooseDial" in `charts.md`.
+ * [size] is the goose's square, [toMiddle] how far the middle of the dial is under that of the square, and [dp] one dp, all in pixels.
  */
-internal fun pondDoorWaterline(porthole: Size, stagePx: Float): Rect {
-    val width = stagePx * 0.7f
-    val height = width * 0.22f
-    val cx = porthole.width / 2f
-    val feetY = porthole.height / 2f + stagePx * 0.44f
-    return Rect(cx - width / 2f, feetY - height / 2f, cx + width / 2f, feetY + height / 2f)
+internal fun dialPond(size: Size, toMiddle: Float, dp: Float): Pair<Rect, Rect> {
+    val middle = Offset(size.width / 2f, size.height / 2f + toMiddle)
+    val half = GooseTwinAtlasLut.BACKDROP_CELL_PX * dp
+    val at = Offset(middle.x, middle.y - 36f * dp)
+    return Rect(at.x - half, at.y - half, at.x + half, at.y + half) to Rect(middle, 105f * dp)
+}
+
+/** The scene's colours in the skill: water and reeds, then moon, sun and stars, then the light on the water. */
+private val PondWater = Color(0xFF265C56)
+private val PondSky = Color(0xFFD6DEE8)
+private val PondLight = Color(0xFFFFA659)
+
+/**
+ * The Pond at the hour of the dial, behind the goose. It goes on outside the goose's own layer, so the goose's clock does not draw it
+ * again. In mono it has the goose's own greys. Outside a dial, with no [toMiddle], nothing is drawn.
+ */
+private fun Modifier.pondBehind(atlas: ImageBitmap, scene: TwinBackdrop, tokens: GooseTokens, mono: Boolean, toMiddle: Dp?): Modifier {
+    if (toMiddle == null) return this
+    return drawWithCache {
+        val (picture, seen) = dialPond(size, toMiddle.toPx(), 1.dp.toPx())
+        val circle = Path().apply { addOval(seen) }
+        val tint = ColorFilter.colorMatrix(
+            buildOrthonormalBasisColorMatrix(
+                rChannel = if (mono) tokens.contentTertiary else PondWater,
+                gChannel = if (mono) tokens.contentPrimary else PondSky,
+                bChannel = if (mono) tokens.contentPrimary else PondLight,
+            ),
+        )
+        val cell = GooseTwinAtlasLut.BACKDROP_CELL_PX
+        // Whole down to 41% of the circle and gone at 51%, so nothing stands behind the figure. It fades to both sides too.
+        val down = Brush.verticalGradient(0.41f to Color.Black, 0.51f to Color.Transparent, startY = seen.top, endY = seen.bottom)
+        val across = Brush.horizontalGradient(
+            0.06f to Color.Transparent, 0.2f to Color.Black, 0.8f to Color.Black, 0.94f to Color.Transparent,
+            startX = seen.left, endX = seen.right,
+        )
+        onDrawBehind {
+            drawIntoCanvas { it.saveLayer(seen, Paint()) }
+            clipPath(circle) {
+                drawImage(
+                    image = atlas,
+                    srcOffset = IntOffset(GooseTwinAtlasLut.backdropSrcX(scene), GooseTwinAtlasLut.backdropSrcY(scene)),
+                    srcSize = IntSize(cell, cell),
+                    dstOffset = IntOffset(picture.left.roundToInt(), picture.top.roundToInt()),
+                    dstSize = IntSize(picture.width.roundToInt(), picture.height.roundToInt()),
+                    colorFilter = tint,
+                    filterQuality = FilterQuality.None,
+                )
+            }
+            drawRect(down, seen.topLeft, seen.size, blendMode = BlendMode.DstIn)
+            drawRect(across, seen.topLeft, seen.size, blendMode = BlendMode.DstIn)
+            drawIntoCanvas { it.restore() }
+        }
+    }
 }
 
 @Composable
@@ -1239,20 +1315,10 @@ private fun GooseTwinMipCanvas(
                 val ringStrokePx = 0.5.dp.toPx()
                 val ringEdgePadPx = 2.dp.toPx()
                 val minRingRadiusPx = 8.dp.toPx()
-                // The Pocket Pond door: a faint dotted waterline under the goose's feet, never a "Tap to…" pill.
-                val waterline = if (hasOpenPond) pondDoorWaterline(size, STAGE_LOGICAL_PX.dp.toPx()) else null
-                val waterlineStroke = Stroke(
-                    width = ringStrokePx,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(1.5.dp.toPx(), 2.5.dp.toPx())),
-                )
-                val waterlineColor = tokens.borderGraticule
                 var lastRimColor = Color.Unspecified
                 var cachedRimFilter: ColorFilter? = null
 
                 onDrawBehind {
-                    if (waterline != null) {
-                        drawOval(waterlineColor, topLeft = waterline.topLeft, size = waterline.size, style = waterlineStroke)
-                    }
                     val tick = if (reducedMotion) 0 else tickState.intValue
                     val idleLifeTick = if (reducedMotion) 0 else idleLifeTickState.intValue
                     val honkLeft = honkFramesState.intValue
@@ -1383,11 +1449,13 @@ internal fun GooseTwinCoachBubblePill(
             .clickable(role = Role.Button, onClickLabel = "Toggle Coach Symbiote slab", onClick = onClick),
         contentAlignment = Alignment.TopEnd,
     ) {
-        Text(
-            text = if (expanded) "×" else "···",
-            style = GooseType.Caption.copy(color = dotColor),
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = GooseSpacing.S8, vertical = GooseSpacing.S4),
+        Icon(
+            imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.MoreHoriz,
+            contentDescription = null,
+            tint = dotColor,
+            modifier = Modifier
+                .padding(horizontal = GooseSpacing.S8, vertical = GooseSpacing.S4)
+                .size(18.dp),
         )
     }
 }
@@ -1766,10 +1834,16 @@ private fun DrawScope.drawStateAuraMotes(
             drawSnapTexel(originX, originY, charX + 39, charY + 18, texelPx, rimColor.copy(alpha = shimmer * 0.85f))
         }
         else -> {
-            val drift = if (reducedMotion) 0 else (idleLifeTick and 1)
-            drawSnapTexel(originX, originY, charX - 4, charY + 10 - drift, texelPx, rimColor.copy(alpha = 0.28f))
-            drawSnapTexel(originX, originY, charX + 37, charY + 8 + drift, texelPx, rimColor.copy(alpha = 0.26f))
-            drawSnapTexel(originX, originY, charX + 40, charY + 22 - drift, texelPx, rimColor.copy(alpha = 0.24f))
+            // Subtle grounded shadow ellipse directly beneath Pixel Goose's feet (zero stray floating pixels).
+            val shadowW = 22f * texelPx
+            val shadowH = 3.5f * texelPx
+            val shadowCx = originX + (charX + 20f) * texelPx
+            val shadowCy = originY + (charY + 37.5f) * texelPx
+            drawOval(
+                color = tokens.contentPrimary.copy(alpha = 0.08f),
+                topLeft = Offset(shadowCx - shadowW / 2f, shadowCy - shadowH / 2f),
+                size = Size(shadowW, shadowH),
+            )
         }
     }
 }

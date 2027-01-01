@@ -12,7 +12,7 @@ final class ManualWorkoutRescoreTests: XCTestCase {
     func testScoresDenseWindow() {
         // 20 minutes at ~140 bpm, 1 Hz.
         let samples = (0..<1200).map { HRSample(ts: 1_000 + $0, bpm: 140) }
-        let s = ManualWorkoutRescore.scored(windowSamples: samples, profile: profile, hrMax: 190)
+        let s = ManualWorkoutRescore.scored(windowSamples: samples, profile: profile, hrMax: 190, restingHR: 60, peakMET: 12)
         XCTAssertNotNil(s)
         XCTAssertEqual(s?.avgHr, 140)
         XCTAssertEqual(s?.maxHr, 140)
@@ -101,15 +101,15 @@ final class ManualWorkoutRescoreTests: XCTestCase {
         let stored: Double? = 1.0
         XCTAssertTrue(ManualWorkoutRescore.looksUnderScored(currentKcal: stored))
         let dense = (0..<900).map { HRSample(ts: 2_000 + $0, bpm: 150) }   // 15 min @150
-        let s = ManualWorkoutRescore.scored(windowSamples: dense, profile: profile, hrMax: 190)!
+        let s = ManualWorkoutRescore.scored(windowSamples: dense, profile: profile, hrMax: 190, restingHR: 60, peakMET: 12)!
         XCTAssertTrue(ManualWorkoutRescore.improves(s, over: stored))
         // And it's idempotent: re-running over the now-good value is a no-op.
         XCTAssertFalse(ManualWorkoutRescore.improves(s, over: s.kcal))
     }
 
     /// A rescored figure is priced on the day's curve, never Keytel — this value is later shown as the
-    /// session's own. Lifting takes the resistance share, other sports their own; a day with no known
-    /// aerobic ceiling takes the sport's table MET above the wearer's basal rate.
+    /// session's own. Lifting takes the resistance share, other sports their own. On a day with no known
+    /// aerobic ceiling only the sport's table is left. That is an estimate, says so, and is not stored.
     func testALiftingSessionIsRescoredOnTheResistanceCurve() throws {
         // 60 minutes, sets at 125 bpm and rests at 100, 1 Hz.
         let samples = (0..<3_600).map { HRSample(ts: 1_000 + $0, bpm: $0 % 180 < 60 ? 125 : 100) }
@@ -126,10 +126,15 @@ final class ManualWorkoutRescoreTests: XCTestCase {
             windowSamples: samples, profile: profile, hrMax: 190, restingHR: 60, sport: "Running",
             peakMET: 12)?.kcal)
         XCTAssertGreaterThan(running, lifting)
-        // No ceiling: the table, whatever the heart rate did.
-        let table = try XCTUnwrap(ManualWorkoutRescore.scored(
-            windowSamples: samples, profile: profile, hrMax: 190, restingHR: 60,
-            sport: "Strength Training")?.kcal)
+        // No ceiling: the table, whatever the heart rate did, and nothing to store.
+        let unpriced = try XCTUnwrap(ManualWorkoutRescore.scored(
+            windowSamples: samples, profile: profile, hrMax: 190, restingHR: 60, sport: "Strength Training"))
+        XCTAssertNil(unpriced.kcal)
+        XCTAssertNotNil(unpriced.strain)
+        let bout = try XCTUnwrap(WorkoutEnergyEstimate.bout(samples, sport: "Strength Training", profile: profile,
+                                                            hrMax: 190, restingHR: 60))
+        XCTAssertTrue(bout.withoutHeartRate)
+        let table = bout.kcal
         let basal = try XCTUnwrap(Calories.bmrKcalPerDay(profile: profile)) / 86_400 * 3_600
         let tableActive: Double = (ActivityMETCatalog.met(forSport: "Strength Training") - 1) * 3.5
             * profile.weightKg / 200 * 60

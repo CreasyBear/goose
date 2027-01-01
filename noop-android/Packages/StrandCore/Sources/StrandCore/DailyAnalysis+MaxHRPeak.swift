@@ -12,7 +12,7 @@ extension DailyAnalysis {
 
     /// One value per day: the highest sustained peak of that day's workouts, raw (the plausibility bound
     /// is the resolver's, so a changed age re-reads the same series).
-    public nonisolated static let workoutPeakKey = "hr_peak_workout_5s"
+    package nonisolated static let workoutPeakKey = "hr_peak_workout_5s"
 
     /// In-memory cache of per-workout sustained 5-sample HR peaks on a retained `DailyAnalysis` instance.
     struct WorkoutPeakCacheKey: Hashable, Sendable {
@@ -67,8 +67,8 @@ extension DailyAnalysis {
                           fromDay: String, toDay: String, tzOffset: Int,
                           allowDayReuse: Bool = false, reusedDays: Set<String> = [],
                           bankedByDay: [String: Double]? = nil) async throws {
-        guard let fromTs = Self.midnightForDayKey(fromDay, offsetSec: tzOffset),
-              let toTs = Self.midnightForDayKey(toDay, offsetSec: tzOffset).map({ $0 + 86_400 }) else { return }
+        // The whole of each day, or a day's peak would be written over with that of a part of it.
+        guard let fromTs = GooseDay(iso: fromDay)?.span?.lowerBound, let toTs = GooseDay(iso: toDay)?.span?.upperBound else { return }
         let cacheGen = postLoopCacheGeneration
         let workouts = await repo.rawWorkoutRows(from: fromTs, to: toTs)
         let useCache = allowDayReuse && workoutPeakCache.populated
@@ -96,7 +96,7 @@ extension DailyAnalysis {
     /// band trace of the strap that owns its day (`resolveDayOwner`), so an imported workout's stored
     /// single-sample peak is never read and a day worn on a retired strap banks that strap's peak. Reading only
     /// the current id left every day of a replaced strap without a peak.
-    public nonisolated static func bankWorkoutPeaks(store: WhoopStore, workouts: [WorkoutRow], strapId: String,
+    package nonisolated static func bankWorkoutPeaks(store: WhoopStore, workouts: [WorkoutRow], strapId: String,
                                                     computedId: String, fromDay: String, toDay: String,
                                                     tzOffset: Int) async throws {
         var unusedCache = WorkoutPeakCache(computedId: computedId, tzOffset: tzOffset)
@@ -114,29 +114,28 @@ extension DailyAnalysis {
                                                      bankedByDay: [String: Double]?,
                                                      cache: inout WorkoutPeakCache,
                                                      hrReads: inout Int, cacheHits: inout Int) async throws {
-        guard let fromTs = midnightForDayKey(fromDay, offsetSec: tzOffset),
-              let toTs = midnightForDayKey(toDay, offsetSec: tzOffset).map({ $0 + 86_400 }) else { return }
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        guard let fromTs = GooseDay(iso: fromDay)?.span?.lowerBound, let toTs = GooseDay(iso: toDay)?.span?.upperBound else { return }
+        let registry = store.deviceRegistry
         let devices = (try? registry.all()) ?? []
-        let activeId = (try? registry.activeDeviceId()) ?? strapId
+        let fallbackStrapId = StoreReader.wearer(of: strapId, in: store).sourceIDs(for: .raw).first?.value ?? strapId
+        let activeId = (try? registry.activeDeviceId()) ?? fallbackStrapId
         var ownerByDay: [String: String] = [:]
         var byDay: [String: Double] = [:]
         for row in workouts where row.startTs >= fromTs && row.startTs < toTs && row.endTs > row.startTs {
             try Task.checkCancellation()
-            let day = AnalyticsEngine.dayString(row.startTs, offsetSec: tzOffset)
-            let endDay = AnalyticsEngine.dayString(row.endTs - 1, offsetSec: tzOffset)
+            let day = GooseDay(of: row.startTs).iso
             let owner: String
             if let known = ownerByDay[day] {
                 owner = known
             } else {
-                let dayStart = midnightForDayKey(day, offsetSec: tzOffset) ?? row.startTs
-                owner = await resolveDayOwner(day: day, from: dayStart, to: dayStart + 86_400 - 1, store: store,
+                let span = GooseDay(iso: day)?.span ?? row.startTs..<row.endTs
+                owner = await resolveDayOwner(day: day, from: span.lowerBound, to: span.upperBound - 1, store: store,
                                               devices: devices, activeId: activeId, registry: registry,
-                                              fallbackDeviceId: strapId)
+                                              fallbackDeviceId: fallbackStrapId)
                 ownerByDay[day] = owner
             }
             let key = WorkoutPeakCacheKey(owner: owner, startTs: row.startTs, endTs: row.endTs)
-            let isClean = useCache && allDaysInReused(from: day, to: endDay, reusedDays: reusedDays)
+            let isClean = useCache && workoutSpansCleanDays(startTs: row.startTs, endTs: row.endTs, reusedDays: reusedDays)
             let peak: Double?
             if isClean, let cached = cache.peaksByWorkout[key] {
                 cacheHits += 1

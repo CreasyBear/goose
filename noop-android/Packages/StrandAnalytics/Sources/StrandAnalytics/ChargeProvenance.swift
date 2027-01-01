@@ -15,7 +15,8 @@ public enum ChargeProvenanceState: String, Codable, Equatable, Sendable {
     case none
 }
 
-/// Canonical 12-code Charge outcome / missing-Charge reason in exact precedence order (`0..11`).
+/// Canonical Charge outcome / missing-Charge reason. The codes are stored; the order they are asked in is that of
+/// `ChargeProvenanceBuilder.build`.
 public enum ChargeReason: Int, Codable, Equatable, Sendable {
     case scored = 0
     case invalidInput = 1
@@ -29,6 +30,12 @@ public enum ChargeReason: Int, Codable, Equatable, Sendable {
     case hrvBaselineCalibrating = 9
     case hrvBaselineRecalibrating = 10
     case refusedOther = 11
+    /// Goose scored the night from beats, and they are too few for an HRV (`MeasuredEnough.nightWindows`).
+    case hrvTooFewBeats = 12
+    /// The same for the readings of the resting heart rate.
+    case rhrTooFewReadings = 13
+    /// Only a watch measured the night. Its HRV is an SDNN, which makes no Recovery (`AppleHealthDay`). No pass stores this one.
+    case watchOnly = 14
 
     public var wire: String {
         switch self {
@@ -44,10 +51,13 @@ public enum ChargeReason: Int, Codable, Equatable, Sendable {
         case .hrvBaselineCalibrating: return "hrv_baseline_calibrating"
         case .hrvBaselineRecalibrating: return "hrv_baseline_recalibrating"
         case .refusedOther: return "refused_other"
+        case .hrvTooFewBeats: return "hrv_too_few_beats"
+        case .rhrTooFewReadings: return "rhr_too_few_readings"
+        case .watchOnly: return "watch_only"
         }
     }
 
-    public static func fromStorageCode(_ code: Int) -> ChargeReason {
+    static func fromStorageCode(_ code: Int) -> ChargeReason {
         ChargeReason(rawValue: code) ?? .refusedOther
     }
 }
@@ -70,22 +80,22 @@ public enum ChargeConfidence: Int, Codable, Equatable, Sendable {
         }
     }
 
-    public static func fromStorageCode(_ code: Int) -> ChargeConfidence {
+    static func fromStorageCode(_ code: Int) -> ChargeConfidence {
         ChargeConfidence(rawValue: code) ?? .none
     }
 }
 
 /// Bitmask of annotation-only low-confidence causes (`charge_low_causes`).
-public enum LowConfidenceCauses {
-    public static let hrvWindowsBelowFloor: Int = 1 << 0       // 1
-    public static let stagingCoverageBelowFloor: Int = 1 << 1  // 2
-    public static let correctedBeatsAboveCap: Int = 1 << 2     // 4
-    public static let hrvOvercountDiagnostic: Int = 1 << 3     // 8
-    public static let respEstimated: Int = 1 << 4              // 16
-    public static let baselineStale: Int = 1 << 5              // 32
-    public static let importSeeded: Int = 1 << 6               // 64
+package enum LowConfidenceCauses {
+    static let hrvWindowsBelowFloor: Int = 1 << 0       // 1
+    static let stagingCoverageBelowFloor: Int = 1 << 1  // 2
+    static let correctedBeatsAboveCap: Int = 1 << 2     // 4
+    static let hrvOvercountDiagnostic: Int = 1 << 3     // 8
+    package static let respEstimated: Int = 1 << 4              // 16
+    static let baselineStale: Int = 1 << 5              // 32
+    static let importSeeded: Int = 1 << 6               // 64
 
-    public static let orderedPairs: [(bit: Int, wire: String)] = [
+    static let orderedPairs: [(bit: Int, wire: String)] = [
         (hrvWindowsBelowFloor, "hrv_windows_below_floor"),
         (stagingCoverageBelowFloor, "staging_coverage_below_floor"),
         (correctedBeatsAboveCap, "corrected_beats_above_cap"),
@@ -95,22 +105,22 @@ public enum LowConfidenceCauses {
         (importSeeded, "import_seeded"),
     ]
 
-    public static func names(from mask: Int) -> [String] {
+    static func names(from mask: Int) -> [String] {
         orderedPairs.compactMap { (mask & $0.bit) != 0 ? $0.wire : nil }
     }
 }
 
 /// Bitmask of night-level guard, fever, and fallback flags (`charge_flags`).
-public enum ChargeFlags {
-    public static let discordancePredicateTrue: Int = 1 << 0    // 1
-    public static let discordanceCapApplied: Int = 1 << 1       // 2
-    public static let feverDetected: Int = 1 << 2               // 4
-    public static let feverUserLogged: Int = 1 << 3             // 8
-    public static let feverExcludedFromBaseline: Int = 1 << 4   // 16
-    public static let restUsedEfficiencyFallback: Int = 1 << 5  // 32
-    public static let sleepHrOnly: Int = 1 << 6                 // 64
+enum ChargeFlags {
+    static let discordancePredicateTrue: Int = 1 << 0    // 1
+    static let discordanceCapApplied: Int = 1 << 1       // 2
+    static let feverDetected: Int = 1 << 2               // 4
+    static let feverUserLogged: Int = 1 << 3             // 8
+    static let feverExcludedFromBaseline: Int = 1 << 4   // 16
+    static let restUsedEfficiencyFallback: Int = 1 << 5  // 32
+    static let sleepHrOnly: Int = 1 << 6                 // 64
 
-    public static let orderedPairs: [(bit: Int, wire: String)] = [
+    static let orderedPairs: [(bit: Int, wire: String)] = [
         (discordancePredicateTrue, "discordance_predicate_true"),
         (discordanceCapApplied, "discordance_cap_applied"),
         (feverDetected, "fever_detected"),
@@ -120,7 +130,7 @@ public enum ChargeFlags {
         (sleepHrOnly, "sleep_hr_only"),
     ]
 
-    public static func names(from mask: Int) -> [String] {
+    static func names(from mask: Int) -> [String] {
         orderedPairs.compactMap { (mask & $0.bit) != 0 ? $0.wire : nil }
     }
 }
@@ -128,9 +138,9 @@ public enum ChargeFlags {
 /// Optional already-persisted quality evidence passed into provenance building.
 /// Absent evidence stays `nil` (unknown, never fabricated as a pass).
 public struct ChargeEvidence: Codable, Equatable, Sendable {
-    public let hrvWindowsValid: Int?
-    public let stagingCoverage: Double?
-    public let correctedBeatFrac: Double?
+    let hrvWindowsValid: Int?
+    let stagingCoverage: Double?
+    let correctedBeatFrac: Double?
 
     public init(
         hrvWindowsValid: Int? = nil,
@@ -160,14 +170,14 @@ public struct ChargeReasonDetail: Codable, Equatable, Sendable {
 
 /// Per-term baseline provenance serialized on RPC & CSV.
 public struct ChargeTermBaselineProvenance: Codable, Equatable, Sendable {
-    public let meanFold: Double
+    let meanFold: Double
     public let meanDisplay: Double
     public let spread: Double
-    public let sigmaFold: Double
-    public let sigmaDisplayPlus: Double
+    let sigmaFold: Double
+    let sigmaDisplayPlus: Double
     public let domain: String
     public let nightsUsed: Int
-    public let ageDays: Int
+    let ageDays: Int
     public let status: String
 
     public init(_ baseline: TermBaseline, constants: ChargeModelConstants = .v1) {
@@ -187,16 +197,16 @@ public struct ChargeTermBaselineProvenance: Codable, Equatable, Sendable {
 public struct ChargeTermProvenance: Codable, Equatable, Sendable {
     public let id: String
     public let unit: String
-    public let quality: String
-    public let qualityCode: Int
+    package let quality: String
+    let qualityCode: Int
     public let value: Double?
     public let baseline: ChargeTermBaselineProvenance?
-    public let rawZ: Double?
-    public let saturatedZ: Double?
-    public let nominalWeight: Double
-    public let effectiveWeight: Double?
-    public let sensitivity: ChargeTermSensitivity?
-    public let refusalSubreason: String?
+    let rawZ: Double?
+    let saturatedZ: Double?
+    let nominalWeight: Double
+    let effectiveWeight: Double?
+    let sensitivity: ChargeTermSensitivity?
+    let refusalSubreason: String?
 
     public init(
         id: String,
@@ -232,12 +242,12 @@ public struct ChargeChallengerSummary: Codable, Equatable, Sendable {
     public struct LnRmssd7v60: Codable, Equatable, Sendable {
         public let z: Double
         public let band: String
-        public let bandCode: Int
-        public let n7: Int
-        public let n60: Int
-        public let m7: Double
-        public let m60: Double
-        public let sd60: Double
+        let bandCode: Int
+        let n7: Int
+        let n60: Int
+        let m7: Double
+        let m60: Double
+        let sd60: Double
 
         public init(z: Double, band: String, bandCode: Int, n7: Int, n60: Int, m7: Double, m60: Double, sd60: Double) {
             self.z = z
@@ -253,10 +263,10 @@ public struct ChargeChallengerSummary: Codable, Equatable, Sendable {
 
     public struct MadDeadzone: Codable, Equatable, Sendable {
         public let z: Double
-        public let shadowScore: Double
-        public let nHrv: Int
-        public let nRhr: Int
-        public let nResp: Int
+        let shadowScore: Double
+        let nHrv: Int
+        let nRhr: Int
+        let nResp: Int
 
         public init(z: Double, shadowScore: Double, nHrv: Int, nRhr: Int, nResp: Int) {
             self.z = z
@@ -267,8 +277,8 @@ public struct ChargeChallengerSummary: Codable, Equatable, Sendable {
         }
     }
 
-    public let lnRmssd7v60: LnRmssd7v60?
-    public let madDeadzone: MadDeadzone?
+    package let lnRmssd7v60: LnRmssd7v60?
+    package let madDeadzone: MadDeadzone?
 
     public init(lnRmssd7v60: LnRmssd7v60? = nil, madDeadzone: MadDeadzone? = nil) {
         self.lnRmssd7v60 = lnRmssd7v60
@@ -279,10 +289,10 @@ public struct ChargeChallengerSummary: Codable, Equatable, Sendable {
 /// Snapshot of baseline centers recorded when a recalibration epoch changes (`coreHostState["charge.baselines.recalSnapshot"]`).
 public struct ChargeRecalSnapshot: Codable, Equatable, Sendable {
     public struct Metric: Codable, Equatable, Sendable {
-        public let mu: Double
-        public let sd: Double
-        public let n: Int
-        public let st: String
+        let mu: Double
+        package let sd: Double
+        package let n: Int
+        let st: String
 
         public init(mu: Double, sd: Double, n: Int, st: String) {
             self.mu = mu
@@ -294,7 +304,7 @@ public struct ChargeRecalSnapshot: Codable, Equatable, Sendable {
 
     public let epochDay: String
     public let hrv: Metric?
-    public let rhr: Metric?
+    package let rhr: Metric?
     public let resp: Metric?
     public let skin: Metric?
 
@@ -309,33 +319,33 @@ public struct ChargeRecalSnapshot: Codable, Equatable, Sendable {
 
 /// Immutable per-day Charge provenance record returned by RPCs, encoded to `metricSeries`, and exported to CSV.
 public struct ChargeProvenance: Codable, Equatable, Sendable {
-    public var saturationEvidence: ChargeSaturationEvidence.Summary?
+    package var saturationEvidence: ChargeSaturationEvidence.Summary?
     public let day: String
     public let state: String
-    public let modelVersion: String?
-    public let modelOrdinal: Int?
-    public let constantsFingerprint: String?
-    public let scoreRaw: Double?
-    public let preCapRaw: Double?
-    public let displayInt: Int?
+    package let modelVersion: String?
+    let modelOrdinal: Int?
+    let constantsFingerprint: String?
+    package let scoreRaw: Double?
+    let preCapRaw: Double?
+    package let displayInt: Int?
     public let band: String?
     public let reason: String
-    public let reasonCode: Int
+    let reasonCode: Int
     public let reasonDetail: ChargeReasonDetail?
     public let confidence: String
-    public let confidenceCode: Int
-    public let lowCausesMask: Int
-    public let lowCauses: [String]
-    public let flagsMask: Int
-    public let flags: [String]
-    public let compositeZ: Double?
-    public let anchorDay: String?
-    public let hrvEpochDay: String?
-    public let recoveryEpochDay: String?
+    let confidenceCode: Int
+    let lowCausesMask: Int
+    let lowCauses: [String]
+    let flagsMask: Int
+    package let flags: [String]
+    package let compositeZ: Double?
+    package let anchorDay: String?
+    let hrvEpochDay: String?
+    let recoveryEpochDay: String?
     public let evidence: ChargeEvidence
     public let terms: [ChargeTermProvenance]
-    public let challengers: ChargeChallengerSummary?
-    public let recalSnapshot: ChargeRecalSnapshot?
+    let challengers: ChargeChallengerSummary?
+    let recalSnapshot: ChargeRecalSnapshot?
 
     public init(
         day: String,
@@ -389,7 +399,7 @@ public struct ChargeProvenance: Codable, Equatable, Sendable {
         self.recalSnapshot = recalSnapshot
     }
 
-    public func withRecalSnapshot(_ snapshot: ChargeRecalSnapshot?) -> ChargeProvenance {
+    package func withRecalSnapshot(_ snapshot: ChargeRecalSnapshot?) -> ChargeProvenance {
         guard snapshot != nil else { return self }
         return ChargeProvenance(
             day: day,
@@ -419,29 +429,31 @@ public struct ChargeProvenance: Codable, Equatable, Sendable {
 }
 
 /// Pure provenance builder matching `RecoveryScorer.recovery` bit-for-bit on scored v1 nights.
-public enum ChargeProvenanceBuilder {
-    public struct Context: Equatable, Sendable {
-        public let day: String
-        public let anchorDay: String?
-        public let inputs: ChargeInputs
-        public let model: ChargeModelVersion
-        public let hasSleepSession: Bool
-        public let sleepSettled: Bool
-        public let offWristVeto: Bool
-        public let hrvRefusedOvercount: Bool
-        public let hrvRefusedLowConfidence: Bool
-        public let hrvOvercountDiagnostic: Bool
-        public let seededByImport: Bool
-        public let feverDetected: Bool
-        public let feverUserLogged: Bool
-        public let feverExcludedFromBaseline: Bool
-        public let sleepHrOnly: Bool
-        public let hrvEpochDay: String?
-        public let recoveryEpochDay: String?
-        public let evidence: ChargeEvidence
-        public let challengers: ChargeChallengerSummary?
+package enum ChargeProvenanceBuilder {
+    package struct Context: Equatable, Sendable {
+        package let day: String
+        package let anchorDay: String?
+        package let inputs: ChargeInputs
+        package let model: ChargeModelVersion
+        let hasSleepSession: Bool
+        package let sleepSettled: Bool
+        let offWristVeto: Bool
+        /// The windows counted in the night, for the reason of a missing HRV or resting heart rate.
+        package let nightReadings: NightReadings
+        package let hrvRefusedOvercount: Bool
+        let hrvRefusedLowConfidence: Bool
+        let hrvOvercountDiagnostic: Bool
+        package let seededByImport: Bool
+        let feverDetected: Bool
+        let feverUserLogged: Bool
+        let feverExcludedFromBaseline: Bool
+        package let sleepHrOnly: Bool
+        let hrvEpochDay: String?
+        let recoveryEpochDay: String?
+        package let evidence: ChargeEvidence
+        let challengers: ChargeChallengerSummary?
 
-        public init(
+        package init(
             day: String,
             anchorDay: String? = nil,
             inputs: ChargeInputs,
@@ -449,6 +461,7 @@ public enum ChargeProvenanceBuilder {
             hasSleepSession: Bool = true,
             sleepSettled: Bool = true,
             offWristVeto: Bool = false,
+            nightReadings: NightReadings = .notCounted,
             hrvRefusedOvercount: Bool = false,
             hrvRefusedLowConfidence: Bool = false,
             hrvOvercountDiagnostic: Bool = false,
@@ -469,6 +482,7 @@ public enum ChargeProvenanceBuilder {
             self.hasSleepSession = hasSleepSession
             self.sleepSettled = sleepSettled
             self.offWristVeto = offWristVeto
+            self.nightReadings = nightReadings
             self.hrvRefusedOvercount = hrvRefusedOvercount
             self.hrvRefusedLowConfidence = hrvRefusedLowConfidence
             self.hrvOvercountDiagnostic = hrvOvercountDiagnostic
@@ -484,11 +498,12 @@ public enum ChargeProvenanceBuilder {
         }
     }
 
-    public static func build(_ ctx: Context) -> (provenance: ChargeProvenance, points: [MetricPoint]) {
+    package static func build(_ ctx: Context) -> (provenance: ChargeProvenance, points: [MetricPoint]) {
         let constants = ctx.model.constants
         let eval = ChargeModel.score(inputs: ctx.inputs, constants: constants)
 
-        // Exact 12-code precedence order (`w54_converged_spec.md` §2.2):
+        // Exact precedence order (`w54_converged_spec.md` §2.2). hrv_too_few_beats and rhr_too_few_readings stand
+        // where hrv_missing and rhr_missing do, and say more:
         // 1 invalid_input, 2 off_wrist, 3 no_sleep, 4 sleep_unsettled, 5 hrv_refused_overcount,
         // 6 low_confidence, 7 hrv_missing, 8 rhr_missing, 9 hrv_baseline_calibrating,
         // 10 hrv_baseline_recalibrating, 11 refused_other, 0 scored.
@@ -509,9 +524,11 @@ public enum ChargeProvenanceBuilder {
         } else if ctx.hrvRefusedLowConfidence {
             reason = .lowConfidence
         } else if ctx.inputs.hrvMs == nil {
-            reason = .hrvMissing
+            reason = MeasuredEnough.whyNoHRV(windows: ctx.nightReadings.hrvWindows) == .tooFewCleanBeats
+                ? .hrvTooFewBeats : .hrvMissing
         } else if ctx.inputs.rhrBpm == nil {
-            reason = .rhrMissing
+            reason = MeasuredEnough.whyNoRestingHeartRate(windows: ctx.nightReadings.heartRateWindows) == .tooFewReadings
+                ? .rhrTooFewReadings : .rhrMissing
         } else if ctx.inputs.hrvBaseline == nil || !(ctx.inputs.hrvBaseline!.usable) {
             if ctx.inputs.hrvBaseline?.status == .stale {
                 reason = .lowConfidence
@@ -662,11 +679,11 @@ public enum ChargeProvenanceBuilder {
 }
 
 /// Zero-migration `metricSeries` key catalog and deterministic encoder/decoder (`w54_converged_spec.md` §2.3).
-public enum ChargeProvenanceKeys {
-    public static let termIds: [String] = ["hrv", "rhr", "rest", "resp", "skin"]
-    public static let baselineTermIds: [String] = ["hrv", "rhr", "resp", "skin"]
+package enum ChargeProvenanceKeys {
+    static let termIds: [String] = ["hrv", "rhr", "rest", "resp", "skin"]
+    static let baselineTermIds: [String] = ["hrv", "rhr", "resp", "skin"]
 
-    public static let nightKeys: [String] = [
+    static let nightKeys: [String] = [
         "charge_model",
         "charge_reason",
         "charge_reason_have",
@@ -685,7 +702,7 @@ public enum ChargeProvenanceKeys {
         "charge_ev_corr_frac",
     ]
 
-    public static let termKeys: [String] = {
+    static let termKeys: [String] = {
         var keys: [String] = []
         for t in termIds {
             keys.append("charge_\(t)_x")
@@ -704,7 +721,7 @@ public enum ChargeProvenanceKeys {
         return keys
     }()
 
-    public static let challengerKeys: [String] = [
+    static let challengerKeys: [String] = [
         "challenger_lnrmssd_7v60_z",
         "challenger_lnrmssd_7v60_band",
         "challenger_lnrmssd_7v60_n7",
@@ -720,11 +737,11 @@ public enum ChargeProvenanceKeys {
     ]
 
     /// Complete key set passed to `persistComputedScores(replaceMetricKeys:)` so stale rows clear atomically.
-    public static let all: [String] = nightKeys + termKeys + challengerKeys
+    package static let all: [String] = nightKeys + termKeys + challengerKeys
 
     // MARK: - Strict TZ-free civil day <-> Unix epoch-day conversion (Howard Hinnant)
 
-    public static func isoEpochDay(_ iso: String) -> Int? {
+    package static func isoEpochDay(_ iso: String) -> Int? {
         let parts = iso.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
               parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
@@ -751,7 +768,7 @@ public enum ChargeProvenanceKeys {
         return era * 146_097 + doe - 719_468
     }
 
-    public static func isoDay(fromEpochDay z: Int) -> String {
+    package static func isoDay(fromEpochDay z: Int) -> String {
         let z2 = z + 719_468
         let era = (z2 >= 0 ? z2 : z2 - 146_096) / 146_097
         let doe = z2 - era * 146_097
@@ -767,7 +784,7 @@ public enum ChargeProvenanceKeys {
 
     // MARK: - Encode
 
-    public static func encode(_ p: ChargeProvenance) -> [MetricPoint] {
+    package static func encode(_ p: ChargeProvenance) -> [MetricPoint] {
         var pts: [MetricPoint] = []
         func emit(_ key: String, _ value: Double?) {
             guard let value, value.isFinite else { return }
@@ -845,7 +862,7 @@ public enum ChargeProvenanceKeys {
 
     // MARK: - Decode
 
-    public static func decode(day: String, points: [MetricPoint]) -> ChargeProvenance? {
+    package static func decode(day: String, points: [MetricPoint]) -> ChargeProvenance? {
         var map: [String: Double] = [:]
         for pt in points where pt.day == day && pt.value.isFinite {
             map[pt.key] = pt.value
@@ -853,7 +870,7 @@ public enum ChargeProvenanceKeys {
         return decode(day: day, valuesByKey: map)
     }
 
-    public static func decode(day: String, valuesByKey map: [String: Double]) -> ChargeProvenance? {
+    package static func decode(day: String, valuesByKey map: [String: Double]) -> ChargeProvenance? {
         guard map["charge_model"] != nil || map["charge_reason"] != nil else {
             return nil
         }
@@ -1050,7 +1067,7 @@ public enum ChargeProvenanceKeys {
             scoreRaw: scoreRaw,
             preCapRaw: preCapRaw,
             displayInt: scoreRaw.map(ChargeModel.roundHalfAway),
-            band: scoreRaw.map { ChargeModel.band($0, constants: constants) },
+            band: scoreRaw.map(RecoveryScorer.band),
             reason: reason,
             reasonDetail: reasonDetail,
             confidence: confidence,

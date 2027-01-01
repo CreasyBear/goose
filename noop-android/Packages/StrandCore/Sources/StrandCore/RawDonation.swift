@@ -27,34 +27,34 @@ import FoundationNetworking
 // why nothing is ticked by default and why the page says so in as many words.
 
 /// One two-minute stretch to record, measured from the start of the workout.
-public struct RawDonationWindow: Equatable, Sendable, Codable {
-    public let startOffset: TimeInterval
-    public let duration: TimeInterval
+package struct RawDonationWindow: Equatable, Sendable, Codable {
+    package let startOffset: TimeInterval
+    package let duration: TimeInterval
 
-    public init(startOffset: TimeInterval, duration: TimeInterval) {
+    package init(startOffset: TimeInterval, duration: TimeInterval) {
         self.startOffset = startOffset
         self.duration = duration
     }
 
-    public var endOffset: TimeInterval { startOffset + duration }
-    public func contains(_ offset: TimeInterval) -> Bool {
+    package var endOffset: TimeInterval { startOffset + duration }
+    package func contains(_ offset: TimeInterval) -> Bool {
         offset >= startOffset && offset < endOffset
     }
 }
 
 /// When to record during a workout. Pure: the same inputs give the same plan on both platforms.
-public enum RawDonationPlan {
-    public static let windowCount = 3
-    public static let windowSeconds: TimeInterval = 120
+package enum RawDonationPlan {
+    package static let windowCount = 3
+    package static let windowSeconds: TimeInterval = 120
     /// Below this there is no room for a spread, so one window is recorded and that is the whole plan.
-    public static let shortestSession: TimeInterval = 240
+    package static let shortestSession: TimeInterval = 240
 
     /// The windows for a session of this expected length, or nil when the sport is not ticked.
     ///
     /// `expected` is only a hint: a session that ends early simply stops, and one that runs long keeps
     /// the plan it started with. The first window never begins at zero, because the first seconds of a
     /// workout are someone fiddling with their phone, not the movement we are after.
-    public static func windows(expected: TimeInterval) -> [RawDonationWindow] {
+    package static func windows(expected: TimeInterval) -> [RawDonationWindow] {
         guard expected > 0 else { return [] }
         let lead: TimeInterval = 60
         guard expected >= shortestSession else {
@@ -72,13 +72,13 @@ public enum RawDonationPlan {
     }
 
     /// Whether the strap should be streaming at this moment of the session.
-    public static func isRecording(at offset: TimeInterval, windows: [RawDonationWindow]) -> Bool {
+    package static func isRecording(at offset: TimeInterval, windows: [RawDonationWindow]) -> Bool {
         windows.contains { $0.contains(offset) }
     }
 
     /// How much raw data a plan produces, as i16 six-axis samples at 100 Hz. The page says this before
     /// anyone ticks anything, so the number has to come from the plan rather than from a guess.
-    public static func approximateBytes(_ windows: [RawDonationWindow], sampleRate: Int = 100) -> Int {
+    package static func approximateBytes(_ windows: [RawDonationWindow], sampleRate: Int = 100) -> Int {
         let samples = windows.reduce(0.0) { $0 + $1.duration } * Double(sampleRate)
         return Int(samples * 12)
     }
@@ -86,24 +86,24 @@ public enum RawDonationPlan {
 
 /// Which sports the wearer ticked, and the explainer's one acknowledgement. Preferences, not the
 /// database: this is a choice about the app, not a measurement about the body.
-public struct RawDonationSettings: Sendable {
-    public static let sportsDefault = "rawDonationSports"
-    public static let keepCopyDefault = "rawDonationKeepCopy"
-    public static let explainedDefault = "rawDonationExplained"
+package struct RawDonationSettings: Sendable {
+    package static let sportsDefault = "rawDonationSports"
+    package static let keepCopyDefault = "rawDonationKeepCopy"
+    package static let explainedDefault = "rawDonationExplained"
 
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-    public static let standard = RawDonationSettings()
+    package init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    package static let standard = RawDonationSettings()
 
     /// Empty by default. Everything else in this file is reachable only through a non-empty set.
-    public func sports() -> Set<String> {
+    package func sports() -> Set<String> {
         Set(defaults.stringArray(forKey: Self.sportsDefault) ?? [])
     }
 
-    public func isOn(_ sport: String) -> Bool { sports().contains(WorkoutSource.sportKey(sport)) }
+    package func isOn(_ sport: String) -> Bool { sports().contains(WorkoutSource.sportKey(sport)) }
 
-    public func set(_ sport: String, on: Bool) {
+    package func set(_ sport: String, on: Bool) {
         var all = sports()
         let key = WorkoutSource.sportKey(sport)
         if on { all.insert(key) } else { all.remove(key) }
@@ -112,18 +112,18 @@ public struct RawDonationSettings: Sendable {
 
     /// After a successful send the local copy goes, unless the wearer asked to keep it: raw motion is
     /// the heaviest thing this app can store, and the database is already large.
-    public var keepsLocalCopy: Bool {
+    package var keepsLocalCopy: Bool {
         get { defaults.bool(forKey: Self.keepCopyDefault) }
         nonmutating set { defaults.set(newValue, forKey: Self.keepCopyDefault) }
     }
 
-    public var hasReadExplainer: Bool {
+    package var hasReadExplainer: Bool {
         get { defaults.bool(forKey: Self.explainedDefault) }
         nonmutating set { defaults.set(newValue, forKey: Self.explainedDefault) }
     }
 
     /// The plan for a workout of this sport, or nil when it was not ticked.
-    public func plan(for sport: String, expected: TimeInterval) -> [RawDonationWindow]? {
+    package func plan(for sport: String, expected: TimeInterval) -> [RawDonationWindow]? {
         guard isOn(sport) else { return nil }
         let windows = RawDonationPlan.windows(expected: expected)
         return windows.isEmpty ? nil : windows
@@ -131,19 +131,19 @@ public struct RawDonationSettings: Sendable {
 }
 
 /// A recording that is finished and waiting for the wearer to decide. Nothing is sent from here.
-public struct PendingDonation: Equatable, Sendable, Codable, Identifiable {
-    public let id: String
+package struct PendingDonation: Equatable, Sendable, Codable, Identifiable {
+    package let id: String
     /// The short code the wearer can quote to have this withdrawn later.
-    public let code: String
-    public let sport: String
-    public let recordedSeconds: Int
-    public let bytes: Int
-    public let strapFamily: String
-    public let firmware: String?
-    public let recordedAt: Date
-    public var sentAt: Date?
+    package let code: String
+    package let sport: String
+    package let recordedSeconds: Int
+    package let bytes: Int
+    package let strapFamily: String
+    package let firmware: String?
+    package let recordedAt: Date
+    package var sentAt: Date?
 
-    public init(id: String = UUID().uuidString, code: String = RawDonationCode.make(),
+    package init(id: String = UUID().uuidString, code: String = RawDonationCode.make(),
                 sport: String, recordedSeconds: Int, bytes: Int, strapFamily: String,
                 firmware: String? = nil, recordedAt: Date = Date(), sentAt: Date? = nil) {
         self.id = id
@@ -159,14 +159,14 @@ public struct PendingDonation: Equatable, Sendable, Codable, Identifiable {
 }
 
 /// `R-4K8T`: short enough to read out, from an alphabet without the characters people confuse.
-public enum RawDonationCode {
+package enum RawDonationCode {
     static let alphabet = Array("ACDEFGHJKLMNPQRTUVWXY34789")
 
-    public static func make(count: Int = 4) -> String {
+    package static func make(count: Int = 4) -> String {
         "R-" + (0..<count).map { _ in String(alphabet.randomElement() ?? "A") }.joined()
     }
 
-    public static func isValid(_ code: String) -> Bool {
+    package static func isValid(_ code: String) -> Bool {
         guard code.hasPrefix("R-") else { return false }
         let body = code.dropFirst(2)
         return body.count == 4 && body.allSatisfy { alphabet.contains($0) }
@@ -175,10 +175,10 @@ public enum RawDonationCode {
 
 /// What actually goes up: the metadata beside the samples. Written here rather than reusing the
 /// collector's own export, which carries `device_id` and would link every donation of one person.
-public enum RawDonationPackage {
-    public static let schema = 1
+package enum RawDonationPackage {
+    package static let schema = 1
 
-    public static func metadata(for donation: PendingDonation, sampleRate: Int = 100,
+    package static func metadata(for donation: PendingDonation, sampleRate: Int = 100,
                                 appVersion: String) -> [String: Any] {
         [
             "schema": schema,
@@ -199,7 +199,7 @@ public enum RawDonationPackage {
 
     /// Everything a package must never contain, as one list the test can read. A field added to the
     /// metadata above is checked against this, so the promise on the explainer page has a gate.
-    public static let forbiddenKeys = ["device_id", "deviceId", "name", "email", "latitude", "longitude",
+    package static let forbiddenKeys = ["device_id", "deviceId", "name", "email", "latitude", "longitude",
                                        "route", "heart_rate", "hr", "bpm", "timestamp", "started_at_ms"]
 
     static func day(_ date: Date) -> String {
@@ -215,8 +215,8 @@ public enum RawDonationPackage {
 ///
 /// The service address comes from the feed, like voting. No address, no upload path at all, which is
 /// also what the screens check before they offer to send anything.
-public actor RawDonationUploader {
-    public enum Outcome: Equatable, Sendable {
+package actor RawDonationUploader {
+    package enum Outcome: Equatable, Sendable {
         case sent
         case refused
         case unreachable
@@ -226,7 +226,7 @@ public actor RawDonationUploader {
     private let sharing: ProjectSharing
     private let send: @Sendable (URLRequest, Data?) async throws -> (Data, URLResponse)
 
-    public init(service: URL?, sharing: ProjectSharing = .standard,
+    package init(service: URL?, sharing: ProjectSharing = .standard,
                 send: (@Sendable (URLRequest, Data?) async throws -> (Data, URLResponse))? = nil) {
         self.service = service
         self.sharing = sharing
@@ -240,12 +240,12 @@ public actor RawDonationUploader {
 
     /// The same gate the rest of the writing passes. Off means nothing leaves the device, and a second
     /// door that stayed open because it was switched on somewhere else would make that sentence false.
-    public var isAvailable: Bool { endpoint != nil }
+    package var isAvailable: Bool { endpoint != nil }
 
     private var endpoint: URL? { sharing.isOn ? service : nil }
 
     /// The whole send. Split from the screens so a test can drive it without a strap or a network.
-    public func send(donation: PendingDonation, payload: Data, metadata: [String: Any]) async -> Outcome {
+    package func send(donation: PendingDonation, payload: Data, metadata: [String: Any]) async -> Outcome {
         guard let service = endpoint, !payload.isEmpty else { return .refused }
         var ask = URLRequest(url: service.appendingPathComponent("v1/raw-upload-url"),
                              cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)

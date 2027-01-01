@@ -29,8 +29,8 @@ extension HealthspanEngine {
     /// One realistic next step for a component and what it would change the age by (negative = younger).
     public struct Lever: Equatable, Sendable {
         public let component: Component
-        public let currentValue: Double
-        public let newValue: Double
+        package let currentValue: Double
+        package let newValue: Double
         public let years: Double
     }
 
@@ -52,7 +52,7 @@ extension HealthspanEngine {
     }
 
     /// The strongest next steps, strongest first; only steps worth at least `minimumYears`.
-    public static func levers(_ inputs: Inputs, limit: Int = 3, minimumYears: Double = 0.05) -> [Lever] {
+    package static func levers(_ inputs: Inputs, limit: Int = 3, minimumYears: Double = 0.05) -> [Lever] {
         var out: [Lever] = []
         for c in Component.allCases {
             guard let v = inputs.value(c), let step = nextStep(c, value: v),
@@ -65,7 +65,7 @@ extension HealthspanEngine {
     /// What one measure at `target` would change the age by, against the week's inputs: negative is younger. Nil
     /// when the measure is missing or `target` would take nothing off. The levers and a goal's AgeLess line both
     /// read it, so a goal and the lever it came from cannot name different years.
-    public static func years(reaching target: Double, on c: Component, from inputs: Inputs) -> Double? {
+    static func years(reaching target: Double, on c: Component, from inputs: Inputs) -> Double? {
         guard inputs.value(c) != nil, let now = compute(inputs) else { return nil }
         var after = inputs
         after.set(c, target)
@@ -75,7 +75,7 @@ extension HealthspanEngine {
     }
 
     /// The age half a year from now at the current pace: Pace of Aging is (projected − current) / 0.5.
-    public static func projectedAge(currentAge: Double, pace: Double) -> Double { currentAge + 0.5 * pace }
+    package static func projectedAge(currentAge: Double, pace: Double) -> Double { currentAge + 0.5 * pace }
 }
 
 extension HealthspanEngine.Inputs {

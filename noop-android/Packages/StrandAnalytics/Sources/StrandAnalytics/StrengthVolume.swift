@@ -26,7 +26,7 @@ import WhoopStore
 //   • Individual response varies enough that published ranges do not transfer to one person.
 
 /// Where a muscle's weekly logged working sets sit against the qualified research reference.
-public enum WeeklyVolumeVerdict: String, Sendable, CaseIterable {
+enum WeeklyVolumeVerdict: String, Sendable, CaseIterable {
     /// Fewer sets than the hypertrophy studies used.
     case below
     /// Inside the range those studies support.
@@ -36,31 +36,31 @@ public enum WeeklyVolumeVerdict: String, Sendable, CaseIterable {
 }
 
 /// One muscle group's week, judged against the range.
-public struct WeeklyVolumeReading: Equatable, Sendable {
-    public let group: HevyMuscleGroup
-    public let sets: Int
-    public let verdict: WeeklyVolumeVerdict
+struct WeeklyVolumeReading: Equatable, Sendable {
+    let group: HevyMuscleGroup
+    let sets: Int
+    let verdict: WeeklyVolumeVerdict
 
-    public init(group: HevyMuscleGroup, sets: Int, verdict: WeeklyVolumeVerdict) {
+    init(group: HevyMuscleGroup, sets: Int, verdict: WeeklyVolumeVerdict) {
         self.group = group
         self.sets = sets
         self.verdict = verdict
     }
 }
 
-public enum StrengthVolume {
+enum StrengthVolume {
 
     /// Weekly working-set reference derived from the range used in hypertrophy literature.
-    public static let productiveRange = 10...20
+    static let productiveRange = 10...20
 
     /// Groups that are never judged against a weekly set range.
     ///
     /// `cardio`, `fullBody` and `other` are not muscles anyone prescribes weekly sets for — they are
     /// filing categories in the exercise catalogue. Scoring them would put a verdict on a bucket rather
     /// than on a body part, and the same three are already left off the body map for the same reason.
-    public static let unjudgedGroups: Set<HevyMuscleGroup> = [.cardio, .fullBody, .other]
+    static let unjudgedGroups: Set<HevyMuscleGroup> = [.cardio, .fullBody, .other]
 
-    public static func verdict(sets: Int) -> WeeklyVolumeVerdict {
+    static func verdict(sets: Int) -> WeeklyVolumeVerdict {
         if sets < productiveRange.lowerBound { return .below }
         if sets > productiveRange.upperBound { return .above }
         return .inside
@@ -73,7 +73,7 @@ public enum StrengthVolume {
     /// `StrengthBalance.untrainedGroups` already makes. Reporting it here would mean the neck and the
     /// forearms of every lifter alive sat permanently in the red, and a warning that is always on is a
     /// warning nobody reads.
-    public static func readings(setsByMuscle: [HevyMuscleGroup: Int]) -> [WeeklyVolumeReading] {
+    static func readings(setsByMuscle: [HevyMuscleGroup: Int]) -> [WeeklyVolumeReading] {
         var out: [WeeklyVolumeReading] = []
         for (group, sets) in setsByMuscle where sets > 0 && !unjudgedGroups.contains(group) {
             out.append(WeeklyVolumeReading(group: group, sets: sets, verdict: verdict(sets: sets)))
@@ -84,7 +84,7 @@ public enum StrengthVolume {
     }
 
     /// How the week's trained muscles fall across the range — the one line a card can lead with.
-    public static func summary(setsByMuscle: [HevyMuscleGroup: Int])
+    static func summary(setsByMuscle: [HevyMuscleGroup: Int])
         -> (below: Int, inside: Int, above: Int, trained: Int) {
         let all = readings(setsByMuscle: setsByMuscle)
         var below = 0, inside = 0, above = 0

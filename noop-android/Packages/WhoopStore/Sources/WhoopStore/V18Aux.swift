@@ -23,7 +23,7 @@ import WhoopProtocol
 ///
 /// Byte-identical to the Kotlin `V18AuxCodec` (`android/.../data/V18AuxCodec.kt`). Both sides derive the
 /// slot order and widths from `V18AuxSlot`, so neither can drift without the other failing its own test.
-public enum V18AuxCodec {
+package enum V18AuxCodec {
     /// Bumped only for an INCOMPATIBLE layout change. A reader that meets a version it does not know
     /// returns an empty sample rather than mis-parsing bytes as a slot they are not.
     ///
@@ -34,14 +34,14 @@ public enum V18AuxCodec {
     /// reads back as "nothing known about this second" rather than being mis-sliced, which is the only
     /// safe answer; the format has never shipped, so the only v1 rows that can exist are on a locally
     /// built branch.
-    public static let formatVersion = 2
+    package static let formatVersion = 2
     /// version byte + u32 bitmap. Widened at v2: 17 slots do not fit in a u16, and a bitmap that silently
     /// dropped bit 16 would bank the `@113` float on no platform at all.
     static let headerBytes = 5
 
     /// Pack a sample's slots. Returns an empty `Data` when nothing is present, so a caller can skip the
     /// row entirely rather than banking an all-absent record.
-    public static func pack(_ sample: V18AuxSample) -> Data {
+    package static func pack(_ sample: V18AuxSample) -> Data {
         let values = sample.slotValues
         var bitmap = 0
         var body = Data()
@@ -68,7 +68,7 @@ public enum V18AuxCodec {
     /// than throwing: a read path over durable rows must never crash on one bad blob. Trailing bytes past
     /// the last known slot are ignored, so a row written by a LATER build with more slots still decodes
     /// the slots this build knows.
-    public static func unpack(_ data: Data, ts: Int) -> V18AuxSample {
+    package static func unpack(_ data: Data, ts: Int) -> V18AuxSample {
         let bytes = [UInt8](data)
         let empty = V18AuxSample(ts: ts)
         guard bytes.count >= headerBytes, Int(bytes[0]) == formatVersion else { return empty }
@@ -94,7 +94,7 @@ public enum V18AuxCodec {
     /// no truncated slots, and no trailing bytes), or `nil` when malformed/partial/non-canonical.
     /// Mathematically equivalent to `let s = unpack(data, ts: ts); guard pack(s) == data else { return nil }`,
     /// without allocating or re-packing a second `Data` buffer per strap-second.
-    public static func unpackStrict(_ data: Data, ts: Int) -> V18AuxSample? {
+    package static func unpackStrict(_ data: Data, ts: Int) -> V18AuxSample? {
         if data.isEmpty { return V18AuxSample(ts: ts) }
         return data.withUnsafeBytes { raw -> V18AuxSample? in
             let count = raw.count

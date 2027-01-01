@@ -21,48 +21,48 @@ import Foundation
 /// diagnostic ECG samples at 500 Hz or more), one lead gives no electrical axis and no localisation, and
 /// the strap's own filter and amplitude scale are not verified. Every interval is a nominal estimate, not
 /// a clinical measurement, and nothing here is a diagnosis.
-public enum EcgAnalysis {
+package enum EcgAnalysis {
 
     /// Points on the median beat, in milliseconds relative to the R peak.
-    public struct Fiducials: Equatable, Sendable {
-        public let pOnsetMs: Double?
-        public let pPeakMs: Double?
-        public let qrsOnsetMs: Double
-        public let jPointMs: Double
-        public let tPeakMs: Double?
-        public let tEndMs: Double?
+    package struct Fiducials: Equatable, Sendable {
+        package let pOnsetMs: Double?
+        let pPeakMs: Double?
+        package let qrsOnsetMs: Double
+        package let jPointMs: Double
+        let tPeakMs: Double?
+        package let tEndMs: Double?
     }
 
-    public struct Result: Equatable, Sendable {
-        public let beatsDetected: Int
-        public let irregularBeats: Int
-        public let meanHeartRate: Double
-        public let minHeartRate: Double
-        public let maxHeartRate: Double
-        public let rmssdMs: Double?
-        public let sdnnMs: Double?
+    package struct Result: Equatable, Sendable {
+        package let beatsDetected: Int
+        package let irregularBeats: Int
+        package let meanHeartRate: Double
+        package let minHeartRate: Double
+        package let maxHeartRate: Double
+        package let rmssdMs: Double?
+        package let sdnnMs: Double?
         /// Percent of successive normal-to-normal differences above 50 ms.
-        public let pnn50: Double?
+        package let pnn50: Double?
         /// The dominant QRS deflection is negative (a reversed lead or the other wrist).
-        public let inverted: Bool
+        package let inverted: Bool
         /// Beats that went into the median beat.
-        public let beatsAveraged: Int
+        package let beatsAveraged: Int
         /// Median correlation of the averaged beats with the median beat, 0 to 1.
-        public let templateCorrelation: Double?
+        let templateCorrelation: Double?
         /// The median beat in microvolts at the input rate, polarity as recorded.
-        public let template: [Double]
+        package let template: [Double]
         /// Index of the R peak in `template`.
-        public let templateRIndex: Int
-        public let fiducials: Fiducials?
-        public let prMs: Double?
-        public let qrsMs: Double?
-        public let qtMs: Double?
-        public let qtcFridericiaMs: Double?
-        public let qtcBazettMs: Double?
+        package let templateRIndex: Int
+        package let fiducials: Fiducials?
+        package let prMs: Double?
+        package let qrsMs: Double?
+        package let qtMs: Double?
+        package let qtcFridericiaMs: Double?
+        let qtcBazettMs: Double?
     }
 
     /// Fewer regular beats than this and no median beat (or interval) is reported.
-    public static let minimumBeats = 8
+    static let minimumBeats = 8
     static let correlationFloor = 0.8
 
     /// The WHOOP MG's live ECG stream behaves like a first-order high-pass at about this cutoff. Measured on
@@ -70,12 +70,12 @@ public enum EcgAnalysis {
     /// ECG on the same wrist; passing the Watch strip through this filter reproduced the strap's median beat
     /// (RMS 75-116 down to 30-33 µV), and each pair on its own put the best cutoff at 1.5 to 1.75 Hz. It
     /// is the strap's filter, not NOOP's: it deepens the dip after the R wave and flattens the T wave.
-    public static let strapHighPassHz = 1.5
+    package static let strapHighPassHz = 1.5
 
     /// `compensatingHighPassHz` undoes a first-order high-pass at that cutoff before anything is measured,
     /// for a stream known to carry one (`strapHighPassHz` for the MG). A 0.05 Hz high-pass, the usual
     /// diagnostic lower corner, is left in place so the inverse cannot drift.
-    public static func analyze(_ samples: [Int16?], sampleRate: Int = 100,
+    package static func analyze(_ samples: [Int16?], sampleRate: Int = 100,
                                compensatingHighPassHz: Double? = nil) -> Result? {
         guard sampleRate == 100, samples.count >= sampleRate * 8 else { return nil }
         if let cutoff = compensatingHighPassHz, cutoff > 0 {
@@ -582,8 +582,8 @@ enum WaveletDelineator {
 /// reference recording (an Apple Watch ECG at about 512 Hz) is measured by exactly the same code as the
 /// strap's. A moving average one output period wide stops content above 50 Hz folding back into the
 /// band, then each 10 ms point is read off by linear interpolation.
-public enum EcgResample {
-    public static func toHundredHertz(_ samples: [Double], rate: Double) -> [Int16?] {
+enum EcgResample {
+    static func toHundredHertz(_ samples: [Double], rate: Double) -> [Int16?] {
         guard rate > 0, samples.count > 1 else { return [] }
         let width = max(1, Int((rate / 100).rounded()))
         var smoothed = samples

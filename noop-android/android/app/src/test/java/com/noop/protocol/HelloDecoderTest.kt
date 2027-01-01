@@ -3,10 +3,39 @@ package com.noop.protocol
 import com.noop.ble.SyntheticStrap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HelloDecoderTest {
+    @Test
+    fun `rev3 hello decodes lock flags and unsigned counter`() {
+        val body = planted(107, revision = 3).copyOf(111)
+        body[5] = 0x07
+        body[102] = 1
+        body[107] = 0x78
+        body[108] = 0x56
+        body[109] = 0x34
+        body[110] = 0xF2.toByte()
+        for ((flag, state) in listOf(0x80 to HelloLockState.NOT_INITIALISED, 0x40 to HelloLockState.LOCKED,
+                                    0 to HelloLockState.UNLOCKED, 0xC0 to HelloLockState.NOT_INITIALISED)) {
+            body[103] = flag.toByte()
+            val hello = HelloDecoder.decode(body) as HelloDecoder.Hello.Decoded
+            assertEquals(state, hello.lockState)
+            assertEquals(0xF2345678L, hello.lockCounter)
+            assertEquals(hello.batteryTenthsPercent / 10.0, hello.batteryPercent, 0.0001)
+            assertTrue(hello.charging)
+            assertTrue(hello.onWrist)
+        }
+        val pending = Framing.puffinCommandFrame(0x91, 7, byteArrayOf(6, 2) + body, type = 0x26)
+        assertEquals(128, pending.size)
+        val parsed = Framing.parseFrame(pending, DeviceFamily.WHOOP5)
+        assertTrue(parsed.ok)
+        assertEquals("pending", parsed.parsed["hello_state"])
+        assertNull(parsed.parsed["fw_version"])
+        assertNull(parsed.parsed["hello_lock_counter"])
+    }
+
 
     private fun body(length: Int): ByteArray {
         val cmd = Framing.puffinCommandFrame(SyntheticStrap.CMD_GET_HELLO, seq = 9, payload = byteArrayOf(0, 0, 0, 0))
@@ -129,7 +158,7 @@ class HelloDecoderTest {
                 assertFalse("len=$len leaked identity text", out.contains("5AM1234567"))
                 assertFalse("len=$len leaked identity hex", out.contains(sentinelHex.take(12)))
                 if (h is HelloDecoder.Hello.Unknown) assertTrue(h.hexWindow.length <= HelloDecoder.IDENTITY_START * 2)
-                if (h is HelloDecoder.Hello.Decoded) assertEquals(107, len)
+                if (h is HelloDecoder.Hello.Decoded) assertTrue(len >= 107 && len != 109)
             }
         }
     }

@@ -10,8 +10,8 @@ import Foundation
 
 public enum BreathProtocolCatalog {
 
-    public static let presenceIntroTitle = "The Presence Process"
-    public static let presenceIntroBody = """
+    static let presenceIntroTitle = "The Presence Process"
+    static let presenceIntroBody = """
 Consciously Connected Breathing (CCB): inhale and exhale in one continuous loop with no hold at the top or bottom. Find a comfortable rhythm — connectedness matters more than intensity. Typical practice is about 15 minutes, twice daily. Regular is the sustainable starter tempo; Mid is a quicker start for later rounds; Punching Through is only when you need to push through drowsiness or stuckness (not a beginner default).
 """
 
@@ -25,20 +25,20 @@ Consciously Connected Breathing (CCB): inhale and exhale in one continuous loop 
         return list
     }()
 
-    public static func protocolById(_ id: String) -> BreathProtocol? {
+    static func protocolById(_ id: String) -> BreathProtocol? {
         all.first { $0.id == id }
     }
 
     /// Pace pills shown in Breathe (playable + guided). Resonance stays a separate UI case.
-    public static var pickerProtocols: [BreathProtocol] { all }
+    static var pickerProtocols: [BreathProtocol] { all }
 
-    public static var watchSubsetIds: [String] {
+    static var watchSubsetIds: [String] {
         ["relax_4_6", "coherence_5_5", "box_4_4_4_4", "deep_4_2_6",
          "four_seven_eight", "coherent_6_6",
          "presence_regular", "presence_mid", "presence_punching"]
     }
 
-    public static var watchSubset: [BreathProtocol] {
+    static var watchSubset: [BreathProtocol] {
         watchSubsetIds.compactMap { protocolById($0) }
     }
 

@@ -2,12 +2,12 @@ import Foundation
 
 /// One dated input for the long-horizon energy-balance estimate. Intake and weight are optional so
 /// callers can pass their two sparse series without inventing values for missing days.
-public struct AdaptiveExpenditureDay: Equatable, Sendable {
-    public let date: Date
-    public let caloriesIn: Double?
-    public let weightKg: Double?
+package struct AdaptiveExpenditureDay: Equatable, Sendable {
+    package let date: Date
+    package let caloriesIn: Double?
+    package let weightKg: Double?
 
-    public init(date: Date, caloriesIn: Double? = nil, weightKg: Double? = nil) {
+    package init(date: Date, caloriesIn: Double? = nil, weightKg: Double? = nil) {
         self.date = date
         self.caloriesIn = caloriesIn
         self.weightKg = weightKg
@@ -23,15 +23,15 @@ public enum AdaptiveExpenditureConfidence: String, Equatable, Sendable {
 /// A separate, retrospective estimate of average daily expenditure. This is intentionally not an
 /// `EnergyEngine` input: an energy-balance model must never silently rewrite a wearable's daily burn.
 public struct AdaptiveExpenditureEstimate: Equatable, Sendable {
-    public let estimatedDailyKcal: Double
-    public let lowerBoundKcal: Double
-    public let upperBoundKcal: Double
-    public let averageCaloriesIn: Double
-    public let weightChangeKgPerDay: Double
-    public let intakeDays: Int
-    public let weightReadings: Int
-    public let windowDays: Int
-    public let intakeCoverage: Double
+    package let estimatedDailyKcal: Double
+    package let lowerBoundKcal: Double
+    package let upperBoundKcal: Double
+    package let averageCaloriesIn: Double
+    package let weightChangeKgPerDay: Double
+    package let intakeDays: Int
+    let weightReadings: Int
+    package let windowDays: Int
+    let intakeCoverage: Double
     public let confidence: AdaptiveExpenditureConfidence
 
     public init(estimatedDailyKcal: Double, lowerBoundKcal: Double, upperBoundKcal: Double,
@@ -57,15 +57,15 @@ public struct AdaptiveExpenditureEstimate: Equatable, Sendable {
 /// conversion is useful over weeks, but hydration and incomplete food logs make it unsuitable for a
 /// daily headline. Consequently this engine requires three weeks, rejects sparse histories, uses a
 /// robust slope through the app's existing smoothed weight series, and always returns an interval.
-public enum AdaptiveExpenditureEngine {
-    public static let energyPerKgKcal = 7_700.0
-    public static let minimumWindowDays = 21
-    public static let maximumWindowDays = 42
-    public static let minimumIntakeDays = 14
-    public static let minimumWeightReadings = 6
-    public static let minimumIntakeCoverage = 0.70
+package enum AdaptiveExpenditureEngine {
+    static let energyPerKgKcal = 7_700.0
+    static let minimumWindowDays = 21
+    package static let maximumWindowDays = 42
+    static let minimumIntakeDays = 14
+    static let minimumWeightReadings = 6
+    static let minimumIntakeCoverage = 0.70
 
-    public static func estimate(
+    package static func estimate(
         days: [AdaptiveExpenditureDay],
         asOf: Date = Date(),
         calendar: Calendar = .current

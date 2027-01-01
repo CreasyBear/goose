@@ -11,9 +11,9 @@ final class CoreEnergyPlanTests: XCTestCase {
     func testPlanPricesTheFormulasAndRecordsTodaysIntake() async throws {
         let store = try await WhoopStore.inMemory()
         let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
-        let settings = CoreGoalEnergy.settings(["sex": "male", "energyProfile":
+        let settings = CoreEnergyPlan.settings(["sex": "male", "energyProfile":
             ["weightKg": 90.0, "heightCm": 180.0, "age": 40.0, "maxHR": 185.0]])
-        let empty = await CoreEnergyPlan.plan(reader: reader, settings: CoreGoalEnergy.settings([:]),
+        let empty = await CoreEnergyPlan.plan(reader: reader, settings: CoreEnergyPlan.settings([:]),
                                               activity: .light, targetKgPerWeek: 0)
         XCTAssertFalse(empty.available)
 
@@ -27,6 +27,8 @@ final class CoreEnergyPlanTests: XCTestCase {
         let basal = try XCTUnwrap(plan.formulas.first { $0.formula == plan.currentFormula }?.basalKcal)
         XCTAssertEqual(try XCTUnwrap(plan.formulaTdeeKcal), basal * ActivityLevel.moderate.factor, accuracy: 1)
         XCTAssertNotNil(plan.targetDailyKcal)
+        XCTAssertEqual([plan.measuredDays, plan.neededDays, empty.neededDays], [0, 14, 14])
+        XCTAssertEqual([plan.measuredMeanKcal, plan.observedKcalPerKg, plan.thermicEffectKcal], [nil, nil, nil], "one logged day")
         let zero = await CoreEnergyPlan.recordIntake(store: store, kcal: 0)
         XCTAssertTrue(zero)
     }

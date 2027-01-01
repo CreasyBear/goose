@@ -111,7 +111,7 @@ final class DietRecompTests: XCTestCase {
         let p = recomp()
         let weighIns = (0..<10).map { (day: "2026-11-\(String(format: "%02d", 10 + $0))", kg: 85.2) }
         guard case .recomp(let r) = DietProgress.resolve(plan: p, goalWeightKg: nil, weighIns: weighIns,
-                                                         bodyFat: [("2026-11-03", 20), ("2026-11-19", 19.2)],
+                                                         bodyFat: [("2026-11-03", 20.2), ("2026-11-05", 19.8), ("2026-11-17", 19.4), ("2026-11-19", 19)],
                                                          strengthChangePercent: 4)
         else { return XCTFail("expected recomposition") }
         XCTAssertTrue(r.weightSteady)
@@ -119,11 +119,17 @@ final class DietRecompTests: XCTestCase {
         XCTAssertNil(r.waistChangeCm)
         XCTAssertTrue(r.working)
         guard case .recomp(let tape) = DietProgress.resolve(plan: p, goalWeightKg: nil, weighIns: weighIns,
-                                                            waist: [("2026-10-20", 95), ("2026-11-04", 94), ("2026-11-19", 92.5)],
+                                                            waist: [("2026-10-20", 95), ("2026-11-04", 94), ("2026-11-06", 94), ("2026-11-17", 92.5), ("2026-11-19", 92.5)],
                                                             strengthChangePercent: -2)
         else { return XCTFail("expected recomposition") }
         XCTAssertEqual(try XCTUnwrap(tape.waistChangeCm), -1.5, accuracy: 1e-9, "only readings since the start")
         XCTAssertFalse(tape.working, "strength going down")
+        // Three readings since the start are one short, and one weigh-in is no trend.
+        guard case .recomp(let few) = DietProgress.resolve(plan: p, goalWeightKg: nil, weighIns: weighIns,
+                                                           waist: [("2026-11-04", 94), ("2026-11-06", 94), ("2026-11-19", 92.5)])
+        else { return XCTFail("expected recomposition") }
+        XCTAssertNil(few.waistChangeCm)
+        XCTAssertNil(DietProgress.resolve(plan: p, goalWeightKg: nil, weighIns: Array(weighIns.prefix(1))))
     }
 
     func testOlderPlansStillDecode() throws {
@@ -175,6 +181,9 @@ final class DietProgramTests: XCTestCase {
         let reached = DietProgram.goalReachedDay(plan: plan, goalWeightKg: 92, weighIns: weights)
         XCTAssertNotNil(reached)
         XCTAssertGreaterThanOrEqual(reached!, "2026-10-21", "the trend lags the raw readings")
+        let light = [(day: "2026-10-02", kg: 93.0), (day: "2026-10-03", kg: 93.0)]
+        XCTAssertNil(DietProgram.goalReachedDay(plan: plan, goalWeightKg: 92, weighIns: Array(light.prefix(1))), "one weigh-in")
+        XCTAssertEqual(DietProgram.goalReachedDay(plan: plan, goalWeightKg: 92, weighIns: light), "2026-10-03")
         XCTAssertEqual(DietProgram.phase(on: reached!, plan: plan, goalReachedDay: reached), .transition)
         XCTAssertEqual(DietProgram.phase(on: "2026-12-01", plan: plan, goalReachedDay: reached), .holding)
         let half = DietTargets.resolve(plan, person: person, burnKcal: 2_600, phase: .transition)
@@ -235,7 +244,7 @@ final class DietAdviceTests: XCTestCase {
     func testEachRuleFires() {
         XCTAssertEqual(DietAdvice.suggestions(inputs(protein: 110)).map(\.kind), [.proteinLow])
         XCTAssertEqual(DietAdvice.suggestions(inputs(weighIns: 1)).map(\.kind), [.weighMore])
-        XCTAssertEqual(DietAdvice.suggestions(inputs(logged: 3)).map(\.kind), [.logMore])
+        XCTAssertEqual(DietAdvice.suggestions(inputs(protein: 110, logged: 3)).map(\.kind), [.logMore], "three days have no mean")
         XCTAssertEqual(DietAdvice.suggestions(inputs(trend: 0)).map(\.kind), [.lossStalled])
         XCTAssertEqual(DietAdvice.suggestions(inputs(.gain, strength: 0.2, trend: 0.2)).map(\.kind), [.strengthStalled])
     }
@@ -247,7 +256,7 @@ final class DietAdviceTests: XCTestCase {
     }
 
     func testAtMostThreeAndDismissedStayAway() {
-        let all = inputs(protein: 100, weighIns: 0, logged: 3, trend: 0, logged21: 15)
+        let all = inputs(protein: 100, weighIns: 0, logged: 4, trend: 0, logged21: 15)
         XCTAssertEqual(DietAdvice.suggestions(all).count, 3)
         XCTAssertFalse(DietAdvice.suggestions(all, dismissed: [.weighMore]).contains { $0.kind == .weighMore })
     }

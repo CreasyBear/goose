@@ -13,9 +13,9 @@ import Foundation
 // the session was, and — for steady endurance and low-load activities — when the session itself
 // was substantial. A mountain hike and a walk to the bakery share a sport; they do not share a
 // duration or a heart rate, which is why steady sports are judged on the session rather than the name.
-public enum SessionRatingPolicy {
+package enum SessionRatingPolicy {
 
-    public enum Family: String, CaseIterable, Sendable {
+    package enum Family: String, CaseIterable, Sendable {
         /// Heart rate understates the load: lifting, bodyweight, circuits, climbing.
         case resistance
         /// Stop-and-go ball, racket and team sports: an average heart rate hides the sprints.
@@ -32,7 +32,7 @@ public enum SessionRatingPolicy {
         case unknown
 
         /// Families whose load heart rate cannot speak for, so a session is always worth rating.
-        public var alwaysWorthRating: Bool {
+        package var alwaysWorthRating: Bool {
             switch self {
             case .resistance, .intermittent, .combat, .swimming, .unknown: return true
             case .steadyEndurance, .lowLoad: return false
@@ -42,10 +42,10 @@ public enum SessionRatingPolicy {
 
     /// A steady or low-load session this long is worth rating whatever its heart rate: duration is
     /// where a hike, a long ride or an afternoon of skiing gets hard.
-    public static let substantialMinutes = 45.0
+    static let substantialMinutes = 45.0
     /// Or this share of the heart-rate reserve on average: the lower edge of moderate intensity
     /// (ACSM, 40–59 % HRR), so a hard 30-minute run is asked about and an easy stroll is not.
-    public static let substantialReserve = 0.5
+    static let substantialReserve = 0.5
 
     /// Ordered, most specific first: a key is tested only if every family above it missed, so
     /// "Water polo" is a team sport rather than a swim, "Stair climber" is endurance rather than
@@ -77,7 +77,7 @@ public enum SessionRatingPolicy {
     ]
 
     /// The family a sport label belongs to.
-    public static func family(forSport sport: String) -> Family {
+    package static func family(forSport sport: String) -> Family {
         let key = sport.lowercased().filter { $0.isLetter }
         guard !key.isEmpty else { return .unknown }
         for (family, keys) in table where keys.contains(where: key.contains) {
@@ -90,15 +90,15 @@ public enum SessionRatingPolicy {
     ///
     /// A steady or low-load session qualifies when it was long (`substantialMinutes`), when its
     /// average heart rate reached `substantialReserve` of the reserve, or when there is no heart rate
-    /// to judge it by — nothing else then describes its load. `restingHR` / `maxHR` default to 60 and
-    /// the age-free 190 when unknown; they only decide the intensity half of the test.
-    public static func isWorthRating(sport: String, durationSeconds: Double, averageHR: Double?,
+    /// to judge it by — nothing else then describes its load. That includes a wearer without a maximum
+    /// or a resting heart rate, whose average cannot be placed on a reserve.
+    package static func isWorthRating(sport: String, durationSeconds: Double, averageHR: Double?,
                                      restingHR: Double?, maxHR: Double?) -> Bool {
         if family(forSport: sport).alwaysWorthRating { return true }
         if durationSeconds.isFinite, durationSeconds >= substantialMinutes * 60 { return true }
-        guard let averageHR, averageHR.isFinite, averageHR > 0 else { return true }
-        let resting = min(100, max(35, restingHR ?? 60))
-        let maximum = max(resting + 20, maxHR ?? 190)
+        guard let averageHR, averageHR.isFinite, averageHR > 0, let maxHR, let restingHR else { return true }
+        let resting = min(100, max(35, restingHR))
+        let maximum = max(resting + 20, maxHR)
         return (averageHR - resting) / (maximum - resting) >= substantialReserve
     }
 }

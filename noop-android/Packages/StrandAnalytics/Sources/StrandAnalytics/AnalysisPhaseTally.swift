@@ -11,7 +11,7 @@ import Foundation
 /// This is the same idea at the other end of the pass: stamp each phase as it completes and print them in
 /// order, so the dominant phase names itself instead of being inferred from what the day-loop line does not
 /// account for.
-public enum AnalysisPhaseTally {
+package enum AnalysisPhaseTally {
     /// Render ordered `(name, seconds)` phases as one line, each in milliseconds.
     ///
     /// Phases print in the order given, which is execution order — reading the line top to bottom is reading
@@ -25,7 +25,7 @@ public enum AnalysisPhaseTally {
     /// helper. A line that said `postLoop` while timing part of the post-loop would misreport its own
     /// total, which is the one thing a cost line must not do. Byte-identical to the Kotlin
     /// `AnalysisPhaseTally.logLine`.
-    public static func logLine(scope: String, _ phases: [(name: String, seconds: Double)]) -> String {
+    package static func logLine(scope: String, _ phases: [(name: String, seconds: Double)]) -> String {
         let parts = phases.map { "\($0.name)=\(millis($0.seconds))ms" }
         let total = phases.reduce(0.0) { $0 + $1.seconds }
         return "analyzeRecent \(scope) total=\(millis(total))ms "

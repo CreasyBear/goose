@@ -22,26 +22,26 @@ import Foundation
 
 /// A non-diagnostic marker definition: how to label and format one marker the user
 /// chooses from the picker. Carries NO clinical thresholds.
-public struct MarkerDefinition: Sendable, Equatable, Codable {
+package struct MarkerDefinition: Sendable, Equatable, Codable {
     /// Stable key stored on every `LabMarker` (e.g. `"ldl"`, `"bp_systolic"`).
-    public let key: String
+    let key: String
     /// Human display name (e.g. `"LDL cholesterol"`).
-    public let displayName: String
+    package let displayName: String
     /// Organisational category for grouping in the Lab Book.
-    public let category: LabMarkerCategory
+    package let category: LabMarkerCategory
     /// Canonical unit prefilled in the editor (e.g. `"mmol/L"`, `"mmHg"`).
-    public let canonicalUnit: String
+    package let canonicalUnit: String
     /// How many decimal places to show for this marker's values.
-    public let decimals: Int
+    let decimals: Int
     /// Neutral placeholder prompting the user to copy the range from their own
     /// report. NOT a shipped reference range (see file header). `nil` where a range
     /// makes no sense (e.g. body measurements, notes).
-    public let referenceTextHint: String?
+    let referenceTextHint: String?
     /// Direction hint — ALWAYS `nil` (NOOP makes no value judgement). Present only as
     /// a deliberate, documented placeholder so no caller infers a default of `true`.
-    public let higherIsBetter: Bool?
+    let higherIsBetter: Bool?
 
-    public init(
+    init(
         key: String,
         displayName: String,
         category: LabMarkerCategory,
@@ -62,7 +62,7 @@ public struct MarkerDefinition: Sendable, Equatable, Codable {
 
 /// The built-in, non-diagnostic marker dictionary. Extensible at runtime via custom
 /// markers — see `custom(key:displayName:unit:)`.
-public enum MarkerCatalog {
+package enum MarkerCatalog {
 
     /// A neutral hint shown in the range field — the user copies their own report's
     /// range here; NOOP ships none.
@@ -70,7 +70,7 @@ public enum MarkerCatalog {
 
     /// ~30 common markers across the categories. Order is the suggested picker order.
     /// Reference hints are neutral prompts only; `higherIsBetter` is `nil` everywhere.
-    public static let builtIn: [MarkerDefinition] = [
+    static let builtIn: [MarkerDefinition] = [
         // Lipids (blood panel)
         .init(key: "total_cholesterol", displayName: "Total cholesterol", category: .bloodPanel, canonicalUnit: "mmol/L", decimals: 2, referenceTextHint: fromReport),
         .init(key: "ldl", displayName: "LDL cholesterol", category: .bloodPanel, canonicalUnit: "mmol/L", decimals: 2, referenceTextHint: fromReport),
@@ -137,7 +137,7 @@ public enum MarkerCatalog {
     /// The circumference sites, in head-to-toe order — the order the capture sheet and the Body page
     /// list them in. Kept here rather than in the view so both surfaces cannot drift apart, and so a
     /// site added to the catalog appears everywhere at once.
-    public static let circumferenceKeys = [
+    package static let circumferenceKeys = [
         "neck", "shoulders", "chest", "waist", "abdomen", "hips",
         "biceps_l", "biceps_r", "forearm_l", "forearm_r",
         "thigh_l", "thigh_r", "calf_l", "calf_r",
@@ -151,14 +151,14 @@ public enum MarkerCatalog {
     }()
 
     /// The built-in definition for `key`, or `nil` if it's a custom marker.
-    public static func definition(for key: String) -> MarkerDefinition? {
+    package static func definition(for key: String) -> MarkerDefinition? {
         byKey[key]
     }
 
     /// Build a definition for a user-added custom marker. Categorised as `.other`
     /// with no reference hint and no direction judgement — the store is never gated
     /// by the built-in dictionary.
-    public static func custom(key: String, displayName: String, unit: String, decimals: Int = 1) -> MarkerDefinition {
+    static func custom(key: String, displayName: String, unit: String, decimals: Int = 1) -> MarkerDefinition {
         MarkerDefinition(
             key: key,
             displayName: displayName,

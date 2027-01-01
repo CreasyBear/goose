@@ -1,70 +1,58 @@
 package com.noop.ui.trends
 
-import com.noop.core.CoreRead
-import com.noop.core.CoreReaderState
-import com.noop.core.CoreSleepProvenance
-import com.noop.core.CoreStress
+import com.noop.domain.ChartBand
+import com.noop.domain.ChartPoint
+import com.noop.domain.GooseChartMath
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseSessionClocks
+import com.noop.corebridge.MetricHistoryAdapter
+import com.noop.domain.YAxisDomain
+
+import com.noop.core.runCatchingCancellable
+import com.noop.data.TrendsAndPhysiologyStore
+import com.noop.data.CoreReadNight
+import com.noop.data.CoreReadPoint
 import com.noop.data.DailyMetric
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.goose.ChartBand
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.GooseLogic
 import com.noop.ui.GooseTelemetryMath
-import com.noop.ui.goose.YAxisDomain
-import com.noop.ui.designsystem.chartNiceTicks
-import com.noop.ui.designsystem.chartYDomain
-import com.noop.ui.trends.GooseMetricSeriesLoader.DailyCacheKey
-import com.noop.ui.trends.GooseMetricSeriesLoader.perDayMissCache
-import com.noop.ui.trends.GooseMetricSeriesLoader.perDayValueCache
-import com.noop.ui.trends.GooseMetricSeriesLoader.stressCacheKey
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-internal fun loadRawPoints(
+internal suspend fun loadRawPoints(
     metric: GooseMetricKey,
     range: GooseChartRange,
     anchorDate: LocalDate,
     fromIso: String,
     toIso: String,
     recentDays: List<DailyMetric>,
-    revision: Long,
     zone: ZoneId,
     personalStressBaseline: Boolean,
-): List<CoreRead.Point> {
+): List<CoreReadPoint> {
     val coreMetric = metric.coreReadMetric
     if (coreMetric != null) {
-        val raw = CoreRead.series(coreMetric, fromIso, toIso)
-        return if (metric == GooseMetricKey.Strain) {
-            raw.mapNotNull { pt ->
-                GooseLogic.effortToWhoopStrain(pt.value)?.let { CoreRead.Point(pt.day, it) }
-            }
-        } else {
-            raw
-        }
+        return TrendsAndPhysiologyStore.measurementSeries(coreMetric, fromIso, toIso)
     }
 
     return when (metric) {
         GooseMetricKey.SleepEfficiency -> recentDays.mapNotNull { d ->
             val eff = d.efficiency?.takeIf { it.isFinite() } ?: return@mapNotNull null
             val pct = if (eff <= 1.0) eff * 100.0 else eff
-            CoreRead.Point(d.day, pct.coerceIn(0.0, 100.0))
+            CoreReadPoint(d.day, pct.coerceIn(0.0, 100.0))
         }
         GooseMetricKey.DeepMinutes -> recentDays.mapNotNull { d ->
-            d.deepMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreRead.Point(d.day, it) }
+            d.deepMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreReadPoint(d.day, it) }
         }
         GooseMetricKey.RemMinutes -> recentDays.mapNotNull { d ->
-            d.remMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreRead.Point(d.day, it) }
+            d.remMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreReadPoint(d.day, it) }
         }
         GooseMetricKey.LightMinutes -> recentDays.mapNotNull { d ->
-            d.lightMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreRead.Point(d.day, it) }
+            d.lightMin?.takeIf { it.isFinite() && it >= 0.0 }?.let { CoreReadPoint(d.day, it) }
         }
-        GooseMetricKey.SleepDebt -> emptyList()
         GooseMetricKey.Midsleep -> {
             val fromSec = LocalDate.parse(fromIso).minusDays(1).atStartOfDay(zone).toEpochSecond()
             val toSec = anchorDate.plusDays(1).atStartOfDay(zone).toEpochSecond()
-            val nights = CoreRead.nights(fromSec, toSec)
-            val byDay = LinkedHashMap<LocalDate, CoreRead.Night>()
+            val nights = TrendsAndPhysiologyStore.readNightsDirect(fromSec, toSec)
+            val byDay = LinkedHashMap<LocalDate, CoreReadNight>()
             for (n in nights) {
                 val wakeDay = Instant.ofEpochSecond(n.endTs).atZone(zone).toLocalDate()
                 val existing = byDay[wakeDay]
@@ -78,7 +66,7 @@ internal fun loadRawPoints(
                 var mins = zdt.hour * 60 + zdt.minute
                 // Unwrap pre-midnight midpoints around 00:00 so 23:30 sits adjacent to 00:30.
                 if (mins >= 18 * 60) mins -= 24 * 60
-                CoreRead.Point(day.toString(), mins.toDouble())
+                CoreReadPoint(day.toString(), mins.toDouble())
             }
         }
         GooseMetricKey.Sri -> {
@@ -86,46 +74,19 @@ internal fun loadRawPoints(
             (0 until span).mapNotNull { back ->
                 val d = anchorDate.minusDays((span - 1 - back).toLong())
                 val iso = d.toString()
-                val cacheKey = DailyCacheKey(GooseMetricKey.Sri, iso, revision)
-                val cached = perDayValueCache[cacheKey]
-                val v = when {
-                    cached != null -> cached
-                    perDayMissCache.containsKey(cacheKey) -> null
-                    else -> {
-                        val fetched = runCatching {
-                            CoreSleepProvenance.regularityForDay(iso, windowDays = 7)?.sri
-                        }.getOrNull()?.takeIf { it.isFinite() }
-                        if (fetched != null) perDayValueCache[cacheKey] = fetched
-                        else perDayMissCache[cacheKey] = true
-                        fetched
-                    }
-                }
-                v?.let { CoreRead.Point(iso, it) }
+                val v = TrendsAndPhysiologyStore.readSleepRegularity(iso, windowDays = 7)?.sri
+                    ?.takeIf { it.isFinite() }
+                v?.let { CoreReadPoint(iso, it) }
             }
         }
         GooseMetricKey.Stress -> {
-            val span = minOf(range.days, 30L).toInt()
-            (0 until span).mapNotNull { back ->
-                val d = anchorDate.minusDays((span - 1 - back).toLong())
-                val iso = d.toString()
-                val cacheKey = stressCacheKey(iso, revision, personalStressBaseline)
-                val cached = perDayValueCache[cacheKey]
-                val v = when {
-                    cached != null -> cached
-                    perDayMissCache.containsKey(cacheKey) -> null
-                    else -> {
-                        val fetched = if (CoreReaderState.coreAvailable) {
-                            runCatching {
-                                CoreStress.day(iso, personalBaseline = personalStressBaseline)?.result?.dayMean
-                            }.getOrNull()?.takeIf { it.isFinite() }
-                        } else null
-                        if (fetched != null) perDayValueCache[cacheKey] = fetched
-                        else perDayMissCache[cacheKey] = true
-                        fetched
-                    }
-                }
-                v?.let { CoreRead.Point(iso, it) }
-            }
+            // The same process-admitted stress.day read serves sample and live.
+            // Never memoize a missing day across a source change or an HR write.
+            val today = GooseSessionClocks.current().capture(zone).logicalDay
+            MetricHistoryAdapter.stressSeries(LocalDate.parse(fromIso), LocalDate.parse(toIso), today) { date ->
+                val day = TrendsAndPhysiologyStore.readStressDay(date.toString(), personalStressBaseline)
+                checkNotNull(day) { "Stress read unavailable" }.result.dayMean
+            }.map { CoreReadPoint(it.day.toString(), it.value, isOpen = it.open, source = it.source) }
         }
         else -> emptyList()
     }
@@ -163,8 +124,8 @@ internal fun metricYAxis(
             fallbackDashedBand?.let { add(it.low); add(it.high) }
             perPointBands.forEach { b -> if (b != null) { add(b.first); add(b.second) } }
         }
-        val domain = chartYDomain(allY, metric.domainPolicy())
-        domain to domain?.let { chartNiceTicks(it, maxTicks = 4) }
+        val domain = GooseChartMath.yDomain(allY, metric.domainPolicy())
+        domain to domain?.let { GooseChartMath.niceTicks(it, maxTicks = 4) }
     }
 }
 

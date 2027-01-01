@@ -20,6 +20,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
 import com.noop.ble.ledger.LinkLedgerRedactor
 import com.noop.prefs.NoopPrefs
 import org.junit.Assert.assertEquals
@@ -181,41 +183,48 @@ class CompanionPresenceApiLevelTest {
     fun api34ChooserUsesActivityContextSingleDeviceRequestAndFailureMapsToRefused() {
         val app = app()
         shadowOf(app.packageManager).setSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP, true)
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val activityCdm = activity.getSystemService(CompanionDeviceManager::class.java)!!
-        val shadowActivityCdm = shadowOf(activityCdm)
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val activityCdm = activity.getSystemService(CompanionDeviceManager::class.java)!!
+            val shadowActivityCdm = shadowOf(activityCdm)
 
-        val backend = CompanionBackends.create(app, sdkInt = 34)
-        val logs = mutableListOf<String>()
-        val ctrl = CompanionPresenceController(backend, prefsSwitch(app), {}, logs::add)
+            val backend = CompanionBackends.create(app, sdkInt = 34)
+            val logs = mutableListOf<String>()
+            val ctrl = CompanionPresenceController(backend, prefsSwitch(app), {}, logs::add)
 
-        assertEquals(CompanionEnableStep.NEEDS_CHOOSER, ctrl.requestEnable(strapMac))
-        assertEquals(CompanionStatus.PENDING, ctrl.status.value)
+            assertEquals(CompanionEnableStep.NEEDS_CHOOSER, ctrl.requestEnable(strapMac))
+            assertEquals(CompanionStatus.PENDING, ctrl.status.value)
 
-        var failed = false
-        AndroidCompanionDeviceBackend.requestAssociation(
-            activity = activity,
-            address = strapMac,
-            onPending = { fail("unexpected onPending in failure test") },
-            onFailure = {
-                failed = true
-                ctrl.onChooserFailed(strapMac, token = ctrl.currentPendingToken)
-            },
-        )
+            var failed = false
+            AndroidCompanionDeviceBackend.requestAssociation(
+                activity = activity,
+                address = strapMac,
+                onPending = { fail("unexpected onPending in failure test") },
+                onFailure = {
+                    failed = true
+                    ctrl.onChooserFailed(strapMac, token = ctrl.currentPendingToken)
+                },
+            )
 
-        val request = shadowActivityCdm.lastAssociationRequest
-        assertNotNull("Activity CDM must receive the AssociationRequest", request)
-        assertTrue("AssociationRequest must be single-device", request!!.isSingleDevice)
+            val request = shadowActivityCdm.lastAssociationRequest
+            assertNotNull("Activity CDM must receive the AssociationRequest", request)
+            assertTrue("AssociationRequest must be single-device", request!!.isSingleDevice)
 
-        val callback = shadowActivityCdm.lastAssociationCallback
-        assertNotNull("Activity CDM must receive the association callback", callback)
-        callback!!.onFailure("timeout for $strapMac")
+            val callback = shadowActivityCdm.lastAssociationCallback
+            assertNotNull("Activity CDM must receive the association callback", callback)
+            callback!!.onFailure("timeout for $strapMac")
 
-        assertTrue(failed)
-        assertEquals(CompanionStatus.REFUSED, ctrl.status.value)
-        assertFalse(NoopPrefs.companionPresence(app))
-        assertEquals(listOf(CompanionPresenceController.LOG_CHOOSER_FAILED), logs)
-        assertEquals(emptyList<String>(), LinkLedgerRedactor.findPiiLeaks(logs.joinToString("\n")))
+            assertTrue(failed)
+            assertEquals(CompanionStatus.REFUSED, ctrl.status.value)
+            assertFalse(NoopPrefs.companionPresence(app))
+            assertEquals(listOf(CompanionPresenceController.LOG_CHOOSER_FAILED), logs)
+            assertEquals(emptyList<String>(), LinkLedgerRedactor.findPiiLeaks(logs.joinToString("\n")))
+        } finally {
+            controller.pause().stop().destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test
@@ -224,12 +233,19 @@ class CompanionPresenceApiLevelTest {
         for (sdk in 30..37) dispatchLegacyPresence(sdk) { dispatched += sdk }
         assertEquals((31..35).toList(), dispatched)
 
-        val service = Robolectric.buildService(StrapCompanionService::class.java).create().get()
-        assertFalse(NoopPrefs.companionPresence(app()))
-        @Suppress("DEPRECATION")
-        service.onDeviceAppeared(strapMac)
-        @Suppress("DEPRECATION")
-        service.onDeviceDisappeared(strapMac)
+        val serviceController = Robolectric.buildService(StrapCompanionService::class.java).create()
+        try {
+            val service = serviceController.get()
+            assertFalse(NoopPrefs.companionPresence(app()))
+            @Suppress("DEPRECATION")
+            service.onDeviceAppeared(strapMac)
+            @Suppress("DEPRECATION")
+            service.onDeviceDisappeared(strapMac)
+        } finally {
+            serviceController.destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Implements(className = "android.companion.DevicePresenceEvent", isInAndroidSdk = false)
@@ -277,23 +293,30 @@ class CompanionPresenceApiLevelTest {
         val controller = CompanionPresenceController(backend, prefsSwitch(app), seen::add)
         assertEquals(CompanionEnableStep.OBSERVING, controller.requestEnable(strapMac.lowercase()))
         assertEquals(listOf(3 to true), operations)
-        val service = Robolectric.buildService(StrapCompanionService::class.java).create().get()
-        val noop = Instrumentation.newApplication(com.noop.TestBleApplication::class.java, app) as NoopApplication
-        NoopApplication::class.java.getDeclaredField("companion\$delegate").apply { isAccessible = true }
-            .set(noop, lazyOf(controller))
-        Service::class.java.getDeclaredField("mApplication").apply { isAccessible = true }.set(service, noop)
-        val event = Shadow.newInstanceOf(DevicePresenceEvent::class.java)
-        val record = Shadow.extract<PresenceEvent>(event)
-        for (id in listOf(9, 7, 3)) {
-            record.id = id
+        val serviceController = Robolectric.buildService(StrapCompanionService::class.java).create()
+        try {
+            val service = serviceController.get()
+            val noop = Instrumentation.newApplication(com.noop.TestBleApplication::class.java, app) as NoopApplication
+            NoopApplication::class.java.getDeclaredField("companion\$delegate").apply { isAccessible = true }
+                .set(noop, lazyOf(controller))
+            Service::class.java.getDeclaredField("mApplication").apply { isAccessible = true }.set(service, noop)
+            val event = Shadow.newInstanceOf(DevicePresenceEvent::class.java)
+            val record = Shadow.extract<PresenceEvent>(event)
+            for (id in listOf(9, 7, 3)) {
+                record.id = id
+                service.onDevicePresenceEvent(event)
+            }
+            assertEquals(listOf(strapMac.lowercase()), seen.map { it.lowercase() })
+            controller.disable()
+            assertEquals(listOf(3 to true, 3 to false, 9 to false), operations)
+            assertTrue(cdm.myAssociations.isEmpty())
             service.onDevicePresenceEvent(event)
+            assertEquals(1, seen.size)
+        } finally {
+            serviceController.destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
         }
-        assertEquals(listOf(strapMac.lowercase()), seen.map { it.lowercase() })
-        controller.disable()
-        assertEquals(listOf(3 to true, 3 to false, 9 to false), operations)
-        assertTrue(cdm.myAssociations.isEmpty())
-        service.onDevicePresenceEvent(event)
-        assertEquals(1, seen.size)
     }
 
     @Implements(ActivityManager::class)
@@ -337,15 +360,22 @@ class CompanionPresenceApiLevelTest {
     @Test
     fun malformedAddressInChooserFailsGracefullyWithoutThrowing() {
         shadowOf(app().packageManager).setSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP, true)
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        var failed = false
-        AndroidCompanionDeviceBackend.requestAssociation(
-            activity = activity,
-            address = "not-a-valid-mac",
-            onPending = { fail("malformed MAC must not invoke onPending") },
-            onFailure = { failed = true },
-        )
-        assertTrue("malformed MAC must invoke onFailure cleanly", failed)
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            var failed = false
+            AndroidCompanionDeviceBackend.requestAssociation(
+                activity = activity,
+                address = "not-a-valid-mac",
+                onPending = { fail("malformed MAC must not invoke onPending") },
+                onFailure = { failed = true },
+            )
+            assertTrue("malformed MAC must invoke onFailure cleanly", failed)
+        } finally {
+            controller.pause().stop().destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test @Config(shadows = [PresenceEvent::class, PresenceRequest::class, PresenceBuilder::class])

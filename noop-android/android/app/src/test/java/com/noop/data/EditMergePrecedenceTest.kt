@@ -1,7 +1,6 @@
 package com.noop.data
 
-import com.noop.analytics.AnalyticsEngine
-import com.noop.analytics.RestScorer
+import com.noop.analytics.DayTimeCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -92,7 +91,7 @@ class EditMergePrecedenceTest {
 
         val days = WhoopRepository.userEditedDays(listOf(edited, plain))
         val offsetSec = (TimeZone.getDefault().getOffset(endTs * 1000) / 1000).toLong()
-        assertEquals(setOf(AnalyticsEngine.dayString(endTs, offsetSec)), days)
+        assertEquals(setOf(DayTimeCodec.dayString(endTs, offsetSec)), days)
     }
 
     // MARK: - v18 per-epoch JSON codecs (byte-equivalent with Swift JSONEncoder/JSONDecoder)
@@ -131,10 +130,13 @@ class EditMergePrecedenceTest {
     @Test
     fun sleepPerformance_dailyColumn_derivesRestFromTotals() {
         val d = full("2026-06-12", 480.0, 90.0, 110.0, 280.0, 0.92, 80.0, 9.0, "my-whoop-noop")
-        // Matches IntelligenceEngine's persisted sleep_performance projection (same single source of truth).
-        val expected = RestScorer.restFromDaily(d, com.noop.analytics.RestTraitLookup.EMPTY)
-        assertNotNull(expected)
-        assertEquals(expected!!, WhoopRepository.dailyColumn("sleep_performance", d, com.noop.analytics.RestTraitLookup.EMPTY)!!, 0.0)
+        val traits = com.noop.analytics.RestTraitLookup(mapOf(d.day to 500.0), emptyMap())
+        val rest = WhoopRepository.dailyColumn("sleep_performance", d, traits) { night, usedTraits ->
+            assertEquals(d, night)
+            assertEquals(500.0 / 60.0, usedTraits.needHoursFor(night.day), 0.0)
+            88.07
+        }
+        assertEquals(88.07, rest!!, 0.0)
     }
 
     @Test

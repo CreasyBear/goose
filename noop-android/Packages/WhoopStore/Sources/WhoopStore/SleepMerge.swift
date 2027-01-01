@@ -1,7 +1,7 @@
 import Foundation
 
 /// Merge imported and on-device-computed sleep sessions for display and export.
-public enum SleepMerge {
+package enum SleepMerge {
     /// Merge imported + computed sleep, preserving EVERY session.
     ///
     /// A day with two sessions (e.g. a main night and an afternoon nap, or two nights ending the same
@@ -35,7 +35,7 @@ public enum SleepMerge {
     ///
     /// - Parameter endDay: maps a session to its canonical LOCAL end-day key (callers inject their
     ///   timezone-aware keyer so this stays pure and testable).
-    public static func merge(imported: [CachedSleepSession],
+    package static func merge(imported: [CachedSleepSession],
                              computed: [CachedSleepSession],
                              endDay: (CachedSleepSession) -> String) -> [CachedSleepSession] {
         var importedByDay: [String: [CachedSleepSession]] = [:]

@@ -1,14 +1,14 @@
 package com.noop.ui.strain
 
+import com.noop.domain.EpochWindow
+import com.noop.domain.HrZoneSlice
+import com.noop.domain.TimedDatum
+
 import androidx.compose.foundation.layout.size
-import com.noop.ui.strain.GooseWorkoutHrMath.zoneModelFor
 import com.noop.ui.strain.GooseWorkoutHrMath.zoneBands
 import com.noop.ui.strain.GooseWorkoutHrMath.zoneForBpm
 import com.noop.ui.strain.GooseWorkoutHrMath.effortRefusalTag
 import com.noop.ui.strain.GooseWorkoutHrMath.refusalTag
-import com.noop.ui.goose.EpochWindow
-import com.noop.ui.HrZoneSlice
-import com.noop.ui.goose.TimedDatum
 import com.noop.ui.designsystem.*
 import com.noop.analytics.EffortScore
 import kotlin.math.max
@@ -20,7 +20,8 @@ import com.noop.ui.strain.GooseWorkoutHrMath.SupportedHrInterval
 internal object WorkoutZoneMath {
     fun zonesFromTraceOr(fallback: List<HrZoneSlice>, model: ZoneModel, samples: List<TimedDatum>, window: EpochWindow): List<HrZoneSlice> {
         val hasSamples = samples.any { it.ts in window.startS..window.endS && it.value != null }
-        return if (hasSamples) computeActiveZoneSlicesFromSamples(samples, window, model) else fallback
+        // A trace is placed in zones only where there are some; without them, minutes an import stored stay.
+        return if (hasSamples && model.known) computeActiveZoneSlicesFromSamples(samples, window, model) else fallback
     }
 
     /**
@@ -56,17 +57,18 @@ internal object WorkoutZoneMath {
         zoneMinutes: List<Double>,
         zoneModel: ZoneModel? = null,
     ): List<HrZoneSlice> {
-        val bands = zoneBands(zoneModel ?: ZoneModel(190.0))
+        // The core counted the minutes. Without its zones the rows have their names and no range.
+        val bands = zoneModel?.let { zoneBands(it) }.orEmpty()
         val offset = if (zoneMinutes.size >= 6) 1 else 0
         val clean = DoubleArray(5) { idx ->
             zoneMinutes.getOrNull(idx + offset)?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         }
         val total = clean.sum()
-        return bands.mapIndexed { idx, band ->
+        return GooseWorkoutHrMath.ZONE_NAMES.mapIndexed { idx, name ->
             HrZoneSlice(
-                zone = band.zone,
-                name = band.name,
-                rangeLabel = band.rangeLabel,
+                zone = idx + 1,
+                name = name,
+                rangeLabel = bands.getOrNull(idx)?.rangeLabel.orEmpty(),
                 minutes = clean[idx],
                 fraction = if (total > 0.0) (clean[idx] / total).toFloat().coerceIn(0f, 1f) else 0f,
             )
@@ -83,10 +85,10 @@ internal object WorkoutZoneMath {
         effort: EffortScore.EffortResult?,
         fallbackSamples: List<TimedDatum>,
         activeWindow: EpochWindow,
-        fallbackMaxHr: Int,
-        fallbackRestingHr: Double? = null,
+        /** The core's zones; without them there are none. */
+        pageModel: ZoneModel = ZoneModel(),
     ): ResolvedZoneBreakdown {
-        val model = zoneModelFor(effort, fallbackMaxHr, fallbackRestingHr)
+        val model = pageModel
         if (effort != null) {
             val auth = effort.zoneMinutes
             val refusalTag = effort.refusal?.let(::effortRefusalTag)
@@ -152,16 +154,6 @@ internal object WorkoutZoneMath {
         return secs
     }
 
-    fun computeActiveZoneExposureSeconds(
-        intervals: List<SupportedHrInterval>,
-        activeWindow: EpochWindow,
-        maxHr: Int,
-    ): LongArray = computeActiveZoneExposureSeconds(
-        intervals = intervals,
-        activeWindow = activeWindow,
-        zoneModel = ZoneModel(maxHr = maxHr.coerceIn(130, 220).toDouble()),
-    )
-
     /**
      * Active-window bounded fallback zone slices from point samples (`TimedDatum`) when W5.5
      * `effort.zoneMinutes` is unavailable (`F04`, `C13`).
@@ -186,19 +178,8 @@ internal object WorkoutZoneMath {
                 intervals.add(SupportedHrInterval(cur.ts, next.ts, cur.value!!))
             }
         }
+        if (!zoneModel.known) return emptyList()
         val secs = computeActiveZoneExposureSeconds(intervals, activeWindow, zoneModel)
         return slicesFromAuthoritativeMinutes(secs.map { it / 60.0 }, zoneModel)
     }
-
-    fun computeActiveZoneSlicesFromSamples(
-        samples: List<TimedDatum>,
-        activeWindow: EpochWindow,
-        maxHr: Int,
-        maxJoinGapS: Long = 300L,
-    ): List<HrZoneSlice> = computeActiveZoneSlicesFromSamples(
-        samples = samples,
-        activeWindow = activeWindow,
-        zoneModel = ZoneModel(maxHr = maxHr.coerceIn(130, 220).toDouble()),
-        maxJoinGapS = maxJoinGapS,
-    )
 }

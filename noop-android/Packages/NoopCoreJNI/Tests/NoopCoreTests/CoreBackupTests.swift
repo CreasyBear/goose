@@ -53,15 +53,16 @@ final class CoreBackupTests: XCTestCase {
                      capabilities: [], status: status, addedAt: 1, lastSeenAt: 1)
     }
 
-    /// Backs up a store holding `backupRows`, restores it over one holding `phoneRows` and returns the restored rows.
-    private func restored(backupRows: [PairedDevice], phoneRows: [PairedDevice]) async throws -> [PairedDevice] {
+    /// Backs up a store holding `backupRows`, restores it over one holding `phoneRows` and returns the restored rows. With `isStaged` the
+    /// phone's store stays and the backup goes to a scratch one, as on the iPhone.
+    private func restored(backupRows: [PairedDevice], phoneRows: [PairedDevice], isStaged: Bool = false) async throws -> [PairedDevice] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("core-backup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         func store(_ name: String, rows: [PairedDevice]) async throws -> (WhoopStore, String) {
             let path = dir.appendingPathComponent(name).path
             let store = try await WhoopStore(path: path)
-            let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+            let registry = store.deviceRegistry
             if !rows.contains(where: { $0.id == "my-whoop" }) { try? registry.remove("my-whoop") }
             for row in rows { try registry.add(row) }
             return (store, path)
@@ -71,10 +72,12 @@ final class CoreBackupTests: XCTestCase {
         let exported = await CoreBackup.export(store: source, dbPath: sourcePath, to: backup, scratch: dir.path,
                                                appVersion: "13.0.0", appBuild: "1")
         XCTAssertEqual(exported, .done)
-        let (_, targetPath) = try await store("target.sqlite", rows: phoneRows)
-        XCTAssertEqual(CoreBackup.restore(from: backup, toDatabaseAt: targetPath, scratch: dir.path), .imported)
+        let (_, phonePath) = try await store("target.sqlite", rows: phoneRows)
+        let targetPath = isStaged ? dir.appendingPathComponent("staged.sqlite").path : phonePath
+        XCTAssertEqual(CoreBackup.restore(from: backup, toDatabaseAt: targetPath, scratch: dir.path, phonePath: phonePath), .imported)
         let after = try await WhoopStore(path: targetPath)
-        return try DeviceRegistryStore(dbQueue: after.registryWriter).all()
+        defer { try? after.close() }
+        return try after.deviceRegistry.all()
     }
 
     /// The reported case: a 5.0's backup restored on a phone wearing an MG must keep following the MG.
@@ -95,6 +98,46 @@ final class CoreBackupTests: XCTestCase {
             phoneRows: [whoop("my-whoop", model: "WHOOP MG", address: wornStrap, status: .active)])
         XCTAssertEqual(rows.filter { $0.status == .active }.map(\.id), ["whoop-mg"])
         XCTAssertEqual(rows.first { $0.id == "whoop-old" }?.peripheralId, oldStrap, "the old strap's row stays intact")
+    }
+
+    /// The backup is from a time with another device, and knows nothing of the WHOOP that this phone follows.
+    func testABackupThatIsStagedKeepsTheStrapThisPhoneFollows() async throws {
+        let rows = try await restored(
+            backupRows: [whoop("my-whoop", model: "WHOOP 5.0", address: oldStrap, status: .active)],
+            phoneRows: [whoop("my-whoop", model: "WHOOP MG", address: wornStrap, status: .active)], isStaged: true)
+        XCTAssertEqual(rows.first { $0.status == .active }?.peripheralId, wornStrap)
+    }
+
+    func testABackupWithoutAnActiveWhoopKeepsTheStrapThisPhoneFollows() async throws {
+        let chest = PairedDevice(id: "hr-1", brand: "Polar", model: "H10", peripheralId: "C", sourceKind: .liveBLE,
+                                 capabilities: [.hr], status: .active, addedAt: 1, lastSeenAt: 1)
+        for theirs in [[chest], [chest, whoop("whoop-a", model: "WHOOP 4.0", address: oldStrap, status: .archived)], []] {
+            let rows = try await restored(backupRows: theirs, phoneRows: [whoop("whoop-mg", model: "WHOOP MG", address: wornStrap, status: .active)])
+            XCTAssertEqual(rows.filter { $0.status == .active }.map(\.id), ["whoop-mg"])
+            XCTAssertEqual(rows.first { $0.id == "whoop-mg" }?.peripheralId, wornStrap)
+            for row in theirs { XCTAssertEqual(rows.first { $0.id == row.id }?.peripheralId, row.peripheralId) }
+        }
+    }
+
+    /// What the app puts in place after the swap is written down before it, so a phone without room for it changes nothing.
+    func testARestoreThatCannotKeepTheSettingsChangesNothing() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("core-backup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sourcePath = dir.appendingPathComponent("source.sqlite").path, targetPath = dir.appendingPathComponent("target.sqlite").path
+        let source = try await WhoopStore(path: sourcePath)
+        let backup = dir.appendingPathComponent("noop.noopbak").path
+        let exported = await CoreBackup.export(store: source, dbPath: sourcePath, to: backup, scratch: dir.path, appVersion: "1", appBuild: "1",
+                                               hostSettings: Data(#"{"profile.age":34}"#.utf8))
+        XCTAssertEqual(exported, .done)
+        try Data("what was there".utf8).write(to: URL(fileURLWithPath: targetPath))
+        // Nothing can be written over a folder that is not empty.
+        let settings = CoreBackup.restoredSettingsURL(scratch: dir.path)
+        try FileManager.default.createDirectory(at: settings.appendingPathComponent("full"), withIntermediateDirectories: true)
+        guard case .failed = CoreBackup.restore(from: backup, toDatabaseAt: targetPath, scratch: dir.path) else {
+            return XCTFail("the settings are nowhere, and the restore says it is done")
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: targetPath)), Data("what was there".utf8))
     }
 
     func testAPhoneFollowingNoStrapLetsALoneRestoredWhoopAdoptTheNextOne() async throws {

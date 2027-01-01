@@ -27,5 +27,15 @@ object DoseNight {
         wakeDate(takenAtEpochSec, zone).minusDays(1)
 }
 
+/** The day a dose is of: 04:00 to 04:00 on the dose's own clock (Swift `DoseDueSlots.logicalDay` and `logicalDayWindow`). */
+object DoseDay {
+    private const val ROLLOVER_HOUR = 4
+
+    fun of(takenAtEpochSec: Long, zone: ZoneId): LocalDate =
+        Instant.ofEpochSecond(takenAtEpochSec).atZone(zone).toLocalDateTime().minusHours(ROLLOVER_HOUR.toLong()).toLocalDate()
+
+    fun startSec(day: LocalDate, zone: ZoneId): Long = day.atTime(ROLLOVER_HOUR, 0).atZone(zone).toEpochSecond()
+}
+
 /** Where the "sleep onset" instant on a dose's night came from. Only [MEASURED] is a measured onset. */
 enum class DoseNightOnsetSource { MEASURED, LOGGED_BEDTIME, PLANNED }

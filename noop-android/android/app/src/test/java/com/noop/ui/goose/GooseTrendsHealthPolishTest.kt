@@ -1,7 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.ui.designsystem.GooseDarkTokens
 
-import com.noop.ui.recovery.VitalRangeMath
+
+import com.noop.ui.recovery.TestVitalBandsOracle
+import com.noop.ui.recovery.VitalBandsBridge
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.analytics.Baselines
 import com.noop.analytics.VitalBands
@@ -9,7 +12,6 @@ import com.noop.ui.Vital
 import com.noop.ui.VitalDirection
 import com.noop.ui.VitalMetricKind
 import com.noop.ui.classifyVitalDirection
-import com.noop.ui.trends.formatTrendsWindowCaption
 import com.noop.ui.trends.resolveHealthMonitorVitalDisplay
 import com.noop.vitals.Spo2HonestyGuard
 import org.junit.Assert.assertEquals
@@ -25,8 +27,7 @@ import java.time.LocalDate
  * - Personal-range bullet track geometry (personal mean ± 2σ vs population warmup, bimodal skin temp).
  * - Alignment between HealthVitalsLogic / VitalBands population ranges and GooseVitalRangeMath (RHR 42 bpm).
  * - Strict 5-state SpO2 honesty guard across bullet, displayed value text, delta, AND accessibility text.
- * - 900d/1Y bucket whisker + IQR + median envelope computation (linear multi-bucket + null median when < 2 samples).
- * - Active inspection column wash bounds & Trends explorer window caption formatting.
+ * (The bucket whisker envelope and the active column wash were the scrubbable chart's own geometry; they went with it.)
  */
 class GooseTrendsHealthPolishTest {
 
@@ -36,7 +37,7 @@ class GooseTrendsHealthPolishTest {
 
         // Warmup (< 14 prior nights): falls back to canonical HealthVitalsLogic population band (40..60 bpm)
         val warmHistory = (0 until 8).map { i -> start.plusDays(i.toLong()) to (54.0 + (i % 3)) }
-        val warmBullet = VitalRangeMath.evaluateBulletForDay(
+        val warmBullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = warmHistory,
             targetDay = start.plusDays(8),
@@ -54,7 +55,7 @@ class GooseTrendsHealthPolishTest {
 
         // Trusted (>= 14 prior nights): personal mean ± 2σ band and out-of-range dot placement
         val trustedHistory = (0 until 20).map { i -> start.plusDays(i.toLong()) to (52.0 + (i % 3)) }
-        val outlierBullet = VitalRangeMath.evaluateBulletForDay(
+        val outlierBullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             targetDay = start.plusDays(20),
@@ -70,7 +71,7 @@ class GooseTrendsHealthPolishTest {
         )
 
         // Missing value keeps band geometry intact but strictly omits dot
-        val missingBullet = VitalRangeMath.evaluateBulletForDay(
+        val missingBullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             targetDay = start.plusDays(20),
@@ -94,7 +95,7 @@ class GooseTrendsHealthPolishTest {
             populationRange = 40.0..60.0,
             cfg = Baselines.restingHRCfg,
         )
-        val bullet = VitalRangeMath.evaluateBulletForDay(
+        val bullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = priorHistory,
             targetDay = day,
@@ -148,9 +149,9 @@ class GooseTrendsHealthPolishTest {
         )
         for ((state, caption) in allowedCases) {
             val v = makeSpo2Vital(value = 98.0, isEstimate = false, direction = VitalDirection.IN_RANGE)
-            val allow = VitalRangeMath.allowSpo2Plot(v.isEstimate, v.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalBandsBridge.allowSpo2Plot(v.isEstimate, v.direction == VitalDirection.NO_DATA, state)
             assertTrue("Expected $state to allow plotting", allow)
-            val bullet = VitalRangeMath.evaluateBulletForDay(
+            val bullet = TestVitalBandsOracle.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -176,9 +177,9 @@ class GooseTrendsHealthPolishTest {
         )
         for ((state, caption) in suppressedCases) {
             val leakyVital = makeSpo2Vital(value = 97.0, isEstimate = false, direction = VitalDirection.IN_RANGE)
-            val allow = VitalRangeMath.allowSpo2Plot(leakyVital.isEstimate, leakyVital.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalBandsBridge.allowSpo2Plot(leakyVital.isEstimate, leakyVital.direction == VitalDirection.NO_DATA, state)
             assertFalse("SpO2 state $state must never permit plotting", allow)
-            val bullet = VitalRangeMath.evaluateBulletForDay(
+            val bullet = TestVitalBandsOracle.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -200,9 +201,9 @@ class GooseTrendsHealthPolishTest {
         // Unverified candidate estimate (spo2Toggle ON, isEstimate = true) MUST NEVER leak % into bullet, valueText, delta, or a11y
         val estimateVital = makeSpo2Vital(value = 96.0, isEstimate = true, direction = VitalDirection.NO_DATA)
         for (state in Spo2HonestyGuard.Spo2NightState.entries) {
-            val allow = VitalRangeMath.allowSpo2Plot(estimateVital.isEstimate, estimateVital.direction == VitalDirection.NO_DATA, state)
+            val allow = VitalBandsBridge.allowSpo2Plot(estimateVital.isEstimate, estimateVital.direction == VitalDirection.NO_DATA, state)
             assertFalse("Candidate estimate must never plot in state $state", allow)
-            val bullet = VitalRangeMath.evaluateBulletForDay(
+            val bullet = TestVitalBandsOracle.evaluateBulletForDay(
                 metric = GooseMetricKey.SpO2,
                 allSortedHistory = emptyList(),
                 targetDay = day,
@@ -222,7 +223,7 @@ class GooseTrendsHealthPolishTest {
     @Test
     fun skinTempBulletHandlesAbsoluteAndDeviationScalesAlignedWithHealthVitalsLogic() {
         val day = LocalDate.of(2026, 11, 24)
-        val absBullet = VitalRangeMath.evaluateBulletForDay(
+        val absBullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.SkinTemp,
             allSortedHistory = emptyList(),
             targetDay = day,
@@ -235,7 +236,7 @@ class GooseTrendsHealthPolishTest {
         assertNotNull(absBullet.valueFraction)
         assertFalse(absBullet.isOutOfRange)
 
-        val devBullet = VitalRangeMath.evaluateBulletForDay(
+        val devBullet = TestVitalBandsOracle.evaluateBulletForDay(
             metric = GooseMetricKey.SkinTemp,
             allSortedHistory = emptyList(),
             targetDay = day,
@@ -247,116 +248,5 @@ class GooseTrendsHealthPolishTest {
         assertEquals(0.6, devBullet.upperEdge, 1e-6)
         assertNotNull(devBullet.valueFraction)
         assertFalse(devBullet.isOutOfRange)
-    }
-
-    @Test
-    fun bucketWhiskerEnvelopeComputesRealIqrAndLeavesMedianNullWithoutDailySamples() {
-        val start = LocalDate.of(2026, 10, 1)
-        val end = LocalDate.of(2026, 10, 7)
-        val window = DayWindow(start, end.plusDays(1))
-        val values = listOf(40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0)
-        val daily = PreparedDailySeries.prepare(
-            window = window,
-            records = values.mapIndexed { i, v -> DailyCell(start.plusDays(i.toLong()), ValueState.Measured(v)) },
-            domainPolicy = DomainPolicy(minPadding = 2.0),
-        )
-        val bucketPt = ChartPoint(
-            xKey = "Oct 1",
-            xFraction = 0.5,
-            day = start,
-            endDay = end,
-            value = 70.0,
-            min = 40.0,
-            max = 100.0,
-            observedDays = 7,
-            expectedDays = 7,
-        )
-        val env = computeBucketWhiskerEnvelope(bucketPt, daily)
-        assertNotNull(env)
-        assertEquals(40.0, env!!.min, 1e-6)
-        assertEquals(55.0, env.q1!!, 1e-6)
-        assertEquals(70.0, env.median!!, 1e-6)
-        assertEquals(85.0, env.q3!!, 1e-6)
-        assertEquals(100.0, env.max, 1e-6)
-        assertEquals(7, env.sampleCount)
-
-        // Single-pass batch computation matches single-bucket computation across multiple buckets
-        val batch = computeAllBucketWhiskerEnvelopes(listOf(bucketPt), daily, isBucketedAggregate = true)
-        assertEquals(1, batch.size)
-        assertEquals(env, batch.single())
-
-        // Sparse 3-day bucket omits Q1/Q3 rather than fabricating quartiles, while keeping true median/min/max
-        val sparseDaily = PreparedDailySeries.prepare(
-            window = window,
-            records = listOf(
-                DailyCell(start, ValueState.Measured(50.0)),
-                DailyCell(start.plusDays(2), ValueState.Measured(62.0)),
-                DailyCell(start.plusDays(5), ValueState.Measured(90.0)),
-            ),
-            domainPolicy = DomainPolicy(minPadding = 2.0),
-        )
-        val sparseEnv = computeBucketWhiskerEnvelope(bucketPt.copy(min = 50.0, max = 90.0, observedDays = 3), sparseDaily)
-        assertNotNull(sparseEnv)
-        assertNull(sparseEnv!!.q1)
-        assertNull(sparseEnv.q3)
-        assertEquals(62.0, sparseEnv.median!!, 1e-6)
-        assertEquals(50.0, sparseEnv.min, 1e-6)
-        assertEquals(90.0, sparseEnv.max, 1e-6)
-
-        // L1: When canonicalDaily is absent OR has < 2 samples in bucket, median MUST be null (never fabricated from mean!)
-        val noDailyEnv = computeBucketWhiskerEnvelope(bucketPt, canonicalDaily = null)
-        assertNotNull(noDailyEnv)
-        assertNull("Median must be null when canonicalDaily is absent", noDailyEnv!!.median)
-        assertNull(noDailyEnv.q1)
-        assertNull(noDailyEnv.q3)
-        assertEquals(40.0, noDailyEnv.min, 1e-6)
-        assertEquals(100.0, noDailyEnv.max, 1e-6)
-
-        val singleSampleDaily = PreparedDailySeries.prepare(
-            window = window,
-            records = listOf(DailyCell(start, ValueState.Measured(65.0))),
-            domainPolicy = DomainPolicy(minPadding = 2.0),
-        )
-        val oneSampleEnv = computeBucketWhiskerEnvelope(bucketPt, canonicalDaily = singleSampleDaily)
-        assertNotNull(oneSampleEnv)
-        assertNull("Median must be null when < 2 daily samples are available", oneSampleEnv!!.median)
-        assertNull(oneSampleEnv.q1)
-        assertNull(oneSampleEnv.q3)
-    }
-
-    @Test
-    fun activeSlotBoundsClampWithinPlotAndTrendsWindowCaptionFormatsZoomAnd900d() {
-        val anchor = LocalDate.of(2026, 11, 24)
-        val w900 = DayWindow(anchor.minusDays(899), anchor.plusDays(1))
-        assertEquals("900D WINDOW", formatTrendsWindowCaption(GooseChartRange.ALL, anchor, w900, isZoomed = false))
-
-        val w7 = DayWindow(LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25))
-        assertEquals("NOV 18 – NOV 24", formatTrendsWindowCaption(GooseChartRange.D7, anchor, w7, isZoomed = true))
-        assertNull(formatTrendsWindowCaption(GooseChartRange.D7, anchor, w7, isZoomed = false))
-
-        val crossYear = DayWindow(LocalDate.of(2025, 11, 25), LocalDate.of(2026, 11, 25))
-        assertEquals("NOV '25 – NOV '26", formatTrendsWindowCaption(GooseChartRange.Y1, anchor, crossYear, isZoomed = true))
-
-        val pt = ChartPoint(
-            xKey = "Nov 18",
-            xFraction = 0.01,
-            day = LocalDate.of(2026, 11, 18),
-            value = 72.0,
-            startFraction = 0.0,
-            endFraction = 0.01,
-        )
-        val dummySeries = GooseChartSeries(
-            datasetKey = DatasetKey("core", "charge", "7d", "UTC", 1L),
-            kicker = "CHARGE",
-            title = "Recovery",
-            unit = "%",
-            markStyle = ChartMarkStyle.BAR,
-            colorRole = GooseChartColorRole.RECOVERY,
-            points = listOf(pt),
-        )
-        val bounds = computeActiveSlotBoundsPx(pt, null, dummySeries, plotW = 300f, minWidthPx = 18f)
-        assertNotNull(bounds)
-        assertEquals(0f, bounds!!.first, 1e-3f)
-        assertEquals(18f, bounds.second, 1e-3f)
     }
 }

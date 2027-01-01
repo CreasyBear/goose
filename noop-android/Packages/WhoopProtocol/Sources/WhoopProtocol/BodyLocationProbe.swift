@@ -16,12 +16,12 @@ import Foundation
 /// Protocol facts — the 0x54 command number, the 4-byte `revision/location/confidence/status` response
 /// layout, and the location enum — are reverse-engineered from the WHOOP app (via the goose reference set)
 /// and reimplemented here in NOOP's own code: facts, not copied expression (see ATTRIBUTION.md).
-public enum BodyLocationProbe {
+package enum BodyLocationProbe {
 
     /// Returns the display text and the payload hex to persist for the next capture's diff (nil when there
     /// is no decodable payload). `cmdOff` is the response-command byte offset (6 on WHOOP4, 10 on 5/MG);
     /// the 4-byte CRC32 trailer both families carry is excluded from the payload.
-    public static func format(frame: [UInt8], cmdOff: Int, isWhoop5: Bool, prevPayloadHex: String?) -> (text: String, payloadHex: String?) {
+    package static func format(frame: [UInt8], cmdOff: Int, isWhoop5: Bool, prevPayloadHex: String?) -> (text: String, payloadHex: String?) {
         let fam = isWhoop5 ? "WHOOP 5/MG" : "WHOOP 4.0"
         let payStart = cmdOff + 1
         let payEnd = frame.count - 4

@@ -69,14 +69,14 @@ public struct EnergyCoverage: Equatable, Sendable {
     /// Fraction of the day's hours that carry any step count (`appleStepHour`). A phone in a drawer
     /// and a watch on the wrist look different here, which is what makes it worth having alongside
     /// energy coverage.
-    public let movement: Double?
+    package let movement: Double?
     /// Whether the strap produced its own whole-day estimate for this day.
-    public let hasStrapEstimate: Bool
+    let hasStrapEstimate: Bool
 
     /// The best single answer to "how much of this day do we actually know about?" — the strongest
     /// available signal, not an average. Averaging with a missing source would drag a well-covered
     /// day down for the sin of having only one source.
-    public var overall: Double? {
+    package var overall: Double? {
         energy
     }
 
@@ -96,11 +96,11 @@ public struct DailyEnergySummary: Equatable, Sendable {
     public let day: String
     /// Modelled basal rate for a full 24 h. Present whenever the profile has usable body data, even
     /// on a day with no wearable at all — it is the one number NOOP can always stand behind.
-    public let estimatedBMR24h: Double?
+    package let estimatedBMR24h: Double?
     /// Basal energy a wearable has actually recorded for this day so far. Nil without one.
-    public let basalBurnedSoFar: Double?
+    package let basalBurnedSoFar: Double?
     /// Energy above resting that a wearable recorded. Nil without one.
-    public let activeBurnedSoFar: Double?
+    package let activeBurnedSoFar: Double?
     /// How much of `activeBurnedSoFar` came from logged sessions, and whether any of it was modelled
     /// rather than recorded. Nil when no session contributed — which is every measured day, since a
     /// measured day's sessions are already inside the measurement.
@@ -108,29 +108,29 @@ public struct DailyEnergySummary: Equatable, Sendable {
     /// Surfaced for one reason: "does this count my workouts?" is answerable only by showing the part
     /// that came from them. A total that silently includes them answers it no better than one that
     /// silently excludes them.
-    public let loggedActivityKcal: Double?
-    public let loggedActivityIsEstimated: Bool
+    let loggedActivityKcal: Double?
+    let loggedActivityIsEstimated: Bool
     /// The day's total expenditure. Nil when nothing measured it — never 0 as a stand-in.
-    public let totalBurnedSoFar: Double?
+    package let totalBurnedSoFar: Double?
     /// Where the day is heading, for the CURRENT day only. Always nil for a past day: a forecast for
     /// yesterday is not a forecast.
-    public let projectedTotalBurn: Double?
+    package let projectedTotalBurn: Double?
     /// The forecast's honest width. Present whenever `projectedTotalBurn` is — a point estimate with
     /// no interval overstates what the model knows, and the interval is the more useful half.
-    public let projectedRangeKcal: ClosedRange<Double>?
-    public let forecastStatus: EnergyForecastStatus
+    package let projectedRangeKcal: ClosedRange<Double>?
+    let forecastStatus: EnergyForecastStatus
     /// The WHOOP model output before an optional Apple Watch reference multiplier and basal top-up.
-    public let rawWhoopTotalKcal: Double?
+    package let rawWhoopTotalKcal: Double?
     /// Approximate symmetric model uncertainty. Nil for sources that do not publish one.
-    public let uncertaintyFraction: Double?
-    public let modelWeightKg: Double?
-    public let modelWeightSource: String?
+    package let uncertaintyFraction: Double?
+    let modelWeightKg: Double?
+    let modelWeightSource: String?
     /// Time whose elevated HR could not be attributed to movement or a trusted workout.
-    public let unresolvedElevatedHRSeconds: Int
+    let unresolvedElevatedHRSeconds: Int
     /// The bounded Apple Watch reference multiplier applied to the WHOOP total. Nil means the
     /// calibration was disabled, unavailable or invalid. Apple remains a reference, not the source.
-    public let appliedCalibrationFactor: Double?
-    public let calibrationStatus: EnergyCalibrationStatus
+    let appliedCalibrationFactor: Double?
+    package let calibrationStatus: EnergyCalibrationStatus
     public let source: EnergySource
     public let coverage: EnergyCoverage
     /// Reuses the app-wide ladder rather than inventing a fourth vocabulary for certainty.
@@ -191,7 +191,7 @@ public struct ActivityContribution: Equatable, Sendable {
         ///
         /// Exhaustive on purpose, with no `default`: a lane added later must state which quantity it
         /// writes, and the compiler is the only reviewer guaranteed to ask.
-        public var includesRestingEnergy: Bool {
+        var includesRestingEnergy: Bool {
             switch self {
             // Oura publishes no definition for a workout's `calories`. It is treated as ACTIVE energy
             // because that is the quantity Oura writes for the same session into Apple Health, whose
@@ -223,7 +223,7 @@ public struct ActivityContribution: Equatable, Sendable {
     }
 
     /// The session's own length, which is the denominator a midnight split divides against.
-    public var durationSeconds: Double { Double(max(0, endTs - startTs)) }
+    package var durationSeconds: Double { Double(max(0, endTs - startTs)) }
 
     /// Whether THIS contribution's kcal still contains the resting energy of its window.
     ///
@@ -231,7 +231,7 @@ public struct ActivityContribution: Equatable, Sendable {
     /// and the Keytel rate price the WHOLE window rather than the part above resting. So an estimate
     /// overrides its lane's convention — an Apple session that arrived without energy and was priced
     /// here is not the net quantity Apple would have written.
-    public var includesRestingEnergy: Bool { isEstimated || source.includesRestingEnergy }
+    var includesRestingEnergy: Bool { isEstimated || source.includesRestingEnergy }
 }
 
 public enum EnergyEngine {
@@ -240,9 +240,9 @@ public enum EnergyEngine {
     /// 86,400 keeps basal accrual and projections correct across daylight-saving transitions.
     public struct DayContext: Equatable, Sendable {
         public let isToday: Bool
-        public let dayDurationSeconds: Double
-        public let elapsedSeconds: Double
-        /// Unix seconds of this day's local midnight, when the caller knows it. Logged sessions carry
+        let dayDurationSeconds: Double
+        package let elapsedSeconds: Double
+        /// Unix seconds at which this day begins, when the caller knows it. Logged sessions carry
         /// absolute timestamps, so without it the engine cannot tell which sessions fall inside the day
         /// or which hours they covered. Nil is not an error: it means no session can be placed, and the
         /// step estimate stands alone exactly as it did before sessions existed.
@@ -260,62 +260,62 @@ public enum EnergyEngine {
             self.startTs = startTs
         }
 
-        public var elapsedFraction: Double {
+        package var elapsedFraction: Double {
             min(1, max(0, elapsedSeconds / dayDurationSeconds))
         }
 
-        public static let completePastDay = DayContext(
+        package static let completePastDay = DayContext(
             isToday: false, dayDurationSeconds: 86_400, elapsedSeconds: 86_400)
     }
 
     /// What one day contributes, gathered by the caller from the stores it already reads.
-    public struct DayInputs: Equatable, Sendable {
-        public let day: String
+    package struct DayInputs: Equatable, Sendable {
+        package let day: String
         /// Apple's active energy for the day (`AppleDaily.activeKcal` / `active_kcal`).
-        public let appleActiveKcal: Double?
+        let appleActiveKcal: Double?
         /// Apple's basal energy so far (`AppleDaily.basalKcal` / `basal_kcal`).
-        public let appleBasalKcal: Double?
+        let appleBasalKcal: Double?
         /// Distinct seconds an Apple Health source (iPhone or Watch) actually reported for, from
         /// `healthEnergyBucket.coverageSeconds` where that reference stream exists (iOS only — see
         /// this property's use in `confidence(...)`). Nil means unknown, not full: an `appleSplit` day
         /// with no coverage signal at all keeps today's behaviour rather than being marked down for a
         /// platform gap. `.max` over sources per bucket, never summed — iPhone and Watch can cover the
         /// same window, and summing would push coverage past 100%.
-        public let appleCoverageSeconds: Int?
+        let appleCoverageSeconds: Int?
         /// The strap's whole-day HR estimate (`DailyMetric.activeKcalEst`). A TOTAL for worn time —
         /// see this file's header before doing anything arithmetic with it.
-        public let strapTotalKcal: Double?
+        let strapTotalKcal: Double?
         /// Wall-clock seconds whose basal share is already included in `strapTotalKcal`. Legacy rows
         /// may contain distinct HR seconds instead; model-version filtering prevents crossing them.
-        public let strapCoverageSeconds: Int?
+        let strapCoverageSeconds: Int?
         /// The strap model's ACTIVE energy for the day as it stored it (the sum of its buckets' active
         /// share), when known. Preferred over `strapTotalKcal − basal`: that subtraction only returns
         /// the active energy when the basal taken out is the basal the buckets were priced with, and a
         /// basal-formula change — or a day older than the model's recompute window — breaks that.
-        public let strapActiveKcal: Double?
+        let strapActiveKcal: Double?
         /// Optional, user-enabled Apple Watch reference calibration. Values outside the deliberately
         /// narrow 0.8...1.2 range are ignored, and the factor is never applied to Apple-only days.
-        public let strapCalibrationFactor: Double?
-        public let strapUncertaintyFraction: Double?
-        public let calibrationStatus: EnergyCalibrationStatus
-        public let steps: Int?
+        let strapCalibrationFactor: Double?
+        let strapUncertaintyFraction: Double?
+        package let calibrationStatus: EnergyCalibrationStatus
+        package let steps: Int?
         /// Hours of the day carrying any step count, out of 24. Nil when hourly steps aren't stored.
-        public let hoursWithSteps: Int?
+        let hoursWithSteps: Int?
         /// WHICH hours carried steps (0...23), when the hourly stream is available. `hoursWithSteps`
         /// answers "how much of the day moved" for the coverage figure; this answers "which part of it"
         /// so a session's hours can be taken out of the step estimate instead of guessed at.
-        public let stepHours: [Int]?
+        let stepHours: [Int]?
         /// The wearer's measured step length for this day (`StepLengthTimeline`), in metres. Nil falls
         /// back to `StrideLength.populationAverageM`, exactly as the bucket model's own step branch does.
-        public let strideM: Double?
+        package let strideM: Double?
         /// Sessions the wearer logged. Read ONLY when nothing measured the day's energy — on a strap or
         /// Apple day their energy is already inside the measurement, and adding it again would be the
         /// double count this file exists to prevent.
-        public let loggedActivity: [ActivityContribution]
-        public let unresolvedElevatedHRSeconds: Int
-        public let modelWeightSource: String?
+        package let loggedActivity: [ActivityContribution]
+        let unresolvedElevatedHRSeconds: Int
+        let modelWeightSource: String?
 
-        public init(day: String, appleActiveKcal: Double? = nil, appleBasalKcal: Double? = nil,
+        package init(day: String, appleActiveKcal: Double? = nil, appleBasalKcal: Double? = nil,
                     appleCoverageSeconds: Int? = nil,
                     strapTotalKcal: Double? = nil, strapCoverageSeconds: Int? = nil,
                     strapActiveKcal: Double? = nil,
@@ -356,13 +356,13 @@ public enum EnergyEngine {
     /// length is what makes the estimate personal: the same 10 000 steps price differently for a
     /// 0.62 m stride than for a 0.85 m one. Named rather than inlined because it is an ASSUMPTION,
     /// and an assumption that cannot be found is one nobody can revise.
-    public static let assumedWalkingCadence = 100.0
+    static let assumedWalkingCadence = 100.0
 
     /// Coverage at or above which a day is treated as fully known (`.solid`). Not 1.0: nobody wears a
     /// watch in the shower, and demanding perfection would mark every real day as partial.
-    public static let solidCoverage = 0.80
+    static let solidCoverage = 0.80
     /// Below this the day is mostly modelled and the UI must say so.
-    public static let buildingCoverage = 0.40
+    static let buildingCoverage = 0.40
 
     // MARK: - One day
 
@@ -375,7 +375,7 @@ public enum EnergyEngine {
     ///   - adaptivePriorKcal: the long-horizon retrospective TDEE (`AdaptiveExpenditureEngine`). It
     ///     shrinks the FORECAST on a thinly-covered day and never touches `totalBurnedSoFar` — an
     ///     energy-balance model must not rewrite a measurement (see `fork/decisions.md`, 2026-08-25).
-    public static func summarize(_ inputs: DayInputs,
+    package static func summarize(_ inputs: DayInputs,
                                  profile: UserProfile,
                                  context: DayContext = .completePastDay,
                                  shape: ActivityShape? = nil,
@@ -469,19 +469,13 @@ public enum EnergyEngine {
                                   rawWhoopTotalKcal: strap)
             }
             let observedSeconds = min(context.elapsedSeconds, max(0, Double(covered)))
-            // The basal share to take back out is the one the strap total CONTAINS, and the bucket
-            // model priced every represented second at `bmr24h / 86 400` whatever the day's length.
-            // Dividing by the local day's length instead removed ~4 % too much on the 23-hour spring
-            // day (active understated by ~an hour of basal) and too little on the 25-hour autumn one.
-            let observedBasal = bmr24h / 86_400 * observedSeconds
-            // Calibrate ACTIVE energy only. The Watch reference factor is fitted on activity-only
-            // buckets (see `EnergyCalibrationEngine` / the fit in `Repository.refreshWhoopEnergyModel`),
-            // so applying it to `strap` — which still contains WHOOP's own basal estimate for the
-            // observed window — would scale a metabolic constant by a factor that was never fitted
-            // against it. `rawActive` isolates the part the fit actually describes.
+            let observedBasal = WhoopEnergyModel.restingKcal(basalKcalPerDay: bmr24h, seconds: observedSeconds)
             let rawActive = inputs.strapActiveKcal ?? max(0, strap - observedBasal)
             let active = rawActive * (factor ?? 1)
-            let basalElapsedValue = bmr24h * elapsed
+            let basalElapsedValue = WhoopEnergyModel.restingKcal(
+                basalKcalPerDay: bmr24h,
+                seconds: elapsed * 86_400
+            )
             return BurnResult(basal: basalElapsedValue, active: active,
                               total: basalElapsedValue + active, source: .strapWornTime,
                               appliedCalibrationFactor: factor, rawWhoopTotalKcal: strap)
@@ -495,7 +489,7 @@ public enum EnergyEngine {
 
         // 3. Apple gave active energy but no basal figure — model the basal half.
         if let active = inputs.appleActiveKcal, let bmr24h {
-            let basal = bmr24h * elapsed
+            let basal = WhoopEnergyModel.restingKcal(basalKcalPerDay: bmr24h, seconds: elapsed * 86_400)
             return BurnResult(basal: basal, active: active, total: active + basal, source: .mixed)
         }
 
@@ -507,7 +501,7 @@ public enum EnergyEngine {
             let sessions = sessionEnergy(inputs, bmr24h: bmr24h, context: context)
             let active = activeWithoutMeasurement(inputs, profile: profile, sessions: sessions)
             if active.kcal > 0 {
-                let basal = bmr24h * elapsed
+                let basal = WhoopEnergyModel.restingKcal(basalKcalPerDay: bmr24h, seconds: elapsed * 86_400)
                 // The source names what actually produced the number. Where the step estimate won on
                 // its own, saying `.loggedActivity` would credit a session that contributed nothing.
                 var result = BurnResult(basal: basal, active: active.kcal, total: basal + active.kcal,
@@ -550,7 +544,7 @@ public enum EnergyEngine {
         // A session in the not-yet-lived part of today is not energy anyone has spent. Clipping at the
         // elapsed edge keeps "so far" meaning so far, the same way every other figure on the card does.
         let horizon = dayStart + Int(context.elapsedSeconds.rounded())
-        let basalRate = bmr24h / context.dayDurationSeconds
+        let scaledDailyBasal = bmr24h * (86_400.0 / context.dayDurationSeconds)
         var kcal = 0.0
         var hours: Set<Int> = []
         var estimated = false
@@ -561,14 +555,10 @@ public enum EnergyEngine {
             let end = min(session.endTs, horizon)
             guard end > start else { continue }
             let inside = Double(end - start)
-            // A session that straddles midnight is split by TIME rather than assigned whole to the day
-            // it began in. Its energy really did accrue in both days, and a chart that credits all of it
-            // to one of them shows a spike on a day the wearer was asleep for most of the session.
             let share = session.kcal * min(1, inside / duration)
-            // The source decides the quantity: a gross figure still contains the resting energy of the
-            // window it covers, and that same resting energy is already in this day's basal top-up.
+            let restingShare = WhoopEnergyModel.restingKcal(basalKcalPerDay: scaledDailyBasal, seconds: inside)
             kcal += session.includesRestingEnergy
-                ? max(0, share - basalRate * inside)
+                ? max(0, share - restingShare)
                 : share
             estimated = estimated || session.isEstimated
             for hour in hourSpan(fromOffset: start - dayStart, toOffset: end - dayStart) {
@@ -616,7 +606,7 @@ public enum EnergyEngine {
     ///
     /// Nil when the profile carries no body mass — energy scales with the mass being moved, and there
     /// is no honest number without it.
-    public static func stepActiveKcal(steps: Int, strideM: Double?, weightKg: Double) -> Double? {
+    static func stepActiveKcal(steps: Int, strideM: Double?, weightKg: Double) -> Double? {
         guard steps > 0, weightKg > 0, weightKg.isFinite else { return nil }
         let metersPerStep = StrideLength.metersPerStep(strideM)
         let speedKmh = assumedWalkingCadence * metersPerStep * 60 / 1_000

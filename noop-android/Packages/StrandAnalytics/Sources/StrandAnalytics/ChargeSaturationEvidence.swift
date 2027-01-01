@@ -3,11 +3,11 @@ import Foundation
 /// Diagnostic evidence from paired sleep measurements, independent of the Charge score.
 public enum ChargeSaturationEvidence {
     /// One night, one common set of quality-accepted sleep windows for both quantities.
-    public struct MatchedNight: Sendable {
-        public let rmssdMs: Double
-        public let meanRrMs: Double
+    package struct MatchedNight: Sendable {
+        package let rmssdMs: Double
+        package let meanRrMs: Double
 
-        public init(rmssdMs: Double, meanRrMs: Double) {
+        package init(rmssdMs: Double, meanRrMs: Double) {
             self.rmssdMs = rmssdMs
             self.meanRrMs = meanRrMs
         }
@@ -19,22 +19,22 @@ public enum ChargeSaturationEvidence {
         fileprivate var ratio: Double { log(rmssdMs) / (meanRrMs / 1000) }
     }
 
-    public enum Reason: Equatable, Sendable { case invalidMatchedNight, insufficientBaseline, flatRatioBaseline }
-    public enum Verdict: Equatable, Sendable {
+    package enum Reason: Equatable, Sendable { case invalidMatchedNight, insufficientBaseline, flatRatioBaseline }
+    package enum Verdict: Equatable, Sendable {
         case unavailable(Reason), clear, watch, likelyParasympatheticSaturation
     }
     public struct Result: Equatable, Sendable {
         /// Natural logarithm of RMSSD expressed in ms, divided by mean RR expressed in seconds.
-        public let lnRmssdToRrRatio: Double?
-        public let ratioZScore: Double?
-        public let saturationVerdict: Verdict
-        public let swc7DaySummary: HRVReadinessResult?
+        package let lnRmssdToRrRatio: Double?
+        package let ratioZScore: Double?
+        package let saturationVerdict: Verdict
+        package let swc7DaySummary: HRVReadinessResult?
     }
 
     public struct Summary: Codable, Equatable, Sendable {
-        public let saturationVerdict: String
-        public let ratioZScore: Double?
-        public let swc7DaySummary: HRVReadinessResult?
+        package let saturationVerdict: String
+        package let ratioZScore: Double?
+        package let swc7DaySummary: HRVReadinessResult?
         public init(_ result: Result) {
             switch result.saturationVerdict {
             case .clear: saturationVerdict = "clear"
@@ -51,7 +51,7 @@ public enum ChargeSaturationEvidence {
     /// Compare current against the last 60 valid pairs. Require log HRV below, and RR above,
     /// their respective half-SD bands. With both present, ratio z < -1 is likely and otherwise
     /// watch. Decline is relative to the personal baseline, not a fitted time trend.
-    public static func evaluate(current: MatchedNight, history: [MatchedNight]) -> Result {
+    package static func evaluate(current: MatchedNight, history: [MatchedNight]) -> Result {
         guard current.valid else {
             return Result(lnRmssdToRrRatio: nil, ratioZScore: nil,
                           saturationVerdict: .unavailable(.invalidMatchedNight), swc7DaySummary: nil)

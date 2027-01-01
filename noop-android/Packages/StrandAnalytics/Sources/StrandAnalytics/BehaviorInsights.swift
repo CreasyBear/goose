@@ -26,34 +26,36 @@ import Foundation
 // English for the UI.
 
 /// The measured effect of one behavior on one outcome metric.
-public struct BehaviorEffect: Equatable, Sendable {
+struct BehaviorEffect: Equatable, Sendable {
     /// The behavior label (e.g. "Alcohol").
-    public let behavior: String
+    let behavior: String
     /// The outcome metric label (e.g. "Recovery").
-    public let outcome: String
+    let outcome: String
     /// Mean outcome on days the behavior WAS logged.
-    public let meanWith: Double
+    let meanWith: Double
     /// Mean outcome on days the behavior was NOT logged.
-    public let meanWithout: Double
+    let meanWithout: Double
     /// meanWith − meanWithout (signed).
-    public let delta: Double
+    let delta: Double
     /// Percent change of meanWith relative to meanWithout, or nil when
     /// meanWithout is 0 (ratio undefined).
-    public let pctChange: Double?
+    let pctChange: Double?
     /// Number of behavior-present days with an outcome value.
-    public let nWith: Int
+    let nWith: Int
     /// Number of behavior-absent days with an outcome value.
-    public let nWithout: Int
+    let nWithout: Int
     /// Cohen's d using the pooled SD (signed; sign matches delta).
-    public let cohensD: Double
+    let cohensD: Double
     /// Two-sided p-value (Welch t-test, normal approximation).
-    public let pApprox: Double
+    let pApprox: Double
     /// pApprox < 0.05 AND min(nWith, nWithout) ≥ 5.
-    public let significant: Bool
+    let significant: Bool
+    /// How many of the answered days are left out, because they are rest or sick days (`CoreRead.daysLeftOut`).
+    let leftOut: Int
 
-    public init(behavior: String, outcome: String, meanWith: Double, meanWithout: Double,
+    init(behavior: String, outcome: String, meanWith: Double, meanWithout: Double,
                 delta: Double, pctChange: Double?, nWith: Int, nWithout: Int,
-                cohensD: Double, pApprox: Double, significant: Bool) {
+                cohensD: Double, pApprox: Double, significant: Bool, leftOut: Int = 0) {
         self.behavior = behavior
         self.outcome = outcome
         self.meanWith = meanWith
@@ -65,15 +67,16 @@ public struct BehaviorEffect: Equatable, Sendable {
         self.cohensD = cohensD
         self.pApprox = pApprox
         self.significant = significant
+        self.leftOut = leftOut
     }
 }
 
-public enum BehaviorInsights {
+enum BehaviorInsights {
 
     /// Minimum group size (each side) for an effect to be flagged significant.
-    public static let minGroupForSignificance: Int = 5
+    static let minGroupForSignificance: Int = 5
     /// Significance threshold on the approximate p-value.
-    public static let alpha: Double = 0.05
+    static let alpha: Double = 0.05
 
     // MARK: - Single behavior effect
 
@@ -94,16 +97,18 @@ public enum BehaviorInsights {
     /// never earned. A behaviour with no No days now yields nothing, which is the honest answer: with no
     /// controls there is no comparison to make.
     ///
-    /// Returns nil unless BOTH groups are non-empty AND the total is large enough
-    /// to form a variance estimate (at least 1 value per side and ≥ 3 total).
-    public static func effect(behaviorDays: Set<String>,
+    /// The days of `leavingOut`, the rest and sick days, are in neither group.
+    ///
+    /// Returns nil unless each group has as many days with an outcome as a mean needs (`MeanStretch`): four at least.
+    static func effect(behaviorDays: Set<String>,
                               controlDays: Set<String>,
                               outcomeByDay: [String: Double],
                               behavior: String,
-                              outcome: String) -> BehaviorEffect? {
+                              outcome: String,
+                              leavingOut: Set<String> = []) -> BehaviorEffect? {
         var withVals: [Double] = []
         var withoutVals: [Double] = []
-        for (day, value) in outcomeByDay {
+        for (day, value) in outcomeByDay where !leavingOut.contains(day) {
             if behaviorDays.contains(day) { withVals.append(value) }
             else if controlDays.contains(day) { withoutVals.append(value) }
             // Neither: the behaviour was not logged that day. Not a control — no information.
@@ -113,11 +118,7 @@ public enum BehaviorInsights {
 
         let n1 = withVals.count
         let n2 = withoutVals.count
-        // Need both groups present, and enough total points for a variance estimate.
-        guard n1 >= 1, n2 >= 1, n1 + n2 >= 3 else { return nil }
-
-        let m1 = withVals.reduce(0, +) / Double(n1)
-        let m2 = withoutVals.reduce(0, +) / Double(n2)
+        guard let m1 = MeanStretch(days: n1).mean(withVals), let m2 = MeanStretch(days: n2).mean(withoutVals) else { return nil }
         let delta = m1 - m2
 
         let pct: Double? = m2 != 0 ? (delta / abs(m2) * 100.0) : nil
@@ -133,18 +134,22 @@ public enum BehaviorInsights {
         return BehaviorEffect(behavior: behavior, outcome: outcome,
                               meanWith: m1, meanWithout: m2, delta: delta,
                               pctChange: pct, nWith: n1, nWithout: n2,
-                              cohensD: d, pApprox: p, significant: sig)
+                              cohensD: d, pApprox: p, significant: sig,
+                              leftOut: behaviorDays.union(controlDays).intersection(leavingOut).count)
     }
 
     // MARK: - Ranking
 
     /// Compute effects for every behavior in `behaviors` against one outcome and
     /// return them sorted by |cohensD| descending, with significant effects first.
-    /// Behaviors that don't yield a computable effect are dropped.
-    public static func rank(behaviors: [String: Set<String>],
+    /// Behaviors that don't yield a computable effect are dropped. `leavingOut` are the rest and sick days
+    /// (`CoreRead.daysLeftOut`), nil when they could not be read: then there is no effect.
+    static func rank(behaviors: [String: Set<String>],
                             controls: [String: Set<String>],
                             outcomeByDay: [String: Double],
-                            outcome: String) -> [BehaviorEffect] {
+                            outcome: String,
+                            leavingOut: Set<String>? = []) -> [BehaviorEffect] {
+        guard let leavingOut else { return [] }
         var effects: [BehaviorEffect] = []
         for (name, days) in behaviors {
             // A behaviour absent from `controls` has no controls and yields nothing — failing CLOSED, so
@@ -152,7 +157,7 @@ public enum BehaviorInsights {
             // every day the user never opened the journal.
             if let e = effect(behaviorDays: days, controlDays: controls[name] ?? [],
                               outcomeByDay: outcomeByDay,
-                              behavior: name, outcome: outcome) {
+                              behavior: name, outcome: outcome, leavingOut: leavingOut) {
                 effects.append(e)
             }
         }
@@ -169,7 +174,7 @@ public enum BehaviorInsights {
     /// Render an effect as a plain-English sentence for the UI, e.g.
     /// "On days you logged ‘Alcohol’, Recovery was 12% lower (avg 61 vs 69, n=140 vs 498)."
     /// Falls back to absolute units when pctChange is unavailable.
-    public static func sentence(_ e: BehaviorEffect) -> String {
+    static func sentence(_ e: BehaviorEffect) -> String {
         let directionWord: String
         if e.delta > 0 { directionWord = "higher" }
         else if e.delta < 0 { directionWord = "lower" }

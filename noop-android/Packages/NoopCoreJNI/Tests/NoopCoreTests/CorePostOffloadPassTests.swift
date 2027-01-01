@@ -126,6 +126,43 @@ final class CorePostOffloadPassTests: XCTestCase {
         XCTAssertNil(CoreAnalysis.Background.set(background: false), "nothing is owed any more")
     }
 
+    /// The whole way through the session, on a phone that has no strap near: scoring waits for a sync that runs, and for
+    /// none that never begins.
+    func testAnOwedPassRunsOnceInFrontWhenNoSyncEverBegins() async throws {
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var passes = 0
+            func add() { lock.withLock { passes += 1 } }
+            var now: Int { lock.withLock { passes } }
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("owed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let count = Count()
+        CoreAnalysis.Background.resetForTesting(background: true)
+        ShadowSession.setAnalysisPassForTesting { count.add() }
+        defer {
+            ShadowSession.setAnalysisPassForTesting(nil)
+            CoreAnalysis.Background.resetForTesting(background: true)
+        }
+        XCTAssertEqual(ShadowSession.open(path: dir.appendingPathComponent("s.sqlite").path, deviceId: "my-whoop",
+                                          archiveRoot: dir.path, appVersion: "1", calls: ShadowSession.strapCalls), 0)
+        defer { ShadowSession.stop() }
+        func settle() async { _ = await Task.detached { ShadowSession.awaitQueuedEvents(closing: false) }.value }
+
+        CoreAnalysis.Background.passWillWork()
+        ShadowSession.send(.analyze(profile, settings(afterOffload: true)))
+        await settle()
+        XCTAssertEqual(count.now, 0, "in the background it is put off")
+        XCTAssertFalse(ShadowSession.scoringWaits, "and not because of a strap")
+        for _ in 0..<2 {
+            _ = await CoreCall.run("analysis.background", #"{"background":false}"#)
+            await settle()
+            XCTAssertEqual(count.now, 1, "in front it runs, and once")
+            _ = await CoreCall.run("analysis.background", #"{"background":true}"#)
+        }
+    }
+
     func testOverlappingActivePassesPreservePassInProgressUntilAllFinish() {
         CoreAnalysis.Background.resetForTesting(background: true)
         defer { CoreAnalysis.Background.resetForTesting(background: true) }
@@ -167,6 +204,25 @@ final class CorePostOffloadPassTests: XCTestCase {
         CoreAnalysis.applyExtras("{}", to: &s, profile: &p)
         XCTAssertFalse(s.afterOffload, "absent key resets afterOffload")
         XCTAssertFalse(s.permitsReuse)
+    }
+
+    /// strap-47: a pass that began before the sync rests between two days for as long as the sync lasts, and goes on.
+    func testARunningPassRestsWhileTheStrapHandsOverItsHistory() async {
+        final class Strap: @unchecked Sendable { var isBusy = true }
+        final class Step: @unchecked Sendable { var wentOn = false }
+        let strap = Strap(), step = Step()
+        CoreAnalysis.Background.rests { strap.isBusy }
+        defer { CoreAnalysis.Background.rests(while: nil) }
+        let pass = Task.detached {
+            var mark = DispatchTime.now().uptimeNanoseconds
+            await CoreAnalysis.Background.pace(since: &mark)
+            step.wentOn = true
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(step.wentOn)
+        strap.isBusy = false
+        await pass.value
+        XCTAssertTrue(step.wentOn)
     }
 
     func testAFullPassStaysFullWhenAPostOffloadPassJoinsIt() async {

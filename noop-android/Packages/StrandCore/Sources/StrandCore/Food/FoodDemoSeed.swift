@@ -6,7 +6,7 @@ import WhoopStore
 /// its code; a protein pudding shows a product whose missing nutrients were taken from a similar BLS food. Seeds
 /// only into a food log that is still empty. Names are English by default, as the demo is shown to people who
 /// read English; `english: false` keeps the BLS's German names.
-public enum FoodDemoSeed {
+package enum FoodDemoSeed {
     /// A BLS food by its code (`bls:…`), fixed so a search ranking can never swap milk for milk powder.
     struct Dish { let query: String; let grams: Double }
     struct Meal { let hour: Int; let minute: Int; let dishes: [Dish] }
@@ -40,7 +40,7 @@ public enum FoodDemoSeed {
         barcode: "4000000099999") }
 
     @discardableResult
-    public static func seedIfEmpty(store: WhoopStore, catalog: FoodCatalog = .shared, days: Int = 7, english: Bool = true,
+    package static func seedIfEmpty(store: WhoopStore, catalog: FoodCatalog = .shared, days: Int = 7, english: Bool = true,
                                    now: Date = Date(), calendar: Calendar = HostTimeZone.calendar) async -> Int {
         let today = StoreReader.localDayKey(now)
         guard let start = calendar.date(byAdding: .day, value: -(days - 1), to: calendar.startOfDay(for: now)),

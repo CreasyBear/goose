@@ -18,7 +18,7 @@ object CoreSleepSessions {
     }
 
     /** The learned midsleep in local seconds of the day; null during the cold start or when the core cannot answer. */
-    fun habitualMidsleep(from: Long, to: Long, offsetSec: Long): Result<Long?>? {
+    fun habitualMidsleep(from: Long, to: Long, offsetSec: Long): kotlin.Result<Long?>? {
         if (!CoreRuntime.available) return null
         val json = CoreRuntime.call("read.habitualMidsleep", JSONObject().put("from", from).put("to", to)
             .put("offsetSec", offsetSec).toString()) ?: return null

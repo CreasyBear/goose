@@ -4,22 +4,47 @@ import StrandAnalytics
 /// Thread-safe per-instant timezone resolver for platforms where `TimeZone.current` defaults to UTC
 /// or `FoundationEssentials` lacks `/usr/share/zoneinfo/`.
 ///
-/// Resolution order for an epoch second `ts`:
+/// A moment has the clock of the place where the phone was then (`use`). So what happened before a flight stays on its day. For
+/// the place where the phone is, or when no store has said where it was, the resolution order for an epoch second `ts` is:
 /// 1. Kotlin-supplied DST transition table `[[epochSec, offsetSec], ...]` when configured and covering `ts`.
 /// 2. IANA `TimeZone(identifier: tzId)` per-instant `secondsFromGMT(for:)`.
 /// 3. Earliest transition offset (if a transition table was supplied without IANA resolution).
 /// 4. Fixed `tzOffsetSec` fallback.
 /// 5. System `TimeZone.current.secondsFromGMT(for:)`.
 public enum HostTimeZone {
-    private struct State {
+    private struct State: Sendable {
         var tzId: String?
         var cachedTimeZone: TimeZone?
         var fallbackOffsetSec: Int?
         var transitions: [(epochSec: Int64, offsetSec: Int)] = []
+        var places: ZoneHistory?
+
+        var identifier: String? { tzId ?? cachedTimeZone?.identifier }
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var state = State()
+    private final class StateLock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state = State()
+
+        func withLock<T>(_ body: (inout State) -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body(&state)
+        }
+    }
+
+    private static let stateLock = StateLock()
+
+    /// An admitted read may outlive a session switch or use a different clock from the phone.
+    /// Keep its zone and its own store's travel history together across suspension points.
+    @TaskLocal private static var session: State?
+    private static var current: State { session ?? stateLock.withLock { $0 } }
+
+    package static func withSessionZone<T: Sendable>(_ zone: TimeZone, history: ZoneHistory?,
+                                                    operation: () async -> T) async -> T {
+        let state = State(tzId: zone.identifier, cachedTimeZone: zone, places: history)
+        return await $session.withValue(state, operation: operation)
+    }
 
     /// Configure host timezone rules. Passing all nil resets to system `TimeZone.current`.
     public static func configure(tzId: String? = nil,
@@ -35,50 +60,62 @@ public enum HostTimeZone {
             }
             .sorted { $0.epochSec < $1.epochSec }
 
-        lock.lock()
-        state.tzId = cleanId
-        state.cachedTimeZone = resolvedZone
-        state.fallbackOffsetSec = tzOffsetSec
-        state.transitions = parsedTransitions
-        lock.unlock()
+        stateLock.withLock { state in
+            state.tzId = cleanId
+            state.cachedTimeZone = resolvedZone
+            state.fallbackOffsetSec = tzOffsetSec
+            state.transitions = parsedTransitions
+        }
+    }
+
+    /// Where the phone was, from the wearer's store (`ZoneHistory.follow`). It stays until another store says it, or `reset`.
+    public static func use(_ places: ZoneHistory) { stateLock.withLock { $0.places = places } }
+
+    /// Whether the host has told its zone. On Android the core knows none before that, and takes UTC.
+    public static var isConfigured: Bool {
+        let s = current
+        return s.identifier != nil || !s.transitions.isEmpty || s.fallbackOffsetSec != nil
     }
 
     /// Update only the fixed fallback offset while clearing IANA / transition overrides (or reset when nil).
     public static func setFallbackOffsetSec(_ offsetSec: Int?) {
-        lock.lock()
-        state.tzId = nil
-        state.cachedTimeZone = nil
-        state.transitions = []
-        state.fallbackOffsetSec = offsetSec
-        lock.unlock()
+        stateLock.withLock { state in
+            state.tzId = nil
+            state.cachedTimeZone = nil
+            state.transitions = []
+            state.fallbackOffsetSec = offsetSec
+        }
     }
 
     /// Clear all host overrides and revert to `TimeZone.current`.
     public static func reset() {
-        lock.lock()
-        state = State()
-        lock.unlock()
+        stateLock.withLock { state in
+            state = State()
+        }
     }
 
     /// Configured IANA identifier, or `TimeZone.current.identifier` when unset.
     public static var currentIdentifier: String {
-        lock.lock()
-        let id = state.tzId ?? state.cachedTimeZone?.identifier
-        let fallback = state.fallbackOffsetSec
-        lock.unlock()
-        if let id { return id }
-        if let fallback {
+        let s = current
+        if let id = s.identifier { return id }
+        if let fallback = s.fallbackOffsetSec {
             return TimeZone(secondsFromGMT: fallback)?.identifier
                 ?? "UTC\(fallback >= 0 ? "+" : "")\(fallback)"
         }
         return TimeZone.current.identifier
     }
 
-    /// Seconds east of UTC in force at Unix epoch second `ts`.
+    /// Seconds east of UTC in force at Unix epoch second `ts`, where the phone was then.
     public static func offsetSec(forEpoch ts: Int64) -> Int {
-        lock.lock()
-        let s = state
-        lock.unlock()
+        if let left = current.places?.left(at: Int(clamping: ts)), left.id.isEmpty || left.id != currentIdentifier {
+            return left.offset(at: Int(clamping: ts))
+        }
+        return phoneOffsetSec(forEpoch: ts)
+    }
+
+    /// The same for the zone the phone is in now, whatever the moment.
+    static func phoneOffsetSec(forEpoch ts: Int64) -> Int {
+        let s = current
 
         if !s.transitions.isEmpty {
             if let idx = latestTransitionIndex(in: s.transitions, atOrBefore: ts) {
@@ -102,6 +139,34 @@ public enum HostTimeZone {
         offsetSec(forEpoch: Int64(ts))
     }
 
+    /// `span`, cut wherever the clock on the wall jumped where the phone was then: on a journey, or by the rules of the zone. In the
+    /// order of time, without a hole, and two pieces that follow each other have two offsets.
+    static func pieces(of span: Range<Int>) -> [(span: Range<Int>, offset: Int)] {
+        // A journey is noted to the second. No zone changes its clock twice in six hours, so between two marks there is one change at most.
+        let journeys = current.places?.stays.map(\.from).filter { span.contains($0) } ?? []
+        let marks = Set(journeys + Array(stride(from: span.lowerBound, to: span.upperBound, by: 6 * 3_600)) + [span.upperBound]).sorted()
+        var pieces: [(span: Range<Int>, offset: Int)] = []
+        func add(_ part: Range<Int>, _ offset: Int) {
+            if let last = pieces.last, last.offset == offset {
+                pieces[pieces.count - 1].span = last.span.lowerBound..<part.upperBound
+            } else {
+                pieces.append((part, offset))
+            }
+        }
+        for (from, to) in zip(marks, marks.dropFirst()) {
+            let first = offsetSec(forEpoch: from), last = offsetSec(forEpoch: to - 1)
+            // `first` still holds at `before`, and from `jump` on it does not.
+            var before = from, jump = first == last ? to : to - 1
+            while first != last, jump - before > 1 {
+                let middle = before + (jump - before) / 2
+                if offsetSec(forEpoch: middle) == first { before = middle } else { jump = middle }
+            }
+            add(from..<jump, first)
+            if jump < to { add(jump..<to, last) }
+        }
+        return pieces
+    }
+
     public static func offsetSec(forDate date: Date) -> Int {
         offsetSec(forEpoch: Int64(floor(date.timeIntervalSince1970)))
     }
@@ -112,9 +177,7 @@ public enum HostTimeZone {
 
     /// Resolved `TimeZone` for calendar formatting at `date`.
     public static func resolvedTimeZone(at date: Date = Date()) -> TimeZone {
-        lock.lock()
-        let s = state
-        lock.unlock()
+        let s = current
 
         if s.transitions.isEmpty, let tz = s.cachedTimeZone {
             return tz

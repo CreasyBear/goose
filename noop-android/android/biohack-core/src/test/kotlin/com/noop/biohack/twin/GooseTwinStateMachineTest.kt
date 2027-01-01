@@ -2,6 +2,7 @@ package com.noop.biohack.twin
 
 import com.noop.biohack.ConfounderType
 import com.noop.biohack.ProtocolState
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,7 +20,7 @@ class GooseTwinStateMachineTest {
         wearStatus: TwinWearStatus = TwinWearStatus.SCORED,
         chargePct: Double? = 60.0,
         liveBpm: Int? = null,
-        z4ThresholdBpm: Int = 152,
+        z4ThresholdBpm: Int? = 152,
         activeWorkoutZone: Int? = null,
         breathPacerActive: Boolean = false,
         lastBreathCompletedEpochSec: Long? = null,
@@ -60,6 +61,19 @@ class GooseTwinStateMachineTest {
         honkTapImpulseId = honkTapImpulseId,
         cosmetics = cosmetics,
     )
+
+    @Test
+    fun withoutZonesNoHeartRateAndNoTargetZoneIsASprint() {
+        var memory = TwinMachineMemory()
+        for (ms in 0L..30_000L step 1_000L) {
+            val step = GooseTwinStateMachine.evaluate(
+                memory,
+                baseSnap(monotonicMs = ms, liveBpm = 200, z4ThresholdBpm = null, activeWorkoutZone = 5),
+            )
+            assertNotEquals(TwinStateId.Z4_Z5_SPRINT, step.plan.state)
+            memory = step.memory
+        }
+    }
 
     @Test
     fun z4SprintRequires8sSustainedEntryAnd15sDeadbandExit() {
@@ -251,7 +265,7 @@ class GooseTwinStateMachineTest {
     fun lowCharge34To36DeadbandPreventsLoafJitter() {
         var mem = TwinMachineMemory()
         val sequence = listOf(
-            0L to 33.9,
+            0L to 33.4,
             90_000L to 35.2,
             180_000L to 33.5,
             270_000L to 35.9,

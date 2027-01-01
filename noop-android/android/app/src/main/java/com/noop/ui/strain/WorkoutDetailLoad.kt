@@ -1,353 +1,133 @@
 package com.noop.ui.strain
 
-import androidx.compose.foundation.layout.size
-import com.noop.ui.goose.TimedDatum
-import com.noop.ui.designsystem.*
-import com.noop.BuildConfig
-import com.noop.biohack.GpxTrackPoint
-import com.noop.biohack.HrRrSample
-import com.noop.biohack.SailingSessionReport
-import com.noop.biohack.SailingTelemetryEngine
-import com.noop.core.CoreAnalysis
+import android.content.Context
+import com.noop.analytics.EffortScore
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseValueSource
+import com.noop.biohack.format.restingHeartRate
+import com.noop.biohack.format.peakAndAverage
+import com.noop.core.CoreHeartZones
 import com.noop.core.CoreRead
-import com.noop.core.CoreReaderState
-import com.noop.core.CoreTraining
-import com.noop.core.CoreTrainingReports
-import com.noop.core.CoreTrainingSession
+import com.noop.core.CoreRecord
 import com.noop.core.CoreWorkoutEffort
-import com.noop.core.runCatchingCancellable
-import com.noop.data.DailyMetric
-import com.noop.data.DemoSeeder
+import com.noop.data.TrendsAndPhysiologyStore
+import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
+import com.noop.domain.GooseLogic
+import com.noop.domain.TimedDatum
+import com.noop.domain.WorkoutEditing
+import com.noop.domain.WorkoutSource
 import com.noop.location.RoutePointStore
-import com.noop.ui.AppViewModel
-import com.noop.ui.WorkoutEditing
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.noop.prefs.UnitSystem
+import com.noop.ui.designsystem.components.GooseDayLineReading
+import com.noop.ui.workoutBuckets
+import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.roundToInt
 
-internal data class WorkoutDetailLoaded(
-    val resolvedSessionId: String = "",
-    val dismissedWorkouts: List<String> = emptyList(),
-    val hrSamples: List<TimedDatum> = emptyList(),
-    val hrGrainTag: String = "5 min average",
-    val workoutEffort: CoreWorkoutEffort.WorkoutEffort? = null,
-    val sessionDetail: CoreTrainingSession.Output? = null,
-    val strengthReport: CoreTrainingReports.Strength? = null,
-    val trainingSnapshot: CoreTraining.Snapshot? = null,
-    val sportBounceBack: SportBounceBackProfile? = null,
-    val sessionBounceComparison: SessionBounceBackComparison? = null,
-    val routeTrack: List<TimedRoutePoint> = emptyList(),
-    /** The measured fixes with their own times; null for a session without them (splits need them). */
-    val routePoints: List<com.noop.location.RoutePoint>? = null,
-    /** Splits of [routePoints], computed off main in [splitsUnit]; null without timed fixes. */
+/** What the page of one session asks of the core. The twin of `WorkoutRead` in `WorkoutScreen.swift`. */
+internal data class WorkoutRead(
+    val session: GooseSession,
+    val heartRate: CoreRead.WorkoutHeartRate,
+    /** Heart rate in stretches of 15 seconds or more, from the recording sources. */
+    val beats: List<GooseDayLineReading> = emptyList(),
+    val zones: CoreHeartZones.Zones? = null,
+    /** Imported durations carry their own labels and never borrow reserve thresholds. */
+    val zoneRows: List<GooseZoneRow> = emptyList(),
+    /** Set when the session was scored with the resting heart rate of other nights. */
+    val restingHeartRate: CoreRead.RestingHeartRate? = null,
+    /** The fall in the minute after the end. Only for a session that was ended here with the strap on. */
+    val recoveryBpm: Double? = null,
+    val rating: Double? = null,
+    /** The strain of its day, 0 to 21. */
+    val dayStrain: Double? = null,
+    /** The splits of the route it was recorded with, when there is one. */
     val splits: WorkoutSplitMath.Result? = null,
-    val splitsUnit: com.noop.prefs.UnitSystem = com.noop.prefs.UnitSystem.METRIC,
-    val sailingReport: SailingSessionReport? = null,
-)
-
-internal data class WorkoutRollingContext(
-    val loaded: Boolean = false,
-    val workoutsCount: Int = -1,
-    val workoutsSignature: Long = 0L,
-    val recentDaysCount: Int = -1,
-    val dismissedWorkouts: List<String> = emptyList(),
-    val strengthReport: CoreTrainingReports.Strength? = null,
-    val trainingSnapshot: CoreTraining.Snapshot? = null,
-    val bounceSummary: SportBounceBackSummary = SportBounceBackSummary(null, 0, null, emptyList()),
-    val bounceDailyByDay: Map<String, DailyRecoverySample> = emptyMap(),
-)
-
-internal fun shouldReloadWorkoutRollingContext(
-    alreadyLoaded: Boolean,
-    coreRevision: Long,
-    localRpeMutationRevision: Long,
-    inFlightLocalRpeMutations: Int = 0,
-    previousWorkoutsCount: Int,
-    currentWorkoutsCount: Int,
-    previousWorkoutsSignature: Long = 0L,
-    currentWorkoutsSignature: Long = 0L,
-    previousRecentDaysCount: Int,
-    currentRecentDaysCount: Int,
-): Boolean {
-    if (!alreadyLoaded) return true
-    if (
-        previousWorkoutsCount != currentWorkoutsCount ||
-        previousWorkoutsSignature != currentWorkoutsSignature ||
-        previousRecentDaysCount != currentRecentDaysCount
-    ) {
-        return true
-    }
-    if (inFlightLocalRpeMutations > 0 || coreRevision == localRpeMutationRevision) return false
-    return true
-}
-
-internal suspend fun submitWorkoutRpeMutation(
-    sessionId: String,
-    rpe: Int?,
-    dayIso: String,
-    dismissedWorkouts: List<String>,
-    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    rateSession: (id: String, rpe: Double?, remove: Boolean, dismissed: List<String>) -> Boolean = CoreTrainingSession::rate,
-    rescoreDay: (day: String) -> Boolean = { day -> CoreAnalysis.rescoreAfterEdit(day) },
-    noteDataChanged: () -> Unit = CoreReaderState::noteDataChanged,
-    readDataRevision: () -> Long = { CoreReaderState.dataRevision.value },
-    onMutationStartOnCaller: () -> Unit,
-    onMutationSettledOnCaller: (latestRevision: Long?) -> Unit,
 ) {
-    onMutationStartOnCaller()
-    var settledRevision: Long? = null
-    try {
-        settledRevision = withContext(ioDispatcher) {
-            rateSession(sessionId, rpe?.toDouble(), rpe == null, dismissedWorkouts)
-            val rescored = rescoreDay(dayIso)
-            if (!rescored) {
-                noteDataChanged()
-            }
-            readDataRevision()
+    /** A stored average can stand even when no recording is on this phone. */
+    val hasReadings: Boolean get() = heartRate.percent > 0
+
+    /** Coverage rounds down. A long session can still have a few plotted readings. */
+    val noReadingsNote: String?
+        get() = if (hasReadings || beats.any { (it.value ?: 0.0) > 0.0 }) null
+        else "No heart rate readings on this phone for this session."
+
+    /** The reason is for the average. A saved peak or imported zones can stand on their own. */
+    val heartRateNote: String?
+        get() = when (heartRate.missing) {
+            "no_readings" -> noReadingsNote?.let {
+                if (heartRate.peakBpm == null) it else "No readings on this phone to calculate an average heart rate."
+            } ?: "Not enough readings to calculate an average heart rate."
+            "too_little_of_the_session" ->
+                "Heart rate covers ${heartRate.percent}% of the minutes. An average needs ${heartRate.percentNeeded}%."
+            else -> restingHeartRate?.let { GooseFormatter.restingHeartRate(it.bpm, it.nights) }
         }
-    } finally {
-        onMutationSettledOnCaller(settledRevision)
-    }
-}
 
-internal suspend fun loadWorkoutRollingContextOffMain(
-    context: android.content.Context,
-    viewModel: AppViewModel,
-    workout: WorkoutRow,
-    allWorkouts: List<WorkoutRow>,
-    workoutsSignature: Long,
-    recentDays: List<DailyMetric>,
-    zone: ZoneId,
-): WorkoutRollingContext = withContext(Dispatchers.IO) {
-    CoreRead.open(context)
-    val dismissed = runCatchingCancellable {
-        viewModel.repo.dismissedDetectedUnion(viewModel.activeStrapId)
-            .map { "${it.startTs}:${it.endTs}" }
-    }.getOrNull().orEmpty()
-
-    val likelyStrength = isStrengthSportName(workout.sport) ||
-        workout.source.equals("lifting", ignoreCase = true) ||
-        workout.source.equals("hevy", ignoreCase = true)
-
-    val strengthReport = if (CoreReaderState.coreAvailable && likelyStrength) {
-        runCatchingCancellable {
-            CoreTrainingReports.strength(days = 120, dismissedWorkouts = dismissed)
-        }.getOrNull()
-    } else null
-
-    val trainingSnapshot = if (CoreReaderState.coreAvailable && likelyStrength) {
-        runCatchingCancellable {
-            CoreTraining.snapshot(dismissedWorkouts = dismissed, days = 120)
-        }.getOrNull()
-    } else null
-
-    val workoutListForCost = if (allWorkouts.isNotEmpty()) allWorkouts else listOf(workout)
-    val (bounceSummary, bounceDailyMap) = loadSportBounceBackSnapshotOffMain(
-        workouts = workoutListForCost,
-        recentDays = recentDays,
-        anchorDate = LocalDate.now(zone),
-        zone = zone,
-    )
-    WorkoutRollingContext(
-        loaded = true,
-        workoutsCount = allWorkouts.size,
-        workoutsSignature = workoutsSignature,
-        recentDaysCount = recentDays.size,
-        dismissedWorkouts = dismissed,
-        strengthReport = strengthReport,
-        trainingSnapshot = trainingSnapshot,
-        bounceSummary = bounceSummary,
-        bounceDailyByDay = bounceDailyMap,
-    )
-}
-
-internal suspend fun loadWorkoutDetailOffMain(
-    context: android.content.Context,
-    viewModel: AppViewModel,
-    workout: WorkoutRow,
-    rolling: WorkoutRollingContext,
-    workoutDate: LocalDate,
-    zone: ZoneId,
-    fallbackMaxHr: Int,
-    fallbackRestingHr: Double?,
-    authoritativeStop: Boolean,
-    // The session the page showed before an edit: a fused session keeps its first id, which names the old sport.
-    carriedSessionId: String? = null,
-    // The page's one distance-unit read (rememberDistanceUnitSystem): header, cache key and splits share it.
-    splitsUnit: com.noop.prefs.UnitSystem = com.noop.prefs.UnitPrefs.distanceSystem(context),
-): WorkoutDetailLoaded = withContext(Dispatchers.IO) {
-    CoreRead.open(context)
-    val durS = (workout.endTs - workout.startTs).coerceAtLeast(60L)
-    val bucketS = GooseWorkoutHrMath.bucketSecondsForDuration(durS)
-    val tailEndTs = workout.endTs + 120L
-
-    val dismissed = if (rolling.loaded) {
-        rolling.dismissedWorkouts
-    } else {
-        runCatchingCancellable {
-            viewModel.repo.dismissedDetectedUnion(viewModel.activeStrapId)
-                .map { "${it.startTs}:${it.endTs}" }
-        }.getOrNull().orEmpty()
-    }
-
-    val effort = if (CoreReaderState.coreAvailable) {
-        runCatchingCancellable {
-            CoreWorkoutEffort.readWorkout(
-                context = context,
-                start = workout.startTs,
-                end = workout.endTs,
-                source = workout.source,
-                deviceId = workout.deviceId,
-                sport = workout.sport,
-                isAuthoritativeCessation = authoritativeStop,
+    companion object {
+        /** [wasEndedHere]: the strap was on when this phone ended it, so the core may look at the minute after. */
+        suspend fun read(
+            context: Context, row: WorkoutRow, day: LocalDate, wasEndedHere: Boolean, unit: UnitSystem, repo: WhoopRepository, strapId: String,
+        ): WorkoutRead {
+            CoreRead.open(context)
+            if (!TrendsAndPhysiologyStore.isCoreAvailable) throw NotRead("open")
+            val session = GooseSession(row, CoreRead.workoutEnergyResult(row).optionalOrNotRead("read.workoutEnergy"))
+            val heartRate = CoreRead.workoutHeartRateResult(row).requireOrNotRead("read.workoutHeartRate")
+            val scored = CoreWorkoutEffort.readWorkoutResult(
+                context, row.startTs, row.endTs, row.source, row.deviceId, row.sport, isAuthoritativeCessation = wasEndedHere,
+            ).optionalOrNotRead("read.workoutEffort")
+            val zones = CoreHeartZones.forWorkoutResult(row.startTs).optionalOrNotRead("read.heartRateZones")
+            val buckets = repo.workoutBuckets(row.startTs, row.endTs, row.source, row.deviceId, strapId)
+            val rating = CoreRecord.ask("workout.readRating", JSONObject().put("startTs", row.startTs).put("sport", row.sport))
+            val route = RoutePointStore.load(context, row.startTs, row.sport)
+            return WorkoutRead(
+                session = session, heartRate = heartRate, beats = buckets.map { GooseDayLineReading(it.bucket, it.avgBpm) }, zones = zones,
+                zoneRows = session.zoneRows(scored?.effort, zones),
+                restingHeartRate = scored?.restingHeartRate?.takeIf { it.source == "nightsAround" }, recoveryBpm = scored?.hrr60,
+                rating = rating?.optDouble("rpe")?.takeIf(Double::isFinite),
+                dayStrain = GooseLogic.effortToWhoopStrain(CoreRead.dayResult(day.toString()).optionalOrNotRead("read.day")?.effort),
+                splits = WorkoutSplitMath.compute(
+                    route, WorkoutSplitMath.unitMeters(unit), buckets.map { TimedDatum(it.bucket, it.avgBpm) }, GooseWorkoutHrMath.zoneModel(zones),
+                )?.takeIf { it.splits.isNotEmpty() },
             )
-        }.getOrNull()
-    } else null
-
-    val resolvedZoneModel = GooseWorkoutHrMath.zoneModelFor(
-        effort = effort?.effort,
-        fallbackMaxHr = fallbackMaxHr,
-        fallbackRestingHr = fallbackRestingHr,
-    )
-    val zoneEdges = workoutZoneBpmEdges(resolvedZoneModel)
-
-    var strengthReport = rolling.strengthReport
-    val candidateIds = GooseTrainingSessionResolver.candidateSessionIds(
-        workout = workout,
-        recentStrengthSessions = strengthReport?.recentSessions.orEmpty(),
-    )
-
-    var detail: CoreTrainingSession.Output? = null
-    if (CoreReaderState.coreAvailable) {
-        for (candId in candidateIds + listOfNotNull(carriedSessionId)) {
-            val hit = runCatchingCancellable {
-                CoreTrainingSession.read(candId, resolvedZoneModel.maxHr, zoneEdges, dismissed)
-            }.getOrNull()
-            if (hit != null) {
-                detail = hit
-                break
-            }
         }
     }
-
-    if (CoreReaderState.coreAvailable && detail?.groups?.isNotEmpty() == true && strengthReport == null) {
-        strengthReport = runCatchingCancellable {
-            CoreTrainingReports.strength(days = 120, dismissedWorkouts = dismissed)
-        }.getOrNull()
-    }
-    val trainingSnapshot = rolling.trainingSnapshot ?: if (CoreReaderState.coreAvailable && detail?.groups?.isNotEmpty() == true) {
-        runCatchingCancellable {
-            CoreTraining.snapshot(dismissedWorkouts = dismissed, days = 120)
-        }.getOrNull()
-    } else null
-
-    val resolvedSessionId = detail?.canonicalId
-        ?: detail?.id
-        ?: candidateIds.firstOrNull()
-        ?: GooseTrainingSessionResolver.manualEnvelopeId(
-            startTs = workout.startTs,
-            rawSport = workout.sport,
-            source = workout.source.ifBlank { "manual" },
-        )
-
-    // Prefer CoreTrainingSession fine HR + hrBucketsUnion +120s post-workout tail; fall back honestly to 5 MIN MEAN
-    val tailBuckets = runCatchingCancellable {
-        viewModel.repo.hrBucketsUnion(viewModel.activeStrapId, workout.endTs, tailEndTs, bucketS)
-    }.getOrNull().orEmpty()
-    val detailHr = detail?.heartRate.orEmpty()
-    val (resolvedHr, resolvedGrain) = if (detailHr.isNotEmpty()) {
-        val merged = (detailHr.map { TimedDatum(it.ts, it.bpm) } +
-            tailBuckets.filter { it.bucket > workout.endTs }.map { TimedDatum(it.bucket, it.avgBpm) })
-            .distinctBy { it.ts }
-            .sortedBy { it.ts }
-        merged to "${detail?.bucketSeconds ?: bucketS} s average"
-    } else {
-        val repoBuckets = runCatchingCancellable {
-            viewModel.repo.hrBucketsUnion(viewModel.activeStrapId, workout.startTs, tailEndTs, bucketS)
-        }.getOrNull().orEmpty()
-        if (repoBuckets.isNotEmpty()) {
-            repoBuckets.map { TimedDatum(it.bucket, it.avgBpm) } to "$bucketS s average"
-        } else {
-            val coreHr = CoreRead.heartRate(workout.startTs, tailEndTs)
-            if (coreHr.isEmpty() && BuildConfig.ENABLE_DEMO && !viewModel.live.value.connected) {
-                DemoSeeder.buildAlignedDemoHeartRateForDay(
-                    date = workoutDate,
-                    zone = zone,
-                    rhr = null,
-                    night = null,
-                    workouts = listOf(workout),
-                    stepSeconds = 60L,
-                ).filter { it.ts in workout.startTs..tailEndTs }.map { TimedDatum(it.ts, it.bpm) } to "60 s average"
-            } else {
-                coreHr.map { TimedDatum(it.ts, it.bpm) } to "5 min average"
-            }
-        }
-    }
-
-    val storedRoute = runCatchingCancellable {
-        RoutePointStore.load(context, workout.startTs, workout.sport)
-    }.getOrNull()
-    val routeTrack = resolveRouteTrackPoints(
-        routePoints = storedRoute,
-        routePolyline = workout.routePolyline,
-        startTs = workout.startTs,
-        endTs = workout.endTs,
-    )
-
-    val splits = runCatchingCancellable {
-        WorkoutSplitMath.compute(storedRoute, WorkoutSplitMath.unitMeters(splitsUnit), resolvedHr, resolvedZoneModel)
-    }.getOrNull()
-
-    val sailingReport = if (workout.sport.equals("Sailing", ignoreCase = true)) {
-        val hrRrSamples = resolvedHr.mapNotNull { pt ->
-            if (pt.ts in workout.startTs..workout.endTs && pt.value != null && pt.value.isFinite()) {
-                HrRrSample(pt.ts, pt.value)
-            } else null
-        }
-        if (hrRrSamples.size >= 2) {
-            runCatchingCancellable {
-                SailingTelemetryEngine.analyze(
-                    sessionId = resolvedSessionId,
-                    title = WorkoutEditing.displaySport(workout.sport),
-                    hrSamples = hrRrSamples,
-                    gpxPoints = routeTrack.map { GpxTrackPoint(it.tsSec, it.lat, it.lon) },
-                    maxHr = resolvedZoneModel.maxHr.roundToInt(),
-                )
-            }.getOrNull()
-        } else null
-    } else null
-
-    val displaySport = WorkoutEditing.displaySport(workout.sport).trim()
-    val sportProfile = rolling.bounceSummary.profiles.firstOrNull { it.sport.equals(displaySport, ignoreCase = true) }
-    val sessionComp = if (rolling.loaded) {
-        GooseSportBounceBackCalculator.evaluateSessionComparison(
-            workoutDay = workoutDate.toString(),
-            rawSport = workout.sport,
-            summary = rolling.bounceSummary,
-            dailyByDay = rolling.bounceDailyByDay,
-        )
-    } else null
-
-    WorkoutDetailLoaded(
-        resolvedSessionId = resolvedSessionId,
-        dismissedWorkouts = dismissed,
-        hrSamples = resolvedHr,
-        hrGrainTag = resolvedGrain,
-        workoutEffort = effort,
-        sessionDetail = detail,
-        strengthReport = strengthReport,
-        trainingSnapshot = trainingSnapshot,
-        sportBounceBack = sportProfile,
-        sessionBounceComparison = sessionComp,
-        routeTrack = routeTrack,
-        routePoints = storedRoute,
-        splits = splits,
-        splitsUnit = splitsUnit,
-        sailingReport = sailingReport,
-    )
 }
 
+internal fun GooseSession.zoneRows(effort: EffortScore.EffortResult?, zones: CoreHeartZones.Zones?): List<GooseZoneRow> {
+    effort?.measuredSeconds(zones)?.let { return GooseZoneRow.all(it, zones) }
+    if (isMeasuredHere) return emptyList()
+    val imported = GooseWorkoutHrMath.importedZones(row.zonesJSON, minutes) ?: return emptyList()
+    return GooseZoneRow.imported(imported, minutes)
+}
+
+internal fun WorkoutRead.heartRateCaption(zone: ZoneId): String? {
+    val average = heartRate.averageBpm?.toDouble()
+    val peak = heartRate.peakBpm?.toDouble()
+    val at = heartRate.peakAt?.takeIf { it in session.row.startTs until session.row.endTs }
+    if (peak == null || at == null) return GooseFormatter.peakAndAverage(peak, average)
+    val peakWords = "Peak ${GooseFormatter.heartRate(peak).text} at ${GooseFormatter.time(at, zone)}"
+    return if (average == null) peakWords else "$peakWords, average ${GooseFormatter.heartRate(average).text}"
+}
+
+/** Its heart rate and its strain are of this phone's strap, and no import brought them. */
+internal val GooseSession.isMeasuredHere: Boolean
+    get() = row.source.startsWith("native-training") || canBeChanged
+
+/** Only a session that was typed, recorded or found here can be changed here. */
+internal val GooseSession.canBeChanged: Boolean
+    get() = row.source == "detected-confirmed" || WorkoutEditing.classify(row.source).let { it == WorkoutSource.MANUAL || it == WorkoutSource.DETECTED }
+
+/** Whose session it is. One that the user typed and no strap measured is theirs. */
+internal fun GooseSession.origin(hasHeartRate: Boolean): String = when {
+    row.source == "detected-confirmed" -> GooseFormatter.source(GooseValueSource.Strap)
+    row.source.equals("oura-api", ignoreCase = true) -> "From Oura"
+    row.source.equals("hevy", ignoreCase = true) -> "From Hevy"
+    else -> when (WorkoutEditing.classify(row.source)) {
+        WorkoutSource.WHOOP -> GooseFormatter.source(GooseValueSource.WhoopImport)
+        WorkoutSource.APPLE ->
+            GooseFormatter.source(if (row.source.equals("health-connect", ignoreCase = true)) GooseValueSource.HealthConnect else GooseValueSource.AppleHealth)
+        WorkoutSource.DETECTED -> GooseFormatter.source(GooseValueSource.Strap)
+        WorkoutSource.MANUAL -> GooseFormatter.source(if (hasHeartRate) GooseValueSource.Strap else GooseValueSource.Edited)
+        WorkoutSource.LIFTING, WorkoutSource.ACTIVITY_FILE -> "From a file"
+    }
+}

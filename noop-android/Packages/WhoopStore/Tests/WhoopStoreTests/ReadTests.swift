@@ -155,6 +155,17 @@ final class ReadTests: XCTestCase {
         XCTAssertEqual(other, [HRBucket(ts: 200, bpm: 99, minBpm: 99, maxBpm: 99, sampleSeconds: 1)])
     }
 
+    func testHrBucketsUseInclusiveBoundsAndPreserveTimestampCounts() async throws {
+        let store = try await WhoopStore.inMemory()
+        let rows = [299, 300, 301, 599, 600, 601].map { HRSample(ts: $0, bpm: 60 + $0 % 10) }
+        _ = try await store.insert(Streams(hr: rows), deviceId: "dev1", clock: .strapClockRaw)
+        let buckets = try await store.hrBuckets(deviceId: "dev1", from: 300, to: 600, bucketSeconds: 300)
+        XCTAssertEqual(buckets.map(\.ts), [300, 600])
+        XCTAssertEqual(buckets.map(\.sampleSeconds), [3, 1])
+        XCTAssertEqual(buckets.map(\.minBpm), [60, 60])
+        XCTAssertEqual(buckets.map(\.maxBpm), [69, 60])
+    }
+
     // #2800: startup hr=0 or corrupt samples must not drag minBpm down to 0
     func testHrBucketsFiltersOutZeroBpm() async throws {
         let store = try await seeded()

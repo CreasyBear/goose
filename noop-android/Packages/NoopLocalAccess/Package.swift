@@ -19,11 +19,13 @@ let package = Package(
             name: "NoopLocalAccessCore",
             dependencies: [
                 .product(name: "GRDB", package: "GRDB.swift"),
-            ]
+            ],
+            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")]
         ),
         .executableTarget(
             name: "noop-local-access",
-            dependencies: ["NoopLocalAccessCore"]
+            dependencies: ["NoopLocalAccessCore"],
+            swiftSettings: [.enableExperimentalFeature("StrictConcurrency")]
         ),
         .testTarget(
             name: "NoopLocalAccessCoreTests",

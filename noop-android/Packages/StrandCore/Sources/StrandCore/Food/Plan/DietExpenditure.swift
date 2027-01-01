@@ -1,4 +1,5 @@
 import Foundation
+import enum StrandAnalytics.MeanStretch
 
 /// The real burn from food and weight (owner, 2026-11-10): what the wearer ate on completely logged days, less the
 /// energy the weight trend stored or released, over the last four weeks. Beside it, what the strap measured on the
@@ -18,8 +19,10 @@ public enum DietExpenditure {
         public var burnKcal: Double
         /// One standard error either side, from how far the weigh-ins scatter around the trend.
         public var rangeKcal: ClosedRange<Double>
-        /// The strap's mean over the same completely logged days, when it measured them.
+        /// The strap's mean over the same completely logged days, when it measured half of them or 14 (`MeanStretch`), and how many
+        /// of them it measured.
         public var strapKcal: Double?
+        public var strapDays: Int
         /// Real burn divided by the strap's; nil without a strap figure.
         public var realToStrap: Double? { strapKcal.flatMap { $0 > 0 ? burnKcal / $0 : nil } }
         public var completeDays: Int
@@ -59,8 +62,8 @@ public enum DietExpenditure {
         let burn = intake - stored
         let error = fit.slopeErrorPerDay * kcalPerKg
         let strapDays = days.compactMap { strapByDay[$0] }.filter { $0.isFinite && $0 > 0 }
-        let strap = strapDays.isEmpty ? nil : strapDays.reduce(0, +) / Double(strapDays.count)
-        return .estimate(Estimate(burnKcal: burn, rangeKcal: (burn - error)...(burn + error), strapKcal: strap,
+        return .estimate(Estimate(burnKcal: burn, rangeKcal: (burn - error)...(burn + error),
+                                  strapKcal: MeanStretch(days: days.count).mean(strapDays), strapDays: strapDays.count,
                                   completeDays: days.count, trendKgPerWeek: fit.slopePerDay * 7))
     }
 

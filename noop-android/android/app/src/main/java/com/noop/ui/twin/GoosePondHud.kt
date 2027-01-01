@@ -1,9 +1,10 @@
 package com.noop.ui.twin
 
+import com.noop.domain.GooseLogic
+import com.noop.ui.designsystem.GooseNumeral
+
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,40 +19,33 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Grain
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.WbCloudy
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.noop.biohack.twin.GooseTwinSignalSnapshot
 import com.noop.biohack.twin.PondInspectorCard
 import com.noop.biohack.twin.PondLandmarkId
@@ -59,11 +53,24 @@ import com.noop.biohack.twin.PondLandmarkStatus
 import com.noop.biohack.twin.QuipPortal
 import com.noop.biohack.twin.TwinRenderPlan
 import com.noop.biohack.twin.TwinStateId
-import com.noop.ui.GooseLogic
-import com.noop.ui.designsystem.GooseShapes
+import com.noop.ui.designsystem.Action
+import com.noop.ui.designsystem.Core14Type
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseCoreActionPill
+import com.noop.ui.designsystem.GooseDotMatrixText
+import com.noop.ui.designsystem.GooseOrb
+import com.noop.ui.designsystem.GoosePill
+import com.noop.ui.designsystem.GooseRadius
 import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseSurface
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.OrbSpec
+import com.noop.ui.designsystem.PillSpec
+import com.noop.ui.designsystem.Signal
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import com.noop.ui.designsystem.corePondDockSurface
 import com.noop.ui.glossary.GooseGlossary
 
 internal val PondHudMargin = 12.dp
@@ -100,7 +107,7 @@ internal fun GoosePondHud(
             440.dp,
             (maxWidth - if (landscape) dockWidth + PondHudMargin else 0.dp).coerceAtLeast(GooseSpacing.TouchTarget),
         )
-        GoosePondStatusBar(
+        GoosePondStatus(
             Modifier.align(Alignment.TopStart).widthIn(max = statusMaxWidth),
             plan.state,
             snapshot.chargePct,
@@ -108,7 +115,7 @@ internal fun GoosePondHud(
             onDismiss,
         )
         val dockAlignment = if (landscape) AbsoluteAlignment.CenterRight else Alignment.BottomCenter
-        GoosePondActionDock(
+        GoosePondDockActions(
             Modifier.align(dockAlignment).onSizeChanged(onDockSize),
             landscape,
             reflowGrid,
@@ -130,7 +137,7 @@ internal fun GoosePondHud(
             Box(Modifier.align(panelAlignment).then(panelPosition)) {
                 Column(
                     Modifier.widthIn(max = 440.dp).heightIn(max = safeHeight * 0.42f)
-                        .pondHudSurface(shape = GooseShapes.Sheet)
+                        .corePondDockSurface()
                         .verticalScroll(rememberScrollState()).padding(PondHudMargin),
                     verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
                 ) {
@@ -142,23 +149,13 @@ internal fun GoosePondHud(
 }
 
 @Composable
-private fun Modifier.pondHudSurface(shape: Shape): Modifier {
-    val tokens = GooseTheme.tokens
-    return clip(shape)
-        .background(tokens.surfaceVoid)
-        .border(0.5.dp, tokens.borderGraticule, shape)
-        .pointerInput(Unit) { detectTapGestures { } }
-}
-
-@Composable
-private fun GoosePondStatusBar(
+private fun GoosePondStatus(
     modifier: Modifier,
     state: TwinStateId,
     charge: Double?,
     isNight: Boolean,
     onDismiss: () -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
     val mood = when (state) {
         TwinStateId.OFF_WRIST -> "Off wrist"
         TwinStateId.Z4_Z5_SPRINT -> "Sprinting"
@@ -170,23 +167,29 @@ private fun GoosePondStatusBar(
         TwinStateId.CAFFEINE_PEAK -> "Caffeinated"
         TwinStateId.IDLE_PERCH -> "Perched"
     }
+    val tokens = GooseTheme.tokens
+    val scoreText = charge?.let { GooseLogic.formatPercent(it) } ?: "—"
     Row(
-        modifier.pondHudSurface(shape = GooseShapes.Control).padding(start = GooseSpacing.S12),
+        modifier.corePondDockSurface().padding(start = GooseSpacing.S16, end = GooseSpacing.S4),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
     ) {
-        Text(
-            "$mood · ${GooseGlossary.RECOVERY} ${GooseLogic.formatPercent(charge)} · ${if (isNight) "Night" else "Day"}",
-            Modifier.weight(1f, fill = false).padding(vertical = GooseSpacing.S8),
-            style = GooseType.Caption.copy(color = tokens.contentPrimary),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        GoosePondAction("Close Pocket Pond", null, Icons.Default.Close, onClick = onDismiss)
+        Column(Modifier.weight(1f, fill = false).padding(vertical = GooseSpacing.S8)) {
+            CoreText(
+                "$mood \u00B7 ${GooseGlossary.RECOVERY} $scoreText \u00B7 ${if (isNight) "Night" else "Day"}",
+                size = 12,
+                color = tokens.contentPrimary,
+                maxLines = 1,
+            )
+        }
+        GooseOrb(OrbSpec(OrbSpec.Kind.Action, "\u00D7", Action("close_pond", "Close Pocket Pond"))) {
+            onDismiss()
+        }
     }
 }
 
 @Composable
-private fun GoosePondActionDock(
+private fun GoosePondDockActions(
     modifier: Modifier,
     landscape: Boolean,
     reflowGrid: Boolean,
@@ -198,72 +201,34 @@ private fun GoosePondActionDock(
     onWeather: () -> Unit,
     onInspect: () -> Unit,
 ) {
-    val inspectStatus = if (inspectOpen) "Open" else "Closed"
-    val surface = modifier.pondHudSurface(shape = GooseShapes.Control).padding(2.dp)
+    val surface = modifier.corePondDockSurface().padding(GooseSpacing.S4)
     if (landscape) {
         Column(
             surface.width(IntrinsicSize.Max),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            GoosePondAction("Feed", "Feed", Icons.Default.Grain, feedAndHonkEnabled, modifier = Modifier.fillMaxWidth(), onClick = onFeed)
-            GoosePondAction("Honk", "Honk", Icons.AutoMirrored.Filled.VolumeUp, feedAndHonkEnabled, modifier = Modifier.fillMaxWidth(), onClick = onHonk)
-            GoosePondAction("Weather", weather.name, Icons.Default.WbCloudy, status = weather.name, modifier = Modifier.fillMaxWidth(), onClick = onWeather)
-            GoosePondAction("Inspect", "Inspect", Icons.Default.Info, status = inspectStatus, modifier = Modifier.fillMaxWidth(), onClick = onInspect)
+            GooseCoreActionPill(label = "Feed", enabled = feedAndHonkEnabled, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Feed" }, onClick = onFeed)
+            GooseCoreActionPill(label = "Honk", enabled = feedAndHonkEnabled, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Honk" }, onClick = onHonk)
+            GooseCoreActionPill(label = weather.name, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Weather" }, onClick = onWeather)
+            GooseCoreActionPill(label = if (inspectOpen) "Hide" else "Inspect", modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Inspect" }, onClick = onInspect)
         }
     } else if (reflowGrid) {
         Column(surface.widthIn(max = 320.dp)) {
-            Row(Modifier.fillMaxWidth()) {
-                GoosePondAction("Feed", "Feed", Icons.Default.Grain, feedAndHonkEnabled, modifier = Modifier.weight(1f), onClick = onFeed)
-                GoosePondAction("Honk", "Honk", Icons.AutoMirrored.Filled.VolumeUp, feedAndHonkEnabled, modifier = Modifier.weight(1f), onClick = onHonk)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+                GooseCoreActionPill(label = "Feed", enabled = feedAndHonkEnabled, modifier = Modifier.weight(1f).semantics { contentDescription = "Feed" }, onClick = onFeed)
+                GooseCoreActionPill(label = "Honk", enabled = feedAndHonkEnabled, modifier = Modifier.weight(1f).semantics { contentDescription = "Honk" }, onClick = onHonk)
             }
-            Row(Modifier.fillMaxWidth()) {
-                GoosePondAction("Weather", weather.name, Icons.Default.WbCloudy, status = weather.name, modifier = Modifier.weight(1f), onClick = onWeather)
-                GoosePondAction("Inspect", "Inspect", Icons.Default.Info, status = inspectStatus, modifier = Modifier.weight(1f), onClick = onInspect)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+                GooseCoreActionPill(label = weather.name, modifier = Modifier.weight(1f).semantics { contentDescription = "Weather" }, onClick = onWeather)
+                GooseCoreActionPill(label = if (inspectOpen) "Hide" else "Inspect", modifier = Modifier.weight(1f).semantics { contentDescription = "Inspect" }, onClick = onInspect)
             }
         }
     } else {
-        Row(surface) {
-            GoosePondAction("Feed", "Feed", Icons.Default.Grain, feedAndHonkEnabled, onClick = onFeed)
-            GoosePondAction("Honk", "Honk", Icons.AutoMirrored.Filled.VolumeUp, feedAndHonkEnabled, onClick = onHonk)
-            GoosePondAction("Weather", weather.name, Icons.Default.WbCloudy, status = weather.name, onClick = onWeather)
-            GoosePondAction("Inspect", "Inspect", Icons.Default.Info, status = inspectStatus, onClick = onInspect)
-        }
-    }
-}
-
-@Composable
-private fun GoosePondAction(
-    name: String,
-    label: String?,
-    icon: ImageVector,
-    enabled: Boolean = true,
-    status: String? = null,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val tokens = GooseTheme.tokens
-    val ink = if (enabled) tokens.contentPrimary else tokens.contentTertiary
-    Box(
-        modifier
-            .sizeIn(minWidth = GooseSpacing.TouchTarget, minHeight = GooseSpacing.TouchTarget)
-            .clip(GooseShapes.Control)
-            .semantics {
-                contentDescription = name
-                if (status != null) stateDescription = status
-            }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = GooseSpacing.S8),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (label == null) {
-            Icon(icon, null, Modifier.size(20.dp), tint = ink)
-        } else {
-            Text(
-                label,
-                style = GooseType.Caption.copy(color = ink),
-                maxLines = 1,
-                softWrap = false,
-            )
+        Row(surface, horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+            GooseCoreActionPill(label = "Feed", enabled = feedAndHonkEnabled, modifier = Modifier.semantics { contentDescription = "Feed" }, onClick = onFeed)
+            GooseCoreActionPill(label = "Honk", enabled = feedAndHonkEnabled, modifier = Modifier.semantics { contentDescription = "Honk" }, onClick = onHonk)
+            GooseCoreActionPill(label = weather.name, modifier = Modifier.semantics { contentDescription = "Weather" }, onClick = onWeather)
+            GooseCoreActionPill(label = if (inspectOpen) "Hide" else "Inspect", modifier = Modifier.semantics { contentDescription = "Inspect" }, onClick = onInspect)
         }
     }
 }
@@ -279,33 +244,29 @@ internal fun GoosePondInspectContent(
     onSelectLandmark: (PondLandmarkId) -> Unit,
     onNavigatePortal: (QuipPortal) -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
     ) {
-        Text(
+        CoreText(
             text = "$unlockedCount / ${PondLandmarkId.entries.size} landmarks",
             modifier = Modifier.weight(1f, fill = false),
-            style = GooseType.Coordinate.copy(color = tokens.contentSecondary),
+            size = 12,
+            color = GooseTheme.colors.contentSecondary,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
-        GoosePondAction(
-            name = "1-bit mode",
+        GooseCoreActionPill(
             label = if (mono) "1-bit on" else "1-bit off",
-            icon = Icons.Default.Grain,
-            status = if (mono) "On" else "Off",
             onClick = onToggleMono,
         )
     }
-    PondLandmarkQuickStrip(landmarks, onSelectLandmark)
+    PondLandmarkOptions(landmarks, onSelectLandmark)
     PondInspectorFooter(card, plan, mono, onNavigatePortal)
 }
 
 @Composable
-private fun PondLandmarkQuickStrip(
+private fun PondLandmarkOptions(
     landmarks: Map<PondLandmarkId, PondLandmarkStatus>,
     onSelectLandmark: (PondLandmarkId) -> Unit,
 ) {
@@ -318,7 +279,7 @@ private fun PondLandmarkQuickStrip(
     ) {
         for (lm in PondLandmarkId.entries) {
             val status = landmarks[lm]
-            PondLandmarkSlotChip(
+            PondLandmarkItem(
                 landmark = lm,
                 tier = status?.tier ?: 0,
                 onClick = { onSelectLandmark(lm) },
@@ -328,36 +289,13 @@ private fun PondLandmarkQuickStrip(
 }
 
 @Composable
-private fun PondLandmarkSlotChip(
+private fun PondLandmarkItem(
     landmark: PondLandmarkId,
     tier: Int,
     onClick: () -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
-    val unlocked = tier >= 1
-    val borderColor = if (unlocked) tokens.borderGraticule else tokens.borderGraticuleFaint
-    val textColor = if (unlocked) tokens.contentPrimary else tokens.contentTertiary
-    val badge = if (unlocked) "Lv.$tier" else "Stake"
-    Box(
-        modifier = Modifier
-            .sizeIn(minWidth = GooseSpacing.TouchTarget, minHeight = GooseSpacing.TouchTarget)
-            .clip(GooseShapes.Control)
-            .background(tokens.surfaceVoid)
-            .border(width = 0.5.dp, color = borderColor, shape = GooseShapes.Control)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = "Inspect ${landmark.displayName}",
-                onClick = onClick,
-            )
-            .padding(horizontal = GooseSpacing.S12, vertical = GooseSpacing.S8),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "${landmark.shortLabel} · $badge",
-            style = GooseType.Caption.copy(color = textColor),
-            maxLines = 1,
-        )
-    }
+    val badge = if (tier >= 1) "Lv.$tier" else "Stake"
+    GooseCoreActionPill(label = "${landmark.shortLabel} · $badge", onClick = onClick)
 }
 
 @Composable
@@ -367,27 +305,25 @@ internal fun PondInspectorFooter(
     monoLeica1Bit: Boolean,
     onNavigatePortal: (QuipPortal) -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(GooseShapes.Sheet)
-            .background(tokens.surfaceVoid)
-            .border(0.5.dp, tokens.borderGraticule, GooseShapes.Sheet)
+            .corePondDockSurface()
             .padding(GooseSpacing.S16),
     ) {
-        PondInspectorHeaderRow(
+        PondInspectorHeading(
             card = card,
             plan = plan,
             monoLeica1Bit = monoLeica1Bit,
         )
         Spacer(Modifier.height(GooseSpacing.S8))
-        Text(
+        CoreText(
             text = card.body,
-            style = GooseType.Label.copy(color = tokens.contentPrimary),
+            size = 13,
+            color = GooseTheme.colors.contentPrimary,
         )
         Spacer(Modifier.height(GooseSpacing.S12))
-        PondInspectorActionRow(
+        PondInspectorActions(
             portal = card.portal,
             portalBadgeLabel = card.portalBadgeLabel,
             onNavigatePortal = onNavigatePortal,
@@ -396,12 +332,12 @@ internal fun PondInspectorFooter(
 }
 
 @Composable
-private fun PondInspectorHeaderRow(
+private fun PondInspectorHeading(
     card: PondInspectorCard,
     plan: TwinRenderPlan,
     monoLeica1Bit: Boolean,
 ) {
-    val tokens = GooseTheme.tokens
+    val colors = GooseTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -411,63 +347,30 @@ private fun PondInspectorHeaderRow(
             monoLeica1Bit = monoLeica1Bit,
         )
         Spacer(Modifier.width(GooseSpacing.S12))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = card.kicker,
-                style = GooseType.Coordinate.copy(color = tokens.signalWarning),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = card.title,
-                style = GooseType.CardTitle.copy(color = tokens.contentPrimary),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = card.subtitle,
-                style = GooseType.Caption.copy(color = tokens.contentSecondary),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+            CoreText(text = card.kicker, size = 11, color = colors.signalWarning, maxLines = 1)
+            CoreText(text = card.title, size = 15, color = colors.contentPrimary, maxLines = 2)
+            CoreText(text = card.subtitle, size = 12, color = colors.contentSecondary, maxLines = 1)
         }
     }
 }
 
 @Composable
-private fun PondInspectorActionRow(
+private fun PondInspectorActions(
     portal: QuipPortal,
     portalBadgeLabel: String?,
     onNavigatePortal: (QuipPortal) -> Unit,
 ) {
-    val tokens = GooseTheme.tokens
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (portal != QuipPortal.NONE && !portalBadgeLabel.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .sizeIn(minWidth = GooseSpacing.TouchTarget, minHeight = GooseSpacing.TouchTarget)
-                    .clip(GooseShapes.Control)
-                    .background(tokens.surfaceVoid)
-                    .border(width = 0.5.dp, color = tokens.borderGraticule, shape = GooseShapes.Control)
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = "Open $portalBadgeLabel",
-                        onClick = { onNavigatePortal(portal) },
-                    )
-                    .padding(horizontal = GooseSpacing.S12, vertical = GooseSpacing.S8),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = portalBadgeLabel,
-                    style = GooseType.LabelMedium.copy(color = tokens.contentPrimary),
-                    maxLines = 1,
-                )
-            }
+            GooseCoreActionPill(
+                label = portalBadgeLabel,
+                onClick = { onNavigatePortal(portal) },
+            )
         }
     }
 }

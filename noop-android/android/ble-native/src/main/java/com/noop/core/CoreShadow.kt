@@ -2,9 +2,11 @@ package com.noop.core
 
 import android.os.Looper
 import android.util.Log
+import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -110,16 +112,40 @@ internal object CoreShadow {
 
     private var nativeSeed: Pair<StrapActiveSelection, String>? = null
 
+    /**
+     * The store latch ([CoreStoreLatch]): after the core's store was replaced nothing may write to it, so every route below
+     * that hands the core something to store returns its refusal instead (false, nothing, or a frame not offered).
+     */
+    private val refused: Boolean get() = CoreStoreLatch.process.refusesWrites
+
+    /** One write into the core: run only while the store latch is open, and counted until it returns ([CoreStoreLatch.write]). */
+    private fun <T> written(refusal: T, call: () -> T): T = CoreStoreLatch.process.write({ refusal }, call)
+
+    /**
+     * The store latch is closing: lets the core bank what it already accepted (the collector's buffered rows and every
+     * queued event) before the restore takes its image or replaces a file. Never on the main thread; nothing without a session.
+     */
+    internal fun awaitAcceptedWrites() {
+        if (!started || !SwiftCore.available || Looper.myLooper() == Looper.getMainLooper()) return
+        SwiftCore.shadowFlush()
+        SwiftCore.shadowAwaitQueuedEvents(closing = true)
+    }
+
     internal fun openStore(
         storePath: String,
         deviceId: String,
         installResources: () -> Boolean,
     ): Boolean {
-        if (!SwiftCore.available) return false
+        if (!SwiftCore.available || refused) return false
         return openStoreOnce(deviceId, start = { seedId ->
             if (!installResources()) false else {
-                val status = SwiftCore.shadowStart(storePath, seedId)
-                Log.i(TAG, "shadow session start=$status")
+                // The store stands in `core/` under the app's files folder, and the archives of what the strap sent
+                // stand beside that folder.
+                val files = checkNotNull(File(storePath).absoluteFile.parentFile?.parentFile) { "no files folder" }
+                val status = written(-2) {
+                    SwiftCore.strapOpen(storePath, seedId, files.path, SwiftCore.installedAt, SwiftCore.STRAP_CALLS)
+                }
+                Log.i(TAG, "strap session open=$status")
                 status == 0
             }
         })
@@ -132,6 +158,7 @@ internal object CoreShadow {
         resetTally: () -> Unit = SwiftCore::shadowResetTally,
     ): Boolean {
         if (started) return true
+        if (refused) return false
         check(Looper.myLooper() != Looper.getMainLooper())
         synchronized(startupLock) {
             if (started) return true
@@ -161,7 +188,9 @@ internal object CoreShadow {
                     Triple(activeSelection, linkFamily, pendingResetTally.also { pendingResetTally = false })
                 }
                 if (selection !== appliedSelection) {
-                    val result = shadowDevicesInvoker(devicesArgs(selection.id ?: seedId, null))
+                    // A store write like every `shadow.devices` (the core flushes its collector): counted, refused once the
+                    // store latch closed, and a refusal fails the open as a core error does.
+                    val result = written(null) { shadowDevicesInvoker(devicesArgs(selection.id ?: seedId, null)) }
                     if (result == null || !JSONObject(result).optBoolean("ok")) {
                         if (reset) synchronized(scopeLock) { pendingResetTally = true }
                         return false
@@ -184,10 +213,13 @@ internal object CoreShadow {
         publishSource: (() -> Unit)? = null,
         invoker: ((String) -> String?)? = null,
     ): Boolean = synchronized(scopeLock) {
+        // `shadow.devices` retires the core's frame writer, and its run loop then flushes the collector's buffered rows
+        // into the store: a store write, refused while the store latch is set.
+        if (refused) return@synchronized false
         val normalizedActive = activeId?.trim().orEmpty()
         val normalizedRegistered = registered?.distinct()
         val call = invoker ?: shadowDevicesInvoker
-        val raw = call(devicesArgs(normalizedActive, normalizedRegistered)) ?: return@synchronized false
+        val raw = written(null) { call(devicesArgs(normalizedActive, normalizedRegistered)) } ?: return@synchronized false
         val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
         if (!ok) return@synchronized false
         if (normalizedActive.isNotEmpty()) {
@@ -288,9 +320,9 @@ internal object CoreShadow {
     }
 
     internal fun syncTimeZone(zoneId: ZoneId, now: Instant): Boolean {
-        if (!SwiftCore.available) return false
+        if (!SwiftCore.available || refused) return false
         val payload = buildTimeZonePayload(zoneId, now)
-        val raw = SwiftCore.call("core.setTimeZone", payload.toString()) ?: return false
+        val raw = written(null) { SwiftCore.call("core.setTimeZone", payload.toString()) } ?: return false
         val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
         if (ok) noteDataChanged()
         return ok
@@ -323,37 +355,109 @@ internal object CoreShadow {
         receipt: StrapReceiptOwner,
         send: (ByteArray, Long) -> Boolean = { bytes, at -> SwiftCore.shadowLiveFrame(bytes, at) },
     ): StrapLiveFrameOwner = withFrameWriter { writer ->
-        val canOffer = eligible && writer != null && writer === receipt.writer && writer.id == receipt.id
-        StrapLiveFrameOwner(receipt.id, canOffer && send(frame, receivedAtSec))
+        val canOffer = eligible && writer != null && writer === receipt.writer && writer.id == receipt.id && !refused
+        StrapLiveFrameOwner(receipt.id, canOffer && written(false) { send(frame, receivedAtSec) })
     }
 
     internal fun liveFrame(frame: ByteArray, receivedAtSec: Long): Boolean =
-        withFrameWriter { it != null && SwiftCore.shadowLiveFrame(frame, receivedAtSec) }
+        withFrameWriter { it != null && written(false) { SwiftCore.shadowLiveFrame(frame, receivedAtSec) } }
 
     internal fun offloadBegin(continuedAfterRows: Boolean): Boolean =
-        withFrameWriter { it != null && SwiftCore.shadowOffloadBegin(continuedAfterRows) }
+        withFrameWriter { it != null && written(false) { SwiftCore.shadowOffloadBegin(continuedAfterRows) } }
 
     internal fun offloadFrame(frame: ByteArray) =
-        withFrameWriter { if (it != null) SwiftCore.shadowOffloadFrame(frame) }
+        withFrameWriter { if (it != null) written(Unit) { SwiftCore.shadowOffloadFrame(frame) } }
 
-    internal fun beginAttempt(attempt: Long, continued: Boolean): Boolean =
-        SwiftCore.shadowBeginAttempt(attempt, continued)
+    /** Refused while the store latch is set: the core gets no sync, and nothing of it is told. */
+    internal fun syncBegin(sync: Long, whoop5: Boolean, continued: Boolean, offWrist: Boolean): Boolean =
+        written(false) { SwiftCore.strapSyncBegin(sync, whoop5, continued, offWrist) }
 
-    internal fun offerAttemptFrame(attempt: Long, frame: ByteArray): Boolean =
-        SwiftCore.shadowOfferAttemptFrame(attempt, frame)
+    @Volatile private var setExternalRangeUnavailableLogged = false
 
-    internal fun offerAttemptEnd(attempt: Long, receipt: Long, frame: ByteArray): Boolean =
-        SwiftCore.shadowOfferAttemptEnd(attempt, receipt, frame)
-
-    internal fun awaitReceipt(attempt: Long, receipt: Long, timeoutMs: Long): Boolean {
-        check(Looper.myLooper() != Looper.getMainLooper())
-        return SwiftCore.shadowAwaitReceipt(attempt, receipt, timeoutMs)
+    /**
+     * Passes verified attempt-scoped `GET_DATA_RANGE` ring state into native `ShadowSession` /
+     * `Backfiller`. Fails closed (`false`) if the packaged `.so` predates `strapSetExternalRange`.
+     */
+    internal fun setExternalRange(
+        sync: Long,
+        readPointer: Long,
+        writePointer: Long,
+        capacity: Long,
+    ): Boolean = written(false) {
+        try {
+            SwiftCore.strapSetExternalRange(sync, readPointer, writePointer, capacity)
+        } catch (_: UnsatisfiedLinkError) {
+            if (!setExternalRangeUnavailableLogged) {
+                setExternalRangeUnavailableLogged = true
+                Log.w(TAG, "strapSetExternalRange unavailable; external range trim clearance disabled")
+            }
+            false
+        }
     }
 
-    internal fun offloadEnded(attempt: Long) = SwiftCore.shadowOffloadEnded(attempt)
+    @Volatile private var originSyncFrameUnavailableLogged = false
+
+    internal fun syncFrame(
+        sync: Long,
+        block: Long,
+        frame: ByteArray,
+        basis: StrapHistoryBasis,
+        originCode: Int = StrapFrameOrigin.UNKNOWN,
+    ): StrapFrameKind =
+        written(StrapFrameKind.REFUSED) {
+            val clockDevice = basis.clockDevice ?: -1L
+            val clockWall = basis.clockWall ?: -1L
+            val oldestUnix = basis.oldestUnix ?: -1L
+            val newestUnix = basis.newestUnix ?: -1L
+            val keptElsewhere = basis.keptElsewhere?.toLong() ?: -1L
+            val wire = try {
+                SwiftCore.strapSyncFrameWithOrigin(
+                    sync, block, frame,
+                    clockDevice = clockDevice,
+                    clockWall = clockWall,
+                    oldestUnix = oldestUnix,
+                    newestUnix = newestUnix,
+                    nowUnix = basis.nowUnix,
+                    keptElsewhere = keptElsewhere,
+                    originCode = originCode,
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                if (!originSyncFrameUnavailableLogged) {
+                    originSyncFrameUnavailableLogged = true
+                    Log.w(TAG, "strapSyncFrameWithOrigin unavailable; falling back fail-closed to strapSyncFrame (origin=UNKNOWN)")
+                }
+                SwiftCore.strapSyncFrame(
+                    sync, block, frame,
+                    clockDevice = clockDevice,
+                    clockWall = clockWall,
+                    oldestUnix = oldestUnix,
+                    newestUnix = newestUnix,
+                    nowUnix = basis.nowUnix,
+                    keptElsewhere = keptElsewhere,
+                )
+            }
+            StrapFrameKind.of(wire)
+        }
+
+    /** Held while refused: a block that was given before the latch was set is not told after it. */
+    internal fun syncAnswer(sync: Long, block: Long, timeoutMs: Long): StrapBlockAnswer {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val answer = if (refused) null else StrapBlockAnswer.parse(SwiftCore.strapSyncAnswer(sync, block, timeoutMs))
+        return answer?.takeUnless { refused } ?: StrapBlockAnswer.held(StrapBlockAnswer.STORE_LATCHED)
+    }
+
+    /** With no time to wait the call only ends the sync, so any thread may make it. */
+    internal fun syncEnd(sync: Long) {
+        SwiftCore.strapSyncEnd(sync, 0L)
+    }
+
+    internal fun syncEnd(sync: Long, timeoutMs: Long): StrapSyncAnswer {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        return StrapSyncAnswer.parse(SwiftCore.strapSyncEnd(sync, timeoutMs))
+    }
 
     internal fun flush() {
-        if (started) SwiftCore.shadowFlush()
+        if (started) written(Unit) { SwiftCore.shadowFlush() }
     }
 
     internal fun resetTally() = synchronized(scopeLock) {
@@ -363,9 +467,25 @@ internal object CoreShadow {
     internal fun flushAndAwaitQueuedEvents(): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper())
         if (!started) return false
-        SwiftCore.shadowFlush()
-        return SwiftCore.shadowAwaitQueuedEvents()
+        return written(false) {
+            SwiftCore.shadowFlush()
+            SwiftCore.shadowAwaitQueuedEvents(closing = false)
+        }
     }
+
+    /** True while scoring waits for the strap's history. The core decides it, and nothing here does a second time. */
+    internal fun scoringWaits(): Boolean = started && SwiftCore.available && SwiftCore.strapScoringWaits()
+
+    private val scoringPutOff = AtomicBoolean(false)
+
+    /** Whether a score that somebody asked for has to wait for the strap. Remembered for [takeScoringPutOff]. */
+    private fun putOff(): Boolean = scoringWaits().also { if (it) scoringPutOff.set(true) }
+
+    /**
+     * True once after a score had to wait for the strap. Whoever ends the sync then asks for a pass: it joins the one that
+     * the core has kept, and the pages hear of the result.
+     */
+    internal fun takeScoringPutOff(): Boolean = scoringPutOff.getAndSet(false)
 
     internal fun analyzeAndWait(
         owner: String,
@@ -392,8 +512,8 @@ internal object CoreShadow {
 
     internal fun committedAnalysis(owner: String, waitForPass: (String) -> Boolean): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper())
-        val completed = started && waitForPass(owner)
-        if (completed) noteDataChanged()
+        val completed = started && written(false) { waitForPass(owner) }
+        if (completed) noteDataChanged() else putOff()
         flushPassLog()
         return completed
     }
@@ -411,11 +531,13 @@ internal object CoreShadow {
         return lines.length()
     }
 
+    /** True also when the score has to wait for the strap: the edit is stored, and the core has kept the request. */
     internal fun rescoreAfterEdit(day: String, days: Int = 21): Boolean {
-        if (!SwiftCore.available || !started) return false
+        if (!SwiftCore.available || !started || refused) return false
         val args = JSONObject().put("day", day).put("days", days)
-        val raw = SwiftCore.call("analysis.rescoreAfterEdit", args.toString()) ?: return false
-        val ok = runCatching { JSONObject(raw).optBoolean("ok") }.getOrDefault(false)
+        val raw = written(null) { SwiftCore.call("analysis.rescoreAfterEdit", args.toString()) } ?: return false
+        val answer = runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        val ok = answer.optBoolean("ok") || (!answer.has("error") && putOff())
         if (ok) noteDataChanged()
         flushPassLog()
         return ok
@@ -431,7 +553,7 @@ internal object CoreShadow {
     internal fun today(): String? = if (started) SwiftCore.shadowToday() else null
 
     internal fun awaitBanked(endData: ByteArray, timeoutMs: Long): Boolean =
-        started && SwiftCore.shadowAwaitBanked(endData, timeoutMs)
+        started && !refused && SwiftCore.shadowAwaitBanked(endData, timeoutMs) && !refused
 
     internal fun mayAck(confirms: Boolean, coreRunning: Boolean, banked: () -> Boolean): Boolean =
         !confirms || (coreRunning && banked())

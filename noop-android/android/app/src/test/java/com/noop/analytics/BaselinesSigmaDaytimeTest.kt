@@ -17,7 +17,7 @@ class BaselinesSigmaDaytimeTest {
      */
     @Test
     fun sigmaMatchesDeviationsInternalConversion() {
-        val s = Baselines.foldHistory(List(14) { 50.0 }, Baselines.hrvCfg)
+        val s = Baselines.History.window(List(14) { 50.0 }).fold(Baselines.hrvCfg)
         val sigma = Baselines.sigma(s)
         assertEquals(max(1.253 * s.spread, 1e-9), sigma, 1e-9)
         val dev = Baselines.deviation(s.baseline + sigma, s)

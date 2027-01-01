@@ -18,6 +18,7 @@ import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.TitrationStep
 import com.noop.biohack.pk.UnitFamily
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -131,6 +132,7 @@ class SqliteBiohackMigrationV1ToV2Test {
         }
     }
 
+    @org.junit.Ignore("Retired with Kotlin SqliteBiohackStore in Wave A2b; SQLite v1->v6 DDL migration is covered by Swift GooseBiohackTests/BiohackSchemaTests.swift")
     @Test
     fun `v1 database upgrades cleanly to v2 preserving all v1 rows and enabling v2 PK features`() {
         val ctx = RuntimeEnvironment.getApplication()
@@ -138,7 +140,7 @@ class SqliteBiohackMigrationV1ToV2Test {
         val dbFile = ctx.getDatabasePath(dbName)
         createPopulatedV1Database(dbFile)
 
-        val store = SqliteBiohackStore(ctx, dbName)
+        val store = FakeCoreBiohackSeam.openStore(ctx, dbName)
         try {
             // 1. Verify 100% of v1 rows survived upgrade intact
             val stack = store.listStack()
@@ -167,7 +169,7 @@ class SqliteBiohackMigrationV1ToV2Test {
             // 2. Verify SQLite schema upgraded cleanly to current DB_VERSION (v3), additive dose_logs columns backfilled, and PK tables exist
             val rawDb = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                assertEquals(SqliteBiohackStore.DB_VERSION, rawDb.version)
+                assertEquals(BiohackStoreProvider.DB_VERSION, rawDb.version)
 
                 val doseCols = mutableSetOf<String>()
                 rawDb.rawQuery("PRAGMA table_info(dose_logs)", null).use { c ->
@@ -353,7 +355,7 @@ class SqliteBiohackMigrationV1ToV2Test {
     @Test
     fun `M3 and L2 regression schedules, custom compounds, and overrides enforce UnitFamily, distinct stepIndex, and case normalization`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqlite = SqliteBiohackStore(ctx, "goose_biohack_val_${UUID.randomUUID()}.sqlite")
+        val sqlite = FakeCoreBiohackSeam.openStore(ctx, "goose_biohack_val_${UUID.randomUUID()}.sqlite")
         val stores: List<BiohackStore> = listOf(InMemoryBiohackStore(), sqlite)
         try {
             for (store in stores) {
@@ -428,5 +430,10 @@ class SqliteBiohackMigrationV1ToV2Test {
         } finally {
             sqlite.close()
         }
+    }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
     }
 }

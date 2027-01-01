@@ -21,28 +21,28 @@ import WhoopStore
 
 /// One imported strength session — the shape the app layer maps 1:1 onto a `WorkoutRow`
 /// (sport "Strength Training", source "lifting"). All weights are kilograms.
-public struct LiftingSession: Sendable, Equatable {
+package struct LiftingSession: Sendable, Equatable {
     /// Session start (UTC). Primary key component for the workout row.
-    public var start: Date
+    package var start: Date
     /// Session end (UTC). Falls back to `start` when the export has no end.
-    public var end: Date
+    package var end: Date
     /// Transparent volume load = Σ(weight_kg × reps) across counted (non-warmup) sets.
-    public var volumeLoadKg: Double
+    package var volumeLoadKg: Double
     /// Number of counted sets contributing to the volume load.
-    public var setCount: Int
+    var setCount: Int
     /// Distinct exercise count in the session (surfaced in the note for context).
-    public var exerciseCount: Int
+    var exerciseCount: Int
     /// Total reps across counted sets.
-    public var totalReps: Int
+    var totalReps: Int
     /// Heaviest single-set weight seen (kg), for an honest "top set" note. nil when no weighted set.
-    public var topSetKg: Double?
+    var topSetKg: Double?
     /// Optional workout title from the export (e.g. "Push Day"). Surfaced in the note, never the sport.
-    public var title: String?
+    package var title: String?
     /// Full exercise/set detail used by Strength and the coach.
-    public var exercises: [HevyExercise]
-    public var source: StrengthDataSource
+    package var exercises: [HevyExercise]
+    package var source: StrengthDataSource
 
-    public init(
+    init(
         start: Date,
         end: Date,
         volumeLoadKg: Double,
@@ -67,7 +67,7 @@ public struct LiftingSession: Sendable, Equatable {
     }
 
     /// Duration in seconds, or nil when start == end (no real interval to claim).
-    public var durationS: Double? {
+    package var durationS: Double? {
         let d = end.timeIntervalSince(start)
         return d > 0 ? d : nil
     }
@@ -77,13 +77,13 @@ public struct LiftingSession: Sendable, Equatable {
 /// skipped and the date span. Mirrors the tolerant-summary ethos of the WHOOP / Apple importers.
 public struct LiftingImportResult: Sendable, Equatable {
     /// Parsed sessions, oldest first.
-    public var sessions: [LiftingSession]
+    package var sessions: [LiftingSession]
     /// Source rows (Hevy) or records (Liftosaur) dropped: unparseable date, or no countable set.
-    public var skipped: Int
-    public var earliest: Date?
-    public var latest: Date?
+    var skipped: Int
+    var earliest: Date?
+    var latest: Date?
 
-    public init(sessions: [LiftingSession], skipped: Int, earliest: Date?, latest: Date?) {
+    init(sessions: [LiftingSession], skipped: Int, earliest: Date?, latest: Date?) {
         self.sessions = sessions
         self.skipped = skipped
         self.earliest = earliest
@@ -97,7 +97,7 @@ public enum LiftingImporter {
 
     /// Provenance/source id the app uses as the workout `source` column — classified as `.lifting`
     /// so the Workouts list shows an honest "Lifting" badge distinct from WHOOP/Apple/manual.
-    public static let sourceId = "lifting"
+    package static let sourceId = "lifting"
 
     /// The sport name every imported lifting session is filed under (maps to the dumbbell icon).
     public static let sport = "Strength Training"
@@ -108,12 +108,12 @@ public enum LiftingImporter {
 
     // MARK: - Format detection + dispatch
 
-    public enum Format: Sendable, Equatable { case hevyCsv, liftosaurJson }
+    enum Format: Sendable, Equatable { case hevyCsv, liftosaurJson }
 
     /// Best-effort format sniff from raw bytes: a leading `{`/`[` (after whitespace) reads as JSON
     /// (Liftosaur); otherwise it's treated as a Hevy CSV. Callers that already know the format can
     /// skip this and call the typed entry points.
-    public static func detectFormat(data: Data) -> Format {
+    static func detectFormat(data: Data) -> Format {
         for byte in data.prefix(64) {
             switch byte {
             case 0x20, 0x09, 0x0A, 0x0D, 0xEF, 0xBB, 0xBF: continue   // whitespace / UTF-8 BOM
@@ -128,7 +128,7 @@ public enum LiftingImporter {
     ///
     /// `zone` interprets Hevy's zoneless local wall-clock timestamps (#649); defaults to the device
     /// timezone. Liftosaur stamps are absolute epoch ms and ignore it.
-    public static func parse(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
+    package static func parse(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
         switch detectFormat(data: data) {
         case .hevyCsv:        return parseHevy(data: data, zone: zone)
         case .liftosaurJson:  return parseLiftosaur(data: data)
@@ -143,12 +143,12 @@ public enum LiftingImporter {
     /// session logged at 18:30 must land at 18:30 in `zone`, not 18:30 UTC (#649). The export carries
     /// no offset, so the device timezone is the honest interpretation; it defaults to `.current` and
     /// is injectable for deterministic tests.
-    public static func parseHevy(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
+    static func parseHevy(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
         parseHevy(table: CSVTable(data: data), zone: zone)
     }
 
     /// Parse Hevy CSV text. See `parseHevy(data:zone:)` for the timezone contract.
-    public static func parseHevy(text: String, zone: TimeZone = .current) -> LiftingImportResult {
+    static func parseHevy(text: String, zone: TimeZone = .current) -> LiftingImportResult {
         parseHevy(table: CSVTable(text: text), zone: zone)
     }
 
@@ -327,7 +327,7 @@ public enum LiftingImporter {
     /// `type` is one of `normal`, `warmup`, `dropset`, `failure`. Only `warmup` is excluded from the
     /// volume load — a dropset and a set taken to failure are working sets, and the shared
     /// accumulator already treats them that way, which is why this path needs no rule of its own.
-    public static func parseHevyAPI(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
+    static func parseHevyAPI(data: Data, zone: TimeZone = .current) -> LiftingImportResult {
         let empty = LiftingImportResult(sessions: [], skipped: 0, earliest: nil, latest: nil)
         guard let root = try? JSONSerialization.jsonObject(with: BOM.stripUTF8(data)) else { return empty }
         let raw: [Any]
@@ -360,7 +360,7 @@ public enum LiftingImporter {
         return Int(d)
     }
 
-    public static func parseLiftosaur(data: Data) -> LiftingImportResult {
+    static func parseLiftosaur(data: Data) -> LiftingImportResult {
         // JSONSerialization rejects a leading UTF-8 BOM, so strip it (the shared CSV helper).
         guard let obj = try? JSONSerialization.jsonObject(with: BOM.stripUTF8(data)) else {
             return LiftingImportResult(sessions: [], skipped: 0, earliest: nil, latest: nil)
@@ -574,11 +574,11 @@ public enum LiftingImporter {
 
 // MARK: - Volume-load note
 
-public extension LiftingSession {
+extension LiftingSession {
     /// The honest one-line note stored on the workout row, e.g.
     /// "Strength · volume load 12,400 kg · 18 sets · 5 exercises". Explicitly a training-VOLUME
     /// estimate, not a measured strain — the workout row carries no `strain`, so it never feeds Effort.
-    func volumeLoadNote(title includeTitle: Bool = true) -> String {
+    package func volumeLoadNote(title includeTitle: Bool = true) -> String {
         var parts: [String] = []
         if volumeLoadKg > 0 {
             parts.append("volume load \(LiftingImporter.groupedKg(volumeLoadKg)) kg")
@@ -593,7 +593,7 @@ public extension LiftingSession {
 
 extension LiftingImporter {
     /// Group an integer-kg figure with thousands separators for the note (e.g. 12400 → "12,400").
-    public static func groupedKg(_ kg: Double) -> String {
+    static func groupedKg(_ kg: Double) -> String {
         // Crafted-import-crash guard: accumulated volume can overflow to inf/nan
         // from a hostile file; Int(inf.rounded()) would trap. Fall back to "0".
         guard let n = safeInt(kg.rounded()) else { return "0" }

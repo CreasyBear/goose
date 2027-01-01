@@ -8,10 +8,10 @@ final class EnergyCalibrationEngineTests: XCTestCase {
         return value
     }
 
-    func testStableSevenDayOverlapProducesBoundedRobustFit() throws {
+    func testStableFourteenDayOverlapProducesBoundedRobustFit() throws {
         var points: [EnergyCalibrationPoint] = []
-        for day in 0..<7 {
-            for bucket in 0..<12 {
+        for day in 0..<14 {
+            for bucket in 0..<6 {
                 points.append(.init(timestamp: 1_700_000_000 + day * 86_400 + bucket * 300,
                                     whoopKcal: 10, appleWatchKcal: 11, overlapQuality: 0.9))
             }
@@ -20,7 +20,7 @@ final class EnergyCalibrationEngineTests: XCTestCase {
                             overlapQuality: 1))
         let fit = try XCTUnwrap(EnergyCalibrationEngine.fit(points: points, calendar: utc))
         XCTAssertEqual(fit.factor, 1.1, accuracy: 0.001)
-        XCTAssertEqual(fit.sampleDays, 7)
+        XCTAssertEqual(fit.sampleDays, 14)
         XCTAssertEqual(fit.sampleBuckets, 84)
         XCTAssertEqual(EnergyCalibrationEngine.apply(2_000, fit: fit), 2_200, accuracy: 1)
     }
@@ -39,14 +39,14 @@ final class EnergyCalibrationEngineTests: XCTestCase {
 
     func testUnstableRatiosAndExtremeFactorsAreRejectedOrClamped() throws {
         let unstable = (0..<84).map { index in
-            EnergyCalibrationPoint(timestamp: 1_700_000_000 + (index / 12) * 86_400 + index % 12 * 300,
+            EnergyCalibrationPoint(timestamp: 1_700_000_000 + (index / 6) * 86_400 + index % 6 * 300,
                                    whoopKcal: 10, appleWatchKcal: index.isMultiple(of: 2) ? 5 : 18,
                                    overlapQuality: 1)
         }
         XCTAssertNil(EnergyCalibrationEngine.fit(points: unstable, calendar: utc))
 
         let stable = (0..<84).map { index in
-            EnergyCalibrationPoint(timestamp: 1_700_000_000 + (index / 12) * 86_400 + index % 12 * 300,
+            EnergyCalibrationPoint(timestamp: 1_700_000_000 + (index / 6) * 86_400 + index % 6 * 300,
                                    whoopKcal: 10, appleWatchKcal: 15, overlapQuality: 1)
         }
         XCTAssertEqual(EnergyCalibrationEngine.fit(points: stable, calendar: utc)?.factor, 1.2)
@@ -57,13 +57,13 @@ final class EnergyCalibrationEngineTests: XCTestCase {
     /// (total-based) fit reads as absent rather than being applied as if it had been fitted on
     /// active-only energy. A silent revert of the version bump would resurrect that diluted factor.
     func testModelVersionIsTheActiveOnlyGeneration() {
-        XCTAssertEqual(EnergyCalibrationFit.modelVersion, "watch-reference-v3")
+        XCTAssertEqual(EnergyCalibrationFit.modelVersion, "watch-reference-v4")
     }
 
     func testZeroAppleActivityBucketsAreNotDiscarded() {
         var points: [EnergyCalibrationPoint] = []
-        for day in 0..<7 {
-            for bucket in 0..<12 {
+        for day in 0..<14 {
+            for bucket in 0..<6 {
                 points.append(.init(timestamp: 1_700_000_000 + day * 86_400 + bucket * 300,
                                     whoopKcal: 10, appleWatchKcal: 0,
                                     overlapQuality: 0.9, context: .locomotion))

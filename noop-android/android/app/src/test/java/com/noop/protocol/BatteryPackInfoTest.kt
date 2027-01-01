@@ -137,6 +137,23 @@ class BatteryPackInfoTest {
     private val packEvent569 = "f5481c000100005e005301574242354150303030303030310000003902010c00"
     private val packEvent567 = "1e451c000100005e005301574242354150303030303030310000003702010c00"
 
+    @Test fun crcCannotCompleteAnEvent109ChargeWord() {
+        val event = ByteArray(5) + bytes(packEvent569)
+        var falseCharges = 0
+        var incomplete = 0
+        for (seq in 0..255) {
+            val short = Framing.puffinCommandFrame(109, seq, event.copyOf(33), type = 48)
+            assertTrue(Framing.verifyFrame(short, DeviceFamily.WHOOP5).ok)
+            val info = BatteryPackInfo.decodeEventFrame(short)
+            if (info?.displayable == true) falseCharges++
+            if (info == null) incomplete++
+        }
+        assertEquals(0, falseCharges)
+        assertEquals(256, incomplete)
+        val full = Framing.puffinCommandFrame(109, 0, event, type = 48)
+        assertEquals(56.9, BatteryPackInfo.decodeEventFrame(full)?.socPct)
+    }
+
     @Test fun pushedPackEventCarriesTheSameRecordAsTheCommandReply() {
         val a = BatteryPackInfo.decodeEventPayload(bytes(packEvent569))!!
         assertEquals(true, a.present)

@@ -1,94 +1,188 @@
 package com.noop.ble
 
+import android.Manifest
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanResult
+import android.content.pm.PackageManager
+import android.os.Looper
+import com.noop.ProcessWriterAdmission
+import com.noop.prefs.NoopPrefs
+import com.noop.protocol.DeviceFamily
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowLooper
 
 /**
- * #1635: only a USER gesture may grant the one-shot CLIENT_HELLO retry.
- *
- * This reads the source rather than calling the client, because the rule is about which ENTRY POINT a
- * caller picks — there is no return value to assert on, and the client needs a radio. The regression it
- * exists for already happened once: the stale-OS-bond fallback scheduled its reconnect through the
- * user-facing `connect()`, so on a suppressed strap a scan-driven retry wrote a second unanswered hello
- * and paid a second ~4.8s drop nobody asked for (field log 260901-1022, gen=3).
- *
- * Nothing else would have caught it. Every line that path produces is identical to a real user tap, the
- * BLE path has no CI, and a unit test of the client cannot reach it. Apple has kept the two entries apart
- * since #78 hole-2 and says so in `BLEManager.connect`'s doc; this is Android's version of that rule
- * being enforced rather than remembered.
+ * #1635: only an explicit user gesture grants the one-shot CLIENT_HELLO retry (`helloRetryRequested`),
+ * while deferred/automatic reconnect paths route through `connectFromSystem` without consuming user retry entitlements.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 class SystemInitiatedConnectTest {
 
-    /**
-     * Deliberately FAILS rather than skipping when the source cannot be found.
-     *
-     * The nearby [com.noop.protocol.CommandCatalogueTest] uses `Assume` for its schema, and that is right
-     * there: it reads a file from a SIBLING Swift package that a stripped checkout may genuinely not have.
-     * This one reads the file its own module is compiled from, so "not found" means the search is wrong,
-     * not that the environment is thin — and a regression gate that quietly declines to run is worse than
-     * no gate, because the green tick then means nothing. Walk the parents so any working directory
-     * resolves, and if none does, say so loudly.
-     */
-    private fun bleDir(): File {
-        val rel = "android/app/src/main/java/com/noop/ble"
-        val start = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val dir = generateSequence(start) { it.parentFile }
-            .map { File(it, rel) }
-            .firstOrNull { it.isDirectory && File(it, "WhoopLinkConnection.kt").isFile }
-        assertTrue(
-            "WhoopLinkConnection.kt not found walking up from user.dir=$start — this gate cannot run, and a " +
-                "gate that silently skips is worse than none. Fix the path, do not re-add an Assume.",
-            dir != null,
+    private lateinit var ctx: Application
+    private val clients = mutableListOf<WhoopBleClient>()
+
+    @org.junit.After fun shutdown() = clients.forEach { it.shutdown() }
+
+    @Before
+    fun setUp() {
+        ctx = RuntimeEnvironment.getApplication()
+        shadowOf(ctx).grantPermissions(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN,
         )
-        return dir!!
+        NoopPrefs.of(ctx).edit().clear().commit()
+        shadowOf(ctx.packageManager).setSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE, true)
+        shadowOf(BluetoothAdapter.getDefaultAdapter()).setEnabled(true)
     }
 
-    /** All W2/W3 extracted Whoop client implementation files (excluding the pure-delegation facade). */
-    private fun internalClientSources(): String =
-        bleDir().listFiles { f -> f.isFile && f.name.startsWith("Whoop") && f.name.endsWith(".kt") && f.name != "WhoopBleClient.kt" }
-            ?.sortedBy { it.name }
-            ?.joinToString("\n") { it.readText() }
-            ?: error("No Whoop*.kt implementation files found in ${bleDir()}")
+    private fun newClient(): WhoopBleClient =
+        WhoopBleClient(
+            ctx,
+            SyntheticStrapHistory.inMemoryWhoopRepository(),
+            deviceId = "synthetic-sys-connect",
+            bleLooper = Looper.getMainLooper(),
+            writerAdmission = ProcessWriterAdmission(),
+        ).also { clients += it }
 
     @Test
     fun `a deferred reconnect never routes through the user-facing connect`() {
-        val offenders = Regex("""scheduleReconnect\([^)]*\)\s*\{\s*connect\(""")
-            .findAll(internalClientSources()).map { it.value }.toList()
-        assertEquals(
-            "a timer firing is not the user asking to retry the handshake — use connectFromSystem(...): " +
-                offenders,
-            0, offenders.size,
+        val autoClient = newClient()
+        autoClient.selectWhoopTarget("synthetic-sys-connect", "AA:BB:CC:DD:EE:61", repointSamples = true)
+        autoClient.assembly.link.selectedModel = WhoopModel.WHOOP5_MG
+        assertFalse(autoClient.assembly.link.helloRetryRequested)
+
+        // Schedule a deferred reconnect after synthetic disconnect without any user gesture.
+        autoClient.assembly.handleReconnectAfterDisconnect(
+            status = BluetoothGatt.GATT_FAILURE,
+            wasConnected = true,
+            staleDirectBond = false,
+            heldSuffix = "",
+        )
+        checkNotNull(autoClient.assembly.link.pendingReconnectRunnable)
+        ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
+        assertTrue(autoClient.state.value.scanning)
+        checkNotNull(autoClient.assembly.link.activeScan)
+        assertFalse(
+            "scheduled automatic reconnect must retain automatic origin and never grant user helloRetryRequested",
+            autoClient.assembly.link.helloRetryRequested,
+        )
+
+        // Negative control: explicit user Connect on an identical ready client grants user origin and retry entitlement.
+        val userClient = newClient()
+        userClient.selectWhoopTarget("synthetic-sys-connect", "AA:BB:CC:DD:EE:61", repointSamples = true)
+        userClient.connect(WhoopModel.WHOOP5_MG)
+        ShadowLooper.idleMainLooper()
+        assertTrue(
+            "explicit user Connect must grant helloRetryRequested",
+            userClient.assembly.link.helloRetryRequested,
         )
     }
 
-    /**
-     * Deliberately "no internal caller uses the user entry" rather than "the system entry is used N
-     * times". A count would fail the day someone adds a FIFTH system path correctly, which trains people
-     * to edit the number instead of thinking; this phrasing passes for any correct addition and fails for
-     * any incorrect one. The client never needs to call its own public user entry — every internal path
-     * is by definition system-initiated.
-     */
     @Test
-    fun `no internal path calls the user-facing connect`() {
-        val src = internalClientSources()
-        assertTrue("connectFromSystem must exist as the system-initiated entry",
-                   src.contains("fun WhoopClientAssembly.connectFromSystem("))
-        val offenders = Regex("""(?<![A-Za-z])connect\((selectedModel|model|persistedWhoopModel\(\))\)""")
-            .findAll(src).map { it.value }.toList()
-        assertEquals(
-            "an internal caller is by definition not the user — use connectFromSystem(...): $offenders",
-            0, offenders.size,
-        )
+    fun `automatic paths respect owner stop and only user connect resets recovery`() {
+        val client = newClient()
+        val addr = "AA:BB:CC:DD:EE:62"
+        client.selectWhoopTarget("synthetic-sys-connect", addr, repointSamples = true)
+        client.assembly.link.lastDevice = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+
+        // Automatic policy gates: with owner-stopped or exhausted recovery attempts, automatic entry points
+        // (`connectFromSystem`, `salvageProbeIfBondLoopPaused`, `standingConnectWhilePausedIfDue`) wait under
+        // automatic policy and never clear ownerStopped or grant user retry entitlement.
+        StrapResume.ownerAction(ctx, stopped = true)
+        client.assembly.commands.handshakeRecoveryAttempts = 3
+        client.connectFromSystem(WhoopModel.WHOOP5_MG)
+        client.salvageProbeIfBondLoopPaused()
+        client.standingConnectWhilePausedIfDue()
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(StrapResume.ownerStopped(ctx))
+        assertEquals(3, client.assembly.commands.handshakeRecoveryAttempts)
+        assertFalse(client.assembly.link.helloRetryRequested)
+        assertFalse(client.state.value.scanning)
+
+        // Negative control: invoke explicit user Connect with the exact same state -> clears ownerStopped,
+        // resets handshakeRecoveryAttempts, and grants the one permitted user retry.
+        client.connect(WhoopModel.WHOOP5_MG)
+        ShadowLooper.idleMainLooper()
+        assertFalse(StrapResume.ownerStopped(ctx))
+        assertEquals(0, client.assembly.commands.handshakeRecoveryAttempts)
+        assertTrue(client.assembly.link.helloRetryRequested)
+        checkNotNull(client.assembly.link.activeScan)
     }
 
     @Test
     fun `only the user entry grants the hello retry`() {
-        val src = internalClientSources()
-        val grants = Regex("""helloRetryRequested\s*=\s*true""").findAll(src).count()
-        assertEquals("the retry is granted in exactly one place, behind the userInitiated flag", 1, grants)
-        val userGrant = Regex("""if\s*\(userInitiated\)\s*\{\s*(?:link\.)?helloRetryRequested\s*=\s*true\b""")
-        assertTrue("that one place must be gated on userInitiated", userGrant.containsMatchIn(src))
+        val addr = "AA:BB:CC:DD:EE:63"
+        // Latch hello suppression after repeated failed/refused hellos on this strap.
+        NoopPrefs.setHelloSuppressed(ctx, addr, true)
+        assertTrue(NoopPrefs.helloSuppressed(ctx, addr))
+
+        fun openUnbondedSession(c: WhoopBleClient): List<ByteArray> {
+            val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+            shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
+            val scan = checkNotNull(c.assembly.link.activeScan)
+            scan.onScanResult(1, ScanResult(device, null, -55, 1L))
+            val gatt = checkNotNull(c.assembly.link.gatt)
+            val callback = shadowOf(gatt).gattCallback
+            val cmd = BluetoothGattCharacteristic(WHOOP5_CMD_WRITE_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE, 0)
+            val service = BluetoothGattService(WHOOP5_SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            service.addCharacteristic(cmd)
+            shadowOf(gatt).addDiscoverableService(service)
+            gatt.discoverServices()
+            // The synthetic transport delivers MTU, discovery and the refused write on the paused looper.
+            val ops = SyntheticStrapGattOps(SyntheticStrap(bondRefused = true), gatt, callback, mapOf(cmd.uuid to cmd))
+            c.assembly.link.gattOps = ops
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            ShadowLooper.idleMainLooper()
+            assertTrue(c.assembly.commands.sessionStarted)
+            assertEquals(DeviceFamily.WHOOP5, c.assembly.link.connectedFamily)
+            assertFalse(c.assembly.commands.writeInFlight)
+            assertFalse(c.state.value.encryptedBond)
+            ops.stop()
+            return ops.writes
+        }
+
+        // Negative control first: scheduled automatic reconnect (`connectFromSystem`) on suppressed strap
+        // grants no user retry and emits zero CLIENT_HELLO writes when session opens.
+        val autoClient = newClient()
+        autoClient.selectWhoopTarget("synthetic-sys-connect", addr, repointSamples = true)
+        autoClient.connectFromSystem(WhoopModel.WHOOP5_MG)
+        ShadowLooper.idleMainLooper()
+        assertFalse(autoClient.assembly.link.helloRetryRequested)
+        val autoWrites = openUnbondedSession(autoClient)
+        assertEquals("suppressed automatic reconnect must emit zero CLIENT_HELLO writes", 0, autoWrites.size)
+        autoClient.shutdown()
+        clients.remove(autoClient)
+        assertTrue(NoopPrefs.helloSuppressed(ctx, addr))
+
+        // Positive: explicit user `connect()` grants the one-shot retry so opening the session emits exactly one CLIENT_HELLO.
+        val userClient = newClient()
+        userClient.selectWhoopTarget("synthetic-sys-connect", addr, repointSamples = true)
+        userClient.connect(WhoopModel.WHOOP5_MG)
+        ShadowLooper.idleMainLooper()
+        assertTrue(userClient.assembly.link.helloRetryRequested)
+        val userWrites = openUnbondedSession(userClient)
+        assertEquals("explicit user retry must emit exactly one CLIENT_HELLO attempt", 1, userWrites.size)
+        org.junit.Assert.assertArrayEquals(DeviceFamily.WHOOP5.clientHello, userWrites.single())
+        assertFalse("one-shot helloRetryRequested must be consumed after the attempt", userClient.assembly.link.helloRetryRequested)
     }
 }

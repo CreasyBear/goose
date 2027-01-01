@@ -15,7 +15,10 @@ internal class SleepActions(
     val readerIntegrated: Boolean = true,
     private val call: (String, String) -> String? = { op, args -> if (CoreRuntime.available) CoreRuntime.call(op, args) else null },
     private val refresh: (LocalDate) -> Unit = {
-        if (!CoreAnalysis.rescoreAfterEdit(it.toString())) CoreRuntime.noteDataChanged()
+        if (!CoreAnalysis.rescoreAfterEdit(it.toString())) {
+            com.noop.NoopApplication.instanceOrNull()?.oweScoring("sleep_edit")
+            CoreRuntime.noteDataChanged()
+        }
     },
 ) {
     companion object { val shared = SleepActions() }

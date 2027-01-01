@@ -1,8 +1,11 @@
 package com.noop.ui.goose
 
+import com.noop.domain.DatasetKey
+import com.noop.ui.designsystem.GooseTheme
 
-import com.noop.ui.today.DayClockProfile
-import com.noop.ui.today.PreparedUnifiedDayProfile
+
+import com.noop.ui.daytimeline.DayClockProfile
+import com.noop.ui.daytimeline.PreparedUnifiedDayProfile
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -33,7 +36,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -45,9 +48,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import com.noop.ui.designsystem.CompositeMetrics
 import com.noop.ui.designsystem.GoosePlotHeight
-import com.noop.ui.today.OnBoardModel
-import com.noop.ui.today.UNIFIED_PLOT_TAG
+import com.noop.ui.designsystem.GoosePlotSideInset
+import com.noop.ui.daytimeline.OnBoardModel
+import com.noop.ui.daytimeline.UNIFIED_PLOT_TAG
 
 /** Dose marks, call-outs and the scrub readout now live on the existing 24 h day chart's lower rail. */
 @RunWith(RobolectricTestRunner::class)
@@ -63,10 +68,10 @@ class GooseDayProfileDoseMarksTest {
     private lateinit var view: View
 
     private fun preparedWithDoses(): PreparedUnifiedDayProfile {
-        f.dose(PkCompoundCatalog.CAFFEINE, f.at(8), amount = 80.0, id = "A")
-        f.dose(PkCompoundCatalog.CAFFEINE, f.at(14), amount = 80.0, id = "B")
-        f.dose(PkCompoundCatalog.L_THEANINE, f.at(14), id = "C")
-        f.dose(PkCompoundCatalog.ETHANOL, f.at(19), id = "W")
+        f.dose(ClinicalCatalog.CAFFEINE, f.at(8), amount = 80.0, id = "A")
+        f.dose(ClinicalCatalog.CAFFEINE, f.at(14), amount = 80.0, id = "B")
+        f.dose(ClinicalCatalog.L_THEANINE, f.at(14), id = "C")
+        f.dose(ClinicalCatalog.ETHANOL, f.at(19), id = "W")
         return runBlocking { f.profile(f.snapshot()) }
     }
 
@@ -91,10 +96,10 @@ class GooseDayProfileDoseMarksTest {
         }
     }
 
+    /** The plot is drawn GoosePlot's side inset (whole pixels) in from each edge of the tagged node; the rest is the day. */
     private fun xFor(model: OnBoardModel, epoch: Long, width: Float, density: Float): Float {
-        val l = 16f * density
-        val r = 42f * density
-        return l + model.fractionOf(epoch) * (width - l - r)
+        val inset = Math.round(GoosePlotSideInset.value * density).toFloat()
+        return inset + model.fractionOf(epoch) * (width - 2 * inset)
     }
 
     private fun tapRailAt(model: OnBoardModel, epoch: Long) {
@@ -125,7 +130,8 @@ class GooseDayProfileDoseMarksTest {
             }
         }
         val plot = compose.onNodeWithTag(UNIFIED_PLOT_TAG)
-        plot.assertHeightIsEqualTo(GoosePlotHeight.Compact.dp + 24.dp + 16.dp)
+        // The compact lane and the hour ruler under it (no dose lane: the strip opens no dose).
+        plot.assertHeightIsEqualTo(GoosePlotHeight.Compact.dp + CompositeMetrics.Ruler)
         compose.onNodeWithText("24H MEAN 70 bpm", substring = true).assertExists()
         plot.performTouchInput { down(center); moveBy(Offset(density * 60f, 0f)) }
         compose.onNodeWithText("24H MEAN 70 bpm", substring = true).assertDoesNotExist()

@@ -1,5 +1,9 @@
 package com.noop.ui.sleep
 
+import com.noop.domain.GooseLogic
+import com.noop.domain.ValueState
+import com.noop.domain.YAxisDomain
+
 import com.noop.analytics.SleepBandVeto
 import com.noop.analytics.SleepClockSource
 import com.noop.analytics.SleepEpochKind
@@ -8,17 +12,14 @@ import com.noop.analytics.SleepProvenance
 import com.noop.analytics.SleepProvenanceFlags
 import com.noop.analytics.SleepProvenanceState
 import com.noop.analytics.SleepRegularity
-import com.noop.core.CoreRead
-import com.noop.core.CoreSleepEpochs
+import com.noop.data.CoreReadHeartPoint
+import com.noop.data.CoreReadNight
+import com.noop.data.CoreSleepEpochsNight
 import com.noop.prefs.TemperatureUnit
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import com.noop.ui.glossary.GooseMethodWorking
 import com.noop.ui.GooseTelemetryMath
-import com.noop.ui.goose.ValueState
-import com.noop.ui.goose.YAxisDomain
-import com.noop.ui.GooseLogic
 
 /**
  * Pure formatting helpers for W5.3 Sleep Telemetry, Hypnogram overlays, Nap candidates, and Regularity cells.
@@ -27,7 +28,7 @@ import com.noop.ui.GooseLogic
 object GooseSleepProvenanceText {
     data class OverlaySpan(val startTs: Long, val endTs: Long, val kind: SleepEpochKind)
 
-    fun overlaySpans(epochs: CoreSleepEpochs.Night?): List<OverlaySpan> {
+    fun overlaySpans(epochs: CoreSleepEpochsNight?): List<OverlaySpan> {
         if (epochs == null || epochs.n <= 0 || epochs.kind.isEmpty()) return emptyList()
         val out = ArrayList<OverlaySpan>()
         var curKind: SleepEpochKind? = null
@@ -154,7 +155,7 @@ object GooseSleepProvenanceText {
     fun midsleepValue(reg: SleepRegularity?): String {
         val mins = reg?.midsleepMeanMin ?: reg?.midsleepMin ?: return "—"
         val wrapped = ((mins % 1440) + 1440) % 1440
-        return String.format(Locale.US, "%02d:%02d", wrapped / 60, wrapped % 60)
+        return com.noop.domain.GooseClockText.of(wrapped / 60, wrapped % 60)
     }
 
     // -------------------------------------------------------------------------
@@ -183,10 +184,10 @@ object GooseSleepProvenanceText {
 
     /**
      * Reconciles displayed `Awake` vs `Unscored` minutes across both timed `night.stages` and the
-     * real `CoreRead.Night.minutes != null` DTO shape so unstaged sleep is NEVER rendered as Awake (`H1`).
+     * real `CoreReadNight.minutes != null` DTO shape so unstaged sleep is NEVER rendered as Awake (`H1`).
      */
     fun reconcileDisplayedStageTotals(
-        night: CoreRead.Night?,
+        night: CoreReadNight?,
         rawAwakeMin: Double,
         stageUnknownMin: Double,
         sleepProvenance: SleepProvenance? = null,
@@ -280,10 +281,10 @@ object GooseSleepProvenanceText {
         SleepTrackCalibration.isInsideMaskedOverlaySpan(ts, spans)
 
     fun maskedFallbackHrSegments(
-        fallbackHrPoints: List<CoreRead.HeartPoint>,
+        fallbackHrPoints: List<CoreReadHeartPoint>,
         overlaySpans: List<OverlaySpan>,
         maxGapSec: Long = GooseTelemetryMath.OFF_WRIST_GAP_SEC,
-    ): List<List<CoreRead.HeartPoint>> =
+    ): List<List<CoreReadHeartPoint>> =
         SleepTrackCalibration.maskedFallbackHrSegments(fallbackHrPoints, overlaySpans, maxGapSec)
 
     fun overnightHrCalibration(
@@ -302,7 +303,7 @@ object GooseSleepProvenanceText {
     fun trackLaneReadout(
         kind: SleepTrackLaneKind,
         activeState: ValueState?,
-        epochs: CoreSleepEpochs.Night?,
+        epochs: CoreSleepEpochsNight?,
         values: List<Double?>?,
         temp: TemperatureUnit,
     ): String = SleepTrackCalibration.trackLaneReadout(kind, activeState, epochs, values, temp)
@@ -332,44 +333,4 @@ object GooseSleepProvenanceText {
         val mins = (endTs - startTs).coerceAtLeast(0L) / 60.0
         return "${GooseLogic.formatDurationMinutes(mins)} nap duration"
     }
-
-    /** "3h" or "3h 30m" for [hours] after sleep onset, to the nearest five minutes. */
-    private fun afterOnset(hours: Double): String {
-        val minutes = ((hours * 60.0) / 5.0).roundToInt() * 5
-        return when {
-            minutes < 60 -> "${minutes}m"
-            minutes % 60 == 0 -> "${minutes / 60}h"
-            else -> "${minutes / 60}h ${minutes % 60}m"
-        }
-    }
-
-    /** The night's resting line: "Lowest HR 49 bpm, 3h after falling asleep". Null when the night has no heart rate. */
-    internal fun lowestHrLine(lowest: SleepNadirSummary?): String? =
-        lowest?.let {
-            val bpm = it.nadirBpm
-            "Lowest HR $bpm bpm, ${afterOnset(it.offsetHours)} after falling asleep"
-        }
-
-    /** The scrubbed instant in words: time, stage and heart rate on Stages; time and the vitals on Vitals. */
-    fun scrubLine(readout: GooseSleepEpochScrubMath.EpochTrackReadout, vitals: Boolean): String =
-        if (vitals) "${readout.hudLine1.substringBefore(" · ")} · ${readout.hudLine2}"
-        else listOfNotNull(readout.hudLine1, readout.hrState.numericValue?.let { "HR ${it.roundToInt()} bpm" }).joinToString(" · ")
-
-    /** The working behind the night chart: how finely it was staged and the heart-rate figures it rests on. */
-    internal fun nightWorking(
-        prepared: GooseSleepEpochScrubMath.PreparedSleepNight,
-        range: OvernightHrCalibration?,
-        lowest: SleepNadirSummary?,
-        active: GooseSleepEpochScrubMath.EpochTrackReadout?,
-    ): GooseMethodWorking = GooseMethodWorking(
-        summary = "Stages are scored from heart rate, movement and breathing through the night.",
-        rows = listOfNotNull(
-            "Stage detail" to if (prepared.epochSeries != null) "30-second intervals" else "Stage blocks",
-            "Heart rate detail" to if (prepared.epochs?.hr != null) "30-second average" else "5-minute average",
-            range?.let { "Heart rate range" to "${it.minBpm.roundToInt()}–${it.maxBpm.roundToInt()} bpm" },
-            lowest?.onsetBpm?.let { "Heart rate at sleep onset" to "$it bpm" },
-            lowest?.nadirBpm?.let { "Lowest heart rate" to "$it bpm" },
-            active?.posterior?.let { "Stage confidence at cursor" to "${(it * 100).roundToInt()}%" },
-        ),
-    )
 }

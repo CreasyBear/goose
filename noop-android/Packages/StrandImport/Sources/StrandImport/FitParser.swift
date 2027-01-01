@@ -99,9 +99,6 @@ enum FitParser {
     static func readU16BE(_ b: [UInt8], _ i: Int) -> UInt16 {
         (UInt16(b[i]) << 8) | UInt16(b[i + 1])
     }
-    static func readU32BE(_ b: [UInt8], _ i: Int) -> UInt32 {
-        (UInt32(b[i]) << 24) | (UInt32(b[i + 1]) << 16) | (UInt32(b[i + 2]) << 8) | UInt32(b[i + 3])
-    }
 }
 
 // MARK: - Decoder

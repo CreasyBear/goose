@@ -20,28 +20,28 @@ import Foundation
 /// learner exists for. A nap outside the band is not stood down for; that is a known limit of this first cut.
 ///
 /// Pure and clock-free so it is `swift test`-able like `BatteryEstimator.bedtimeAlert`.
-public enum NightStandDown {
+enum NightStandDown {
 
     /// A circular local-time band `[startSec, endSec)` in seconds-of-day; `endSec` may be numerically
     /// smaller than `startSec` when the band crosses midnight, which the usual night does.
-    public struct Band: Equatable, Sendable {
-        public let startSec: Int
-        public let endSec: Int
-        public init(startSec: Int, endSec: Int) { self.startSec = startSec; self.endSec = endSec }
+    struct Band: Equatable, Sendable {
+        let startSec: Int
+        let endSec: Int
+        init(startSec: Int, endSec: Int) { self.startSec = startSec; self.endSec = endSec }
     }
 
     /// How long before the learned bedtime the stand-down opens. One hour covers an early night without
     /// giving the evening away: the screen-off grace still applies inside the band, so an evening spent on
     /// the phone keeps live HR until it is pocketed.
-    public static let leadSeconds = 3_600
+    static let leadSeconds = 3_600
     /// How long after the learned wake the stand-down stays closed. One hour covers a lie-in; after it the
     /// ring is held again even with the screen still dark, which is what puts the morning back on the chart.
-    public static let tailSeconds = 3_600
+    static let tailSeconds = 3_600
 
     static let secondsPerDay = 86_400
 
     /// The night band for a learned schedule, or nil at cold start (no learned midsleep / no typical night).
-    public static func band(habitualMidsleepSec: Int?, typicalSleepHours: Double?,
+    static func band(habitualMidsleepSec: Int?, typicalSleepHours: Double?,
                             leadSeconds: Int = leadSeconds, tailSeconds: Int = tailSeconds) -> Band? {
         guard let midsleep = habitualMidsleepSec, let hours = typicalSleepHours, hours > 0,
               (0..<secondsPerDay).contains(midsleep) else { return nil }
@@ -55,7 +55,7 @@ public enum NightStandDown {
     }
 
     /// Whether a local second-of-day falls inside the band, circularly.
-    public static func contains(_ band: Band, secOfDay: Int) -> Bool {
+    static func contains(_ band: Band, secOfDay: Int) -> Bool {
         let s = floorMod(secOfDay, secondsPerDay)
         if band.startSec <= band.endSec {
             return s >= band.startSec && s < band.endSec
@@ -64,12 +64,12 @@ public enum NightStandDown {
     }
 
     /// `HH:MM–HH:MM` for a log line.
-    public static func describe(_ band: Band) -> String {
+    static func describe(_ band: Band) -> String {
         "\(describeSecOfDay(band.startSec))–\(describeSecOfDay(band.endSec))"
     }
 
     /// `HH:MM` for a local second-of-day (wrapped into the day first), for a log line.
-    public static func describeSecOfDay(_ secOfDay: Int) -> String {
+    static func describeSecOfDay(_ secOfDay: Int) -> String {
         let s = floorMod(secOfDay, secondsPerDay)
         return String(format: "%02d:%02d", s / 3_600, (s % 3_600) / 60)
     }

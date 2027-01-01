@@ -1,5 +1,8 @@
 package com.noop.ui
 
+import com.noop.data.LogExportFormats
+import com.noop.sample.inSample
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -18,7 +21,7 @@ import java.io.File
  * couldn't share what was happening on their strap. [com.noop.ble.WhoopBleClient] now keeps an
  * in-memory ring buffer (`exportLogText()`); this writes it to a cache file and fires a share sheet.
  */
-object LogExport {
+internal object LogExport {
 
     /**
      * A short `yyMMdd-HHmm` wall-clock stamp for export filenames (#510 — maddognik's protocol RE), so
@@ -26,9 +29,7 @@ object LogExport {
      * files (e.g. `noop-strap-log-260617-1042.txt`). Locale-independent (US/POSIX) so the stamp is
      * stable on every device. Matches the Swift `FileExport.timestamp()`.
      */
-    fun timestamp(): String =
-        java.text.SimpleDateFormat("yyMMdd-HHmm", java.util.Locale.US)
-            .format(System.currentTimeMillis())
+    fun timestamp(): String = LogExportFormats.yyMmDdHhMm()
 
     /**
      * A full `YYYYMMDD-HHMMSS` wall-clock stamp for the SCHEDULED daily auto-export (#510, maddognik), so
@@ -38,8 +39,7 @@ object LogExport {
      * across a reschedule and we never want one auto-export to clobber another. Locale-independent so the
      * stamp is identical on every device. Injectable epoch purely for the unit test.
      */
-    fun exportStamp(nowMs: Long = System.currentTimeMillis()): String =
-        java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(nowMs)
+    fun exportStamp(nowMs: Long = System.currentTimeMillis()): String = LogExportFormats.yyyyMmDdHhMmSs(nowMs)
 
     /** The scheduled-export filenames, kept together so the formatter + extensions live in one place. */
     fun strapLogFilename(nowMs: Long = System.currentTimeMillis()) = "noop-straplog-${exportStamp(nowMs)}.txt"
@@ -52,7 +52,7 @@ object LogExport {
      * the interactive shares use. Injectable epoch purely for the unit test.
      */
     fun bundleName(profile: String, platform: String, version: String, nowMs: Long = System.currentTimeMillis()): String {
-        val stamp = java.text.SimpleDateFormat("yyMMdd-HHmm", java.util.Locale.US).format(nowMs)
+        val stamp = LogExportFormats.yyMmDdHhMm(nowMs)
         return "noop-$profile-$platform-v$version-$stamp.zip"
     }
 
@@ -84,7 +84,8 @@ object LogExport {
      * whatever dispatcher the caller resumed on (Main, for every UI call site today).
      */
     suspend fun exportBundle(context: Context, entries: List<Pair<String, ByteArray>>, suggestedName: String): File? =
-        runCatching {
+        runCatchingCancellable {
+            if (inSample()) return null
             val file = withContext(Dispatchers.IO) {
                 zipEntries(entries)?.let { bytes ->
                     val dir = File(context.cacheDir, "logs").apply { mkdirs() }
@@ -131,7 +132,8 @@ object LogExport {
      * failure rather than throwing into the worker.
      */
     suspend fun writeScheduledExport(context: Context, logText: String, nowMs: Long = System.currentTimeMillis()): List<File> =
-        runCatching {
+        runCatchingCancellable {
+            if (inSample()) return emptyList()
             if (logText.isNotBlank()) StrapLogBuffer.replaceWith(logText, nowMs)
             val body = StrapLogBuffer.snapshot(nowMs)
 
@@ -271,7 +273,7 @@ object LogExport {
 
         // Append the last captured crash (if any) so a device-specific crash like the Insights
         // tab (#224/#267) arrives with its real stack trace instead of being unreachable.
-        val crashText = crashSection(com.noop.CrashCapture.lastCrash(context))
+        val crashText = crashSection(com.noop.CrashCapture.forSharing(context))
 
         val dir = File(context.cacheDir, "logs").apply { mkdirs() }
         val file = File(dir, "noop-strap-log-${timestamp()}.txt")
@@ -347,7 +349,8 @@ object LogExport {
      * shareable `.txt`. Lines are ALREADY PII-scrubbed by `WhoopBleClient.log()`, so no extra redaction here.
      */
     suspend fun shareCaptureLog(context: Context) {
-        runCatching {
+        if (inSample()) return
+        runCatchingCancellable {
             val out = withContext(Dispatchers.IO) { writeCaptureLogFile(context) }
             if (out == null) {
                 Toast.makeText(
@@ -400,7 +403,8 @@ object LogExport {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
     suspend fun shareStrapLog(context: Context, logText: String) {
-        runCatching {
+        if (inSample()) return
+        runCatchingCancellable {
             // writeStrapLogFile does blocking file IO (#646/#651) — keep it off whatever dispatcher the
             // caller is on (Main, for every UI call site today).
             val file = withContext(Dispatchers.IO) { writeStrapLogFile(context, logText) }
@@ -432,7 +436,8 @@ object LogExport {
      * expected to fail closed: if it throws, no file is written and nothing is shared.
      */
     suspend fun shareLinkLedger(context: Context, json: suspend () -> String) {
-        runCatching {
+        if (inSample()) return
+        runCatchingCancellable {
             val file = withContext(Dispatchers.IO) {
                 val text = json()
                 val dir = File(context.cacheDir, "logs").apply { mkdirs() }
@@ -475,11 +480,9 @@ object LogExport {
     /**
      * The trailing "Last crash" section of a shared strap log, with its PII scrubbed.
      *
-     * The crash file is written by the uncaught-exception handler, so unlike the rolling body it never
-     * passes through `WhoopBleClient.log()`'s sink — an exception message that names a strap ("no device
-     * FD:..") would carry a real BLE address straight into a public issue, and this is the artifact
-     * people attach to one. Same rule the header lines above already follow (#453): one export cannot
-     * be safe while the other leaks. Pure so the redaction is assertable without a Context.
+     * [crash] comes from `CrashCapture.forSharing`, which leaves out what the error said. The scrub stays
+     * on top of that, as for the header lines above (#453): this is the artifact people attach to a public
+     * issue. Pure so the redaction is assertable without a Context.
      *
      * A crash record survives updates, so the one printed here is routinely OLDER than the build that
      * wrote the log. A 25-day-old record from build 382 arrived under a "build 534" header twice in one
@@ -551,7 +554,8 @@ object LogExport {
      * biometric frames and the strap's own console text.
      */
     suspend fun shareWhoop5Capture(context: Context, whoop5Connected: Boolean, encryptedBond: Boolean) {
-        runCatching {
+        if (inSample()) return
+        runCatchingCancellable {
             // writeCaptureFile does blocking file IO (#646/#651) — keep it off whatever dispatcher the
             // caller is on (Main, for every UI call site today).
             val out = withContext(Dispatchers.IO) { writeCaptureFile(context) }
@@ -588,7 +592,8 @@ object LogExport {
      * [exportBundle] call (which does its own IO hop for the zip) run back on the caller's dispatcher.
      */
     suspend fun shareRawAndLog(context: Context, logText: String, whoop5Connected: Boolean, encryptedBond: Boolean) {
-        runCatching {
+        if (inSample()) return
+        runCatchingCancellable {
             val (entries, hasCapture) = withContext(Dispatchers.IO) {
                 val logFile = writeStrapLogFile(context, logText)
                 val capture = writeCaptureFile(context)

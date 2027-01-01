@@ -24,7 +24,7 @@ extension HRVAnalyzer {
     /// - Parameter maxRejectedFraction: the SPOT-ONLY ceiling (#585). nil (the nightly/continuous default)
     ///   skips the rejected-fraction gate, exactly like `analyze(...)`.
     /// - Parameter path: "spot" for a live snapshot, "continuous" for the nightly windowed path.
-    public static func analyzeTrace(rawRR: [Double],
+    static func analyzeTrace(rawRR: [Double],
                                     maxRejectedFraction: Double? = nil,
                                     path: String = "spot")
         -> (result: HRVResult, trace: [String]) {

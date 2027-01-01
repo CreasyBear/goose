@@ -1,0 +1,56 @@
+{
+  "name": "Goose",
+  "identifier": "io.github.creasybear.goose.altstore",
+  "sourceURL": "https://raw.githubusercontent.com/CreasyBear/goose/main/altstore-source.json",
+  "subtitle": "Goose for iOS, sideloaded: your strap, your device, offline.",
+  "description": "An AltStore / SideStore source for Goose, an independent, offline companion for a WHOOP strap you own. Add this source to get updates for the sideloaded iOS build.\n\nGoose is not affiliated with WHOOP.",
+  "iconURL": "https://raw.githubusercontent.com/CreasyBear/goose/main/assets_src/brand/goose-logo.png",
+  "website": "https://github.com/CreasyBear/goose",
+  "tintColor": "6CCBE0",
+  "apps": [
+    {
+      "name": "Goose",
+      "bundleIdentifier": "io.github.creasybear.goose",
+      "developerName": "CreasyBear",
+      "subtitle": "Read your own strap and log doses, fully offline.",
+      "localizedDescription": "Goose reads a WHOOP strap you own directly over Bluetooth and keeps every reading, score and dose log on your iPhone. No WHOOP app, no account, no cloud.\n\nIndependent and experimental; not affiliated with WHOOP. Licensed under PolyForm Noncommercial 1.0.0. Source: https://github.com/CreasyBear/goose",
+      "iconURL": "https://raw.githubusercontent.com/CreasyBear/goose/main/assets_src/brand/goose-logo.png",
+      "tintColor": "6CCBE0",
+      "category": "healthcare-fitness",
+      "screenshotURLs": [],
+      "versions": [
+        {
+          "version": "0.3.0",
+          "buildVersion": "11",
+          "date": "2027-01-01",
+          "localizedDescription": "First public iOS release alongside Android v0.3.0: unified Swift core, WHOOP 4.0/5.0/MG sync, PK dosing, food logging, ECG & IMU capture, widgets and Live Activity.",
+          "downloadURL": "https://github.com/CreasyBear/goose/releases/download/v0.3.0/goose-0.3.0-ios-unsigned.ipa",
+          "size": 46653262,
+          "minOSVersion": "17.0",
+          "sha256": "3f2f354d1e9971a2478404e00047e0b4ef280966a76b10ea7dd046684e99e76c"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.developer.healthkit",
+          "com.apple.developer.healthkit.access",
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Goose connects directly to your strap over Bluetooth to read heart rate, R-R intervals, battery and sensor data on your iPhone. Nothing leaves your device.",
+          "NSFaceIDUsageDescription": "Goose asks for Face ID when it opens, if you turn App lock on. Nothing leaves your device.",
+          "NSHealthShareUsageDescription": "Goose reads your own Apple Health data on-device. Nothing leaves your device.",
+          "NSHealthUpdateUsageDescription": "Goose writes the metrics it computes back into Apple Health, on-device and only when you allow it."
+        }
+      },
+      "version": "0.3.0",
+      "buildVersion": "11",
+      "versionDate": "2027-01-01",
+      "versionDescription": "First public iOS release alongside Android v0.3.0: unified Swift core, WHOOP 4.0/5.0/MG sync, PK dosing, food logging, ECG & IMU capture, widgets and Live Activity.",
+      "downloadURL": "https://github.com/CreasyBear/goose/releases/download/v0.3.0/goose-0.3.0-ios-unsigned.ipa",
+      "size": 46653262,
+      "minOSVersion": "17.0"
+    }
+  ],
+  "news": []
+}

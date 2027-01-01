@@ -100,6 +100,13 @@ final class WeightTrendSummaryTests: XCTestCase {
         XCTAssertNil(s?.change30dKg)
     }
 
+    func testAChangeNeedsTwoWeighInsOnEachSide() {
+        func change(_ days: [(daysAgo: Int, kg: Double)]) -> Double? { WeightTrendSummary.summarize(series(days), now: now)?.change7dKg }
+        XCTAssertNil(change([(20, 84.0), (3, 82.0), (1, 82.0)]))
+        XCTAssertNil(change([(20, 84.0), (15, 84.0), (1, 82.0)]))
+        XCTAssertNotNil(change([(20, 84.0), (15, 84.0), (3, 82.0), (1, 82.0)]))
+    }
+
     func testSevenDayChangeIsNegativeWhileLosing() {
         let days: [(daysAgo: Int, kg: Double)] = (0...40).reversed().map {
             (daysAgo: $0, kg: 80.0 + Double($0) * 0.05)   // older days heavier → losing

@@ -188,6 +188,18 @@ final class WorkoutSourceTests: XCTestCase {
         XCTAssertEqual(out.first?.source, "manual")
     }
 
+    /// An import can be the copy of one workout that the wearer logged. Of a second one beside it, it is not a copy as well.
+    func testAnImportStandsForOneLoggedWorkoutOnly() {
+        let first = thinImport(start: 1_000, end: 3_700, sport: "Running", source: "manual")
+        let second = thinImport(start: 1_120, end: 3_700, sport: "Running", source: "manual")
+        let imported = richRow(start: 1_060, end: 3_700, sport: "Running", source: "apple-health")
+        for rows in [[first, second, imported], [imported, second, first], [first, imported, second]] {
+            let out = WorkoutSource.dedupCrossSource(rows)
+            XCTAssertEqual(out.count, 2)
+            XCTAssertEqual(out.filter { $0.source == "apple-health" }.count, 1)
+        }
+    }
+
     func testDedupLeavesDistinctSessionsAndIsStable() {
         let run = richRow(start: 1000, end: 4600, sport: "Running", source: "whoop")
         let lift = richRow(start: 5000, end: 8600, sport: "Strength Training", source: "whoop")

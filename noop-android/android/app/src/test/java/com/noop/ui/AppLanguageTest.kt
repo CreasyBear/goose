@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.domain.AppLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

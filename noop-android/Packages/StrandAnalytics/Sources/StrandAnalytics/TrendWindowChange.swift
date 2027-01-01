@@ -13,15 +13,15 @@ import Foundation
 /// This resolves the first two. The report's slope is deliberately left alone: it answers a different
 /// question, across the whole range rather than half against half, and it is shown on its own screen
 /// (see `docs/fork/decisions.md`).
-public struct TrendWindowChange: Equatable, Sendable {
+struct TrendWindowChange: Equatable, Sendable {
     /// Mean of the readings in the earlier half.
-    public let beforeMean: Double
+    let beforeMean: Double
     /// Mean of the readings in the later half.
-    public let nowMean: Double
-    public let beforeCount: Int
-    public let nowCount: Int
+    let nowMean: Double
+    let beforeCount: Int
+    let nowCount: Int
 
-    public init(beforeMean: Double, nowMean: Double, beforeCount: Int, nowCount: Int) {
+    init(beforeMean: Double, nowMean: Double, beforeCount: Int, nowCount: Int) {
         self.beforeMean = beforeMean
         self.nowMean = nowMean
         self.beforeCount = beforeCount
@@ -29,11 +29,11 @@ public struct TrendWindowChange: Equatable, Sendable {
     }
 
     /// The move in the metric's own units, which is what a chip beside a figure in those units shows.
-    public var absolute: Double { nowMean - beforeMean }
+    var absolute: Double { nowMean - beforeMean }
 
     /// The move as a share of where it started, or nil when it started at zero, where a share would be
     /// a division by nothing rather than a big change.
-    public var relative: Double? {
+    var relative: Double? {
         beforeMean == 0 ? nil : (nowMean - beforeMean) / abs(beforeMean)
     }
 }
@@ -45,11 +45,11 @@ public struct TrendWindowChange: Equatable, Sendable {
 /// parsed them into dates — so neither has to re-derive the other's kind of key. Re-deriving is its own
 /// bug: the chart's day strings are parsed in UTC, and turning those dates back into LOCAL day keys
 /// shifts every point by a day for a wearer west of UTC.
-public enum TrendWindow {
+enum TrendWindow {
 
     /// Readings each half must hold before the comparison means anything: a third of the span, and
     /// never fewer than two, because the mean of one reading is that reading.
-    public static func minimumReadings(forSpan span: Int) -> Int { max(2, span / 3) }
+    static func minimumReadings(forSpan span: Int) -> Int { max(2, span / 3) }
 
     /// The later half against the earlier one, or nil when either half is too thin to compare.
     ///
@@ -60,7 +60,7 @@ public enum TrendWindow {
     /// - Parameters:
     ///   - after: the earlier half starts after this key, or nil to start at the first reading.
     ///   - cut: the later half is everything after this key; the earlier half is what lies between.
-    public static func change<Key: Comparable>(of series: [(key: Key, value: Double)],
+    static func change<Key: Comparable>(of series: [(key: Key, value: Double)],
                                                after start: Key?,
                                                cut: Key,
                                                minimumReadings: Int) -> TrendWindowChange? {

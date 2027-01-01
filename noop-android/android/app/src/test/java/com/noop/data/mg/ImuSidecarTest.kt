@@ -4,13 +4,15 @@ import android.app.Application
 import com.noop.ble.*
 import com.noop.ble.offload.*
 import com.noop.core.CoreRuntime
-import com.noop.core.StrapNativeSession
 import com.noop.data.FileExportPublicationDestination
-import com.noop.data.WhoopRepository
+import com.noop.data.export.ChosenDocument
+import com.noop.data.export.ExportTarget
+import com.noop.data.export.ExportUndoLog
 import com.noop.data.raw.*
 import com.noop.mgcore.*
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.MetadataType
+import com.noop.ui.device.SafExportPublicationDestination
 import com.noop.ui.device.imuExportFailure
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -32,26 +34,29 @@ class ImuSidecarTest {
     @get:Rule val temp = TemporaryFolder()
     private val app get() = RuntimeEnvironment.getApplication()
 
+    /** A sync of its own, begun. The strap is told when its block is safe. */
+    private fun historySync(core: HistoryCoreStandIn, archive: RawChunkArchiveSink, ledger: HistoryOffloadLedger, now: Long) = HistorySync(
+        deviceId="strap",core={core},ledger={ledger},rawCopy=archive,tell={ AckDisposition.SENT },mayTell={ true },generation={ 1 },
+        storedByCore={ _,_-> com.noop.data.InsertCounts() },wallClockMs={now*1000}
+    ).also { sync ->
+        val attempt = ledger.startAttempt(OffloadAttempt(deviceKey="strap",sessionSeq=1,trigger="manual",family="whoop5",mode=OffloadMode.ACK,startedAtMs=now*1000))
+        assertTrue(sync.begin(DeviceFamily.WHOOP5,attemptId=attempt,generation=1,mayTell=true))
+    }
+
     @Test fun multiMegabyteHistoryIngestPreservesDailyBytesAndCoreRevision() = runBlocking {
-        val root = temp.newFolder()
         val now = 1760000000L
         SqliteRawOutbox(app).use { daily ->
-            val archive = HighRateChunkArchive(root,RawOutboxChunkArchive(daily))
+            val archive = RawOutboxChunkArchive(daily)
             val v18 = SyntheticStrapHistory.buildR18HistoricalRecord(0,now,65)
             val meta = RawBatchMeta("daily","strap",ClockRef(now.toInt(),now.toInt()),capturedAt=now,startTs=now,endTs=now,
                 frameCount=1,byteSize=v18.size)
             val baseline = (archive.archive(meta,listOf(v18)) as RawArchiveResult.Durable).receipt
             val before = daily.allocatedDiskBytes()
             val revision = CoreRuntime.dataRevision.value
-            val cursor = mutableMapOf<String,Long>()
             val ledger = InMemoryHistoryOffloadLedger()
-            val drain = Backfiller(repository=WhoopRepository.from(app),deviceId="strap",cursorStore=object:TrimCursorStore {
-                override suspend fun set(name:String,value:Long) { cursor[name]=value }
-                override suspend fun get(name:String) = cursor[name]
-            },rawArchiveSink=archive,offloadLedgerProvider={ledger},wallClockMs={now*1000},
-                offerCoreFrame={ check(!bankedHighRate(it)) },confirmDecodedDurability={ _,_,_,_,_,_-> true })
-            drain.begin(DeviceFamily.WHOOP5,bankedByCore=true)
-            drain.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START,1,now,ByteArray(8)))
+            val core = HistoryCoreStandIn()
+            val drain = historySync(core,archive,ledger,now)
+            drain.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START,1,now,ByteArray(8)))
             val frames = List(1800) { i ->
                 val optical = i % 10 == 0
                 SyntheticStrap.sealInner(ByteArray(if(optical) 2128 else 1232).apply {
@@ -60,38 +65,16 @@ class ImuSidecarTest {
                     if(!optical) { this[16]=100; this[622]=100 }
                 })
             }
-            for (f in frames) drain.ingest(f)
-            drain.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_END,2,now,SyntheticStrapHistory.buildNonDerivableToken(1010)))
+            for (f in frames) drain.give(f)
+            drain.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_END,2,now,SyntheticStrapHistory.buildNonDerivableToken(1010)))
             assertTrue(frames.sumOf { it.size }>2*1024*1024)
-            assertEquals(1010L,cursor[Backfiller.LAST_END_SEEN_CURSOR])
+            assertEquals("the core has every one of them",frames,core.frames.filter(::bankedHighRate))
+            assertEquals(1,drain.totals.told)
+            assertEquals(0, drain.totals.framesInRawCopy)
             assertEquals(before,daily.allocatedDiskBytes())
             assertArrayEquals(v18,daily.rawFrames(baseline.batchId).single())
             assertEquals(revision,CoreRuntime.dataRevision.value)
-            assertArrayEquals(RawOutboxCodec.packFrames(frames),root.listFiles()!!.single { it.extension=="frames" }.readBytes())
             assertEquals(1800,ledger.latestAttempt()!!.chunkRows.single().frames)
-        }
-    }
-
-    @Test fun mixedRedeliveryKeepsDailyRowsAndSidecarObjectsIdempotent() = runBlocking {
-        val root = temp.newFolder()
-        val now = 1760000000L
-        val dailyFrame = SyntheticStrapHistory.buildR18HistoricalRecord(0,now,65)
-        val optical = SyntheticStrap.sealInner(ByteArray(2128).apply { this[0]=47; this[1]=20 })
-        val mixed = listOf(optical,dailyFrame,optical)
-        val meta = RawBatchMeta("mixed","strap",ClockRef(now.toInt(),now.toInt()),capturedAt=now,startTs=now,endTs=now,
-            frameCount=mixed.size,byteSize=mixed.sumOf { it.size })
-        SqliteRawOutbox(app).use { daily ->
-            val sink = HighRateChunkArchive(root,RawOutboxChunkArchive(daily))
-            val first = sink.archive(meta,mixed) as RawArchiveResult.Durable
-            val before = daily.allocatedDiskBytes()
-            assertEquals(first,sink.archive(meta,mixed))
-            assertEquals(before,daily.allocatedDiskBytes())
-            assertEquals(2,root.listFiles()!!.size)
-            val receipt = root.listFiles()!!.single { it.extension=="index" }.readLines()
-            assertEquals("HDH",receipt.last())
-            assertArrayEquals(dailyFrame,daily.rawFrames(receipt[1]).single())
-            assertArrayEquals(RawOutboxCodec.packFrames(listOf(optical,optical)),File(root,receipt[0]+".frames").readBytes())
-            assertEquals(RawOutboxCodec.sha256Hex(RawOutboxCodec.packFrames(mixed)),first.receipt.sha256)
         }
     }
 
@@ -136,39 +119,27 @@ class ImuSidecarTest {
         this[16]=100; this[622]=100
     })
 
-    @Test fun type52BankedImuNeverEntersDailyRingOrCoreAcrossHomogeneousMixedAndRedeliveredChunks() = runBlocking {
-        val root = temp.newFolder()
+    /** The daily ring has seven days of everything else. A day of these is 290 MB, and the core keeps them apart. */
+    @Test fun type52BankedImuNeverEntersTheDailyRingAcrossHomogeneousMixedAndRedeliveredChunks() = runBlocking {
         val now = 1760000000L
         SqliteRawOutbox(app).use { daily ->
-            val archive = HighRateChunkArchive(root,RawOutboxChunkArchive(daily))
-            val cursor = mutableMapOf<String,Long>()
+            val archive = RawOutboxChunkArchive(daily)
             val ledger = InMemoryHistoryOffloadLedger()
-            val offered = mutableListOf<ByteArray>()
-            // The JVM has no shared core, so decoded v18 rows land in a DAO that accepts every insert.
-            val rows = java.lang.reflect.Proxy.newProxyInstance(com.noop.data.WhoopDao::class.java.classLoader,
-                arrayOf(com.noop.data.WhoopDao::class.java)) { _,method,args ->
-                when {
-                    method.name.startsWith("insert") -> List((args?.get(0) as? List<*>)?.size ?: 0) { 1L }
-                    method.returnType == List::class.java -> emptyList<Any>()
-                    method.returnType == Int::class.javaPrimitiveType -> 0
-                    method.returnType == Long::class.javaPrimitiveType -> 0L
-                    method.returnType == Boolean::class.javaPrimitiveType -> false
-                    else -> null
-                }
-            } as com.noop.data.WhoopDao
+            val core = HistoryCoreStandIn()
+            var told = 0
             // Each chunk arrives on its own drain, as a redelivery on a later link does.
             suspend fun chunk(frames: List<ByteArray>, trim: Long) {
-                val drain = Backfiller(repository=WhoopRepository(rows),deviceId="strap",cursorStore=object:TrimCursorStore {
-                    override suspend fun set(name:String,value:Long) { cursor[name]=value }
-                    override suspend fun get(name:String) = cursor[name]
-                },rawArchiveSink=archive,offloadLedgerProvider={ledger},wallClockMs={now*1000},
-                    offerCoreFrame={ offered += it },confirmDecodedDurability={ _,_,_,_,_,_-> true })
-                drain.begin(DeviceFamily.WHOOP5,bankedByCore=true)
-                drain.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START,1,now,ByteArray(8)))
-                for (f in frames) drain.ingest(f)
-                drain.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_END,2,now,SyntheticStrapHistory.buildNonDerivableToken(trim)))
+                val drain = historySync(core,archive,ledger,now)
+                drain.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START,1,now,ByteArray(8)))
+                for (f in frames) drain.give(f)
+                drain.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_END,2,now,SyntheticStrapHistory.buildNonDerivableToken(trim)))
+                val row = ledger.latestAttempt()!!.chunkRows.single()
+                assertEquals(trim, row.trim)
+                assertEquals(frames.size, row.frames)
+                assertEquals(AckDisposition.SENT.wireName, row.ackDisposition)
+                assertEquals(frames.count { !bankedHighRate(it) }, drain.totals.framesInRawCopy)
+                told += drain.totals.told
             }
-            fun sidecars(extension: String) = root.listFiles()!!.filter { it.extension == extension }
 
             // A sustained homogeneous type-52 stream: several megabytes, none of it daily material.
             val bulk = List(1800) { type52(it,now) }
@@ -177,71 +148,47 @@ class ImuSidecarTest {
             val emptyRing = daily.allocatedDiskBytes()
             val revision = CoreRuntime.dataRevision.value
             chunk(bulk,1010)
-            assertEquals(1010L,cursor[Backfiller.LAST_END_SEEN_CURSOR])
+            assertEquals(1,told)
             assertEquals(emptyRing,daily.allocatedDiskBytes())
             assertEquals(revision,CoreRuntime.dataRevision.value)
-            assertTrue(offered.none { it[8].toInt() == 52 })
-            assertArrayEquals(RawOutboxCodec.packFrames(bulk),sidecars("frames").single().readBytes())
+            assertEquals(bulk,core.frames.filter(::bankedHighRate))
 
-            // The same stream interleaved with daily v18: only the v18 bytes reach the ring and the core.
+            // The same stream interleaved with daily v18: only the v18 bytes reach the ring, and the core gets all in their order.
             val v18 = List(3) { SyntheticStrapHistory.buildR18HistoricalRecord(it.toLong(),now+it,65) }
             val imu = List(4) { type52(5000+it,now) }
             val mixed = listOf(imu[0],v18[0],imu[1],v18[1],imu[2],v18[2],imu[3])
+            core.frames.clear()
             chunk(mixed,1020)
-            assertEquals(1020L,cursor[Backfiller.LAST_END_SEEN_CURSOR])
-            val core = offered.filter { it[8].toInt() == 47 }
-            assertEquals(v18.size,core.size)
-            v18.indices.forEach { assertArrayEquals(v18[it],core[it]) }
-            assertTrue(offered.none { it[8].toInt() == 52 })
-            val receipt = sidecars("index").map { it.readLines() }.single { it.last() == "HDHDHDH" }
-            val stored = daily.rawFrames(receipt[1])
-            assertEquals(v18.size,stored.size)
-            v18.indices.forEach { assertArrayEquals(v18[it],stored[it]) }
-            assertArrayEquals(RawOutboxCodec.packFrames(imu),File(root,receipt[0]+".frames").readBytes())
-            assertEquals(RawOutboxCodec.sha256Hex(RawOutboxCodec.packFrames(v18)),receipt[2])
+            assertEquals(2,told)
+            assertEquals(mixed,core.frames.subList(1,1+mixed.size))
+            fun ring() = runBlocking { daily.allBatches().flatMap { daily.rawFrames(it.batchId) } }
+            assertEquals(v18.map { it.toList() },ring().map { it.toList() })
 
-            // Redelivery of both chunks adds no ring bytes, no sidecar object and no second core offer of type 52.
-            val ring = daily.allocatedDiskBytes()
-            val objects = root.listFiles()!!.map { it.name to it.length() }.toSet()
+            // Redelivery of both chunks adds no ring bytes.
+            val bytes = daily.allocatedDiskBytes()
             chunk(mixed,1020)
             chunk(bulk,1010)
-            assertEquals(ring,daily.allocatedDiskBytes())
-            assertEquals(objects,root.listFiles()!!.map { it.name to it.length() }.toSet())
-            assertTrue(offered.none(::bankedHighRate))
+            assertEquals(4,told)
+            assertEquals(bytes,daily.allocatedDiskBytes())
             assertEquals(revision,CoreRuntime.dataRevision.value)
-            v18.indices.forEach { assertArrayEquals(v18[it],daily.rawFrames(receipt[1])[it]) }
+            assertEquals(v18.map { it.toList() },ring().map { it.toList() })
         }
     }
 
-    @Test fun firstUseArchiveRootsSyncTheirParentBeforeAnyReceiptOrOpenRow() = runBlocking {
+    @Test fun theFirstCaptureSyncsItsParentsBeforeAnyOpenRow() = runBlocking {
         val base = temp.newFolder()
-        val banked = File(base,"banked-high-rate")
         val capture = File(base,"imu-capture")
         val index = MgWaveIndexStore(app)
         val sessions = ImuArchive(capture,index)
-        // Each sync is recorded with whether a receipt or an OPEN row already existed at that moment.
+        // Each sync is recorded with whether an OPEN row already existed at that moment.
         val synced = mutableListOf<Pair<File,Boolean>>()
         val real = directorySync
         directorySync = { dir ->
-            val published = banked.listFiles()?.any { it.extension == "index" } == true ||
-                runBlocking { sessions.list("strap").isNotEmpty() }
-            synced += dir to published
+            synced += dir to runBlocking { sessions.list("strap").isNotEmpty() }
             real(dir)
         }
         try {
-            SqliteRawOutbox(app).use { daily ->
-                val now = 1760000000L
-                val frame = type52(1,now)
-                val meta = RawBatchMeta("first","strap",ClockRef(now.toInt(),now.toInt()),capturedAt=now,startTs=now,endTs=now,
-                    frameCount=1,byteSize=frame.size)
-                assertTrue(HighRateChunkArchive(banked,RawOutboxChunkArchive(daily)).archive(meta,listOf(frame)) is RawArchiveResult.Durable)
-            }
-            assertTrue(banked.listFiles()!!.any { it.extension == "index" })
             fun List<File>.syncsEntryThenParent(entry: File) = contains(entry) && drop(indexOf(entry)+1).contains(entry.parentFile)
-            assertTrue(synced.takeWhile { !it.second }.map { it.first }.syncsEntryThenParent(banked))
-
-            synced.clear()
-            banked.deleteRecursively()
             sessions.open("capture","strap",100000).close()
             assertEquals(ImuStage.OPEN,sessions.list("strap").single().stage)
             val beforeRow = synced.takeWhile { !it.second }.map { it.first }
@@ -333,18 +280,69 @@ class ImuSidecarTest {
         assertFalse(File(root,"deleted").exists())
     }
 
-    @Test fun failedExportNamesAnUnremovablePartialFileAndCommitsNoReceipt() = runBlocking {
+    @Test fun failedExportSaysWhyAndCommitsNoReceipt() = runBlocking {
         val archive = ImuArchive(temp.newFolder(),MgWaveIndexStore(app))
         sealed(archive,"capture",100000)
         val bundle = temp.newFile()
         val failing = FileExportPublicationDestination(bundle,onBeforeCommitDurable={throw IOException("sync failed")})
         val error = try { archive.export("capture",failing) { bundle.inputStream() }; null } catch (e: IOException) { e }
-        assertEquals("sync failed · the partial export file could not be removed",imuExportFailure(error!!) { false })
-        assertEquals("sync failed · the partial export file could not be removed",imuExportFailure(error) { throw SecurityException("denied") })
-        assertEquals("sync failed",imuExportFailure(error) { true })
-        assertEquals("Export failed · the partial export file could not be removed",imuExportFailure(IOException()) { false })
+        assertEquals("sync failed",imuExportFailure(error!!) { })
+        assertEquals("Export failed",imuExportFailure(IOException()) { })
         val row = archive.list("strap").single()
         assertEquals(ImuStage.SEALED,row.stage); assertNull(row.receipt)
+    }
+
+    /** strap-78 and data-09: the motion session goes by the one writer of all exports, with the note for the next start. */
+    @Test fun aMotionSessionIsWrittenByTheOneWriter() = runBlocking {
+        val archive = ImuArchive(temp.newFolder(),MgWaveIndexStore(app))
+        sealed(archive,"capture",100000)
+        val before = byteArrayOf(9,8,7)
+        val file = temp.newFile().apply { writeBytes(before) }
+        val notes = File(temp.newFolder(),"export-undo")
+        fun reach(document: File) = ExportTarget({ document.inputStream() },{ document.outputStream() })
+        fun destination() = SafExportPublicationDestination(ChosenDocument(notes,file.path,reach(file)))
+        fun kept() = notes.walk().filter { it.isFile }.count()
+
+        // The archive reads another content back, so there is no receipt and the earlier file returns.
+        destination().use { to ->
+            val error = try { archive.export("capture",to) { byteArrayOf(1).inputStream() }; null } catch (e: IOException) { e }
+            assertEquals("Export verification failed",imuExportFailure(error!!,to::undo))
+        }
+        assertArrayEquals(before,file.readBytes()); assertEquals(0,kept())
+        assertNull(archive.list("strap").single().receipt)
+
+        // The phone dies half way: the next start puts it back.
+        val log = ExportUndoLog(notes,file.path,reach(file))
+        ChosenDocument(log.folder,reach(file).read,reach(file).open,log).Steps().content.use { it.write(byteArrayOf(1,2)) }
+        assertArrayEquals(byteArrayOf(1,2),file.readBytes())
+        log.over()
+        ExportUndoLog.settle(notes,ownRun="the next one") { reach(File(it)) }
+        assertArrayEquals(before,file.readBytes()); assertEquals(0,kept())
+
+        destination().use { archive.export("capture",it) { file.inputStream() } }
+        assertEquals(ImuStage.EXPORTED,archive.list("strap").single().stage)
+        ZipFile(file).use { assertNotNull(it.getEntry("session.imus")) }
+        assertEquals(0,kept())
+    }
+
+    /** strap-78, on a real document: an earlier export stands there, and the new one fails after it was opened. */
+    @Test fun aFailedExportLeavesTheEarlierFileAsItWasAndAnEmptyOneToo() {
+        val earlier = temp.newFile().apply { writeBytes(byteArrayOf(9,8,7)) }
+        val before = com.noop.export.EarlierDocument.of(temp.root) { earlier.inputStream() }
+        earlier.writeBytes(byteArrayOf(1))   // a part of the new export
+        before.undo(open = { earlier.outputStream() })
+        assertArrayEquals(byteArrayOf(9,8,7), earlier.readBytes())
+        earlier.writeBytes(byteArrayOf(1))
+        val full = assertThrows(IOException::class.java) { before.undo(open = { null }) }
+        assertEquals("Export failed, and the earlier file could not be put back", full.message)
+        assertEquals(full.message, imuExportFailure(IOException("sync failed")) { throw full })
+        before.close()
+
+        val fresh = temp.newFile()
+        com.noop.export.EarlierDocument.of(temp.root) { fresh.inputStream() }.use { new ->
+            new.undo(open = { error("opened") })
+        }
+        assertTrue(fresh.exists())
     }
 
     @Test fun indexWrittenByTheVersion3SchemaGainsTheFaultColumnAndKeepsItsSessions() = runBlocking {
@@ -364,5 +362,64 @@ class ImuSidecarTest {
         assertEquals(ImuStage.CORRUPT,row.stage)
         assertEquals("IMU payload header is unreadable",row.fault)
         sealed(archive,"fresh",200000)
+        assertTrue(android.database.sqlite.SQLiteDatabase.deleteDatabase(path))
+        assertEquals("both stand in their files now",listOf("fresh","earlier"),ImuArchive(root,MgWaveIndexStore(app)).list("strap").map { it.id })
+    }
+
+    /** strap-103: the index was the only list of the recordings, and one lost index took them all from the page. */
+    @Test fun aLostIndexTakesNoRecordingWithIt() = runBlocking {
+        val root = temp.newFolder()
+        val index = MgWaveIndexStore(app)
+        val archive = ImuArchive(root,index)
+        sealed(archive,"kept",100000)
+        assertExports(archive,"kept")
+        sealed(archive,"pruned",200000)
+        assertExports(archive,"pruned")
+        archive.prune("pruned")
+        sealed(archive,"deleted",300000)
+        archive.delete("deleted")
+        archive.open("running","strap",400000).use { it.append(400,400050,ShortArray(600)) }
+        archive.mark("running",32,Manoeuvre.GYBE)
+        archive.checkpoint("running",3)
+        index.pool("strap",AgreementReading("none",0,0,0,0,null))
+        assertTrue(android.database.sqlite.SQLiteDatabase.deleteDatabase(app.getDatabasePath(MgWaveIndexStore.DATABASE)))
+
+        val made = ImuArchive(root,MgWaveIndexStore(app))
+        made.recover()
+        val rows = made.list("strap")
+        assertEquals(listOf("running","pruned","kept"),rows.map { it.id })
+        assertEquals(listOf(ImuStage.SEALED,ImuStage.PRUNED,ImuStage.EXPORTED),rows.map { it.stage })
+        assertEquals(listOf(400000L,200000L,100000L),rows.map { it.started })
+        assertEquals(3,rows.first().dropped)
+        assertEquals(listOf(ImuMarker(32,Manoeuvre.GYBE)),rows.first().markers)
+        assertTrue(rows.none { it.isFoundAgain })
+        assertTrue(made.list("another strap").isEmpty())
+    }
+
+    /** An index that was lost before this version leaves the folders alone. They do not say which strap it was. */
+    @Test fun aRecordingOfWhichOnlyTheFolderIsLeftIsListedAgain() = runBlocking {
+        val root = temp.newFolder()
+        val before = ImuArchive(root,MgWaveIndexStore(app))
+        before.open("done","strap",100000).use { it.append(100,100050,ShortArray(600)) }
+        before.mark("done",32,Manoeuvre.TACK)
+        before.seal("done",2,false)
+        before.open("running","strap",200000).use { it.append(200,200050,ShortArray(600)) }
+        for (id in listOf("done","running")) assertTrue(File(root,"$id.json").delete())
+        File(root,"empty").mkdirs()
+
+        val archive = ImuArchive(root,MgWaveIndexStore(app))
+        archive.recover()
+        val rows = archive.list("any strap")
+        assertEquals(listOf("running","done"),rows.map { it.id })
+        assertTrue(rows.all { it.isFoundAgain && it.stage == ImuStage.SEALED && it.frames == 1 })
+        assertEquals("when its first second came",listOf(200050L,100050L),rows.map { it.started })
+        assertEquals(listOf(true,false),rows.map { it.partial })
+        assertEquals(2,rows.last().dropped)
+        assertEquals(listOf(ImuMarker(32,Manoeuvre.TACK)),rows.last().markers)
+        assertExports(archive,"done")
+        archive.delete("running")
+        ImuArchive(root,MgWaveIndexStore(app)).also { it.recover() }.list("strap").single().let {
+            assertEquals("done",it.id); assertEquals(ImuStage.EXPORTED,it.stage)
+        }
     }
 }

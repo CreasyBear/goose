@@ -111,7 +111,7 @@ object ChargeBaselines {
         for ((day, value) in own) if (inWindow(day)) ownByDay[day] = value
         val ownKeys = ownByDay.keys.sorted()
         val ownValues = ownKeys.map { ownByDay.getValue(it) }
-        val ownValid = Baselines.foldHistory(ownValues, ownKeys, cfg, baselineEpoch).nValid
+        val ownValid = Baselines.History.dated(ownValues, ownKeys, baselineEpoch).fold(cfg).nValid
 
         val importedByDay = HashMap<String, Double?>()
         for ((day, value) in imported) if (inWindow(day)) importedByDay[day] = value
@@ -187,9 +187,9 @@ object ChargeBaselines {
             hrvHistory = hrvHistory,
             restingHRHistory = rhrHistory,
             respHistory = respHistory,
-            hrv = Baselines.foldHistory(hrvHistory.values, hrvHistory.dayKeys, hrvCfg, hrvEpoch),
-            restingHR = Baselines.foldHistory(rhrHistory.values, rhrHistory.dayKeys, rhrCfg, recoveryEpoch),
-            resp = Baselines.foldHistory(respHistory.values, respHistory.dayKeys, respCfg, recoveryEpoch),
+            hrv = Baselines.History.dated(hrvHistory.values, hrvHistory.dayKeys, hrvEpoch).fold(hrvCfg),
+            restingHR = Baselines.History.dated(rhrHistory.values, rhrHistory.dayKeys, recoveryEpoch).fold(rhrCfg),
+            resp = Baselines.History.dated(respHistory.values, respHistory.dayKeys, recoveryEpoch).fold(respCfg),
         )
     }
 

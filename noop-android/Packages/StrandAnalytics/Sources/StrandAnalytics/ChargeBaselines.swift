@@ -39,35 +39,35 @@ public enum ChargeBaselines {
     /// the 90 nights before it. 90 rather than the scan window's 21 because the spread folds at a 21-night
     /// half-life and needs that long to settle; the centre's 14-night half-life makes nights older than
     /// about six weeks nearly weightless, so the longer window barely moves it (AI-34).
-    public static let windowDays: Int = 90
+    package static let windowDays: Int = 90
 
     /// Spread half-life (nights) of a Charge baseline while it is young (`earlyHalfLifeS = 7.0`).
-    public static let earlySpreadHalfLife: Double = 7.0
+    static let earlySpreadHalfLife: Double = 7.0
 
     /// The Charge fold of a metric's config: the same bounds, floor and half-lives, plus the early spread
     /// half-life. Charge's baselines fold through this; every other fold keeps the shared config unchanged.
-    public static func cfg(_ base: MetricCfg) -> MetricCfg {
+    static func cfg(_ base: MetricCfg) -> MetricCfg {
         MetricCfg(minVal: base.minVal, maxVal: base.maxVal, floorSpread: base.floorSpread,
                   halfLifeB: base.halfLifeB, halfLifeS: base.halfLifeS, earlyHalfLifeS: earlySpreadHalfLife)
     }
 
     /// Charge configs for the four baselines it reads. HRV folds in `ln(RMSSD)` (`Baselines.hrvLnCfg`).
-    public static var hrvCfg: MetricCfg { Baselines.hrvLnCfg }
-    public static var restingHRCfg: MetricCfg { cfg(Baselines.restingHRCfg) }
-    public static var respCfg: MetricCfg { cfg(Baselines.respCfg) }
-    public static var skinTempCfg: MetricCfg { cfg(Baselines.metricCfg["skin_temp"]!) }
+    package static var hrvCfg: MetricCfg { Baselines.hrvLnCfg }
+    package static var restingHRCfg: MetricCfg { cfg(Baselines.restingHRCfg) }
+    package static var respCfg: MetricCfg { cfg(Baselines.respCfg) }
+    package static var skinTempCfg: MetricCfg { cfg(Baselines.metricCfg["skin_temp"]!) }
 
     /// One chronological night's inputs for zero-lookahead fever-guarded baseline folding.
-    public struct NightInput: Equatable, Sendable {
-        public let day: String
-        public let hrvMs: Double?
-        public let rhr: Double?
-        public let resp: Double?
-        public let skinTempC: Double?
-        public let skinTempDevC: Double?
-        public let userLoggedFever: Bool
+    package struct NightInput: Equatable, Sendable {
+        package let day: String
+        package let hrvMs: Double?
+        package let rhr: Double?
+        package let resp: Double?
+        package let skinTempC: Double?
+        package let skinTempDevC: Double?
+        package let userLoggedFever: Bool
 
-        public init(day: String, hrvMs: Double?, rhr: Double?, resp: Double? = nil,
+        package init(day: String, hrvMs: Double?, rhr: Double?, resp: Double? = nil,
                     skinTempC: Double? = nil, skinTempDevC: Double? = nil,
                     userLoggedFever: Bool = false) {
             self.day = day
@@ -81,14 +81,14 @@ public enum ChargeBaselines {
     }
 
     /// Snapshot of all four EWMA baselines after folding a chronological sequence with fever skip-and-hold.
-    public struct FeverGuardedState: Equatable, Sendable {
-        public let hrv: BaselineState
-        public let restingHR: BaselineState
-        public let resp: BaselineState
-        public let skinTemp: BaselineState
-        public let feverDays: Set<String>
+    package struct FeverGuardedState: Equatable, Sendable {
+        package let hrv: BaselineState
+        package let restingHR: BaselineState
+        package let resp: BaselineState
+        package let skinTemp: BaselineState
+        package let feverDays: Set<String>
 
-        public init(hrv: BaselineState, restingHR: BaselineState, resp: BaselineState,
+        package init(hrv: BaselineState, restingHR: BaselineState, resp: BaselineState,
                     skinTemp: BaselineState, feverDays: Set<String>) {
             self.hrv = hrv
             self.restingHR = restingHR
@@ -104,7 +104,7 @@ public enum ChargeBaselines {
     /// When `anchorDay` is provided, calendar age (`nightsSinceUpdate`) reflects the civil-day gap
     /// from each baseline's last accepted night to `anchorDay` identically whether missing nights are
     /// absent rows or explicit nils (C01).
-    public static func foldWithFeverGuard(
+    package static func foldWithFeverGuard(
         _ nights: [NightInput],
         hrvEpoch: Double = 0,
         recoveryEpoch: Double = 0,
@@ -221,27 +221,27 @@ public enum ChargeBaselines {
     /// The anchor of the baseline a day's Charge is scored against: the day BEFORE `day`, so the night being
     /// scored and every later night stay out of it. nil for an unparseable key, which leaves the caller an
     /// empty history (an unusable baseline, never one read from nights it cannot place).
-    public static func anchorDay(forScoredDay day: String) -> String? {
+    package static func anchorDay(forScoredDay day: String) -> String? {
         guard Baselines.isoEpochDay(day) != nil else { return nil }
         return HealthspanWindow.dayKey(day, plus: -1)
     }
 
     /// One metric's nightly history, oldest first. Values retain quarantined observations.
     /// Fold dated histories with `foldWithFeverGuard` using the same baseline exclusion policy.
-    public struct History: Equatable, Sendable {
+    package struct History: Equatable, Sendable {
         /// `yyyy-MM-dd` keys, ascending, parallel to `values`.
-        public let dayKeys: [String]
+        package let dayKeys: [String]
         /// The nightly values; nil is a night that exists but carried no value (skip-and-hold).
-        public let values: [Double?]
+        package let values: [Double?]
         /// True while imported vendor nights still take part (the own nights are not yet trusted on
         /// their own and the window holds at least one imported night outside dated quarantine).
-        public let seededByImport: Bool
+        package let seededByImport: Bool
         /// Valid own nights on or after the epoch inside the window: the count the handoff is decided on.
-        public let ownValidNights: Int
+        package let ownValidNights: Int
         /// Imported nights outside dated quarantine (0 once the own nights have taken over).
-        public let importedNights: Int
+        let importedNights: Int
 
-        public init(dayKeys: [String], values: [Double?], seededByImport: Bool,
+        package init(dayKeys: [String], values: [Double?], seededByImport: Bool,
                     ownValidNights: Int, importedNights: Int) {
             self.dayKeys = dayKeys
             self.values = values
@@ -275,7 +275,7 @@ public enum ChargeBaselines {
     /// night fills a day the import does not cover or covers without a value (the precedence of the
     /// dashboard's `mergeDaily` and of the engine merge before #2525, so a blank imported row can never
     /// shadow a night the strap measured). Kotlin twin: `ChargeBaselines.history`.
-    public static func history(imported: [(day: String, value: Double?)],
+    package static func history(imported: [(day: String, value: Double?)],
                                own: [(day: String, value: Double?)],
                                anchorDay: String,
                                cfg: MetricCfg,
@@ -331,7 +331,7 @@ public enum ChargeBaselines {
     }
 
     /// Logged or inferred own fever days inside the window, classified against quarantined baselines.
-    public static func ownFeverDays(
+    package static func ownFeverDays(
         ownNights: [NightInput],
         anchorDay: String,
         hrvEpoch: Double = 0,
@@ -355,17 +355,17 @@ public enum ChargeBaselines {
     /// The Charge baselines the dashboard reads, resolved from the stored daily rows with the same rule the
     /// engine's pass-2 fold applies (#2525), so the "What shaped it" rows, the calibration count and the
     /// confidence tier describe the baseline the Charge headline was scored against.
-    public struct Resolved: Equatable, Sendable {
-        public let hrvHistory: History
-        public let restingHRHistory: History
-        public let respHistory: History
-        public let hrv: BaselineState
-        public let restingHR: BaselineState
-        public let resp: BaselineState
-        public let skinTemp: BaselineState?
-        public let feverDays: Set<String>
+    package struct Resolved: Equatable, Sendable {
+        package let hrvHistory: History
+        let restingHRHistory: History
+        let respHistory: History
+        package let hrv: BaselineState
+        package let restingHR: BaselineState
+        package let resp: BaselineState
+        package let skinTemp: BaselineState?
+        package let feverDays: Set<String>
 
-        public init(hrvHistory: History, restingHRHistory: History, respHistory: History,
+        package init(hrvHistory: History, restingHRHistory: History, respHistory: History,
                     hrv: BaselineState, restingHR: BaselineState, resp: BaselineState,
                     skinTemp: BaselineState? = nil, feverDays: Set<String> = []) {
             self.hrvHistory = hrvHistory
@@ -385,7 +385,7 @@ public enum ChargeBaselines {
     /// and respiration on `recoveryEpoch`, exactly as the engine does. The engine additionally cuts
     /// respiration at a device-era boundary (#459), which needs a per-night source the stored rows do not
     /// carry; the two agree for every single-brand history. Kotlin twin: `ChargeBaselines.resolve`.
-    public static func resolve(imported: [DailyMetric], own: [DailyMetric], scoredDay: String,
+    package static func resolve(imported: [DailyMetric], own: [DailyMetric], scoredDay: String,
                                hrvEpoch: Double, recoveryEpoch: Double,
                                userLoggedFeverDays: Set<String> = [],
                                exclusions: BaselineExclusionSet = .empty) -> Resolved {
@@ -450,7 +450,7 @@ public enum ChargeBaselines {
     /// `own/N` means the own nights alone, N of them valid; `seed/N+M` means N valid own nights still seeded
     /// by M imported nights. It reports only the composition the engine decided, not why the wearer's values
     /// moved. Kotlin twin: `ChargeBaselines.logLine`, byte-identical.
-    public static func logLine(anchorDay: String, hrv: History, restingHR: History, resp: History,
+    package static func logLine(anchorDay: String, hrv: History, restingHR: History, resp: History,
                                skin: History, windowDays: Int = ChargeBaselines.windowDays) -> String {
         let part: (History) -> String = { h in
             h.seededByImport ? "seed/\(h.ownValidNights)+\(h.importedNights)" : "own/\(h.ownValidNights)"

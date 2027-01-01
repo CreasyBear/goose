@@ -1,4 +1,7 @@
 package com.noop.widget
+
+import androidx.compose.ui.unit.DpSize
+import androidx.glance.LocalSize
 import com.noop.ui.uiString
 
 import androidx.compose.ui.res.stringResource
@@ -33,19 +36,13 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
-import java.text.DateFormat
-import java.util.Date
-import com.noop.analytics.ClockFormat
-import com.noop.ui.ClockPrefs
 
 /** Compact home-screen widget: Rest, Charge and Effort icon cells plus live HR and strap battery. */
 class NoopCompactGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val dark = WidgetTheme.isDark(context)
         provideContent {
-            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
-            CompactWidgetContent(snap, dark)
+            CompactWidgetBody(WidgetRevision.read { WidgetState.read(context) }, LocalSize.current)
         }
     }
 
@@ -76,7 +73,9 @@ private fun compactEffortColor(dark: Boolean): ColorProvider =
     ColorProvider(WidgetTheme.strainColor(dark))
 
 @Composable
-private fun CompactWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
+internal fun CompactWidgetBody(state: WidgetState, size: DpSize) {
+    val snap = state.snapshot
+    val dark = state.dark
     val surface = compactWidgetSurface(dark)
     val textPrimary = compactWidgetTextPrimary(dark)
     val textSecondary = compactWidgetTextSecondary(dark)
@@ -85,8 +84,8 @@ private fun CompactWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .fillMaxSize()
             .background(surface)
             .cornerRadius(16.dp)
-            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.TODAY))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.TODAY, state.generation))
+            .padding(horizontal = if (size.width < 140.dp) 6.dp else 10.dp, vertical = if (size.height < 80.dp) 4.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -98,22 +97,24 @@ private fun CompactWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             CompactScoreCell(
                 label = uiString(R.string.l10n_noop_compact_glance_widget_rest_cbaaa181),
                 iconRes = R.drawable.ic_widget_rest,
-                pct = snap.restPct,
+                caption = snap.restReason,
+                text = snap.restPct?.let { "$it%" },
                 color = snap.restPct?.let { compactBandColor(it, dark) } ?: textSecondary,
                 modifier = GlanceModifier.defaultWeight(),
             )
             CompactScoreCell(
                 label = uiString(R.string.l10n_noop_compact_glance_widget_charge_49a8cb83),
                 iconRes = R.drawable.ic_widget_charge,
-                pct = snap.recoveryPct,
+                text = snap.recoveryPct?.let { "$it%" },
                 color = snap.recoveryPct?.let { compactBandColor(it, dark) } ?: textSecondary,
                 modifier = GlanceModifier.defaultWeight(),
             )
             CompactScoreCell(
                 label = uiString(R.string.l10n_noop_compact_glance_widget_effort_660752e7),
                 iconRes = R.drawable.ic_widget_effort,
-                pct = snap.effortPct,
-                color = snap.effortPct?.let { compactEffortColor(dark) } ?: textSecondary,
+                caption = uiString(R.string.l10n_today_screen_now_e3b82040),
+                text = snap.strainTenths?.let(::widgetStrainText),
+                color = snap.strainTenths?.let { compactEffortColor(dark) } ?: textSecondary,
                 modifier = GlanceModifier.defaultWeight(),
             )
         }
@@ -154,10 +155,7 @@ private fun CompactWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             text = when {
                 snap.connected -> "Connected"
                 snap.updatedAtMs > 0L ->
-                    java.text.SimpleDateFormat(   // #1821: the reader's chosen clock
-                        ClockFormat.hourMinutePattern(ClockPrefs.uses24Hour(androidx.glance.LocalContext.current)),
-                        java.util.Locale.getDefault(),
-                    ).format(Date(snap.updatedAtMs))
+                    com.noop.domain.GooseClockText.of(snap.updatedAtMs / 1_000L, com.noop.domain.GooseSessionClocks.current().zone)
                 else -> "Open goose to connect"
             },
             style = TextStyle(color = textSecondary, fontSize = 11.sp),
@@ -169,7 +167,8 @@ private fun CompactWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
 private fun CompactScoreCell(
     label: String,
     iconRes: Int,
-    pct: Int?,
+    caption: String? = null,
+    text: String?,
     color: ColorProvider,
     modifier: GlanceModifier = GlanceModifier,
 ) {
@@ -177,14 +176,17 @@ private fun CompactScoreCell(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Image(
-            provider = ImageProvider(iconRes),
-            contentDescription = label,
-            modifier = GlanceModifier.width(18.dp).height(18.dp),
-            colorFilter = ColorFilter.tint(color),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                provider = ImageProvider(iconRes),
+                contentDescription = label,
+                modifier = GlanceModifier.width(18.dp).height(18.dp),
+                colorFilter = ColorFilter.tint(color),
+            )
+            if (caption != null) Text(caption, style = TextStyle(color = color, fontSize = 10.sp))
+        }
         Text(
-            text = pct?.let { "$it%" } ?: "—",
+            text = text ?: "—",
             style = TextStyle(color = color, fontSize = 21.sp, fontWeight = FontWeight.Bold),
         )
     }

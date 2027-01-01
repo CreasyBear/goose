@@ -1,0 +1,6104 @@
+{
+  "fixtureFormat": 1,
+  "generator": "tools/gen_design_tokens.py (synthetic names; expected values re-derived by Kotlin and Swift)",
+  "paletteSize": 16,
+  "cases": [
+    {
+      "input": "caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "CAFFEINE",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "  Caffeine\t",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": " caffeine ",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "caffeine 5 mg",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "(caffeine)",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "Caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": " Caffeine ",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "Caffeine 5 mg",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "(Caffeine)",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "ethanol",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "ETHANOL",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "  Ethanol\t",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": " ethanol ",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "ethanol 5 mg",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "(ethanol)",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "Ethanol (Alcohol)",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "ETHANOL (ALCOHOL)",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "  Ethanol (Alcohol)\t",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": " Ethanol (Alcohol) ",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "Ethanol (Alcohol) 5 mg",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "(Ethanol (Alcohol))",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "alcohol",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "ALCOHOL",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "  Alcohol\t",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": " alcohol ",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "alcohol 5 mg",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "(alcohol)",
+      "canonicalKey": "ethanol",
+      "fnv": 999434720,
+      "slot": 2
+    },
+    {
+      "input": "electrolytes_sodium",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "ELECTROLYTES_SODIUM",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "  Electrolytes_Sodium\t",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": " electrolytes_sodium ",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "electrolytes_sodium 5 mg",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "electrolytes sodium",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "electrolytes-sodium",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "(electrolytes_sodium)",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "Electrolytes (Na+)",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "ELECTROLYTES (NA+)",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "  Electrolytes (Na+)\t",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": " Electrolytes (Na+) ",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "Electrolytes (Na+) 5 mg",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "(Electrolytes (Na+))",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "electrolytes",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "ELECTROLYTES",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "  Electrolytes\t",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": " electrolytes ",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "electrolytes 5 mg",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "(electrolytes)",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "sodium",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "SODIUM",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "  Sodium\t",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": " sodium ",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "sodium 5 mg",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "(sodium)",
+      "canonicalKey": "electrolytes_sodium",
+      "fnv": -2135631578,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide_sc",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "SEMAGLUTIDE_SC",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "  Semaglutide_Sc\t",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": " semaglutide_sc ",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide_sc 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide sc",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide-sc",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(semaglutide_sc)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "Semaglutide (SC Weekly)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "SEMAGLUTIDE (SC WEEKLY)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "  Semaglutide (Sc Weekly)\t",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": " Semaglutide (SC Weekly) ",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "Semaglutide (SC Weekly) 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(Semaglutide (SC Weekly))",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "ozempic",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "OZEMPIC",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "  Ozempic\t",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": " ozempic ",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "ozempic 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(ozempic)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "SEMAGLUTIDE",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "  Semaglutide\t",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": " semaglutide ",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(semaglutide)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "wegovy",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "WEGOVY",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "  Wegovy\t",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": " wegovy ",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "wegovy 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(wegovy)",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide_oral",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "SEMAGLUTIDE_ORAL",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "  Semaglutide_Oral\t",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": " semaglutide_oral ",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "semaglutide_oral 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "semaglutide oral",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "semaglutide-oral",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "(semaglutide_oral)",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "Semaglutide (Oral Daily)",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "SEMAGLUTIDE (ORAL DAILY)",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "  Semaglutide (Oral Daily)\t",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": " Semaglutide (Oral Daily) ",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "Semaglutide (Oral Daily) 5 mg",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "(Semaglutide (Oral Daily))",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "rybelsus",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "RYBELSUS",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "  Rybelsus\t",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": " rybelsus ",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "rybelsus 5 mg",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "(rybelsus)",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "tirzepatide_sc",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "TIRZEPATIDE_SC",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "  Tirzepatide_Sc\t",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": " tirzepatide_sc ",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide_sc 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide sc",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide-sc",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "(tirzepatide_sc)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "Tirzepatide (SC Weekly)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "TIRZEPATIDE (SC WEEKLY)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "  Tirzepatide (Sc Weekly)\t",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": " Tirzepatide (SC Weekly) ",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "Tirzepatide (SC Weekly) 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "(Tirzepatide (SC Weekly))",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "mounjaro",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "MOUNJARO",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "  Mounjaro\t",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": " mounjaro ",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "mounjaro 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "(mounjaro)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "TIRZEPATIDE",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "  Tirzepatide\t",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": " tirzepatide ",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "(tirzepatide)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "zepbound",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "ZEPBOUND",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "  Zepbound\t",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": " zepbound ",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "zepbound 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "(zepbound)",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "liraglutide_sc",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "LIRAGLUTIDE_SC",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "  Liraglutide_Sc\t",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": " liraglutide_sc ",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "liraglutide_sc 5 mg",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "liraglutide sc",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "liraglutide-sc",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "(liraglutide_sc)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "Liraglutide (SC Daily)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "LIRAGLUTIDE (SC DAILY)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "  Liraglutide (Sc Daily)\t",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": " Liraglutide (SC Daily) ",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "Liraglutide (SC Daily) 5 mg",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "(Liraglutide (SC Daily))",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "liraglutide",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "LIRAGLUTIDE",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "  Liraglutide\t",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": " liraglutide ",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "liraglutide 5 mg",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "(liraglutide)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "saxenda",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "SAXENDA",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "  Saxenda\t",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": " saxenda ",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "saxenda 5 mg",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "(saxenda)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "victoza",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "VICTOZA",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "  Victoza\t",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": " victoza ",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "victoza 5 mg",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "(victoza)",
+      "canonicalKey": "liraglutide_sc",
+      "fnv": 1658663918,
+      "slot": 14
+    },
+    {
+      "input": "l_theanine",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "L_THEANINE",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "  L_Theanine\t",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": " l_theanine ",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "l_theanine 5 mg",
+      "canonicalKey": "l_theanine_5_mg",
+      "fnv": 185141247,
+      "slot": 15
+    },
+    {
+      "input": "l theanine",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "l-theanine",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "(l_theanine)",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "L-Theanine",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "L-THEANINE",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "  L-Theanine\t",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": " L-Theanine ",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "L-Theanine 5 mg",
+      "canonicalKey": "l_theanine_5_mg",
+      "fnv": 185141247,
+      "slot": 15
+    },
+    {
+      "input": "(L-Theanine)",
+      "canonicalKey": "l_theanine",
+      "fnv": 1817776114,
+      "slot": 8
+    },
+    {
+      "input": "magnesium_glycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "MAGNESIUM_GLYCINATE",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "  Magnesium_Glycinate\t",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": " magnesium_glycinate ",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium_glycinate 5 mg",
+      "canonicalKey": "magnesium_glycinate_5_mg",
+      "fnv": 2065359673,
+      "slot": 9
+    },
+    {
+      "input": "magnesium glycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium-glycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "(magnesium_glycinate)",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "Magnesium Bisglycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "MAGNESIUM BISGLYCINATE",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "  Magnesium Bisglycinate\t",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": " Magnesium Bisglycinate ",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "Magnesium Bisglycinate 5 mg",
+      "canonicalKey": "magnesium_bisglycinate_5_mg",
+      "fnv": 1424159811,
+      "slot": 3
+    },
+    {
+      "input": "(Magnesium Bisglycinate)",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium_bisglycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "MAGNESIUM_BISGLYCINATE",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "  Magnesium_Bisglycinate\t",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": " magnesium_bisglycinate ",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium_bisglycinate 5 mg",
+      "canonicalKey": "magnesium_bisglycinate_5_mg",
+      "fnv": 1424159811,
+      "slot": 3
+    },
+    {
+      "input": "magnesium bisglycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium-bisglycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "(magnesium_bisglycinate)",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "magnesium_l_threonate",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "MAGNESIUM_L_THREONATE",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "  Magnesium_L_Threonate\t",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": " magnesium_l_threonate ",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "magnesium_l_threonate 5 mg",
+      "canonicalKey": "magnesium_l_threonate_5_mg",
+      "fnv": 1831583412,
+      "slot": 4
+    },
+    {
+      "input": "magnesium l threonate",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "magnesium-l-threonate",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "(magnesium_l_threonate)",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "Magnesium L-Threonate",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "MAGNESIUM L-THREONATE",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "  Magnesium L-Threonate\t",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": " Magnesium L-Threonate ",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "Magnesium L-Threonate 5 mg",
+      "canonicalKey": "magnesium_l_threonate_5_mg",
+      "fnv": 1831583412,
+      "slot": 4
+    },
+    {
+      "input": "(Magnesium L-Threonate)",
+      "canonicalKey": "magnesium_l_threonate",
+      "fnv": -592546125,
+      "slot": 3
+    },
+    {
+      "input": "melatonin_ir",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "MELATONIN_IR",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "  Melatonin_Ir\t",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": " melatonin_ir ",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin_ir 5 mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin ir",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin-ir",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "(melatonin_ir)",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "Melatonin (IR)",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "MELATONIN (IR)",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "  Melatonin (Ir)\t",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": " Melatonin (IR) ",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "Melatonin (IR) 5 mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "(Melatonin (IR))",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "MELATONIN",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "  Melatonin\t",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": " melatonin ",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin 5 mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "(melatonin)",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin_er",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "MELATONIN_ER",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "  Melatonin_Er\t",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": " melatonin_er ",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "melatonin_er 5 mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "melatonin er",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "melatonin-er",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "(melatonin_er)",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "Melatonin (ER / Bimodal)",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "MELATONIN (ER / BIMODAL)",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "  Melatonin (Er / Bimodal)\t",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": " Melatonin (ER / Bimodal) ",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "Melatonin (ER / Bimodal) 5 mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "(Melatonin (ER / Bimodal))",
+      "canonicalKey": "melatonin_er",
+      "fnv": -414785568,
+      "slot": 13
+    },
+    {
+      "input": "creatine_monohydrate",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "CREATINE_MONOHYDRATE",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "  Creatine_Monohydrate\t",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": " creatine_monohydrate ",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "creatine_monohydrate 5 mg",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "creatine monohydrate",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "creatine-monohydrate",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "(creatine_monohydrate)",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "Creatine Monohydrate",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "CREATINE MONOHYDRATE",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "  Creatine Monohydrate\t",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": " Creatine Monohydrate ",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "Creatine Monohydrate 5 mg",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "(Creatine Monohydrate)",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "creatine",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "CREATINE",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "  Creatine\t",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": " creatine ",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "creatine 5 mg",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "(creatine)",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "alpha_gpc",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "ALPHA_GPC",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "  Alpha_Gpc\t",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": " alpha_gpc ",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "alpha_gpc 5 mg",
+      "canonicalKey": "alpha_gpc_5_mg",
+      "fnv": 109861373,
+      "slot": 13
+    },
+    {
+      "input": "alpha gpc",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "alpha-gpc",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "(alpha_gpc)",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "Alpha-GPC",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "ALPHA-GPC",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "  Alpha-Gpc\t",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": " Alpha-GPC ",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "Alpha-GPC 5 mg",
+      "canonicalKey": "alpha_gpc_5_mg",
+      "fnv": 109861373,
+      "slot": 13
+    },
+    {
+      "input": "(Alpha-GPC)",
+      "canonicalKey": "alpha_gpc",
+      "fnv": -2125109216,
+      "slot": 14
+    },
+    {
+      "input": "l_tyrosine",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "L_TYROSINE",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "  L_Tyrosine\t",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": " l_tyrosine ",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "l_tyrosine 5 mg",
+      "canonicalKey": "l_tyrosine_5_mg",
+      "fnv": 681941346,
+      "slot": 2
+    },
+    {
+      "input": "l tyrosine",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "l-tyrosine",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "(l_tyrosine)",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "L-Tyrosine",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "L-TYROSINE",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "  L-Tyrosine\t",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": " L-Tyrosine ",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "L-Tyrosine 5 mg",
+      "canonicalKey": "l_tyrosine_5_mg",
+      "fnv": 681941346,
+      "slot": 2
+    },
+    {
+      "input": "(L-Tyrosine)",
+      "canonicalKey": "l_tyrosine",
+      "fnv": 490774561,
+      "slot": 1
+    },
+    {
+      "input": "rhodiola_rosea",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "RHODIOLA_ROSEA",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "  Rhodiola_Rosea\t",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": " rhodiola_rosea ",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "rhodiola_rosea 5 mg",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "rhodiola rosea",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "rhodiola-rosea",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "(rhodiola_rosea)",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "Rhodiola rosea (Salidroside)",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "RHODIOLA ROSEA (SALIDROSIDE)",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "  Rhodiola Rosea (Salidroside)\t",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": " Rhodiola rosea (Salidroside) ",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "Rhodiola rosea (Salidroside) 5 mg",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "(Rhodiola rosea (Salidroside))",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "rhodiola",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "RHODIOLA",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "  Rhodiola\t",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": " rhodiola ",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "rhodiola 5 mg",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "(rhodiola)",
+      "canonicalKey": "rhodiola_rosea",
+      "fnv": -1845686054,
+      "slot": 15
+    },
+    {
+      "input": "ashwagandha",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "ASHWAGANDHA",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "  Ashwagandha\t",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": " ashwagandha ",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "ashwagandha 5 mg",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "(ashwagandha)",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "Ashwagandha (Withanolides)",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "ASHWAGANDHA (WITHANOLIDES)",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "  Ashwagandha (Withanolides)\t",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": " Ashwagandha (Withanolides) ",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "Ashwagandha (Withanolides) 5 mg",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "(Ashwagandha (Withanolides))",
+      "canonicalKey": "ashwagandha",
+      "fnv": -1698397870,
+      "slot": 11
+    },
+    {
+      "input": "nicotine_buccal",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "NICOTINE_BUCCAL",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "  Nicotine_Buccal\t",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": " nicotine_buccal ",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine_buccal 5 mg",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine buccal",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine-buccal",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "(nicotine_buccal)",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "Nicotine (Gum / Pouch)",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "NICOTINE (GUM / POUCH)",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "  Nicotine (Gum / Pouch)\t",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": " Nicotine (Gum / Pouch) ",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "Nicotine (Gum / Pouch) 5 mg",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "(Nicotine (Gum / Pouch))",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "NICOTINE",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "  Nicotine\t",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": " nicotine ",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine 5 mg",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "(nicotine)",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine_pouch",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "NICOTINE_POUCH",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "  Nicotine_Pouch\t",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": " nicotine_pouch ",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine_pouch 5 mg",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine pouch",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "nicotine-pouch",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "(nicotine_pouch)",
+      "canonicalKey": "nicotine_buccal",
+      "fnv": -865711365,
+      "slot": 9
+    },
+    {
+      "input": "vitamin_d3",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "VITAMIN_D3",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "  Vitamin_D3\t",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": " vitamin_d3 ",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "vitamin_d3 5 mg",
+      "canonicalKey": "vitamin_d3_5_mg",
+      "fnv": -287158100,
+      "slot": 12
+    },
+    {
+      "input": "vitamin d3",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "vitamin-d3",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "(vitamin_d3)",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "Vitamin D3 (Cholecalciferol)",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "VITAMIN D3 (CHOLECALCIFEROL)",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "  Vitamin D3 (Cholecalciferol)\t",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": " Vitamin D3 (Cholecalciferol) ",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "Vitamin D3 (Cholecalciferol) 5 mg",
+      "canonicalKey": "vitamin_d3_cholecalciferol_5_mg",
+      "fnv": -1932708114,
+      "slot": 14
+    },
+    {
+      "input": "(Vitamin D3 (Cholecalciferol))",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "cholecalciferol",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "CHOLECALCIFEROL",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "  Cholecalciferol\t",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": " cholecalciferol ",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "cholecalciferol 5 mg",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "(cholecalciferol)",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "vitamin_d",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "VITAMIN_D",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "  Vitamin_D\t",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": " vitamin_d ",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "vitamin_d 5 mg",
+      "canonicalKey": "vitamin_d_5_mg",
+      "fnv": 954026407,
+      "slot": 7
+    },
+    {
+      "input": "vitamin d",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "vitamin-d",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "(vitamin_d)",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "omega_3",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "OMEGA_3",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "  Omega_3\t",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": " omega_3 ",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "omega_3 5 mg",
+      "canonicalKey": "omega_3_5_mg",
+      "fnv": -664698209,
+      "slot": 15
+    },
+    {
+      "input": "omega 3",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "omega-3",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "(omega_3)",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "Omega-3 EPA/DHA",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "OMEGA-3 EPA/DHA",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "  Omega-3 Epa/Dha\t",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": " Omega-3 EPA/DHA ",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "Omega-3 EPA/DHA 5 mg",
+      "canonicalKey": "omega_3_epa_dha_5_mg",
+      "fnv": 1961023726,
+      "slot": 14
+    },
+    {
+      "input": "(Omega-3 EPA/DHA)",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "epa_dha",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "EPA_DHA",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "  Epa_Dha\t",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": " epa_dha ",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "epa_dha 5 mg",
+      "canonicalKey": "epa_dha_5_mg",
+      "fnv": 1467291756,
+      "slot": 12
+    },
+    {
+      "input": "epa dha",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "epa-dha",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "(epa_dha)",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "fish_oil",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "FISH_OIL",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "  Fish_Oil\t",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": " fish_oil ",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "fish_oil 5 mg",
+      "canonicalKey": "fish_oil_5_mg",
+      "fnv": 1180894873,
+      "slot": 9
+    },
+    {
+      "input": "fish oil",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "fish-oil",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "(fish_oil)",
+      "canonicalKey": "omega_3",
+      "fnv": 1289219986,
+      "slot": 10
+    },
+    {
+      "input": "",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": " ",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "\t\n",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": " ",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "　",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "_",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "___",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "-",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "!!!",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "...",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "()",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "/",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "\u001c",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": " caffeine ",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "\u001ccaffeine\u001f",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "﻿caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "​caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "_caffeine_",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "__ozempic__",
+      "canonicalKey": "semaglutide_sc",
+      "fnv": -1449204486,
+      "slot": 6
+    },
+    {
+      "input": "caffeine!!!",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "Caffeine (coffee)",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "coffee",
+      "canonicalKey": "coffee",
+      "fnv": -1909687647,
+      "slot": 1
+    },
+    {
+      "input": "Coffee",
+      "canonicalKey": "coffee",
+      "fnv": -1909687647,
+      "slot": 1
+    },
+    {
+      "input": "espresso",
+      "canonicalKey": "espresso",
+      "fnv": -758216459,
+      "slot": 5
+    },
+    {
+      "input": "beer",
+      "canonicalKey": "beer",
+      "fnv": -1571066761,
+      "slot": 7
+    },
+    {
+      "input": "Tirzepatide 5 mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "tirzepatide-2.5mg",
+      "canonicalKey": "tirzepatide_sc",
+      "fnv": -1471963639,
+      "slot": 0
+    },
+    {
+      "input": "semaglutide oral daily",
+      "canonicalKey": "semaglutide_oral",
+      "fnv": -549750588,
+      "slot": 12
+    },
+    {
+      "input": "Vitamin-D",
+      "canonicalKey": "vitamin_d3",
+      "fnv": 341205867,
+      "slot": 4
+    },
+    {
+      "input": "magnesium",
+      "canonicalKey": "magnesium",
+      "fnv": -1864357393,
+      "slot": 15
+    },
+    {
+      "input": "melatonin 3mg",
+      "canonicalKey": "melatonin_ir",
+      "fnv": -11431164,
+      "slot": 7
+    },
+    {
+      "input": "L-Theanine 200mg",
+      "canonicalKey": "l_theanine_200mg",
+      "fnv": -1569956277,
+      "slot": 11
+    },
+    {
+      "input": "Na+",
+      "canonicalKey": "na",
+      "fnv": 1412848112,
+      "slot": 0
+    },
+    {
+      "input": "KSM-66 Ashwagandha",
+      "canonicalKey": "ksm_66_ashwagandha",
+      "fnv": 1347192429,
+      "slot": 13
+    },
+    {
+      "input": "Creatine HCl",
+      "canonicalKey": "creatine_monohydrate",
+      "fnv": 1922681497,
+      "slot": 5
+    },
+    {
+      "input": "café",
+      "canonicalKey": "caf",
+      "fnv": -126597635,
+      "slot": 13
+    },
+    {
+      "input": "CAFÉ",
+      "canonicalKey": "caf",
+      "fnv": -126597635,
+      "slot": 13
+    },
+    {
+      "input": "Café au lait",
+      "canonicalKey": "caf_au_lait",
+      "fnv": 1679970667,
+      "slot": 11
+    },
+    {
+      "input": "naïve",
+      "canonicalKey": "na_ve",
+      "fnv": -1748962596,
+      "slot": 12
+    },
+    {
+      "input": "Ашваганда",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "咖啡因",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "カフェイン",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "카페인",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "קפאין",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "كافيين",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "İbuprofen",
+      "canonicalKey": "i_buprofen",
+      "fnv": 802974972,
+      "slot": 12
+    },
+    {
+      "input": "İ",
+      "canonicalKey": "i",
+      "fnv": -334744124,
+      "slot": 4
+    },
+    {
+      "input": "Kava",
+      "canonicalKey": "kava",
+      "fnv": 580326348,
+      "slot": 12
+    },
+    {
+      "input": "K",
+      "canonicalKey": "k",
+      "fnv": -301188886,
+      "slot": 10
+    },
+    {
+      "input": "straße",
+      "canonicalKey": "stra_e",
+      "fnv": -1087978813,
+      "slot": 3
+    },
+    {
+      "input": "STRASSE",
+      "canonicalKey": "strasse",
+      "fnv": 92381716,
+      "slot": 4
+    },
+    {
+      "input": "ǅ",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "ﬁsh oil",
+      "canonicalKey": "sh_oil",
+      "fnv": -782970415,
+      "slot": 1
+    },
+    {
+      "input": "Ωmega",
+      "canonicalKey": "mega",
+      "fnv": 1909381107,
+      "slot": 3
+    },
+    {
+      "input": "ΣΊΣΥΦΟΣ",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "☕️ coffee",
+      "canonicalKey": "coffee",
+      "fnv": -1909687647,
+      "slot": 1
+    },
+    {
+      "input": "☕",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "💊",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "🧪 nootropic 🧠",
+      "canonicalKey": "nootropic",
+      "fnv": -428217126,
+      "slot": 10
+    },
+    {
+      "input": "𝔠𝔞𝔣𝔣𝔢𝔦𝔫𝔢",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "𝐂𝐚𝐟𝐟𝐞𝐢𝐧𝐞",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "👨‍👩‍👧 family pack",
+      "canonicalKey": "family_pack",
+      "fnv": -362865685,
+      "slot": 11
+    },
+    {
+      "input": "🏳️‍🌈",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "magnesium💊glycinate",
+      "canonicalKey": "magnesium_glycinate",
+      "fnv": -1024808996,
+      "slot": 3
+    },
+    {
+      "input": "caffeine🧠",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "😀1",
+      "canonicalKey": "1",
+      "fnv": 873244444,
+      "slot": 12
+    },
+    {
+      "input": "a😀b",
+      "canonicalKey": "a_b",
+      "fnv": 463759473,
+      "slot": 1
+    },
+    {
+      "input": "𐐀𐐨",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "é",
+      "canonicalKey": "e",
+      "fnv": -536075552,
+      "slot": 0
+    },
+    {
+      "input": "é",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "Kava",
+      "canonicalKey": "kava",
+      "fnv": 580326348,
+      "slot": 12
+    },
+    {
+      "input": "caféine",
+      "canonicalKey": "cafe_ine",
+      "fnv": -1284324559,
+      "slot": 1
+    },
+    {
+      "input": ";",
+      "canonicalKey": "",
+      "fnv": -2128831035,
+      "slot": 5
+    },
+    {
+      "input": "caffeine;",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": "᠎caffeine",
+      "canonicalKey": "caffeine",
+      "fnv": 1255439026,
+      "slot": 1
+    },
+    {
+      "input": " LIN🧬TIDELIN (ON_QULIN ER\n",
+      "canonicalKey": "lin_tidelin_on_qulin_er",
+      "fnv": -649497388,
+      "slot": 4
+    },
+    {
+      "input": "\tDexxi_Oltidequétor ER\n",
+      "canonicalKey": "dexxi_oltidequ_tor_er",
+      "fnv": 1865446865,
+      "slot": 1
+    },
+    {
+      "input": "Natezony x2",
+      "canonicalKey": "natezony_x2",
+      "fnv": 2138729520,
+      "slot": 0
+    },
+    {
+      "input": "\tmi-traboßkabo (tide 1.5 g\n",
+      "canonicalKey": "mi_trabo_kabo_tide_1_5_g",
+      "fnv": -1674510809,
+      "slot": 7
+    },
+    {
+      "input": " Zoci (Nateüondex 5 mg ",
+      "canonicalKey": "zoci_nate_ondex_5_mg",
+      "fnv": -291573355,
+      "slot": 5
+    },
+    {
+      "input": " NATEON.GLYTIDE 1.5 g\n",
+      "canonicalKey": "nateon_glytide_1_5_g",
+      "fnv": 748405577,
+      "slot": 9
+    },
+    {
+      "input": "\tvexon x2 ",
+      "canonicalKey": "vexon_x2",
+      "fnv": 315411448,
+      "slot": 8
+    },
+    {
+      "input": " Radexpepqu😀Cicitra  Gly#3\n",
+      "canonicalKey": "radexpepqu_cicitra_gly_3",
+      "fnv": -296060279,
+      "slot": 9
+    },
+    {
+      "input": " DEXNYRASSON (LUNATEON  OLMITOR#3 ",
+      "canonicalKey": "dexnyrasson_lunateon_olmitor_3",
+      "fnv": -1486780667,
+      "slot": 5
+    },
+    {
+      "input": "Nate\tStastakacibo ER\n",
+      "canonicalKey": "nate_stastakacibo_er",
+      "fnv": -1661771357,
+      "slot": 3
+    },
+    {
+      "input": "\tExon+Dexbotra  Exkaka.Xiny 5 mg",
+      "canonicalKey": "exon_dexbotra_exkaka_xiny_5_mg",
+      "fnv": 1039195679,
+      "slot": 15
+    },
+    {
+      "input": "kany 5 mg\n",
+      "canonicalKey": "kany_5_mg",
+      "fnv": -1085708007,
+      "slot": 9
+    },
+    {
+      "input": "\tBOLINNYØVEXDEX 250mg ",
+      "canonicalKey": "bolinny_vexdex_250mg",
+      "fnv": 1540824013,
+      "slot": 13
+    },
+    {
+      "input": " vexnateol_botrara x2",
+      "canonicalKey": "vexnateol_botrara_x2",
+      "fnv": 717887966,
+      "slot": 14
+    },
+    {
+      "input": " TORTRANATE#3 ",
+      "canonicalKey": "tortranate_3",
+      "fnv": -978342329,
+      "slot": 7
+    },
+    {
+      "input": "qustaßqudex 250mg ",
+      "canonicalKey": "qusta_qudex_250mg",
+      "fnv": -379016841,
+      "slot": 7
+    },
+    {
+      "input": "LINFEOL+TRAMITRAKARAIN 5 mg",
+      "canonicalKey": "linfeol_tramitrakarain_5_mg",
+      "fnv": 2145208326,
+      "slot": 6
+    },
+    {
+      "input": " Kaxipep Fe 5 mg",
+      "canonicalKey": "kaxipep_fe_5_mg",
+      "fnv": 1363984150,
+      "slot": 6
+    },
+    {
+      "input": " tidetortide+tideboxi🧬xikany/tra 1.5 g ",
+      "canonicalKey": "tidetortide_tideboxi_xikany_tra_1_5_g",
+      "fnv": 1334171298,
+      "slot": 2
+    },
+    {
+      "input": "\tQUBOØRAON PEPCI🧬KAOLMI (IR)\n",
+      "canonicalKey": "qubo_raon_pepci_kaolmi_ir",
+      "fnv": -1380741067,
+      "slot": 5
+    },
+    {
+      "input": " olexdex) luvexvex-pepqu.ra (IR) ",
+      "canonicalKey": "olexdex_luvexvex_pepqu_ra_ir",
+      "fnv": -1549254518,
+      "slot": 10
+    },
+    {
+      "input": " Stalu ",
+      "canonicalKey": "stalu",
+      "fnv": 2017770158,
+      "slot": 14
+    },
+    {
+      "input": " exdex.bo",
+      "canonicalKey": "exdex_bo",
+      "fnv": 773141493,
+      "slot": 5
+    },
+    {
+      "input": "\tglyny🧬ka.dexvex 250mg",
+      "canonicalKey": "glyny_ka_dexvex_250mg",
+      "fnv": -1414084102,
+      "slot": 10
+    },
+    {
+      "input": "NATEØBOZO) EXLINEX+CI — night\n",
+      "canonicalKey": "nate_bozo_exlinex_ci_night",
+      "fnv": 1586245962,
+      "slot": 10
+    },
+    {
+      "input": "traollu x2",
+      "canonicalKey": "traollu_x2",
+      "fnv": 2095938069,
+      "slot": 5
+    },
+    {
+      "input": " Sta_Trasta 10 IU",
+      "canonicalKey": "sta_trasta_10_iu",
+      "fnv": 1550735364,
+      "slot": 4
+    },
+    {
+      "input": "cicimi",
+      "canonicalKey": "cicimi",
+      "fnv": -1524662661,
+      "slot": 11
+    },
+    {
+      "input": " bo  olpep.katorbo😀pep#3",
+      "canonicalKey": "bo_olpep_katorbo_pep_3",
+      "fnv": -609345188,
+      "slot": 12
+    },
+    {
+      "input": " pepralu zoinbo.zotorüinxinate#3 ",
+      "canonicalKey": "pepralu_zoinbo_zotor_inxinate_3",
+      "fnv": 1240771934,
+      "slot": 14
+    },
+    {
+      "input": "OLSSNYTORTIDE_PEPMILIN 250mg",
+      "canonicalKey": "olssnytortide_pepmilin_250mg",
+      "fnv": 836604597,
+      "slot": 5
+    },
+    {
+      "input": " Vexmitide.Dexglyol🧬Lu 250mg",
+      "canonicalKey": "vexmitide_dexglyol_lu_250mg",
+      "fnv": -447158487,
+      "slot": 9
+    },
+    {
+      "input": "\tGLYTIDEMISSNATEIN#3\n",
+      "canonicalKey": "glytidemissnatein_3",
+      "fnv": 1089418970,
+      "slot": 10
+    },
+    {
+      "input": "Gly Nystavex/Glytorxi😀Olzoci 10 IU",
+      "canonicalKey": "gly_nystavex_glytorxi_olzoci_10_iu",
+      "fnv": -728197573,
+      "slot": 11
+    },
+    {
+      "input": " fetraésta x2\n",
+      "canonicalKey": "fetra_sta_x2",
+      "fnv": 305878143,
+      "slot": 15
+    },
+    {
+      "input": " glyqu_quin\tvex (IR)\n",
+      "canonicalKey": "glyqu_quin_vex_ir",
+      "fnv": -510456791,
+      "slot": 9
+    },
+    {
+      "input": "zoexin) trapeplinpepoltra#3\n",
+      "canonicalKey": "zoexin_trapeplinpepoltra_3",
+      "fnv": -2080492565,
+      "slot": 11
+    },
+    {
+      "input": " natexiøcivexinübovexbo 1.5 g",
+      "canonicalKey": "natexi_civexin_bovexbo_1_5_g",
+      "fnv": 37015935,
+      "slot": 15
+    },
+    {
+      "input": "\tdex (IR)",
+      "canonicalKey": "dex_ir",
+      "fnv": 802018980,
+      "slot": 4
+    },
+    {
+      "input": "\tEXPEP+MI_KATOR (GLYCIVEX — night\n",
+      "canonicalKey": "expep_mi_kator_glycivex_night",
+      "fnv": 1376397327,
+      "slot": 15
+    },
+    {
+      "input": "ON — night ",
+      "canonicalKey": "on_night",
+      "fnv": 1078282777,
+      "slot": 9
+    },
+    {
+      "input": " razo x2\n",
+      "canonicalKey": "razo_x2",
+      "fnv": -240566778,
+      "slot": 6
+    },
+    {
+      "input": "ciol (lubovex 250mg",
+      "canonicalKey": "ciol_lubovex_250mg",
+      "fnv": -1544891990,
+      "slot": 10
+    },
+    {
+      "input": " staka+qululu\ttor+vex 250mg\n",
+      "canonicalKey": "staka_qululu_tor_vex_250mg",
+      "fnv": -1959141382,
+      "slot": 10
+    },
+    {
+      "input": " Nate.Pep/Oltorfe ER\n",
+      "canonicalKey": "nate_pep_oltorfe_er",
+      "fnv": 767026583,
+      "slot": 7
+    },
+    {
+      "input": "exüstalin 1.5 g\n",
+      "canonicalKey": "ex_stalin_1_5_g",
+      "fnv": 113821926,
+      "slot": 6
+    },
+    {
+      "input": "Peponpep  Tidenyny 10 IU",
+      "canonicalKey": "peponpep_tidenyny_10_iu",
+      "fnv": 889217086,
+      "slot": 14
+    },
+    {
+      "input": "\tny — night",
+      "canonicalKey": "ny_night",
+      "fnv": 439469217,
+      "slot": 1
+    },
+    {
+      "input": " natevexkaøboinlin\n",
+      "canonicalKey": "natevexka_boinlin",
+      "fnv": 53290438,
+      "slot": 6
+    },
+    {
+      "input": " Exra Zony 250mg",
+      "canonicalKey": "exra_zony_250mg",
+      "fnv": 1263010308,
+      "slot": 4
+    },
+    {
+      "input": "xiondexfeglyex 5 mg\n",
+      "canonicalKey": "xiondexfeglyex_5_mg",
+      "fnv": -320293251,
+      "slot": 13
+    },
+    {
+      "input": " xira 10 IU",
+      "canonicalKey": "xira_10_iu",
+      "fnv": -930629232,
+      "slot": 0
+    },
+    {
+      "input": "\tTrany  Bocißnate+Bodex 1.5 g\n",
+      "canonicalKey": "trany_boci_nate_bodex_1_5_g",
+      "fnv": -974615137,
+      "slot": 15
+    },
+    {
+      "input": "\tzovex x2\n",
+      "canonicalKey": "zovex_x2",
+      "fnv": -1504088640,
+      "slot": 0
+    },
+    {
+      "input": "pepnyci 5 mg",
+      "canonicalKey": "pepnyci_5_mg",
+      "fnv": -1556095784,
+      "slot": 8
+    },
+    {
+      "input": " tor 1.5 g ",
+      "canonicalKey": "tor_1_5_g",
+      "fnv": 1729080676,
+      "slot": 4
+    },
+    {
+      "input": "\tquboraßolpepci🧬onmi (onqu 10 IU ",
+      "canonicalKey": "qubora_olpepci_onmi_onqu_10_iu",
+      "fnv": -130868475,
+      "slot": 5
+    },
+    {
+      "input": "TORKAMI#3 ",
+      "canonicalKey": "torkami_3",
+      "fnv": 765928346,
+      "slot": 10
+    },
+    {
+      "input": " tra#3 ",
+      "canonicalKey": "tra_3",
+      "fnv": -1423990088,
+      "slot": 8
+    },
+    {
+      "input": " bony/mi  travexxi\n",
+      "canonicalKey": "bony_mi_travexxi",
+      "fnv": -1232490672,
+      "slot": 0
+    },
+    {
+      "input": "\tinfeßtidezo.citide 10 IU",
+      "canonicalKey": "infe_tidezo_citide_10_iu",
+      "fnv": -870094781,
+      "slot": 3
+    },
+    {
+      "input": "fedex",
+      "canonicalKey": "fedex",
+      "fnv": 2001758293,
+      "slot": 5
+    },
+    {
+      "input": "ol#3",
+      "canonicalKey": "ol_3",
+      "fnv": 954177576,
+      "slot": 8
+    },
+    {
+      "input": " torxiny+linkaøci/dexra ER",
+      "canonicalKey": "torxiny_linka_ci_dexra_er",
+      "fnv": -1451153940,
+      "slot": 12
+    },
+    {
+      "input": " xi ER",
+      "canonicalKey": "xi_er",
+      "fnv": 477933156,
+      "slot": 4
+    },
+    {
+      "input": " Stapepoløtor  Lu 5 mg",
+      "canonicalKey": "stapepol_tor_lu_5_mg",
+      "fnv": 1312310352,
+      "slot": 0
+    },
+    {
+      "input": "\ttorstasta😀qu tratortor — night\n",
+      "canonicalKey": "torstasta_qu_tratortor_night",
+      "fnv": -1037202584,
+      "slot": 8
+    },
+    {
+      "input": "\tTRANYTRA) TIDESSGLYCIZO x2 ",
+      "canonicalKey": "tranytra_tidessglycizo_x2",
+      "fnv": -247632773,
+      "slot": 11
+    },
+    {
+      "input": "Mitor.Tra x2",
+      "canonicalKey": "mitor_tra_x2",
+      "fnv": -1169008787,
+      "slot": 13
+    },
+    {
+      "input": "\ttrapepxi+ollinlin 1.5 g\n",
+      "canonicalKey": "trapepxi_ollinlin_1_5_g",
+      "fnv": 533393826,
+      "slot": 2
+    },
+    {
+      "input": "\tNyonßvexbobo (Innate 250mg",
+      "canonicalKey": "nyon_vexbobo_innate_250mg",
+      "fnv": -114161769,
+      "slot": 7
+    },
+    {
+      "input": " Miéin_On 250mg ",
+      "canonicalKey": "mi_in_on_250mg",
+      "fnv": -1666317375,
+      "slot": 1
+    },
+    {
+      "input": " cionqußravextidemiontra 1.5 g ",
+      "canonicalKey": "cionqu_ravextidemiontra_1_5_g",
+      "fnv": -1829120931,
+      "slot": 13
+    },
+    {
+      "input": "Bonyon/Linra😀Cista ",
+      "canonicalKey": "bonyon_linra_cista",
+      "fnv": -334330254,
+      "slot": 2
+    },
+    {
+      "input": "\tpep ER",
+      "canonicalKey": "pep_er",
+      "fnv": 670744388,
+      "slot": 4
+    },
+    {
+      "input": " XI\tOL x2\n",
+      "canonicalKey": "xi_ol_x2",
+      "fnv": -1506035349,
+      "slot": 11
+    },
+    {
+      "input": "\tnatexilu x2 ",
+      "canonicalKey": "natexilu_x2",
+      "fnv": 2143809858,
+      "slot": 2
+    },
+    {
+      "input": " Peptidestaonka Ratratrasta 5 mg",
+      "canonicalKey": "peptidestaonka_ratratrasta_5_mg",
+      "fnv": -1059988914,
+      "slot": 14
+    },
+    {
+      "input": "Bo/Intorra_Lu ER",
+      "canonicalKey": "bo_intorra_lu_er",
+      "fnv": -352339084,
+      "slot": 4
+    },
+    {
+      "input": " miol (raonon 5 mg",
+      "canonicalKey": "miol_raonon_5_mg",
+      "fnv": -1739636627,
+      "slot": 13
+    },
+    {
+      "input": "\tXi Tor/Dex/Vexvex ER\n",
+      "canonicalKey": "xi_tor_dex_vexvex_er",
+      "fnv": 1270601925,
+      "slot": 5
+    },
+    {
+      "input": " Felu-Olfenate.Feinka🧬Ciraex 5 mg ",
+      "canonicalKey": "felu_olfenate_feinka_ciraex_5_mg",
+      "fnv": -169209695,
+      "slot": 1
+    },
+    {
+      "input": " ra x2",
+      "canonicalKey": "ra_x2",
+      "fnv": -950906893,
+      "slot": 3
+    },
+    {
+      "input": "ciinlinßolindexon) ratraol\n",
+      "canonicalKey": "ciinlin_olindexon_ratraol",
+      "fnv": 1277131676,
+      "slot": 12
+    },
+    {
+      "input": " Exdexolßtorcilin (Tidexi ",
+      "canonicalKey": "exdexol_torcilin_tidexi",
+      "fnv": 2043614355,
+      "slot": 3
+    },
+    {
+      "input": "Lin+Dexcivex/Inqu🧬Dexka 250mg",
+      "canonicalKey": "lin_dexcivex_inqu_dexka_250mg",
+      "fnv": 739149493,
+      "slot": 5
+    },
+    {
+      "input": "\tvex+exluny#3",
+      "canonicalKey": "vex_exluny_3",
+      "fnv": 1021957376,
+      "slot": 0
+    },
+    {
+      "input": "KA+GLYGLY ",
+      "canonicalKey": "ka_glygly",
+      "fnv": -1744866802,
+      "slot": 14
+    },
+    {
+      "input": "\ttra\n",
+      "canonicalKey": "tra",
+      "fnv": -1810003386,
+      "slot": 6
+    },
+    {
+      "input": " Cilutra+Mixi x2\n",
+      "canonicalKey": "cilutra_mixi_x2",
+      "fnv": -498690496,
+      "slot": 0
+    },
+    {
+      "input": "STATOROL x2\n",
+      "canonicalKey": "statorol_x2",
+      "fnv": -939259800,
+      "slot": 8
+    },
+    {
+      "input": " cici  bonyøpep 250mg\n",
+      "canonicalKey": "cici_bony_pep_250mg",
+      "fnv": -2028591542,
+      "slot": 10
+    },
+    {
+      "input": " PEP/CI  GLY\tLINTORKA 250mg ",
+      "canonicalKey": "pep_ci_gly_lintorka_250mg",
+      "fnv": 1227507843,
+      "slot": 3
+    },
+    {
+      "input": "CIIN 5 mg\n",
+      "canonicalKey": "ciin_5_mg",
+      "fnv": 1128987087,
+      "slot": 15
+    },
+    {
+      "input": " qutidegly 250mg\n",
+      "canonicalKey": "qutidegly_250mg",
+      "fnv": -978085513,
+      "slot": 7
+    },
+    {
+      "input": " Inkaol/Olon 5 mg",
+      "canonicalKey": "inkaol_olon_5_mg",
+      "fnv": 483447049,
+      "slot": 9
+    },
+    {
+      "input": " Tidevex (Tidezo (Zo\tPepxitide 5 mg",
+      "canonicalKey": "tidevex_tidezo_zo_pepxitide_5_mg",
+      "fnv": 758836338,
+      "slot": 2
+    },
+    {
+      "input": " Tor (Nate.Feolex ER ",
+      "canonicalKey": "tor_nate_feolex_er",
+      "fnv": 1549096161,
+      "slot": 1
+    },
+    {
+      "input": "mi (IR)\n",
+      "canonicalKey": "mi_ir",
+      "fnv": -1087432849,
+      "slot": 15
+    },
+    {
+      "input": " tideonol) rapep 5 mg",
+      "canonicalKey": "tideonol_rapep_5_mg",
+      "fnv": -1838133913,
+      "slot": 7
+    },
+    {
+      "input": "\tZo#3 ",
+      "canonicalKey": "zo_3",
+      "fnv": -1308009704,
+      "slot": 8
+    },
+    {
+      "input": " Qu (Trara😀Xi ER ",
+      "canonicalKey": "qu_trara_xi_er",
+      "fnv": -2000803160,
+      "slot": 8
+    },
+    {
+      "input": " miinnate 250mg",
+      "canonicalKey": "miinnate_250mg",
+      "fnv": 1766152962,
+      "slot": 2
+    },
+    {
+      "input": " lingly — night ",
+      "canonicalKey": "lingly_night",
+      "fnv": 1461233115,
+      "slot": 11
+    },
+    {
+      "input": " torxi+xi🧬kamika ER ",
+      "canonicalKey": "torxi_xi_kamika_er",
+      "fnv": 970603510,
+      "slot": 6
+    },
+    {
+      "input": " STASTA (IR) ",
+      "canonicalKey": "stasta_ir",
+      "fnv": -1230843923,
+      "slot": 13
+    },
+    {
+      "input": " Trafe-Pepvexquøra ER\n",
+      "canonicalKey": "trafe_pepvexqu_ra_er",
+      "fnv": 1537643600,
+      "slot": 0
+    },
+    {
+      "input": "\tsta-xizoøonvex#3 ",
+      "canonicalKey": "sta_xizo_onvex_3",
+      "fnv": 1833852599,
+      "slot": 7
+    },
+    {
+      "input": "\tciciny/ka#3",
+      "canonicalKey": "ciciny_ka_3",
+      "fnv": -1632657709,
+      "slot": 3
+    },
+    {
+      "input": "\tXigly (Inquébo — night ",
+      "canonicalKey": "xigly_inqu_bo_night",
+      "fnv": -1774407829,
+      "slot": 11
+    },
+    {
+      "input": " ra#3",
+      "canonicalKey": "ra_3",
+      "fnv": -601397506,
+      "slot": 14
+    },
+    {
+      "input": " xi+natecitideüvexølin ",
+      "canonicalKey": "xi_natecitide_vex_lin",
+      "fnv": -541348531,
+      "slot": 13
+    },
+    {
+      "input": " FE) NYÜLUTOR-LINVEX x2 ",
+      "canonicalKey": "fe_ny_lutor_linvex_x2",
+      "fnv": 828060393,
+      "slot": 9
+    },
+    {
+      "input": "\tbo🧬stafe😀cista (IR)",
+      "canonicalKey": "bo_stafe_cista_ir",
+      "fnv": -1149202737,
+      "slot": 15
+    },
+    {
+      "input": " inkatorératorbo  qu  qu 10 IU\n",
+      "canonicalKey": "inkator_ratorbo_qu_qu_10_iu",
+      "fnv": -954652896,
+      "slot": 0
+    },
+    {
+      "input": "natexi onolsta.lumitor 250mg\n",
+      "canonicalKey": "natexi_onolsta_lumitor_250mg",
+      "fnv": 955182066,
+      "slot": 2
+    },
+    {
+      "input": " Olxigly On",
+      "canonicalKey": "olxigly_on",
+      "fnv": -1457090733,
+      "slot": 3
+    },
+    {
+      "input": "VEX 1.5 g",
+      "canonicalKey": "vex_1_5_g",
+      "fnv": -1451498442,
+      "slot": 6
+    },
+    {
+      "input": " TORCI ER\n",
+      "canonicalKey": "torci_er",
+      "fnv": -293715296,
+      "slot": 0
+    },
+    {
+      "input": "\ttraci-exdex  vexfe 10 IU",
+      "canonicalKey": "traci_exdex_vexfe_10_iu",
+      "fnv": -270283879,
+      "slot": 9
+    },
+    {
+      "input": "Glylutideéex — night ",
+      "canonicalKey": "glylutide_ex_night",
+      "fnv": -711998077,
+      "slot": 3
+    },
+    {
+      "input": "\ttrainolévexzoci/pep 5 mg ",
+      "canonicalKey": "trainol_vexzoci_pep_5_mg",
+      "fnv": -1426352000,
+      "slot": 0
+    },
+    {
+      "input": " vexzo_raka nyzobo+glyquin 1.5 g\n",
+      "canonicalKey": "vexzo_raka_nyzobo_glyquin_1_5_g",
+      "fnv": -1913955627,
+      "slot": 5
+    },
+    {
+      "input": "torcigly 1.5 g\n",
+      "canonicalKey": "torcigly_1_5_g",
+      "fnv": 511813142,
+      "slot": 6
+    },
+    {
+      "input": " Katraon 1.5 g",
+      "canonicalKey": "katraon_1_5_g",
+      "fnv": 1698269309,
+      "slot": 13
+    },
+    {
+      "input": "bo 10 IU ",
+      "canonicalKey": "bo_10_iu",
+      "fnv": 1641793869,
+      "slot": 13
+    },
+    {
+      "input": "\tExkasta  Dex 5 mg\n",
+      "canonicalKey": "exkasta_dex_5_mg",
+      "fnv": 1719318377,
+      "slot": 9
+    },
+    {
+      "input": " qu) torolquvexex+staonin 10 IU ",
+      "canonicalKey": "qu_torolquvexex_staonin_10_iu",
+      "fnv": 1888400662,
+      "slot": 6
+    },
+    {
+      "input": "\tboka ER\n",
+      "canonicalKey": "boka_er",
+      "fnv": 2117103268,
+      "slot": 4
+    },
+    {
+      "input": " zo🧬qu_miex x2 ",
+      "canonicalKey": "zo_qu_miex_x2",
+      "fnv": 306759724,
+      "slot": 12
+    },
+    {
+      "input": " Vexnatebo (IR)\n",
+      "canonicalKey": "vexnatebo_ir",
+      "fnv": 1140865541,
+      "slot": 5
+    },
+    {
+      "input": "\tnyxinate/xi 250mg ",
+      "canonicalKey": "nyxinate_xi_250mg",
+      "fnv": 1351041237,
+      "slot": 5
+    },
+    {
+      "input": "extorøxibo) dex 5 mg",
+      "canonicalKey": "extor_xibo_dex_5_mg",
+      "fnv": -1840580075,
+      "slot": 5
+    },
+    {
+      "input": "Dextide\tOlvex_Xi-Zo 1.5 g\n",
+      "canonicalKey": "dextide_olvex_xi_zo_1_5_g",
+      "fnv": 1981800693,
+      "slot": 5
+    },
+    {
+      "input": "\tXiøkapepqu ",
+      "canonicalKey": "xi_kapepqu",
+      "fnv": -675512654,
+      "slot": 2
+    },
+    {
+      "input": "\tONDEXGLY/FE+ZOLU/EXLUFE 1.5 g ",
+      "canonicalKey": "ondexgly_fe_zolu_exlufe_1_5_g",
+      "fnv": 1496952220,
+      "slot": 12
+    },
+    {
+      "input": "ka",
+      "canonicalKey": "ka",
+      "fnv": 1211957969,
+      "slot": 1
+    },
+    {
+      "input": " ZO#3",
+      "canonicalKey": "zo_3",
+      "fnv": -1308009704,
+      "slot": 8
+    },
+    {
+      "input": "\tMimißonluex+Lin  Bofe 250mg",
+      "canonicalKey": "mimi_onluex_lin_bofe_250mg",
+      "fnv": 882607124,
+      "slot": 4
+    },
+    {
+      "input": "\tLUZO\tSTAQUNATE",
+      "canonicalKey": "luzo_staqunate",
+      "fnv": -933073220,
+      "slot": 12
+    },
+    {
+      "input": "Cizonatexi Mion 10 IU",
+      "canonicalKey": "cizonatexi_mion_10_iu",
+      "fnv": 107880656,
+      "slot": 0
+    },
+    {
+      "input": " LUEXDEX+STATOREX+GLYCICIØGLYDEX 250mg\n",
+      "canonicalKey": "luexdex_statorex_glycici_glydex_250mg",
+      "fnv": 1727756040,
+      "slot": 8
+    },
+    {
+      "input": "CIBO 5 mg",
+      "canonicalKey": "cibo_5_mg",
+      "fnv": -376005265,
+      "slot": 15
+    },
+    {
+      "input": " traxinysta-ol — night\n",
+      "canonicalKey": "traxinysta_ol_night",
+      "fnv": 548283929,
+      "slot": 9
+    },
+    {
+      "input": "\tStatorßqugly (Index\n",
+      "canonicalKey": "stator_qugly_index",
+      "fnv": 1997542926,
+      "slot": 14
+    },
+    {
+      "input": " zoonéonmi 10 IU",
+      "canonicalKey": "zoon_onmi_10_iu",
+      "fnv": -1153350356,
+      "slot": 12
+    },
+    {
+      "input": " stanytide (linqu (ny ",
+      "canonicalKey": "stanytide_linqu_ny",
+      "fnv": -1393399314,
+      "slot": 14
+    },
+    {
+      "input": "\tFe+Ci+Ollußollinka x2",
+      "canonicalKey": "fe_ci_ollu_ollinka_x2",
+      "fnv": -1614046210,
+      "slot": 14
+    },
+    {
+      "input": " zoømiqu 5 mg ",
+      "canonicalKey": "zo_miqu_5_mg",
+      "fnv": -1170205680,
+      "slot": 0
+    },
+    {
+      "input": "onglyka_lu ER",
+      "canonicalKey": "onglyka_lu_er",
+      "fnv": -1875535454,
+      "slot": 2
+    },
+    {
+      "input": "\tGlyglypep  Kaünatetide+Ka 1.5 g",
+      "canonicalKey": "glyglypep_ka_natetide_ka_1_5_g",
+      "fnv": 2027793841,
+      "slot": 1
+    },
+    {
+      "input": " Dexglyon x2\n",
+      "canonicalKey": "dexglyon_x2",
+      "fnv": -1456074952,
+      "slot": 8
+    },
+    {
+      "input": " Mi😀Bora (Fedexlu 1.5 g\n",
+      "canonicalKey": "mi_bora_fedexlu_1_5_g",
+      "fnv": 552579046,
+      "slot": 6
+    },
+    {
+      "input": " civexcißtravex  exdexfe\n",
+      "canonicalKey": "civexci_travex_exdexfe",
+      "fnv": -1900693579,
+      "slot": 5
+    },
+    {
+      "input": "\tluin  lin🧬natevex\ttraonqu",
+      "canonicalKey": "luin_lin_natevex_traonqu",
+      "fnv": 1798279946,
+      "slot": 10
+    },
+    {
+      "input": " glylu\tinbolu.vex\tmizolu ER",
+      "canonicalKey": "glylu_inbolu_vex_mizolu_er",
+      "fnv": 1811167535,
+      "slot": 15
+    },
+    {
+      "input": "\tTidesta🧬Zoüexex (IR)",
+      "canonicalKey": "tidesta_zo_exex_ir",
+      "fnv": 2095015520,
+      "slot": 0
+    },
+    {
+      "input": " Natepepsta\tCizopep 5 mg ",
+      "canonicalKey": "natepepsta_cizopep_5_mg",
+      "fnv": 1653549162,
+      "slot": 10
+    },
+    {
+      "input": " Traøkatrafe 1.5 g\n",
+      "canonicalKey": "tra_katrafe_1_5_g",
+      "fnv": -1428372733,
+      "slot": 3
+    },
+    {
+      "input": "zool (onßonfeon+tidein 250mg ",
+      "canonicalKey": "zool_on_onfeon_tidein_250mg",
+      "fnv": 1175015869,
+      "slot": 13
+    },
+    {
+      "input": "\tOLCINATESSDEX  CIIN ER\n",
+      "canonicalKey": "olcinatessdex_ciin_er",
+      "fnv": -1120420297,
+      "slot": 7
+    },
+    {
+      "input": " kaciqu (pep-bomi.fe 250mg\n",
+      "canonicalKey": "kaciqu_pep_bomi_fe_250mg",
+      "fnv": -1568877019,
+      "slot": 5
+    },
+    {
+      "input": " DEX_DEXTORLIN 1.5 g",
+      "canonicalKey": "dex_dextorlin_1_5_g",
+      "fnv": -1907369658,
+      "slot": 6
+    },
+    {
+      "input": "\tlintor 10 IU",
+      "canonicalKey": "lintor_10_iu",
+      "fnv": -2013772370,
+      "slot": 14
+    },
+    {
+      "input": " INSTALIN) VEXGLYTOR (VEX ON — night",
+      "canonicalKey": "instalin_vexglytor_vex_on_night",
+      "fnv": 1555266481,
+      "slot": 1
+    },
+    {
+      "input": " zokany\n",
+      "canonicalKey": "zokany",
+      "fnv": 566832487,
+      "slot": 7
+    },
+    {
+      "input": "\tXITIDEVEXÜLUQU) FEXISTA/STASTA ",
+      "canonicalKey": "xitidevex_luqu_fexista_stasta",
+      "fnv": -1298614991,
+      "slot": 1
+    },
+    {
+      "input": " PEPRA 1.5 g ",
+      "canonicalKey": "pepra_1_5_g",
+      "fnv": -1213433939,
+      "slot": 13
+    },
+    {
+      "input": " Fe Inøcinateinglypep ER\n",
+      "canonicalKey": "fe_in_cinateinglypep_er",
+      "fnv": -1412469463,
+      "slot": 9
+    },
+    {
+      "input": " bosta#3",
+      "canonicalKey": "bosta_3",
+      "fnv": 211219186,
+      "slot": 2
+    },
+    {
+      "input": " torbo xiciin 250mg",
+      "canonicalKey": "torbo_xiciin_250mg",
+      "fnv": 2050800338,
+      "slot": 2
+    },
+    {
+      "input": "\tLINVEX ON) ON ",
+      "canonicalKey": "linvex_on_on",
+      "fnv": -674588677,
+      "slot": 11
+    },
+    {
+      "input": "lin.on — night ",
+      "canonicalKey": "lin_on_night",
+      "fnv": -814718471,
+      "slot": 9
+    },
+    {
+      "input": "olkatragly🧬xi-ci x2 ",
+      "canonicalKey": "olkatragly_xi_ci_x2",
+      "fnv": 1698494391,
+      "slot": 7
+    },
+    {
+      "input": " INSTAÜOLCI x2",
+      "canonicalKey": "insta_olci_x2",
+      "fnv": -1938854323,
+      "slot": 13
+    },
+    {
+      "input": "\tBovexonøvexlinlu 1.5 g ",
+      "canonicalKey": "bovexon_vexlinlu_1_5_g",
+      "fnv": 20349758,
+      "slot": 14
+    },
+    {
+      "input": " NYGLYSSRA.TIDELINZO 1.5 g",
+      "canonicalKey": "nyglyssra_tidelinzo_1_5_g",
+      "fnv": 1919962940,
+      "slot": 12
+    },
+    {
+      "input": " Lutorin/Natemiexßzolutor  Tra x2\n",
+      "canonicalKey": "lutorin_natemiex_zolutor_tra_x2",
+      "fnv": 1475861019,
+      "slot": 11
+    },
+    {
+      "input": " stacistaøtor) olraon  lu ER ",
+      "canonicalKey": "stacista_tor_olraon_lu_er",
+      "fnv": 60529171,
+      "slot": 3
+    },
+    {
+      "input": "\tglykavex) tidepepbo/dexsta😀ol x2 ",
+      "canonicalKey": "glykavex_tidepepbo_dexsta_ol_x2",
+      "fnv": -1758536482,
+      "slot": 14
+    },
+    {
+      "input": "NY) ONKA/LUQUCI (INKA 1.5 g ",
+      "canonicalKey": "ny_onka_luquci_inka_1_5_g",
+      "fnv": 2022821240,
+      "slot": 8
+    },
+    {
+      "input": "staglyqu😀glyvexpep — night",
+      "canonicalKey": "staglyqu_glyvexpep_night",
+      "fnv": -1068070889,
+      "slot": 7
+    },
+    {
+      "input": " on (IR)",
+      "canonicalKey": "on_ir",
+      "fnv": -1864563030,
+      "slot": 10
+    },
+    {
+      "input": "\tdexnykafe 10 IU\n",
+      "canonicalKey": "dexnykafe_10_iu",
+      "fnv": -1783282723,
+      "slot": 13
+    },
+    {
+      "input": " pepny+xi🧬glyextideønylin x2\n",
+      "canonicalKey": "pepny_xi_glyextide_nylin_x2",
+      "fnv": -254376345,
+      "slot": 7
+    },
+    {
+      "input": " Qutra😀Vexlu 5 mg",
+      "canonicalKey": "qutra_vexlu_5_mg",
+      "fnv": 1132770604,
+      "slot": 12
+    },
+    {
+      "input": "\tratide — night",
+      "canonicalKey": "ratide_night",
+      "fnv": -861529911,
+      "slot": 9
+    },
+    {
+      "input": " gly\tolmi.infeonüny\n",
+      "canonicalKey": "gly_olmi_infeon_ny",
+      "fnv": 807239713,
+      "slot": 1
+    },
+    {
+      "input": " boex#3 ",
+      "canonicalKey": "boex_3",
+      "fnv": -148830451,
+      "slot": 13
+    },
+    {
+      "input": "Dex 10 IU",
+      "canonicalKey": "dex_10_iu",
+      "fnv": -418088355,
+      "slot": 13
+    },
+    {
+      "input": " Ludexpep 10 IU",
+      "canonicalKey": "ludexpep_10_iu",
+      "fnv": 1709559639,
+      "slot": 7
+    },
+    {
+      "input": "boex 10 IU\n",
+      "canonicalKey": "boex_10_iu",
+      "fnv": -732111264,
+      "slot": 0
+    },
+    {
+      "input": " Fecixista (Nylinonøexnate 1.5 g",
+      "canonicalKey": "fecixista_nylinon_exnate_1_5_g",
+      "fnv": -412248973,
+      "slot": 3
+    },
+    {
+      "input": "vexsta 5 mg ",
+      "canonicalKey": "vexsta_5_mg",
+      "fnv": 125207923,
+      "slot": 3
+    },
+    {
+      "input": " CITRAINEXGLYFE x2",
+      "canonicalKey": "citrainexglyfe_x2",
+      "fnv": 631163374,
+      "slot": 14
+    },
+    {
+      "input": " GLYVEXMI.LU+LINCITIDE_NATEPEPLU 1.5 g\n",
+      "canonicalKey": "glyvexmi_lu_lincitide_natepeplu_1_5_g",
+      "fnv": 778653109,
+      "slot": 5
+    },
+    {
+      "input": " LUOLTIDE) QU 5 mg",
+      "canonicalKey": "luoltide_qu_5_mg",
+      "fnv": -1018349427,
+      "slot": 13
+    },
+    {
+      "input": "TRA😀QU+OLKAFESSLUINLIN 1.5 g ",
+      "canonicalKey": "tra_qu_olkafessluinlin_1_5_g",
+      "fnv": -1390276381,
+      "slot": 3
+    },
+    {
+      "input": "\tXiinglystavexboéglykator 1.5 g\n",
+      "canonicalKey": "xiinglystavexbo_glykator_1_5_g",
+      "fnv": -1239859491,
+      "slot": 13
+    },
+    {
+      "input": "\tOLRA x2 ",
+      "canonicalKey": "olra_x2",
+      "fnv": -1694075178,
+      "slot": 6
+    },
+    {
+      "input": "TOR+PEPXI\tZOZOFE 1.5 g",
+      "canonicalKey": "tor_pepxi_zozofe_1_5_g",
+      "fnv": -568537569,
+      "slot": 15
+    },
+    {
+      "input": "\tSTAÉTIDE 250mg ",
+      "canonicalKey": "sta_tide_250mg",
+      "fnv": 850203602,
+      "slot": 2
+    },
+    {
+      "input": " Tidetra_Nyüzo🧬Mistagly ER\n",
+      "canonicalKey": "tidetra_ny_zo_mistagly_er",
+      "fnv": 730244499,
+      "slot": 3
+    },
+    {
+      "input": "tide\tqu\ton zora x2\n",
+      "canonicalKey": "tide_qu_on_zora_x2",
+      "fnv": -1409868166,
+      "slot": 10
+    },
+    {
+      "input": " TRARANATE.ONFE OL_ZOMI (IR)",
+      "canonicalKey": "traranate_onfe_ol_zomi_ir",
+      "fnv": -1988622974,
+      "slot": 2
+    },
+    {
+      "input": " DEXKAQU 10 IU",
+      "canonicalKey": "dexkaqu_10_iu",
+      "fnv": 1683973715,
+      "slot": 3
+    },
+    {
+      "input": " XIKASSNY 10 IU ",
+      "canonicalKey": "xikassny_10_iu",
+      "fnv": 649460562,
+      "slot": 2
+    },
+    {
+      "input": " GLYGLYÜKAÉXI/EXKA 1.5 g ",
+      "canonicalKey": "glygly_ka_xi_exka_1_5_g",
+      "fnv": 267903566,
+      "slot": 14
+    },
+    {
+      "input": "dexxi (nylin 1.5 g ",
+      "canonicalKey": "dexxi_nylin_1_5_g",
+      "fnv": -2103805172,
+      "slot": 12
+    },
+    {
+      "input": " Natestaexcilu (IR)",
+      "canonicalKey": "natestaexcilu_ir",
+      "fnv": -1522892503,
+      "slot": 9
+    },
+    {
+      "input": "pepfeßximivex 250mg ",
+      "canonicalKey": "pepfe_ximivex_250mg",
+      "fnv": -910373828,
+      "slot": 12
+    },
+    {
+      "input": "Vex) Tortide) Tra ER\n",
+      "canonicalKey": "vex_tortide_tra_er",
+      "fnv": 1525854966,
+      "slot": 6
+    },
+    {
+      "input": "FELINSSTIDENY+QUQUÜTIDE x2\n",
+      "canonicalKey": "felinsstideny_ququ_tide_x2",
+      "fnv": -1248550315,
+      "slot": 5
+    },
+    {
+      "input": "\tOlkain Fe Tide 250mg ",
+      "canonicalKey": "olkain_fe_tide_250mg",
+      "fnv": -644757420,
+      "slot": 4
+    },
+    {
+      "input": "OLVEXFE🧬KAINGLY  CINYNATE (NATE 5 mg ",
+      "canonicalKey": "olvexfe_kaingly_cinynate_nate_5_mg",
+      "fnv": -1575875682,
+      "slot": 14
+    },
+    {
+      "input": "raonlin\tmivex-vexci x2 ",
+      "canonicalKey": "raonlin_mivex_vexci_x2",
+      "fnv": 1937796437,
+      "slot": 5
+    },
+    {
+      "input": "\tzosta ER\n",
+      "canonicalKey": "zosta_er",
+      "fnv": 1530580926,
+      "slot": 14
+    },
+    {
+      "input": " TIDENY PEP STATIDEEX 1.5 g ",
+      "canonicalKey": "tideny_pep_statideex_1_5_g",
+      "fnv": -1337483504,
+      "slot": 0
+    },
+    {
+      "input": "\tZO/LUZOEX+BOONIN (FECIMI\n",
+      "canonicalKey": "zo_luzoex_boonin_fecimi",
+      "fnv": -106403412,
+      "slot": 12
+    },
+    {
+      "input": "NATETOR — night ",
+      "canonicalKey": "natetor_night",
+      "fnv": 976809061,
+      "slot": 5
+    },
+    {
+      "input": "inésta 10 IU ",
+      "canonicalKey": "in_sta_10_iu",
+      "fnv": 476574692,
+      "slot": 4
+    },
+    {
+      "input": "\tpeptralin ER",
+      "canonicalKey": "peptralin_er",
+      "fnv": -1379670592,
+      "slot": 0
+    },
+    {
+      "input": "\tBORAÜRA🧬TIDEÉMI 5 mg ",
+      "canonicalKey": "bora_ra_tide_mi_5_mg",
+      "fnv": 1002781686,
+      "slot": 6
+    },
+    {
+      "input": " stazo ER ",
+      "canonicalKey": "stazo_er",
+      "fnv": 1288163516,
+      "slot": 12
+    },
+    {
+      "input": " GLY (IR)\n",
+      "canonicalKey": "gly_ir",
+      "fnv": -1234444875,
+      "slot": 5
+    },
+    {
+      "input": "kami#3",
+      "canonicalKey": "kami_3",
+      "fnv": -1586812223,
+      "slot": 1
+    },
+    {
+      "input": "natepepdexßfeon — night\n",
+      "canonicalKey": "natepepdex_feon_night",
+      "fnv": 972356543,
+      "slot": 15
+    },
+    {
+      "input": " Tragly-Xivex (Cioltor (Zobo 250mg\n",
+      "canonicalKey": "tragly_xivex_cioltor_zobo_250mg",
+      "fnv": -1090019721,
+      "slot": 7
+    },
+    {
+      "input": " NY+RAØXI ",
+      "canonicalKey": "ny_ra_xi",
+      "fnv": 1444861774,
+      "slot": 14
+    },
+    {
+      "input": " Tor 5 mg",
+      "canonicalKey": "tor_5_mg",
+      "fnv": 681011055,
+      "slot": 15
+    },
+    {
+      "input": "\tKALINÜONNATENATECI+STA x2\n",
+      "canonicalKey": "kalin_onnatenateci_sta_x2",
+      "fnv": 441496640,
+      "slot": 0
+    },
+    {
+      "input": " olstaøzoqutra\tdexquékator ER",
+      "canonicalKey": "olsta_zoqutra_dexqu_kator_er",
+      "fnv": -261018753,
+      "slot": 15
+    },
+    {
+      "input": "qutorsta\tlinrara🧬nateolex — night ",
+      "canonicalKey": "qutorsta_linrara_nateolex_night",
+      "fnv": 1874748262,
+      "slot": 6
+    },
+    {
+      "input": " quex 10 IU ",
+      "canonicalKey": "quex_10_iu",
+      "fnv": -943404171,
+      "slot": 5
+    },
+    {
+      "input": " glynateci\tquka (quci 10 IU",
+      "canonicalKey": "glynateci_quka_quci_10_iu",
+      "fnv": -760789410,
+      "slot": 14
+    },
+    {
+      "input": "\tqu/tralu_luquéglyzogly x2\n",
+      "canonicalKey": "qu_tralu_luqu_glyzogly_x2",
+      "fnv": 1196676837,
+      "slot": 5
+    },
+    {
+      "input": "\tGLYSTAOL 5 mg ",
+      "canonicalKey": "glystaol_5_mg",
+      "fnv": -148374345,
+      "slot": 7
+    },
+    {
+      "input": " linlinnate zovex 250mg ",
+      "canonicalKey": "linlinnate_zovex_250mg",
+      "fnv": -617421032,
+      "slot": 8
+    },
+    {
+      "input": " Nylutra Mimilinékaolra (IR)\n",
+      "canonicalKey": "nylutra_mimilin_kaolra_ir",
+      "fnv": -482062193,
+      "slot": 15
+    },
+    {
+      "input": " zo/zora femitra — night",
+      "canonicalKey": "zo_zora_femitra_night",
+      "fnv": 2042712319,
+      "slot": 15
+    },
+    {
+      "input": " NYTRA (PEP) CIQULIN😀PEPGLYOL (IR)\n",
+      "canonicalKey": "nytra_pep_ciqulin_pepglyol_ir",
+      "fnv": -769126438,
+      "slot": 10
+    },
+    {
+      "input": "\tnyøsta+extor — night\n",
+      "canonicalKey": "ny_sta_extor_night",
+      "fnv": -729657735,
+      "slot": 9
+    },
+    {
+      "input": "Xi#3\n",
+      "canonicalKey": "xi_3",
+      "fnv": 683662996,
+      "slot": 4
+    },
+    {
+      "input": "Qu ER\n",
+      "canonicalKey": "qu_er",
+      "fnv": -197790517,
+      "slot": 11
+    },
+    {
+      "input": "natetrafe\n",
+      "canonicalKey": "natetrafe",
+      "fnv": -305607079,
+      "slot": 9
+    },
+    {
+      "input": "rain🧬nyvexgly.in#3",
+      "canonicalKey": "rain_nyvexgly_in_3",
+      "fnv": 1444436190,
+      "slot": 14
+    },
+    {
+      "input": "\tolon-exonsta\tzolinol#3\n",
+      "canonicalKey": "olon_exonsta_zolinol_3",
+      "fnv": -599400126,
+      "slot": 2
+    },
+    {
+      "input": " OLKA.VEX\tLUFEZO (IR)",
+      "canonicalKey": "olka_vex_lufezo_ir",
+      "fnv": 781397508,
+      "slot": 4
+    },
+    {
+      "input": " bovexollu_trainex) peplin 250mg\n",
+      "canonicalKey": "bovexollu_trainex_peplin_250mg",
+      "fnv": -34662714,
+      "slot": 6
+    },
+    {
+      "input": " stagly/ol (linbo  tra — night",
+      "canonicalKey": "stagly_ol_linbo_tra_night",
+      "fnv": -2068213467,
+      "slot": 5
+    },
+    {
+      "input": " pepin 5 mg",
+      "canonicalKey": "pepin_5_mg",
+      "fnv": -462122010,
+      "slot": 6
+    },
+    {
+      "input": " lu ",
+      "canonicalKey": "lu",
+      "fnv": 1546774874,
+      "slot": 10
+    },
+    {
+      "input": " luexon#3\n",
+      "canonicalKey": "luexon_3",
+      "fnv": -967114956,
+      "slot": 4
+    },
+    {
+      "input": "\tSTANATEÜKA🧬LIN 250mg ",
+      "canonicalKey": "stanate_ka_lin_250mg",
+      "fnv": 1845649776,
+      "slot": 0
+    },
+    {
+      "input": " xi (IR)\n",
+      "canonicalKey": "xi_ir",
+      "fnv": 74681920,
+      "slot": 0
+    },
+    {
+      "input": " linøexpep\tfeex (IR)",
+      "canonicalKey": "lin_expep_feex_ir",
+      "fnv": -605911952,
+      "slot": 0
+    },
+    {
+      "input": "\tfeinol#3 ",
+      "canonicalKey": "feinol_3",
+      "fnv": 1849586682,
+      "slot": 10
+    },
+    {
+      "input": "\tvex😀raboglyßtrapepci.vexny#3\n",
+      "canonicalKey": "vex_rabogly_trapepci_vexny_3",
+      "fnv": -1314943103,
+      "slot": 1
+    },
+    {
+      "input": " nateka x2 ",
+      "canonicalKey": "nateka_x2",
+      "fnv": -585549998,
+      "slot": 2
+    },
+    {
+      "input": "\tQutor🧬Lutorxi 10 IU ",
+      "canonicalKey": "qutor_lutorxi_10_iu",
+      "fnv": 980152359,
+      "slot": 7
+    },
+    {
+      "input": "Nate-Luzo 10 IU ",
+      "canonicalKey": "nate_luzo_10_iu",
+      "fnv": -1464205889,
+      "slot": 15
+    },
+    {
+      "input": "\tonnatevexéfevex.zo x2",
+      "canonicalKey": "onnatevex_fevex_zo_x2",
+      "fnv": 53815099,
+      "slot": 11
+    },
+    {
+      "input": "\tolbo) trany😀natemi 5 mg ",
+      "canonicalKey": "olbo_trany_natemi_5_mg",
+      "fnv": 1240900464,
+      "slot": 0
+    },
+    {
+      "input": " trastalinølumi😀fenatein  onstanate 250mg",
+      "canonicalKey": "trastalin_lumi_fenatein_onstanate_250mg",
+      "fnv": -220149826,
+      "slot": 14
+    },
+    {
+      "input": " Gly🧬Vex x2",
+      "canonicalKey": "gly_vex_x2",
+      "fnv": 425631320,
+      "slot": 8
+    },
+    {
+      "input": "\tpepvex ER",
+      "canonicalKey": "pepvex_er",
+      "fnv": -1729249459,
+      "slot": 13
+    },
+    {
+      "input": "\tKainøglyex ER ",
+      "canonicalKey": "kain_glyex_er",
+      "fnv": 1718509604,
+      "slot": 4
+    },
+    {
+      "input": " tideømi 5 mg",
+      "canonicalKey": "tide_mi_5_mg",
+      "fnv": 66519073,
+      "slot": 1
+    },
+    {
+      "input": "\tol😀onqulin\tnytor ER",
+      "canonicalKey": "ol_onqulin_nytor_er",
+      "fnv": 1099849796,
+      "slot": 4
+    },
+    {
+      "input": "\tInbo-Lin-Ol🧬Bomi 250mg",
+      "canonicalKey": "inbo_lin_ol_bomi_250mg",
+      "fnv": 295377575,
+      "slot": 7
+    },
+    {
+      "input": " Inzo 5 mg ",
+      "canonicalKey": "inzo_5_mg",
+      "fnv": 1306162138,
+      "slot": 10
+    },
+    {
+      "input": " ZO 10 IU\n",
+      "canonicalKey": "zo_10_iu",
+      "fnv": -111322779,
+      "slot": 5
+    },
+    {
+      "input": "ol 250mg\n",
+      "canonicalKey": "ol_250mg",
+      "fnv": 1893913050,
+      "slot": 10
+    },
+    {
+      "input": " TORQULU EXTRAEXOL+NYONLIN ER",
+      "canonicalKey": "torqulu_extraexol_nyonlin_er",
+      "fnv": 1842276506,
+      "slot": 10
+    },
+    {
+      "input": "fe🧬vexlin 10 IU",
+      "canonicalKey": "fe_vexlin_10_iu",
+      "fnv": -845030504,
+      "slot": 8
+    },
+    {
+      "input": " pepfeex sta.ex 5 mg\n",
+      "canonicalKey": "pepfeex_sta_ex_5_mg",
+      "fnv": -442284482,
+      "slot": 14
+    },
+    {
+      "input": " kasta😀tidequlin onex (pepbo 250mg ",
+      "canonicalKey": "kasta_tidequlin_onex_pepbo_250mg",
+      "fnv": -1294176515,
+      "slot": 13
+    },
+    {
+      "input": "\tDexpeptor  Natexißlin+Stafelin — night ",
+      "canonicalKey": "dexpeptor_natexi_lin_stafelin_night",
+      "fnv": -303199798,
+      "slot": 10
+    },
+    {
+      "input": " Tragly.Bobo😀Cigly 250mg",
+      "canonicalKey": "tragly_bobo_cigly_250mg",
+      "fnv": -1894869648,
+      "slot": 0
+    },
+    {
+      "input": " ci) lusta 250mg ",
+      "canonicalKey": "ci_lusta_250mg",
+      "fnv": -1756605835,
+      "slot": 5
+    },
+    {
+      "input": " Tor  Mimiqu Ci x2 ",
+      "canonicalKey": "tor_mimiqu_ci_x2",
+      "fnv": -1392017111,
+      "slot": 9
+    },
+    {
+      "input": "natekatide bo🧬torvex x2\n",
+      "canonicalKey": "natekatide_bo_torvex_x2",
+      "fnv": 1632666395,
+      "slot": 11
+    },
+    {
+      "input": "\tKAINTORSTA) GLYMI ER ",
+      "canonicalKey": "kaintorsta_glymi_er",
+      "fnv": -125972974,
+      "slot": 2
+    },
+    {
+      "input": " tranatenate/bo ER",
+      "canonicalKey": "tranatenate_bo_er",
+      "fnv": -1362626446,
+      "slot": 2
+    },
+    {
+      "input": "\tFEQU 1.5 g",
+      "canonicalKey": "fequ_1_5_g",
+      "fnv": -1033475816,
+      "slot": 8
+    },
+    {
+      "input": " Glyéon 1.5 g\n",
+      "canonicalKey": "gly_on_1_5_g",
+      "fnv": -966195503,
+      "slot": 1
+    },
+    {
+      "input": "Pepexol 5 mg ",
+      "canonicalKey": "pepexol_5_mg",
+      "fnv": -1479403791,
+      "slot": 1
+    },
+    {
+      "input": " in) cionra  fetide 250mg ",
+      "canonicalKey": "in_cionra_fetide_250mg",
+      "fnv": 934924693,
+      "slot": 5
+    },
+    {
+      "input": "\ttrany 5 mg\n",
+      "canonicalKey": "trany_5_mg",
+      "fnv": 1555644948,
+      "slot": 4
+    },
+    {
+      "input": "\tKaonüfe 10 IU",
+      "canonicalKey": "kaon_fe_10_iu",
+      "fnv": -1899469417,
+      "slot": 7
+    },
+    {
+      "input": " zofe ER\n",
+      "canonicalKey": "zofe_er",
+      "fnv": 763860183,
+      "slot": 7
+    },
+    {
+      "input": " linbo+xidex (ka boxipep 250mg\n",
+      "canonicalKey": "linbo_xidex_ka_boxipep_250mg",
+      "fnv": 1996216039,
+      "slot": 7
+    },
+    {
+      "input": "\tnateex\tzoex feny/xi ER ",
+      "canonicalKey": "nateex_zoex_feny_xi_er",
+      "fnv": 1655179770,
+      "slot": 10
+    },
+    {
+      "input": " dex",
+      "canonicalKey": "dex",
+      "fnv": -614883026,
+      "slot": 14
+    },
+    {
+      "input": " NATEZO (IR) ",
+      "canonicalKey": "natezo_ir",
+      "fnv": 307671518,
+      "slot": 14
+    },
+    {
+      "input": " Tor-Ny — night\n",
+      "canonicalKey": "tor_ny_night",
+      "fnv": -375546829,
+      "slot": 3
+    },
+    {
+      "input": "in feci — night",
+      "canonicalKey": "in_feci_night",
+      "fnv": -781232905,
+      "slot": 7
+    },
+    {
+      "input": " Peptradex😀Exbolu😀Natecilin) Mimi 1.5 g ",
+      "canonicalKey": "peptradex_exbolu_natecilin_mimi_1_5_g",
+      "fnv": -546178231,
+      "slot": 9
+    },
+    {
+      "input": " Torfebo_Exlusta.Staka (Tidevexqu ER",
+      "canonicalKey": "torfebo_exlusta_staka_tidevexqu_er",
+      "fnv": 1561091626,
+      "slot": 10
+    },
+    {
+      "input": " fe razotide (IR)",
+      "canonicalKey": "fe_razotide_ir",
+      "fnv": -1712518973,
+      "slot": 3
+    },
+    {
+      "input": " starastaékadexlu 5 mg\n",
+      "canonicalKey": "starasta_kadexlu_5_mg",
+      "fnv": -1223599136,
+      "slot": 0
+    },
+    {
+      "input": "\tqutide 10 IU ",
+      "canonicalKey": "qutide_10_iu",
+      "fnv": -1750416668,
+      "slot": 4
+    },
+    {
+      "input": "PEPXI ER",
+      "canonicalKey": "pepxi_er",
+      "fnv": 1375350305,
+      "slot": 1
+    },
+    {
+      "input": "\tqumiépeppepgly (lin",
+      "canonicalKey": "qumi_peppepgly_lin",
+      "fnv": 222898266,
+      "slot": 10
+    },
+    {
+      "input": "nyra luci.dextide ",
+      "canonicalKey": "nyra_luci_dextide",
+      "fnv": -1225102689,
+      "slot": 15
+    },
+    {
+      "input": "\tnydex x2 ",
+      "canonicalKey": "nydex_x2",
+      "fnv": -1420329700,
+      "slot": 12
+    },
+    {
+      "input": "quonédexfeci-zoqu#3\n",
+      "canonicalKey": "quon_dexfeci_zoqu_3",
+      "fnv": 1867465205,
+      "slot": 5
+    },
+    {
+      "input": " DEXEXNY/EXIN VEXXI — night",
+      "canonicalKey": "dexexny_exin_vexxi_night",
+      "fnv": 725237343,
+      "slot": 15
+    },
+    {
+      "input": "zoünatelintorüin inpepny 1.5 g ",
+      "canonicalKey": "zo_natelintor_in_inpepny_1_5_g",
+      "fnv": -540585483,
+      "slot": 5
+    },
+    {
+      "input": " Qufebo ",
+      "canonicalKey": "qufebo",
+      "fnv": -1049812247,
+      "slot": 9
+    },
+    {
+      "input": " TIDEDEX — night\n",
+      "canonicalKey": "tidedex_night",
+      "fnv": 323346175,
+      "slot": 15
+    },
+    {
+      "input": " NATE  XIFE 5 mg",
+      "canonicalKey": "nate_xife_5_mg",
+      "fnv": -1711539257,
+      "slot": 7
+    },
+    {
+      "input": "\tolraqu😀exmipep🧬vexglyka — night ",
+      "canonicalKey": "olraqu_exmipep_vexglyka_night",
+      "fnv": -1893767599,
+      "slot": 1
+    },
+    {
+      "input": " ka+qubo😀civexlin 5 mg ",
+      "canonicalKey": "ka_qubo_civexlin_5_mg",
+      "fnv": -166592385,
+      "slot": 15
+    },
+    {
+      "input": " linbo#3 ",
+      "canonicalKey": "linbo_3",
+      "fnv": 931453749,
+      "slot": 5
+    },
+    {
+      "input": "\tPepbo Sta 1.5 g",
+      "canonicalKey": "pepbo_sta_1_5_g",
+      "fnv": 2022151778,
+      "slot": 2
+    },
+    {
+      "input": " cinate+boonmi-xitranate 1.5 g\n",
+      "canonicalKey": "cinate_boonmi_xitranate_1_5_g",
+      "fnv": -478362761,
+      "slot": 7
+    },
+    {
+      "input": "TRAQUFEÉFEGLYNATE x2",
+      "canonicalKey": "traqufe_feglynate_x2",
+      "fnv": -1723520692,
+      "slot": 12
+    },
+    {
+      "input": "\tFenateüpepcitideünyny",
+      "canonicalKey": "fenate_pepcitide_nyny",
+      "fnv": 336823277,
+      "slot": 13
+    },
+    {
+      "input": "\tluézolin_sta 250mg",
+      "canonicalKey": "lu_zolin_sta_250mg",
+      "fnv": 1613877442,
+      "slot": 2
+    },
+    {
+      "input": "\tDexinøcizo+Nate) Rasta#3 ",
+      "canonicalKey": "dexin_cizo_nate_rasta_3",
+      "fnv": -2007392092,
+      "slot": 4
+    },
+    {
+      "input": "\tLUON_ONXITOR 5 mg\n",
+      "canonicalKey": "luon_onxitor_5_mg",
+      "fnv": -553043088,
+      "slot": 0
+    },
+    {
+      "input": " ONEX+LINEXBO GLY  VEXTOR 10 IU",
+      "canonicalKey": "onex_linexbo_gly_vextor_10_iu",
+      "fnv": -462730244,
+      "slot": 12
+    },
+    {
+      "input": " Zonyfe-Lindexqu 10 IU\n",
+      "canonicalKey": "zonyfe_lindexqu_10_iu",
+      "fnv": 1170407966,
+      "slot": 14
+    },
+    {
+      "input": " tidexi nypep  glynyfe-ny (IR)",
+      "canonicalKey": "tidexi_nypep_glynyfe_ny_ir",
+      "fnv": -1227298972,
+      "slot": 4
+    },
+    {
+      "input": " Zoßpepvex😀Miquvexükaravex#3",
+      "canonicalKey": "zo_pepvex_miquvex_karavex_3",
+      "fnv": 31339870,
+      "slot": 14
+    },
+    {
+      "input": " zoßxidex 1.5 g",
+      "canonicalKey": "zo_xidex_1_5_g",
+      "fnv": -1284042805,
+      "slot": 11
+    },
+    {
+      "input": " Gly_Traon+Mikaon ER\n",
+      "canonicalKey": "gly_traon_mikaon_er",
+      "fnv": 1290570202,
+      "slot": 10
+    },
+    {
+      "input": " MILU 10 IU",
+      "canonicalKey": "milu_10_iu",
+      "fnv": 978702007,
+      "slot": 7
+    },
+    {
+      "input": " exgly",
+      "canonicalKey": "exgly",
+      "fnv": 417234766,
+      "slot": 14
+    },
+    {
+      "input": " pepxika (IR) ",
+      "canonicalKey": "pepxika_ir",
+      "fnv": -1318227687,
+      "slot": 9
+    },
+    {
+      "input": " dextideex 250mg ",
+      "canonicalKey": "dextideex_250mg",
+      "fnv": -920088969,
+      "slot": 7
+    },
+    {
+      "input": " GLYÜMILIN BOZO 250mg",
+      "canonicalKey": "gly_milin_bozo_250mg",
+      "fnv": 1747022280,
+      "slot": 8
+    },
+    {
+      "input": " BOGLYDEX😀NATEBOOL ER ",
+      "canonicalKey": "boglydex_natebool_er",
+      "fnv": 1299632318,
+      "slot": 14
+    },
+    {
+      "input": "\txi😀bo bovexxi quralin (IR)\n",
+      "canonicalKey": "xi_bo_bovexxi_quralin_ir",
+      "fnv": 90159003,
+      "slot": 11
+    },
+    {
+      "input": "\tgly+olqulu#3",
+      "canonicalKey": "gly_olqulu_3",
+      "fnv": -597588366,
+      "slot": 2
+    },
+    {
+      "input": "Dexraøxilutraßincilu ER ",
+      "canonicalKey": "dexra_xilutra_incilu_er",
+      "fnv": 1075686096,
+      "slot": 0
+    },
+    {
+      "input": "In (IR)",
+      "canonicalKey": "in_ir",
+      "fnv": -662120204,
+      "slot": 4
+    },
+    {
+      "input": " PEPÉTRAXIQU_TIDE 250mg\n",
+      "canonicalKey": "pep_traxiqu_tide_250mg",
+      "fnv": -1770237270,
+      "slot": 10
+    },
+    {
+      "input": "Ra🧬Zotorpep ER ",
+      "canonicalKey": "ra_zotorpep_er",
+      "fnv": 315197830,
+      "slot": 6
+    },
+    {
+      "input": " qu-luéfeka\tdexglyqu x2",
+      "canonicalKey": "qu_lu_feka_dexglyqu_x2",
+      "fnv": -516855992,
+      "slot": 8
+    },
+    {
+      "input": "\tSTA (BOONTRAQUÜZORA (IR)\n",
+      "canonicalKey": "sta_boontraqu_zora_ir",
+      "fnv": 5396708,
+      "slot": 4
+    },
+    {
+      "input": " ol x2",
+      "canonicalKey": "ol_x2",
+      "fnv": -1534129183,
+      "slot": 1
+    },
+    {
+      "input": "tra — night\n",
+      "canonicalKey": "tra_night",
+      "fnv": 190260099,
+      "slot": 3
+    },
+    {
+      "input": " XICI_LUCI/XISSTIDEDEX 1.5 g\n",
+      "canonicalKey": "xici_luci_xisstidedex_1_5_g",
+      "fnv": -457651001,
+      "slot": 7
+    },
+    {
+      "input": "Trabobo+Quinvexßdex 1.5 g\n",
+      "canonicalKey": "trabobo_quinvex_dex_1_5_g",
+      "fnv": 65656285,
+      "slot": 13
+    },
+    {
+      "input": " Tideolbo😀Peptide — night\n",
+      "canonicalKey": "tideolbo_peptide_night",
+      "fnv": 1712948218,
+      "slot": 10
+    },
+    {
+      "input": "\tonpep\tstaintor tidezo#3\n",
+      "canonicalKey": "onpep_staintor_tidezo_3",
+      "fnv": 1921888292,
+      "slot": 4
+    },
+    {
+      "input": "\tTor 5 mg",
+      "canonicalKey": "tor_5_mg",
+      "fnv": 681011055,
+      "slot": 15
+    },
+    {
+      "input": "FEMIBOZO.XIMI+TORFE ER ",
+      "canonicalKey": "femibozo_ximi_torfe_er",
+      "fnv": -137301531,
+      "slot": 5
+    },
+    {
+      "input": " cinate (dextorvexßkalu+fe 10 IU\n",
+      "canonicalKey": "cinate_dextorvex_kalu_fe_10_iu",
+      "fnv": -1028543252,
+      "slot": 12
+    },
+    {
+      "input": "Pepglytor ER\n",
+      "canonicalKey": "pepglytor_er",
+      "fnv": 1877854677,
+      "slot": 5
+    },
+    {
+      "input": " vexra 5 mg ",
+      "canonicalKey": "vexra_5_mg",
+      "fnv": -2089707254,
+      "slot": 10
+    },
+    {
+      "input": " ONMIEXSSONTRA 1.5 g ",
+      "canonicalKey": "onmiexssontra_1_5_g",
+      "fnv": -207989773,
+      "slot": 3
+    },
+    {
+      "input": "\tlinvex (ollu ranatein 5 mg\n",
+      "canonicalKey": "linvex_ollu_ranatein_5_mg",
+      "fnv": 1376032030,
+      "slot": 14
+    },
+    {
+      "input": "\tRANYVEX😀XIZOIN+ON ONXIQU 1.5 g ",
+      "canonicalKey": "ranyvex_xizoin_on_onxiqu_1_5_g",
+      "fnv": -1483998315,
+      "slot": 5
+    },
+    {
+      "input": "dexßcika quglyinøexciin ER\n",
+      "canonicalKey": "dex_cika_quglyin_exciin_er",
+      "fnv": -1438786192,
+      "slot": 0
+    },
+    {
+      "input": "\tlu 250mg ",
+      "canonicalKey": "lu_250mg",
+      "fnv": -2056976978,
+      "slot": 14
+    },
+    {
+      "input": " BOTOR ER ",
+      "canonicalKey": "botor_er",
+      "fnv": -967917341,
+      "slot": 3
+    },
+    {
+      "input": "QULINCI ER",
+      "canonicalKey": "qulinci_er",
+      "fnv": 1996830404,
+      "slot": 4
+    },
+    {
+      "input": "\ttorexglyßonsta (IR)",
+      "canonicalKey": "torexgly_onsta_ir",
+      "fnv": 457591301,
+      "slot": 5
+    },
+    {
+      "input": "\tTIDETOR) TORQUZOTRAPEPRA ",
+      "canonicalKey": "tidetor_torquzotrapepra",
+      "fnv": 812493630,
+      "slot": 14
+    },
+    {
+      "input": " nateolqu  qu 10 IU",
+      "canonicalKey": "nateolqu_qu_10_iu",
+      "fnv": -617790046,
+      "slot": 2
+    },
+    {
+      "input": " tideümiglyépepømi 250mg",
+      "canonicalKey": "tide_migly_pep_mi_250mg",
+      "fnv": 1452466235,
+      "slot": 11
+    },
+    {
+      "input": "TIDE 10 IU\n",
+      "canonicalKey": "tide_10_iu",
+      "fnv": 142011382,
+      "slot": 6
+    },
+    {
+      "input": " BONATETRAÉVEXLIN) XI 10 IU ",
+      "canonicalKey": "bonatetra_vexlin_xi_10_iu",
+      "fnv": -1186881203,
+      "slot": 13
+    },
+    {
+      "input": "LIN 1.5 g\n",
+      "canonicalKey": "lin_1_5_g",
+      "fnv": -395577902,
+      "slot": 2
+    },
+    {
+      "input": "nylu+gly#3 ",
+      "canonicalKey": "nylu_gly_3",
+      "fnv": -332200364,
+      "slot": 4
+    },
+    {
+      "input": "\tra+lin-ny",
+      "canonicalKey": "ra_lin_ny",
+      "fnv": 2020226908,
+      "slot": 12
+    },
+    {
+      "input": " kasta-rapep+intor ER",
+      "canonicalKey": "kasta_rapep_intor_er",
+      "fnv": -412764237,
+      "slot": 3
+    },
+    {
+      "input": " Pepgly",
+      "canonicalKey": "pepgly",
+      "fnv": 1265926984,
+      "slot": 8
+    },
+    {
+      "input": "\tglyfe (ci cizosta😀nyxife",
+      "canonicalKey": "glyfe_ci_cizosta_nyxife",
+      "fnv": -106935487,
+      "slot": 1
+    },
+    {
+      "input": "ONLINÉBOXIXI (IR) ",
+      "canonicalKey": "onlin_boxixi_ir",
+      "fnv": 2074926595,
+      "slot": 3
+    },
+    {
+      "input": "intra+xi 5 mg",
+      "canonicalKey": "intra_xi_5_mg",
+      "fnv": -307146956,
+      "slot": 4
+    },
+    {
+      "input": "TRAFE x2 ",
+      "canonicalKey": "trafe_x2",
+      "fnv": -897487442,
+      "slot": 14
+    },
+    {
+      "input": "\tnyexdexlin 250mg\n",
+      "canonicalKey": "nyexdexlin_250mg",
+      "fnv": -633076387,
+      "slot": 13
+    },
+    {
+      "input": "\tqulin+zotidefe\tmiqulu (IR)",
+      "canonicalKey": "qulin_zotidefe_miqulu_ir",
+      "fnv": -1924737027,
+      "slot": 13
+    },
+    {
+      "input": "\tmiin_dexol x2\n",
+      "canonicalKey": "miin_dexol_x2",
+      "fnv": -1256877776,
+      "slot": 0
+    },
+    {
+      "input": "BO😀LINVEX — night ",
+      "canonicalKey": "bo_linvex_night",
+      "fnv": 2139775136,
+      "slot": 0
+    },
+    {
+      "input": " Exnymi\tNylinzo-Fe_Nate 10 IU\n",
+      "canonicalKey": "exnymi_nylinzo_fe_nate_10_iu",
+      "fnv": -672945833,
+      "slot": 7
+    },
+    {
+      "input": "natebokaévexnate 10 IU ",
+      "canonicalKey": "nateboka_vexnate_10_iu",
+      "fnv": 2124048317,
+      "slot": 13
+    },
+    {
+      "input": "xika ququ",
+      "canonicalKey": "xika_ququ",
+      "fnv": -1596041441,
+      "slot": 15
+    },
+    {
+      "input": "\tLu (Lunatevex ",
+      "canonicalKey": "lu_lunatevex",
+      "fnv": -1137752959,
+      "slot": 1
+    },
+    {
+      "input": "\tlinolka (IR)",
+      "canonicalKey": "linolka_ir",
+      "fnv": -95781489,
+      "slot": 15
+    },
+    {
+      "input": " glyzoxi (rator/fenate ER\n",
+      "canonicalKey": "glyzoxi_rator_fenate_er",
+      "fnv": -94326224,
+      "slot": 0
+    },
+    {
+      "input": " Glydex (IR)",
+      "canonicalKey": "glydex_ir",
+      "fnv": 1378420740,
+      "slot": 4
+    },
+    {
+      "input": "zoonnate.olnate 10 IU\n",
+      "canonicalKey": "zoonnate_olnate_10_iu",
+      "fnv": 1375561676,
+      "slot": 12
+    },
+    {
+      "input": " torex — night\n",
+      "canonicalKey": "torex_night",
+      "fnv": -138092178,
+      "slot": 14
+    },
+    {
+      "input": " RA 5 mg\n",
+      "canonicalKey": "ra_5_mg",
+      "fnv": -1695747207,
+      "slot": 9
+    },
+    {
+      "input": "lin🧬cikagly🧬exnateka_stapepdex 250mg\n",
+      "canonicalKey": "lin_cikagly_exnateka_stapepdex_250mg",
+      "fnv": 1882022950,
+      "slot": 6
+    },
+    {
+      "input": " Vexonra😀Lu x2 ",
+      "canonicalKey": "vexonra_lu_x2",
+      "fnv": -1365230079,
+      "slot": 1
+    },
+    {
+      "input": " LINEX-ONRA_IN/QU x2\n",
+      "canonicalKey": "linex_onra_in_qu_x2",
+      "fnv": 756780470,
+      "slot": 6
+    },
+    {
+      "input": "feex😀trabo#3 ",
+      "canonicalKey": "feex_trabo_3",
+      "fnv": -1003452850,
+      "slot": 14
+    },
+    {
+      "input": "\tMi\tRaonbo (IR)\n",
+      "canonicalKey": "mi_raonbo_ir",
+      "fnv": 613981859,
+      "slot": 3
+    },
+    {
+      "input": " tra (IR)",
+      "canonicalKey": "tra_ir",
+      "fnv": 608660364,
+      "slot": 12
+    },
+    {
+      "input": " EXEXÉBO (STAIN+NATEPEPXI 250mg",
+      "canonicalKey": "exex_bo_stain_natepepxi_250mg",
+      "fnv": 82967504,
+      "slot": 0
+    },
+    {
+      "input": " Feexéxiésta😀On#3",
+      "canonicalKey": "feex_xi_sta_on_3",
+      "fnv": -870331774,
+      "slot": 2
+    },
+    {
+      "input": "lupeplu\tmionfe) tide\n",
+      "canonicalKey": "lupeplu_mionfe_tide",
+      "fnv": -234801372,
+      "slot": 4
+    },
+    {
+      "input": " Midex_Tra/Lindextorzo ER",
+      "canonicalKey": "midex_tra_lindextorzo_er",
+      "fnv": 820402783,
+      "slot": 15
+    },
+    {
+      "input": "CIMI  LU 10 IU ",
+      "canonicalKey": "cimi_lu_10_iu",
+      "fnv": 689214832,
+      "slot": 0
+    },
+    {
+      "input": "Stanatenate_Onvexfe-Qu#3 ",
+      "canonicalKey": "stanatenate_onvexfe_qu_3",
+      "fnv": 339570808,
+      "slot": 8
+    },
+    {
+      "input": " katideci 250mg",
+      "canonicalKey": "katideci_250mg",
+      "fnv": 728855869,
+      "slot": 13
+    },
+    {
+      "input": " EX — night",
+      "canonicalKey": "ex_night",
+      "fnv": -29151215,
+      "slot": 1
+    },
+    {
+      "input": "synthetic-900-vex",
+      "canonicalKey": "synthetic_900_vex",
+      "fnv": -1626186136,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-901-ex",
+      "canonicalKey": "synthetic_901_ex",
+      "fnv": 737265757,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-902-zo",
+      "canonicalKey": "synthetic_902_zo",
+      "fnv": -997002928,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-903-qu",
+      "canonicalKey": "synthetic_903_qu",
+      "fnv": -398414736,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-904-tide",
+      "canonicalKey": "synthetic_904_tide",
+      "fnv": 2074895329,
+      "slot": 1
+    },
+    {
+      "input": "synthetic-905-ny",
+      "canonicalKey": "synthetic_905_ny",
+      "fnv": -1308120275,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-906-ci",
+      "canonicalKey": "synthetic_906_ci",
+      "fnv": 1574459979,
+      "slot": 11
+    },
+    {
+      "input": "synthetic-907-zo",
+      "canonicalKey": "synthetic_907_zo",
+      "fnv": -1155752323,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-908-ny",
+      "canonicalKey": "synthetic_908_ny",
+      "fnv": 808729604,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-909-on",
+      "canonicalKey": "synthetic_909_on",
+      "fnv": 1983759577,
+      "slot": 9
+    },
+    {
+      "input": "synthetic-910-fe",
+      "canonicalKey": "synthetic_910_fe",
+      "fnv": 2015529791,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-911-gly",
+      "canonicalKey": "synthetic_911_gly",
+      "fnv": -1415986401,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-912-mi",
+      "canonicalKey": "synthetic_912_mi",
+      "fnv": -1577356462,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-913-ol",
+      "canonicalKey": "synthetic_913_ol",
+      "fnv": 221609938,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-914-qu",
+      "canonicalKey": "synthetic_914_qu",
+      "fnv": 1208359420,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-915-tide",
+      "canonicalKey": "synthetic_915_tide",
+      "fnv": 2045443231,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-916-dex",
+      "canonicalKey": "synthetic_916_dex",
+      "fnv": 1483585501,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-917-mi",
+      "canonicalKey": "synthetic_917_mi",
+      "fnv": -962261885,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-918-bo",
+      "canonicalKey": "synthetic_918_bo",
+      "fnv": 449741905,
+      "slot": 1
+    },
+    {
+      "input": "synthetic-919-fe",
+      "canonicalKey": "synthetic_919_fe",
+      "fnv": -1067478030,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-920-ny",
+      "canonicalKey": "synthetic_920_ny",
+      "fnv": 1296463458,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-921-ny",
+      "canonicalKey": "synthetic_921_ny",
+      "fnv": -658724393,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-922-on",
+      "canonicalKey": "synthetic_922_on",
+      "fnv": 1756949144,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-923-ol",
+      "canonicalKey": "synthetic_923_ol",
+      "fnv": 406152935,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-924-tor",
+      "canonicalKey": "synthetic_924_tor",
+      "fnv": 478575024,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-925-lin",
+      "canonicalKey": "synthetic_925_lin",
+      "fnv": -380923607,
+      "slot": 9
+    },
+    {
+      "input": "synthetic-926-ra",
+      "canonicalKey": "synthetic_926_ra",
+      "fnv": -2096498112,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-927-lu",
+      "canonicalKey": "synthetic_927_lu",
+      "fnv": 642398595,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-928-pep",
+      "canonicalKey": "synthetic_928_pep",
+      "fnv": 1158867596,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-929-ex",
+      "canonicalKey": "synthetic_929_ex",
+      "fnv": 2038257727,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-930-nate",
+      "canonicalKey": "synthetic_930_nate",
+      "fnv": -324557506,
+      "slot": 14
+    },
+    {
+      "input": "synthetic-931-tide",
+      "canonicalKey": "synthetic_931_tide",
+      "fnv": 156239085,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-932-tor",
+      "canonicalKey": "synthetic_932_tor",
+      "fnv": -1444045629,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-933-sta",
+      "canonicalKey": "synthetic_933_sta",
+      "fnv": 1296444507,
+      "slot": 11
+    },
+    {
+      "input": "synthetic-934-tide",
+      "canonicalKey": "synthetic_934_tide",
+      "fnv": -1726344600,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-935-ol",
+      "canonicalKey": "synthetic_935_ol",
+      "fnv": 299368590,
+      "slot": 14
+    },
+    {
+      "input": "synthetic-936-gly",
+      "canonicalKey": "synthetic_936_gly",
+      "fnv": -1265549136,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-937-zo",
+      "canonicalKey": "synthetic_937_zo",
+      "fnv": -684680572,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-938-mi",
+      "canonicalKey": "synthetic_938_mi",
+      "fnv": 841322626,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-939-ra",
+      "canonicalKey": "synthetic_939_ra",
+      "fnv": 1716237480,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-940-tide",
+      "canonicalKey": "synthetic_940_tide",
+      "fnv": 1799958585,
+      "slot": 9
+    },
+    {
+      "input": "synthetic-941-ex",
+      "canonicalKey": "synthetic_941_ex",
+      "fnv": -116100223,
+      "slot": 1
+    },
+    {
+      "input": "synthetic-942-zo",
+      "canonicalKey": "synthetic_942_zo",
+      "fnv": 2038095748,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-943-pep",
+      "canonicalKey": "synthetic_943_pep",
+      "fnv": -1068935589,
+      "slot": 11
+    },
+    {
+      "input": "synthetic-944-dex",
+      "canonicalKey": "synthetic_944_dex",
+      "fnv": 707377754,
+      "slot": 10
+    },
+    {
+      "input": "synthetic-945-zo",
+      "canonicalKey": "synthetic_945_zo",
+      "fnv": 781948803,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-946-ci",
+      "canonicalKey": "synthetic_946_ci",
+      "fnv": -623108321,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-947-bo",
+      "canonicalKey": "synthetic_947_bo",
+      "fnv": -1999927295,
+      "slot": 1
+    },
+    {
+      "input": "synthetic-948-mi",
+      "canonicalKey": "synthetic_948_mi",
+      "fnv": -1179095629,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-949-ny",
+      "canonicalKey": "synthetic_949_ny",
+      "fnv": 1692889197,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-950-ka",
+      "canonicalKey": "synthetic_950_ka",
+      "fnv": -254603410,
+      "slot": 14
+    },
+    {
+      "input": "synthetic-951-bo",
+      "canonicalKey": "synthetic_951_bo",
+      "fnv": 1492364380,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-952-on",
+      "canonicalKey": "synthetic_952_on",
+      "fnv": -1850891155,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-953-lin",
+      "canonicalKey": "synthetic_953_lin",
+      "fnv": -148792896,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-954-nate",
+      "canonicalKey": "synthetic_954_nate",
+      "fnv": -1258223072,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-955-dex",
+      "canonicalKey": "synthetic_955_dex",
+      "fnv": -1813501580,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-956-xi",
+      "canonicalKey": "synthetic_956_xi",
+      "fnv": -1423206381,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-957-ny",
+      "canonicalKey": "synthetic_957_ny",
+      "fnv": 824383028,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-958-ci",
+      "canonicalKey": "synthetic_958_ci",
+      "fnv": -181199866,
+      "slot": 6
+    },
+    {
+      "input": "synthetic-959-sta",
+      "canonicalKey": "synthetic_959_sta",
+      "fnv": -1177471609,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-960-lu",
+      "canonicalKey": "synthetic_960_lu",
+      "fnv": -477650580,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-961-pep",
+      "canonicalKey": "synthetic_961_pep",
+      "fnv": 1266793719,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-962-fe",
+      "canonicalKey": "synthetic_962_fe",
+      "fnv": -1032625928,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-963-mi",
+      "canonicalKey": "synthetic_963_mi",
+      "fnv": -1933662934,
+      "slot": 10
+    },
+    {
+      "input": "synthetic-964-bo",
+      "canonicalKey": "synthetic_964_bo",
+      "fnv": -245785300,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-965-dex",
+      "canonicalKey": "synthetic_965_dex",
+      "fnv": 1228449847,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-966-lin",
+      "canonicalKey": "synthetic_966_lin",
+      "fnv": -2124938128,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-967-lin",
+      "canonicalKey": "synthetic_967_lin",
+      "fnv": -1302481625,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-968-sta",
+      "canonicalKey": "synthetic_968_sta",
+      "fnv": 2097934819,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-969-ka",
+      "canonicalKey": "synthetic_969_ka",
+      "fnv": 189318258,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-970-tor",
+      "canonicalKey": "synthetic_970_tor",
+      "fnv": 1610001765,
+      "slot": 5
+    },
+    {
+      "input": "synthetic-971-vex",
+      "canonicalKey": "synthetic_971_vex",
+      "fnv": 1448733652,
+      "slot": 4
+    },
+    {
+      "input": "synthetic-972-fe",
+      "canonicalKey": "synthetic_972_fe",
+      "fnv": 1655913107,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-973-fe",
+      "canonicalKey": "synthetic_973_fe",
+      "fnv": -1359652098,
+      "slot": 14
+    },
+    {
+      "input": "synthetic-974-qu",
+      "canonicalKey": "synthetic_974_qu",
+      "fnv": 1409990874,
+      "slot": 10
+    },
+    {
+      "input": "synthetic-975-sta",
+      "canonicalKey": "synthetic_975_sta",
+      "fnv": -106020987,
+      "slot": 5
+    },
+    {
+      "input": "synthetic-976-gly",
+      "canonicalKey": "synthetic_976_gly",
+      "fnv": -1036065828,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-977-tra",
+      "canonicalKey": "synthetic_977_tra",
+      "fnv": -1512759432,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-978-qu",
+      "canonicalKey": "synthetic_978_qu",
+      "fnv": 45708974,
+      "slot": 14
+    },
+    {
+      "input": "synthetic-979-ci",
+      "canonicalKey": "synthetic_979_ci",
+      "fnv": 1422436313,
+      "slot": 9
+    },
+    {
+      "input": "synthetic-980-mi",
+      "canonicalKey": "synthetic_980_mi",
+      "fnv": 1327323855,
+      "slot": 15
+    },
+    {
+      "input": "synthetic-981-ka",
+      "canonicalKey": "synthetic_981_ka",
+      "fnv": -377611840,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-982-in",
+      "canonicalKey": "synthetic_982_in",
+      "fnv": 831314028,
+      "slot": 12
+    },
+    {
+      "input": "synthetic-983-on",
+      "canonicalKey": "synthetic_983_on",
+      "fnv": -1018676777,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-984-pep",
+      "canonicalKey": "synthetic_984_pep",
+      "fnv": 1202598834,
+      "slot": 2
+    },
+    {
+      "input": "synthetic-985-ol",
+      "canonicalKey": "synthetic_985_ol",
+      "fnv": -1239499305,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-986-ci",
+      "canonicalKey": "synthetic_986_ci",
+      "fnv": 1616149187,
+      "slot": 3
+    },
+    {
+      "input": "synthetic-987-on",
+      "canonicalKey": "synthetic_987_on",
+      "fnv": -1101566565,
+      "slot": 11
+    },
+    {
+      "input": "synthetic-988-fe",
+      "canonicalKey": "synthetic_988_fe",
+      "fnv": -486210512,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-989-ex",
+      "canonicalKey": "synthetic_989_ex",
+      "fnv": 563505085,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-990-sta",
+      "canonicalKey": "synthetic_990_sta",
+      "fnv": -876757704,
+      "slot": 8
+    },
+    {
+      "input": "synthetic-991-tor",
+      "canonicalKey": "synthetic_991_tor",
+      "fnv": -1583621456,
+      "slot": 0
+    },
+    {
+      "input": "synthetic-992-pep",
+      "canonicalKey": "synthetic_992_pep",
+      "fnv": -1992794131,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-993-ka",
+      "canonicalKey": "synthetic_993_ka",
+      "fnv": -327065755,
+      "slot": 5
+    },
+    {
+      "input": "synthetic-994-xi",
+      "canonicalKey": "synthetic_994_xi",
+      "fnv": 1246061749,
+      "slot": 5
+    },
+    {
+      "input": "synthetic-995-tide",
+      "canonicalKey": "synthetic_995_tide",
+      "fnv": -41006953,
+      "slot": 7
+    },
+    {
+      "input": "synthetic-996-tor",
+      "canonicalKey": "synthetic_996_tor",
+      "fnv": 1733127629,
+      "slot": 13
+    },
+    {
+      "input": "synthetic-997-bo",
+      "canonicalKey": "synthetic_997_bo",
+      "fnv": -410047178,
+      "slot": 6
+    },
+    {
+      "input": "synthetic-998-ol",
+      "canonicalKey": "synthetic_998_ol",
+      "fnv": 126050277,
+      "slot": 5
+    },
+    {
+      "input": "synthetic-999-ol",
+      "canonicalKey": "synthetic_999_ol",
+      "fnv": 1871591044,
+      "slot": 4
+    }
+  ],
+  "rawHashCases": [
+    {
+      "input": "",
+      "utf16Length": 0,
+      "fnv": -2128831035
+    },
+    {
+      "input": "a",
+      "utf16Length": 1,
+      "fnv": -468965076
+    },
+    {
+      "input": "caffeine",
+      "utf16Length": 8,
+      "fnv": 1255439026
+    },
+    {
+      "input": "CAFFEINE",
+      "utf16Length": 8,
+      "fnv": 1386867826
+    },
+    {
+      "input": "café",
+      "utf16Length": 4,
+      "fnv": 856211068
+    },
+    {
+      "input": "é",
+      "utf16Length": 2,
+      "fnv": -1810279117
+    },
+    {
+      "input": "é",
+      "utf16Length": 1,
+      "fnv": 1812687940
+    },
+    {
+      "input": "😀",
+      "utf16Length": 2,
+      "fnv": -885930824
+    },
+    {
+      "input": "a😀b",
+      "utf16Length": 4,
+      "fnv": -1882553087
+    },
+    {
+      "input": "𝔠𝔞𝔣𝔣𝔢𝔦𝔫𝔢",
+      "utf16Length": 16,
+      "fnv": 1243382000
+    },
+    {
+      "input": "👨‍👩‍👧",
+      "utf16Length": 8,
+      "fnv": -102306376
+    },
+    {
+      "input": "咖啡因",
+      "utf16Length": 3,
+      "fnv": 1701950504
+    },
+    {
+      "input": "\u0000",
+      "utf16Length": 1,
+      "fnv": 84696351
+    },
+    {
+      "input": "￿",
+      "utf16Length": 1,
+      "fnv": 2041487694
+    },
+    {
+      "input": "􏿿",
+      "utf16Length": 2,
+      "fnv": -114807645
+    },
+    {
+      "input": "𐀀",
+      "utf16Length": 2,
+      "fnv": 908155853
+    },
+    {
+      "input": " ",
+      "utf16Length": 1,
+      "fnv": 621580159
+    },
+    {
+      "input": "tirzepatide_sc",
+      "utf16Length": 14,
+      "fnv": -1471963639
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "utf16Length": 257,
+      "fnv": 188836999
+    }
+  ]
+}

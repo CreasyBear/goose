@@ -3,10 +3,9 @@ package com.noop.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 
 /** Manifest entry point for the compact home-screen widget. */
-class NoopCompactWidgetReceiver : GlanceAppWidgetReceiver() {
+class NoopCompactWidgetReceiver : GooseWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = NoopCompactGlanceWidget()
 
     override fun onEnabled(context: Context) {

@@ -56,6 +56,8 @@ class FtmsSource(
     /** Diagnostic sink for the connect lifecycle — the SAME exportable strap log (issue #421). Every line
      *  is prefixed "FTMS: " so it's distinguishable in the shared log. Default no-op keeps tests silent. */
     private val log: (String) -> Unit = {},
+    /** The link ended without [stop]. */
+    private val onLinkEnded: () -> Unit = {},
 ) : LiveHrSource {
 
     /** An FTMS machine seen during a scan (UI affordance). */
@@ -238,6 +240,8 @@ class FtmsSource(
             }
             BluetoothProfile.STATE_DISCONNECTED -> {
                 log("FTMS: disconnected (status=$status)")
+                // After the readings that are still on their way to the page.
+                handler.post { if (gatt == null) onLinkEnded() }
                 loggedFirstReading = false
                 _latest.value = null
                 _batteryPct.value = null

@@ -55,7 +55,7 @@ final class WorkoutElevationStoreTests: XCTestCase {
         try await store.upsertWorkoutElevations([
             WorkoutElevationRow(key: key, ascentM: 42, descentM: 40, source: "apple-health", updatedAtTs: 1),
         ])
-        try await store.deleteWorkouts(deviceId: "apple-health", sport: "Walking", from: 0, to: 2_000)
+        try await store.syncWrite { db in _ = try WhoopStore.deleteWorkout(db, key, nil) }
         var stored = try await store.workoutElevations(from: 0, to: 10_000)
         XCTAssertTrue(stored.isEmpty)
 

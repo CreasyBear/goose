@@ -1,68 +1,53 @@
 package com.noop.push
 
-import com.noop.core.CoreDb
-
-import com.noop.data.WhoopDatabase
-
-/** SQL-side upper bound evaluated before Android materializes any unrestricted TEXT value. */
-internal object PushSnapshotPreflight {
-    // 4 KiB per row conservatively covers maps, entries, boxed scalars and fixed JSON syntax. The
-    // remaining budget covers text at 6x its UTF-8 byte length, the maximum JSON string expansion.
-    const val FIXED_ROW_OVERHEAD_BYTES = 4 * 1024L
-    const val MAX_ESTIMATED_SNAPSHOT_BYTES = 48 * 1024 * 1024L
-
-    fun rowEstimateExpression(columns: List<String>): String = buildString {
-        append(FIXED_ROW_OVERHEAD_BYTES)
-        columns.forEach { column ->
-            append(" + (CASE WHEN $column IS NULL THEN 4 ")
-            append("WHEN typeof($column) = 'text' THEN length(CAST($column AS BLOB)) * 6 + 2 ")
-            append("WHEN typeof($column) = 'blob' THEN ${MAX_ESTIMATED_SNAPSHOT_BYTES + 1} ")
-            append("ELSE 32 END)")
-        }
-    }
-
-    fun query(table: String, columns: List<String>, predicate: String, orderBy: String): String =
-        "SELECT COALESCE(SUM(${rowEstimateExpression(columns)}), 0) FROM " +
-            "(SELECT ${columns.joinToString()} FROM $table WHERE $predicate ORDER BY $orderBy LIMIT ?)"
-}
+import com.noop.core.AppendLimit
+import com.noop.core.AppendPayload
+import com.noop.core.DeviceId
+import com.noop.core.CoreStoreError
+import com.noop.core.PushDeviceSummary
+import com.noop.core.PushDevicesReply
+import com.noop.core.Result
+import com.noop.core.PushDevicesRequest
+import com.noop.core.PushPageRequest
+import com.noop.core.PushRecordRequest
+import com.noop.core.PushWindowRequest
+import com.noop.core.RowId
+import com.noop.core.SnapshotLimit
+import com.noop.core.StorePort
+import com.noop.core.StrictJsonObject
+import com.noop.core.requireStore
+import org.json.JSONObject
 
 internal object PushDeviceDiscovery {
-    fun query(supportedSqlTables: List<String>): String = buildString {
-        append("SELECT id AS deviceId FROM device WHERE id <> ''")
-        supportedSqlTables.distinct().forEach { table ->
-            append(" UNION SELECT deviceId FROM $table WHERE deviceId <> ''")
-        }
-        append(" ORDER BY deviceId")
+    suspend fun discover(
+        query: suspend (PushDevicesRequest) -> Result<PushDevicesReply, CoreStoreError> = { StorePort.pushDevices(it) },
+    ): Result<List<PushDeviceSummary>, CoreStoreError> =
+        discover(com.noop.core.PushCapabilities(append = true, mutable = true), query)
+
+    suspend fun discover(
+        capabilities: com.noop.core.PushCapabilities,
+        query: suspend (PushDevicesRequest) -> Result<PushDevicesReply, CoreStoreError>,
+    ): Result<List<PushDeviceSummary>, CoreStoreError> = query(PushDevicesRequest(capabilities)).map { reply ->
+        reply.value.filter { it.deviceId.value.isNotBlank() }.distinctBy { it.deviceId }.sortedBy { it.deviceId.value }
     }
 }
 
-/**
- * Narrow, read-only Room snapshot adapter. SQL identifiers come exclusively from the closed enums below;
- * user/config input is always a bind argument. Every cursor is consumed and closed inside [withTransaction].
- */
-class PushDao internal constructor(@Suppress("unused") private val db: WhoopDatabase) : PushSnapshotSource {
+/** StorePort checks the byte budget in the same snapshot as the read. The external protocol
+ * still owns natural key order, cursor fingerprints and batch encoding. */
+class PushDao internal constructor(private val port: StorePort) : PushSnapshotSource {
     override suspend fun knownDeviceIds(capabilities: PushCapabilities): List<String> {
-        val supportedTables = capabilities.appendTables.map(::appendSpec) +
-            capabilities.mutableTables.map(::mutableSpec)
-        val sql = PushDeviceDiscovery.query(supportedTables.map(TableSpec::sqlName))
-        return CoreDb.queryPositional(sql, emptyList()).mapNotNull { row ->
-            row.stringOrNull("deviceId")?.takeIf { it.isNotBlank() }
-        }
+        val supported = com.noop.core.PushCapabilities(
+            append = capabilities.appendTables.isNotEmpty(),
+            mutable = capabilities.mutableTables.isNotEmpty(),
+        )
+        return PushDeviceDiscovery.discover(supported, port::pushDevices).requireStore().map { it.deviceId.value }
     }
 
-    override suspend fun appendRecordAt(
-        table: PushAppendTable,
-        deviceId: String,
-        rowId: Long,
-    ): PushAppendRecord? {
-        val spec = appendSpec(table)
-        ensureSnapshotBounded(
-            PushSnapshotPreflight.query(spec.sqlName, spec.columns, "deviceId = ? AND rowid = ?", "rowid ASC"),
-            listOf(deviceId, rowId, 1),
-        )
-        val sql = "SELECT rowid AS _pushRowId, ${spec.columns.joinToString()} FROM ${spec.sqlName} " +
-            "WHERE deviceId = ? AND rowid = ? LIMIT 1"
-        return CoreDb.queryPositional(sql, listOf(deviceId, rowId)).firstOrNull()?.appendRecord(spec)
+    override suspend fun appendRecordAt(table: PushAppendTable, deviceId: String, rowId: Long): PushAppendRecord? {
+        val request = PushRecordRequest(com.noop.core.PushAppendTable.valueOf(table.name), DeviceId(deviceId), RowId(rowId))
+        val row = port.pushRecord(request).requireStore().value ?: return null
+        if (row.rowId.value != rowId) throw PushProtocolException("Unexpected push record")
+        return row.record(table)
     }
 
     override suspend fun appendRows(
@@ -72,14 +57,17 @@ class PushDao internal constructor(@Suppress("unused") private val db: WhoopData
         limit: Int,
     ): List<PushAppendRecord> {
         require(limit in 1..PushProtocol.MAX_RECORDS + 1)
-        val spec = appendSpec(table)
-        ensureSnapshotBounded(
-            PushSnapshotPreflight.query(spec.sqlName, spec.columns, "deviceId = ? AND rowid > ?", "rowid ASC"),
-            listOf(deviceId, afterRowId, limit),
+        val request = PushPageRequest(
+            com.noop.core.PushAppendTable.valueOf(table.name), DeviceId(deviceId), RowId(afterRowId), AppendLimit(limit),
         )
-        val sql = "SELECT rowid AS _pushRowId, ${spec.columns.joinToString()} FROM ${spec.sqlName} " +
-            "WHERE deviceId = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?"
-        return CoreDb.queryPositional(sql, listOf(deviceId, afterRowId, limit)).map { it.appendRecord(spec) }
+        val rows = port.pushPage(request).requireStore().value
+        if (rows.size > limit) throw PushProtocolException("Oversized push page")
+        var cursor = afterRowId
+        return rows.map { row ->
+            if (row.rowId.value <= cursor) throw PushProtocolException("Non-advancing push cursor")
+            cursor = row.rowId.value
+            row.record(table)
+        }
     }
 
     override suspend fun mutableRows(
@@ -88,150 +76,45 @@ class PushDao internal constructor(@Suppress("unused") private val db: WhoopData
         window: PushWindow,
         limit: Int,
     ): List<PushMutableRecord> {
-        require(limit in 1..(PushProtocol.MAX_MUTABLE_SNAPSHOT_RECORDS + 1))
-        val spec = mutableSpec(table)
-        val (predicate, bounds) = when (table) {
+        require(limit in 1..PushProtocol.MAX_MUTABLE_SNAPSHOT_RECORDS + 1)
+        val bounds = when (table) {
             PushMutableTable.DAILY_METRIC, PushMutableTable.JOURNAL ->
-                "day >= ? AND day <= ?" to listOf<Any?>(window.fromDay, window.toDay)
+                com.noop.core.PushWindow(fromDay = window.fromDay, toDay = window.toDay)
             PushMutableTable.SLEEP_SESSION, PushMutableTable.WORKOUT ->
-                "startTs >= ? AND startTs < ?" to listOf<Any?>(window.startTsInclusive, window.endTsExclusive)
+                com.noop.core.PushWindow(startTsInclusive = window.startTsInclusive, endTsExclusive = window.endTsExclusive)
         }
-        val sql = "SELECT ${spec.columns.joinToString()} FROM ${spec.sqlName} " +
-            "WHERE deviceId = ? AND $predicate ORDER BY ${spec.keyColumns.joinToString()} ASC LIMIT ?"
-        val args = listOf<Any?>(deviceId) + bounds + listOf(limit)
-        ensureSnapshotBounded(
-            PushSnapshotPreflight.query(
-                spec.sqlName,
-                spec.columns,
-                "deviceId = ? AND $predicate",
-                "${spec.keyColumns.joinToString()} ASC",
-            ),
-            args,
+        val request = PushWindowRequest(
+            com.noop.core.PushMutableTable.valueOf(table.name), DeviceId(deviceId), bounds, SnapshotLimit(limit),
         )
-        return CoreDb.queryPositional(sql, args).map { it.mutableRecord(spec) }
+        val rows = port.pushWindow(request).requireStore().value
+        if (rows.size > limit) throw PushProtocolException("Oversized push window")
+        return rows.map { PushMutableRecord(naturalKey(table, it.key), fields(it.data)) }
     }
 
-    private suspend fun ensureSnapshotBounded(sql: String, args: List<Any?>) {
-        val estimate = CoreDb.scalarLong(CoreDb.queryPositional(sql, args)) ?: 0L
-        if (estimate > PushSnapshotPreflight.MAX_ESTIMATED_SNAPSHOT_BYTES) {
-            throw PushProtocolException("snapshot exceeds local memory limit")
+    private fun AppendPayload.record(table: PushAppendTable) = PushAppendRecord(rowId.value, naturalKey(table, key), fields(data))
+
+    // Object member order from the transport is immaterial. The external cursor uses registry order.
+    private fun naturalKey(table: PushTable, raw: String): Map<String, Any?> {
+        val values = fields(raw)
+        val order = when (table) {
+            PushAppendTable.RR_INTERVAL -> listOf("ts", "rrMs", "seq")
+            PushAppendTable.EVENT -> listOf("ts", "kind")
+            PushMutableTable.WORKOUT -> listOf("startTs", "sport")
+            PushMutableTable.JOURNAL -> listOf("day", "question")
+            else -> return values
         }
+        if (values.keys != order.toSet()) throw PushProtocolException("Invalid push key")
+        return order.associateWith(values::get)
     }
 
-    private fun CoreDb.Row.appendRecord(spec: TableSpec): PushAppendRecord {
-        val values = values(spec)
-        return PushAppendRecord(
-            long("_pushRowId"),
-            spec.keyColumns.associateWith(values::get),
-            spec.dataColumns.associateWith(values::get),
-        )
-    }
-
-    private fun CoreDb.Row.mutableRecord(spec: TableSpec): PushMutableRecord {
-        val values = values(spec)
-        return PushMutableRecord(
-            spec.keyColumns.associateWith(values::get),
-            spec.dataColumns.associateWith(values::get),
-        )
-    }
-
-    private fun CoreDb.Row.values(spec: TableSpec): Map<String, Any?> = buildMap {
-        for (name in spec.columns) {
-            if (!has(name)) throw PushProtocolException("missing column ${spec.sqlName}.$name")
-            val value: Any? = when (val v = value(name)) {
-                null -> null
-                is Int, is Long -> {
-                    val n = (v as Number).toLong()
-                    if (name in spec.booleanColumns) n != 0L else n
-                }
-                is Number -> v.toDouble()
-                is String -> v
-                else -> throw PushProtocolException("unsupported SQLite type in ${spec.sqlName}.$name")
+    private fun fields(raw: String): Map<String, Any?> {
+        val obj = StrictJsonObject.parse(raw) ?: throw PushProtocolException("Invalid push object")
+        return obj.keys().asSequence().associateWith { name ->
+            when (val value = obj.get(name)) {
+                JSONObject.NULL -> null
+                is Boolean, is String, is Long -> value
+                else -> StrictJsonObject.finiteDouble(value) ?: throw PushProtocolException("Invalid push value")
             }
-            put(name, value)
         }
-    }
-
-    private data class TableSpec(
-        val sqlName: String,
-        val keyColumns: List<String>,
-        val dataColumns: List<String>,
-        val booleanColumns: Set<String> = emptySet(),
-    ) {
-        val columns: List<String> = keyColumns + dataColumns
-    }
-
-    private fun appendSpec(table: PushAppendTable): TableSpec = when (table) {
-        PushAppendTable.HR_SAMPLE -> HR
-        PushAppendTable.RR_INTERVAL -> RR
-        PushAppendTable.EVENT -> EVENT
-        PushAppendTable.BATTERY -> BATTERY
-        PushAppendTable.SPO2_SAMPLE -> SPO2
-        PushAppendTable.SKIN_TEMP_SAMPLE -> SKIN_TEMP
-        PushAppendTable.RESP_SAMPLE -> RESP
-        PushAppendTable.GRAVITY_SAMPLE -> GRAVITY
-    }
-
-    private fun mutableSpec(table: PushMutableTable): TableSpec = when (table) {
-        PushMutableTable.DAILY_METRIC -> DAILY
-        PushMutableTable.SLEEP_SESSION -> SLEEP
-        PushMutableTable.WORKOUT -> WORKOUT
-        PushMutableTable.JOURNAL -> JOURNAL
-    }
-
-    private companion object {
-        val HR = TableSpec("hrSample", listOf("ts"), listOf("bpm"))
-        val RR = TableSpec(
-            "rrInterval",
-            listOf("ts", "rrMs", "seq"),
-            listOf("ord", "srcChannel", "tsSuspect"),
-        )
-        val EVENT = TableSpec(
-            "event", listOf("ts", "kind"), listOf("payloadJSON"),
-        )
-        val BATTERY = TableSpec(
-            "battery", listOf("ts"), listOf("soc", "mv", "charging"),
-            booleanColumns = setOf("charging"),
-        )
-        val SPO2 = TableSpec(
-            "spo2Sample", listOf("ts"), listOf("red", "ir"),
-        )
-        val SKIN_TEMP = TableSpec(
-            "skinTempSample", listOf("ts"), listOf("raw", "aux1Raw", "aux2Raw"),
-        )
-        val RESP = TableSpec("respSample", listOf("ts"), listOf("raw"))
-        val GRAVITY = TableSpec(
-            "gravitySample", listOf("ts"), listOf("x", "y", "z", "dynAccel"),
-        )
-        val DAILY = TableSpec(
-            "dailyMetric",
-            listOf("day"),
-            listOf(
-                "totalSleepMin", "efficiency", "deepMin", "remMin", "lightMin",
-                "disturbances", "restingHr", "avgHrv", "recovery", "strain", "exerciseCount", "spo2Pct",
-                "skinTempDevC", "respRateBpm", "steps", "activeKcalEst", "spo2Red", "spo2Ir",
-            ),
-        )
-        val SLEEP = TableSpec(
-            "sleepSession",
-            listOf("startTs"),
-            listOf(
-                "endTs", "efficiency", "restingHr", "avgHrv", "stagesJSON",
-                "userEdited", "startTsAdjusted", "motionJSON", "sleepStateJSON", "stagingSparse",
-            ),
-            booleanColumns = setOf("userEdited", "stagingSparse"),
-        )
-        val WORKOUT = TableSpec(
-            "workout",
-            listOf("startTs", "sport"),
-            listOf(
-                "endTs", "source", "durationS", "energyKcal", "avgHr",
-                "maxHr", "strain", "distanceM", "zonesJSON", "notes", "routePolyline", "steps",
-            ),
-        )
-        val JOURNAL = TableSpec(
-            "journal", listOf("day", "question"), listOf("answeredYes", "notes", "numericValue"),
-            booleanColumns = setOf("answeredYes"),
-        )
     }
 }

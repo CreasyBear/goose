@@ -30,31 +30,31 @@ import WhoopProtocol
 ///    not for an absolute. A re-learned anchor puts backfilled nights on a different offset from the
 ///    stored ones and the chart plots two scales as one line. **No anchor ⇒ decline, never the global
 ///    default.**
-public enum SkinTempBackfill {
+package enum SkinTempBackfill {
 
     /// One night the backfill is considering: the day key, the night's read window (from/to in unix
     /// seconds), and the device owner whose raw streams should be read. The walker builds these from
     /// `DailyMetric` rows that have a `skinTempDevC` but no `skinTempC`; the pure plan below decides
     /// which sessions and samples belong to each.
-    public struct NightCandidate: Equatable, Sendable {
-        public let day: String           // yyyy-MM-dd (local-day key, matching DailyMetric.day)
-        public let from: Int             // unix seconds: dayStart - StreamReadCap.lookbackSeconds
-        public let to: Int               // unix seconds: dayStart + 24h (or now for today)
-        public let owner: String         // the device id whose raw streams wrote this night
-        public init(day: String, from: Int, to: Int, owner: String) {
+    package struct NightCandidate: Equatable, Sendable {
+        package let day: String           // yyyy-MM-dd (local-day key, matching DailyMetric.day)
+        package let from: Int             // unix seconds: dayStart - StreamReadCap.lookbackSeconds
+        package let to: Int               // unix seconds: dayStart + 24h (or now for today)
+        package let owner: String         // the device id whose raw streams wrote this night
+        package init(day: String, from: Int, to: Int, owner: String) {
             self.day = day; self.from = from; self.to = to; self.owner = owner
         }
     }
 
     /// The result of attempting one night's backfill.
-    public struct NightResult: Equatable, Sendable {
-        public let day: String
+    package struct NightResult: Equatable, Sendable {
+        package let day: String
         /// The re-derived absolute (°C), or nil when the night declined (no anchor, too few worn
         /// samples, no sessions, etc.). The walker writes `skinTempC` ONLY when this is non-nil.
-        public let skinTempC: Double?
+        package let skinTempC: Double?
         /// Why the night declined, for the diagnostic report. nil when it filled.
-        public let declineReason: String?
-        public init(day: String, skinTempC: Double?, declineReason: String? = nil) {
+        package let declineReason: String?
+        package init(day: String, skinTempC: Double?, declineReason: String? = nil) {
             self.day = day; self.skinTempC = skinTempC; self.declineReason = declineReason
         }
     }
@@ -67,9 +67,27 @@ public enum SkinTempBackfill {
     /// `dayStart` is the LOCAL-midnight unix seconds for the day key (the same `dayStart` the engine's
     /// per-day loop computes). `sessions` are the raw `SleepSession`s read from the 54 h window.
     /// Pure + deterministic; the walker tests this directly.
-    public static func sessionsForDay(_ sessions: [SleepSession], dayStart: Int) -> [SleepSession] {
-        let dayEnd = dayStart + 86_400
-        return sessions.filter { $0.end >= dayStart && $0.end < dayEnd }
+    static func sessionsForDay(_ sessions: [SleepSession], dayStart: Int) -> [SleepSession] {
+        sessionsForDay(sessions, dayBounds: dayStart..<(dayStart + 86_400), offsetSec: 0)
+    }
+
+    static func sessionsForDay(_ sessions: [SleepSession], dayBounds: Range<Int>,
+                               offsetSec: Int, habitualMidsleepSec: Int? = nil) -> [SleepSession] {
+        let wakeMatched = sessions.filter { dayBounds.contains($0.end) }
+        guard !wakeMatched.isEmpty else { return [] }
+        let candidates = wakeMatched.enumerated().map { idx, s in
+            SleepStageTotals.NightCandidate(
+                id: String(idx),
+                block: SleepStageTotals.NightBlock(start: s.start, end: s.end),
+                edited: false
+            )
+        }
+        if let group = SleepStageTotals.mainNightGroupCandidates(
+            candidates, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec
+        ) {
+            return group.indices.map { wakeMatched[$0] }
+        }
+        return wakeMatched
     }
 
     /// Rule 3: the WHOOP 4.0 anchor MUST come from the current scoring window. If no per-device anchor
@@ -79,7 +97,7 @@ public enum SkinTempBackfill {
     ///
     /// Returns the anchor to use, or nil to decline. For a 5/MG (`.whoop5`) the anchor is always nil
     /// and the night proceeds (centidegree path, no anchor).
-    public static func resolveAnchor(family: DeviceFamily, windowAnchorRaw: Double?) -> Double? {
+    static func resolveAnchor(family: DeviceFamily, windowAnchorRaw: Double?) -> Double? {
         switch family {
         case .whoop4:
             // No anchor ⇒ decline. The global 826 is NOT a fallback here (rule 3).
@@ -105,7 +123,7 @@ public enum SkinTempBackfill {
     ///   - dayStart: the LOCAL-midnight unix seconds for `candidate.day`.
     ///   - wornToleranceSec: the worn-gate timestamp tolerance (0 for WHOOP, >0 for Oura).
     /// - Returns: the nightly mean (°C) or nil with a decline reason.
-    public static func computeNight(
+    package static func computeNight(
         candidate: NightCandidate,
         sessions: [SleepSession],
         hr: [HRSample],
@@ -115,8 +133,10 @@ public enum SkinTempBackfill {
         dayStart: Int,
         wornToleranceSec: Int = 0
     ) -> NightResult {
-        // Rule 1: attribute sessions by END. Don't hand the funnel the whole 54 h window.
-        let matched = sessionsForDay(sessions, dayStart: dayStart)
+        // Rule 1: attribute sessions by wake-day context bounds and narrow to the winning main-night group.
+        let utcStart = AnalyticsEngine.dayStartUtcSeconds(candidate.day)
+        let offsetSec = utcStart > 0 ? (utcStart - dayStart) : 0
+        let matched = sessionsForDay(sessions, dayBounds: dayStart..<(dayStart + 86_400), offsetSec: offsetSec)
         if matched.isEmpty {
             return NightResult(day: candidate.day, skinTempC: nil,
                                declineReason: "no sleep session ends on this day")
@@ -150,7 +170,7 @@ public enum SkinTempBackfill {
     /// `pageSize` caps the per-pass cost (one sleep-window sample read per night). The issue's open
     /// question on cost is answered by keeping this modest (default 50) and letting the caller decide
     /// how many pages to run.
-    public static func page(_ candidates: [NightCandidate], page: Int, pageSize: Int = 50) -> [NightCandidate] {
+    package static func page(_ candidates: [NightCandidate], page: Int, pageSize: Int = 50) -> [NightCandidate] {
         let start = page * pageSize
         guard start < candidates.count else { return [] }
         let end = min(start + pageSize, candidates.count)

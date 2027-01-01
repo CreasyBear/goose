@@ -15,18 +15,12 @@
 >   [`swift-core/build-swift-core.sh`](swift-core/build-swift-core.sh), which needs a swift.org toolchain
 >   6.4.1, the matching Swift SDK for Android (installed with `swift sdk install`) and NDK r30
 >   (`ANDROID_NDK_HOME`, or `$ANDROID_HOME/ndk/30.0.16248370`); it builds arm64 only.
->   [`.github/workflows/android.yml`](../.github/workflows/android.yml) shows the full setup.
 >   `-Pnoop.swiftCore=false` builds without the core, for a machine lacking the toolchain.
 > - **Three Gradle modules** (2026-11-26): `:app` plus two pure-JVM Kotlin modules it depends on,
 >   `:protocol-oura` (`com.noop.oura`) and `:biohack-core` (`com.noop.biohack` engines). Neither has Android,
 >   AndroidX, Compose, SQLite or org.json on its classpath, and what `:app` does not call is `internal`.
 >   Their tests run with `./gradlew :protocol-oura:test :biohack-core:test`, no Android SDK involved.
 > - The app is in **testing**: applicationId `io.github.dx23876.noop`, Android 8.0+.
->
-> Current state: [`docs/fork/android/STATUS.md`](../docs/fork/android/STATUS.md) · plan:
-> [`docs/fork/android/CORE-ONLY-PLAN.md`](../docs/fork/android/CORE-ONLY-PLAN.md) · testers:
-> [`docs/fork/android/TESTING.md`](../docs/fork/android/TESTING.md) · fork rules:
-> [`docs/fork/AGENT_RULES.md`](../docs/fork/AGENT_RULES.md).
 
 An **offline WHOOP companion** for Android. NOOP connects directly to a WHOOP 4.0
 (and WHOOP 5.0) strap over Bluetooth Low Energy, reads heart rate, R-R intervals,
@@ -38,7 +32,7 @@ the user owns.
 This is an independent Kotlin / Jetpack Compose reimplementation of the macOS/iOS
 reference app (`Strand/`, Swift). The protocol, framing, and BLE handshake are
 translated from that hardware-verified implementation, not invented here, and kept in
-byte-for-byte parity with it (see the repo root [`AGENTS.md`](../AGENTS.md)).
+byte-for-byte parity with it.
 
 ---
 

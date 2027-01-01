@@ -17,8 +17,9 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import com.noop.data.HrRow
-import com.noop.data.StreamBatch
+import com.noop.core.StrapReading
+import com.noop.core.StrapReadings
+import com.noop.protocol.StandardHrContact
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,15 +56,20 @@ class HuamiHrSource(
     context: Context,
     /** Datastore device id every sample is stamped with (the active Huami device's registry id). */
     private val deviceId: String,
-    /** Push live HR (bpm) into whatever the UI observes. Called on the main looper. */
-    private val liveSink: (hr: Int) -> Unit,
-    /** Persist a batch under [deviceId] — wired to `repository.insert`. */
-    private val persist: (StreamBatch, String) -> Unit = { _, _ -> },
+    /** Push live HR (bpm) into whatever the UI observes, with what the band said about skin contact, if it can say
+     *  anything. Called on the main looper. */
+    private val liveSink: (hr: Int, contact: StandardHrContact?) -> Unit,
+    /** Takes over a batch of readings of [deviceId] and keeps it until the core has stored it. */
+    private val persist: (StrapReadings) -> Unit = {},
     /** Diagnostic sink for the connect lifecycle — the SAME exportable strap log (issue #421). Every line
      *  is prefixed "Huami: " so it's distinguishable in the shared log. Default no-op keeps tests silent. */
     private val log: (String) -> Unit = {},
     /** Fired with the band's battery percent (0–100) when read off 0x2A19. */
     private val onBattery: (Int) -> Unit = {},
+    /** Writes each reading down as it comes. The buffer here is in memory. */
+    private val keep: (StrapReadings) -> Unit = {},
+    /** The link ended without [stop]. */
+    private val onLinkEnded: () -> Unit = {},
 ) : LiveHrSource {
 
     /** A Huami-family device seen during a scan (UI affordance). */
@@ -122,9 +128,12 @@ class HuamiHrSource(
 
     // MARK: - Sample buffer
 
-    private data class Sample(val hr: Int, val ts: Long, val recvMs: Long)
     private val bufferLock = Any()
-    private val buffer = ArrayList<Sample>()
+    private val buffer = ArrayList<StrapReading>()
+    /** What the band said last about skin contact on this connection. Only its standard service can say it. */
+    private var contactNow: StandardHrContact? = null
+    /** No reading has come on this connection yet, or the buffer begins with its first. */
+    private var opensConnection = true
     private var lastFlushMs = System.currentTimeMillis()
     private val flushCount = 30
     private val flushIntervalMs = 30_000L
@@ -213,39 +222,43 @@ class HuamiHrSource(
         }
         loggedFirstHr = false
         _batteryPct.value = null
-        flush()
+        flush(linkEnded = true)
     }
 
     // MARK: - Buffer / persistence
 
-    private fun enqueue(hr: Int, recvMs: Long) {
+    /** Keeps the reading as it came; the core makes the rows ([com.noop.core.CoreLiveStore]). */
+    private fun enqueue(reading: StrapReading) {
         val shouldFlush = synchronized(bufferLock) {
-            buffer.add(Sample(hr, recvMs / 1000L, recvMs))
-            buffer.size >= flushCount || recvMs - lastFlushMs >= flushIntervalMs
+            val changed = reading.contact != contactNow
+            contactNow = reading.contact
+            val opens = opensConnection && buffer.isEmpty()
+            keep(StrapReadings(deviceId, family = null, connected = opens, readings = listOf(reading)))
+            buffer.add(reading)
+            changed || buffer.size >= flushCount || reading.recvMs - lastFlushMs >= flushIntervalMs
         }
         if (shouldFlush) flush()
     }
 
-    private fun flush() {
-        val snapshot = synchronized(bufferLock) {
+    private fun flush(linkEnded: Boolean = false) {
+        val batch = synchronized(bufferLock) {
             lastFlushMs = System.currentTimeMillis()
+            val opens = opensConnection
+            if (buffer.isNotEmpty()) opensConnection = false
+            if (linkEnded) { contactNow = null; opensConnection = true }
             if (buffer.isEmpty()) return
-            val s = ArrayList(buffer); buffer.clear(); s
+            StrapReadings(deviceId, family = null, connected = opens, readings = buffer).also { buffer.clear() }
         }
-        // HR-only (no R-R on the Huami custom char). Same range gate the standard path uses.
-        val hrRows = ArrayList<HrRow>()
-        for (s in snapshot) if (s.hr in 30..220) hrRows.add(HrRow(s.ts, s.hr, recvMs = s.recvMs))
-        if (hrRows.isNotEmpty()) persist(StreamBatch(hr = hrRows, rr = emptyList()), deviceId)
+        persist(batch)
     }
 
-    private fun ingest(hr: Int, recvMs: Long) {
-        if (hr !in 30..220) return   // out of range → dropped, never shown / persisted
+    private fun ingest(reading: StrapReading) {
         if (!loggedFirstHr) {
             loggedFirstHr = true
-            log("Huami: receiving data — first sample $hr bpm")
+            log("Huami: receiving data — first sample ${reading.bpm} bpm")
         }
-        handler.post { guarded("live-sink") { liveSink(hr) } }
-        enqueue(hr, recvMs)
+        if (reading.bpm in 30..220) handler.post { guarded("live-sink") { liveSink(reading.bpm, reading.contact) } }
+        enqueue(reading)
     }
 
     // MARK: - Scan callback
@@ -295,9 +308,11 @@ class HuamiHrSource(
             }
             BluetoothProfile.STATE_DISCONNECTED -> {
                 log("Huami: disconnected (status=$status)")
+                // After the readings that are still on their way to the page.
+                handler.post { if (gatt == null) onLinkEnded() }
                 loggedFirstHr = false
                 _batteryPct.value = null
-                flush()
+                flush(linkEnded = true)
                 gatt = null
                 runCatching { g.close() }
                 if (status == GATT_ERROR_133) {
@@ -339,12 +354,6 @@ class HuamiHrSource(
                 }
                 else -> announceNeedsPairing()  // neither HR service → needs the Huami auth pairing
             }
-            // Battery (0x2A19): read once if present.
-            val batt = g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_CHAR)
-            if (batt != null) {
-                log("Huami: 0x180F battery service found — reading level")
-                runCatching { g.readCharacteristic(batt) }
-            }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -355,6 +364,14 @@ class HuamiHrSource(
                 // The band refused the subscription — almost always the Huami auth gate. Be honest.
                 log("Huami: WARNING CCCD write FAILED (status=$status) — band may need pairing we can't do")
                 announceNeedsPairing()
+            }
+            // Battery (0x2A19): read once if present, and only now. Android refuses a read while the write above is open.
+            g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_CHAR)?.let { batt ->
+                log("Huami: 0x180F battery service found — reading level")
+                val asked = runCatching { g.readCharacteristic(batt) }
+                if (asked.getOrDefault(false) != true) {
+                    log("Huami: the battery could not be read (${asked.exceptionOrNull()?.javaClass?.simpleName ?: "the phone refused"})")
+                }
             }
         }
 
@@ -418,12 +435,14 @@ class HuamiHrSource(
 
     private fun handleHr(uuid: UUID, data: ByteArray) = guarded("hr-parse") {
         val recvMs = System.currentTimeMillis()
-        val hr = when (uuid) {
-            STD_HEART_RATE_CHAR -> StandardHeartRate.parse(data)?.hr   // standard 0x2A37 layout
-            HUAMI_HEART_RATE_CHAR -> HuamiHeartRate.parse(data)        // Huami custom layout
+        val reading = when (uuid) {
+            // standard 0x2A37 layout
+            STD_HEART_RATE_CHAR -> StandardHeartRate.parse(data)?.let { StrapReading(recvMs, it.hr, it.rr, it.contact) }
+            // Huami custom layout: a number and nothing else
+            HUAMI_HEART_RATE_CHAR -> HuamiHeartRate.parse(data)?.let { StrapReading(recvMs, it, emptyList(), contact = null) }
             else -> return@guarded
         } ?: return@guarded                                            // no usable reading → "—", never faked
-        ingest(hr, recvMs)
+        ingest(reading)
     }
 
     private fun announceNeedsPairing() {

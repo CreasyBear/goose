@@ -177,7 +177,7 @@ final class SleepStageTotalsTests: XCTestCase {
     }
 
     func testMainNightEmptyAndTieAreDeterministic() {
-        XCTAssertNil(SleepStageTotals.mainNightIndex([], offsetSec: 0))
+        XCTAssertNil(SleepStageTotals.mainNightIndex([] as [SleepStageTotals.NightBlock], offsetSec: 0))
         // Two SCORE-TIED blocks (equal duration AND equal circular distance to the cold-start anchor,
         // mirrored either side of 03:30) → the EARLIER onset breaks the tie (stable across platforms).
         let early = ts525("2026-06-15T00:30")  // 4h → mid 02:30, 1h before the 03:30 anchor
@@ -350,6 +350,34 @@ final class SleepStageTotalsTests: XCTestCase {
         let awakeMin = r.sleep.totalSleepMin / r.sleep.efficiency - r.sleep.totalSleepMin
         XCTAssertEqual(awakeMin, 20, accuracy: 0.01, "the 20-min out-of-bed gap reads as ~20 min awake (#777)")
         XCTAssertEqual(r.sleep.efficiency, 400.0 / 420.0, accuracy: 0.0001, "efficiency reflects the gap")
+    }
+
+    /// Between two parts of a night the strap read nothing for 40 of the 50 minutes. Those are not known, so only ten are awake; and
+    /// the night is chosen by its hours, also when little of it was read.
+    func testTheUnreadPartOfAGapIsNotAwake() throws {
+        let a = ts525("2026-06-14T23:00"), aEnd = a + 3 * 3600, b = aEnd + 50 * 60, bEnd = b + 3 * 3600
+        let light = #"{"awake":0,"light":180,"deep":0,"rem":0}"#
+        func night(_ unread: [Range<Int>]) throws -> SleepStageTotals.DailySleep {
+            try XCTUnwrap(SleepStageTotals.dailyAggregateHonoringEdits(
+                detected: [(startTs: a, stagesJSON: light), (startTs: b, stagesJSON: light)], edited: [a: light],
+                onsetByStart: [a: a, b: b], endByStart: [a: aEnd, b: bEnd], unread: unread)).sleep
+        }
+        XCTAssertEqual(try night([]).efficiency, 360.0 / 410, accuracy: 1e-9)
+        XCTAssertEqual(try night([(aEnd + 300)..<(aEnd + 45 * 60)]).efficiency, 360.0 / 370, accuracy: 1e-9)
+        // An eight-hour night of which the strap read two, and three well read hours by day: the night stays the night.
+        let day = ts525("2026-06-15T13:00")
+        let thin = #"{"awake":0,"light":120,"deep":0,"rem":0,"unscored":360}"#
+        let chosen = try XCTUnwrap(SleepStageTotals.dailyAggregateHonoringEdits(
+            detected: [(startTs: a, stagesJSON: thin), (startTs: day, stagesJSON: light)], edited: [a: thin],
+            onsetByStart: [a: a, day: day], endByStart: [a: a + 8 * 3600, day: day + 3 * 3600]))
+        XCTAssertEqual(chosen.sleep.totalSleepMin, 120, accuracy: 1e-9)
+    }
+
+    /// Android stores the stages of an import as minutes in a list. A block of them is as long as any other.
+    func testStageMinutesInAListCount() throws {
+        let m = try XCTUnwrap(SleepStageTotals.minutes(
+            fromStagesJSON: #"[{"stage":"light","min":200},{"stage":"deep","min":60},{"stage":"wake","min":20}]"#))
+        XCTAssertEqual([m.light, m.deep, m.awake], [200, 60, 20])
     }
 
     /// The seam definition and the standalone aggregate agree to the minute (no double-count): feeding the
@@ -747,16 +775,16 @@ final class SleepStageTotalsTests: XCTestCase {
         let napStart = ts525("2026-06-15T15:00")         // far from the band center (bonus 0)
         let mainStages = #"{"awake":0,"light":150,"deep":80,"rem":70}"#   // 300 asleep
         let napStages  = #"{"awake":0,"light":170,"deep":90,"rem":80}"#   // 340 asleep (longer)
-        let blocksByStages = [(startTs: detectedStart, stagesJSON: mainStages),
-                              (startTs: napStart,      stagesJSON: napStages)]
+        // The choice is made on the hours of the blocks, by the one owner. The copy that scored their stages is gone.
+        func pick(mainFrom onset: Int) -> Int? {
+            SleepStageTotals.mainNightIndex([.init(start: onset, end: onset + 300 * 60),
+                                             .init(start: napStart, end: napStart + 340 * 60)], offsetSec: 0)
+        }
         // Effective-onset map (correct, finding-C fix): main scored at 22:30 → bonus lifts it over the nap.
         let onEffective: [Int: Int] = [detectedStart: effectiveStart, napStart: napStart]
-        let idxEff = SleepStageTotals.mainNightIndexByStages(blocksByStages, onsetByStart: onEffective, offsetSec: 0)
-        XCTAssertEqual(idxEff, 0, "effective (edited) overnight onset earns the bonus, so the main block wins")
+        XCTAssertEqual(pick(mainFrom: effectiveStart), 0, "effective (edited) overnight onset earns the bonus, so the main block wins")
         // Wrong (detected-onset) map: main is daytime → 0 bonus → the longer nap (340) wins instead.
-        let onDetected: [Int: Int] = [detectedStart: detectedStart, napStart: napStart]
-        let idxDet = SleepStageTotals.mainNightIndexByStages(blocksByStages, onsetByStart: onDetected, offsetSec: 0)
-        XCTAssertEqual(idxDet, 1, "detected onset misses the bonus → the longer nap mis-wins (the finding-C bug)")
+        XCTAssertEqual(pick(mainFrom: detectedStart), 1, "detected onset misses the bonus → the longer nap mis-wins (the finding-C bug)")
         // End-to-end through the seam: with the effective onset the day total is the MAIN block's 300.
         let rEff = try XCTUnwrap(SleepStageTotals.dailyAggregateHonoringEdits(
             detected: [(startTs: detectedStart, stagesJSON: mainStages),
@@ -1000,68 +1028,6 @@ final class SleepStageTotalsTests: XCTestCase {
         XCTAssertEqual(sel.index, 1, "equal duration → the habitual-aligned afternoon block wins on bonus")
         XCTAssertEqual(sel.reason, .alignedToUsual,
                        "duration-only (earlier onset) would have picked the night; alignment flipped it")
-    }
-
-    // MARK: - Selection reason via the STAGES seam (decoded asleep minutes drive {DUR}) (spec 2026-06-20)
-
-    /// The stages-path selection: index matches `mainNightIndexByStages`, the reason is decided on DECODED
-    /// asleep minutes, and `asleepSeconds` is the chosen block's decoded asleep span (not clock span).
-    func testSelectionByStagesReasonAndDecodedDuration() throws {
-        let nightStart = ts525("2026-06-14T23:00")
-        let napStart   = ts525("2026-06-15T14:00")
-        let nightStages = #"{"awake":24,"light":214,"deep":82,"rem":96}"#   // 392 min asleep (longest)
-        let napStages   = #"{"awake":2,"light":30,"deep":10,"rem":8}"#      // 48 min asleep
-        let blocks = [(startTs: napStart,   stagesJSON: napStages),
-                      (startTs: nightStart, stagesJSON: nightStages)]
-        let onset = [napStart: napStart, nightStart: nightStart]
-        let idx = SleepStageTotals.mainNightIndexByStages(blocks, onsetByStart: onset, offsetSec: 0)
-        let sel = try XCTUnwrap(SleepStageTotals.mainNightSelectionByStages(
-            blocks, onsetByStart: onset, offsetSec: 0))                     // nil habitual → cold-start
-        XCTAssertEqual(sel.index, idx, "stages selection index matches mainNightIndexByStages")
-        XCTAssertEqual(sel.index, 1, "the 392-min overnight block is the main night")
-        XCTAssertEqual(sel.reason, .longest, "cold-start → plain longest")
-        XCTAssertEqual(sel.asleepSeconds, 392 * 60, "{DUR} is the DECODED asleep span, not clock span")
-        XCTAssertEqual(sel.asleepMinutes, 392, accuracy: 0.001)
-    }
-
-    /// Stages seam, ALIGNED-TO-USUAL: a learned afternoon habitual flips the pick to the shorter, on-timing
-    /// afternoon block, and the reason reflects that the bonus (not duration) decided it.
-    func testSelectionByStagesReasonAlignedToUsual() throws {
-        let habitual = sod("14:00")
-        let nightStart = ts525("2026-06-14T23:00")  // 4h overnight, mid 01:00 → 240 asleep
-        let dayStart   = ts525("2026-06-15T13:00")  // afternoon, mid 15:00 (1h from habitual) → 240 asleep, +bonus
-        let nightStages = #"{"awake":0,"light":300,"deep":80,"rem":40}"#   // 420 asleep (LONGEST)
-        let dayStages   = #"{"awake":0,"light":120,"deep":60,"rem":60}"#   // 240 asleep, but aligned → +90
-        let blocks = [(startTs: nightStart, stagesJSON: nightStages),
-                      (startTs: dayStart,   stagesJSON: dayStages)]
-        let onset = [nightStart: nightStart, dayStart: dayStart]
-        // night: 420 + bonus(mid 01:00 vs 14:00 → 0) = 420; day: 240 + bonus(~14:30 vs 14:00 → 90) = 330.
-        // Here the LONGER night still wins (420 > 330) → reason longest. Verify, then shorten the night so
-        // alignment flips it.
-        let selA = try XCTUnwrap(SleepStageTotals.mainNightSelectionByStages(
-            blocks, onsetByStart: onset, offsetSec: 0, habitualMidsleepSec: habitual))
-        XCTAssertEqual(selA.index, 0)
-        XCTAssertEqual(selA.reason, .longest, "longest night wins on duration; habitual far from it → no bonus")
-
-        // Now make the night SHORTER than the aligned afternoon's score so alignment flips the pick.
-        let shortNight = #"{"awake":0,"light":120,"deep":60,"rem":60}"#    // 240 asleep, mid 01:00, bonus 0
-        let blocks2 = [(startTs: nightStart, stagesJSON: shortNight),       // 240
-                       (startTs: dayStart,   stagesJSON: dayStages)]        // 240 + 90 = 330 wins
-        let sel2 = try XCTUnwrap(SleepStageTotals.mainNightSelectionByStages(
-            blocks2, onsetByStart: onset, offsetSec: 0, habitualMidsleepSec: habitual))
-        XCTAssertEqual(sel2.index, 1, "equal asleep → the aligned afternoon block wins on bonus")
-        XCTAssertEqual(sel2.reason, .alignedToUsual, "alignment, not duration, decided the flipped pick")
-        XCTAssertEqual(sel2.asleepSeconds, 240 * 60, "decoded asleep of the chosen afternoon block")
-    }
-
-    /// Stages seam, ONLY-BLOCK: a single decoded block → onlyBlock with its decoded asleep span.
-    func testSelectionByStagesReasonOnlyBlock() throws {
-        let nap = ts525("2026-06-15T13:00")
-        let sel = try XCTUnwrap(SleepStageTotals.mainNightSelectionByStages(
-            [(startTs: nap, stagesJSON: #"{"awake":2,"light":24,"deep":8,"rem":6}"#)],
-            onsetByStart: [nap: nap], offsetSec: 0))
-        XCTAssertEqual(sel.reason, .onlyBlock)
-        XCTAssertEqual(sel.asleepSeconds, 38 * 60, "decoded asleep = 24+8+6 = 38 min")
     }
 
     // MARK: - #561 biphasic gap-bridge (mainNightGroupIndices)

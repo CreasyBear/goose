@@ -1,16 +1,10 @@
 package com.noop.ingest
 
-import android.content.Context
-import android.net.Uri
 import com.noop.analytics.LabMarkerCategory
 import com.noop.analytics.MarkerCatalog
-import com.noop.core.DayKey
-import com.noop.data.ImportSummary
-import com.noop.data.LabMarkerRow
-import com.noop.data.WhoopRepository
 import java.text.Normalizer
+import java.time.OffsetDateTime
 import java.util.Locale
-import java.util.UUID
 
 /**
  * Lab Book markers CSV import (source "lab-csv") — Kotlin twin of
@@ -47,11 +41,6 @@ object LabMarkerCsvImport {
      *  hostile file without ever touching a real one. */
     const val MAX_ROWS = 50_000
 
-    /** The strap device id Lab Book rows live under (matches LabBookScreen). */
-    private const val LAB_STRAP_DEVICE_ID = "my-whoop"
-
-    private const val SOURCE_LABEL = "Lab Book CSV"
-
     /** One parsed reading: a numeric value for a marker on a literal yyyy-MM-dd day. */
     data class LabMarkerCsvRow(
         val markerKey: String,
@@ -66,6 +55,13 @@ object LabMarkerCsvImport {
          *  status column, source-attributed). null for the generic (date,marker,value,unit)
          *  importer, which never annotates. Maps to LabMarker.note. */
         val note: String? = null,
+        val drawTime: Long? = null,
+        val labName: String = "",
+        val qualifier: String = "",
+        /** Original label for the vault's curated names and custom display text. */
+        val vaultName: String? = null,
+        /** Keep a second unit claim until the importer can compare both labels. */
+        val packedUnit: String = "",
     )
 
     /** Result of parsing a markers CSV. Mirrors the Swift LabMarkerCsvResult. */
@@ -86,111 +82,23 @@ object LabMarkerCsvImport {
          *  Available"). Counted SEPARATELY from [skippedRows] so a clean import of a normal
          *  export doesn't look broken. Always 0 for the generic importer. */
         val notMeasured: Int = 0,
+        /** Accepted readings before the one-row-per-day compatibility projection. */
+        val acceptedRows: List<LabMarkerCsvRow> = rows,
     ) {
         val importedReadings: Int get() = rows.size
         val distinctMarkers: Int get() = rows.map { it.markerKey }.toHashSet().size
     }
 
-    /**
-     * Public entry point the Lab Book screen calls. Reads the SAF [uri] via the content
-     * resolver (byte-capped), parses, upserts the readings through [repo] under
-     * [deviceId] (the projection to metricSeries rides the existing upsert) and returns
-     * an [ImportSummary]. `takenAt` is local noon of the row's literal day so a
-     * re-import of the same file updates in place (natural key
-     * deviceId+markerKey+takenAt+source) instead of duplicating.
-     */
-    suspend fun importCsv(
-        context: Context,
-        uri: Uri,
-        repo: WhoopRepository,
-        deviceId: String = LAB_STRAP_DEVICE_ID,
-    ): ImportSummary {
-        val bytes: ByteArray = try {
-            context.contentResolver.openInputStream(uri)?.use { it.readCapped(MAX_BYTES) }
-                ?: throw IllegalStateException("Could not open input stream for $uri")
-        } catch (e: Exception) {
-            return ImportSummary.failure(SOURCE_LABEL, "Could not read CSV: ${e.message ?: "unknown error"}")
-        }
-
-        // Route a WHOOP biomarker export to its vendor parser (packed units, US 2-digit dates, a Status
-        // column carried into note); any other file takes the generic (date,marker,value,unit) path.
-        // Detection is on the header signature, so a normal markers CSV is never treated as a WHOOP export.
-        val result: LabMarkerCsvResult
-        val sourceId: String
-        if (bytes.size > MAX_BYTES) {
-            result = LabMarkerCsvResult(
-                rows = emptyList(), skippedRows = 0, customMarkerKeys = emptyList(),
-                earliestDay = null, latestDay = null, truncated = false, fileTooLarge = true,
-            )
-            sourceId = SOURCE_ID
-        } else {
-            val table = CsvTable.fromData(bytes)
-            if (WhoopBiomarkerExportParser.matches(table)) {
-                result = WhoopBiomarkerExportParser.parse(table, MAX_ROWS)
-                sourceId = WhoopBiomarkerExportParser.SOURCE_ID
-            } else {
-                result = parse(table, MAX_ROWS)
-                sourceId = SOURCE_ID
-            }
-        }
-        if (result.fileTooLarge) {
-            return ImportSummary.failure(SOURCE_LABEL, "That file is too large for a markers CSV import.")
-        }
-        if (result.rows.isEmpty()) {
-            return ImportSummary.failure(
-                SOURCE_LABEL,
-                "No usable rows found. Check the file has date, marker and value columns.",
-            )
-        }
-
-        val markerRows = result.rows.map { r ->
-            val epoch = labNoonEpoch(r.day)
-            LabMarkerRow(
-                id = "${r.markerKey}-$epoch-${UUID.randomUUID().toString().take(8)}",
-                deviceId = deviceId,
-                markerKey = r.markerKey,
-                category = r.category.raw,
-                day = r.day,
-                takenAt = epoch,
-                value = r.value,
-                valueText = null,
-                unit = r.unit,
-                source = sourceId,
-                note = r.note,
-                referenceText = null,
-            )
-        }
-        repo.upsertLabMarkers(markerRows)
-
-        return ImportSummary(
-            source = SOURCE_LABEL,
-            counts = linkedMapOf("labMarker" to markerRows.size),
-            firstDay = result.earliestDay,
-            lastDay = result.latestDay,
-            message = buildString {
-                append("Imported ${result.importedReadings} reading")
-                if (result.importedReadings != 1) append("s")
-                append(" across ${result.distinctMarkers} marker")
-                if (result.distinctMarkers != 1) append("s")
-                if (result.earliestDay != null && result.latestDay != null &&
-                    result.earliestDay != result.latestDay
-                ) {
-                    append(" (${result.earliestDay} → ${result.latestDay})")
-                }
-                append(".")
-                if (result.skippedRows > 0) {
-                    append(" ${result.skippedRows} row")
-                    if (result.skippedRows != 1) append("s")
-                    append(" skipped.")
-                }
-                // A vendor export's not-measured markers ("--" / "No Data Available") are absent by
-                // design, not malformed — report them apart so a clean import doesn't look broken.
-                if (result.notMeasured > 0) {
-                    append(" ${result.notMeasured} not measured.")
-                }
-            },
-        )
+    /** Only an explicit offset establishes a draw instant. A local clock time alone is ambiguous. */
+    internal fun drawTime(raw: String): Long? {
+        if (raw.length <= 10) return null
+        val iso = if (raw[10] == ' ') raw.replaceFirst(' ', 'T') else raw
+        return runCatching { OffsetDateTime.parse(iso).toEpochSecond() }.getOrNull()
     }
+
+    /** Legacy day projection for display only. Imports must compare all [LabMarkerCsvResult.acceptedRows]. */
+    internal fun projectDays(accepted: List<LabMarkerCsvRow>) =
+        accepted.associateBy { it.markerKey to it.day }.values.sortedWith(compareBy({ it.day }, { it.markerKey }))
 
     // MARK: - Pure parsing (JVM unit-testable)
 
@@ -208,8 +116,9 @@ object LabMarkerCsvImport {
     /** Parse CSV text. */
     fun parse(text: String): LabMarkerCsvResult = parse(CsvTable.fromText(text), MAX_ROWS)
 
-    /** Core parse; the row cap is injectable for tests. Mirrors Swift parseTable. */
-    internal fun parse(table: CsvTable, maxRows: Int): LabMarkerCsvResult {
+    /** Unified imports also accept the vault's headers and qualified bounds in this same pass.
+     * Semicolon and tab exports keep their historical Lab Book source ID. */
+    internal fun parse(table: CsvTable, maxRows: Int, importDelimiter: Char? = null): LabMarkerCsvResult {
         val headers = table.normalizedHeaders
 
         val dateCol = resolve(
@@ -237,14 +146,14 @@ object LabMarkerCsvImport {
         )
         val unitCol = resolve(headers, exact = listOf("unit", "units", "uom"), contains = listOf("unit"))
 
-        val byCell = LinkedHashMap<String, LabMarkerCsvRow>()   // (markerKey  day) → last row wins
+        val vaultHeaders = importDelimiter == ',' &&
+            dateCol in setOf("date", "drawn_date", "drawndate", "collection_date", "collectiondate", "panel_date", "paneldate") &&
+            markerCol in setOf("marker", "biomarker", "name", "test", "analyte") &&
+            valueCol in setOf("value", "result", "numeric_value", "numericvalue")
+        val accepted = mutableListOf<LabMarkerCsvRow>()
         var skipped = 0
         var truncated = false
         val customKeys = sortedSetOf<String>()
-
-        fun store(row: LabMarkerCsvRow) {
-            byCell[row.markerKey + "\u0001" + row.day] = row
-        }
 
         for ((index, row) in table.rows.withIndex()) {
             if (index >= maxRows) {
@@ -263,6 +172,8 @@ object LabMarkerCsvImport {
 
             val rawValue = row.cell(valueCol) ?: ""
             val rawUnit = unitCol?.let { row.cell(it) }
+            val instant = rawDay?.let(::drawTime)
+            val lab = if (importDelimiter != null) row.cell("lab", "lab_name", "labname", "panel", "provider").orEmpty() else ""
 
             // Blood pressure: a combined "120/80" cell (under any bp-family name) becomes
             // the systolic/diastolic PAIR — a one-row-one-marker mapping would silently
@@ -271,17 +182,13 @@ object LabMarkerCsvImport {
             val pair = if (resolved.isBloodPressureFamily) bloodPressurePair(rawValue) else null
             if (pair != null) {
                 val unit = rawUnit ?: "mmHg"
-                store(
-                    LabMarkerCsvRow(
-                        BP_SYSTOLIC_KEY, LabMarkerCategory.BLOOD_PRESSURE, day,
-                        pair.first, unit, isCustomMarker = false,
-                    ),
+                accepted += LabMarkerCsvRow(
+                    BP_SYSTOLIC_KEY, LabMarkerCategory.BLOOD_PRESSURE, day,
+                    pair.first, unit, isCustomMarker = false, drawTime = instant, labName = lab,
                 )
-                store(
-                    LabMarkerCsvRow(
-                        BP_DIASTOLIC_KEY, LabMarkerCategory.BLOOD_PRESSURE, day,
-                        pair.second, unit, isCustomMarker = false,
-                    ),
+                accepted += LabMarkerCsvRow(
+                    BP_DIASTOLIC_KEY, LabMarkerCategory.BLOOD_PRESSURE, day,
+                    pair.second, unit, isCustomMarker = false, drawTime = instant, labName = lab,
                 )
                 continue
             }
@@ -289,26 +196,28 @@ object LabMarkerCsvImport {
             // The combined-BP name with a non-pair value has no single marker to land on.
             val key = resolved.key
             if (key == null) { skipped += 1; continue }
-            val value = parseValue(rawValue)
-            if (value == null) { skipped += 1; continue }
-
+            val qualifier = if (importDelimiter != null) qualifiers.firstOrNull { rawValue.startsWith(it) }.orEmpty() else ""
+            val split = splitValueUnit(rawValue.removePrefix(qualifier))
+            if (split == null) { skipped += 1; continue }
+            val (value, packedUnit) = split
             val def = MarkerCatalog.definition(key)
-            val category: LabMarkerCategory
-            val unit: String
-            if (def != null) {
-                category = def.category
-                // Unit VERBATIM when the file has one; the catalog's canonical unit is
-                // only a label fallback, never a conversion.
-                unit = rawUnit ?: def.canonicalUnit
-            } else {
-                category = LabMarkerCategory.OTHER
-                unit = rawUnit ?: ""
-                customKeys.add(key)
+            if (def == null) customKeys.add(key)
+            // Day-only Lab Book rows retain their catalog fallback. The vault keeps blank units.
+            val vault = vaultHeaders && rawDay?.startsWith(day) == true && packedUnit.isEmpty()
+            val unit = rawUnit ?: when {
+                vault -> ""
+                importDelimiter != null && packedUnit.isNotEmpty() -> packedUnit
+                else -> def?.canonicalUnit.orEmpty()
             }
-            store(LabMarkerCsvRow(key, category, day, value, unit, isCustomMarker = def == null))
+            accepted += LabMarkerCsvRow(
+                key, def?.category ?: LabMarkerCategory.OTHER, day, value, unit, isCustomMarker = def == null,
+                drawTime = instant, labName = lab, qualifier = qualifier,
+                vaultName = if (vault) Normalizer.normalize(rawName, Normalizer.Form.NFC) else null,
+                packedUnit = if (rawUnit == null) "" else packedUnit,
+            )
         }
 
-        val rows = byCell.values.sortedWith(compareBy({ it.day }, { it.markerKey }))
+        val rows = projectDays(accepted)
         val days = rows.map { it.day }
         return LabMarkerCsvResult(
             rows = rows,
@@ -318,6 +227,7 @@ object LabMarkerCsvImport {
             latestDay = days.maxOrNull(),
             truncated = truncated,
             fileTooLarge = false,
+            acceptedRows = accepted,
         )
     }
 
@@ -482,6 +392,7 @@ object LabMarkerCsvImport {
 
     // MARK: - Value parsing (decimal commas welcome, nothing guessed)
 
+    private val qualifiers = listOf("<=", ">=", "<", ">", "≤", "≥")
     private val DECIMAL_COMMA = Regex("^[+-]?[0-9]+,[0-9]+$")
     private val THOUSANDS = Regex("^[+-]?[0-9]{1,3}(,[0-9]{3})+(\\.[0-9]+)?$")
 
@@ -492,17 +403,17 @@ object LabMarkerCsvImport {
      * slash pair outside the BP path — is null, so the row is SKIPPED and counted,
      * never guessed. Byte-identical to the Swift grammar.
      */
-    internal fun parseValue(raw: String): Double? {
+    internal fun parseValue(raw: String): Double? = splitValueUnit(raw)?.first
+
+    internal fun splitValueUnit(raw: String): Pair<Double, String>? {
         val t = raw.trim()
         if (t.isEmpty()) return null
-        numberToken(t)?.let { return it }
-
-        // "5.2 mmol/L" / "62 ms": a leading number token, then whitespace + unit text.
-        // A "/" IMMEDIATELY after the number (a 120/80 pair, a date) is never a unit.
+        numberToken(t)?.let { return it to "" }
         var i = 0
         while (i < t.length && t[i] in "0123456789+-.,") i += 1
         if (i == 0 || i >= t.length || t[i] != ' ') return null
-        return numberToken(t.substring(0, i))
+        val value = numberToken(t.substring(0, i)) ?: return null
+        return value to t.substring(i + 1).trim()
     }
 
     /** A finite-only Double parse: NaN / +Inf / -Inf (from "NaN"/"Infinity"/"1e999") are REJECTED so a
@@ -553,8 +464,8 @@ object LabMarkerCsvImport {
         val sysText = parts[0].trim()
         val diaText = parts[1].trim()
         if (!BP_HALF.matches(sysText) || !BP_HALF.matches(diaText)) return null
-        val sys = sysText.replace(",", ".").toDoubleOrNull() ?: return null
-        val dia = diaText.replace(",", ".").toDoubleOrNull() ?: return null
+        val sys = finiteDouble(sysText.replace(",", ".")) ?: return null
+        val dia = finiteDouble(diaText.replace(",", ".")) ?: return null
         return sys to dia
     }
 
@@ -606,17 +517,4 @@ object LabMarkerCsvImport {
         else -> 0
     }
 
-    // MARK: - takenAt derivation (wrapper only, not part of the pure parse)
-
-    /** Epoch seconds of UTC noon on a "yyyy-MM-dd" day — a deterministic, LOCATION-INDEPENDENT takenAt
-     *  for imported rows, so re-importing the same file (even after travelling to another zone) upserts
-     *  in place instead of minting a duplicate. Pinned to UTC on BOTH platforms so the natural key
-     *  (deviceId, markerKey, takenAt, source) never shifts with the device zone. History dates render
-     *  from the stored `day` string, not this takenAt. */
-    private fun labNoonEpoch(day: String): Long {
-        val base = DayKey.parseUtcEpochMsOrNull(day) ?: 0L
-        return base / 1000L + 12L * 3600L
-    }
 }
-
-// MARK: - Stream helper (file-private; the other importers' twins are not visible here)

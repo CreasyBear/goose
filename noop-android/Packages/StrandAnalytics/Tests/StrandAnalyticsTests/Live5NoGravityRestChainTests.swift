@@ -55,44 +55,22 @@ final class Live5NoGravityRestChainTests: XCTestCase {
 
     // MARK: - Stage 1: no gravity ⇒ no sleep session (the direct BLE-live-5.0 shape)
 
-    /// V1, stated EXPLICITLY rather than taken from the default: 8 h of continuous sleep-plausible HR
-    /// with zero gravity yields nothing, because V1's spine is motion stillness and there is none.
+    /// 8 h of continuous sleep-plausible HR with zero gravity yields nothing on either method, because the spine of the detector is
+    /// motion stillness and there is none.
     ///
-    /// `SleepStagerTests.testDetectSleepEmptyGravity` already asserts the empty-gravity case once, on the
-    /// default stager. The pair here is not that assertion again: it is the statement that the answer is
-    /// the SAME on both stagers, which is the fact the chain turns on and the one whose absence let this
-    /// file spend two years implying V2 might rescue the night. The original spelling relied on
-    /// `useSleepStagerV2`'s default, so it silently stopped describing shipped behaviour when that
-    /// default moved — which is how the implication survived.
-    func testV1WithNoGravityDetectsNoSleep() {
-        let start = nightStart()
-        let dur = 8 * 60 * 60
-        let hr = hrStream(start: start, durationS: dur, bpm: 50)
-        let sessions = SleepStager.detectSleep(hr: hr, gravity: [], useSleepStagerV2: false)
-        XCTAssertTrue(sessions.isEmpty,
-                      "V1's spine is motion stillness: no gravity, no session")
-    }
-
-    /// V2 too. This is the correction to my first attempt at this test, which asserted that V2 WOULD
-    /// stage here and failed in CI — rightly.
-    ///
-    /// `detectSleep` has no HR-only rescue on either stager: V2's extra machinery is in how it stages a
-    /// run, not in finding one without motion. The rescue lives one layer up. `IntelligenceEngine` sees
+    /// `detectSleep` has no HR-only rescue. The rescue lives one layer up. `IntelligenceEngine` sees
     /// the empty result and, when there is no motion, no hypnogram and no stored night, falls back to
     /// `SleepStager.hrOnlySessions(day:hr:rr:resp:)` and feeds the result in as `providedSleep`
     /// (`IntelligenceEngine.swift`, gate line `no-motion-no-hypnogram`). That fallback is covered by
     /// `SleepStagerHrOnlySessionsTests` and `AnalyticsEngineHrOnlyDayTests`, so it is named here rather
     /// than duplicated.
-    ///
-    /// Pinning this keeps the two facts adjacent: detection genuinely yields nothing without motion, and
-    /// that is not the end of the story — which is exactly what the original version of this file got
-    /// wrong in the other direction, by treating the empty result as the final word on Rest.
-    func testV2WithNoGravityAlsoDetectsNoSleep() {
+    func testNoGravityDetectsNoSleepOnAnyMethod() {
         let start = nightStart()
         let hr = hrStream(start: start, durationS: 8 * 60 * 60, bpm: 50)
-        let sessions = SleepStager.detectSleep(hr: hr, gravity: [], useSleepStagerV2: true)
-        XCTAssertTrue(sessions.isEmpty,
-                      "detectSleep needs motion on either stager; the HR-only rescue is the engine's fallback")
+        for method in SleepStager.Method.allCases {
+            XCTAssertTrue(SleepStager.detectSleep(hr: hr, gravity: [], method: method).isEmpty,
+                          "\(method.rawValue): no gravity, no session; the HR-only rescue is the engine's fallback")
+        }
     }
 
     // MARK: - Stage 2: no sleep ⇒ no Rest composite ⇒ no sleep_performance point

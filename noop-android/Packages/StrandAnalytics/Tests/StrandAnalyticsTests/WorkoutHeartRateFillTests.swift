@@ -42,9 +42,10 @@ final class WorkoutHeartRateFillTests: XCTestCase {
 
     func testNothingWhenNeitherTraceCovers() {
         XCTAssertNil(resolve(band: band(minutes: 15), watch: watch(minutes: 15)))
-        // Ten minutes is the floor even when that is all of a short session.
-        XCTAssertNil(resolve(band: band(minutes: 9), watch: [], minutes: 9))
-        XCTAssertNotNil(resolve(band: band(minutes: 10), watch: [], minutes: 10))
+        // A short session with a full trace has its average, and no Effort, which needs ten minutes.
+        let short = resolve(band: band(minutes: 8), watch: [], minutes: 8)
+        XCTAssertEqual(short?.averageHR, 130)
+        XCTAssertNil(short?.strain)
     }
 
     /// Without the day's resting rate the averages still stand, but Effort is not scored against a default.
@@ -54,9 +55,11 @@ final class WorkoutHeartRateFillTests: XCTestCase {
         XCTAssertEqual(result.averageHR, 130)
     }
 
-    func testCoverageRuleIsTheCardioLoadsOne() {
-        XCTAssertEqual(WorkoutHeartRateFill.minimumCoveredMinutes, 10)
-        XCTAssertEqual(WorkoutHeartRateFill.minimumCoverage, 0.70)
+    func testCoverageIsSeventyPercentOfTheMinutes() {
+        XCTAssertFalse(WorkoutHeartRateFill.hasUsableCoverage(band(minutes: 20), start: start, end: start + 30 * 60))
+        XCTAssertTrue(WorkoutHeartRateFill.hasUsableCoverage(band(minutes: 21), start: start, end: start + 30 * 60))
+        XCTAssertEqual(MeasuredEnough.percent(covered: 209, possible: 300), 69, "never rounded up to enough")
+        XCTAssertEqual(MeasuredEnough.whyNoAverage(percent: 69), .tooLittleOfTheSession)
         let trace = WorkoutHeartRateFill.minuteTrace([(start: start, bpm: 100), (start: start + 60, bpm: .nan)])
         XCTAssertEqual(trace.map(\.ts), [start, start + 30])
     }

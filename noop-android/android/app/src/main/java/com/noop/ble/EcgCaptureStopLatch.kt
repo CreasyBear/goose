@@ -138,6 +138,45 @@ class EcgCaptureStopLatch(
     private val lock = backing.transactionLock
     private var nextStopAttemptId: Long = 0L
     private val pendingByDevice = LinkedHashMap<String, PendingVerification>()
+    private var sequenceLink: Int? = null
+    private val sequenceOwners = mutableMapOf<Int, LongArray>()
+
+    private fun sequenceSlots(linkGeneration: Int, opcode: Int): LongArray? {
+        val active = sequenceLink
+        if (active != null && linkGeneration < active) return null
+        if (active != linkGeneration) {
+            sequenceOwners.clear()
+            sequenceLink = linkGeneration
+        }
+        return sequenceOwners.getOrPut(opcode) { LongArray(256) }
+    }
+
+    /**
+     * Replies echo only the opcode and low byte. Never reuse a verifiable pair on a link, even
+     * after BUSY or a dropped queue item. START cannot spend the last verifiable slot; exhausted
+     * OFFs still go out on a reserved byte that can never serve as proof.
+     */
+    internal fun allocateCommandSeq(
+        linkGeneration: Int,
+        opcode: Int,
+        off: Boolean,
+        stopAttemptId: Long?,
+        next: () -> Int,
+    ): Int? = synchronized(lock) {
+        val slots = sequenceSlots(linkGeneration, opcode) ?: return@synchronized null
+        val attempt = stopAttemptId?.takeIf { off }
+        val limit = if (attempt != null) UNVERIFIED_OFF_SEQ else UNVERIFIED_OFF_SEQ - 1
+        val first = next()
+        repeat(256) { offset ->
+            val seq = (first + offset) and 0xFF
+            if (seq < limit && slots[seq] == 0L) {
+                slots[seq] = attempt ?: -1L
+                return@synchronized seq
+            }
+        }
+        if (off) UNVERIFIED_OFF_SEQ else null
+    }
+
     /** Conservative in-memory floor preserved when stop/clear persistence fails so Stop stays offered. */
     private val conservativeFloorByDevice = LinkedHashMap<String, EcgCaptureLifecycleState>()
 
@@ -301,7 +340,12 @@ class EcgCaptureStopLatch(
         if (pending.linkGeneration != linkGeneration || pending.stopAttemptId != stopAttemptId) {
             return@synchronized false
         }
-        pending.dispatchedSeqByOpcode[opcode] = commandSeq and 0xFF
+        if (commandSeq !in 0 until UNVERIFIED_OFF_SEQ) return@synchronized false
+        val slots = sequenceSlots(linkGeneration, opcode) ?: return@synchronized false
+        val owner = slots[commandSeq]
+        if (owner != 0L && owner != stopAttemptId) return@synchronized false
+        slots[commandSeq] = stopAttemptId
+        pending.dispatchedSeqByOpcode[opcode] = commandSeq
         true
     }
 
@@ -315,7 +359,7 @@ class EcgCaptureStopLatch(
     ) = synchronized(lock) {
         val pending = pendingByDevice[deviceId] ?: return@synchronized
         if (pending.linkGeneration != linkGeneration || pending.stopAttemptId != stopAttemptId) return@synchronized
-        if (pending.dispatchedSeqByOpcode[opcode] == (commandSeq and 0xFF)) {
+        if (pending.dispatchedSeqByOpcode[opcode] == commandSeq) {
             pending.dispatchedSeqByOpcode.remove(opcode)
             pending.ackedOffOpcodes.remove(opcode)
             pending.failedOffOpcodes.remove(opcode)
@@ -344,9 +388,9 @@ class EcgCaptureStopLatch(
         if (stateForLocked(deviceId) != EcgCaptureLifecycleState.STOP_PENDING) return@synchronized false
         if (opcode !in REQUIRED_OFF_OPCODES) return@synchronized false
         val pending = pendingByDevice[deviceId] ?: return@synchronized false
-        if (pending.linkGeneration != linkGeneration) return@synchronized false
+        if (pending.linkGeneration != linkGeneration || sequenceLink != linkGeneration) return@synchronized false
         val expectedSeq = pending.dispatchedSeqByOpcode[opcode] ?: return@synchronized false
-        if (expectedSeq != (echoedCommandSeq and 0xFF)) return@synchronized false
+        if (expectedSeq != echoedCommandSeq) return@synchronized false
         if (!success) {
             pending.failedOffOpcodes.add(opcode)
             pending.ackedOffOpcodes.remove(opcode)
@@ -417,6 +461,7 @@ class EcgCaptureStopLatch(
 
     companion object {
         private val claimsByBacking = WeakHashMap<Any, MutableMap<String, DispatchClaim>>()
+        internal const val UNVERIFIED_OFF_SEQ = 255
         const val DEFAULT_QUIET_WINDOW_MS = 10_000L
 
         /** All three Labrador OFF opcodes that must ACK with success before cessation can complete. */

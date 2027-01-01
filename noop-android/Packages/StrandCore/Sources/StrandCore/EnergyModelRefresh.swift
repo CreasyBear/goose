@@ -4,25 +4,33 @@ import WhoopProtocol   // StepSample — the @57 counter + @63 activity class be
 import WhoopStore
 
 /// One five-minute bucket's movement read off the strap's step counter.
-public typealias EnergyStepMovement = (steps: Int?, activityClass: Int?, covered: Bool, movementSeconds: Int)
+package typealias EnergyStepMovement = (steps: Int?, activityClass: Int?, covered: Bool, movementSeconds: Int)
 
 /// Memo for the step-movement read, keyed by the window start. Each entry carries the key it was computed under:
 /// window, read ids in order, ticks per step and the step owners' input revisions over the window. Reading a
 /// day's raw step counter is most of an energy refresh; a finished day's counter does not move, so a repeat
 /// refresh in the same process reads its revisions instead. Process-lifetime only; the app owns it.
-public actor EnergyStepMovementCache {
-    private var entries: [Int: (key: String, buckets: [Int: EnergyStepMovement])] = [:]
+package actor EnergyStepMovementCache {
+    private struct Entry: Sendable {
+        let key: String
+        let buckets: [Int: EnergyStepMovement]
+    }
+    /// The windows of one store together, so the memo needs no key beside the store.
+    private struct EveryWindow: Equatable, Sendable {}
+    private let memo = StoreMemo<EveryWindow, [Int: Entry]>()
 
-    public init() {}
+    package init() {}
 
-    func buckets(from: Int, key: String) -> [Int: EnergyStepMovement]? {
-        guard let cached = entries[from], cached.key == key else { return nil }
+    func buckets(from: Int, key: String, in source: WhoopStore) -> [Int: EnergyStepMovement]? {
+        guard let cached = memo.value(for: EveryWindow(), in: source)?[from], cached.key == key else { return nil }
         return cached.buckets
     }
 
-    func store(_ buckets: [Int: EnergyStepMovement], from: Int, key: String, maxEntries: Int) {
-        entries[from] = (key: key, buckets: buckets)
+    func store(_ buckets: [Int: EnergyStepMovement], from: Int, key: String, maxEntries: Int, in source: WhoopStore) {
+        var entries = memo.value(for: EveryWindow(), in: source) ?? [:]
+        entries[from] = Entry(key: key, buckets: buckets)
         if entries.count > maxEntries, let oldest = entries.keys.min() { entries.removeValue(forKey: oldest) }
+        memo.keep(entries, for: EveryWindow(), in: source)
     }
 }
 
@@ -30,39 +38,39 @@ public actor EnergyStepMovementCache {
 /// prices every five-minute bucket from heart rate, the step counter, sleep, wear and workouts, writes the window
 /// atomically, and refits the Watch calibration when it is on. The app passes the wearer's profile, its fitness
 /// settings and its merged daily rows, and publishes the result.
-public enum EnergyModelRefresh {
+package enum EnergyModelRefresh {
     /// The widest window a refresh reads, in days.
-    public static let refreshMaxDays = 120
+    package static let refreshMaxDays = 120
     /// The shortest window the Watch calibration is refitted from.
-    public static let calibrationFitMinimumDays = 30
+    package static let calibrationFitMinimumDays = 30
 
     /// How far back a day without its own energy row may borrow the ceiling of an earlier one. Its own
     /// constant rather than the measurement windows (half a year): the ceiling of a day also carries its
     /// activity category, which describes the four weeks before it and nothing older.
-    public static let peakMETCarryDays = 30
+    package static let peakMETCarryDays = 30
 
     /// The ceiling in force on `day`: its own, else the newest earlier one within `peakMETCarryDays`.
     /// Nil keeps the session on Keytel, as a day with no ceiling at all would.
-    public static func peakMET(on day: String, in byDay: [String: Double]) -> Double? {
+    package static func peakMET(on day: String, in byDay: [String: Double]) -> Double? {
         if let own = byDay[day] { return own }
         let earliest = WeeklyDigestEngine.addDays(day, -peakMETCarryDays)
         return byDay.filter { $0.key < day && $0.key >= earliest }.max { $0.key < $1.key }?.value
     }
 
     /// What a refresh reads from the app besides the store.
-    public struct Inputs: Sendable {
+    package struct Inputs: Sendable {
         /// The merged daily rows the app shows (imported over computed); each day's resting rate is the
         /// median of the fourteen before it.
-        public var dailyRows: [DailyMetric]
-        public var manualVO2: PeakMETResolver.ManualEntry?
-        public var activityLevelOverride: JurcaFitness.ActivityLevel?
-        public var calibrationEnabled: Bool
-        public var refreshMaxDays: Int
-        public var dismissedDetectedSpans: [String]
+        package var dailyRows: [DailyMetric]
+        package var manualVO2: PeakMETResolver.ManualEntry?
+        package var activityLevelOverride: JurcaFitness.ActivityLevel?
+        package var calibrationEnabled: Bool
+        package var refreshMaxDays: Int
+        package var dismissedDetectedSpans: [String]
         /// The newest day with a priced aerobic ceiling before this refresh.
-        public var latestPeakMET: (day: String, peakMET: Double)?
+        package var latestPeakMET: (day: String, peakMET: Double)?
 
-        public init(dailyRows: [DailyMetric], manualVO2: PeakMETResolver.ManualEntry?,
+        package init(dailyRows: [DailyMetric], manualVO2: PeakMETResolver.ManualEntry?,
                     activityLevelOverride: JurcaFitness.ActivityLevel?, calibrationEnabled: Bool,
                     refreshMaxDays: Int, dismissedDetectedSpans: [String],
                     latestPeakMET: (day: String, peakMET: Double)?) {
@@ -74,12 +82,12 @@ public enum EnergyModelRefresh {
     }
 
     /// How a refresh ended.
-    public struct Outcome: Sendable {
+    package struct Outcome: Sendable {
         /// False when the store could not take the window.
-        public let ok: Bool
-        public let latestPeakMET: (day: String, peakMET: Double)?
+        package let ok: Bool
+        package let latestPeakMET: (day: String, peakMET: Double)?
         /// The window was replaced, so the app should republish its energy screens.
-        public let wroteWindow: Bool
+        package let wroteWindow: Bool
     }
 
     typealias EnergyWorkoutInterval = (start: Int, end: Int, kind: EnergyWorkoutKind,
@@ -87,14 +95,15 @@ public enum EnergyModelRefresh {
 
     /// The body fat in force on a day, for Katch–McArdle; a resolver that answers nil without reading
     /// anything for every other formula.
-    static func bodyFatResolver(reader: StoreReader, for formula: BasalFormula) async -> (String) -> Double? {
+    static func bodyFatResolver(reader: StoreReader, for formula: BasalFormula) async throws -> (String) -> Double? {
         guard formula.needsBodyFat else { return { _ in nil } }
-        let metrics = await BodyMetricsReader.read(reader: reader, activeDeviceId: reader.activeDeviceId, days: 4_000)
+        let metrics = try await BodyMetricsReader.readChecked(reader: reader, activeDeviceId: reader.activeDeviceId, days: 4_000)
         return { metrics.asOf("body_fat", day: $0)?.value }
     }
 
-    public static func perform(reader: StoreReader, days: Int, profile: UserProfile, now: Date,
-                               inputs given: Inputs, stepCache: EnergyStepMovementCache) async -> Outcome {
+    package static func perform(reader: StoreReader, days: Int, profile: UserProfile, now: Date,
+                               inputs given: Inputs, stepCache: EnergyStepMovementCache,
+                               endingOn: GooseDay? = nil) async -> Outcome {
         let store = reader.store
         let deviceId = reader.activeDeviceId
         var latestEnergyPeakMET = given.latestPeakMET
@@ -103,17 +112,33 @@ public enum EnergyModelRefresh {
         // enforces its own seven-day minimum when fitting, so forcing every refresh to read at least
         // seven days only made the Energy detail screen unnecessarily block on raw movement history.
         //
-        // Whole local days only: `days` calendar days ending today, from the first one's midnight.
+        // Whole logical days, ending at the requested day's close or the admitted clock, whichever comes first.
         // The window used to start at `now - days`, mid-day, and `replaceWhoopEnergyWindow` replaces
         // each day it is handed WHOLESALE — so the oldest day was rewritten from its afternoon alone
         // on every refresh, losing its morning's buckets and part of its total.
-        let fromDate = calendar.startOfDay(
-            for: calendar.date(byAdding: .day, value: -(max(1, days) - 1), to: now) ?? now)
-        let from = Int(fromDate.timeIntervalSince1970)
-        let to = Int(now.timeIntervalSince1970) + 1
-        let hr = await reader.hrBuckets(from: from, to: to, bucketSeconds: 300)
-            .filter { $0.bpm.isFinite && $0.conf >= 0.5 }
-        guard !hr.isEmpty else { return Outcome(ok: true, latestPeakMET: latestEnergyPeakMET, wroteWindow: false) }
+        let last = endingOn ?? GooseDay(of: now)
+        guard let from = last.adding(-(max(1, days) - 1))?.span?.lowerBound,
+              let end = last.span?.upperBound else {
+            return Outcome(ok: false, latestPeakMET: latestEnergyPeakMET, wroteWindow: false)
+        }
+        let to = min(end, Int(now.timeIntervalSince1970) + 1)
+        let historyEnd = Date(timeIntervalSince1970: TimeInterval(to - 1))
+        // What the energy of a day rests on. When one of them could not be read, the days that are stored stay, and this is owed.
+        let hr: [HRBucket], sleepIntervals: [(start: Int, end: Int)], offWristIntervals: [(start: Int, end: Int)]
+        let workoutIntervals: [EnergyWorkoutInterval], bodyFatOn: (String) -> Double?
+        do {
+            // The store's upper bound is inclusive. The next day's 04:00 belongs to its own window.
+            hr = try await reader.hrBucketsChecked(from: from, to: to - 1, bucketSeconds: 300)
+                .filter { $0.bpm.isFinite && $0.conf >= 0.5 }
+            guard !hr.isEmpty else { return Outcome(ok: true, latestPeakMET: latestEnergyPeakMET, wroteWindow: false) }
+            sleepIntervals = try await Self.sleepIntervals(reader: reader, from: from, to: to)
+            offWristIntervals = try await Self.offWristIntervals(reader: reader, from: from, to: to)
+            workoutIntervals = try await Self.workoutIntervals(reader: reader, from: from, to: to,
+                                                               dismissedDetectedSpans: given.dismissedDetectedSpans)
+            bodyFatOn = try await bodyFatResolver(reader: reader, for: profile.basalFormula)
+        } catch {
+            return Outcome(ok: false, latestPeakMET: latestEnergyPeakMET, wroteWindow: false)
+        }
 
         // The weight and VO2max histories are read over the FULL window's span whatever `days` is. Both feed
         // resolvers that look at every reading they are handed (the causal weight trend, the freshest Apple
@@ -123,8 +148,8 @@ public enum EnergyModelRefresh {
         let historyDays = max(days, given.refreshMaxDays)
         let weightDays = max(historyDays + 100, 100)
         let observations = await WeightSeries.series(
-            reader: reader, from: StoreReader.localDayKey(Date().addingTimeInterval(-Double(weightDays) * 86_400)),
-            to: StoreReader.localDayKey(Date().addingTimeInterval(86_400))).compactMap { point in
+            reader: reader, from: StoreReader.localDayKey(historyEnd.addingTimeInterval(-Double(weightDays) * 86_400)),
+            to: StoreReader.localDayKey(historyEnd.addingTimeInterval(86_400))).compactMap { point in
             WeightSeries.date(forDay: point.day).map {
                 CausalWeightObservation(timestamp: Int($0.timeIntervalSince1970),
                                         weightKg: point.value,
@@ -132,11 +157,6 @@ public enum EnergyModelRefresh {
             }
         }
         let maximumHR = profile.maxHR ?? MaxHeartRate.resolve(override: nil, age: profile.age).bpm
-        let sleepIntervals = await sleepIntervals(reader: reader, from: from, to: to)
-        let offWristIntervals = await offWristIntervals(reader: reader, from: from, to: to)
-        let workoutIntervals = await workoutIntervals(reader: reader, from: from, to: to,
-                                                      dismissedDetectedSpans: given.dismissedDetectedSpans)
-        let bodyFatOn = await bodyFatResolver(reader: reader, for: profile.basalFormula)
 
         // The wearer's own step length, from Apple's iPhone-measured walking-step-length reading.
         // This is an INPUT to the model, not an energy figure: no Apple kcal is read here, the source
@@ -179,9 +199,10 @@ public enum EnergyModelRefresh {
         }
         var prepared: [PreparedDay] = []
         var evidence: [DailyActivityEvidence] = []
-        let hrByDay = Dictionary(grouping: hr, by: { StoreReader.localDayKey(
-            Date(timeIntervalSince1970: TimeInterval($0.ts))) })
-        for (day, rows) in hrByDay.sorted(by: { $0.key < $1.key }) {
+        let hrByDay = Dictionary(grouping: hr, by: { GooseDay(of: $0.ts) })
+        for (date, rows) in hrByDay.sorted(by: { $0.key < $1.key }) {
+            guard let span = date.span else { continue }
+            let day = date.iso
             var dayProfile = profile
             dayProfile.bodyFatPercent = bodyFatOn(day)
             let noon = WeightSeries.date(forDay: day)
@@ -200,14 +221,11 @@ public enum EnergyModelRefresh {
             // Read per day rather than once for the whole window: `stepSample` is a ~1 Hz stream, so
             // 30 days at once is millions of rows on a phone, while one day is bounded and released
             // before the next iteration.
-            let dayStartDate = WeightSeries.date(forDay: day)
-                ?? Date(timeIntervalSince1970: TimeInterval(rows.map(\.ts).min() ?? from))
-            let dayFrom = Int(calendar.startOfDay(for: dayStartDate).timeIntervalSince1970)
-            let nextDay = calendar.date(byAdding: .day, value: 1,
-                                        to: calendar.startOfDay(for: dayStartDate)) ?? dayStartDate
-            let dayTo = min(to, Int(nextDay.timeIntervalSince1970))
-            let movement = await stepMovementByBucket(reader: reader, from: dayFrom, to: dayTo, profile: profile,
-                                                      cache: stepCache)
+            let dayFrom = span.lowerBound, dayTo = min(to, span.upperBound)
+            guard let movement = try? await stepMovementByBucket(reader: reader, from: dayFrom, to: dayTo, profile: profile,
+                                                                 cache: stepCache) else {
+                return Outcome(ok: false, latestPeakMET: given.latestPeakMET, wroteWindow: false)
+            }
             // Resolved once per day, never per bucket: the readings are per walking bout, so most
             // buckets hold none and a per-bucket lookup would jitter between measured and assumed
             // depending on where a sample happened to fall.
@@ -217,8 +235,8 @@ public enum EnergyModelRefresh {
             // its predecessor), so it also returns the previous day's 23:55 bucket; kept, that bucket was
             // priced into both days and written under both, and the second write broke the window's
             // unique key, which rolled back every multi-day refresh.
-            let bucketStarts = Set(hrByStart.keys).union(movement.keys)
-                .filter { $0 >= dayFrom && $0 < dayTo }.sorted()
+            let bucketStarts = date.only(Set(hrByStart.keys).union(movement.keys)
+                .filter { $0 >= dayFrom && $0 < dayTo }.sorted()) { $0 }
             let inputs = bucketStarts.compactMap { start -> WhoopEnergyBucket? in
                 let wallSeconds = min(300, dayTo - start)
                 guard wallSeconds > 0 else { return nil }
@@ -266,8 +284,8 @@ public enum EnergyModelRefresh {
         let vo2Days = historyDays + PeakMETResolver.appleFreshnessDays
         let appleVO2 = await reader.series(
             key: "vo2max", source: MetricResolver.appleHealthSource,
-            from: StoreReader.localDayKey(Date().addingTimeInterval(-Double(vo2Days) * 86_400)),
-            to: StoreReader.localDayKey(Date().addingTimeInterval(86_400)), suppressedSleepWakeDays: [])
+            from: StoreReader.localDayKey(historyEnd.addingTimeInterval(-Double(vo2Days) * 86_400)),
+            to: StoreReader.localDayKey(historyEnd.addingTimeInterval(86_400)), suppressedSleepWakeDays: [])
             .map { VO2maxReading(day: $0.day, value: $0.value, segment: MetricResolver.appleHealthSource) }
         let manualVO2 = given.manualVO2
         let levelOverride = given.activityLevelOverride
@@ -298,9 +316,7 @@ public enum EnergyModelRefresh {
                 let active = bucket.activeKcal
                 whoopActiveByBucket[bucket.start] = active
                 guard active > 0 else { continue }
-                let hour = calendar.component(
-                    .hour, from: Date(timeIntervalSince1970: TimeInterval(bucket.start)))
-                activeByHour[hour, default: 0] += active
+                activeByHour[GooseDay.clockHour(of: bucket.start), default: 0] += active
             }
             let row = WhoopDailyEnergyRow(
                 day: day, rawTotalKcal: estimate.totalKcal,
@@ -339,6 +355,7 @@ public enum EnergyModelRefresh {
         // never expose half v3 / half v4 state.
         guard !pendingWindow.isEmpty else { return Outcome(ok: true, latestPeakMET: latestEnergyPeakMET, wroteWindow: false) }
         do {
+            try Task.checkCancellation()
             _ = try await store.replaceWhoopEnergyWindow(pendingWindow, deviceId: deviceId)
         } catch {
             return Outcome(ok: false, latestPeakMET: latestEnergyPeakMET, wroteWindow: false)
@@ -419,17 +436,19 @@ public enum EnergyModelRefresh {
     ///   • **`stepTicksPerStep`** (#139) converts motion TICKS to steps. Skipping it would feed the MET
     ///     model an inflated cadence on a 5/MG, which over-counts precisely where the counter is worst.
     ///
+    /// Throws when the counter could not be read: no steps is another answer.
+    ///
     /// Empty for a WHOOP 4.0, whose record layout carries no `@57` counter at all. Without a separate
     /// phone movement stream or trusted workout that device deliberately takes v4's conservative
     /// physiological path; HR alone is never promoted to activity.
     static func stepMovementByBucket(
         reader: StoreReader, from: Int, to: Int, profile: UserProfile, cache: EnergyStepMovementCache
-    ) async -> [Int: EnergyStepMovement] {
+    ) async throws -> [Int: EnergyStepMovement] {
         let store = reader.store
         // The memo key: everything the result depends on. Revisions are per UTC day over the read window,
         // so any step write that could move this window's buckets (or a device-wide invalidation) changes
         // it; a probe that fails leaves no key and the window is read as before.
-        let ids = reader.importedReadIds
+        let ids = reader.sourceIDs(for: .imported).map(\.value)
         var revisions: [String] = []
         for id in ids {
             guard let revision = try? await store.analysisInputRevision(deviceId: id, from: from - 300, to: to) else {
@@ -439,12 +458,11 @@ public enum EnergyModelRefresh {
         }
         let key = revisions.count == ids.count
             ? "\(from)|\(to)|\(profile.stepTicksPerStep)|" + revisions.joined(separator: ",") : nil
-        if let key, let cached = await cache.buckets(from: from, key: key) { return cached }
+        if let key, let cached = await cache.buckets(from: from, key: key, in: store) { return cached }
 
         var samples: [StepSample] = []
         for id in ids {   // active strap FIRST, mirroring strapStepTicks
-            let rows = (try? await store.stepSamples(deviceId: id, from: from - 300, to: to,
-                                                     limit: Int.max)) ?? []
+            let rows = try await store.stepSamples(deviceId: id, from: from - 300, to: to, limit: Int.max)
             if StepsCounter.stepsInWindow(rows) != nil { samples = rows; break }
         }
         let buckets = samples.count >= 2
@@ -452,14 +470,14 @@ public enum EnergyModelRefresh {
         if let key {
             // One entry per day start; the oldest has left every window. Bounded for a process that runs
             // for weeks, and for day starts a time-zone change orphaned.
-            await cache.store(buckets, from: from, key: key, maxEntries: refreshMaxDays + 2)
+            await cache.store(buckets, from: from, key: key, maxEntries: refreshMaxDays + 2, in: store)
         }
         return buckets
     }
 
     /// Pure bucketing of a day's step samples, split out (like `latestActivityClass`) so the delta and
     /// gap rules are unit-testable without a store.
-    public static func bucketStepMovement(
+    package static func bucketStepMovement(
         _ samples: [StepSample], ticksPerStep: Double
     ) -> [Int: EnergyStepMovement] {
         let sorted = samples.sorted { $0.ts < $1.ts }
@@ -516,26 +534,24 @@ public enum EnergyModelRefresh {
         }
     }
 
-    static func sleepIntervals(reader: StoreReader, from: Int, to: Int) async
+    static func sleepIntervals(reader: StoreReader, from: Int, to: Int) async throws
         -> [(start: Int, end: Int)] {
         var rows: [CachedSleepSession] = []
-        for id in reader.computedReadIds + reader.importedReadIds {
-            rows += (try? await reader.store.sleepSessions(deviceId: id, from: from - 43_200,
-                                                     to: to, limit: 10_000)) ?? []
+        for id in reader.sourceIDs(for: .computed) + reader.sourceIDs(for: .imported) {
+            rows += try await reader.store.sleepSessions(deviceId: id.value, from: from - 43_200, to: to, limit: 10_000)
         }
         return rows.map { (start: $0.effectiveStartTs, end: $0.endTs) }
             .filter { $0.end > $0.start }
     }
 
-    static func offWristIntervals(reader: StoreReader, from: Int, to: Int) async
+    static func offWristIntervals(reader: StoreReader, from: Int, to: Int) async throws
         -> [(start: Int, end: Int)] {
         // Two days of lead-in, as the workout intervals use: a strap taken off before the window opens is
         // otherwise seen only by its WRIST_ON, which closes nothing, so a short refresh priced the first
         // hours of its window as worn while the full refresh, whose window held the WRIST_OFF, did not.
-        for id in reader.importedReadIds {
-            let events = (try? await reader.store.events(deviceId: id, from: from - 2 * 86_400, to: to,
-                                                  limit: 100_000)) ?? []
-            let intervals = AnalyticsEngine.offWristIntervals(events: events, windowEnd: to)
+        for id in reader.sourceIDs(for: .imported) {
+            let intervals = try await OffWristTime.intervals(store: reader.store, deviceId: id.value,
+                                                             from: from - 2 * 86_400, to: to)
             if !intervals.isEmpty { return intervals }
         }
         return []
@@ -554,9 +570,9 @@ public enum EnergyModelRefresh {
     /// Two days of lead-in, as `energyDayRate` uses, so a session that started before the window
     /// still marks the buckets it reaches.
     static func workoutIntervals(reader: StoreReader, from: Int, to: Int,
-                                 dismissedDetectedSpans: [String]) async -> [EnergyWorkoutInterval] {
+                                 dismissedDetectedSpans: [String]) async throws -> [EnergyWorkoutInterval] {
         let rows = WorkoutSource.dedupCrossSource(
-            await reader.rawWorkoutRows(from: from - 2 * 86_400, to: to, dismissedDetectedSpans: dismissedDetectedSpans))
+            try await reader.rawWorkoutRowsChecked(from: from - 2 * 86_400, to: to, dismissedDetectedSpans: dismissedDetectedSpans))
         return rows.filter { $0.endTs > $0.startTs && $0.endTs > from && $0.startTs < to }.map {
             (start: $0.startTs, end: $0.endTs, kind: EnergyWorkoutKind.forSport($0.sport),
              onFoot: EnergyWorkoutKind.isOnFoot(sport: $0.sport),

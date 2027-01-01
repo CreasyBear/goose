@@ -1,8 +1,7 @@
 package com.noop.ui.biohack
 
 import com.noop.biohack.DoseEvent
-import com.noop.biohack.pk.DoseWikiCatalogParser
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundCategory
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkProvenanceTier
@@ -10,11 +9,11 @@ import java.util.Locale
 
 internal fun resolveCanonicalPkCompoundId(
     rawId: String?,
-    catalog: List<PkCompoundSpec> = PkCompoundCatalog.ALL,
+    catalog: List<PkCompoundSpec> = ClinicalCatalog.ALL,
 ): String? {
     val resolved = com.noop.ui.glossary.GooseGlossary.resolveCanonicalCompoundId(rawId, catalog) ?: return null
     val key = resolved.lowercase(Locale.US)
-    if (catalog.any { it.id.equals(key, ignoreCase = true) } || PkCompoundCatalog.findByIdOrAlias(key) != null) {
+    if (catalog.any { it.id.equals(key, ignoreCase = true) } || ClinicalCatalog.findByIdOrAlias(key) != null) {
         return resolved
     }
     return everydayDoseNames.entries.firstOrNull { key in it.value }?.key ?: resolved
@@ -43,8 +42,8 @@ internal fun splitLedgerCompounds(
 internal val PICKER_NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
 internal val everydayDoseNames = mapOf(
-    PkCompoundCatalog.CAFFEINE.id to setOf("coffee", "espresso", "tea", "energy drink"),
-    PkCompoundCatalog.ETHANOL.id to setOf("beer", "wine", "cider", "spirits"),
+    ClinicalCatalog.CAFFEINE.id to setOf("coffee", "espresso", "tea", "energy drink"),
+    ClinicalCatalog.ETHANOL.id to setOf("beer", "wine", "cider", "spirits"),
 )
 
 internal fun PkCompoundSpec.matchesDoseAlias(name: String): Boolean =

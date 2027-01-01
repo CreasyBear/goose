@@ -53,7 +53,9 @@ public struct SleepSession: Equatable, Sendable {
     /// Lowest 5-min rolling-mean HR during the session (bpm), or nil.
     public let restingHR: Int?
     /// Mean RMSSD over 5-min windows across the session (ms), or nil.
-    public let avgHRV: Double?
+    package let avgHRV: Double?
+    /// How much of the session these two rest on, when Goose worked them out from readings.
+    public let readings: NightReadings
     /// Staged WITHOUT a motion spine, from heart rate alone (#1801).
     ///
     /// True only for a strap that streams HR but banks no motion, where Stage 0's gravity-stillness
@@ -63,13 +65,13 @@ public struct SleepSession: Equatable, Sendable {
     /// `restingHR` and `avgHRV` are left nil on one rather than filtered out downstream.
     ///
     /// Kotlin twin: `DetectedSleep.hrOnly` (the model names diverge, `DetectedSleep`/`SleepSession`).
-    public let hrOnly: Bool
+    package let hrOnly: Bool
 
     public init(start: Int, end: Int, efficiency: Double, stages: [StageSegment],
-                restingHR: Int?, avgHRV: Double?, hrOnly: Bool = false) {
+                restingHR: Int?, avgHRV: Double?, hrOnly: Bool = false, readings: NightReadings = .notCounted) {
         self.start = start; self.end = end; self.efficiency = efficiency
         self.stages = stages; self.restingHR = restingHR; self.avgHRV = avgHRV
-        self.hrOnly = hrOnly
+        self.hrOnly = hrOnly; self.readings = readings
     }
 }
 
@@ -81,27 +83,27 @@ public enum SleepStager {
 
     /// Minimum samples in a 5-min bin for it to qualify as a candidate for the night's resting HR.
     /// A one-sample bin at the edge of a wear gap cannot become the floor.
-    public static let rhrMinBinSamples: Int = 5
+    package static let rhrMinBinSamples: Int = MeasuredEnough.windowReadings
     /// Minimum plausible mean HR (bpm) for a bin to qualify. A dropout-driven sub-physiological
     /// dip cannot become the floor.
-    public static let rhrMinPlausibleBpm: Double = 25
+    package static let rhrMinPlausibleBpm: Double = 25
 
     // MARK: - Stage 0 constants (sleep.py)
 
     /// Per-sample gravity change (g) at/below which a sample is "still".
-    public static let gravityStillThresholdG: Double = 0.01
+    static let gravityStillThresholdG: Double = 0.01
     /// Rolling stillness window (minutes).
-    public static let stillWindowMin: Int = 15
+    static let stillWindowMin: Int = 15
     /// Fraction of still samples to call the window-center "sleep".
-    public static let stillFraction: Double = 0.70
+    static let stillFraction: Double = 0.70
     /// Data gap (minutes) that always breaks a run.
-    public static let maxGapMin: Int = 20
+    static let maxGapMin: Int = 20
     /// Runs shorter than this (minutes) are absorbed into neighbours.
-    public static let mergeMin: Int = 15
+    static let mergeMin: Int = 15
     /// A sleep run must exceed this (minutes) to count as a session.
-    public static let minSleepMin: Int = 60
+    package static let minSleepMin: Int = 60
     /// Assumed sample interval (seconds) when not inferable.
-    public static let defaultIntervalS: Double = 60.0
+    static let defaultIntervalS: Double = 60.0
 
     // MARK: - Daytime false-sleep guard (#90)
 
@@ -113,24 +115,24 @@ public enum SleepStager {
     // stretch keeps a near-baseline HR). Overnight windows are UNCHANGED.
 
     /// Local hour (inclusive) at which the stricter daytime bar begins.
-    public static let daytimeBandStartHour: Int = 11
+    static let daytimeBandStartHour: Int = 11
     /// Local hour (exclusive) at which the stricter daytime bar ends. A window whose center
     /// is in [start, end) local hours is "daytime"; everything else is "overnight".
-    public static let daytimeBandEndHour: Int = 20
+    static let daytimeBandEndHour: Int = 20
     /// A still sleep run that resumes within this gap of an overnight sleep chain is the
     /// night's TAIL — a late wake past the daytime-band start, or a brief morning stir then
     /// back to sleep — not an isolated daytime nap, so it skips the daytime guard. Without
     /// this, a real sleep that ran past ~11:00 local had its tail rejected as a "nap" and the
     /// displayed wake time was truncated to late morning (late sleepers / shift workers).
     // Reimplemented from @vulnix0x4's PR #353.
-    public static let nightContinuationGapMin: Int = 90
+    static let nightContinuationGapMin: Int = 90
     /// A daytime window must run at least this long (minutes) to count — short still
     /// daytime stretches are the dominant false-positive and are rejected outright.
-    public static let daytimeMinSleepMin: Int = 90
+    static let daytimeMinSleepMin: Int = 90
     /// A daytime window's resting HR (lowest 5-min rolling mean) must be at or below
     /// baseline × this to confirm a real cardiac dip. Stricter than the overnight 1.05:
     /// a true nap dips BELOW the waking-day median, sedentary stillness does not.
-    public static let daytimeRestingHRMult: Double = 0.95
+    static let daytimeRestingHRMult: Double = 0.95
 
     // MARK: - H4 physiological in-bed span cap (#547 / #531 / #509 / tail)
 
@@ -142,7 +144,7 @@ public enum SleepStager {
     /// clock-artefact range. A run whose span exceeds this is DROPPED (not silently truncated to 16 h, which
     /// would fabricate a wake time): an over-long block is not trustworthy enough to assert a span for at
     /// all. (#547 / #531 / #509 tail)
-    public static let maxMainSleepSpanS: Int = 16 * 60 * 60
+    static let maxMainSleepSpanS: Int = 16 * 60 * 60
 
     // MARK: - H7 morning-stillness nap suppression (#531)
 
@@ -158,34 +160,32 @@ public enum SleepStager {
     /// as suspected morning residual stillness and held to the stronger re-onset bar below. ~3 h covers the
     /// post-wake window where residual stillness masquerades as a nap; a genuine afternoon nap (hours later)
     /// is past it and faces only the ordinary daytime guard. (#531)
-    public static let morningStillnessWindowMin: Int = 180
+    static let morningStillnessWindowMin: Int = 180
 
     /// The stronger resting-HR bar (× day baseline) a suspected-morning-stillness block must clear to be kept
     /// as a real re-onset. Stricter than the ordinary daytime `daytimeRestingHRMult` (0.95): residual waking
     /// stillness keeps a near-waking HR, so only a block that dips clearly (a true second sleep) survives.
-    public static let morningReonsetRestingHRMult: Double = 0.90
+    static let morningReonsetRestingHRMult: Double = 0.90
 
     /// The persisted v18 BAND sleep_state value that means "asleep" (Interpreter's `(sb>>4)&3`: 0 wake /
     /// 1 still / 2 asleep / 3 up). The strap's OWN scored band state — an independent anchor we CONSUME to
     /// confirm a borderline morning re-onset (H7) without re-deriving anything. (#531 / H8 consume)
-    public static let bandStateAsleep: Int = 2
+    static let bandStateAsleep: Int = 2
 
     /// Fraction of a suspected-morning-stillness block's epochs whose persisted band sleep_state must read
     /// "asleep" (`bandStateAsleep`) for the strap's OWN signal to CONFIRM a genuine re-onset and KEEP the
     /// block even when its HR dip is borderline. A real second sleep the strap itself scored asleep is a
     /// strong, honest anchor; a residual-stillness false nap reads "still"/"up", not "asleep". ≥0.6 keeps
     /// this conservative. (H8 consume)
-    public static let morningReonsetBandAsleepFrac: Double = 0.6
+    static let morningReonsetBandAsleepFrac: Double = 0.6
     /// Seconds in a calendar day (for local-hour-of-day arithmetic).
     static let secondsPerDay: Int = 86_400
     /// Floor on the rolling-window size in samples.
-    public static let minWindowSamples: Int = 3
+    static let minWindowSamples: Int = 3
     /// A run is HR-confirmed only if mean HR ≤ baseline × this.
-    public static let hrSleepBaselineMult: Double = 1.05
+    static let hrSleepBaselineMult: Double = 1.05
     /// Skip HR refinement (trust gravity) when fewer than this many HR samples.
-    public static let hrRefineMinSamples: Int = 30
-    /// Consecutive sleep epochs required to declare onset.
-    public static let onsetPersistEpochs: Int = 3
+    static let hrRefineMinSamples: Int = 30
 
     // MARK: - Off-wrist backstop (#500)
 
@@ -205,7 +205,7 @@ public enum SleepStager {
     /// on a 5/MG) contributes ~no gap, but a wrist-off stretch (HR flatlines to no samples) contributes
     /// its whole span. The edges of the run count too: a run that begins/ends far from its nearest HR
     /// sample is partially uncovered.
-    public static let offWristHRGapMin: Int = 20
+    static let offWristHRGapMin: Int = 20
 
     /// FRACTIONAL off-wrist rejection (#500), design credited to j0b-dev's #504 analysis. A candidate
     /// sleep run is dropped ONLY when its off-wrist coverage — the UNION of its long HR-gap spans and
@@ -214,7 +214,7 @@ public enum SleepStager {
     /// nuked a real night that over-extended into a SHORT off-wrist morning tail (strap removed shortly
     /// after waking) or that contained one stray WRIST_OFF event. 0.5 keeps such a night (<50% off-wrist)
     /// while still dropping an all-day desk strap (≈100% gap) or a session genuinely spent off-wrist.
-    public static let maxOffWristSleepFraction: Double = 0.5
+    static let maxOffWristSleepFraction: Double = 0.5
 
     /// Minimum average HR-stream density for the off-wrist HR-gap proxy to be trusted (#507). The proxy
     /// reads a >`offWristHRGapMin`-minute hole in HR as "off the wrist" — valid only when HR is otherwise
@@ -239,16 +239,16 @@ public enum SleepStager {
     /// Gravity is "sparse" when its timespan covers less than this fraction of the HR-sample
     /// timespan. A dense 4.0 night has gravity spanning the whole HR window (≈1.0) and never
     /// trips this; a 5.0 backfill clumps gravity into a fraction of the night.
-    public static let sparseGravitySpanFrac: Double = 0.5
+    static let sparseGravitySpanFrac: Double = 0.5
     /// When sparse, HR drives the in-bed spine: an HR sample is "sleep-band" when its bpm ≤
     /// baseline × this. Reuses the overnight HR-confirmation multiplier so the band is the same
     /// one detectSleep already trusts to confirm a run.
-    public static let hrSleepBandMult: Double = hrSleepBaselineMult
+    static let hrSleepBandMult: Double = hrSleepBaselineMult
     /// When sparse, two adjacent sleep runs separated ONLY by a gravity gap up to this many
     /// minutes are merged if the intervening HR stays in the sleep band — so a real night is not
     /// shredded into sub-minSleepMin fragments by gravity dropouts. Sized at the daytime-nap
     /// floor (a real continuous night never has a true >90 min wake bridge mid-sleep).
-    public static let sparseBridgeGapMin: Int = 90
+    static let sparseBridgeGapMin: Int = 90
 
     /// A single intervening ACTIVE run up to this long may be absorbed when bridging two sleep runs
     /// (#1657).
@@ -269,7 +269,7 @@ public enum SleepStager {
     /// The bound is the cheap half of the guard. The real one is the HR band across the whole span: a
     /// wearer who is actually up keeps HR elevated for the duration and fails it, while a brief stir does
     /// not. `mergeMin` (15) already absorbs shorter active runs upstream in `mergePeriods`.
-    public static let sparseBridgeActiveMaxMin: Int = 30
+    static let sparseBridgeActiveMaxMin: Int = 30
 
     /// The same bound when HR across the whole span stays in the sleep band.
     ///
@@ -286,57 +286,10 @@ public enum SleepStager {
     ///
     /// Applied as a MAXIMUM against `sparseBridgeActiveMaxMin`, never a replacement, so the in-band path
     /// can only ever be more permissive — an out-of-band span keeps the 30-minute bound exactly.
-    public static let sparseBridgeActiveMaxInBandMin: Int = 60
+    static let sparseBridgeActiveMaxInBandMin: Int = 60
 
-    // MARK: - Stage 1–3 constants (sleep_features.py)
-
-    public static let epochS: Double = 30.0
-    public static let featureWindowS: Double = 5 * 60.0
-    public static let ckCountDivisor: Double = 100.0
-    public static let ckCountClip: Double = 300.0
-    public static let moveDeltaThresholdG: Double = 0.01
-    public static let hrDogSigma1S: Double = 120.0
-    public static let hrDogSigma2S: Double = 600.0
-
-    public static let stageHRLowPct: Double = 25.0
-    public static let stageHRHighPct: Double = 70.0
-    public static let stageHRVHighPct: Double = 70.0
-    public static let stageHRVarHighPct: Double = 65.0
-    public static let stageRRVHighPct: Double = 65.0
-    public static let stageRRVLowPct: Double = 50.0
-    public static let stageWakeMoveFrac: Double = 0.15
-    public static let stageStillMoveFrac: Double = 0.10
-
-    /// Fraction of sleep-period epochs that must carry a MISSING per-epoch RMSSD (sparse R-R) for the
-    /// session's cardiac signal to count as PPG-DERIVED / sparse-cardiac. On a WHOOP 5/MG the PPG-derived
-    /// HR feeds a noisier per-epoch HR-variance, which inflates `hrVar` on otherwise still, low-HR sleep
-    /// epochs and was tripping the Stage-2 WAKE rule (which keys on the `hrvarHigh` percentile) — so a
-    /// whole night over-reported WAKE. We already trust `!rmssd.isFinite` as a PPG/sparse tell for the
-    /// pro-deep RMSSD handling (#127/#129); at this share across the night it also down-weights the
-    /// HR-variance half of the WAKE rule. ~50% keeps a real worn 4.0 night (dense R-R) on the strict
-    /// path and only relaxes nights whose cardiac signal is genuinely sparse/derived. (#705)
-    public static let cardiacSparseEpochFrac: Double = 0.5
-
-    public static let smoothEpochs: Int = 5
-    public static let noREMAfterOnsetMin: Double = 15.0
-    public static let deepFirstFraction: Double = 1.0 / 3.0
-
-    /// Fragment-merge threshold (#274). A staged run shorter than this is "noise": the
-    /// WHOOP 5/MG banks sparse motion, so the stager emits lots of sub-minute stage flecks
-    /// and the hypnogram reads choppier than WHOOP's. mergeFragments (a DISPLAY/scoring
-    /// smoothing applied AFTER staging, never to the underlying detection) absorbs runs
-    /// below this into their neighbours. 3 min is conservative — long enough to clear the
-    /// fleck noise, short enough to leave a genuine stage transition (a real deep or REM
-    /// block runs many minutes) untouched.
-    public static let fragmentMergeMin: Double = 3.0
-    /// fragmentMergeMin expressed in 30 s epochs (6). A run with < this many epochs merges.
-    public static let fragmentMergeEpochs: Int = Int((fragmentMergeMin * 60.0 / epochS).rounded())
-
-    /// te Lindert 30 s Cole–Kripke weights [A₋₄..A₊₂]. SI = 0.001·Σ wᵢ·Aᵢ; sleep iff SI<1.
-    public static let ckWeights: [Double] = [106.0, 54.0, 58.0, 76.0, 230.0, 74.0, 67.0]
-    public static let ckScale: Double = 0.001
-    public static let ckBack: Int = 4
-    public static let ckFwd: Int = 2
+    /// The length of one stage step (seconds).
+    static let epochS: Double = 30.0
 
     // MARK: - Gravity deltas
 
@@ -509,7 +462,7 @@ public enum SleepStager {
     ///
     /// A tenth percentile sits in the night's trough instead, which is what a sleep band should be
     /// anchored to, and cannot admit half the window however the day is shaped.
-    public static let hrOnlyAnchorPercentile: Double = 0.10
+    static let hrOnlyAnchorPercentile: Double = 0.10
 
     /// Multiplier above `hrOnlyAnchorPercentile` that still counts as asleep.
     ///
@@ -523,7 +476,7 @@ public enum SleepStager {
     /// and therefore a safe place to fail. p10 x 1.05 measured 8.1 h against a truth of 8 on a
     /// field-shaped 24 h window, and under-reads a long multi-night window rather than over-reading it
     /// (8.7 h of 16 h across two nights in 54 h) — pinned in `SleepStagerHrOnlyAnchorTests`.
-    public static let hrOnlyBandMult: Double = 1.05
+    static let hrOnlyBandMult: Double = 1.05
 
     /// The `hrOnlyAnchorPercentile` of `hr` by bpm, or nil when empty. Nearest-rank (no interpolation), so
     /// the value is always one the wearer actually recorded and the two platforms cannot disagree on a
@@ -564,7 +517,7 @@ public enum SleepStager {
     }
 
     /// Epoch for the HR-only spine, in seconds.
-    public static let hrOnlyEpochS: Int = 60
+    static let hrOnlyEpochS: Int = 60
 
     /// Sleep/active runs built from HEART RATE ALONE, for a strap that streams HR but banks no motion.
     ///
@@ -660,7 +613,7 @@ public enum SleepStager {
     /// `public` because the app target calls it: `Strand/Data/IntelligenceEngine.swift` is the day scan,
     /// and it lives outside this package. The spine and the anchor below it stay `internal` — the tests
     /// reach them with `@testable`, and nothing outside should be building its own spine.
-    public static func hrOnlySessions(day: String, hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+    package static func hrOnlySessions(day: String, hr: [HRSample], rr: [RRInterval], resp: [RespSample],
                                       minMinutes: Int = minSleepMin,
                                       wristOff: [(start: Int, end: Int)] = [],
                                       traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
@@ -700,12 +653,11 @@ public enum SleepStager {
             // any one of them is valid. A field log showed this path computing a stable 22-25ms deepOnly
             // and discarding it, leaving Charge unscoreable. `hrOnly` still travels with the session, so
             // it is a quality marker now rather than a delete. Kotlin twin: `SleepStager.hrOnlySessions`.
+            let figures = nightFigures(start: p.start, end: p.end, hr: hrS, rr: rrS)
             out.append(SleepSession(start: p.start, end: p.end,
                                     efficiency: efficiency(start: p.start, end: p.end, stages: stages),
-                                    stages: stages,
-                                    restingHR: sessionRestingHR(start: p.start, end: p.end, hr: hrS),
-                                    avgHRV: sessionAvgHRV(start: p.start, end: p.end, rr: rrS),
-                                    hrOnly: true))
+                                    stages: stages, restingHR: figures.restingHR, avgHRV: figures.avgHRV,
+                                    hrOnly: true, readings: figures.readings))
         }
         traceSink?(GateTrace.hrOnlyLine(
             day: day,
@@ -1026,23 +978,23 @@ public enum SleepStager {
     /// The relaxed sleep-band multiplier applied to `confirmSleepWithHR` when the run is DEEPLY motion-quiescent.
     /// Wider than `hrSleepBaselineMult` (1.05) so a supplement-elevated but motionless overnight run is not
     /// rejected, yet bounded (the floor) so a genuinely awake still run above this band is still dropped.
-    public static let quiescentHRSleepMult: Double = 1.30
+    static let quiescentHRSleepMult: Double = 1.30
 
     /// Per-minute gravity posture variance (g²) at/below which a minute counts as posture-STABLE — the wrist
     /// orientation barely moved within the minute. Mirrors the stage-level posture threshold; a minute with too
     /// few gravity samples to compute a variance is conservatively NOT counted as stable (silence ≠ stillness).
-    public static let quiescentPostureVarG2: Double = 0.05
+    static let quiescentPostureVarG2: Double = 0.05
 
     /// Fraction of a run's minutes that must be posture-STABLE for the run to be DEEPLY motion-quiescent. Set
     /// well above the Stage-0 stillness bar (`stillFraction` 0.70) so only a genuinely motionless run — not an
     /// ordinary restless-but-in-bed night — earns the widened HR band; a night with real turn-overs/fidgets
     /// across >10% of its minutes falls back to the strict band.
-    public static let quiescentStableFrac: Double = 0.90
+    static let quiescentStableFrac: Double = 0.90
 
     /// Minimum posture-stable minutes with COMPUTABLE variance a run needs before the deeply-quiescent verdict
     /// is trusted at all — a run with almost no dense-gravity minutes can't prove stillness, so it defers to
     /// the strict HR band rather than being waved through.
-    public static let quiescentMinStableMinutes: Int = 20
+    static let quiescentMinStableMinutes: Int = 20
 
     /// True when `[p.start, p.end)` is DEEPLY motion-quiescent: at least `quiescentStableFrac` of the minutes
     /// that carry enough gravity to judge are posture-stable (per-minute variance < `quiescentPostureVarG2`),
@@ -1085,8 +1037,8 @@ public enum SleepStager {
     /// instead of a fixed day-median that a sustained shift silently drifts against. Returns nil with no history
     /// (the caller keeps the day-median). A FLOOR keeps the band from collapsing so a genuinely wakeful era is
     /// not scored asleep: the returned value is never below `adaptiveBaselineFloor` bpm. Pure + deterministic.
-    public static let adaptiveBaselineFloor: Double = 40.0
-    public static func adaptiveOvernightHRBaseline(recentOvernightMedians: [Double]) -> Double? {
+    static let adaptiveBaselineFloor: Double = 40.0
+    static func adaptiveOvernightHRBaseline(recentOvernightMedians: [Double]) -> Double? {
         let vals = recentOvernightMedians.filter { $0.isFinite && $0 > 0 }
         guard !vals.isEmpty else { return nil }
         return max(adaptiveBaselineFloor, HRVAnalyzer.median(vals))
@@ -1193,7 +1145,7 @@ public enum SleepStager {
     /// only with PSG evidence in hand — `sleeppsg --section variants` prints the wake%/bias row this
     /// decision keys on. The mechanism stays fully tested behind the flag (tests pass `enabled: true`
     /// explicitly). An absent band stream (WHOOP 4.0 / unbanded window) is a no-op regardless.
-    public static let bandStateWakeVetoEnabled: Bool = false
+    package static let bandStateWakeVetoEnabled: Bool = false
 
     /// #1210 item 2 (retroactive-rescore story): the new-nights-only cutoff. When the veto is flipped on
     /// (`bandStateWakeVetoEnabled = true`), a NON-ZERO cutoff (a unix second) restricts the correction to
@@ -1201,7 +1153,7 @@ public enum SleepStager {
     /// the default cannot silently re-score months of banked nights upward. `0` (the default) applies the
     /// veto to every banded night (the "just ship the one-time shift" path). Inert while the flag is off.
     /// Set this to the flip date at the same time as the flag. Mirrors Kotlin `bandStateWakeVetoCutoffTs`.
-    public static let bandStateWakeVetoCutoffTs: Int = 0
+    static let bandStateWakeVetoCutoffTs: Int = 0
 
     /// The sleep stage a band-vetoed false-wake epoch is reclassified to. `bandStateAsleep` (band sleep_state == 2) means
     /// only "asleep" — the band carries NO light/deep/REM resolution — so the veto maps it to the generic,
@@ -1232,7 +1184,7 @@ public enum SleepStager {
     /// The band is gridded to the SAME 30 s epochs as `stagesJSON` / `sessionEpochMotion` via
     /// `sessionEpochSleepState`, so epoch i here is epoch i of the persisted `sleepStateJSON`. Empty band
     /// state, the flag off, or a hypnogram with no interior sleep → returns `stages` UNCHANGED (byte-
-    /// identical). Applies to whichever stager (V1 or V2) produced `stages`. Pure + deterministic.
+    /// identical). Pure + deterministic.
     /// (band sleep_state veto)
     static func applyBandStateWakeVeto(_ stages: [StageSegment], start: Int, end: Int,
                                        bandSleepState: [(ts: Int, state: Int)],
@@ -1428,53 +1380,41 @@ public enum SleepStager {
     /// re-onset (#531): a daytime block the strap itself scored predominantly "asleep" is KEPT even on a
     /// borderline HR dip. Default empty keeps pure-function callers/tests free of it; IntelligenceEngine
     /// passes the night window's persisted band state. It can only RESCUE a real-sleep block, never fabricate.
-    /// `method` selects the complete pipeline; nil preserves the legacy Boolean V1/V2 API.
-    /// `useSleepStagerV2` (7.0.0; default ON since #277/#351): which recipe stages an accepted night — the cardiorespiratory
-    /// `SleepStagerV2.stageSession` when true, V1's `stageSession` when false. DETECTION is unchanged
-    /// (same accepted windows); only the per-epoch hypnogram differs.
-    ///
-    /// THE TWO DEFAULTS ARE NOT THE SAME, and reading only the signature gets this backwards. This
-    /// PARAMETER defaults false so pure-function callers and the frozen-golden tests stay byte-identical.
-    /// The SHIPPED app never takes that default: the live call site threads
-    /// `PuffinExperiment.experimentalSleepV2Enabled`, which is **default ON** (V2 was promoted over V1 in
-    /// #277 and extended to every strap family in #351), so a normal user's nights are staged by **V2**.
-    /// `= false` here describes the library's contract with its callers, not the product's behaviour.
+    /// `method` is the wearer's (`Method.stored`). Without one the nights are found by the original detector, as the tests of
+    /// that detector want them.
     /// `sleepHRBaseline` (motion-corroborated wake, directive b): the wearer's PERSONALISED overnight HR band
     /// (`adaptiveOvernightHRBaseline`), used by `confirmSleepWithHR` in place of the day-median so a supplement /
     /// fitness era self-calibrates the sleep band. Default nil keeps the day-median (byte-identical to before);
     /// the live call site can thread a value derived from the trailing sleep history.
-    public static func detectSleep(hr: [HRSample] = [],
+    package static func detectSleep(hr: [HRSample] = [],
                                    rr: [RRInterval] = [],
                                    resp: [RespSample] = [],
                                    gravity: [GravitySample],
                                    tzOffsetSeconds: Int = 0,
                                    wristOff: [(start: Int, end: Int)] = [],
                                    bandSleepState: [(ts: Int, state: Int)] = [],
-                                   useSleepStagerV2: Bool = false,
                                    sleepHRBaseline: Double? = nil,
                                    traceSink: ((String) -> Void)? = nil,
-                                   method: Method? = nil) -> [SleepSession] {
+                                   method: Method = .v2) -> [SleepSession] {
         detectSleepWithLattices(hr: hr, rr: rr, resp: resp, gravity: gravity,
                                 tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
-                                bandSleepState: bandSleepState, useSleepStagerV2: useSleepStagerV2,
+                                bandSleepState: bandSleepState,
                                 sleepHRBaseline: sleepHRBaseline, traceSink: traceSink,
                                 method: method).sessions
     }
 
     /// Detect and stage sleep sessions while also surfacing the Pass-2 V2 `StagedLattice` per detected session
     /// start timestamp whenever V2 staging ran, so provenance posteriors reuse the lattice without staging twice.
-    public static func detectSleepWithLattices(hr: [HRSample] = [],
+    static func detectSleepWithLattices(hr: [HRSample] = [],
                                                rr: [RRInterval] = [],
                                                resp: [RespSample] = [],
                                                gravity: [GravitySample],
                                                tzOffsetSeconds: Int = 0,
                                                wristOff: [(start: Int, end: Int)] = [],
                                                bandSleepState: [(ts: Int, state: Int)] = [],
-                                               useSleepStagerV2: Bool = false,
                                                sleepHRBaseline: Double? = nil,
                                                traceSink: ((String) -> Void)? = nil,
-                                               method: Method? = nil) -> (sessions: [SleepSession], v2Lattices: [Int: SleepStagerV2.StagedLattice]) {
-        let method = method ?? (useSleepStagerV2 ? .v2 : .v1)
+                                               method: Method = .v2) -> (sessions: [SleepSession], v2Lattices: [Int: SleepStagerV2.StagedLattice]) {
         if let traceSink {
             let result = detectSleepUncached(hr: hr, rr: rr, resp: resp, gravity: gravity,
                                              tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
@@ -1756,26 +1696,20 @@ public enum SleepStager {
                     detail: "daytime=true restingHR=\(resting ?? -1) baseline=\(baseline.map { Int($0) } ?? -1) nightTail=false"))
                 continue
             }
-            let rawStages: [StageSegment]
-            if method.usesV2Stages {
-                let staged = SleepStagerV2.stageSessionWithLattice(start: p.start, end: p.end, grav: grav,
-                                                                   hr: hrS, rr: rrS, resp: respS)
-                rawStages = staged.segments
-                v2Lattices[p.start] = staged.lattice
-            } else {
-                rawStages = stageSession(start: p.start, end: p.end, grav: grav,
-                                         hr: hrS, rr: rrS, resp: respS)
-            }
+            let staged = SleepStagerV2.stageSessionWithLattice(start: p.start, end: p.end, grav: grav,
+                                                               hr: hrS, rr: rrS, resp: respS)
+            let rawStages = staged.segments
+            v2Lattices[p.start] = staged.lattice
             // Band sleep_state WAKE-veto: recover INTERIOR false-wake epochs the strap's OWN band
             // (`bandSleepState`) scored "asleep". No-op when the band is absent (WHOOP 4.0) or the flag is
-            // off; stager-agnostic (corrects whichever hypnogram V1/V2 produced). Efficiency below is then
+            // off. Efficiency below is then
             // computed on the corrected stages, so a night NOOP over-called wake on reports true efficiency.
             let stages = applyBandStateWakeVeto(rawStages, start: p.start, end: p.end,
                                                 bandSleepState: bandSleepState)
             let eff = efficiency(start: p.start, end: p.end, stages: stages)
-            let avgHrv = sessionAvgHRV(start: p.start, end: p.end, rr: rrS)
-            sessions.append(SleepSession(start: p.start, end: p.end, efficiency: eff,
-                                         stages: stages, restingHR: resting, avgHRV: avgHrv))
+            let figures = nightFigures(start: p.start, end: p.end, hr: hrS, rr: rrS)
+            sessions.append(SleepSession(start: p.start, end: p.end, efficiency: eff, stages: stages,
+                                         restingHR: figures.restingHR, avgHRV: figures.avgHRV, readings: figures.readings))
             traceSink?(GateTrace.runLine(index: runIndex, startTs: p.start, endTs: p.end,
                 verdict: .kept, gate: "accepted",
                 detail: "spanMin=\(spanMin) eff=\(round2(eff)) restingHR=\(resting ?? -1) daytime=\(isDaytime)"))
@@ -1829,132 +1763,21 @@ public enum SleepStager {
         return min(1.0, asleep / scoredSpan)
     }
 
-    // MARK: - Stage 1–3: staging over a 30 s epoch grid
-
-    /// First persistent-sleep epoch (onset) and last sleep epoch (final wake).
-    static func onsetAndFinalWake(_ ckFlags: [Bool]) -> (Int, Int) {
-        let n = ckFlags.count
-        if n == 0 { return (0, 0) }
-        var onset: Int? = nil
-        var run = 0
-        for (i, s) in ckFlags.enumerated() {
-            run = s ? run + 1 : 0
-            if run >= onsetPersistEpochs { onset = i - onsetPersistEpochs + 1; break }
-        }
-        var final: Int? = nil
-        for i in stride(from: n - 1, through: 0, by: -1) where ckFlags[i] { final = i; break }
-        let o = onset ?? 0
-        var f = final ?? (n - 1)
-        if f < o { f = n - 1 }
-        return (o, f)
-    }
-
-    /// Build a 30 s hypnogram for [start, end] and return StageSegments.
-    /// Stage a FORCED window from raw streams (no boundary detection): the same per-epoch classifier
-    /// the detection path uses, run over exactly `[start, end]`. The sleep-edit path calls this to
-    /// re-derive real stages for a hand-corrected window — so extending a boundary recovers genuine
-    /// stages from the sensor data instead of a fabricated "awake" block. (#318)
-    public static func stageSession(start: Int, end: Int, grav: [GravitySample],
-                                    hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> [StageSegment] {
-        // v7.0.2 perf (#707): stage each window AT MOST ONCE per (window, input-fingerprint). Both
-        // `detectSleep` (per accepted run) and the sleep-edit restage call this with byte-identical streams
-        // across post-sync passes / `body` re-evaluations; each call builds a fresh 30 s epoch grid +
-        // per-epoch feature arrays before collapsing to a few `StageSegment`s. The key folds in the window
-        // (an edit re-keys) and a strided fingerprint of every stream the V1 recipe READS (grav/hr/rr/resp —
-        // resp IS consumed here via the epoch grid, unlike V2). Result-only, bounded, no raw arrays retained.
-        let key = V1StageKey(
-            start: start, end: end,
-            grav: StreamFingerprint.of(grav, ts: { $0.ts }, quant: {
-                StreamFingerprint.gravityQuant(x: $0.x, y: $0.y, z: $0.z)
-            }),
-            hr: StreamFingerprint.of(hr, ts: { $0.ts }, quant: { Int($0.bpm) }),
-            rr: StreamFingerprint.of(rr, ts: { $0.ts }, quant: { Int($0.rrMs) }),
-            resp: StreamFingerprint.of(resp, ts: { $0.ts }, quant: { $0.raw }))
-        return stageSessionCache.value(key) {
-            let stages = stageSessionUncached(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
-            return SleepEpochConfidence.abstainInHoles(stages, start: start, end: end, hr: hr, gravity: grav)
-        }
-    }
-
-    private struct V1StageKey: Hashable {
-        let start: Int; let end: Int
-        let grav: StreamFingerprint; let hr: StreamFingerprint
-        let rr: StreamFingerprint; let resp: StreamFingerprint
-    }
-    private static let stageSessionCache = AnalyticsMemoCache<V1StageKey, [StageSegment]>(capacity: 32)
-
-    /// Unchanged V1 staging recipe; split verbatim so the public entry memoizes in front of it.
-    private static func stageSessionUncached(start: Int, end: Int, grav: [GravitySample],
-                                             hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> [StageSegment] {
-        let gSeg = rowsBetween(grav, start: start, end: end) { $0.ts }
-        if gSeg.count < 2 { return [StageSegment(start: start, end: end, stage: "light")] }
-
-        let gDeltas = gravityDeltas(gSeg)
-        let gTimes = gSeg.map { $0.ts }
-
-        let hrSeg = rowsBetween(hr, start: start, end: end) { $0.ts }
-        let rrSeg = rowsBetween(rr, start: start, end: end) { $0.ts }
-        let respSeg = rowsBetween(resp, start: start, end: end) { $0.ts }
-
-        let grid = buildEpochGrid(start: Double(start), end: Double(end),
-                                  gravTimes: gTimes, gravDeltas: gDeltas,
-                                  hr: hrSeg, rr: rrSeg, resp: respSeg)
-        if grid.nEpochs == 0 { return [StageSegment(start: start, end: end, stage: "light")] }
-
-        let rescaled = rescaleCounts(grid.counts)
-        let ckFlags = coleKripke(rescaled)
-        let (onsetIdx, finalWakeIdx) = onsetAndFinalWake(ckFlags)
-
-        let dogHR = dogHRVariability(grid.hr)
-        let feats = extractFeatures(grid: grid, ckFlags: ckFlags, dogHR: dogHR,
-                                    onsetIdx: onsetIdx, finalWakeIdx: finalWakeIdx)
-
-        var labels = classifyEpochs(feats)
-        labels = smoothLabels(labels)
-        labels = reimposePhysiology(labels, features: feats,
-                                    onsetIdx: onsetIdx, finalWakeIdx: finalWakeIdx)
-        // Conservative fragment merge (#274): absorb sub-3-min stage flecks (the WHOOP 5/MG
-        // sparse-motion artefact) so the hypnogram stops reading choppier than WHOOP's,
-        // without erasing genuine multi-minute transitions. Display/scoring only — the
-        // per-epoch detection above is unchanged.
-        labels = mergeFragments(labels)
-
-        // Pre-onset and post-final-wake epochs are not sleep → force wake.
-        for i in 0..<labels.count where i < onsetIdx || i > finalWakeIdx { labels[i] = "wake" }
-
-        // Merge consecutive same-stage epochs into segments tiling [start, end].
-        var segments: [StageSegment] = []
-        for (i, stage) in labels.enumerated() {
-            let segStart = Int(grid.edges[i].rounded())
-            let segEnd = Int(grid.edges[i + 1].rounded())
-            if let last = segments.last, last.stage == stage {
-                segments[segments.count - 1].end = segEnd
-            } else {
-                segments.append(StageSegment(start: segStart, end: segEnd, stage: stage))
-            }
-        }
-        if !segments.isEmpty { segments[segments.count - 1].end = end }
-        return segments
-    }
-
     // MARK: - Per-epoch motion (H8 — persisted beside stagesJSON)
 
-    /// The per-epoch MOTION magnitudes for a session window, on the SAME 30 s epoch grid as `stageSession`'s
-    /// `stagesJSON` (one entry per epoch, in order). Each value is the epoch's summed |Δgravity| (the raw
-    /// pre-rescale Cole–Kripke activity count) — the strap's own motion signal, banked so later passes and
-    /// the UI can read per-epoch movement without re-reading the raw gravity stream. Returns `[]` when the
-    /// window has too little gravity to grid (mirrors `stageSession`'s degenerate fallback), so the caller
-    /// persists NULL (no fabricated zero series). Pure + deterministic; shares `buildEpochGrid` with staging
-    /// so the grids align epoch-for-epoch. (H8)
-    public static func sessionEpochMotion(start: Int, end: Int, grav: [GravitySample]) -> [Double] {
-        let gSeg = rowsBetween(grav, start: start, end: end) { $0.ts }
-        if gSeg.count < 2 { return [] }
-        let gDeltas = gravityDeltas(gSeg)
-        let gTimes = gSeg.map { $0.ts }
-        let grid = buildEpochGrid(start: Double(start), end: Double(end),
-                                  gravTimes: gTimes, gravDeltas: gDeltas,
-                                  hr: [], rr: [], resp: [])
-        return grid.counts
+    /// The per-epoch MOTION magnitudes for a session window, on the SAME 30 s epoch grid as
+    /// `stagesJSON` (one entry per epoch, in order). Each value is the epoch's summed |Δgravity| — the strap's
+    /// own motion signal, banked so later passes and the UI can read per-epoch movement without re-reading the
+    /// raw gravity stream. Returns `[]` when the window has too little gravity to grid, so the caller persists
+    /// NULL (no fabricated zero series). Pure + deterministic. (H8)
+    static func sessionEpochMotion(start: Int, end: Int, grav: [GravitySample]) -> [Double] {
+        let seg = rowsBetween(grav, start: start, end: end) { $0.ts }
+        guard seg.count >= 2, end > start else { return [] }
+        var counts = [Double](repeating: 0, count: Int((Double(end - start) / epochS).rounded(.up)))
+        for (sample, delta) in zip(seg, gravityDeltas(seg)) {
+            counts[min(Int(Double(sample.ts - start) / epochS), counts.count - 1)] += delta
+        }
+        return counts
     }
 
     /// #175: the strap's OWN band sleep_state (0 wake/1 still/2 asleep/3 up) gridded onto the SAME 30 s
@@ -1966,7 +1789,7 @@ public enum SleepStager {
     /// window; an epoch with no sample of its own CARRIES FORWARD the previous epoch's state (band state is a
     /// step function). Leading epochs before the first sample take the first sample's state. The band code is
     /// carried VERBATIM — this never converts an unproven code into a derived stage; consumers decide meaning.
-    public static func sessionEpochSleepState(start: Int, end: Int,
+    static func sessionEpochSleepState(start: Int, end: Int,
                                               sleepState: [(ts: Int, state: Int)]) -> [Int] {
         let seg = rowsBetween(sleepState, start: start, end: end) { $0.ts }.sorted { $0.ts < $1.ts }
         guard !seg.isEmpty, end > start else { return [] }
@@ -1986,200 +1809,7 @@ public enum SleepStager {
         return out
     }
 
-    // MARK: - Epoch grid
-
-    struct EpochGrid {
-        let start: Double
-        let end: Double
-        let edges: [Double]
-        let counts: [Double]      // per-epoch summed |Δgravity| (raw, pre-rescale)
-        let moveFrac: [Double]    // scale-robust per-epoch moving-sample fraction
-        let hr: [Double]          // per-epoch mean HR (bpm) or NaN
-        let rr: [[Double]]        // per-epoch RR intervals (ms)
-        let resp: [[Double]]      // per-epoch raw respiration samples
-        var nEpochs: Int { counts.count }
-        func epochMid(_ i: Int) -> Double { edges[i] + epochS / 2.0 }
-    }
-
-    static func buildEpochGrid(start: Double, end: Double,
-                               gravTimes: [Int], gravDeltas: [Double],
-                               hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> EpochGrid {
-        if end <= start {
-            return EpochGrid(start: start, end: end, edges: [start], counts: [],
-                             moveFrac: [], hr: [], rr: [], resp: [])
-        }
-        let nEpochs = max(1, Int(ceil((end - start) / epochS)))
-        var edges = (0...nEpochs).map { start + Double($0) * epochS }
-        edges[nEpochs] = max(edges[nEpochs], end)
-
-        var counts = [Double](repeating: 0, count: nEpochs)
-        var moveN = [Int](repeating: 0, count: nEpochs)
-        var gravN = [Int](repeating: 0, count: nEpochs)
-        var hrSum = [Double](repeating: 0, count: nEpochs)
-        var hrCnt = [Int](repeating: 0, count: nEpochs)
-        var rrBuckets = [[Double]](repeating: [], count: nEpochs)
-        var respBuckets = [[Double]](repeating: [], count: nEpochs)
-
-        func idx(_ ts: Double) -> Int? {
-            if ts < start || ts >= end {
-                if ts == end { return nEpochs - 1 }
-                return nil
-            }
-            let i = Int((ts - start) / epochS)
-            return min(i, nEpochs - 1)
-        }
-
-        for (t, d) in zip(gravTimes, gravDeltas) {
-            guard let i = idx(Double(t)) else { continue }
-            counts[i] += d
-            gravN[i] += 1
-            if d >= moveDeltaThresholdG { moveN[i] += 1 }
-        }
-        for r in hr {
-            guard let i = idx(Double(r.ts)) else { continue }
-            hrSum[i] += Double(r.bpm); hrCnt[i] += 1
-        }
-        for r in rr {
-            guard let i = idx(Double(r.ts)) else { continue }
-            rrBuckets[i].append(Double(r.rrMs))
-        }
-        for r in resp {
-            guard let i = idx(Double(r.ts)) else { continue }
-            respBuckets[i].append(Double(r.raw))
-        }
-
-        let hrMean = (0..<nEpochs).map { hrCnt[$0] > 0 ? hrSum[$0] / Double(hrCnt[$0]) : Double.nan }
-        // No gravity coverage → 1.0 (treat as moving; conservative).
-        let moveFrac = (0..<nEpochs).map { gravN[$0] > 0 ? Double(moveN[$0]) / Double(gravN[$0]) : 1.0 }
-
-        return EpochGrid(start: start, end: end, edges: edges, counts: counts,
-                         moveFrac: moveFrac, hr: hrMean, rr: rrBuckets, resp: respBuckets)
-    }
-
-    // MARK: - Cole–Kripke
-
-    static func rescaleCounts(_ counts: [Double]) -> [Double] {
-        counts.map { min($0 / ckCountDivisor, ckCountClip) }
-    }
-
-    static func coleKripke(_ rescaled: [Double]) -> [Bool] {
-        let n = rescaled.count
-        var flags: [Bool] = []
-        flags.reserveCapacity(n)
-        for i in 0..<n {
-            var si = 0.0
-            for (k, w) in ckWeights.enumerated() {
-                let j = i - ckBack + k
-                let a = (j >= 0 && j < n) ? rescaled[j] : 0.0
-                si += w * a
-            }
-            si *= ckScale
-            flags.append(si < 1.0)
-        }
-        return flags
-    }
-
-    // MARK: - Walch difference-of-Gaussians HR variability
-
-    static func gaussianKernel(sigmaS: Double, dtS: Double = epochS) -> [Double] {
-        let sigma = max(sigmaS / dtS, 1e-6)  // σ in epochs
-        let radius = max(1, Int(ceil(3 * sigma)))
-        var k = [Double]()
-        for x in -radius...radius { k.append(exp(-0.5 * pow(Double(x) / sigma, 2))) }
-        let sum = k.reduce(0, +)
-        return k.map { $0 / sum }
-    }
-
-    /// Same-length convolution with reflect padding (edge-stable).
-    static func convolveReflect(_ x: [Double], _ kernel: [Double]) -> [Double] {
-        let r = kernel.count / 2
-        // A signal shorter than the kernel radius can't be reflect-padded (the mirror reads x[r]
-        // and x[x.count-2-i]) — return it unchanged rather than indexing out of bounds. In practice
-        // the only caller is gated by the 60-min session floor, so this is defensive.
-        if r == 0 || x.count <= r { return x }
-        // Reflect padding: numpy 'reflect' mirrors WITHOUT repeating the edge sample.
-        var padded = [Double]()
-        padded.reserveCapacity(x.count + 2 * r)
-        for i in 0..<r { padded.append(x[r - i]) }            // x[r], x[r-1], ... x[1]
-        padded.append(contentsOf: x)
-        for i in 0..<r { padded.append(x[x.count - 2 - i]) }  // x[n-2], x[n-3], ...
-        // Valid convolution, then take the first x.count outputs.
-        var out = [Double]()
-        out.reserveCapacity(x.count)
-        let m = kernel.count
-        // np.convolve(padded, kernel, 'valid') has length padded.count - m + 1.
-        for i in 0...(padded.count - m) {
-            var acc = 0.0
-            for j in 0..<m { acc += padded[i + j] * kernel[m - 1 - j] }
-            out.append(acc)
-            if out.count == x.count { break }
-        }
-        return out
-    }
-
-    /// DoG-filtered HR (σ1=120 s minus σ2=600 s). NaNs linearly interpolated first;
-    /// all-NaN → zeros.
-    static func dogHRVariability(_ hrPerEpoch: [Double]) -> [Double] {
-        let n = hrPerEpoch.count
-        if n == 0 { return [] }
-        let maskIdx = (0..<n).filter { !hrPerEpoch[$0].isNaN }
-        if maskIdx.isEmpty { return [Double](repeating: 0, count: n) }
-
-        // Linear interpolation over the grid (numpy.interp semantics: clamp at edges).
-        var filled = [Double](repeating: 0, count: n)
-        for i in 0..<n {
-            if !hrPerEpoch[i].isNaN { filled[i] = hrPerEpoch[i]; continue }
-            // find surrounding known points
-            if i <= maskIdx.first! { filled[i] = hrPerEpoch[maskIdx.first!]; continue }
-            if i >= maskIdx.last! { filled[i] = hrPerEpoch[maskIdx.last!]; continue }
-            var lo = maskIdx.first!, hi = maskIdx.last!
-            for m in maskIdx { if m <= i { lo = m } ; if m >= i { hi = m; break } }
-            if hi == lo { filled[i] = hrPerEpoch[lo] }
-            else {
-                let frac = Double(i - lo) / Double(hi - lo)
-                filled[i] = hrPerEpoch[lo] + frac * (hrPerEpoch[hi] - hrPerEpoch[lo])
-            }
-        }
-
-        let k1 = gaussianKernel(sigmaS: hrDogSigma1S)
-        let k2 = gaussianKernel(sigmaS: hrDogSigma2S)
-        let g1 = convolveReflect(filled, k1)
-        let g2 = convolveReflect(filled, k2)
-        return (0..<n).map { g1[$0] - g2[$0] }
-    }
-
-    // MARK: - Respiration rate + RRV (raw 1 Hz)
-
-    /// Estimate respiratory rate (breaths/min) and RRV (s) from a raw resp window.
-    /// Detrend → peak-pick (≥2 s apart) → breath intervals (1.5–12 s) → rate =
-    /// 60/median interval, RRV = std of intervals. (nan, nan) when too few samples.
-    ///
-    /// NOTE: faithful port of sleep_features.resp_rate_and_rrv (which the Python
-    /// source derives without neurokit), using a simple local-maxima peak finder.
-    static func respRateAndRRV(_ respRaw: [Double], dtS: Double = 1.0) -> (Double, Double) {
-        let nan = Double.nan
-        if respRaw.count < 8 { return (nan, nan) }
-        let mean = respRaw.reduce(0, +) / Double(respRaw.count)
-        let x = respRaw.map { $0 - mean }
-        if x.allSatisfy({ abs($0) < 1e-12 }) { return (nan, nan) }
-
-        let std = standardDeviation(x)
-        if std <= 0 { return (nan, nan) }
-
-        let minDistance = max(2, Int((2.0 / dtS).rounded()))
-        let peaks = findPeaks(x, distance: minDistance, height: 0.0)
-        if peaks.count < 3 { return (nan, nan) }
-
-        var intervals: [Double] = []
-        for i in 1..<peaks.count {
-            let iv = Double(peaks[i] - peaks[i - 1]) * dtS
-            if iv >= 1.5 && iv <= 12.0 { intervals.append(iv) }
-        }
-        if intervals.count < 2 { return (nan, nan) }
-        let rate = 60.0 / HRVAnalyzer.median(intervals)
-        let rrv = standardDeviation(intervals)  // population std (numpy default)
-        return (rate, rrv)
-    }
+    // MARK: - Peaks
 
     /// Local-maxima peak finder mirroring scipy.find_peaks(distance, height):
     /// a sample is a peak if strictly greater than both neighbours and ≥ height;
@@ -2272,7 +1902,7 @@ public enum SleepStager {
     /// yield 6–8 bpm at its noise floor, but every consumer (illness/readiness gates) only acts on
     /// 8–25 — so respRateFromRR clamps its output to this band (NaN outside it) and the stored
     /// value can never disagree with what's acted on. Mirrors Android SleepStager.
-    public static let respPlausibleRangeBpm: ClosedRange<Double> = 8.0...25.0
+    static let respPlausibleRangeBpm: ClosedRange<Double> = 8.0...25.0
 
     /// APPROXIMATE respiratory rate (breaths/min) from the R-R interval stream via
     /// respiratory sinus arrhythmia (RSA), for use when no raw resp ADC channel is
@@ -2453,610 +2083,6 @@ public enum SleepStager {
         return respPlausibleRangeBpm.contains(median) ? median : nan
     }
 
-    // MARK: - Per-epoch features
-
-    struct EpochFeatures {
-        let index: Int
-        let midTs: Double
-        let count: Double      // rescaled Cole–Kripke activity count
-        let moveFrac: Double
-        let ckSleep: Bool
-        let hr: Double         // mean HR over the feature window
-        let hrVar: Double      // Walch DoG-HR windowed std
-        let rmssd: Double      // ms
-        let sdnn: Double       // ms
-        let respRate: Double   // breaths/min
-        let rrv: Double        // respiratory-rate variability (s)
-        let clock: Double      // normalized time since onset, 0..1
-    }
-
-    static func extractFeatures(grid: EpochGrid, ckFlags: [Bool], dogHR: [Double],
-                                onsetIdx: Int, finalWakeIdx: Int) -> [EpochFeatures] {
-        let n = grid.nEpochs
-        let rescaled = rescaleCounts(grid.counts)
-        let halfW = Int((featureWindowS / epochS / 2).rounded())
-        let span = Double(max(1, finalWakeIdx - onsetIdx))
-
-        var feats: [EpochFeatures] = []
-        feats.reserveCapacity(n)
-        for i in 0..<n {
-            let lo = max(0, i - halfW)
-            let hi = min(n, i + halfW + 1)
-
-            let winHR = (lo..<hi).map { grid.hr[$0] }.filter { !$0.isNaN }
-            let hrMean = winHR.isEmpty ? Double.nan : winHR.reduce(0, +) / Double(winHR.count)
-
-            let winDog = (lo..<hi).map { dogHR.isEmpty ? 0.0 : dogHR[$0] }
-            let hrVar = winDog.count >= 2 ? standardDeviation(winDog) : Double.nan
-
-            // RMSSD/SDNN over the pooled RR window (range-filtered, like the
-            // Python per-epoch hrv_from_rr which uses RAW range-filtered RR).
-            var winRR: [Double] = []
-            for j in lo..<hi { winRR.append(contentsOf: grid.rr[j]) }
-            let filteredRR = HRVAnalyzer.rangeFilter(winRR)
-            let rmssd = filteredRR.count >= 5 ? (HRVAnalyzer.rmssdRaw(filteredRR) ?? Double.nan) : Double.nan
-            let sdnn = filteredRR.count >= 5 ? (HRVAnalyzer.sdnnRaw(filteredRR) ?? Double.nan) : Double.nan
-
-            var winResp: [Double] = []
-            for j in lo..<hi { winResp.append(contentsOf: grid.resp[j]) }
-            let (respRate, rrv) = respRateAndRRV(winResp)
-
-            let clock = min(1.0, max(0.0, Double(i - onsetIdx) / span))
-
-            feats.append(EpochFeatures(
-                index: i, midTs: grid.epochMid(i), count: rescaled[i],
-                moveFrac: grid.moveFrac[i],
-                ckSleep: i < ckFlags.count ? ckFlags[i] : true,
-                hr: hrMean, hrVar: hrVar, rmssd: rmssd, sdnn: sdnn,
-                respRate: respRate, rrv: rrv, clock: clock))
-        }
-        return feats
-    }
-
-    // MARK: - Percentile helper
-
-    /// numpy-style linear-interpolated percentile over finite values; nil if none.
-    static func percentile(_ values: [Double], _ pct: Double) -> Double? {
-        let vals = values.filter { $0.isFinite }.sorted()
-        if vals.isEmpty { return nil }
-        return StrainScorer.percentile(vals, pct)
-    }
-
-    // MARK: - Classifier seam (Stage 2)
-
-    static func classifyEpochs(_ features: [EpochFeatures]) -> [String] {
-        let n = features.count
-        if n == 0 { return [] }
-
-        // Session-relative reference distributions over SLEEP-PERIOD epochs.
-        let sleepFeats = features.contains { $0.ckSleep } ? features.filter { $0.ckSleep } : features
-        let hrLo = percentile(sleepFeats.map { $0.hr }, stageHRLowPct)
-        let hrHi = percentile(sleepFeats.map { $0.hr }, stageHRHighPct)
-        let rmssdHi = percentile(sleepFeats.map { $0.rmssd }, stageHRVHighPct)
-        let hrvarHi = percentile(sleepFeats.map { $0.hrVar }, stageHRVarHighPct)
-        let rrvHi = percentile(sleepFeats.map { $0.rrv }, stageRRVHighPct)
-        let rrvLo = percentile(sleepFeats.map { $0.rrv }, stageRRVLowPct)
-        let cardiacSparse = isCardiacSparse(sleepFeats)
-
-        return features.map {
-            classifyOne($0, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
-                        hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo,
-                        cardiacSparse: cardiacSparse)
-        }
-    }
-
-    /// Session-level PPG-derived / sparse-cardiac tell: most sleep-period epochs carry NO finite
-    /// per-epoch RMSSD (sparse R-R). On those nights the HR is PPG-derived and its windowed variance
-    /// (`hrVar`) is noisier, so the percentile `hrvarHigh` bar fires on genuinely still, low-HR sleep —
-    /// which the WAKE rule must NOT treat as cardiac activation. Same `!rmssd.isFinite` signal already
-    /// trusted for the pro-deep RMSSD handling (#127/#129), aggregated across the night. (#705)
-    static func isCardiacSparse(_ sleepFeats: [EpochFeatures]) -> Bool {
-        if sleepFeats.isEmpty { return false }
-        let sparse = sleepFeats.reduce(0) { $0 + (($1.rmssd.isFinite) ? 0 : 1) }
-        return Double(sparse) >= cardiacSparseEpochFrac * Double(sleepFeats.count)
-    }
-
-    /// What this epoch's respiration says about depth — FIVE states, because "we did not measure it" is
-    /// not an observation and must not be spendable as one.
-    ///
-    /// This used to be two booleans over a NaN RRV, and the `regular` one read
-    /// `(!f.rrv.isFinite) || (f.rrv <= rrvLo)`: a MISSING respiration reading was converted into a
-    /// positive assertion that breathing was regular, which is pro-deep. On a WHOOP 5/MG that is not an
-    /// edge case, it is the only code path — the v18 layout emits no `resp_rate_raw` at all (pinned by
-    /// `Whoop5HistoricalTests`), so `respSample` has zero rows, every epoch's RRV is NaN, and the
-    /// fabricated "regular" fires on 100% of epochs. Where a night with real respiration data has ~50% of
-    /// its epochs clear the `regular` bar (it is the MEDIAN — `stageRRVLowPct` = 50), a 5/MG night has
-    /// 100% clear it, on no measurement whatsoever.
-    ///
-    /// The five cases are the exact CROSS-PRODUCT of the two predicates this replaced, so the mapping is
-    /// total and no case is decided by which bar `of` happens to test first:
-    ///
-    /// | pre-fix `rrvIrregular` | pre-fix `rrvRegular` | case |
-    /// |---|---|---|
-    /// | false | true (via `!isFinite`) | `unmeasured` |
-    /// | false | true (via the low bar) | `regular` |
-    /// | true | false | `irregular` |
-    /// | false | false | `measuredMidBand` |
-    /// | true | true | `barsDegenerate` |
-    ///
-    /// `unmeasured` and `measuredMidBand` are deliberately DISTINCT. Both fail the regular and irregular
-    /// bars, but they mean opposite things — one is "no reading", the other is a real reading that simply
-    /// sits between the bars — and the classifier already treats them differently (the REM fallback fires
-    /// only on a missing reading). Collapsing them would silently change the hypnogram.
-    enum RespEvidence {
-        /// A finite RRV at or below the session's low bar — breathing measured as regular.
-        case regular
-        /// A finite RRV at or above the session's high bar — breathing measured as irregular.
-        case irregular
-        /// A finite RRV between the bars: measured, but neither notably regular nor notably irregular.
-        case measuredMidBand
-        /// No usable RRV for this epoch. Either the strap has no respiration channel at all (every 5/MG),
-        /// or this epoch's window had too few / too flat samples to derive one (`respRateAndRRV` returns
-        /// NaN below 8 samples, on a flat signal, under 3 peaks, or under 2 in-band breath intervals).
-        case unmeasured
-        /// A finite RRV that clears BOTH bars at once — at or above the high bar AND at or below the low
-        /// bar. The session's two percentile bars have collapsed onto this reading, so it satisfies each
-        /// of them and the pair carries no information at this value.
-        ///
-        /// Reachable, not hypothetical, and for a structural reason: RRV is the population std of breath
-        /// intervals measured in WHOLE SECONDS (`respRateAndRRV`, `dtS` = 1), so it is quantised onto a
-        /// small discrete lattice and exact ties between epochs are ordinary. `percentile` interpolates
-        /// between order statistics, so p50 and p65 coincide whenever the tie run spans them — and when
-        /// only ONE sleep epoch has a finite RRV (the rest NaN, which that same function returns freely on
-        /// short, flat or low-peak windows) `percentile` returns that single value for both, so the epoch
-        /// that SET the bars necessarily sits on both of them.
-        ///
-        /// Kept as its own case because a four-state enum cannot represent it: both pre-fix booleans were
-        /// true here, so whichever bar the factory tested first would silently decide the label. Behaviour
-        /// is pinned to the pre-fix outcome — waived for depth (`rrvRegular` was true, see
-        /// `contradictsDepth`) and clearing the REM irregular bar (`rrvIrregular` was true, see
-        /// `meetsIrregularBar`) — which keeps this change a representation fix.
-        ///
-        /// That pre-fix outcome resolves to DEEP only because the deep rule is written before the REM rule
-        /// in `classifyOne`; statement order is not a reason, and re-deciding it is a live question. It is
-        /// deliberately NOT re-decided here: doing so is a scoring change on the degenerate-distribution
-        /// nights, and this repo has no staged nights of that shape to validate it against (CLAUDE.md,
-        /// "validate against the artifact, not one match"). The point of naming the case is that the
-        /// decision is now a one-line edit in `contradictsDepth` / `meetsIrregularBar` with a test that
-        /// fails loudly, instead of an invisible consequence of statement order.
-        case barsDegenerate
-
-        /// Total mapping of the two pre-fix predicates. Written as an exhaustive switch on the pair
-        /// rather than an ordered `if` chain, because an ordered chain is exactly how the `barsDegenerate`
-        /// case used to be decided by accident.
-        static func of(_ rrv: Double, lowBar: Double?, highBar: Double?) -> RespEvidence {
-            guard rrv.isFinite else { return .unmeasured }
-            let atOrAboveHigh = highBar.map { rrv >= $0 } ?? false
-            let atOrBelowLow = lowBar.map { rrv <= $0 } ?? false
-            switch (atOrAboveHigh, atOrBelowLow) {
-            case (true, true): return .barsDegenerate
-            case (true, false): return .irregular
-            case (false, true): return .regular
-            case (false, false): return .measuredMidBand
-            }
-        }
-
-        /// Whether respiration CONTRADICTS depth. The deep rule reads this rather than a "regular" flag,
-        /// because `unmeasured` is not evidence of regular breathing — it is the absence of evidence, and
-        /// the rule it feeds is "respiration must not rule depth out".
-        ///
-        /// `unmeasured` is WAIVED here, not because missing respiration is reassuring, but because
-        /// blocking on it would decode 0 m of deep on every 5/MG night — the exact regression #127/#129
-        /// fixed for the parallel missing-RMSSD case, whose rule statement already carries the same
-        /// qualifier ("with high parasympathetic tone WHEN MEASURABLE"). This makes the respiration
-        /// waiver explicit and equally qualified instead of leaving it implied by a NaN short-circuit.
-        ///
-        /// `barsDegenerate` is waived too, matching the pre-fix `rrvRegular`; see its doc for why that is
-        /// preserved rather than re-decided.
-        ///
-        /// KNOWN LIMITATION, deliberately not changed here: on a 5/MG BOTH waivers can fire at once
-        /// (sparse R-R leaves RMSSD NaN too), and the deep rule then reduces to stillness + a low HR with
-        /// no physiological corroboration at all. That is a real weakness, but it is bounded — `hrLow` is
-        /// a PERCENTILE bar (`stageHRLowPct` = 25), so at most ~25% of sleep epochs can clear it however
-        /// the respiration term resolves. Narrowing the waiver (e.g. to epoch-level gaps within a night
-        /// that HAS a respiration channel, versus a device with no channel at all) is a scoring change
-        /// that needs validation data this repo does not have — see the "validate against the artifact,
-        /// not one match" rule in CLAUDE.md. `SleepStagerRespEvidenceTests` pins the current behaviour and
-        /// quantifies the bias so that decision can be made on numbers.
-        var contradictsDepth: Bool {
-            switch self {
-            case .regular, .unmeasured, .barsDegenerate: return false
-            case .irregular, .measuredMidBand: return true
-            }
-        }
-
-        /// Whether this epoch clears the session's IRREGULAR bar — the pre-fix `rrvIrregular` predicate,
-        /// which the main REM rule reads. `barsDegenerate` clears it (it IS at or above the high bar) even
-        /// though `contradictsDepth` also waives it; that pair of answers is precisely the pre-fix state
-        /// where both booleans were true, and it is preserved deliberately.
-        var meetsIrregularBar: Bool {
-            switch self {
-            case .irregular, .barsDegenerate: return true
-            case .regular, .measuredMidBand, .unmeasured: return false
-            }
-        }
-    }
-
-    static func classifyOne(_ f: EpochFeatures, hrLo: Double?, hrHi: Double?,
-                            rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?,
-                            cardiacSparse: Bool = false) -> String {
-        let hasHR = f.hr.isFinite
-        let hrLow = hasHR && hrLo != nil && f.hr <= hrLo!
-        let hrHigh = hasHR && hrHi != nil && f.hr >= hrHi!
-
-        // NOTE: HF omitted (no neurokit2). Parasympathetic tone = RMSSD only. A MISSING per-epoch
-        // RMSSD (sparse R-R, common on BLE-offloaded nights and especially 5/MG) is treated as
-        // pro-deep rather than deep-blocking — mirroring how a missing respiration value is handled
-        // below — so those nights stop decoding 0 m of deep sleep despite a real depth signature
-        // (still + low HR + regular breathing). An epoch WITH a finite RMSSD must still clear the
-        // high-tone bar. (#127, #129)
-        let parasympOK = (!f.rmssd.isFinite) || (rmssdHi != nil && f.rmssd >= rmssdHi!)
-
-        let hrvarHigh = f.hrVar.isFinite && hrvarHi != nil && f.hrVar >= hrvarHi!
-        let cardiacActivated = hrHigh || hrvarHigh
-
-        // WAKE-specific cardiac vetting. On a PPG-derived / sparse-cardiac night the per-epoch HR-variance
-        // is noisy, so `hrvarHigh` fires on still, low-HR sleep and used to flip those epochs to WAKE. When
-        // the session is sparse we DOWN-WEIGHT hrVar for the wake promotion and require a real elevated HR
-        // (`hrHigh`) — the down-weighting mirrors how sparse R-R is trusted for the pro-deep RMSSD handling.
-        // Dense 4.0 nights keep the full `hrHigh || hrvarHigh` signal, so their behaviour is unchanged. (#705)
-        let cardiacActivatedForWake = cardiacSparse ? hrHigh : cardiacActivated
-
-        let resp = RespEvidence.of(f.rrv, lowBar: rrvLo, highBar: rrvHi)
-
-        let still = f.moveFrac <= stageStillMoveFrac
-        let moving = f.moveFrac >= stageWakeMoveFrac
-
-        // WAKE: sustained motion + activated cardiac (or no HR to vet motion). On a sparse/PPG night the
-        // cardiac half is vetted by HR only (see `cardiacActivatedForWake`), so noisy hrVar no longer
-        // over-promotes still sleep to wake. (#705)
-        if moving && (cardiacActivatedForWake || !hasHR) { return "wake" }
-        // DEEP: still + low HR + respiration that does not RULE OUT depth, with high parasympathetic tone
-        // when measurable. `contradictsDepth` is where an unmeasured respiration is waived — see its doc
-        // for why the waiver stays and what it costs.
-        if still && parasympOK && hrLow && !resp.contradictsDepth { return "deep" }
-        // REM: still body + activated cardiac + respiration clearing the irregular bar.
-        if still && cardiacActivated && resp.meetsIrregularBar { return "rem" }
-        // REM fallback when respiration was never MEASURED (not merely mid-band): require BOTH cardiac
-        // signals. A mid-band reading is real evidence and does not earn the fallback.
-        if still && hrHigh && hrvarHigh && resp == .unmeasured { return "rem" }
-        return "light"
-    }
-
-    // MARK: - Post-processing (Stage 3)
-
-    static func smoothLabels(_ labels: [String], window: Int = smoothEpochs) -> [String] {
-        let n = labels.count
-        if n == 0 || window <= 1 { return labels }
-        var w = window
-        if w % 2 == 0 { w += 1 }
-        let half = w / 2
-        var out: [String] = []
-        out.reserveCapacity(n)
-        for i in 0..<n {
-            let lo = max(0, i - half)
-            let hi = min(n, i + half + 1)
-            var counts: [String: Int] = [:]
-            var order: [String] = []
-            for s in labels[lo..<hi] {
-                if counts[s] == nil { order.append(s) }
-                counts[s, default: 0] += 1
-            }
-            guard let best = counts.values.max() else { out.append(labels[i]); continue }
-            let winners = order.filter { counts[$0] == best }  // insertion order preserved
-            out.append(winners.contains(labels[i]) ? labels[i] : winners[0])
-        }
-        return out
-    }
-
-    static func reimposePhysiology(_ labels: [String], features: [EpochFeatures],
-                                   onsetIdx: Int, finalWakeIdx: Int) -> [String] {
-        var out = labels
-        let noREMEpochs = Int((noREMAfterOnsetMin * 60.0 / epochS).rounded())
-        // "Deep is front-loaded" re-imposes scattered late "deep" back to light — BUT only when there's
-        // deep in the first third to anchor that prior. If the whole detected deep block lands later
-        // (individual variation, or HR/HRV-only staging without respiration placing the deepest, lowest-HR
-        // window later), zeroing it out gives a wrong "0 m deep"; keeping the best estimate is better. (#127)
-        let hasEarlyDeep = zip(labels, features).contains { $0.0 == "deep" && $0.1.clock <= deepFirstFraction }
-        for (i, f) in features.enumerated() {
-            if i < onsetIdx || i > finalWakeIdx { continue }
-            if out[i] == "rem" && (i - onsetIdx) < noREMEpochs { out[i] = "light" }
-            if out[i] == "deep" && f.clock > deepFirstFraction && hasEarlyDeep { out[i] = "light" }
-        }
-        return out
-    }
-
-    // MARK: - REM-funnel diagnostic (#688)
-
-    // 0% REM over a whole night is physiologically implausible (healthy adults cycle ~20–25% REM),
-    // so a 0%-REM hypnogram — common on WHOOP 4.0 nights staged WITHOUT a respiration channel —
-    // points at the STAGER, not the sleeper. The REM path in `classifyOne` is gated by three
-    // predicates (still body + activated cardiac + irregular respiration), with a no-resp fallback
-    // (still + high HR + high HR-variability), and any surviving early-REM is then stripped by the
-    // no-REM-after-onset re-imposition. This pure, READ-ONLY diagnostic re-runs that exact funnel and
-    // counts where REM was lost — WITHOUT changing a single label or score — so a 0%-REM night can be
-    // triaged (e.g. "respiration unavailable AND HR-variability never cleared its high bar → no epoch
-    // could be REM" vs "REM was detected but all of it fell inside the 15-min onset guard"). It is a
-    // triage surface, logged by the caller, never a scoring change.
-
-    /// Why REM funneled toward zero for one staged session window. Counts are over the SLEEP-PERIOD
-    /// epochs (onset…finalWake) the classifier actually ranges; pure + deterministic; shares the exact
-    /// classifier seam with `stageSession`, so it explains the SAME hypnogram the app shows. (#688)
-    public struct REMFunnelDiagnostic: Equatable, Sendable {
-        /// Sleep-period epochs considered (onset…finalWake inclusive).
-        public let sleepEpochs: Int
-        /// Epochs the classifier labelled "rem" BEFORE smoothing / re-imposition.
-        public let remAtClassify: Int
-        /// "rem" epochs surviving the no-REM-after-onset re-imposition (the final hypnogram's REM).
-        public let remAfterReimpose: Int
-        /// Classified-REM epochs stripped specifically by the 15-min onset guard.
-        public let remStrippedByOnsetGuard: Int
-        /// Whether ANY epoch carried a finite respiration-variability feature (the resp channel was
-        /// usable). False ⇒ the whole night ran the no-resp REM fallback — the dominant 4.0 cause.
-        public let respChannelPresent: Bool
-        /// Among sleep-period epochs, how many were blocked from REM by each gate (a per-epoch reason,
-        /// counted at the FIRST gate that rejected it, in classifier precedence). These sum with
-        /// `remAtClassify` (and any wake/deep wins) to the sleep-epoch total.
-        public let blockedNotStill: Int          // body not still enough (moveFrac above the still bar)
-        public let blockedNoCardiacActivation: Int  // neither HR-high nor HR-variability-high
-        public let blockedRespRegular: Int       // resp present but NOT irregular (regular breathing)
-        public let blockedNoRespFallbackBar: Int // resp absent and the stricter no-resp REM bar unmet
-        /// Won a non-REM stage outright (wake/deep/light) before any REM gate — not a REM rejection.
-        public let wonOtherStage: Int
-
-        public init(sleepEpochs: Int, remAtClassify: Int, remAfterReimpose: Int,
-                    remStrippedByOnsetGuard: Int, respChannelPresent: Bool,
-                    blockedNotStill: Int, blockedNoCardiacActivation: Int,
-                    blockedRespRegular: Int, blockedNoRespFallbackBar: Int, wonOtherStage: Int) {
-            self.sleepEpochs = sleepEpochs; self.remAtClassify = remAtClassify
-            self.remAfterReimpose = remAfterReimpose; self.remStrippedByOnsetGuard = remStrippedByOnsetGuard
-            self.respChannelPresent = respChannelPresent
-            self.blockedNotStill = blockedNotStill
-            self.blockedNoCardiacActivation = blockedNoCardiacActivation
-            self.blockedRespRegular = blockedRespRegular
-            self.blockedNoRespFallbackBar = blockedNoRespFallbackBar
-            self.wonOtherStage = wonOtherStage
-        }
-
-        /// True when the final hypnogram carries no REM at all — the case this diagnostic exists to
-        /// triage. (`remAfterReimpose == 0`.)
-        public var isZeroREM: Bool { remAfterReimpose == 0 }
-
-        /// One human-readable line for the caller to LOG. No I/O here — the engine stays pure.
-        public var summary: String {
-            "REM-funnel: \(sleepEpochs) sleep-epochs, classify=\(remAtClassify) rem, "
-            + "final=\(remAfterReimpose) rem (onset-guard stripped \(remStrippedByOnsetGuard)); "
-            + "resp=\(respChannelPresent ? "present" : "ABSENT"); "
-            + "blocked[notStill=\(blockedNotStill), noCardiac=\(blockedNoCardiacActivation), "
-            + "respRegular=\(blockedRespRegular), noRespBar=\(blockedNoRespFallbackBar)], "
-            + "otherStage=\(wonOtherStage)"
-        }
-    }
-
-    /// Per-epoch reason REM was rejected, evaluated in classifier precedence order. `remEligible`
-    /// means the epoch WOULD be labelled REM. Internal — drives `remFunnelDiagnostic`.
-    enum REMRejectReason { case remEligible, wonOtherStage, notStill, noCardiacActivation, respRegular, noRespFallbackBar }
-
-    /// Classify a single epoch's REM-eligibility AND, when not eligible, the FIRST reason it failed —
-    /// using the exact predicates and precedence of `classifyOne` so the diagnostic can never diverge
-    /// from the real classifier. Read-only. (#688)
-    static func remRejectReason(_ f: EpochFeatures, hrLo: Double?, hrHi: Double?,
-                                rmssdHi: Double?, hrvarHi: Double?, rrvHi: Double?, rrvLo: Double?,
-                                cardiacSparse: Bool = false) -> REMRejectReason {
-        // Mirror classifyOne's derived predicates exactly.
-        let hasHR = f.hr.isFinite
-        let hrLow = hasHR && hrLo != nil && f.hr <= hrLo!
-        let hrHigh = hasHR && hrHi != nil && f.hr >= hrHi!
-        let parasympOK = (!f.rmssd.isFinite) || (rmssdHi != nil && f.rmssd >= rmssdHi!)
-        let hrvarHigh = f.hrVar.isFinite && hrvarHi != nil && f.hrVar >= hrvarHi!
-        let cardiacActivated = hrHigh || hrvarHigh
-        let cardiacActivatedForWake = cardiacSparse ? hrHigh : cardiacActivated
-        // Same respiration evidence the classifier uses, from the same factory — so the diagnostic cannot
-        // drift from the rule it explains (these predicates were duplicated by hand).
-        let resp = RespEvidence.of(f.rrv, lowBar: rrvLo, highBar: rrvHi)
-        let still = f.moveFrac <= stageStillMoveFrac
-        let moving = f.moveFrac >= stageWakeMoveFrac
-
-        // classifyOne precedence: WAKE, then DEEP, then REM (then REM fallback), else LIGHT.
-        // An epoch that wins WAKE or DEEP was never a REM candidate.
-        if moving && (cardiacActivatedForWake || !hasHR) { return .wonOtherStage }     // → wake
-        if still && parasympOK && hrLow && !resp.contradictsDepth { return .wonOtherStage } // → deep
-        // From here the epoch did NOT win wake/deep; it is either REM or falls through to LIGHT.
-        if still && cardiacActivated && resp.meetsIrregularBar { return .remEligible }
-        if still && hrHigh && hrvarHigh && resp == .unmeasured { return .remEligible }
-        // Not REM → attribute to the FIRST unmet REM precondition (in REM-rule order).
-        if !still { return .notStill }
-        if !cardiacActivated { return .noCardiacActivation }
-        if resp != .unmeasured { return .respRegular }   // resp measured but not irregular
-        return .noRespFallbackBar                          // resp never measured and the no-resp bar unmet
-    }
-
-    /// Read-only REM-funnel triage for ONE in-bed window [start, end] (#688). Re-runs THIS type's
-    /// Stage-0→3 seam (epoch grid → Cole–Kripke → features → classify → smooth → re-impose), but
-    /// instead of emitting a hypnogram it COUNTS where REM was lost. Changes NOTHING: no label, no
-    /// score, no session. Returns nil only when the window has too little gravity to grid (mirroring
-    /// `stageSession`'s degenerate fallback, which carries no REM to explain). The caller logs
-    /// `.summary`; tests assert the counts. Pure + deterministic. (#688)
-    ///
-    /// WHICH HYPNOGRAM THIS EXPLAINS. V1's, always — this function is `SleepStager`'s own seam. It used
-    /// to say it explained "the SAME hypnogram" as the screen, and that has been false since V2 became
-    /// the default: the shipped hypnogram is staged by `SleepStagerV2` whenever
-    /// `experimentalSleepV2Enabled` says so, which is by default. On a 5/MG the two can be far apart,
-    /// because V1's primary REM gate needs the raw respiratory channel the hardware never emits while V2
-    /// recovers respiration regularity from R-R: one field pair reported ~46 min REM here against hours
-    /// on the screen for the same night (#2365). The caller's line names both stagers for that reason
-    /// (#2366); do not restore the claim that they are one. 
-    public static func remFunnelDiagnostic(start: Int, end: Int, grav: [GravitySample],
-                                           hr: [HRSample], rr: [RRInterval],
-                                           resp: [RespSample]) -> REMFunnelDiagnostic? {
-        let gSeg = rowsBetween(grav, start: start, end: end) { $0.ts }
-        if gSeg.count < 2 { return nil }
-        let gDeltas = gravityDeltas(gSeg)
-        let gTimes = gSeg.map { $0.ts }
-        let hrSeg = rowsBetween(hr, start: start, end: end) { $0.ts }
-        let rrSeg = rowsBetween(rr, start: start, end: end) { $0.ts }
-        let respSeg = rowsBetween(resp, start: start, end: end) { $0.ts }
-
-        let grid = buildEpochGrid(start: Double(start), end: Double(end),
-                                  gravTimes: gTimes, gravDeltas: gDeltas,
-                                  hr: hrSeg, rr: rrSeg, resp: respSeg)
-        if grid.nEpochs == 0 { return nil }
-
-        let rescaled = rescaleCounts(grid.counts)
-        let ckFlags = coleKripke(rescaled)
-        let (onsetIdx, finalWakeIdx) = onsetAndFinalWake(ckFlags)
-        let dogHR = dogHRVariability(grid.hr)
-        let feats = extractFeatures(grid: grid, ckFlags: ckFlags, dogHR: dogHR,
-                                    onsetIdx: onsetIdx, finalWakeIdx: finalWakeIdx)
-
-        // The SAME session-relative reference percentiles classifyEpochs derives.
-        let sleepFeats = feats.contains { $0.ckSleep } ? feats.filter { $0.ckSleep } : feats
-        let hrLo = percentile(sleepFeats.map { $0.hr }, stageHRLowPct)
-        let hrHi = percentile(sleepFeats.map { $0.hr }, stageHRHighPct)
-        let rmssdHi = percentile(sleepFeats.map { $0.rmssd }, stageHRVHighPct)
-        let hrvarHi = percentile(sleepFeats.map { $0.hrVar }, stageHRVarHighPct)
-        let rrvHi = percentile(sleepFeats.map { $0.rrv }, stageRRVHighPct)
-        let rrvLo = percentile(sleepFeats.map { $0.rrv }, stageRRVLowPct)
-        let cardiacSparse = isCardiacSparse(sleepFeats)
-
-        // Classify + post-process exactly as stageSession does, so we explain the SAME hypnogram.
-        let labels = classifyEpochs(feats)
-        let smoothed = smoothLabels(labels)
-        let reimposed = reimposePhysiology(smoothed, features: feats,
-                                           onsetIdx: onsetIdx, finalWakeIdx: finalWakeIdx)
-
-        let noREMEpochs = Int((noREMAfterOnsetMin * 60.0 / epochS).rounded())
-        var sleepEpochs = 0, remAtClassify = 0, remAfterReimpose = 0, remStrippedByOnsetGuard = 0
-        var blockedNotStill = 0, blockedNoCardiacActivation = 0, blockedRespRegular = 0
-        var blockedNoRespFallbackBar = 0, wonOtherStage = 0
-        var respChannelPresent = false
-
-        for i in onsetIdx...max(onsetIdx, finalWakeIdx) where i < feats.count {
-            let f = feats[i]
-            sleepEpochs += 1
-            if f.rrv.isFinite { respChannelPresent = true }
-            // Per-epoch REM reason at the raw classifier seam (pre-smoothing) — the funnel's mouth.
-            switch remRejectReason(f, hrLo: hrLo, hrHi: hrHi, rmssdHi: rmssdHi,
-                                   hrvarHi: hrvarHi, rrvHi: rrvHi, rrvLo: rrvLo,
-                                   cardiacSparse: cardiacSparse) {
-            case .remEligible:           remAtClassify += 1
-            case .wonOtherStage:         wonOtherStage += 1
-            case .notStill:              blockedNotStill += 1
-            case .noCardiacActivation:   blockedNoCardiacActivation += 1
-            case .respRegular:           blockedRespRegular += 1
-            case .noRespFallbackBar:     blockedNoRespFallbackBar += 1
-            }
-            // Final-hypnogram REM (post smooth + re-impose) and the onset-guard strip.
-            if reimposed[i] == "rem" { remAfterReimpose += 1 }
-            // The re-imposition strips a SMOOTHED "rem" epoch inside the onset guard → light; count
-            // the strip off the smoothed labels reimpose actually sees (exact, not the raw seam).
-            if smoothed[i] == "rem" && (i - onsetIdx) < noREMEpochs { remStrippedByOnsetGuard += 1 }
-        }
-
-        return REMFunnelDiagnostic(
-            sleepEpochs: sleepEpochs, remAtClassify: remAtClassify, remAfterReimpose: remAfterReimpose,
-            remStrippedByOnsetGuard: remStrippedByOnsetGuard, respChannelPresent: respChannelPresent,
-            blockedNotStill: blockedNotStill, blockedNoCardiacActivation: blockedNoCardiacActivation,
-            blockedRespRegular: blockedRespRegular, blockedNoRespFallbackBar: blockedNoRespFallbackBar,
-            wonOtherStage: wonOtherStage)
-    }
-
-    /// Sleep-depth rank, lighter → deeper: wake 0, light 1, rem 2, deep 3. Used by
-    /// mergeFragments to bias an ambiguous merge toward the LIGHTER stage so smoothing
-    /// can never inflate deep/REM. Unknown labels rank lightest (0) — they never win deep.
-    static func stageDepthRank(_ stage: String) -> Int {
-        switch stage {
-        case "light": return 1
-        case "rem":   return 2
-        case "deep":  return 3
-        default:      return 0  // "wake" and any unexpected label
-        }
-    }
-
-    /// Display/scoring smoothing of the staged label sequence (#274). Absorbs sub-threshold
-    /// "noise" runs WITHOUT erasing real transitions — applied AFTER staging, it never
-    /// touches the underlying per-epoch detection.
-    ///
-    /// Per run shorter than fragmentMergeEpochs:
-    ///   • bridged by two SAME-stage neighbours → absorbed into them (the fleck was a blip
-    ///     inside one continuous stage);
-    ///   • between DIFFERENT stages → relabelled to the dominant (longer) neighbour. On a tie
-    ///     — or when the longer neighbour is the deeper one and the shorter is lighter and of
-    ///     comparable length — it biases toward the LIGHTER neighbour so a stray fleck can
-    ///     never inflate deep/REM (the least-reliable, most-overcountable classes).
-    ///
-    /// Single left-to-right pass over runs, mirroring mergePeriods' control flow so the
-    /// Swift and Kotlin ports stay byte-identical. A run already ≥ threshold is a real
-    /// transition and is always preserved.
-    static func mergeFragments(_ labels: [String], thresholdEpochs: Int = fragmentMergeEpochs) -> [String] {
-        let n = labels.count
-        if n == 0 || thresholdEpochs <= 1 { return labels }
-
-        // Collapse the per-epoch labels into contiguous runs of (stage, length).
-        var runs: [(stage: String, len: Int)] = []
-        for s in labels {
-            if let last = runs.last, last.stage == s { runs[runs.count - 1].len += 1 }
-            else { runs.append((stage: s, len: 1)) }
-        }
-        if runs.count < 2 { return labels }
-
-        var merged: [(stage: String, len: Int)] = []
-        var i = 0
-        while i < runs.count {
-            let current = runs[i]
-            if current.len >= thresholdEpochs { merged.append(current); i += 1; continue }
-
-            let hasPrev = !merged.isEmpty
-            let hasNext = i + 1 < runs.count
-
-            if hasPrev && hasNext && merged[merged.count - 1].stage == runs[i + 1].stage {
-                // Same-stage bridge: absorb the fleck and the next run into the previous one.
-                merged[merged.count - 1].len += current.len + runs[i + 1].len
-                i += 2
-            } else if hasPrev && hasNext {
-                // Between two DIFFERENT stages: relabel to the dominant neighbour, biasing
-                // toward the lighter stage when the two neighbours are tied in length.
-                let prev = merged[merged.count - 1]
-                let next = runs[i + 1]
-                let winner: String
-                if prev.len > next.len { winner = prev.stage }
-                else if next.len > prev.len { winner = next.stage }
-                else {
-                    // Tie → lighter (smaller depth rank) wins; never inflate deep/REM.
-                    winner = stageDepthRank(prev.stage) <= stageDepthRank(next.stage) ? prev.stage : next.stage
-                }
-                // Fold the fleck into whichever neighbour it became; the OTHER neighbour
-                // stays its own run (handled on the next iterations).
-                if winner == prev.stage {
-                    merged[merged.count - 1].len += current.len
-                    i += 1
-                } else {
-                    // Becomes part of the NEXT run: extend next, drop current.
-                    runs[i + 1] = (stage: next.stage, len: next.len + current.len)
-                    i += 1
-                }
-            } else if hasNext {
-                // No previous run (leading fleck): fold forward into the next run.
-                runs[i + 1] = (stage: runs[i + 1].stage, len: runs[i + 1].len + current.len)
-                i += 1
-            } else if hasPrev {
-                // No next run (trailing fleck): fold back into the previous run.
-                merged[merged.count - 1].len += current.len
-                i += 1
-            } else {
-                // Single sub-threshold run with no neighbours — nothing to merge into.
-                merged.append(current)
-                i += 1
-            }
-        }
-
-        // Re-expand the runs back into a per-epoch label sequence of the same length.
-        var out: [String] = []
-        out.reserveCapacity(n)
-        for r in merged { out.append(contentsOf: repeatElement(r.stage, count: r.len)) }
-        return out
-    }
-
     // MARK: - Per-session HR / HRV
 
     /// Lowest 5-min rolling-mean HR during the session (bpm), or nil.
@@ -3087,7 +2113,7 @@ public enum SleepStager {
     /// The counts still ride along when the line does fire, since they are the context for the change.
     /// Same posture as the over-count-only R-R dump. Counts and bpm only, no timestamps. Pure. Twin of
     /// Kotlin `rhrBinGateLogLine`.
-    public static func rhrBinGateLogLine(day: String, sessions: [(Int, Int)], hr: [HRSample],
+    package static func rhrBinGateLogLine(day: String, sessions: [(Int, Int)], hr: [HRSample],
                                          shippedFloor: Int, minBinSamples: Int = rhrMinBinSamples,
                                          minPlausibleBpm: Double = rhrMinPlausibleBpm) -> String? {
         let windowS = 5 * 60
@@ -3126,14 +2152,31 @@ public enum SleepStager {
             + "gated=\(gatedFloor.map(String.init) ?? "nil") shipped=\(shippedFloor) gateMoved=\(moved)"
     }
 
+    /// THE way from a sleep's readings to its resting heart rate and its HRV. Every sleep that Goose scores from readings
+    /// comes through here, and none that it was given (`MeasuredEnough`). `rr` is in order of time.
+    static func nightFigures(start: Int, end: Int, hr: [HRSample],
+                             rr: [RRInterval]) -> (restingHR: Int?, avgHRV: Double?, readings: NightReadings) {
+        let heart = sessionHeartWindows(start: start, end: end, hr: hr)
+        let windows = sessionHrvWindows(start: start, end: end, rr: rr, stages: [])
+        let hrv = windows.compactMap(\.rmssd), enough = MeasuredEnough.ofNight(hrv)
+        return (restingHR: MeasuredEnough.ofNight(heart ?? []).min().map { Int($0.rounded()) },
+                avgHRV: enough.isEmpty || sessionHrvOverCounted(start: start, end: end, rr: rr) ? nil : MeasuredEnough.mean(enough),
+                readings: NightReadings(heartRateWindows: heart?.count, hrvWindows: windows.isEmpty ? nil : hrv.count))
+    }
+
+    /// The lowest five-minute mean there is, however few there are. Not a night's figure: that is `nightFigures`. This is for
+    /// the question whether a daytime block is sleep at all, and for the comparison arm of `NightlyVitals`.
     static func sessionRestingHR(start: Int, end: Int, hr: [HRSample]) -> Int? {
+        sessionHeartWindows(start: start, end: end, hr: hr)?.min().map { Int($0.rounded()) }
+    }
+
+    /// The mean heart rate of each five minutes that has enough readings to have one. Nil when there is no reading at all.
+    static func sessionHeartWindows(start: Int, end: Int, hr: [HRSample]) -> [Double]? {
         let windowS = 5 * 60
-        // #1943: a bin qualifies to WIN the floor only when it is well-populated (>= rhrMinBinSamples)
-        // and its mean is physiologically plausible (>= rhrMinPlausibleBpm). A one-sample bin at the
-        // edge of a wear gap, or a dropout-driven sub-physiological dip, cannot become the night's
-        // resting HR - that number is displayed, stored on the daily row, and fed to the baseline
-        // later nights are scored against. If no bin qualifies, fall back to the lowest of ALL bin
-        // means (ungated), then the all-sample mean - preserving the never-nil-on-data behaviour.
+        // #1943: a bin counts only when it is well-populated (>= rhrMinBinSamples) and its mean is
+        // physiologically plausible (>= rhrMinPlausibleBpm). A one-sample bin at the edge of a wear gap,
+        // or a dropout-driven sub-physiological dip, cannot become the night's resting HR - that number
+        // is displayed, stored on the daily row, and fed to the baseline later nights are scored against.
         //
         // Single-pass bucketing rather than a filter per window (upstream's shape): this runs over a
         // whole night's HR for every scored session, so the per-window `filter` was quadratic in the
@@ -3144,43 +2187,35 @@ public enum SleepStager {
         let bucketCount = max(1, (max(0, end - start) + windowS - 1) / windowS)
         var sums = Array(repeating: 0, count: bucketCount)
         var counts = Array(repeating: 0, count: bucketCount)
-        var allSum = 0, allCount = 0
+        var hasReading = false
         for sample in hr where sample.ts >= start && sample.ts <= end {
-            allSum += sample.bpm; allCount += 1
+            hasReading = true
             // `min(..., bucketCount - 1)` IS the closed final bin: only a sample at an aligned `end`
             // can index past the last bucket, and that is exactly the one the rule keeps.
             let bucket = min(max(0, (sample.ts - start) / windowS), bucketCount - 1)
             sums[bucket] += sample.bpm; counts[bucket] += 1
         }
-        guard allCount > 0 else { return nil }
-        var gated: Double?
-        var ungated: Double?
-        for i in 0..<bucketCount where counts[i] > 0 {
+        guard hasReading else { return nil }
+        return (0..<bucketCount).compactMap { i in
+            guard counts[i] >= rhrMinBinSamples else { return nil }
             let mean = Double(sums[i]) / Double(counts[i])
-            ungated = ungated.map { min($0, mean) } ?? mean
-            if counts[i] >= rhrMinBinSamples, mean >= rhrMinPlausibleBpm {
-                gated = gated.map { min($0, mean) } ?? mean
-            }
+            return mean >= rhrMinPlausibleBpm ? mean : nil
         }
-        if let gated { return Int(gated.rounded()) }
-        if let ungated { return Int(ungated.rounded()) }
-        let all = Double(allSum) / Double(allCount)
-        return Int(all.rounded())
     }
 
     /// One 5-min HRV window: its start ts, the sleep stage at its center, the clean-beat count, and the
     /// window RMSSD (nil when <2 clean beats). Drives both `sessionAvgHRV` and the HRV test-mode trace. (#141)
-    public struct HrvWindow: Sendable {
-        public let startTs: Int
-        public let stage: String
-        public let cleanBeats: Int
-        public let rmssd: Double?
+    package struct HrvWindow: Sendable {
+        package let startTs: Int
+        package let stage: String
+        let cleanBeats: Int
+        package let rmssd: Double?
     }
 
     /// Mean RMSSD over 5-min tumbling windows across the session (ms), or nil.
     /// A window counts only with `HRVAnalyzer.minBeats` clean intervals (see `sessionHrvWindows`).
-    /// Byte-parity twin of Kotlin `SleepStager.sessionAvgHRV`.
-    public static func sessionAvgHRV(start: Int, end: Int, rr: [RRInterval]) -> Double? {
+    /// Of however few windows there are. Not a night's figure: that is `nightFigures`.
+    package static func sessionAvgHRV(start: Int, end: Int, rr: [RRInterval]) -> Double? {
         let vals = sessionHrvWindows(start: start, end: end, rr: rr, stages: []).compactMap { $0.rmssd }
         if vals.isEmpty { return nil }
         // #1118: refuse the night outright when its own R-R banks more beat-time than the wall clock it
@@ -3206,14 +2241,15 @@ public enum SleepStager {
         let seg = rr.filter { $0.ts >= start && $0.ts <= end }
         let segTs = seg.map { $0.ts }
         let segMs = seg.map { Double($0.rrMs) }
-        let coverage = HRVAnalyzer.rrCoverage(tsSec: segTs, rrMs: segMs)
+        let coverage = max(HRVAnalyzer.rrCoverage(tsSec: segTs, rrMs: segMs),
+                           HRVAnalyzer.rrCoverageWhereRead(tsSec: segTs, rrMs: segMs))
         // `collapsed` is deliberately the SAME figure as `coverage`, which pins every over-count here to
         // crossSecondOverCount. That is not a claim about which kind it is. The collapsed figure exists only
         // to choose BETWEEN the two over-count verdicts, and this gate refuses both, so the real one would
         // change no outcome — while costing a full sort of the night's ~50-70k beats, since
         // `collapsedCoverage` opens with a sort. This runs per session, per day, across ~21 days of every
         // analyzeRecent, every 15 minutes; #1510 cut this exact path from six sorts a night to two, and
-        // buying a distinction the caller discards would hand that back. `rrCoverage` is a single O(n)
+        // buying a distinction the caller discards would hand that back. Each coverage is a single O(n)
         // pass. If a future gate ever needs the two over-count cases apart, compute it then.
         let verdict = HRVAnalyzer.classifyCoverage(coverage: coverage, collapsed: coverage)
         guard !HRVAnalyzer.successiveDiffIsTrustworthy(verdict) else { return false }
@@ -3233,7 +2269,7 @@ public enum SleepStager {
     /// the final one, which is `[t, end]`, so a beat sitting exactly on an aligned `end` lands in a
     /// window instead of being admitted by the prefilter and then dropped. Window stage tagging and
     /// `startTs` are unchanged — the final window keeps its half-open center `t + windowS / 2`.
-    public static func sessionHrvWindows(start: Int, end: Int, rr: [RRInterval], stages: [StageSegment]) -> [HrvWindow] {
+    package static func sessionHrvWindows(start: Int, end: Int, rr: [RRInterval], stages: [StageSegment]) -> [HrvWindow] {
         // CONTRACT: `rr` MUST already be ts-sorted (RMSSD is built from SUCCESSIVE differences, so a bucket
         // has to be chronological). The value path passes the loop's pre-sorted `rrS`; the trace caller sorts
         // its own copy. Not sorted here on purpose — re-sorting the value path could reorder same-second RR
@@ -3294,24 +2330,24 @@ public enum SleepStager {
     // MARK: - AASM hypnogram metrics
 
     /// AASM-style metrics from a session's stage segments.
-    public struct HypnogramMetrics: Equatable, Sendable {
-        public let tibS: Double
-        public let tstS: Double
-        public let sptS: Double
-        public let solS: Double
-        public let remLatencyS: Double  // NaN if no REM
-        public let wasoS: Double
-        public let efficiency: Double
-        public let disturbances: Int
-        public let deepMin: Double
-        public let remMin: Double
-        public let lightMin: Double
-        public let deepPct: Double
-        public let remPct: Double
-        public let lightPct: Double
+    struct HypnogramMetrics: Equatable, Sendable {
+        let tibS: Double
+        let tstS: Double
+        let sptS: Double
+        let solS: Double
+        let remLatencyS: Double  // NaN if no REM
+        let wasoS: Double
+        let efficiency: Double
+        let disturbances: Int
+        let deepMin: Double
+        let remMin: Double
+        let lightMin: Double
+        let deepPct: Double
+        let remPct: Double
+        let lightPct: Double
     }
 
-    public static func hypnogramMetrics(_ session: SleepSession) -> HypnogramMetrics {
+    static func hypnogramMetrics(_ session: SleepSession) -> HypnogramMetrics {
         let segs = session.stages.sorted { $0.start < $1.start }
         let tib = max(0.0, Double(session.end - session.start))
 

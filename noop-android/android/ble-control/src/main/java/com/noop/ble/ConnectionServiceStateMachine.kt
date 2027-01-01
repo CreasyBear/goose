@@ -25,7 +25,7 @@ internal sealed class ConnectionServiceState(val label: String) {
 }
 
 internal sealed class ConnectionServiceEvent {
-    data class StartRequested(val bgEnabled: Boolean, val btEnabled: Boolean) : ConnectionServiceEvent()
+    data class StartRequested(val bgEnabled: Boolean, val btEnabled: Boolean, val workout: Boolean = false) : ConnectionServiceEvent()
     object WorkoutLocationStarted : ConnectionServiceEvent()
     object WorkoutLocationStopped : ConnectionServiceEvent()
     data class BluetoothAdapterStateChanged(val adapterState: Int) : ConnectionServiceEvent()
@@ -48,14 +48,15 @@ internal object ConnectionServiceStateMachine {
         adapterState == BluetoothAdapter.STATE_TURNING_OFF ||
             adapterState == BluetoothAdapter.STATE_OFF
 
-    fun canStart(bgEnabled: Boolean, btEnabled: Boolean): Boolean = bgEnabled && btEnabled
+    /** The service holds two things: the strap's link, which needs Bluetooth, and a GPS [workout]'s route, which does not. */
+    fun canStart(bgEnabled: Boolean, btEnabled: Boolean, workout: Boolean = false): Boolean = bgEnabled && (btEnabled || workout)
 
     fun reduce(
         state: ConnectionServiceState,
         event: ConnectionServiceEvent,
     ): Pair<ConnectionServiceState, ConnectionServiceAction> = when (event) {
         is ConnectionServiceEvent.StartRequested -> when {
-            !event.btEnabled ->
+            !event.btEnabled && !event.workout ->
                 ConnectionServiceState.Stopping(StopReason.BLUETOOTH_OFF) to
                     ConnectionServiceAction.StopSelf(StopReason.BLUETOOTH_OFF, teardownBluetoothLink = true)
             !event.bgEnabled ->
@@ -90,6 +91,9 @@ internal object ConnectionServiceStateMachine {
         }
 
         is ConnectionServiceEvent.BluetoothAdapterStateChanged -> when {
+            // A route is being recorded: the link goes (the radio observer takes it down), the service stays for the route.
+            shouldStopForBluetoothState(event.adapterState) && state.hasLocationType ->
+                state to ConnectionServiceAction.None
             shouldStopForBluetoothState(event.adapterState) ->
                 ConnectionServiceState.Stopping(StopReason.BLUETOOTH_OFF) to
                     ConnectionServiceAction.StopSelf(StopReason.BLUETOOTH_OFF, teardownBluetoothLink = true)

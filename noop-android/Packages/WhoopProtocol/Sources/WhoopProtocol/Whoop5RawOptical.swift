@@ -53,32 +53,32 @@ import Foundation
 /// Names match the public write-up in issue #423 one-for-one, so code and published record agree:
 /// `sample_count, source_a, drive_a, source_b, drive_b, detector_a_select, range_a, offset_a,
 /// detector_b_select, range_b, offset_b`.
-public struct Whoop5OpticalBlockConfig: Equatable, Codable, Sendable {
+package struct Whoop5OpticalBlockConfig: Equatable, Codable, Sendable {
     /// rel 0, u8. Readings populated in EACH slot; 0...50. `[25, 0, 0, 25, 25]` across the corpus.
-    public let sampleCount: Int
+    package let sampleCount: Int
     /// rel 1, u8. Emitter selector for the block's first drive field. Meaning of {1,2,3,4} unknown.
-    public let sourceA: UInt8
+    package let sourceA: UInt8
     /// rel 2:3, u16 LE. Six values in 29,203/29,203 block-0 records: {1150,1400,1750,2200,2750,3350}.
-    public let driveA: UInt16
+    package let driveA: UInt16
     /// rel 4, u8. Emitter selector for the second drive field; 4 in every block of every record.
-    public let sourceB: UInt8
+    package let sourceB: UInt8
     /// rel 5:6, u16 LE. `driveB == 2 * driveA` in 29,203/29,203 block-0 records; 0 in blocks 1...4.
-    public let driveB: UInt16
+    package let driveB: UInt16
     /// rel 7, u8. Detector routing for slot A. Differs from `detectorBSelect` in every block.
-    public let detectorASelect: UInt8
+    package let detectorASelect: UInt8
     /// rel 8:11, u32 LE. 32, or 16 in block 1. The three high bytes are zero in every record, so the
     /// u32 width holds. Units unknown.
-    public let rangeA: UInt32
+    package let rangeA: UInt32
     /// rel 12:13, i16 LE. Always a multiple of 800, from {0, 800, 1600, 2400}. Units unknown.
-    public let offsetA: Int16
+    package let offsetA: Int16
     /// rel 14, u8. Detector routing for slot B.
-    public let detectorBSelect: UInt8
+    package let detectorBSelect: UInt8
     /// rel 15:18, u32 LE. Mirrors `rangeA`'s domain.
-    public let rangeB: UInt32
+    package let rangeB: UInt32
     /// rel 19:20, i16 LE. Mirrors `offsetA`'s domain.
-    public let offsetB: Int16
+    package let offsetB: Int16
 
-    public init(sampleCount: Int, sourceA: UInt8, driveA: UInt16, sourceB: UInt8, driveB: UInt16,
+    package init(sampleCount: Int, sourceA: UInt8, driveA: UInt16, sourceB: UInt8, driveB: UInt16,
                 detectorASelect: UInt8, rangeA: UInt32, offsetA: Int16,
                 detectorBSelect: UInt8, rangeB: UInt32, offsetB: Int16) {
         self.sampleCount = sampleCount
@@ -95,33 +95,33 @@ public struct Whoop5OpticalBlockConfig: Equatable, Codable, Sendable {
     }
 }
 
-public struct RawOpticalChannel: Equatable, Codable, Sendable {
+package struct RawOpticalChannel: Equatable, Codable, Sendable {
     /// Seven raw per-channel header bytes, retained so the 21-byte head round-trips losslessly.
     /// The named reading of these bytes is on the block's `config`.
-    public let metadata: [UInt8]
+    package let metadata: [UInt8]
     /// Signed ADC containers, limited by the block's sample-count byte.
-    public let samples: [Int32]
+    package let samples: [Int32]
 
-    public init(metadata: [UInt8], samples: [Int32]) {
+    package init(metadata: [UInt8], samples: [Int32]) {
         self.metadata = metadata
         self.samples = samples
     }
 }
 
-public struct Whoop5OpticalBlock: Equatable, Codable, Sendable {
-    public let index: Int
-    public let sampleCount: Int
+package struct Whoop5OpticalBlock: Equatable, Codable, Sendable {
+    package let index: Int
+    package let sampleCount: Int
     /// Header bytes 1...6, shared by both reading slots. Named reading on `config`.
-    public let sharedMetadata: [UInt8]
+    package let sharedMetadata: [UInt8]
     /// Always two physical slots, even when `sampleCount == 0`.
-    public let channels: [RawOpticalChannel]
+    package let channels: [RawOpticalChannel]
     /// The final byte of the 422-byte block; zero in 29,203/29,203 records of every block.
-    public let reserved: UInt8
+    package let reserved: UInt8
     /// The named reading of the 21 head bytes. Derived from exactly the bytes above — `rawHeader`
     /// stays the authoritative lossless view; this is the interpretation of it.
-    public let config: Whoop5OpticalBlockConfig
+    package let config: Whoop5OpticalBlockConfig
 
-    public init(index: Int, sampleCount: Int, sharedMetadata: [UInt8],
+    package init(index: Int, sampleCount: Int, sharedMetadata: [UInt8],
                 channels: [RawOpticalChannel], reserved: UInt8,
                 config: Whoop5OpticalBlockConfig) {
         self.index = index
@@ -133,28 +133,28 @@ public struct Whoop5OpticalBlock: Equatable, Codable, Sendable {
     }
 
     /// The complete 21-byte header reconstructed losslessly.
-    public var rawHeader: [UInt8] {
+    package var rawHeader: [UInt8] {
         [UInt8(sampleCount)] + sharedMetadata + channels.flatMap(\.metadata)
     }
 
     /// Slot A readings — `readings_a` in the #423 write-up. Empty when `sampleCount == 0`.
-    public var readingsA: [Int32] { channels.first?.samples ?? [] }
+    package var readingsA: [Int32] { channels.first?.samples ?? [] }
     /// Slot B readings — `readings_b` in the #423 write-up. Empty when `sampleCount == 0`.
-    public var readingsB: [Int32] { channels.count > 1 ? channels[1].samples : [] }
+    package var readingsB: [Int32] { channels.count > 1 ? channels[1].samples : [] }
 }
 
-public struct Whoop5OpticalFrame: Equatable, Codable, Sendable {
+package struct Whoop5OpticalFrame: Equatable, Codable, Sendable {
     /// u32 LE @11. Advances +1 per record; the corpus's 1 Hz clock.
-    public let recordIndex: Int
+    package let recordIndex: Int
     /// u32 LE @15. Equals the recorder's own `strap_ts` in 29,203/29,203 records.
-    public let baseTs: Int
-    public let blocks: [Whoop5OpticalBlock]
+    package let baseTs: Int
+    package let blocks: [Whoop5OpticalBlock]
     /// u8 @9. 20 for this record type (21 is the IMU record, 18 the older frame).
-    public let layoutVersion: UInt8
+    package let layoutVersion: UInt8
     /// u32 LE @2136 — the frame's CRC32 trailer, verified before any field above was read.
-    public let checksum: UInt32
+    package let checksum: UInt32
 
-    public init(recordIndex: Int, baseTs: Int, blocks: [Whoop5OpticalBlock],
+    package init(recordIndex: Int, baseTs: Int, blocks: [Whoop5OpticalBlock],
                 layoutVersion: UInt8 = Whoop5RawOptical.layoutVersion, checksum: UInt32 = 0) {
         self.recordIndex = recordIndex
         self.baseTs = baseTs
@@ -164,26 +164,26 @@ public struct Whoop5OpticalFrame: Equatable, Codable, Sendable {
     }
 }
 
-public enum Whoop5RawOptical {
-    public static let bufferLength = 2140
-    public static let blockCount = 5
-    public static let blockStart = 26
-    public static let blockLength = 422
-    public static let headerLength = 21
-    public static let channelSlotLength = 200
-    public static let channelCapacity = 50
+package enum Whoop5RawOptical {
+    package static let bufferLength = 2140
+    package static let blockCount = 5
+    package static let blockStart = 26
+    package static let blockLength = 422
+    package static let headerLength = 21
+    package static let channelSlotLength = 200
+    package static let channelCapacity = 50
     /// u8 @9 identifying this record layout.
-    public static let layoutVersion: UInt8 = 20
+    package static let layoutVersion: UInt8 = 20
     /// u8 @8. Shared by the v18, v20 and v21 record types; also where the CRC32 input starts.
-    public static let recordClass: UInt8 = 0x2F
+    package static let recordClass: UInt8 = 0x2F
     /// Offset of the u32 LE CRC32 trailer. Also the end of the block tiling: 26 + 5*422.
-    public static let checksumOffset = 2136
+    package static let checksumOffset = 2136
 
     /// Observed ADC domain: signed 20-bit. The maximum over all 730,075 block-0 slot-A samples in the
     /// corpus is EXACTLY 2^19-1, reached in 1.57% of them and never exceeded — a hardware saturation
     /// rail. Nothing ever goes below -2^19 (deepest observed: -148,044).
-    public static let sampleMax: Int32 = 524_287    // 2^19 - 1
-    public static let sampleMin: Int32 = -524_288   // -2^19
+    package static let sampleMax: Int32 = 524_287    // 2^19 - 1
+    package static let sampleMin: Int32 = -524_288   // -2^19
 
     /// Decode a complete layout-v20 historical record, or nil.
     ///
@@ -205,7 +205,7 @@ public enum Whoop5RawOptical {
     /// the block tiling. Corroborated independently at a different frame size by @digitalerdude's v26
     /// result (CRC-32 over bytes 8..83 for all 1,080 of their records), so byte 8 is the frame-family
     /// rule rather than a v20 quirk. Anything built against `[26:2136]` rejects every real record.
-    public static func decode(_ frame: [UInt8]) -> Whoop5OpticalFrame? {
+    package static func decode(_ frame: [UInt8]) -> Whoop5OpticalFrame? {
         guard frame.count == bufferLength,
               frame[0] == 0xAA,
               verifyFrame(frame, family: .whoop5).ok,

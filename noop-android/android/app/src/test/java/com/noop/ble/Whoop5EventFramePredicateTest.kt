@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins [WhoopBleClient.isWhoop5EventFrame] — the pure predicate behind the durable EVENT-frame log
+ * Pins [isWhoop5EventFrame] — the pure predicate behind the durable EVENT-frame log
  * (#103/#346). A reassembled WHOOP 5/MG frame carries its inner-record type at offset 8, and EVENT is
  * type 48 (0x30); the log keys on exactly that. BLE delivery itself can't be unit-tested, but this
  * offset-8 magic number CAN be, so a future frame-shape change can't silently break the capture (the
@@ -19,7 +19,7 @@ class Whoop5EventFramePredicateTest {
     fun acceptsEventTypeAtOffset8() {
         val f = ByteArray(12)
         f[8] = 0x30 // EVENT (type 48)
-        assertTrue(WhoopBleClient.isWhoop5EventFrame(f))
+        assertTrue(isWhoop5EventFrame(f))
     }
 
     @Test
@@ -30,7 +30,7 @@ class Whoop5EventFramePredicateTest {
             val f = ByteArray(12)
             f[8] = t.toByte()
             assertFalse("type $t must not be treated as an EVENT frame",
-                WhoopBleClient.isWhoop5EventFrame(f))
+                isWhoop5EventFrame(f))
         }
     }
 
@@ -40,7 +40,7 @@ class Whoop5EventFramePredicateTest {
         // the predicate must guard the index (no crash, no false positive).
         for (n in 0..8) {
             assertFalse("size $n is too short to be an EVENT frame",
-                WhoopBleClient.isWhoop5EventFrame(ByteArray(n)))
+                isWhoop5EventFrame(ByteArray(n)))
         }
     }
 
@@ -49,8 +49,8 @@ class Whoop5EventFramePredicateTest {
         // The smallest frame that can carry the offset-8 type byte: size 9 (indices 0..8).
         val f = ByteArray(9)
         f[8] = 0x30
-        assertTrue(WhoopBleClient.isWhoop5EventFrame(f))
+        assertTrue(isWhoop5EventFrame(f))
         // And size 8 (no index 8) is rejected even though it's one byte short.
-        assertFalse(WhoopBleClient.isWhoop5EventFrame(ByteArray(8)))
+        assertFalse(isWhoop5EventFrame(ByteArray(8)))
     }
 }

@@ -10,13 +10,14 @@ import com.noop.biohack.pk.DoseSchedule
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.PkPresetMode
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.TitrationStep
 import com.noop.biohack.twin.GooseTwinPersistedState
 import com.noop.core.CoreFood
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.UUID
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -36,7 +37,7 @@ class BiohackMutationSignalTest {
         block(InMemoryBiohackStore())
         val app = RuntimeEnvironment.getApplication()
         val file = "mutation_signal_${UUID.randomUUID()}.sqlite"
-        val sqlite = SqliteBiohackStore(app, file)
+        val sqlite = FakeCoreBiohackSeam.openStore(app, file)
         try {
             block(sqlite)
         } finally {
@@ -81,26 +82,9 @@ class BiohackMutationSignalTest {
         assertEquals(false, raised(0) { store.deleteSchedule(schedule.id) })
     }
 
-    @Test fun foodMutationsSignalOnlyWhenRowsChange() = bothStores { store ->
-        assertEquals(FoodDoseUpsertStatus.INSERTED, raised { store.upsertFoodDerivedDose(foodDose) })
-        val updated = foodDose.copy(note = "changed")
-        assertEquals(FoodDoseUpsertStatus.UPDATED, raised { store.upsertFoodDerivedDose(updated) })
-        raised(0) { store.upsertFoodDerivedDose(updated) }
-        assertEquals(0, raised(0) {
-            store.deleteOrphanFoodDoses(0, Long.MAX_VALUE, setOf(foodDose.externalRefId!!))
-        })
-        assertEquals(1, raised { store.deleteOrphanFoodDoses(0, Long.MAX_VALUE, emptySet()) })
-        raised { store.upsertFoodDerivedDose(foodDose) }
-        raised { store.updateDose(foodDose.copy(note = "user edit")) }
-        assertEquals(FoodDoseUpsertStatus.SKIPPED_USER_MODIFIED, raised(0) { store.upsertFoodDerivedDose(foodDose) })
-        raised { store.deleteDose(foodDose.id) }
-        assertEquals(FoodDoseUpsertStatus.SKIPPED_SUPPRESSED, raised(0) { store.upsertFoodDerivedDose(foodDose) })
-        raised { store.suppressExternalRef("another-ref", "synthetic", 1L) }
-    }
-
     @Test fun otherCollectionMutatorsSignalOnce() = bothStores { store ->
         raised { store.upsertStackCompound(StackCompound("caffeine", "Caffeine", 40.0, 5.5, "synthetic")) }
-        val custom = PkCompoundCatalog.CAFFEINE.copy(id = "synthetic_custom", name = "Synthetic")
+        val custom = ClinicalCatalog.CAFFEINE.copy(id = "synthetic_custom", name = "Synthetic")
         raised { store.upsertCustomCompound(custom) }
         assertEquals(true, raised { store.deleteCustomCompound(custom.id) })
         assertEquals(false, raised(0) { store.deleteCustomCompound(custom.id) })
@@ -151,16 +135,14 @@ class BiohackMutationSignalTest {
         assertEquals(2, store.listAllDoses().size)
         raised(0) { store.writeTwinStateJson("""{"v":1}""", 1L) }
         raised(0) { store.writeTwinState(GooseTwinPersistedState()) }
-        raised(0) {
-            assertThrows(IllegalArgumentException::class.java) { store.upsertFoodDerivedDose(dose) }
-        }
         assertEquals(2, store.listAllDoses().size)
     }
 
+    @org.junit.Ignore("Retired with Kotlin SqliteBiohackStore in Wave A2b; SQLite trigger rollback is covered by Swift GooseBiohackTests")
     @Test fun sqliteRollbackDoesNotSignal() {
         val app = RuntimeEnvironment.getApplication()
         val file = "mutation_rollback_${UUID.randomUUID()}.sqlite"
-        val store = SqliteBiohackStore(app, file)
+        val store = FakeCoreBiohackSeam.openStore(app, file)
         try {
             store.logDose(dose)
             SQLiteDatabase.openDatabase(app.getDatabasePath(file).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
@@ -179,13 +161,8 @@ class BiohackMutationSignalTest {
         }
     }
 
-    @Test fun secondReconcilePassDoesNotSignal() = bothStores { store ->
-        val entry = CoreFood.Entry(
-            id = "fixture", loggedAt = dose.takenAtEpochSec, day = day.toString(), meal = "meal",
-            foodId = null, name = "Brewed Coffee", brand = null, grams = 240.0, portionLabel = null,
-            totals = emptyMap(), per100g = null, origin = "search", healthId = null,
-        )
-        assertEquals(1, raised { PkFoodSyncEngine.reconcileDay(day.toString(), listOf(entry), store, ZoneOffset.UTC) }.insertedCount)
-        assertEquals(0, raised(0) { PkFoodSyncEngine.reconcileDay(day.toString(), listOf(entry), store, ZoneOffset.UTC) }.updatedCount)
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
     }
 }

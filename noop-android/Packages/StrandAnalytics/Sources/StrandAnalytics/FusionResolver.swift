@@ -11,7 +11,7 @@ import Foundation
 //      single / agree / minorDelta / conflict (the honest part — conflicts are shown, not merged).
 // No I/O — the Repository feeds it rows it already loads. Value-for-value Kotlin twin in
 // android/.../analytics/FusionResolver.kt.
-public enum FusionResolver {
+enum FusionResolver {
 
     /// Resolve one metric for one day from each source's value. `metricKey` is the resolver series key
     /// (e.g. "rhr", "steps", "sleep_total_min"); it picks the trust tiers and tolerance via
@@ -20,7 +20,7 @@ public enum FusionResolver {
     /// The winner is the lowest-tier source, ties broken by `sourcePriority` (stable, deterministic).
     /// Its value passes through unchanged. The agreement state classifies how far the OTHER sources sit
     /// from the winning value, per the metric's tolerance band.
-    public static func resolve(metricKey: String, inputs: [FusionInput]) -> FusedMetricPoint? {
+    static func resolve(metricKey: String, inputs: [FusionInput]) -> FusedMetricPoint? {
         guard !inputs.isEmpty else { return nil }
         let kind = MetricArbitrationPolicy.kind(forKey: metricKey)
 
@@ -60,7 +60,7 @@ public enum FusionResolver {
     /// Classify how the non-winning sources agree with `winningValue`, using the metric's tolerance.
     /// Worst case across all other sources wins (one conflicting source makes the point a conflict).
     /// One source ⇒ `.single` (nothing to cross-check). Public so the Repository can reuse it directly.
-    public static func classify(metric: MetricArbitrationPolicy.MetricKind,
+    static func classify(metric: MetricArbitrationPolicy.MetricKind,
                                 winningValue: Double,
                                 contributors: [ContributingSource]) -> AgreementState {
         // Only one source reported the metric → nothing to compare against.

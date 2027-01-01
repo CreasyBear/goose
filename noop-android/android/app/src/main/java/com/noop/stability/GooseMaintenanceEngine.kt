@@ -35,7 +35,7 @@ data class DbMaintenanceResult(
 
 /**
  * Shared zero-duplication SQLite maintenance runner used by [com.noop.data.raw.SqliteRawOutbox],
- * [com.noop.ble.ledger.SqliteLinkLedger], and [com.noop.biohack.SqliteBiohackStore].
+ * [com.noop.ble.ledger.SqliteLinkLedger], and [com.noop.biohack.CoreBiohackStore] (`biohack.maintenance`).
  */
 object SqliteMaintenance {
     fun run(db: SQLiteDatabase, dbName: String): DbMaintenanceResult {
@@ -381,7 +381,8 @@ object GooseMaintenanceEngine {
         nowMs: Long,
         rawOutbox: RawOutboxStore,
         linkLedger: LinkLedgerStore,
-        biohackStore: BiohackStore,
+        /** Null while the dose journal does not open: everything else is still looked after. */
+        biohackStore: BiohackStore?,
         cacheDir: File,
         filesDir: File,
         freeDiskBytesProvider: () -> Long = { availableDiskBytes(filesDir) },
@@ -423,7 +424,8 @@ object GooseMaintenanceEngine {
         nowMs: Long,
         rawOutbox: RawOutboxStore,
         linkLedger: LinkLedgerStore,
-        biohackStore: BiohackStore,
+        /** Null while the dose journal does not open: everything else is still looked after. */
+        biohackStore: BiohackStore?,
         cacheDir: File,
         filesDir: File,
         freeDiskBytesProvider: () -> Long = { availableDiskBytes(filesDir) },
@@ -593,7 +595,15 @@ object GooseMaintenanceEngine {
             )
         }
 
-        val biohackMaint = runCatchingCancellable { biohackStore.runMaintenance() }.getOrElse { err ->
+        val biohackMaint = runCatchingCancellable {
+            biohackStore?.runMaintenance() ?: DbMaintenanceResult(
+                dbName = "goose_biohack.sqlite",
+                quickCheckOk = false,
+                quickCheckMessage = "the dose journal does not open",
+                walCheckpointed = false,
+                optimized = false,
+            )
+        }.getOrElse { err ->
             DbMaintenanceResult(
                 dbName = "goose_biohack.sqlite",
                 quickCheckOk = false,

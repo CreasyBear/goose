@@ -1,53 +1,86 @@
 package com.noop.ui.goose
 
-import com.noop.ui.biohack.*
+import android.app.Application
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.InMemoryBiohackStore
-import com.noop.biohack.PkDoseNightContext
 import com.noop.biohack.PkNocturnalSleepRaw
+import com.noop.biohack.PkOverlaySnapshot
 import com.noop.biohack.PkSnapshotLoader
 import com.noop.biohack.PkTelemetrySource
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.DoseWikiCatalogParser
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
 import com.noop.biohack.pk.PkCurveResult
-import com.noop.biohack.pk.PkDayBodyOutcome
 import com.noop.biohack.pk.PkEthanolModel
-import com.noop.biohack.pk.PkSimilarDayMatch
+import com.noop.biohack.pk.Route
+import com.noop.core.CorePk
 import com.noop.core.CoreRead
+import com.noop.ui.biohack.*
+import com.noop.ui.designsystem.GooseTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GoosePkActivityUiModelTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
 
-    private class StubTelemetry : PkTelemetrySource {
+    @get:Rule val compose = createComposeRule()
+
+    private class StubTelemetry(
+        private val rhr: Map<String, Double> = emptyMap(),
+    ) : PkTelemetrySource {
         override fun readBodyContext(): PkBodyContext = PkBodyContext(weightKg = 75.0, sex = "male")
         override fun readMealEpochsForDays(dayKeys: List<String>): List<Long> = emptyList()
-        override fun readDailySeries(metric: CoreRead.Metric, fromDayIso: String, toDayIso: String): Map<String, Double> = emptyMap()
+        override fun readDailySeries(metric: CoreRead.Metric, fromDayIso: String, toDayIso: String): Map<String, Double> =
+            if (metric == CoreRead.Metric.RestingHr) rhr else emptyMap()
         override fun readNocturnalSleepAndHr(day: LocalDate, zone: ZoneId): PkNocturnalSleepRaw? = null
     }
 
-    private fun locateGooseDir(): File {
-        val candidates = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
-        )
-        return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
-            "Unable to locate com/noop/ui/goose directory"
+    private fun <T : Any> androidx.compose.ui.semantics.SemanticsConfiguration.getOrNull(
+        key: androidx.compose.ui.semantics.SemanticsPropertyKey<T>,
+    ): T? = if (contains(key)) get(key) else null
+
+    private fun collectSemanticsStrings(root: SemanticsNode): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(node: SemanticsNode) {
+            node.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach { out += it }
+            node.children.forEach(::walk)
         }
+        walk(root)
+        return out
     }
 
     @Test
@@ -60,7 +93,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "caf_pm",
-                spec = PkCompoundCatalog.CAFFEINE,
+                spec = ClinicalCatalog.CAFFEINE,
                 quantity = DoseQuantity(110.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(16, 15).atZone(zone).toEpochSecond(),
             ),
@@ -69,7 +102,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             DoseEvent(
                 id = "caf_am",
-                compoundId = PkCompoundCatalog.CAFFEINE.id,
+                compoundId = ClinicalCatalog.CAFFEINE.id,
                 compoundName = "Caffeine",
                 doseMg = 120.0,
                 takenAtEpochSec = day.atTime(8, 15).atZone(zone).toEpochSecond(),
@@ -83,7 +116,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             DoseEvent(
                 id = "eth_eve",
-                compoundId = PkCompoundCatalog.ETHANOL.id,
+                compoundId = ClinicalCatalog.ETHANOL.id,
                 compoundName = "Ethanol",
                 doseMg = 28_000.0,
                 takenAtEpochSec = day.atTime(20, 15).atZone(zone).toEpochSecond(),
@@ -99,7 +132,7 @@ class GoosePkActivityUiModelTest {
             store.logDose(
                 createDoseEventForSpec(
                     id = "cre_$offset",
-                    spec = PkCompoundCatalog.CREATINE_MONOHYDRATE,
+                    spec = ClinicalCatalog.CREATINE_MONOHYDRATE,
                     quantity = DoseQuantity(5.0, DoseUnit.G),
                     takenAtEpochSec = day.minusDays(offset.toLong()).atTime(8, 0).atZone(zone).toEpochSecond(),
                 ),
@@ -109,7 +142,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "mg_eve",
-                spec = PkCompoundCatalog.MAGNESIUM_GLYCINATE,
+                spec = ClinicalCatalog.MAGNESIUM_GLYCINATE,
                 quantity = DoseQuantity(200.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(21, 30).atZone(zone).toEpochSecond(),
             ),
@@ -118,7 +151,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "unk_1",
-                spec = PkCompoundCatalog.L_THEANINE,
+                spec = ClinicalCatalog.L_THEANINE,
                 quantity = DoseQuantity(0.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(15, 0).atZone(zone).toEpochSecond(),
                 doseUnknown = true,
@@ -142,11 +175,12 @@ class GoosePkActivityUiModelTest {
         assertTrue("Food log source badge expected: ${cafAm.subtitle}", cafAm.subtitle.contains("Estimated"))
         assertFalse("Retired 5th label must not appear: ${cafAm.subtitle}", cafAm.subtitle.contains("Food log (est.)"))
 
-        // Rule #4: Human-first Alcohol title + 2-decimal BAC
+        // Rule #4: Human-first Alcohol title + the one level rule (two significant figures, `0.016`, never `0.0163`)
         val eth = byId["eth_eve"]!!
-        assertEquals("Alcohol · 2× Craft IPA (28 g)", eth.title)
+        assertEquals("28 g Alcohol, 2× Craft IPA", eth.title)
         assertTrue("Expected g/dL at bed in ${eth.anchoredTrailingValue}", eth.anchoredTrailingValue.contains("g/dL at bed"))
-        assertFalse("Must not use 3-decimal BAC", Regex("""0\.\d{3}""").containsMatchIn(eth.anchoredTrailingValue))
+        assertFalse("A BAC keeps two significant figures: ${eth.anchoredTrailingValue}",
+            Regex("""0\.0*[1-9]\d{2,}""").containsMatchIn(eth.anchoredTrailingValue))
         assertEquals(PkActivityRowVisualKind.KINETIC_RIBBON, eth.visualKind)
 
         // Creatine uses 20-segment saturation bar, never kinetic decay
@@ -157,7 +191,7 @@ class GoosePkActivityUiModelTest {
         // Magnesium omits sparkline cleanly
         val mg = byId["mg_eve"]!!
         assertEquals(PkActivityRowVisualKind.NONE, mg.visualKind)
-        assertTrue(mg.anchoredTrailingValue.contains("at 9:30\u00A0PM"))
+        assertTrue(mg.anchoredTrailingValue.contains("at 21:30"))
 
         // Unknown dose omits sparkline cleanly
         val unk = byId["unk_1"]!!
@@ -166,7 +200,7 @@ class GoosePkActivityUiModelTest {
     }
 
     @Test
-    fun consumerHeadersBiometricSeriesLabelsAndNightPendingAreHonest() {
+    fun consumerHeadersAndBiometricSeriesLabelsAreHonest() {
         // Rule #1: Biometric series labels strictly RHR (bpm) / HRV (ms) — never "MG RHR"
         assertEquals("RHR (bpm)", PkBiometricMetric.RHR.seriesLegendLabel)
         assertEquals("HRV (ms)", PkBiometricMetric.HRV.seriesLegendLabel)
@@ -175,7 +209,7 @@ class GoosePkActivityUiModelTest {
 
         // Rule #4: Consumer curve headers avoid clinical jargon
         val ethCurve = PkCurveResult.EthanolBacCurve(
-            compoundId = PkCompoundCatalog.ETHANOL.id,
+            compoundId = ClinicalCatalog.ETHANOL.id,
             points = emptyList(),
             peakZeroOrderBacGdL = 0.0,
             peakMichaelisMentenBacGdL = 0.0,
@@ -185,32 +219,105 @@ class GoosePkActivityUiModelTest {
             disclaimer = PkEthanolModel.EPISTEMIC_DISCLAIMER,
         )
         assertEquals("Dose taken", formatConsumerCurveHeader(ethCurve))
-
-        // Night pending honesty
-        assertTrue(isDoseNightPending(PkDoseNightContext()))
-        assertFalse(isDoseNightPending(PkDoseNightContext(restingHrBpm = 54.0)))
     }
 
     @Test
     fun allNewLane3aFilesPassCopyTokenArchitectureAndFreshReaderGuards() {
-        val gooseDir = locateGooseDir()
-        val uiDir = requireNotNull(gooseDir.parentFile)
-        val newFiles = listOf(
-            "goose/GoosePkLuminanceMath.kt",
-            "goose/GoosePkLuminanceStrip.kt",
-            "goose/GoosePkVerticalWaterfallMath.kt",
-            "goose/GoosePkVerticalWaterfall.kt",
-            "goose/GoosePkActivityRow.kt",
-            "goose/GoosePkDoseDetailScreen.kt",
-            "goose/GoosePkSurfaceContextPanels.kt",
-        )
-        val touchedFiles = newFiles + listOf(
-            "goose/GoosePkModels.kt",
-            "today/DayClockChart.kt",
-            "today/GooseUnifiedDayProfileMath.kt",
-            "trends/LongitudinalOverlayMath.kt",
-            "goose/GoosePkScreen.kt",
-        )
+        val zone = ZoneOffset.UTC
+        val day = LocalDate.of(2026, 12, 1)
+        val nowMidday = day.atTime(17, 0).atZone(zone).toEpochSecond()
+        val rhrByDay = (0L..13L).associate { back ->
+            day.minusDays(back).toString() to (51.0 + (back % 3))
+        }
+        val store = InMemoryBiohackStore()
+
+        runBlocking {
+            // Seed one modeled kinetic dose (Caffeine 120 mg @ 15:30) and one non-kinetic intake event (Magnesium 200 mg @ 21:00).
+            store.logDose(
+                createDoseEventForSpec(
+                    id = "caf_modeled",
+                    spec = ClinicalCatalog.CAFFEINE,
+                    quantity = DoseQuantity(120.0, DoseUnit.MG),
+                    route = Route.ORAL, utcOffsetSeconds = 0,
+                    takenAtEpochSec = day.atTime(15, 30).atZone(zone).toEpochSecond(),
+                ),
+            )
+            store.logDose(
+                createDoseEventForSpec(
+                    id = "mg_inactive",
+                    spec = ClinicalCatalog.MAGNESIUM_GLYCINATE,
+                    quantity = DoseQuantity(200.0, DoseUnit.MG),
+                    route = Route.ORAL, utcOffsetSeconds = 0,
+                    takenAtEpochSec = day.atTime(21, 0).atZone(zone).toEpochSecond(),
+                ),
+            )
+        }
+
+        val loader = PkSnapshotLoader(store, StubTelemetry(rhr = rhrByDay), Dispatchers.Unconfined)
+        val initial24h = runBlocking { loader.load24hSnapshot(day, zone, stepSec = 900L) }
+        val initialRows = buildPkActivityRowModelsFromSnapshot(initial24h, nowEpochSec = nowMidday, zone = zone)
+        val initialOverlay = runBlocking {
+            loader.loadBiometricOverlay(
+                compoundId = ClinicalCatalog.CAFFEINE.id,
+                endDay = day,
+                windowDays = PkOverlayWindow.D30.days,
+                zone = zone,
+            )
+        }
+
+        var activeRows by mutableStateOf(initialRows)
+        var activeOverlay by mutableStateOf<PkOverlaySnapshot?>(initialOverlay)
+        var openedDoseId by mutableStateOf<String?>(null)
+
+        compose.setContent {
+            GooseTheme {
+                Column {
+                    SubstancesOverlayMainView(
+                        snapshot = activeOverlay,
+                        selectableCompounds = listOf(ClinicalCatalog.CAFFEINE, ClinicalCatalog.MAGNESIUM_GLYCINATE),
+                        selectedCompoundId = ClinicalCatalog.CAFFEINE.id,
+                        onSelectCompound = {},
+                        window = PkOverlayWindow.D30,
+                        onSelectWindow = {},
+                        metric = PkBiometricMetric.RHR,
+                        onSelectMetric = {},
+                        showForecast = false,
+                        onToggleForecast = {},
+                        dayContextTagsByIso = emptyMap(),
+                        revision = 1L,
+                        zoneId = "UTC",
+                    )
+                    if (activeRows.isEmpty()) {
+                        Text("No doses logged")
+                    } else {
+                        activeRows.forEach { row ->
+                            DoseActivityItem(
+                                model = row,
+                                onClick = { openedDoseId = row.doseId },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Positive: modeled Caffeine row exposes time-anchored estimate + provenance, Magnesium exposes non-kinetic intake row,
+        // SubstancesOverlayMainView renders honest RHR (bpm) legend (never "MG RHR"), and tapping Caffeine opens its exact detail ID.
+        // The fixture has no sleep or plan. Read the 23:00 sample independently of row anchoring and formatting.
+        val curve = initial24h.curvesByCompoundId.getValue("caffeine") as PkCurveResult.SystemicMassCurve
+        val bed = curve.points.single { it.epochSec == day.atTime(23, 0).toEpochSecond(zone) }
+        val low = requireNotNull(bed.centralLowCanonical)
+        val high = requireNotNull(bed.centralHighCanonical)
+        assertTrue(low >= 10 && low < bed.centralCanonical && bed.centralCanonical < high)
+        val atBed = "${Math.rint(low).toInt()} to ${Math.rint(high).toInt()} mg at bed"
+        compose.onNodeWithText("120 mg Caffeine").assertIsDisplayed()
+        compose.onNodeWithText(atBed).assertIsDisplayed()
+        compose.onNodeWithText("15:30 · Manual entry", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("200 mg Magnesium Bisglycinate").assertIsDisplayed()
+        compose.onNodeWithText("200 mg at 21:00").assertIsDisplayed()
+        compose.onNodeWithText("Measurement · RHR (bpm)  ›").assertIsDisplayed()
+        compose.onNodeWithText("14 of 30").assertIsDisplayed()
 
         val forbiddenPatterns = listOf(
             Regex("""\btap\s+to\b""", RegexOption.IGNORE_CASE),
@@ -218,55 +325,39 @@ class GoosePkActivityUiModelTest {
             Regex("""safe\s+to\s+drive""", RegexOption.IGNORE_CASE),
             Regex("""legal\s+to\s+drive""", RegexOption.IGNORE_CASE),
             Regex("""sobriety\s+confirmed""", RegexOption.IGNORE_CASE),
-            Regex("""stored\s+locally\s+only""", RegexOption.IGNORE_CASE),
-            Regex("""zero\s+cloud\s+upload""", RegexOption.IGNORE_CASE),
             Regex("""\bMG\s+RHR\b"""),
             Regex("""\bMG\s+HRV\b"""),
-            Regex("""\bColor\s*\(\s*0[xX]"""),
-            Regex("""\bColor\.(White|Black|Red|Green|Blue|Yellow|Gray)\b"""),
-            Regex("""\bfontSize\s*=\s*[^\n,]*\.sp\b"""),
         )
-
-        for (fileName in touchedFiles) {
-            val src = waveDSource(gooseDir, fileName)
+        val mountedCopy = collectSemanticsStrings(compose.onRoot().fetchSemanticsNode())
+        for (copy in mountedCopy) {
             for (rx in forbiddenPatterns) {
-                assertFalse(
-                    "Guard violation in $fileName matching '${rx.pattern}'",
-                    rx.containsMatchIn(src),
-                )
+                assertFalse("Rendered PK UI emitted forbidden copy '${rx.pattern}': $copy", rx.containsMatchIn(copy))
             }
-            assertFalse("$fileName must not use runCatching in suspend code", src.contains("runCatching"))
         }
 
-        assertFalse(File(gooseDir, "GoosePkRibbonChart.kt").exists())
+        compose.onNodeWithText("120 mg Caffeine").performClick()
+        compose.waitForIdle()
+        assertEquals("caf_modeled", openedDoseId)
 
-        // Verify Rule #1 & Move 1 hollow-core depot band in unified GooseChartPrimitives + LongitudinalOverlayMath
-        assertFalse("Duplicate GoosePkBiometricOverlayChart.kt must be retired", File(gooseDir, "GoosePkBiometricOverlayChart.kt").exists())
-        val overlayMathSrc = File(uiDir, "trends/LongitudinalOverlayMath.kt").readText(Charsets.UTF_8)
-        assertFalse("Overlay must not label biometric series as 'MG RHR'/'MG HRV'", overlayMathSrc.contains("\"MG \${model.metric.label}\""))
-        val primitivesSrc = File(gooseDir, "GooseChartPrimitives.kt").readText(Charsets.UTF_8)
+        // Negative control: remove the doses from the store and reload -> strip and rows mark missing / no data and retain zero prior estimates.
+        val cleared24h = runBlocking {
+            store.deleteDose("caf_modeled")
+            store.deleteDose("mg_inactive")
+            loader.load24hSnapshot(day, zone, stepSec = 900L)
+        }
+        val clearedRows = buildPkActivityRowModelsFromSnapshot(cleared24h, nowEpochSec = nowMidday, zone = zone)
+        assertTrue(clearedRows.isEmpty())
 
-        // Rule #6 ("Also that day") in GoosePkActivityRow.kt & GoosePkDoseDetailScreen.kt
-        val rowSrc = waveDSource(gooseDir, "GoosePkActivityRow.kt")
-        assertTrue(rowSrc.contains("Also that day"))
-        assertTrue("Move 5: Today rows must use shared GooseProportionTrack horizon bar", rowSrc.contains("GooseProportionTrack("))
-        val detailSrc = waveDSource(gooseDir, "GoosePkDoseDetailScreen.kt")
-        assertTrue(detailSrc.contains("Also that day"))
-
-        // Verify L1 (updated plotX/rightGutterPx + dp-scaled pin snap radius) & Move 1 (hollow-core gating)
-        val unifiedSrc = File(uiDir, "today/DayClockChart.kt").readText(Charsets.UTF_8)
-        assertTrue("Day clock chart delegates to GooseScrubbableChart", unifiedSrc.contains("GooseScrubbableChart("))
-        assertTrue(waveDSource(gooseDir, "GoosePkVerticalWaterfallMath.kt").contains("fun pkPlumeDrawsSolidEdge("))
-        assertTrue("Move 1: Unified multi-week chart must render hollow-core depot band", primitivesSrc.contains("depotBandPath"))
-
-        // Verify M1 (ethanol disclaimer on workout panel) & Move 3 (one time axis per screen, docked in Sleep Night)
-        val panelSrc = waveDSource(gooseDir, "GoosePkSurfaceContextPanels.kt")
-        assertTrue("M1: Workout panel must reference PkEthanolModel.EPISTEMIC_DISCLAIMER", panelSrc.contains("PkEthanolModel.EPISTEMIC_DISCLAIMER"))
-        val sleepDockSrc = File(uiDir, "sleep/SleepNightPlot.kt").readText(Charsets.UTF_8)
-        assertTrue(sleepDockSrc.contains("GoosePkLuminanceStrip(") || sleepDockSrc.contains("GooseOnBoardLuminanceStrip("))
-        assertFalse(sleepDockSrc.contains("GoosePkAlignedWindowRibbon"))
-        val workoutPanelBlock = panelSrc.substringAfter("fun WorkoutSubstancesBlock").substringBefore("fun formatOvernightPkSummaryAtEpoch")
-        assertFalse("Move 3: Workout panel must not draw mismatched mini-ribbon chart", workoutPanelBlock.contains("GoosePkAlignedWindowRibbon"))
+        compose.runOnIdle {
+            activeRows = clearedRows
+            activeOverlay = null
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("No doses logged").assertIsDisplayed()
+        compose.onNodeWithText("No levels of Caffeine in these days").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("120 mg Caffeine").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText(atBed).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("14 of 30").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -278,10 +369,7 @@ class GoosePkActivityUiModelTest {
             slug	name	aliases	psychoactive_class	route	dose_unit	typical_dose	onset_min_min	onset_max_min	comeup_min_min	comeup_max_min	peak_min_min	peak_max_min	offset_min_min	offset_max_min	total_min_min	total_max_min	after_min_min	after_max_min
             modafinil	Modafinil	Provigil	Stimulant	ORAL	mg	100	60	120	0	0	120	240	240	480	600	900	60	720
         """.trimIndent()
-        val merged = DoseWikiCatalogParser.mergeWithClinicalCatalog(
-            PkCompoundCatalog.ALL,
-            DoseWikiCatalogParser.parseTsv(fixtureTsv),
-        )
+        val merged = CorePk.loadCatalog(fixtureTsv)
         val store = InMemoryBiohackStore()
         store.logDose(
             DoseEvent(
@@ -298,7 +386,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             DoseEvent(
                 id = "eth_l2",
-                compoundId = PkCompoundCatalog.ETHANOL.id,
+                compoundId = ClinicalCatalog.ETHANOL.id,
                 compoundName = "Ethanol",
                 doseMg = 28_000.0,
                 takenAtEpochSec = day.atTime(20, 0).atZone(zone).toEpochSecond(),
@@ -312,7 +400,7 @@ class GoosePkActivityUiModelTest {
         val chart = buildPk24hChartModel(snap, emptySet(), zone)
 
         // L2: Ethanol filter chip must read "Alcohol", never clinical "Ethanol"
-        val alcoholChip = chart.availableKineticCompounds.first { it.first == PkCompoundCatalog.ETHANOL.id }
+        val alcoholChip = chart.availableKineticCompounds.first { it.first == ClinicalCatalog.ETHANOL.id }
         assertEquals("Alcohol", alcoholChip.second)
 
         // H1 + L2: PhaseEnvelope active-compound peak summary & 24h rest peak line
@@ -321,10 +409,6 @@ class GoosePkActivityUiModelTest {
         val activePeak = formatActiveCompoundPeakSummary(modafinilSeries)
         assertEquals("Peak phase (100% rel.)", activePeak)
         assertFalse("PhaseEnvelope must never print mg: $activePeak", activePeak.contains("mg", ignoreCase = true))
-
-        val restLine = format24hRestPeakLine(modafinilSeries, chart.yAxisUnitLabel)
-        assertEquals("Modafinil · 100% peak intensity", restLine)
-        assertFalse("Must never contain double percent '% %': $restLine", restLine.contains("% %"))
     }
 
     @Test
@@ -336,7 +420,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "caf_w",
-                spec = PkCompoundCatalog.CAFFEINE,
+                spec = ClinicalCatalog.CAFFEINE,
                 quantity = DoseQuantity(100.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(8, 0).atZone(zone).toEpochSecond(),
             ),
@@ -353,7 +437,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             DoseEvent(
                 id = "eth_w",
-                compoundId = PkCompoundCatalog.ETHANOL.id,
+                compoundId = ClinicalCatalog.ETHANOL.id,
                 compoundName = "Ethanol",
                 doseMg = 28_000.0,
                 takenAtEpochSec = day.atTime(18, 0).atZone(zone).toEpochSecond(),
@@ -369,48 +453,6 @@ class GoosePkActivityUiModelTest {
             zone = zone,
         )
         assertTrue(workoutPanelRequiresEthanolDisclaimer(withAlcohol))
-    }
-
-    @Test
-    fun similarDayBaselineGaugeAndCleanFirstPartitioningWorkHonestyFirst() {
-        // Move 4: Baseline formatting, dot gauge centering/clamping, and clean-first partitioning
-        val baseline = PkSevenDayUsualBaseline(
-            deepMinutes = 88.4,
-            restingHrBpm = 52.6,
-            hrvMs = 68.2,
-            recoveryPct = 79.6,
-        )
-        assertEquals("Usual: Deep sleep 88m · Resting HR 53 · HRV 68 ms · Recovery 80%", formatSevenDayUsualLine(baseline))
-        assertEquals(null, formatSevenDayUsualLine(PkSevenDayUsualBaseline()))
-
-        assertEquals(0.5f, computeBaselineDotPosition(52.0, 52.0, 12.0)!!, 1e-4f)
-        assertEquals(0.92f, computeBaselineDotPosition(120.0, 52.0, 12.0)!!, 1e-4f)
-        assertEquals(0.08f, computeBaselineDotPosition(10.0, 52.0, 12.0)!!, 1e-4f)
-        assertEquals(null, computeBaselineDotPosition(null, 52.0, 12.0))
-
-        val baseDose = createDoseEventForSpec(
-            id = "d_ref",
-            spec = PkCompoundCatalog.CAFFEINE,
-            quantity = DoseQuantity(100.0, DoseUnit.MG),
-            takenAtEpochSec = 1_700_000_000L,
-        )
-        val confounded = PkSimilarDayMatch(
-            referenceDose = baseDose.copy(id = "d_conf"),
-            matchTierLabel = "Close match",
-            timeDiffMinutes = 15,
-            doseDiffPct = 0.0,
-            outcome = PkDayBodyOutcome(dayIso = "2026-11-28", confounders = setOf("Alcohol")),
-        )
-        val clean = PkSimilarDayMatch(
-            referenceDose = baseDose.copy(id = "d_clean"),
-            matchTierLabel = "Close match",
-            timeDiffMinutes = 20,
-            doseDiffPct = 0.05,
-            outcome = PkDayBodyOutcome(dayIso = "2026-11-25", confounders = emptySet()),
-        )
-        val (cleanList, confoundedList) = partitionSimilarDaysCleanFirst(listOf(confounded, clean))
-        assertEquals(listOf("d_clean"), cleanList.map { it.referenceDose.id })
-        assertEquals(listOf("d_conf"), confoundedList.map { it.referenceDose.id })
     }
 
     @Test
@@ -441,7 +483,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "caf_1",
-                spec = PkCompoundCatalog.CAFFEINE,
+                spec = ClinicalCatalog.CAFFEINE,
                 quantity = DoseQuantity(120.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(8, 0).atZone(zone).toEpochSecond(),
             ),
@@ -449,7 +491,7 @@ class GoosePkActivityUiModelTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "caf_2",
-                spec = PkCompoundCatalog.CAFFEINE,
+                spec = ClinicalCatalog.CAFFEINE,
                 quantity = DoseQuantity(110.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(16, 0).atZone(zone).toEpochSecond(),
             ),
@@ -461,7 +503,7 @@ class GoosePkActivityUiModelTest {
             nowEpochSec = day.atTime(18, 0).atZone(zone).toEpochSecond(),
             zone = zone,
         )
-        val cafRows = rows.filter { it.compoundId == PkCompoundCatalog.CAFFEINE.id }
+        val cafRows = rows.filter { it.compoundId == ClinicalCatalog.CAFFEINE.id }
         assertEquals(2, cafRows.size)
         assertTrue("Expected horizonSpan on both caffeine rows", cafRows.all { it.horizonSpan != null })
         val latestSummary = cafRows.first().superposedBedtimeSummary

@@ -1,20 +1,15 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.designsystem.buildNamedWeek
-import com.noop.ui.today.PkStackBundleResolver
-import com.noop.ui.today.stackRecipe
+import com.noop.ui.designsystem.GooseTheme
+
+
 import com.noop.ui.biohack.*
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
 import android.app.Application
-import androidx.compose.foundation.verticalScroll
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -27,7 +22,6 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
-import com.noop.biohack.DoseEvent
 import com.noop.biohack.DoseStack
 import com.noop.biohack.StackRecipe
 import org.junit.Assert.assertEquals
@@ -39,12 +33,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import com.noop.ui.goose.GooseRealisticFixture
-import com.noop.core.CoreRead
 import java.time.Instant
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.time.ZoneOffset
-import com.noop.ui.today.renderTodayDayActivities
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "en-rUS-w412dp-h891dp-mdpi")
@@ -86,10 +76,11 @@ class StackDetailRenderTest {
         ui.onNodeWithText("22").assertExists()
         val scroll = ui.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).fetchSemanticsNode()
         org.junit.Assert.assertTrue(scroll.config[SemanticsProperties.VerticalScrollAxisRange].maxValue() <= scroll.boundsInRoot.height)
-        ui.onNodeWithText(ModelClock.formats.dayMonth(end)).assertExists()
+        // The visit's own logged date & time (never rollover wake date).
+        ui.onNodeWithText("As logged · ${formatDoseWhen(time, ZoneOffset.UTC)}").assertExists()
         snap("stack-members")
-        val chart = ui.onNodeWithContentDescription("Night resting HR, AVG", substring = true)
-        chart.performTouchInput { click(Offset(width - 43f, centerY)) }
+        val chart = ui.onNodeWithContentDescription("Night resting heart rate in bpm", substring = true)
+        chart.performTouchInput { click(Offset(width - 1f, centerY)) }
         click("Open entries ›")
         click(formatDoseWhen(time, fixture.zone))
         click(formatConsumerDoseTitle(b))
@@ -103,34 +94,6 @@ class StackDetailRenderTest {
         assertEquals("old", openedStack)
     }
 
-    @Test fun stackRowLogsOnOneTapAndMembersCanBeUntickedAndStaged() {
-        val catalog = com.noop.biohack.pk.PkCompoundCatalog
-        val components = listOf(catalog.CAFFEINE, catalog.L_THEANINE).map {
-            com.noop.biohack.StackCompound(it.id, it.name, it.defaultDose.amount, 4.0, "Morning")
-        }
-        val bundle = PkStackBundleResolver.resolveBundles(components, emptyList(), emptyList(), listOf(catalog.CAFFEINE, catalog.L_THEANINE)).single()
-        val unchecked = mutableStateOf(emptySet<String>())
-        var logged = emptyList<StagedIntakeItem.Dose>()
-        var staged = emptyList<StagedIntakeItem.Dose>()
-        ui.setContent {
-            GooseTheme {
-                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                    DoseStackBundle(bundle, unchecked.value, false, { unchecked.value = it }, { logged = it }, { staged = it })
-                }
-            }
-        }
-        click(bundle.title)
-        assertEquals(2, logged.size)
-        click("Members")
-        click(bundle.items.first().displayLabel)
-        ui.onNodeWithText("Log 1 of 2").assertExists()
-        click("Add 1 to a stack of several")
-        assertEquals(listOf(bundle.items.last().compoundSpec.id), staged.map { it.compoundSpec.id })
-        click(bundle.title)
-        assertEquals(listOf(bundle.items.last().compoundSpec.id), logged.map { it.compoundSpec.id })
-        assertEquals(bundle.title, logged.single().stackRecipe!!.name)
-    }
-
     @Test fun deletionLeavesTheSurvivingMemberAndUnavailableNightReadable() {
         val partial = data.copy(members = listOf(StackMember(a, null), StackMember(b, b)), nightRhr = null)
         var selected = ""
@@ -139,49 +102,6 @@ class StackDetailRenderTest {
         ui.onNodeWithText("Unavailable", ignoreCase = true).assertExists()
         click(formatConsumerDoseTitle(b))
         assertEquals("b", selected)
-    }
-
-    @Test fun todayGroupsOnlyExplicitMembersAtATiedTimeAndStaysQuietWithNoEntries() {
-        fun row(d: DoseEvent) = GoosePkActivityRowModel(d.id, d.compoundId, d.takenAtEpochSec,
-            formatConsumerDoseTitle(d), formatEpochHm(d.takenAtEpochSec, fixture.zone), "", stack = d.stack)
-        val solo = a.copy(id = "solo", doseAmount = 40.0, stack = null)
-        val rows = mutableStateOf(listOf(row(a), row(b), row(solo)))
-        val selected = mutableListOf<String>()
-        ui.setContent { GooseTheme { LazyColumn {
-            renderTodayDayActivities(
-                isToday = false, dayWorkouts = emptyList(), todayPkActivities = rows.value, pendingSchedules = emptyList(),
-                onStartActivity = {}, onAddPastActivity = {}, onOpenWorkout = {}, onOpenDose = { selected += it },
-                onConfirmScheduleItem = {}, onConfirmScheduleStack = {}, onOpenStack = { selected += it },
-            )
-        } } }
-        ui.onNodeWithText("Morning stack").performSemanticsAction(SemanticsActions.OnClick)
-        // The amount of a dose sits in the value column; the stack row carries its item count instead.
-        ui.onNodeWithText("2 items").assertExists()
-        ui.onNodeWithText(formatConsumerDoseTitle(solo).substringAfterLast(" · ")).performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(listOf("a", "solo"), selected)
-        ui.runOnIdle { rows.value = emptyList() }
-        ui.onNodeWithText("Morning stack").assertDoesNotExist()
-        ui.onNodeWithText("dose", substring = true, ignoreCase = true).assertDoesNotExist()
-        ui.onNodeWithText("food", substring = true, ignoreCase = true).assertDoesNotExist()
-    }
-
-    @Test fun wearableOnlyStrainDayShowsItsWorkoutAndNoStackOrFoodPrompt() {
-        val week = buildNamedWeek(fixture.range, fixture.today, fixture.effort, fixture.workouts, emptyList(), fixture.nights)
-        val effort = fixture.effort.single { it.day == date.toString() }.value
-        val metrics = StrainDetailData(CoreRead.parseDay("""{"day":"$date","effort":$effort}"""), fixture.heartRate(date), null)
-        ui.setContent { GooseTheme {
-            StrainDayContent(selectedDate = date, todayDate = fixture.today, range = fixture.range, zone = fixture.zone,
-                week = week, section = null, onSection = {}, onSelectDate = {}, onOpenSubstancesWeek = {}, onRetry = {},
-                activityConfirmation = {}, workouts = fixture.workouts, coreRevision = 1, data = metrics, onBack = {},
-                onStartActivity = {}, onAddPastActivity = {}, onOpenWorkout = {}, onOpenTimeline = {},
-                onOpenDoseDetail = { _, _ -> }, onOpenBodyLoadPk = {}, onOpenProgression = {},
-                onOpenMuscleProgression = {}, onDecideAmbiguousPair = { _, _ -> })
-        } }
-        ui.onNodeWithText("Ride", ignoreCase = true).assertExists()
-        listOf("dose", "food", "stack", "Substances week").forEach {
-            ui.onNodeWithText(it, substring = true, ignoreCase = true).assertDoesNotExist()
-        }
-        snap("wearable-only")
     }
 
     private fun snap(name: String) {

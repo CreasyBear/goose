@@ -1,8 +1,9 @@
 package com.noop.ui.biohack
 
-import com.noop.ui.logicalDay
-import com.noop.ui.today.stepCaptureEpochSec
-import com.noop.ui.today.stepEditedDoseEpochSec
+import com.noop.biohack.logicalDay
+import com.noop.ui.capture.boundEditedDoseEpochSec
+import com.noop.ui.capture.resolvePickedWallTimeState
+import com.noop.ui.capture.validateCaptureSaveEpochSec
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate
@@ -11,8 +12,8 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /**
- * Verifies BUG-01 (PT-1): civil date preservation across `00:00..04:00` in [resolvePickedDoseTimeEpochSec]
- * for both new (`editing = false`) and edited (`editing = true`) doses, plus `-15m` / `-30m` stepping across midnight.
+ * Verifies BUG-01 (PT-1): civil date preservation across `00:00..04:00` in [resolvePickedWallTimeState]
+ * for both new (`editing = false`) and edited (`editing = true`) doses.
  */
 class DoseMidnightPickerTest {
 
@@ -22,6 +23,19 @@ class DoseMidnightPickerTest {
     private fun at(date: LocalDate, hour: Int, minute: Int): Long =
         ZonedDateTime.of(date, java.time.LocalTime.of(hour, minute), laZone).toEpochSecond()
 
+    private fun resolvePickedDoseTimeEpochSec(
+        epoch: Long,
+        hour: Int,
+        minute: Int,
+        zone: ZoneId,
+        editing: Boolean,
+        nowEpochSec: Long,
+    ): Long? {
+        val state = resolvePickedWallTimeState(epoch, hour, minute, zone, editing)
+        val candidate = validateCaptureSaveEpochSec(state, zone) ?: return null
+        return if (editing) boundEditedDoseEpochSec(candidate, epoch, nowEpochSec) else candidate
+    }
+
     @Test
     fun pickingEarlyMorningHoursOnCivilDateNeverRollsPlusOneDayWhenCreating() {
         val currentDec7Afternoon = at(dec7, 14, 0)
@@ -29,7 +43,7 @@ class DoseMidnightPickerTest {
 
         for ((h, m) in listOf(0 to 0, 0 to 30, 3 to 59, 4 to 0)) {
             val picked = resolvePickedDoseTimeEpochSec(
-                currentEpochSec = currentDec7Afternoon,
+                epoch = currentDec7Afternoon,
                 hour = h,
                 minute = m,
                 zone = laZone,
@@ -51,7 +65,7 @@ class DoseMidnightPickerTest {
 
         for ((h, m) in listOf(0 to 0, 0 to 30, 3 to 59, 4 to 0)) {
             val picked = resolvePickedDoseTimeEpochSec(
-                currentEpochSec = currentDec7Afternoon,
+                epoch = currentDec7Afternoon,
                 hour = h,
                 minute = m,
                 zone = laZone,
@@ -70,7 +84,7 @@ class DoseMidnightPickerTest {
         assertEquals(
             at(dec7, 4, 0),
             resolvePickedDoseTimeEpochSec(
-                currentEpochSec = currentDec7AfterMidnight,
+                epoch = currentDec7AfterMidnight,
                 hour = 4,
                 minute = 0,
                 zone = laZone,
@@ -81,7 +95,7 @@ class DoseMidnightPickerTest {
         assertEquals(
             at(dec7, 4, 0),
             resolvePickedDoseTimeEpochSec(
-                currentEpochSec = currentDec7AfterMidnight,
+                epoch = currentDec7AfterMidnight,
                 hour = 4,
                 minute = 0,
                 zone = laZone,
@@ -92,19 +106,11 @@ class DoseMidnightPickerTest {
     }
 
     @Test
-    fun steppingMinus15AndMinus30MinutesAcrossMidnightWorksForBothEditAndNew() {
+    fun tenPastMidnightBelongsToThePreviousLogicalDay() {
+        // A new dose at 00:10 is anchored on logicalDay(00:10) = Dec 6. (The quick-step helpers were never wired
+        // to a live screen and are gone.)
         val dec6 = LocalDate.of(2026, 12, 6)
-        val dec7At0010 = at(dec7, 0, 10)
-        val nowDec7At0030 = at(dec7, 0, 30)
-
-        // Edited dose step across midnight
-        assertEquals(at(dec6, 23, 55), stepEditedDoseEpochSec(dec7At0010, -900L, nowDec7At0030))
-        assertEquals(at(dec6, 23, 40), stepEditedDoseEpochSec(dec7At0010, -1_800L, nowDec7At0030))
-
-        // New dose step across midnight anchored on logicalDay(00:10) = Dec 6
         val captureLogicalDay = logicalDay(LocalDateTime.of(2026, 12, 7, 0, 10).atZone(laZone))
         assertEquals(dec6, captureLogicalDay)
-        assertEquals(at(dec6, 23, 55), stepCaptureEpochSec(dec7At0010, -900L, captureLogicalDay, laZone))
-        assertEquals(at(dec6, 23, 40), stepCaptureEpochSec(dec7At0010, -1_800L, captureLogicalDay, laZone))
     }
 }

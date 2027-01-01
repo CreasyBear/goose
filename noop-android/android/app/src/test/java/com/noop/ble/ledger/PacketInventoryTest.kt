@@ -66,11 +66,11 @@ class PacketInventoryTest {
         for (round in 0..1) for (type in 255 downTo 0) if (counter.record(type, null, 10L + type)) notable += 1
         val inv = counter.snapshot()
         assertTrue(inv.types.keys.containsAll(PacketSensorMap.KNOWN_TYPES))
-        assertEquals(16, PacketSensorMap.KNOWN_TYPES.size)
+        assertEquals(17, PacketSensorMap.KNOWN_TYPES.size)
         assertEquals(PacketInventory.MAX_UNKNOWN_TYPES, inv.unknownTypes.size)
-        assertEquals(16 + 32, inv.types.size)
+        assertEquals(17 + 32, inv.types.size)
         assertTrue("no signed or out-of-range key", inv.types.keys.all { it in 0..255 })
-        val folded = 256 - 16 - 32
+        val folded = 256 - 17 - 32
         assertEquals(PacketSeen(2L * folded, inv.overflow!!.firstSeenMs, inv.overflow!!.lastSeenMs), inv.overflow)
         assertEquals(512L, inv.totalFrames)
         assertEquals("32 first sightings and one overflow creation", 33, notable)
@@ -185,10 +185,10 @@ class PacketInventoryTest {
         val types = (0..255).joinToString(",") { "\"$it\":{\"n\":1,\"f\":1,\"l\":2}" }
         val streams = (0..99).joinToString(",") { "\"47.$it\":{\"n\":1,\"f\":1,\"l\":2}" }
         val inv = LinkLedgerExport.decodePacketInventoryJson("{\"s\":{$streams},\"t\":{$types}}")
-        assertEquals(16 + PacketInventory.MAX_UNKNOWN_TYPES, inv.types.size)
+        assertEquals(17 + PacketInventory.MAX_UNKNOWN_TYPES, inv.types.size)
         assertEquals(PacketInventory.MAX_UNKNOWN_TYPES, inv.unknownTypes.size)
         assertEquals(PacketInventory.MAX_STREAMS, inv.streams.size)
-        assertEquals(PacketSeen(256L - 48L, 1L, 2L), inv.overflow)
+        assertEquals(PacketSeen(256L - 49L, 1L, 2L), inv.overflow)
         assertEquals(256L, inv.totalFrames)
         // A hand-built record is capped on the way in as well.
         val wide = PacketInventory(types = (0..255).associateWith { PacketSeen(1L, 1L, 2L) })

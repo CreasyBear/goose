@@ -1,65 +1,72 @@
 package com.noop.ui.recovery
 
-import com.noop.data.WorkoutRow
+import com.noop.domain.GooseSessionClocks
+import com.noop.corebridge.VitalsAdapter
+import com.noop.ui.StressPage
+import com.noop.ui.StressPageIntent
+import com.noop.ui.StressRead
+import com.noop.ui.VitalPoint
+import com.noop.ui.VitalsScaffold
+import com.noop.ui.today.rememberVitalsSource
 import androidx.compose.runtime.key
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.mutableIntStateOf
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Air
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import com.noop.ui.BiofeedbackPrefs
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.noop.BuildConfig
+import com.noop.NoopApplication
 import com.noop.analytics.DaytimeStress
-import com.noop.core.CoreRead
-import com.noop.core.CoreReaderState
-import com.noop.core.CoreStress
-import com.noop.data.HrSample
+import com.noop.data.CoreReadNight
+import com.noop.data.CoreStressDayModel
+import com.noop.data.TrendsAndPhysiologyStore
+import com.noop.data.WorkoutRow
+import com.noop.prefs.BiofeedbackPrefs
 import com.noop.prefs.NoopPrefs
 import com.noop.ui.AppViewModel
-import com.noop.ui.designsystem.GooseEmptyState
-import com.noop.ui.designsystem.GooseMajorInstrument
-import com.noop.ui.designsystem.GoosePageShell
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GooseScrubbableChart
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.designsystem.GooseStatCell
-import com.noop.ui.designsystem.GooseStatStrip
-import com.noop.ui.designsystem.GooseStatusStrip
-import com.noop.ui.designsystem.GooseSwitchRow
-import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
-import com.noop.ui.designsystem.rememberGooseDateFormats
-import com.noop.ui.glossary.GooseGlossary
-import com.noop.ui.glossary.GooseMethodWorking
-import com.noop.ui.goose.DatasetKey
-import com.noop.ui.GooseTelemetryMath
 import com.noop.ui.LocalGooseLandscapeFullScreenActive
 import com.noop.ui.StressStateReducer
 import com.noop.ui.StressUiState
-import com.noop.ui.goose.TimedDatum
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.time.Instant
+import com.noop.ui.designsystem.Action
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseDateFormats
+import com.noop.ui.designsystem.CompositeLaneSpec
+import com.noop.ui.designsystem.CompositePlotSpec
+import com.noop.ui.designsystem.RulerScale
+import com.noop.ui.designsystem.GooseRow
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseState
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.PlotSpec
+import com.noop.ui.designsystem.RowSpec
+import com.noop.ui.designsystem.Signal
+import com.noop.ui.designsystem.StateSpec
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import com.noop.ui.designsystem.rememberGooseDateFormats
+import com.noop.ui.glossary.GooseGlossary
+import com.noop.ui.presenter.PhysiologyPresenter
+import com.noop.ui.today.GooseSampleSandbox
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Locale
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
-/** Daytime stress for one day: the 0–3 stress curve over heart rate, the day's figures, and the scoring choice. */
+/** A selected logical day on the native 0–3 scale. Check-ins and linked records belong to live only. */
 @Composable
 fun StressScreen(
     selectedDate: LocalDate,
@@ -67,321 +74,302 @@ fun StressScreen(
     onBack: () -> Unit,
     onOpenBreathe: () -> Unit,
     onOpenSleep: () -> Unit = {},
-    onOpenWorkout: (com.noop.data.WorkoutRow) -> Unit = {},
+    onOpenWorkout: (WorkoutRow) -> Unit = {},
+    onOpenLiveHr: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val coreRevision by CoreReaderState.dataRevision.collectAsStateWithLifecycle()
-    val workouts by viewModel.workouts.collectAsStateWithLifecycle()
-    var personalBaseline by remember { mutableStateOf(NoopPrefs.stressPersonalBaseline(context)) }
-    var loadedDay by remember(selectedDate) { mutableStateOf<CoreStress.Day?>(null) }
-    var loadedHr by remember(selectedDate) { mutableStateOf<List<TimedDatum>>(emptyList()) }
-    var loadedHrGrain by remember(selectedDate) { mutableStateOf("5 min mean") }
-    var loadedNight by remember(selectedDate) { mutableStateOf<CoreRead.Night?>(null) }
-    var loading by remember(selectedDate) { mutableStateOf(true) }
-    val zone = remember { ZoneId.systemDefault() }
-
-    val dayWorkouts = remember(workouts, selectedDate, zone) {
-        workouts.filter {
-            Instant.ofEpochSecond(it.startTs).atZone(zone).toLocalDate() == selectedDate
-        }.sortedBy { it.startTs }
-    }
-
-    LaunchedEffect(selectedDate, personalBaseline, coreRevision) {
-        loading = true
-        val (dayStart, dayEnd) = GooseTelemetryMath.localDayBoundsEpoch(selectedDate, zone)
-        withContext(Dispatchers.IO) {
-            CoreRead.open(context)
-            val dayKey = selectedDate.toString()
-            val nightFrom = selectedDate.minusDays(1).atTime(15, 0).atZone(zone).toEpochSecond()
-            val mainNight = CoreRead.nights(nightFrom, dayEnd).maxByOrNull { it.endTs - it.startTs }
-            val fineBuckets = runCatching {
-                viewModel.repo.hrBucketsUnion(viewModel.activeStrapId, dayStart, dayEnd, 60L)
-            }.getOrNull().orEmpty()
-            val (hrData, grainTag) = if (fineBuckets.isNotEmpty()) {
-                fineBuckets.map { TimedDatum(it.bucket, it.avgBpm) } to "1 min mean"
-            } else {
-                CoreRead.heartRate(dayStart, dayEnd).map { TimedDatum(it.ts, it.bpm) } to "5 min mean"
-            }
-            val coreDay = if (CoreReaderState.coreAvailable) {
-                CoreStress.day(day = dayKey, personalBaseline = personalBaseline)
-            } else {
-                val hr = CoreRead.heartRate(dayStart, dayEnd)
-                if (hr.isEmpty()) null else {
-                    val tzOffsetSec = zone.rules.getOffset(Instant.ofEpochSecond(dayStart)).totalSeconds.toLong()
-                    val res = DaytimeStress.analyze(
-                        hr = hr.map { HrSample(deviceId = viewModel.activeStrapId, ts = it.ts, bpm = it.bpm.roundToInt()) },
-                        rr = emptyList(),
-                        tzOffsetSeconds = tzOffsetSec,
-                        includeTimeline = true,
-                    )
-                    CoreStress.Day(
-                        result = res,
-                        usesPersonalBaseline = false,
-                        windowStartTs = selectedDate.atTime(DaytimeStress.wakingStartHour, 0).atZone(zone).toEpochSecond(),
-                        windowEndTs = selectedDate.atTime(DaytimeStress.wakingEndHour, 0).atZone(zone).toEpochSecond(),
-                        windowSource = "fallback",
-                        densityMode = "1hz",
-                    )
-                }
-            }
-            val hasPoints = coreDay != null && (coreDay.result.hours.isNotEmpty() || coreDay.result.timeline.isNotEmpty())
-            loadedDay = if (hasPoints) {
-                coreDay
-            } else if (BuildConfig.ENABLE_DEMO && !viewModel.live.value.connected) {
-                buildSyntheticDemoStressDay(selectedDate, zone, viewModel, personalBaseline)
-            } else {
-                coreDay
-            }
-            loadedHr = hrData
-            loadedHrGrain = grainTag
-            loadedNight = mainNight
-        }
-        loading = false
-    }
-
-    val state = remember(loading, selectedDate, zone, loadedDay) {
-        StressStateReducer.reduce(
-            loading = loading,
-            date = selectedDate,
-            zone = zone,
-            stressDay = loadedDay,
-        )
-    }
     val listState = rememberLazyListState()
     if (LocalGooseLandscapeFullScreenActive.current) return
-
-    val dates = rememberGooseDateFormats()
-    val scored = state as? StressUiState.Scored
-    val res = scored?.day?.result
-    val series = remember(scored, loadedHr, coreRevision, personalBaseline, dates) {
-        if (scored == null) null else stressDaySeries(
-            key = DatasetKey(viewModel.activeStrapId.ifBlank { "core" }, "stress_hr_day:$personalBaseline", selectedDate.toString(), zone.id, coreRevision),
-            date = selectedDate, zone = zone, dates = dates,
-            stress = (if (scored.day.result.timeline.isNotEmpty()) scored.day.result.timeline else scored.day.result.hours).sortedBy { it.startTs },
-            hr = loadedHr,
-        )
+    val source = rememberVitalsSource()
+    val context = LocalContext.current
+    val zone = GooseSessionClocks.current().zone
+    val revision by TrendsAndPhysiologyStore.dataRevision.collectAsStateWithLifecycle()
+    var personal by remember(source) {
+        mutableStateOf(VitalsAdapter.stressBaseline(source.sample || !source.canRead) { NoopPrefs.stressPersonalBaseline(context) })
     }
-    GoosePageShell(
-        title = GooseGlossary.DAYTIME_STRESS, subtitle = formatGrammarDay(selectedDate), onBack = onBack, listState = listState,
-        major = {
-            GooseMajorInstrument(
-                kicker = GooseGlossary.DAYTIME_STRESS,
-                value = res?.dayMean?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-                unit = "/ 3".takeIf { res?.dayMean != null },
-                comparison = res?.peak?.level?.let { String.format(Locale.US, "Peak %.1f", it) },
-                contextLine = res?.let(::stressContextLine),
-                plot = { plot ->
-                    when {
-                        series != null -> GooseScrubbableChart(
-                            series = series, modifier = plot, showRangeStrip = false,
-                            customReadoutFor = { _, point -> stressReadout(point, series, dates, zone) },
-                        )
-                        state is StressUiState.Empty -> GooseEmptyState(
-                            title = "No daytime stress samples", reason = "Nothing recorded on ${formatGrammarDay(selectedDate)}",
-                            actionLabel = "Breathe", onAction = onOpenBreathe, modifier = plot,
-                        )
-                        else -> Box(plot, contentAlignment = Alignment.CenterStart) {
-                            Text("Reading…", style = GooseType.Caption.copy(color = GooseTheme.tokens.contentTertiary))
-                        }
-                    }
-                },
-            )
-        },
-    ) {
-        if (res != null && scored != null) {
-            item(key = "stress_figures") {
-                GooseStatStrip(
-                    listOf(
-                        GooseStatCell("Average", res.dayMean?.let { String.format(Locale.US, "%.1f", it) } ?: "—"),
-                        GooseStatCell("Peak", res.peak?.level?.let { String.format(Locale.US, "%.1f", it) } ?: "—"),
-                        GooseStatCell("High stress", stressHighMinutesText(res)),
-                    ),
-                    showTopRule = false,
-                )
+    val scope = rememberCoroutineScope()
+    var preferenceFailed by remember(source) { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    key(source, selectedDate, zone, personal, revision, attempt) {
+        val (start, end) = PhysiologyPresenter.logicalDayEpochBounds(selectedDate, zone)
+        var night by remember { mutableStateOf<CoreReadNight?>(null) }
+        var day by remember { mutableStateOf<CoreStressDayModel?>(null) }
+        var loading by remember { mutableStateOf(true) }
+        LaunchedEffect(Unit) {
+            try {
+                if (source.canRead) {
+                    if (!source.sample) TrendsAndPhysiologyStore.openCoreRead(context)
+                    day = TrendsAndPhysiologyStore.readStressDay(selectedDate.toString(), personal)
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                day = null
+            } finally {
+                loading = false
             }
-            if (res.sustainedHigh) item(key = "stress_prompt") {
-                GooseStatusStrip(
-                    title = "Sustained high stress · ${res.sustainedRun}h", detail = "Slow exhales bring it down",
-                    dotColor = tokens.signalWarning, actionLabel = "Breathe", onAction = onOpenBreathe,
-                )
+        }
+        val measured = day
+        val result = measured?.result
+        if (source.canUseHardware) {
+            LaunchedEffect(Unit) {
+                val from = selectedDate.minusDays(1).atTime(15, 0).atZone(zone).toEpochSecond()
+                night = TrendsAndPhysiologyStore.readNights(context, from, end)
+                    .filter { it.endTs in start until end }.maxByOrNull { it.endTs - it.startTs }
             }
-            if (loadedNight != null || dayWorkouts.isNotEmpty()) item(key = "stress_day_events") {
-                GooseSection(title = "In this day") {
-                    loadedNight?.let { night ->
-                        GooseRecordRow(
-                            title = GooseGlossary.SLEEP, timeText = dates.time(night.startTs, zone),
-                            subtitle = "to ${dates.time(night.endTs, zone)}", onClick = onOpenSleep,
-                        )
-                        GooseHairlineDivider()
-                    }
-                    dayWorkouts.forEach { workout ->
-                        GooseRecordRow(
-                            title = workout.sport.replaceFirstChar { it.titlecase(Locale.US) }, timeText = dates.time(workout.startTs, zone),
-                            subtitle = "to ${dates.time(workout.endTs, zone)} · not scored for stress", onClick = { onOpenWorkout(workout) },
-                        )
-                        GooseHairlineDivider()
-                    }
+        }
+        val mean = VitalsAdapter.stress(result?.dayMean)
+        val note = when {
+            loading -> "Reading stress…"
+            !source.canRead -> "No stress readings in this session."
+            measured == null -> "Stress could not be read."
+            measured.dayMeanMissing != null -> "${measured.hoursScored} of ${measured.hoursNeeded} hours needed"
+            mean == null -> stressContextLine(measured.result, measured.missingReason) ?: "Not measured"
+            else -> measured.minutes?.let { "${it.total} min measured · ${it.high} min high" } ?: "Average while awake"
+        }
+        val scale = when (measured?.usesPersonalBaseline) {
+            true -> " · Personal baseline"
+            false -> " · Day-relative"
+            null -> ""
+        }
+        val read = StressRead(
+            source = (if (source.sample) "Sample · " else "") + selectedDate + scale,
+            mean = mean,
+            timeZone = zone,
+            note = note,
+            sample = source.sample, liveLink = onOpenLiveHr != null, retry = !loading && source.canRead && day == null,
+        ).withDayTraces(result, start until end)
+        VitalsScaffold("Stress", onBack, listState) {
+            StressPage(read) { event ->
+                when (event) {
+                    StressPageIntent.Breathe -> onOpenBreathe()
+                    StressPageIntent.Live -> onOpenLiveHr?.invoke()
+                    StressPageIntent.Retry -> attempt++
                 }
             }
-            item(key = "stress_method") {
-                MethodWorkingDisclosure(
-                    GooseMethodWorking(
-                        summary = "Stress is scored from heart rate and HRV while you are awake and still.",
-                        rows = listOf(
-                            "Scored window" to "${dates.time(scored.windowStartTs, zone)} – ${dates.time(scored.windowEndTs, zone)}" +
-                                if (scored.isSleepAnchored) " · from your sleep" else " · default waking hours",
-                            "Signal" to if (res.hrOnlyFallback) "Heart rate only" else "Heart rate and HRV",
-                            "Compared with" to if (scored.day.usesPersonalBaseline) "Your multi-day calm baseline" else "Today's calmest waking hours",
-                            "Hours left out for activity" to "${res.activityMaskedHours}",
-                            "Heart rate detail" to loadedHrGrain,
-                        ),
-                    ),
-                )
-            }
-        }
-        item(key = "stress_check_ins") {
-            // The check-in is a prompt on this phone; whether the strap also buzzes lives in Wrist alerts (R5-02 B5).
-            var checkIn by remember { mutableStateOf(BiofeedbackPrefs.checkInEnabled(context)) }
-            var quiet by remember { mutableStateOf(BiofeedbackPrefs.quietHoursEnabled(context)) }
-            val window = remember { BiofeedbackPrefs.stressConfig(context) }
-            fun hm(minute: Int) = dates.time(java.time.LocalTime.of(minute / 60 % 24, minute % 60))
-            GooseSection(title = "Check-ins") {
-                GooseSwitchRow(
-                    title = "Stress check-in",
-                    subtitle = "A prompt on this phone when your HRV dips while you are still",
-                    checked = checkIn,
-                    onCheckedChange = { checkIn = it; BiofeedbackPrefs.setCheckInEnabled(context, it) },
-                )
-                GooseSwitchRow(
-                    title = "Check-in quiet hours",
-                    subtitle = "${hm(window.quietStartMinutes)}–\u2060${hm(window.quietEndMinutes)} · no check-ins",
-                    checked = quiet,
-                    enabled = checkIn,
-                    onCheckedChange = { quiet = it; BiofeedbackPrefs.setQuietHoursEnabled(context, it) },
-                )
-            }
-        }
-        item(key = "stress_scoring") {
-            GooseSection(title = "Scoring", showBottomRule = false) {
-                GooseSwitchRow(
-                    title = "Personal baseline",
-                    subtitle = if (personalBaseline) "Scored against your multi-day calm heart rate and HRV" else "Scored against today's calmest waking hours",
-                    checked = personalBaseline,
-                    onCheckedChange = { enabled ->
-                        personalBaseline = enabled
-                        NoopPrefs.setStressPersonalBaseline(context, enabled)
+            if (source.canUseHardware) {
+                val generation = NoopApplication.writerAdmissionOrNull(context)?.currentGeneration()
+                if (preferenceFailed) CoreText("Couldn’t save the stress setting. Try again.")
+                val workouts by viewModel.workouts.collectAsStateWithLifecycle()
+                val scored = StressStateReducer.reduce(loading, selectedDate, zone, measured) as? StressUiState.Scored
+                StressNudgeDrawerBody(
+                    Modifier.fillMaxWidth(), result, scored, rememberGooseDateFormats(), zone,
+                    if (measured?.densityMode == "1hz") "1 Hz" else "Recorded samples",
+                    night, workouts.filter { it.startTs in start until end }, personal,
+                    onPersonalBaselineChanged = { enabled ->
+                        if (generation != null) scope.launch {
+                            val saved = NoopPrefs.setStressPersonalBaseline(context, enabled, generation)
+                            preferenceFailed = !saved
+                            if (saved) personal = enabled
+                        }
                     },
+                    onOpenBreathe = onOpenBreathe, onOpenSleep = onOpenSleep, onOpenWorkout = onOpenWorkout,
                 )
-                GoosePrimaryButton(text = "Guided breathwork", icon = Icons.Rounded.Air, onClick = onOpenBreathe, modifier = Modifier.fillMaxWidth())
             }
         }
     }
 }
 
-/**
- * Demo-only sleep-anchored waking stress curve when SwiftCore has no live strap HR on a demo build.
- * Anchors to the demo night's actual wake boundary (+15m buffer) and masks seeded workout windows.
- */
-private fun buildSyntheticDemoStressDay(
-    selectedDate: LocalDate,
-    zone: ZoneId,
-    viewModel: AppViewModel,
-    personalBaseline: Boolean,
-): CoreStress.Day {
-    val (dayStart, dayEnd) = GooseTelemetryMath.localDayBoundsEpoch(selectedDate, zone)
-    val nightFrom = selectedDate.minusDays(1).atTime(15, 0).atZone(zone).toEpochSecond()
-    val mainNight = CoreRead.nights(nightFrom, dayEnd).maxByOrNull { it.endTs - it.startTs }
-    val dayWorkouts = viewModel.workouts.value.filter {
-        it.endTs >= dayStart && it.startTs <= dayEnd
-    }
-    val defaultStart = selectedDate.atTime(DaytimeStress.wakingStartHour, 0).atZone(zone).toEpochSecond()
-    val windowStart = if (mainNight != null && mainNight.endTs in dayStart..dayEnd) {
-        (mainNight.endTs + 900L).coerceIn(dayStart, dayEnd - 7_200L)
-    } else {
-        defaultStart
-    }
-    val windowEnd = selectedDate.atTime(DaytimeStress.wakingEndHour, 0).atZone(zone).toEpochSecond()
-        .coerceAtLeast(windowStart + 3_600L)
-    val timeline = ArrayList<DaytimeStress.HourPoint>()
-    var ts = windowStart
-    var idx = 0
-    while (ts <= windowEnd - 1_800L) {
-        val slotEnd = ts + 1_800L
-        val localHour = Instant.ofEpochSecond(ts).atZone(zone).hour
-        val inWorkout = dayWorkouts.any { it.startTs < slotEnd && it.endTs > ts }
-        val inPostShadow = !inWorkout && dayWorkouts.any { ts in it.endTs..(it.endTs + 1_800L) }
-        val pt = when {
-            inWorkout -> DaytimeStress.HourPoint(
-                hour = localHour,
-                startTs = ts,
-                level = null,
-                meanHr = 126.0,
-                rmssd = null,
-                maskedForActivity = true,
-                maskReason = "workout",
-            )
-            inPostShadow -> DaytimeStress.HourPoint(
-                hour = localHour,
-                startTs = ts,
-                level = null,
-                meanHr = 88.0,
-                rmssd = null,
-                maskedForActivity = true,
-                maskReason = "post_workout_shadow",
-            )
-            else -> {
-                val wave = 1.25 + 0.55 * sin(idx * 0.42) + 0.25 * sin(idx * 0.95)
-                val lvl = wave.coerceIn(0.4, 2.35)
-                DaytimeStress.HourPoint(
-                    hour = localHour,
-                    startTs = ts,
-                    level = lvl,
-                    meanHr = (66.0 + lvl * 7.5),
-                    rmssd = (56.0 - lvl * 11.0).coerceAtLeast(18.0),
-                    maskedForActivity = false,
-                    maskReason = null,
-                )
-            }
-        }
-        timeline.add(pt)
-        ts += 1_800L
-        idx++
-    }
-    val hours = timeline.filterIndexed { i, _ -> i % 2 == 0 }
-    val scored = hours.filter { it.level != null }
-    val mean = scored.takeIf { it.isNotEmpty() }?.mapNotNull { it.level }?.average()
-    val peak = scored.maxByOrNull { it.level ?: 0.0 }
-    val highMin = scored.count { (it.level ?: 0.0) >= DaytimeStress.highBandFloor } * 60
-    val maskedHrs = hours.count { it.maskedForActivity }
-    return CoreStress.Day(
-        result = DaytimeStress.Result(
-            hours = hours,
-            sustainedHigh = false,
-            sustainedRun = 0,
-            dayMean = mean,
-            peak = peak,
-            activityMaskedHours = maskedHrs,
-            highStressMinutes = highMin,
-            hrOnlyFallback = false,
-            timeline = timeline,
-        ),
-        usesPersonalBaseline = personalBaseline,
-        windowStartTs = windowStart,
-        windowEndTs = windowEnd,
-        windowSource = if (mainNight != null) "sleep_anchored" else "fallback",
-        densityMode = "30s_banked",
+/** Both traces keep the same buckets. An activity mask rules out the score only. */
+internal fun StressRead.withDayTraces(result: DaytimeStress.Result?, seconds: LongRange): StressRead {
+    val points = result?.let { it.timeline.ifEmpty { it.hours } }.orEmpty().filter { it.startTs in seconds }
+    return copy(
+        levels = points.map { VitalPoint(it.startTs * 1000L, if (it.maskedForActivity) null else VitalsAdapter.stress(it.level)) },
+        heart = listOf(points.map { VitalPoint(it.startTs * 1000L, it.meanHr?.takeIf { bpm -> bpm.isFinite() && bpm > 0 }) }),
     )
 }
 
-/** `High stress` minutes only on a scored day: an unscored one shows `—`, never a made-up `0m` (A-06). */
-internal fun stressHighMinutesText(res: DaytimeStress.Result): String = res.dayMean?.let { "${res.highStressMinutes}m" } ?: "—"
+@Composable
+private fun StressNudgeDrawerBody(
+    modifier: Modifier,
+    res: DaytimeStress.Result?,
+    scored: StressUiState.Scored?,
+    dates: GooseDateFormats,
+    zone: ZoneId,
+    loadedHrGrain: String,
+    loadedNight: CoreReadNight?,
+    dayWorkouts: List<WorkoutRow>,
+    personalBaseline: Boolean,
+    onPersonalBaselineChanged: (Boolean) -> Unit,
+    onOpenBreathe: () -> Unit,
+    onOpenSleep: () -> Unit,
+    onOpenWorkout: (WorkoutRow) -> Unit,
+) {
+    val context = LocalContext.current
+    val tokens = GooseTheme.tokens
+    var checkIn by remember { mutableStateOf(BiofeedbackPrefs.checkInEnabled(context)) }
+    var quiet by remember { mutableStateOf(BiofeedbackPrefs.quietHoursEnabled(context)) }
+    val window = remember { BiofeedbackPrefs.stressConfig(context) }
+    fun hm(minute: Int) = dates.time(LocalTime.of(minute / 60 % 24, minute % 60))
+
+    Column(
+        modifier = modifier
+            .padding(bottom = GooseSpacing.S16),
+        verticalArrangement = Arrangement.spacedBy(GooseSpacing.S12),
+    ) {
+        if (res?.sustainedHigh == true) {
+            GooseState(
+                StateSpec(
+                    kind = StateSpec.Kind.StatusBanner,
+                    message = "Sustained high stress · ${res.sustainedRun}h · Slow exhales bring it down",
+                    action = Action("nudge_open_breathe", "Open Breathe"),
+                    status = StateSpec.Status.Warning,
+                ),
+            ) { onOpenBreathe() }
+        }
+
+        CoreText("Check-ins", size = 13, color = tokens.contentSecondary)
+        GooseSurface(tier = Tier.Slab, wash = Wash.None, cornerMark = false) {
+            Column(Modifier.fillMaxWidth()) {
+                GooseRow(
+                    RowSpec(
+                        RowSpec.Mode.Standard,
+                        "Stress check-in",
+                        "Prompt when HRV dips while you are still",
+                        accessory = RowSpec.Accessory.Switch(checkIn, Action("stress_checkin", "Stress check-in", selected = checkIn)),
+                    ),
+                    {},
+                    {},
+                ) {
+                    val next = !checkIn
+                    checkIn = next
+                    if (!GooseSampleSandbox.isSampleActive(context)) BiofeedbackPrefs.setCheckInEnabled(context, next)
+                }
+                GooseRow(
+                    RowSpec(
+                        RowSpec.Mode.Standard,
+                        "Check-in quiet hours",
+                        "${hm(window.quietStartMinutes)}–\u2060${hm(window.quietEndMinutes)} · no check-ins",
+                        accessory = RowSpec.Accessory.Switch(quiet, Action("stress_quiet", "Check-in quiet hours", enabled = checkIn, selected = quiet)),
+                    ),
+                    {},
+                    {},
+                ) {
+                    if (checkIn) {
+                        val next = !quiet
+                        quiet = next
+                        if (!GooseSampleSandbox.isSampleActive(context)) BiofeedbackPrefs.setQuietHoursEnabled(context, next)
+                    }
+                }
+            }
+        }
+
+        CoreText("Scoring", size = 13, color = tokens.contentSecondary)
+        GooseSurface(tier = Tier.Slab, wash = Wash.None, cornerMark = false) {
+            GooseRow(
+                RowSpec(
+                    RowSpec.Mode.Standard,
+                    "Personal baseline",
+                    if (personalBaseline) "Use previous calm days when enough are recorded" else "Use the selected day’s calmest waking hours",
+                    accessory = RowSpec.Accessory.Switch(personalBaseline, Action("stress_baseline", "Personal baseline", selected = personalBaseline)),
+                ),
+                {},
+                {},
+            ) { onPersonalBaselineChanged(!personalBaseline) }
+        }
+
+        if (loadedNight != null || dayWorkouts.isNotEmpty()) {
+            CoreText("In this day", size = 13, color = tokens.contentSecondary)
+            GooseSurface(tier = Tier.Slab, wash = Wash.None, cornerMark = false) {
+                Column(Modifier.fillMaxWidth()) {
+                    loadedNight?.let { night ->
+                        GooseRow(
+                            RowSpec(RowSpec.Mode.Standard, GooseGlossary.SLEEP, "to ${dates.time(night.endTs, zone)}", accessory = RowSpec.Accessory.Value(dates.time(night.startTs, zone))),
+                            {},
+                            {},
+                        ) { onOpenSleep() }
+                    }
+                    dayWorkouts.forEach { workout ->
+                        GooseRow(
+                            RowSpec(
+                                RowSpec.Mode.Standard,
+                                workout.sport.replaceFirstChar { it.titlecase(Locale.US) },
+                                "to ${dates.time(workout.endTs, zone)} · not scored for stress",
+                                accessory = RowSpec.Accessory.Value(dates.time(workout.startTs, zone)),
+                            ),
+                            {},
+                            {},
+                        ) { onOpenWorkout(workout) }
+                    }
+                }
+            }
+        }
+
+        if (res != null && scored != null) {
+            CoreText("How stress is scored", size = 13, color = tokens.contentSecondary)
+            GooseSurface(tier = Tier.Slab, wash = Wash.None, cornerMark = false) {
+                Column(Modifier.fillMaxWidth()) {
+                    GooseRow(
+                        RowSpec(RowSpec.Mode.Compact, "Scored window", accessory = RowSpec.Accessory.Value("${dates.time(scored.windowStartTs, zone)} – ${dates.time(scored.windowEndTs, zone)}")),
+                        {},
+                        {},
+                    ) {}
+                    GooseRow(
+                        RowSpec(RowSpec.Mode.Compact, "Signal", accessory = RowSpec.Accessory.Value(if (res.hrOnlyFallback) "Heart rate only" else "Heart rate and HRV")),
+                        {},
+                        {},
+                    ) {}
+                    GooseRow(
+                        RowSpec(RowSpec.Mode.Compact, "Compared with", accessory = RowSpec.Accessory.Value(if (scored.day.usesPersonalBaseline) "Personal baseline" else "Same-day calm hours")),
+                        {},
+                        {},
+                    ) {}
+                    GooseRow(
+                        RowSpec(RowSpec.Mode.Compact, "Activity masked", accessory = RowSpec.Accessory.Value("${res.activityMaskedHours} h")),
+                        {},
+                        {},
+                    ) {}
+                    GooseRow(
+                        RowSpec(RowSpec.Mode.Compact, "Heart rate detail", accessory = RowSpec.Accessory.Value(loadedHrGrain)),
+                        {},
+                        {},
+                    ) {}
+                }
+            }
+        }
+    }
+}
 
 /** The major's context line: why there is no score when the headline is `—`, else the sustained-high run. */
-internal fun stressContextLine(res: DaytimeStress.Result): String? = when {
+internal fun stressContextLine(res: DaytimeStress.Result, missingReason: String? = null): String? = when {
+    res.dayMean == null && missingReason != null -> "No stress score · ${StressStateReducer.reasonWords(missingReason)}"
     res.dayMean == null && res.activityMaskedHours > 0 ->
         "No scored hours · ${res.activityMaskedHours}\u00A0h left out for activity · needs awake, still heart rate"
     res.dayMean == null -> "No scored hours · needs awake, still heart rate"
     res.sustainedHigh -> "High for ${res.sustainedRun}h in a row"
     else -> null
+}
+
+/**
+ * The stress day as ONE composite (Door 3): the stress level (0–3, activity-masked hours are `null`, so the line
+ * breaks and the hole is hatched) over the daytime exposure strip, with the workouts, meals and `Now` on one pill rail.
+ */
+internal fun stressDayCompositeSpec(
+    points: List<DaytimeStress.HourPoint>,
+    dayMean: Double?,
+    dayStart: Long,
+    dayEnd: Long,
+    markers: List<PlotSpec.VerticalMarker>,
+    zone: ZoneId,
+    exposure: CompositeLaneSpec? = null,
+): CompositePlotSpec {
+    val samples = points.map { pt ->
+        PlotSpec.Sample(pt.startTs * 1000L, if (pt.maskedForActivity) null else pt.level?.takeIf { it.isFinite() }, "stress", "/3")
+    }
+    val lanes = listOfNotNull(
+        CompositeLaneSpec(
+            id = "stress", kind = CompositeLaneSpec.Kind.Line, label = "Stress",
+            series = listOf(CompositeLaneSpec.Series("stress", Signal.Strain, samples)), unit = "/3",
+            values = 0.0..3.2, height = 96.dp,
+        ),
+        exposure,
+    )
+    return CompositePlotSpec(
+        id = "stress_day_plot",
+        domain = (dayStart * 1000L)..(dayEnd * 1000L),
+        lanes = lanes,
+        spoken = dayMean?.let { String.format(Locale.US, "Daytime stress mean %.1f out of 3", it) } ?: "Daytime stress timeline",
+        scale = RulerScale.Hours36,
+        markers = markers,
+        zone = zone,
+    )
 }

@@ -18,15 +18,6 @@ class StandardHeartRateTest {
     private fun bytes(vararg v: Int): ByteArray = ByteArray(v.size) { v[it].toByte() }
 
     @Test
-    fun contactOnlyBufferReachesFlushThreshold() {
-        assertTrue(standardHrBufferReachedFlushThreshold(
-            hrCount = 0,
-            rrCount = 0,
-            contactCount = 30,
-        ))
-    }
-
-    @Test
     fun contactFlagsCoverAllCombinations() {
         val cases = listOf(
             0x00 to StandardHrContact.UNSUPPORTED,

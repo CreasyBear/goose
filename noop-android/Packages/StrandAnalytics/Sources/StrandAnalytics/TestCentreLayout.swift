@@ -7,7 +7,7 @@ import Foundation
 /// section 12, the #22 gating question). No app import, so both platforms render the same order. The
 /// status helper formats each row's status string identically across iOS and Android. The Kotlin twin
 /// is TestCentreLayout.kt, kept aligned by a parity test.
-public enum TestCentreLayout {
+enum TestCentreLayout {
 
     /// Rank a priority so high sorts before med before low; ties keep their input order (stable sort).
     static func rank(_ p: TestPriority) -> Int {
@@ -20,7 +20,7 @@ public enum TestCentreLayout {
 
     /// Order an arbitrary mode list (the registry, or a test fixture) for the screen. Stable within a
     /// priority band so registry order decides ties.
-    public static func order(_ modes: [TestMode], is5MG: Bool) -> [TestMode] {
+    static func order(_ modes: [TestMode], is5MG: Bool) -> [TestMode] {
         modes
             .filter { is5MG || !$0.requires5MG }
             .enumerated()
@@ -32,12 +32,12 @@ public enum TestCentreLayout {
     }
 
     /// The shipped registry projected for the current strap. Section 1 of the screen binds this.
-    public static func visibleModes(is5MG: Bool) -> [TestMode] {
+    static func visibleModes(is5MG: Bool) -> [TestMode] {
         order(TestModeRegistry.all, is5MG: is5MG)
     }
 }
 
-public extension TestCentreLayout {
+extension TestCentreLayout {
 
     /// The row status string. "Off" when inactive; "On" for an active toggle mode; "Capturing K of N
     /// <unit>" for an active guided mode. `unit` is the mode's own word ("nights" / "days"), so Sleep and

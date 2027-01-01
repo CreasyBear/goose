@@ -3,15 +3,14 @@ package com.noop.ui.device
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.Composable
 import androidx.core.view.WindowCompat
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePageShell
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
+import com.noop.sample.NOT_IN_SAMPLE
+import com.noop.sample.inSample
+import com.noop.ui.DataSettingsRead
+import com.noop.ui.HealthPrivacyPage
 import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.GooseUtilityScreen
 
 /**
  * Dedicated Health Connect rationale & data-handling disclosure screen (`RC-H14` Phase A).
@@ -25,53 +24,24 @@ class GooseSettingsHealthConnectPrivacyActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             GooseTheme {
-                GoosePageShell(
-                    title = "Health Connect Privacy",
-                    subtitle = "Data disclosure",
-                    onBack = { finish() },
-                ) {
-                    item(key = "disclosure") {
-                        GooseSection(title = "How goose handles Health Connect data", showBottomRule = false) {
-                            GooseRecordRow(
-                                title = "On-device database",
-                                subtitle = "By default, goose stores Health Connect data only on this phone and does not send it over the network. " +
-                                    "It uses a private database for sleep, recovery, workout, and nutrition calculations.",
-                                subtitleMaxLines = 4,
-                                showChevron = false,
-                            )
-                            GooseHairlineDivider()
-                            GooseRecordRow(
-                                title = "No accounts or remote analytics",
-                                subtitle = "goose requires no account and sends no remote telemetry. You can choose to export a file or push data to your own server.",
-                                subtitleMaxLines = 4,
-                                showChevron = false,
-                            )
-                            GooseHairlineDivider()
-                            GooseRecordRow(
-                                title = "Optional Coach sharing",
-                                subtitle = "If you turn on “Share compact health summary,” goose sends a compact health summary " +
-                                    "when you ask Coach a question or when an optional scheduled Coach brief runs. " +
-                                    "Your configured Coach provider receives the summary and any question you submit. " +
-                                    "You can choose Anthropic, OpenAI, Gemini, or a custom endpoint on your local network or on a remote server.",
-                                subtitleMaxLines = 6,
-                                showChevron = false,
-                            )
-                            GooseHairlineDivider()
-                            GooseRecordRow(
-                                title = "Granular revocation",
-                                subtitle = "You can grant or revoke individual metric permissions at any time inside Android's Health Connect settings.",
-                                subtitleMaxLines = 3,
-                                showChevron = false,
-                            )
-                            GoosePrimaryButton(
-                                text = "Close",
-                                onClick = { finish() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                HealthConnectPrivacyScreen(onClose = { finish() })
+                // The only other activity: a restore's restart surface covers it too (CoreStoreLatch).
+                CoreStoreRestartSurface()
             }
+        }
+    }
+}
+
+/** Pure Core-21 Slava content for Health Connect privacy rationale & permission disclosure. */
+@Composable
+internal fun HealthConnectPrivacyScreen(onClose: () -> Unit) {
+    GooseUtilityScreen(
+        title = "Health Connect Privacy",
+        subtitle = "Data disclosure",
+        onBack = onClose,
+    ) {
+        item(key = "disclosure") {
+            HealthPrivacyPage(DataSettingsRead(restriction = if (inSample()) NOT_IN_SAMPLE else null)) { onClose() }
         }
     }
 }

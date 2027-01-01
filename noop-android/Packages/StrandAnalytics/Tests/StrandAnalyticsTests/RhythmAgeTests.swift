@@ -129,11 +129,12 @@ final class RhythmAgeTests: XCTestCase {
 
     func testHourlyProfileAveragesEveryMinuteOfAClockHourAcrossDays() {
         var a = [Double?](repeating: nil, count: 1440), b = [Double?](repeating: nil, count: 1440)
-        a[9 * 60] = 10; a[9 * 60 + 1] = 20; b[9 * 60 + 30] = 60
-        let profile = RhythmAge.hourlyProfile([.init(minutes: a, validMinutes: 2), .init(minutes: b, validMinutes: 1)])
+        for minute in 0..<10 { a[9 * 60 + minute] = 10; a[9 * 60 + 10 + minute] = 20; b[9 * 60 + 30 + minute] = 60 }
+        for minute in 0..<19 { a[10 * 60 + minute] = 5 }
+        let profile = RhythmAge.hourlyProfile([.init(minutes: a, validMinutes: 39), .init(minutes: b, validMinutes: 10)])
         XCTAssertEqual(profile.count, 24)
         XCTAssertEqual(profile[9]!, 30, accuracy: 1e-9)
-        XCTAssertNil(profile[10])
+        XCTAssertNil(profile[10], "nineteen minutes in a week are not that hour of the day")
     }
 
     func testTheTypicalDayPeaksInTheAfternoonAndIsLowAtNight() {

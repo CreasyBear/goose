@@ -57,14 +57,6 @@ class ImportColumnCoverageTest {
         // the same position — the two lines would otherwise silently stop matching.
         assertEquals(
             listOf("recovery", "rhr", "hrv", "skin_temp", "spo2", "strain", "resp"),
-            com.noop.ingest.IMPORT_COLUMN_LABELS,
-        )
-    }
-
-    @Test
-    fun `coverage emits the labels in contract order`() {
-        assertEquals(
-            com.noop.ingest.IMPORT_COLUMN_LABELS,
             com.noop.ingest.importColumnCoverage(emptyList()).map { it.first },
         )
     }

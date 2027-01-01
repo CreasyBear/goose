@@ -1,17 +1,14 @@
 package com.noop.data.raw
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
-import java.util.zip.CRC32
 import java.util.zip.DataFormatException
 import java.util.zip.Deflater
-import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 
 /**
- * Pure binary frame pack/unpack, zlib compression, SHA-256, and deterministic GZIP helpers for the
+ * Pure binary frame pack/unpack, zlib compression and SHA-256 for the
  * Android [RawOutboxStore] (issue #65).
  *
  * Binary parity with `Packages/WhoopStore/Sources/WhoopStore/RawOutbox.swift`:
@@ -191,50 +188,6 @@ object RawOutboxCodec {
         }
         return String(hex)
     }
-
-    /**
-     * Compress [input] into a standard RFC 1952 GZIP byte stream with fixed header fields
-     * (`mtime = 0`, `XFL = 0`, `OS = 0xFF`) so identical inputs always produce byte-identical `.gz`
-     * outputs across OSes, timestamps, and JDK versions.
-     */
-    fun gzipDeterministic(input: ByteArray): ByteArray {
-        val crc = CRC32().apply { update(input) }.value
-        val out = ByteArrayOutputStream(maxOf(32, input.size / 2 + 24))
-        // RFC 1952 10-byte GZIP header: ID1, ID2, CM=8, FLG=0, MTIME=0 (4B), XFL=0, OS=0xFF.
-        out.write(
-            byteArrayOf(
-                0x1F.toByte(), 0x8B.toByte(), 0x08.toByte(), 0x00.toByte(),
-                0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(),
-                0x00.toByte(), 0xFF.toByte(),
-            ),
-        )
-        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, /* nowrap = */ true)
-        try {
-            deflater.setInput(input)
-            deflater.finish()
-            val buf = ByteArray(4096)
-            while (!deflater.finished()) {
-                val n = deflater.deflate(buf)
-                if (n > 0) {
-                    out.write(buf, 0, n)
-                } else if (deflater.needsInput()) {
-                    throw IOException("GZIP deflater stalled before finishing")
-                }
-            }
-        } finally {
-            deflater.end()
-        }
-        // RFC 1952 8-byte trailer: CRC32 (u32 LE) + ISIZE (u32 LE mod 2^32).
-        val trailer = ByteArray(8)
-        putU32Le(trailer, 0, crc.toInt())
-        putU32Le(trailer, 4, input.size)
-        out.write(trailer)
-        return out.toByteArray()
-    }
-
-    /** Decompress an RFC 1952 GZIP byte stream (inverse of [gzipDeterministic]). */
-    fun gunzip(input: ByteArray): ByteArray =
-        GZIPInputStream(ByteArrayInputStream(input)).use { it.readBytes() }
 
     private fun putU32Le(buf: ByteArray, off: Int, value: Int) {
         buf[off] = (value and 0xFF).toByte()

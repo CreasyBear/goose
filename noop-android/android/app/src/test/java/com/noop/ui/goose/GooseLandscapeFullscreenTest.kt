@@ -1,46 +1,101 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.GooseDrilldownRoute
+import android.app.Application
+import android.content.ComponentName
+import android.content.pm.ActivityInfo
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.noop.domain.GooseChartRange
+import com.noop.ui.GooseImmersiveSystemBarsEffect
 import com.noop.ui.GooseLandscapeBlocker
 import com.noop.ui.GooseLandscapeContext
 import com.noop.ui.GooseLandscapeStateMachine
 import com.noop.ui.GooseLandscapeTriggerOrigin
 import com.noop.ui.GooseOverlayBlockerRegistry
-import com.noop.ui.GoosePortraitSnapState
-import com.noop.ui.GooseRoute
-import com.noop.ui.GooseTab
+import com.noop.ui.LocalGooseLandscapeFullScreenActive
+import com.noop.ui.LocalGooseOverlayBlockerRegistry
+import com.noop.ui.MainActivity
+import com.noop.ui.RegisterGooseLandscapeBlocker
 import com.noop.ui.UnifiedDayProfileSessionHolder
-import com.noop.ui.today.GooseUnifiedDayProfileMath
-import com.noop.ui.today.UnifiedDayLens
+import com.noop.ui.capture.GooseCaptureDeck
+import com.noop.ui.daytimeline.GooseUnifiedDayProfileMath
+import com.noop.ui.daytimeline.UNIFIED_LOWER_HEIGHT_DP
+import com.noop.ui.daytimeline.UNIFIED_SEAM_HEIGHT_DP
+import com.noop.ui.daytimeline.UNIFIED_UPPER_HEIGHT_DP
+import com.noop.ui.daytimeline.UnifiedDayLens
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.presenter.CaptureMode
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.presenter.GooseTab
+import com.noop.ui.strain.AddNapPage
 import com.noop.ui.trends.GooseMetricKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
-import com.noop.ui.today.UNIFIED_LOWER_HEIGHT_DP
-import com.noop.ui.today.UNIFIED_SEAM_HEIGHT_DP
-import com.noop.ui.today.UNIFIED_UPPER_HEIGHT_DP
+import java.time.ZoneOffset
 
+/** The portrait shell state the test carries across orientation changes, to prove a zero-loss snap-back. */
+private data class PortraitSnap(
+    val selectedTab: GooseTab,
+    val activeRoute: GooseRoute?,
+    val selectedEpochDay: Long,
+    val scrollIndex: Int = 0,
+    val scrollOffsetPx: Int = 0,
+)
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GooseLandscapeFullscreenTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
+
+    @get:Rule val compose = createComposeRule()
 
     private val dec2 = LocalDate.of(2026, 12, 2).toEpochDay()
     private val nov28 = LocalDate.of(2026, 11, 28).toEpochDay()
-
-    private fun locateAppDir(): File {
-        val candidates = listOf(
-            File("."),
-            File("app"),
-            File("android/app"),
-            File("noop-android/android/app"),
-        )
-        return requireNotNull(candidates.firstOrNull { File(it, "src/main/AndroidManifest.xml").isFile }) {
-            "Unable to locate noop-android/android/app directory"
-        }
-    }
 
     @Test
     fun portraitOrientationNeverActivatesFullScreenAcrossAnyTabOrRoute() {
@@ -65,7 +120,7 @@ class GooseLandscapeFullscreenTest {
             GooseLandscapeContext(
                 isLandscape = false,
                 selectedTab = GooseTab.Today,
-                activeRoute = GooseRoute.Drilldown(GooseDrilldownRoute.DayTimeline(nov28)),
+                activeRoute = GooseRoute.DayTimeline(nov28),
                 selectedEpochDay = dec2,
             ),
         )
@@ -96,8 +151,8 @@ class GooseLandscapeFullscreenTest {
             assertEquals(dec2, d.targetEpochDay)
         }
 
-        // Ineligible root tabs: Doses, Food, Trends and More must not be hijacked
-        for (tab in listOf(GooseTab.Doses, GooseTab.Food, GooseTab.Trends, GooseTab.More)) {
+        // Ineligible root tabs: Journal (both segments), Trends and More must not be hijacked
+        for (tab in listOf(GooseTab.Journal, GooseTab.Trends, GooseTab.More)) {
             val d = GooseLandscapeStateMachine.evaluate(
                 GooseLandscapeContext(
                     isLandscape = true,
@@ -117,7 +172,7 @@ class GooseLandscapeFullscreenTest {
             GooseLandscapeContext(
                 isLandscape = true,
                 selectedTab = GooseTab.Today,
-                activeRoute = GooseRoute.Drilldown(GooseDrilldownRoute.DayTimeline(nov28, "heartRate")),
+                activeRoute = GooseRoute.DayTimeline(nov28, "heartRate"),
                 selectedEpochDay = dec2,
             ),
         )
@@ -131,7 +186,7 @@ class GooseLandscapeFullscreenTest {
             GooseLandscapeContext(
                 isLandscape = true,
                 selectedTab = GooseTab.Today,
-                activeRoute = GooseRoute.Drilldown(GooseDrilldownRoute.SleepNight(nov28)),
+                activeRoute = GooseRoute.SleepNight(nov28),
                 selectedEpochDay = dec2,
             ),
         )
@@ -160,8 +215,6 @@ class GooseLandscapeFullscreenTest {
             GooseRoute.LiveHrStress,
             GooseRoute.Breathe,
             GooseRoute.Journal,
-            GooseRoute.Coach,
-            GooseRoute.CoachSettings,
             GooseRoute.FoodEnergy(),
             GooseRoute.BiohackLab,
             GooseRoute.BodyLoadPk(),
@@ -172,14 +225,15 @@ class GooseLandscapeFullscreenTest {
             GooseRoute.LocalBackupExport,
             GooseRoute.SleepPlanner,
             GooseRoute.Diagnostics,
-            GooseRoute.Goals,
             GooseRoute.Healthspan,
             GooseRoute.WristAlerts,
             GooseRoute.Profile,
             GooseRoute.About,
-            GooseRoute.Drilldown(GooseDrilldownRoute.RecoveryDetail()),
-            GooseRoute.Drilldown(GooseDrilldownRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D30, dec2)),
-            GooseRoute.Drilldown(GooseDrilldownRoute.BloodworkVault()),
+            GooseRoute.RecoveryDetail(),
+            GooseRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D30, dec2),
+            GooseRoute.BloodworkVault(),
+            GooseRoute.Timeline36h(dec2),
+            GooseRoute.RrOscilloscope(dec2),
         )
         for (route in protectedRoutes) {
             val d = GooseLandscapeStateMachine.evaluate(
@@ -217,7 +271,7 @@ class GooseLandscapeFullscreenTest {
                 GooseLandscapeContext(
                     isLandscape = true,
                     selectedTab = GooseTab.Today,
-                    activeRoute = GooseRoute.Drilldown(GooseDrilldownRoute.DayTimeline(dec2)),
+                    activeRoute = GooseRoute.DayTimeline(dec2),
                     selectedEpochDay = dec2,
                     activeBlockers = setOf(blocker),
                 ),
@@ -250,9 +304,9 @@ class GooseLandscapeFullscreenTest {
         val session = UnifiedDayProfileSessionHolder(initialLens = UnifiedDayLens.STRESS)
 
         // 1. User starts in Portrait on the pushed Sleep page for Nov 28, scrolled to item 5 / 128px
-        var portraitSnap = GoosePortraitSnapState(
+        var portraitSnap = PortraitSnap(
             selectedTab = GooseTab.Today,
-            activeRoute = GooseRoute.Drilldown(GooseDrilldownRoute.SleepNight(nov28)),
+            activeRoute = GooseRoute.SleepNight(nov28),
             selectedEpochDay = nov28,
             scrollIndex = 5,
             scrollOffsetPx = 128,
@@ -294,7 +348,7 @@ class GooseLandscapeFullscreenTest {
         assertFalse(dPortrait2.hideSystemBars)
         assertFalse(dPortrait2.hideTopBarAndDateHeader)
         assertFalse(dPortrait2.hideBottomNavigationDock)
-        assertEquals(GooseRoute.Drilldown(GooseDrilldownRoute.SleepNight(nov28)), portraitSnap.activeRoute)
+        assertEquals(GooseRoute.SleepNight(nov28), portraitSnap.activeRoute)
         assertEquals(nov28, portraitSnap.selectedEpochDay)
         assertEquals(5, portraitSnap.scrollIndex)
         assertEquals(128, portraitSnap.scrollOffsetPx)
@@ -348,7 +402,7 @@ class GooseLandscapeFullscreenTest {
         assertEquals(UNIFIED_LOWER_HEIGHT_DP * 2f, landLogged.lowerHeightPx, 1e-3f)
         assertEquals(
             landLogged.lowerHeightPx,
-            landLogged.crownHeightPx + landLogged.pkStripHeightPx + landLogged.mealStripHeightPx + 2 * landLogged.rowGapPx,
+            landLogged.crownHeightPx + landLogged.mealStripHeightPx + landLogged.rowGapPx,
             1e-2f,
         )
         assertTrue(
@@ -358,196 +412,323 @@ class GooseLandscapeFullscreenTest {
 
     @Test
     fun sourceGuardsVerifyImmersiveDisposableEffectZeroChromeAndCaptureBlockerWiring() {
-        val appDir = locateAppDir()
-        val gooseDir = File(appDir, "src/main/java/com/noop/ui/goose")
-        val manifestSrc = File(appDir, "src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
-        assertTrue(
-            "MainActivity must handle orientation|screenSize|screenLayout|smallestScreenSize without destroying state",
-            manifestSrc.contains("orientation|screenSize|screenLayout|smallestScreenSize"),
+        val app = RuntimeEnvironment.getApplication()
+        val activityInfo = app.packageManager.getActivityInfo(ComponentName(app, MainActivity::class.java), 0)
+        val requiredMask = ActivityInfo.CONFIG_ORIENTATION or
+            ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SCREEN_LAYOUT or
+            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
+        assertEquals(
+            "MainActivity must retain state across orientation and screenSize changes via manifest configChanges",
+            requiredMask,
+            activityInfo.configChanges and requiredMask,
         )
 
-        val barsSrc = File(gooseDir.parentFile, "GooseLandscapeSystemBars.kt").readText(Charsets.UTF_8)
-        assertTrue("Must use DisposableEffect for system bars", barsSrc.contains("DisposableEffect("))
-        assertTrue(
-            "Must configure BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE",
-            barsSrc.contains("BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE"),
-        )
-        assertTrue("Must hide WindowInsetsCompat.Type.systemBars()", barsSrc.contains("hide(WindowInsetsCompat.Type.systemBars())"))
-        assertTrue(
-            "onDispose must unconditionally show(WindowInsetsCompat.Type.systemBars())",
-            barsSrc.substringAfter("onDispose").contains("show(WindowInsetsCompat.Type.systemBars())"),
+        val registry = GooseOverlayBlockerRegistry()
+        var isLandscape by mutableStateOf(false)
+        var captureMode by mutableStateOf<CaptureMode?>(null)
+        var ecgCaptureOpen by mutableStateOf(false)
+        var observedBarsBehavior by mutableStateOf<Int?>(null)
+
+        compose.setContent {
+            val view = LocalView.current
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseOverlayBlockerRegistry provides registry) {
+                    val decision = GooseLandscapeStateMachine.evaluate(
+                        GooseLandscapeContext(
+                            isLandscape = isLandscape,
+                            selectedTab = GooseTab.Today,
+                            activeRoute = GooseRoute.DayTimeline(dec2),
+                            selectedEpochDay = dec2,
+                            activeBlockers = registry.activeBlockers,
+                        ),
+                    )
+                    GooseImmersiveSystemBarsEffect(immersiveActive = decision.hideSystemBars)
+                    DisposableEffect(view, decision.hideSystemBars) {
+                        val activity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+                            .filterIsInstance<android.app.Activity>()
+                            .firstOrNull()
+                        val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+                        observedBarsBehavior = controller?.systemBarsBehavior
+                        onDispose {}
+                    }
+
+                    Column(Modifier.fillMaxSize()) {
+                        if (!decision.hideTopBarAndDateHeader) {
+                            Text("Top date header")
+                        }
+                        Text(if (decision.fullScreenDailyProfileActive) "Immersive daily profile" else "Standard day view")
+                        if (!decision.hideBottomNavigationDock) {
+                            Text("Bottom navigation dock")
+                        }
+                        when (captureMode) {
+                            CaptureMode.Dose -> {
+                                RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.DOSE_LOGGER)
+                                GooseCaptureDeck(
+                                    selectedDate = LocalDate.ofEpochDay(dec2),
+                                    initialMode = CaptureMode.Dose,
+                                    isSample = true,
+                                    zone = ZoneOffset.UTC,
+                                    onDismiss = { captureMode = null },
+                                    onCommitted = {},
+                                )
+                            }
+                            CaptureMode.Food -> {
+                                RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.FOOD_LOGGER)
+                                GooseCaptureDeck(
+                                    selectedDate = LocalDate.ofEpochDay(dec2),
+                                    initialMode = CaptureMode.Food,
+                                    isSample = true,
+                                    zone = ZoneOffset.UTC,
+                                    onDismiss = { captureMode = null },
+                                    onCommitted = {},
+                                )
+                            }
+                            else -> Unit
+                        }
+                        if (ecgCaptureOpen) {
+                            RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.ECG_CAPTURE)
+                            Text("ECG capture sheet")
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Portrait starts with system chrome visible.
+        compose.onNodeWithText("Top date header").assertIsDisplayed()
+        compose.onNodeWithText("Bottom navigation dock").assertIsDisplayed()
+
+        // Positive: rotating eligible detail to landscape hides top header + bottom dock and configures swipe transient system bars.
+        compose.runOnIdle { isLandscape = true }
+        compose.waitForIdle()
+        compose.onNodeWithText("Immersive daily profile").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Top date header").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Bottom navigation dock").fetchSemanticsNodes().size)
+        assertEquals(
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE,
+            observedBarsBehavior,
         )
 
-        val rootSrc = File(gooseDir.parentFile, "GooseRoot.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseRoot must invoke GooseImmersiveSystemBarsEffect", rootSrc.contains("GooseImmersiveSystemBarsEffect("))
-        assertTrue("GooseRoot must evaluate GooseLandscapeStateMachine", rootSrc.contains("GooseLandscapeStateMachine.evaluate("))
-        assertTrue("GooseRoot must gate top bar on hideTopBarAndDateHeader", rootSrc.contains("hideTopBarAndDateHeader"))
-        assertTrue("GooseRoot must gate bottom dock on hideBottomNavigationDock", rootSrc.contains("hideBottomNavigationDock"))
+        // Exiting landscape restores chrome cleanly.
+        compose.runOnIdle { isLandscape = false }
+        compose.waitForIdle()
+        compose.onNodeWithText("Top date header").assertIsDisplayed()
+        compose.onNodeWithText("Bottom navigation dock").assertIsDisplayed()
 
-        val foodLoggerSrc = waveDSource(gooseDir, "GooseFoodLoggerScreen.kt")
-        val doseLoggerSrc = waveDSource(gooseDir, "GooseDoseLoggerScreen.kt")
-        val ecgSheetSrc = File(gooseDir.parentFile, "device/EcgCaptureSheet.kt").readText(Charsets.UTF_8)
-        assertTrue("GooseFoodLoggerScreen must register FOOD_LOGGER blocker", foodLoggerSrc.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.FOOD_LOGGER)"))
-        assertTrue("GooseDoseLoggerScreen must register DOSE_LOGGER blocker", doseLoggerSrc.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.DOSE_LOGGER)"))
-        assertTrue("GooseEcgCaptureSheet must register ECG_CAPTURE blocker", ecgSheetSrc.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.ECG_CAPTURE)"))
+        // Negative control: opening a protected capture sheet (Dose, Food, or ECG) before rotation retains chrome until closed.
+        compose.runOnIdle {
+            captureMode = CaptureMode.Dose
+            ecgCaptureOpen = true
+            isLandscape = true
+        }
+        compose.waitForIdle()
+        assertTrue(GooseLandscapeBlocker.DOSE_LOGGER in registry.activeBlockers)
+        assertTrue(GooseLandscapeBlocker.ECG_CAPTURE in registry.activeBlockers)
+        compose.onNodeWithText("Top date header").assertIsDisplayed()
+        compose.onNodeWithText("Bottom navigation dock").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Immersive daily profile").fetchSemanticsNodes().size)
+
+        // Closing only Dose while ECG capture stays open still suppresses immersive takeover.
+        compose.runOnIdle { captureMode = null }
+        compose.waitForIdle()
+        assertEquals(setOf(GooseLandscapeBlocker.ECG_CAPTURE), registry.activeBlockers)
+        compose.onNodeWithText("Top date header").assertIsDisplayed()
+
+        // Closing the final capture sheet releases all blockers and activates immersive landscape.
+        compose.runOnIdle { ecgCaptureOpen = false }
+        compose.waitForIdle()
+        assertTrue(registry.activeBlockers.isEmpty())
+        compose.onNodeWithText("Immersive daily profile").assertIsDisplayed()
     }
 
     @Test
     fun m1NestedWorkoutSheetsAndConciergeOverlaysRegisterBlockersAndPinLazyItems() {
         val registry = GooseOverlayBlockerRegistry()
-        assertTrue(registry.activeBlockers.isEmpty())
+        val listState = LazyListState(firstVisibleItemIndex = 0)
+        var workoutSheetOpen by mutableStateOf(true)
+        var childConciergeOpen by mutableStateOf(true)
+        var item0DisposeCount = 0
 
-        // Opening GooseManualWorkoutSheet (via GooseActivityConfirmation) acquires MODAL_OR_DIALOG
-        registry.acquire(GooseLandscapeBlocker.MODAL_OR_DIALOG)
-        for (route in listOf<GooseRoute?>(null, GooseRoute.StrainDetail())) {
-            val d = GooseLandscapeStateMachine.evaluate(
-                GooseLandscapeContext(
-                    isLandscape = true,
-                    selectedTab = GooseTab.Today,
-                    activeRoute = route,
-                    selectedEpochDay = dec2,
-                    activeBlockers = registry.activeBlockers,
-                ),
-            )
-            assertFalse("Active workout editor must suppress landscape takeover on route=$route", d.fullScreenDailyProfileActive)
-            assertTrue(d.suppressedByBlockers)
+        compose.setContent {
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseOverlayBlockerRegistry provides registry) {
+                    Box(Modifier.fillMaxWidth().height(240.dp)) {
+                        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                            items(50, key = { it }) { idx ->
+                                Box(Modifier.fillMaxWidth().height(80.dp)) {
+                                    Text("Workout row $idx")
+                                    if (idx == 0 && workoutSheetOpen) {
+                                        // RegisterGooseLandscapeBlocker pins LocalPinnableContainer so scrolling offscreen cannot dispose active sheet state.
+                                        RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)
+                                        DisposableEffect(Unit) {
+                                            onDispose { item0DisposeCount++ }
+                                        }
+                                        AddNapPage(
+                                            day = LocalDate.ofEpochDay(dec2),
+                                            error = null,
+                                            save = { _, _ -> },
+                                            dismiss = { workoutSheetOpen = false },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (childConciergeOpen) {
+                            RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)
+                            Text("Concierge quick-note overlay")
+                        }
+                    }
+                }
+            }
         }
+        compose.waitForIdle()
 
-        // Overlapping Concierge overlay + sheet keeps MODAL_OR_DIALOG active until both release
-        registry.acquire(GooseLandscapeBlocker.MODAL_OR_DIALOG)
-        registry.release(GooseLandscapeBlocker.MODAL_OR_DIALOG)
+        // Both parent workout sheet and child Concierge overlay register MODAL_OR_DIALOG blockers.
         assertEquals(setOf(GooseLandscapeBlocker.MODAL_OR_DIALOG), registry.activeBlockers)
-        registry.release(GooseLandscapeBlocker.MODAL_OR_DIALOG)
+        assertFalse(
+            GooseLandscapeStateMachine.evaluate(
+                GooseLandscapeContext(true, GooseTab.Today, GooseRoute.StrainDetail(), dec2, registry.activeBlockers),
+            ).fullScreenDailyProfileActive,
+        )
+
+        // Scroll far away to row 40: pinned item 0 must stay composed (item0DisposeCount == 0) and hold its blocker.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.waitForIdle()
+        assertEquals("Pinned LazyColumn item hosting active modal must not dispose when scrolled offscreen", 0, item0DisposeCount)
+        assertTrue(listState.firstVisibleItemIndex >= 35)
+
+        // Negative control: close ONLY the child Concierge overlay -> parent workout sheet keeps MODAL_OR_DIALOG active and list position intact.
+        val preservedIndex = listState.firstVisibleItemIndex
+        compose.runOnIdle { childConciergeOpen = false }
+        compose.waitForIdle()
+        assertEquals(setOf(GooseLandscapeBlocker.MODAL_OR_DIALOG), registry.activeBlockers)
+        assertEquals(preservedIndex, listState.firstVisibleItemIndex)
+        assertFalse(
+            GooseLandscapeStateMachine.evaluate(
+                GooseLandscapeContext(true, GooseTab.Today, GooseRoute.StrainDetail(), dec2, registry.activeBlockers),
+            ).fullScreenDailyProfileActive,
+        )
+
+        // Closing the parent workout sheet releases the last blocker, lets pinned item 0 dispose cleanly, and unlocks landscape.
+        compose.runOnIdle { workoutSheetOpen = false }
+        compose.waitForIdle()
         assertTrue(registry.activeBlockers.isEmpty())
-
-        val appDir = locateAppDir()
-        val gooseDir = File(appDir, "src/main/java/com/noop/ui/goose")
-
-        val barsSrc = File(gooseDir.parentFile, "GooseLandscapeSystemBars.kt").readText(Charsets.UTF_8)
+        assertEquals(1, item0DisposeCount)
         assertTrue(
-            "RegisterGooseLandscapeBlocker must pin LocalPinnableContainer so LazyColumn items stay composed on rotation",
-            barsSrc.contains("LocalPinnableContainer.current") && barsSrc.contains(".pin()"),
-        )
-
-        val strainDir = File(appDir, "src/main/java/com/noop/ui/strain")
-        val manualSheetSrc = File(strainDir, "ManualWorkoutSheet.kt").readText(Charsets.UTF_8)
-        val manualSheetBody = manualSheetSrc.substringAfter("fun ManualWorkoutSheet(").substringBefore("GooseModalSheet(")
-        assertTrue(
-            "ManualWorkoutSheet must register MODAL_OR_DIALOG blocker before GooseModalSheet",
-            manualSheetBody.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"),
-        )
-        val startSheetSrc = File(strainDir, "StartWorkoutSheet.kt").readText(Charsets.UTF_8)
-        val startSheetBody = startSheetSrc.substringAfter("fun StartWorkoutSheet(").substringBefore("GooseModalSheet(")
-        assertTrue(
-            "StartWorkoutSheet must register MODAL_OR_DIALOG blocker before GooseModalSheet",
-            startSheetBody.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"),
-        )
-
-        val uiDir = requireNotNull(gooseDir.parentFile)
-        val sleepSrc = File(uiDir, "sleep/SleepSheets.kt").readText(Charsets.UTF_8)
-        val sleepEditBody = sleepSrc.substringAfter("fun SleepEditSheet(").substringBefore("GooseModalSheet(")
-        assertTrue(
-            "SleepEditSheet must register MODAL_OR_DIALOG blocker",
-            sleepEditBody.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"),
-        )
-        val addNapBody = sleepSrc.substringAfter("fun GooseAddNapSheet(").substringBefore("GooseModalSheet(")
-        assertTrue(
-            "GooseAddNapSheet must register MODAL_OR_DIALOG blocker",
-            addNapBody.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"),
-        )
-
-        val conciergeSrc = File(uiDir, "today/ConciergeComposerUi.kt").readText(Charsets.UTF_8)
-        val overlaysBody = conciergeSrc.substringAfter("private fun ConciergeComposerOverlays(").substringBefore("// Camera / Capture Picker Overlay")
-        assertTrue(
-            "ConciergeComposerOverlays must register MODAL_OR_DIALOG blocker for camera, pendingBatch, recording, and staged drafts",
-            overlaysBody.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)") &&
-                overlaysBody.contains("state.cameraPickerOpen") &&
-                overlaysBody.contains("state.pendingBatch != null") &&
-                overlaysBody.contains("isRecordingAny") &&
-                overlaysBody.contains("state.stagedPhoto != null"),
+            GooseLandscapeStateMachine.evaluate(
+                GooseLandscapeContext(true, GooseTab.Today, GooseRoute.StrainDetail(), dec2, registry.activeBlockers),
+            ).fullScreenDailyProfileActive,
         )
     }
 
     @Test
     fun m2LandscapeOverlayConsumesPointersIsolatesBackgroundChromeAndPreservesStrengthProgression() {
-        val registry = GooseOverlayBlockerRegistry()
+        var landscapeOverlayOpen by mutableStateOf(false)
+        var backgroundRouteClicks by mutableIntStateOf(0)
+        var overlayScrubTaps by mutableIntStateOf(0)
+        var strengthCompletedSets by mutableIntStateOf(2)
+        val backgroundListState = LazyListState(firstVisibleItemIndex = 6, firstVisibleItemScrollOffset = 24)
 
-        // Multi-week Strength Progression sub-view on StrainDetail suppresses 24h Daily Profile hijack
-        registry.acquire(GooseLandscapeBlocker.MODAL_OR_DIALOG)
-        val progressionDecision = GooseLandscapeStateMachine.evaluate(
-            GooseLandscapeContext(
-                isLandscape = true,
-                selectedTab = GooseTab.Today,
-                activeRoute = GooseRoute.StrainDetail(),
-                selectedEpochDay = dec2,
-                activeBlockers = registry.activeBlockers,
-            ),
-        )
-        assertFalse(progressionDecision.fullScreenDailyProfileActive)
-        assertFalse(progressionDecision.renderRootLandscapeOverlay)
-        assertTrue(progressionDecision.suppressedByBlockers)
+        compose.setContent {
+            GooseTheme {
+                CompositionLocalProvider(LocalGooseLandscapeFullScreenActive provides landscapeOverlayOpen) {
+                    Box(Modifier.fillMaxSize()) {
+                        // Background route (mirrors SleepNight / StressScreen under root landscape overlay):
+                        // hoists LazyListState above LocalGooseLandscapeFullScreenActive and hides page bar chrome while covered.
+                        val isCovered = LocalGooseLandscapeFullScreenActive.current
+                        Column(Modifier.fillMaxSize()) {
+                            if (!isCovered) {
+                                Text("Background page top bar")
+                            }
+                            if (!isCovered) {
+                                LazyColumn(state = backgroundListState, modifier = Modifier.fillMaxSize()) {
+                                    items(48) { idx ->
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .height(56.dp)
+                                                .testTag("bg_row_$idx")
+                                                .clickable { backgroundRouteClicks++ },
+                                        ) {
+                                            Text("Background row $idx")
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-        registry.release(GooseLandscapeBlocker.MODAL_OR_DIALOG)
-        val strainDailyDecision = GooseLandscapeStateMachine.evaluate(
-            GooseLandscapeContext(
-                isLandscape = true,
-                selectedTab = GooseTab.Today,
-                activeRoute = GooseRoute.StrainDetail(),
-                selectedEpochDay = dec2,
-                activeBlockers = registry.activeBlockers,
-            ),
-        )
-        assertTrue(strainDailyDecision.fullScreenDailyProfileActive)
-        assertTrue(strainDailyDecision.renderRootLandscapeOverlay)
+                        // Foreground landscape overlay consuming unconsumed backdrop pointers before background can see them.
+                        if (landscapeOverlayOpen) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(GooseTheme.tokens.surfaceInstrument)
+                                    .testTag("landscape_overlay")
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                                event.changes.forEach { change ->
+                                                    if (!change.isConsumed) {
+                                                        change.consume()
+                                                        overlayScrubTaps++
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Column {
+                                    Text("Landscape Daily Profile")
+                                    Box(
+                                        Modifier
+                                            .testTag("advance_set")
+                                            .clickable { strengthCompletedSets++ },
+                                    ) {
+                                        Text("Sets completed: $strengthCompletedSets")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
 
-        val appDir = locateAppDir()
-        val gooseDir = File(appDir, "src/main/java/com/noop/ui/goose")
+        // Lay out a full viewport below row 6 before covering it so the list cannot clamp to its end.
+        compose.onNodeWithTag("bg_row_6").assertIsDisplayed()
+        assertEquals(6, backgroundListState.firstVisibleItemIndex)
+        assertEquals(24, backgroundListState.firstVisibleItemScrollOffset)
+        compose.runOnIdle { landscapeOverlayOpen = true }
+        compose.waitForIdle()
 
-        val timelineSrc = File(appDir, "src/main/java/com/noop/ui/today/DayClockScreen.kt").readText(Charsets.UTF_8)
-        val fullScreenBoxBlock = timelineSrc.substringAfter("if (fullScreenLandscape) {").substringBefore("val unified = preparedUnified")
-        val pointerIdx = fullScreenBoxBlock.indexOf("consumeLandscapeBackdropPointers()")
-        val cutoutIdx = fullScreenBoxBlock.indexOf("displayCutoutPadding()")
-        assertTrue(
-            "fullScreenLandscape Box must consume backdrop pointers BEFORE displayCutoutPadding()",
-            pointerIdx >= 0 && cutoutIdx > pointerIdx,
-        )
-        assertTrue(
-            "consumeLandscapeBackdropPointers must consume unconsumed events in PointerEventPass.Final",
-            timelineSrc.contains("PointerEventPass.Final") && timelineSrc.contains("change.consume()"),
-        )
+        // Positive: background chrome is isolated while overlay is mounted; tapping overlay never leaks to background rows;
+        // strength progression advances once under user action.
+        assertEquals(0, compose.onAllNodesWithText("Background page top bar").fetchSemanticsNodes().size)
+        compose.onNodeWithTag("landscape_overlay").performClick()
+        compose.waitForIdle()
+        assertEquals("Touches on landscape overlay must never trigger background actions", 0, backgroundRouteClicks)
+        assertTrue("Overlay pointer handler must receive unconsumed touch", overlayScrubTaps >= 1)
 
-        val rootSrc = File(gooseDir.parentFile, "GooseRoot.kt").readText(Charsets.UTF_8)
-        val sleepNightBlock = rootSrc.substringAfter("is GooseDrilldownRoute.SleepNight ->").substringBefore("is GooseDrilldownRoute.Workout ->")
-        assertTrue(
-            "SleepNight route must hide GooseSubpageHeader when fullScreenDailyProfileActive is true",
-            sleepNightBlock.contains("if (!landscapeDecision.fullScreenDailyProfileActive)") &&
-                sleepNightBlock.contains("GooseSubpageHeader("),
-        )
+        compose.onNodeWithTag("advance_set").performClick()
+        compose.waitForIdle()
+        assertEquals(3, strengthCompletedSets)
+        compose.onNodeWithText("Sets completed: 3").assertIsDisplayed()
 
-        val strainTop = File(appDir, "src/main/java/com/noop/ui/strain/StrainDayScreen.kt").readText(Charsets.UTF_8)
-            .substringAfter("fun StrainDayScreen(")
-        assertTrue(
-            "StrainDayScreen must register MODAL_OR_DIALOG blocker while showProgressionView is open",
-            strainTop.contains("showProgressionView") &&
-                strainTop.contains("RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)"),
-        )
-        val strainScaffoldHead = File(appDir, "src/main/java/com/noop/ui/strain/StrainDayContent.kt").readText(Charsets.UTF_8)
-            .substringAfter("fun StrainDayContent(").substringBefore("GoosePageShell(")
-        val strainScrollIdx = strainScaffoldHead.indexOf("rememberLazyListState()")
-        val strainReturnIdx = strainScaffoldHead.indexOf("LocalGooseLandscapeFullScreenActive.current")
-        assertTrue(
-            "StrainDayContent must hoist rememberLazyListState() above LocalGooseLandscapeFullScreenActive early return",
-            strainScrollIdx >= 0 && strainReturnIdx > strainScrollIdx,
-        )
-
-        val stressSrc = File(appDir, "src/main/java/com/noop/ui/recovery/StressScreen.kt").readText(Charsets.UTF_8)
-        val stressHead = stressSrc.substringAfter("fun StressScreen(").substringBefore("GoosePageShell(")
-        val stressScrollIdx = stressHead.indexOf("rememberLazyListState()")
-        val stressReturnIdx = stressHead.indexOf("LocalGooseLandscapeFullScreenActive.current")
-        assertTrue(
-            "StressScreen must hoist rememberLazyListState() above LocalGooseLandscapeFullScreenActive early return",
-            stressScrollIdx >= 0 && stressReturnIdx > stressScrollIdx,
-        )
+        // Negative control: dismiss the landscape overlay -> background chrome and hoisted scroll position (item 6) return intact,
+        // tapping the formerly blocked row activates its route, and strength progression remains 3 (never restarted).
+        compose.runOnIdle { landscapeOverlayOpen = false }
+        compose.waitForIdle()
+        compose.onNodeWithText("Background page top bar").assertIsDisplayed()
+        assertEquals(6, backgroundListState.firstVisibleItemIndex)
+        assertEquals(24, backgroundListState.firstVisibleItemScrollOffset)
+        compose.onNodeWithTag("bg_row_6").performClick()
+        compose.waitForIdle()
+        assertEquals(1, backgroundRouteClicks)
+        assertEquals("Dismissing landscape overlay must not restart progressing workout sets", 3, strengthCompletedSets)
     }
 
     @Test
@@ -559,8 +740,8 @@ class GooseLandscapeFullscreenTest {
         assertFalse(portraitToday.shouldInterceptRootBack(hasBackStack = false, selectedTab = GooseTab.Today))
         assertFalse(portraitToday.shouldMutateNavOnRootBack(hasBackStack = false, selectedTab = GooseTab.Today))
 
-        // Portrait non-Today root tab (the docked Doses and Food included) or pushed route: intercepted, back to Today
-        for (tab in listOf(GooseTab.Doses, GooseTab.Food, GooseTab.Trends, GooseTab.More)) {
+        // Portrait non-Today root tab (Journal included) or pushed route: intercepted, back to Today
+        for (tab in listOf(GooseTab.Journal, GooseTab.Trends, GooseTab.More)) {
             val portrait = GooseLandscapeStateMachine.evaluate(GooseLandscapeContext(false, tab, null, dec2))
             assertTrue(portrait.shouldInterceptRootBack(hasBackStack = false, selectedTab = tab))
             assertTrue(portrait.shouldMutateNavOnRootBack(hasBackStack = false, selectedTab = tab))
@@ -569,8 +750,8 @@ class GooseLandscapeFullscreenTest {
         // Full-screen landscape: with a route pushed Back pops it (never exits the app); at the root tab Back is the platform's.
         val landscapeSurfaces = listOf(
             GooseLandscapeContext(true, GooseTab.Today, null, dec2) to false,
-            GooseLandscapeContext(true, GooseTab.Today, GooseRoute.Drilldown(GooseDrilldownRoute.DayTimeline(dec2)), dec2) to true,
-            GooseLandscapeContext(true, GooseTab.Today, GooseRoute.Drilldown(GooseDrilldownRoute.SleepNight(dec2)), dec2) to true,
+            GooseLandscapeContext(true, GooseTab.Today, GooseRoute.DayTimeline(dec2), dec2) to true,
+            GooseLandscapeContext(true, GooseTab.Today, GooseRoute.SleepNight(dec2), dec2) to true,
             GooseLandscapeContext(true, GooseTab.Today, GooseRoute.StrainDetail(), dec2) to true,
             GooseLandscapeContext(true, GooseTab.Today, GooseRoute.Stress, dec2) to true,
         )

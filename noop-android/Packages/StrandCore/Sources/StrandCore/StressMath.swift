@@ -36,6 +36,9 @@ public enum StressMath {
         public let sdRHR: Double
         public let meanHRV: Double?
         public let sdHRV: Double
+        /// The nights behind each mean. It is nil with fewer than any other baseline needs (`Baselines.minNightsSeed`).
+        public let rhrNights: Int
+        public let hrvNights: Int
     }
 
     /// What `days[index]` is read against: up to the 30 rows before it, keeping only the nights after a
@@ -54,10 +57,11 @@ public enum StressMath {
             .compactMap { $0.restingHr }.map(Double.init)
         let hrvBase = window.filter { counts($0, from: cut.hrvFirstNight) }
             .compactMap { $0.avgHrv }
-        let meanRHR = mean(rhrBase)
-        let meanHRV = mean(hrvBase)
+        let meanRHR = rhrBase.count < Baselines.minNightsSeed ? nil : mean(rhrBase)
+        let meanHRV = hrvBase.count < Baselines.minNightsSeed ? nil : mean(hrvBase)
         return Reference(meanRHR: meanRHR, sdRHR: std(rhrBase, mean: meanRHR),
-                         meanHRV: meanHRV, sdHRV: std(hrvBase, mean: meanHRV))
+                         meanHRV: meanHRV, sdHRV: std(hrvBase, mean: meanHRV),
+                         rhrNights: rhrBase.count, hrvNights: hrvBase.count)
     }
 
     public static func mean(_ xs: [Double]) -> Double? {
@@ -111,7 +115,9 @@ public enum StressMath {
             let sdHRV = reference.sdHRV
             let rhrToday = today.restingHr.map(Double.init)
             let hrvToday = today.avgHrv
-            guard (rhrToday != nil && meanRHR != nil) || (hrvToday != nil && meanHRV != nil) else { continue }
+            let hasValidRHR = rhrToday != nil && meanRHR != nil && sdRHR > 0.0001
+            let hasValidHRV = hrvToday != nil && meanHRV != nil && sdHRV > 0.0001
+            guard hasValidRHR || hasValidHRV else { continue }
             let raw = rawScore(rhrToday: rhrToday, meanRHR: meanRHR, sdRHR: sdRHR,
                                hrvToday: hrvToday, meanHRV: meanHRV, sdHRV: sdHRV)
             rows.append(MetricPoint(day: today.day, key: "stress", value: squash(raw)))
@@ -153,7 +159,7 @@ public enum StressMath {
     ///
     /// Only NOOP's own proxy rows change. An imported WHOOP export writes a stress value together with
     /// its daily row under the same source, so every day in `importedDays` is left as it is. A day the
-    /// new rule cannot score (no counted night before it yet) loses its stale row instead of keeping it.
+    /// new rule cannot score (too few counted nights before it yet) loses its stale row instead of keeping it.
     /// `days` must start on or before the first counted night, or the window would miss counted nights;
     /// otherwise nothing is repaired.
     public static func proxyRepairs(days: [DailyMetric], cut: Cut,

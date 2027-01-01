@@ -40,8 +40,10 @@ final class CoreFirstRunTests: XCTestCase {
                         strain: nil, exerciseCount: nil, steps: 0),
         ], deviceId: ScoreProvenance.activityFileSource)
 
-        XCTAssertFalse(await CoreRead.hasAnyDay(reader: r))
-        XCTAssertTrue(await CoreRead.dailyRows(from: "2016-01-01", to: today, reader: r).isEmpty)
+        let anyForeign = await CoreRead.hasAnyDay(reader: r)
+        let foreignRows = await CoreRead.dailyRows(from: "2016-01-01", to: today, reader: r)
+        XCTAssertFalse(anyForeign)
+        XCTAssertTrue(foreignRows.isEmpty)
 
         // Activity-file row with steps > 0 DOES count, matching dailyRows.
         _ = try await store.upsertDailyMetrics([
@@ -49,8 +51,10 @@ final class CoreFirstRunTests: XCTestCase {
                         lightMin: nil, disturbances: nil, restingHr: nil, avgHrv: nil, recovery: nil,
                         strain: nil, exerciseCount: nil, steps: 2500),
         ], deviceId: ScoreProvenance.activityFileSource)
-        XCTAssertTrue(await CoreRead.hasAnyDay(reader: r))
-        XCTAssertFalse(await CoreRead.dailyRows(from: "2016-01-01", to: today, reader: r).isEmpty)
+        let anyActivity = await CoreRead.hasAnyDay(reader: r)
+        let activityRows = await CoreRead.dailyRows(from: "2016-01-01", to: today, reader: r)
+        XCTAssertTrue(anyActivity)
+        XCTAssertFalse(activityRows.isEmpty)
     }
 
     /// The case the tester hit: heart rate landed and a day exists, but no night has been scored, so the day

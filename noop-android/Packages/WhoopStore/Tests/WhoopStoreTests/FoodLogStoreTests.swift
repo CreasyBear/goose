@@ -114,6 +114,31 @@ final class FoodLogStoreTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 
+    func testLegacyRecipeIsReadByWeightAndAnUnreadableIngredientNeverMakesAPartialRecipe() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.syncWrite { db in
+            try db.execute(sql: """
+                INSERT INTO foodRecipe(id, name, servings, createdAt, updatedAt)
+                VALUES ('old', 'Bowl, 1 portion as 100 g', 1, 123, 456), ('damaged', 'Mixed', 1, 123, 456);
+                INSERT INTO foodRecipeItem(recipeId, position, name, grams, per100g)
+                VALUES ('old', 0, 'Bowl', 100, '{"energy_kcal":500,"fiber_g":3}'),
+                       ('damaged', 0, 'Rice', 150, '{"energy_kcal":125}'),
+                       ('damaged', 1, 'Sauce', 0, '{"energy_kcal":200}');
+                """)
+        }
+        let found = try await store.foodRecipes()
+        XCTAssertEqual(found.map(\.id), ["old"])
+        let legacy = try XCTUnwrap(found.first)
+        XCTAssertEqual(legacy.name, "Bowl, 1 portion as 100 g")
+        XCTAssertEqual(legacy.items.first?.basis, .measured(grams: 100, per100g: ["energy_kcal": 500, "fiber_g": 3]))
+        XCTAssertEqual(legacy.createdAt, 123)
+        XCTAssertEqual(legacy.updatedAt, 456)
+        let count = try await store.asyncRead { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM foodRecipeItem WHERE recipeId = 'damaged'")
+        }
+        XCTAssertEqual(count, 2)
+    }
+
     func testCompletelyLoggedDaysAreMarkedAndUnmarked() async throws {
         let store = try await WhoopStore.inMemory()
         try await store.setFoodDayComplete("2026-11-08", true, at: 10)

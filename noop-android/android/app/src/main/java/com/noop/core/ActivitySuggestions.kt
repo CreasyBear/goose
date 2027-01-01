@@ -1,10 +1,9 @@
 package com.noop.core
 
 import android.content.Context
-import android.util.Base64
 import com.noop.NoopApplication
 import com.noop.notif.ActivitySuggestionNotifier
-import com.noop.ui.AutoWorkoutPrefs
+import com.noop.domain.AutoWorkoutPrefs
 import com.noop.prefs.ProfileStore
 import java.text.DateFormat
 import java.util.Calendar
@@ -20,8 +19,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 internal interface ActivityReaderScope {
     fun <T> locked(action: (CoreReaderSnapshot) -> T): T
@@ -35,9 +32,7 @@ internal class ActivitySuggestions(
     private val read: suspend (Scope, Set<String>) -> CoreActivity.Result?,
     private val acknowledged: (Scope, String) -> Unit,
     private val write: (CoreActivity.Item, String, String, String?, Long?, Long?, Long?) -> Boolean = CoreActivity::answer,
-    private val conflicts: (String, CoreActivity.Item, Long, String) -> Boolean = { owner, item, start, sport ->
-        occupiedWorkoutKey(owner, item, start, sport)
-    },
+    private val conflicts: ((String, CoreActivity.Item, Long, String) -> Boolean)? = null,
     private val remove: (CoreActivity.Item) -> Boolean = CoreActivity::undo,
     private val prepare: () -> Unit = {},
     private val reader: ActivityReaderScope = ActivityReaderScope,
@@ -127,7 +122,9 @@ internal class ActivitySuggestions(
         val workout = answer == "sport" || answer == "walk"
         val name = if (workout) sport ?: if (answer == "walk") "Walking" else "Workout" else null
         val from = start ?: item.start
-        if (name != null && conflicts(scope.owner, item, from, name)) Outcome.Conflict
+        val occupied = name != null && (conflicts?.invoke(scope.owner, item, from, name)
+            ?: occupiedWorkoutKey(scope.owner, item, from, name, scope.generation))
+        if (occupied) Outcome.Conflict
         else try {
             if (write(item, answer, origin, name, from.takeIf { workout }, end, shownAt[item.id])) Outcome.Saved
             else Outcome.Rejected
@@ -195,7 +192,7 @@ internal class ActivitySuggestions(
                 if (!CoreActivity.enabled(app)) CoreActivity.Result(emptyList(), emptyList(), emptyMap()) else {
                     val dismissed = app.repository.dismissedDetectedUnion(scope.owner).map { "${it.startTs}:${it.endTs}" } +
                         AutoWorkoutPrefs.dismissedTokens(app)
-                    CoreActivity.list(app, ProfileStore.from(app).refreshHrMax().bpm, dismissed, snoozed)
+                    CoreActivity.list(app, ProfileStore.from(app).refreshHrMax()?.bpm?.takeIf { it > 0 }, dismissed, snoozed)
                 }
             }, onLoaded = { scope, rows -> ActivitySuggestionNotifier.update(appContext, scope, rows) },
                 acknowledged = { scope, id -> ActivitySuggestionNotifier.answered(appContext, scope, id) }).also {
@@ -206,17 +203,6 @@ internal class ActivitySuggestions(
     }
 }
 
-// Fast UI preflight. The core writer checks ownership again inside the confirmation transaction.
-internal const val CONFLICTING_WORKOUT_SQL = """
-    SELECT 1 FROM workout w
-    WHERE w.deviceId = CAST(:owner AS TEXT) AND w.startTs = :start AND w.sport = CAST(:sport AS TEXT)
-      AND (w.source != 'detected-confirmed' OR NOT EXISTS (
-        SELECT 1 FROM activitySuggestionAnswer a
-        WHERE a.track = :track AND a.candidateStartTs = :detectedStart
-          AND a.workoutDeviceId = w.deviceId AND a.workoutStartTs = w.startTs AND a.workoutSport = w.sport
-      ))
-"""
-
 internal fun CoreReaderSnapshot.activityScope() = ActivitySuggestions.Scope(scope.activeDeviceId, generation)
 
 internal val activityReaderScopes = CoreRuntime.dataRevision
@@ -224,31 +210,23 @@ internal val activityReaderScopes = CoreRuntime.dataRevision
     .distinctUntilChanged()
     .flowOn(Dispatchers.IO)
 
-// The store was opened before loading the displayed snapshot. CoreDb.queryBlocking would call openStore
-// inside the scope monitor. Bind the same SQL directly against the running native store instead.
+/** This preflight runs on the IO thread holding the displayed reader scope through confirmation.
+ * The running-session port never opens a store or dispatches a second scope acquisition. */
 internal fun occupiedWorkoutKey(
-    owner: String, item: CoreActivity.Item, start: Long, sport: String,
-    query: (String) -> String? = { CoreRuntime.call("sql.query", it) },
+    owner: String,
+    item: CoreActivity.Item,
+    start: Long,
+    sport: String,
+    generation: Long = CoreRuntime.readerScopeSnapshot().generation,
+    queryOccupied: suspend (WorkoutOccupiedRequest) -> Result<WorkoutOccupiedReply, CoreStoreError> =
+        { StorePort.workoutOccupied(it) },
 ): Boolean {
-    fun utf8(text: String) = JSONObject().put("b64", Base64.encodeToString(text.toByteArray(), Base64.NO_WRAP))
-    // CoreSql emits no column metadata for an empty cursor. EXISTS always returns one typed row.
-    val (sql, args) = CoreDb.bind("SELECT EXISTS ($CONFLICTING_WORKOUT_SQL) AS occupied", mapOf(
-        "owner" to utf8(owner), "start" to start, "sport" to utf8(sport),
-        "track" to item.track, "detectedStart" to item.start,
-    ))
-    val payload = JSONObject().put("sql", sql).put("args", JSONArray(args)).toString().asciiJsonForJni()
-    val reply = requireNotNull(query(payload)?.let(StrictJsonObject::parse))
-    check(reply.length() == 2 && !reply.has("error"))
-    val columns = reply.getJSONArray("columns")
-    val rows = reply.getJSONArray("rows")
-    check(columns.length() == 1 && columns.get(0) == "occupied" && rows.length() == 1)
-    val row = rows.getJSONArray(0)
-    check(row.length() == 1)
-    return when (row.get(0)) {
-        0L -> false
-        1L -> true
-        else -> error("Invalid workout occupancy result")
-    }
+    val request = WorkoutOccupiedRequest(
+        DeviceId(owner), EpochSeconds(start), SportId(sport),
+        ActivityTrack.entries.single { it.wireName == item.track },
+        EpochSeconds(item.start), StoreGeneration(generation),
+    )
+    return kotlinx.coroutines.runBlocking { queryOccupied(request) }.requireStore().value
 }
 
 /** "Walk detected" or "Activity detected", from the core's catalog words. */

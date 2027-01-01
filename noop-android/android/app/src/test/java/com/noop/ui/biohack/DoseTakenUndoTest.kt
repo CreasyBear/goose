@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
  * undoes the dose (the receipt is cleared), the next resume takes the bar away instead of leaving it up forever.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [34], application = Application::class, shadows = [com.noop.widget.WidgetLaunchShadow::class])
 class DoseTakenUndoTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 

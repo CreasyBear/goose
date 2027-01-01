@@ -70,15 +70,11 @@ object WhoopBiomarkerExportParser {
 
     /** Core parse; the row cap is injectable for tests. Mirrors the Swift parseTable. */
     internal fun parse(table: CsvTable, maxRows: Int): LabMarkerCsvResult {
-        val byCell = LinkedHashMap<String, LabMarkerCsvRow>()   // (markerKey  day) → last row wins
+        val accepted = mutableListOf<LabMarkerCsvRow>()
         var skipped = 0
         var notMeasured = 0
         var truncated = false
         val customKeys = sortedSetOf<String>()
-
-        fun store(row: LabMarkerCsvRow) {
-            byCell[row.markerKey + "\u0001" + row.day] = row
-        }
 
         for ((index, row) in table.rows.withIndex()) {
             if (index >= maxRows) {
@@ -124,10 +120,13 @@ object WhoopBiomarkerExportParser {
             val note = rawStatus?.trim()
                 ?.takeIf { it.isNotEmpty() && !isNoData(it) }
                 ?.let { "WHOOP: $it" }
-            store(LabMarkerCsvRow(key, category, day, value, unit, isCustomMarker = def == null, note = note))
+            accepted += LabMarkerCsvRow(
+                key, category, day, value, unit, isCustomMarker = def == null, note = note,
+                drawTime = LabMarkerCsvImport.drawTime(rawDate),
+            )
         }
 
-        val rows = byCell.values.sortedWith(compareBy({ it.day }, { it.markerKey }))
+        val rows = LabMarkerCsvImport.projectDays(accepted)
         val days = rows.map { it.day }
         return LabMarkerCsvResult(
             rows = rows,
@@ -138,6 +137,7 @@ object WhoopBiomarkerExportParser {
             truncated = truncated,
             fileTooLarge = false,
             notMeasured = notMeasured,
+            acceptedRows = accepted,
         )
     }
 
@@ -154,17 +154,7 @@ object WhoopBiomarkerExportParser {
     /** Split a packed WHOOP value cell into (number, verbatim unit): "70 cells/uL" → 70 + "cells/uL",
      *  "3,490 cells/uL" → 3490 + "cells/uL", "33 U/L" → 33 + "U/L", a bare "70" → 70 + "". null when the
      *  leading token is not a number (skip-and-count). Reuses the shared number grammar for the value. */
-    internal fun splitValueUnit(raw: String): Pair<Double, String>? {
-        val t = raw.trim()
-        if (t.isEmpty()) return null
-        LabMarkerCsvImport.numberToken(t)?.let { return it to "" }   // whole cell is a number, no unit
-        var i = 0
-        while (i < t.length && t[i] in "0123456789+-.,") i += 1
-        if (i == 0 || i >= t.length || t[i] != ' ') return null
-        val value = LabMarkerCsvImport.numberToken(t.substring(0, i)) ?: return null
-        val unit = t.substring(i + 1).trim()
-        return value to unit
-    }
+    internal fun splitValueUnit(raw: String): Pair<Double, String>? = LabMarkerCsvImport.splitValueUnit(raw)
 
     /** Canonicalise a WHOOP date to "yyyy-MM-dd". WHOOP writes a US month-first date, usually with a
      *  2-digit year ("7/2/26" → 2026-07-02). ISO and 4-digit-year forms delegate to the shared

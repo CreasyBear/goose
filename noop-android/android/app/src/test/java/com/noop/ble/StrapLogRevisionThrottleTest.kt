@@ -33,7 +33,7 @@ class StrapLogRevisionThrottleTest {
     fun logRevisionSkipsWhenUncollectedAndCoalescesAt4HzWhenCollected() = runTest {
         val client = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
         var nowMs = 1_000L
-        client.diagnosticElapsedClock = { nowMs }
+        client.assembly.diagnostics.diagnosticElapsedClock = { nowMs }
 
         // Trigger lazy archive init and confirm production uses asyncFlush = true.
         client.externalLog("line-0-uncollected")

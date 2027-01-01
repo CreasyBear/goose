@@ -11,16 +11,16 @@ import Foundation
 /// record is not a game to keep up, and a milestone here is a fact about the plan, nothing else.
 ///
 /// Pure: no store, no clock of its own, no formatting. Callers pass what they hold.
-public enum GoalMilestones {
+enum GoalMilestones {
 
     // MARK: - Waypoints
 
-    public struct Milestone: Equatable, Sendable {
+    struct Milestone: Equatable, Sendable {
         /// The value this waypoint sits on (kg, km, hours — whatever the goal measures).
-        public let value: Double
+        let value: Double
         /// When the PLANNED rate would reach it. Not a prediction — see `course(...)` for that.
-        public let expectedDate: Date
-        public init(value: Double, expectedDate: Date) {
+        let expectedDate: Date
+        init(value: Double, expectedDate: Date) {
             self.value = value
             self.expectedDate = expectedDate
         }
@@ -28,15 +28,15 @@ public enum GoalMilestones {
 
     /// How many waypoints to aim for. Not a hard bound — the rounded step decides the real count, and
     /// a round number people recognise is worth more than hitting an exact quota.
-    public static let preferredCount = 6
+    static let preferredCount = 6
 
     /// The "nice number" ladder. People think in fives and tens, not in 4.7 kg increments.
-    public static let ladder: [Double] = [1, 2, 2.5, 5, 10]
+    static let ladder: [Double] = [1, 2, 2.5, 5, 10]
 
     /// Step size for a span: the smallest ladder value that keeps the count at or under
     /// `preferredCount`. Rounding UP rather than to the nearest rung is deliberate — it can only ever
     /// produce FEWER, coarser waypoints, and a route with too many stops reads as noise.
-    public static func step(forSpan span: Double, preferredCount: Int = preferredCount,
+    static func step(forSpan span: Double, preferredCount: Int = preferredCount,
                             ladder: [Double] = ladder) -> Double? {
         let magnitudeInput = abs(span)
         guard magnitudeInput > 0, magnitudeInput.isFinite, preferredCount > 0 else { return nil }
@@ -53,7 +53,7 @@ public enum GoalMilestones {
     /// Direction-neutral: a weight goal counting DOWN and a distance goal counting UP produce the same
     /// shape, because the anchors are multiples of the step lying strictly between the two ends and
     /// are then ordered from the baseline outwards.
-    public static func suggest(baseline: Double, target: Double,
+    static func suggest(baseline: Double, target: Double,
                                createdAt: Date, targetDate: Date,
                                preferredCount: Int = preferredCount) -> [Milestone] {
         guard targetDate > createdAt else { return [] }
@@ -71,7 +71,7 @@ public enum GoalMilestones {
 
     /// The waypoint values alone, for a goal with no target date: the same round-number anchors as
     /// `suggest`, ordered along the direction of travel, with the target itself last.
-    public static func values(baseline: Double, target: Double,
+    static func values(baseline: Double, target: Double,
                               preferredCount: Int = preferredCount, ladder: [Double] = ladder) -> [Double] {
         guard let step = step(forSpan: target - baseline, preferredCount: preferredCount, ladder: ladder)
         else { return [] }
@@ -79,7 +79,7 @@ public enum GoalMilestones {
     }
 
     /// The same route with a given spacing: multiples of `step` between the ends, then the target.
-    public static func values(baseline: Double, target: Double, step: Double) -> [Double] {
+    static func values(baseline: Double, target: Double, step: Double) -> [Double] {
         guard baseline.isFinite, target.isFinite, baseline != target, step > 0, step.isFinite else { return [] }
 
         let low = min(baseline, target)
@@ -101,7 +101,7 @@ public enum GoalMilestones {
 
     // MARK: - Course
 
-    public enum Verdict: Equatable, Sendable {
+    enum Verdict: Equatable, Sendable {
         /// Close enough to the planned line to call it even.
         case onCourse
         /// Further along than the plan asks.
@@ -117,46 +117,46 @@ public enum GoalMilestones {
         case notEnoughData
     }
 
-    public struct Course: Equatable, Sendable {
+    struct Course: Equatable, Sendable {
         /// Where the PLANNED rate says you should be today.
-        public let plannedNow: Double
+        let plannedNow: Double
         /// `current - plannedNow`, in the goal's own unit and sign. For a weight-loss goal a POSITIVE
         /// value means heavier than planned, i.e. behind — the phrasing is the caller's job.
-        public let deviation: Double
+        let deviation: Double
         /// Units per day from the recent measured trend, nil when there isn't enough to fit one.
-        public let observedRatePerDay: Double?
+        let observedRatePerDay: Double?
         /// When the CURRENT trend would reach the target. Nil unless it actually would.
-        public let projectedDate: Date?
+        let projectedDate: Date?
         /// Days between `projectedDate` and the target date. Negative = early.
-        public let daysLate: Int?
-        public let verdict: Verdict
+        let daysLate: Int?
+        let verdict: Verdict
     }
 
     /// Days of history the rate fit needs before it says anything.
-    public static let minimumRateDays = 14
+    static let minimumRateDays = 14
     /// Distinct measurements the rate fit needs. Two points through noise is a line, not a trend.
-    public static let minimumRatePoints = 8
+    static let minimumRatePoints = 8
     /// Window the observed rate is fitted over.
-    public static let rateWindowDays = 28
+    static let rateWindowDays = 28
     /// How far past the target date a projection may land before it is called unforeseeable, as a
     /// multiple of the goal's own total runway.
-    public static let horizonMultiple: Double = 2.0
+    static let horizonMultiple: Double = 2.0
     /// Deviation under this fraction of the total span counts as "on course" — a plan is a line, not a
     /// tightrope.
-    public static let onCourseTolerance: Double = 0.02
+    static let onCourseTolerance: Double = 0.02
 
     /// One dated measurement. Callers pass the SMOOTHED series where one exists (`GoalMeasure`), so a
     /// day of water weight cannot tilt the fitted rate.
-    public struct Sample: Equatable, Sendable {
-        public let date: Date
-        public let value: Double
-        public init(date: Date, value: Double) {
+    struct Sample: Equatable, Sendable {
+        let date: Date
+        let value: Double
+        init(date: Date, value: Double) {
             self.date = date
             self.value = value
         }
     }
 
-    public static func course(baseline: Double, target: Double,
+    static func course(baseline: Double, target: Double,
                               createdAt: Date, targetDate: Date,
                               current: Double,
                               series: [Sample],
@@ -216,7 +216,7 @@ public enum GoalMilestones {
     /// or too sparse to fit a line worth trusting.
     /// `minimumPoints` lets a sparse series (runs, body measurements) fit with fewer readings than the
     /// daily weight series the default is set for.
-    public static func observedRatePerDay(series: [Sample], now: Date,
+    static func observedRatePerDay(series: [Sample], now: Date,
                                           windowDays: Int = rateWindowDays,
                                           minimumPoints: Int = minimumRatePoints) -> Double? {
         let cutoff = now.addingTimeInterval(-Double(windowDays) * 86_400)

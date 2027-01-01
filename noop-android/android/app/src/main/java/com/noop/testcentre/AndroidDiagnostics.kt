@@ -7,8 +7,12 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import com.noop.BuildIdentity
+import com.noop.core.CoreMath
 import com.noop.core.DayKey
 import com.noop.core.runCatchingCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * The Android environment-header block (spec section 3.4), bringing Android to the same shape as the iOS
@@ -40,10 +44,6 @@ object AndroidDiagnostics {
     }
 
     val appIdentityLine: String get() = BuildIdentity.logLine
-
-    /** Aux rows read for one night's SpO2-candidate line (#112). Twin of the Swift
-     *  `DebugDataDiagnostics.spo2CandidateAuxLimit`. */
-    private const val SPO2_CANDIDATE_AUX_LIMIT = 200_000
 
     fun summaryLines(context: Context): List<String> = buildList {
         add("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
@@ -198,7 +198,7 @@ object AndroidDiagnostics {
             val peekSec = com.noop.prefs.NoopPrefs.lastPeekAtFor(context, fwRow?.peripheralId)
             val label = if (peekSec > 0L && peekSec >= syncSec) "Last peek:" else "Last sync:"
             val lastSec = maxOf(syncSec, peekSec)
-            add("$label   ${if (lastSec > 0L) relTime(System.currentTimeMillis() - lastSec * 1000L)
+            add("$label   ${if (lastSec > 0L) relTime(com.noop.domain.GooseSessionClocks.current().nowMs() - lastSec * 1000L)
                 else "never (this strap)"}")
             // Whether the strap broadcasts its heart rate to anything in range — the single most expensive
             // thing it can be doing, and until 2026-11-15 an exported log said nothing about it at all. One
@@ -206,18 +206,11 @@ object AndroidDiagnostics {
             // ("BLE: HR adv update skipped") because this line did not exist. Prefs-only like its
             // neighbours, and UNKNOWN until the strap has actually been asked: the whole failure mode is an
             // app that believes sharing is off, so its belief is the one thing that must not be printed.
-            val sharingPrefs = com.noop.prefs.NoopPrefs.of(context)
-            val sharingReadAt = sharingPrefs.getLong("ble.sharingLastKnownAt", 0L)
-            val sharingStored =
-                if (sharingPrefs.contains("ble.sharingLastKnownOn")) {
-                    sharingPrefs.getBoolean("ble.sharingLastKnownOn", false)
-                } else {
-                    null
-                }
+            val sharing = com.noop.ble.strapSettingOf(context, com.noop.ble.StrapSetting.BROADCAST, fwRow?.peripheralId)
             add(
                 com.noop.protocol.StrapSharing.headerLine(
-                    com.noop.protocol.StrapSharing.lastKnownState(sharingStored, sharingReadAt / 1000.0),
-                    if (sharingReadAt > 0L) relTime(System.currentTimeMillis() - sharingReadAt) else null,
+                    com.noop.protocol.StrapSharing.lastKnownState(sharing.said, sharing.saidAtMs / 1000.0),
+                    if (sharing.saidAtMs > 0L) relTime(com.noop.domain.GooseSessionClocks.current().nowMs() - sharing.saidAtMs) else null,
                 ),
             )
             // #57: write-health. "Last sync" fires even on an empty/failed offload, so distinguish "rows
@@ -240,7 +233,7 @@ object AndroidDiagnostics {
                 pairedCount = fwRows.size,
             ) ?: 0L
             val restoreAt = p.getLong("backup.lastRestoreAt", 0L)
-            val now = System.currentTimeMillis()
+            val now = com.noop.domain.GooseSessionClocks.current().nowMs()
             // "Offload:", not "Data write:". The stamp behind it is written ONLY when a backfill session
             // persists rows, so it says nothing about live streaming - and on a strap that offloads
             // nothing but streams happily (an unbonded 5/MG, the designed end state of #1635) the old
@@ -351,7 +344,7 @@ object AndroidDiagnostics {
             val invActive = runCatchingCancellable {
                 (context.applicationContext as? com.noop.NoopApplication)?.deviceRegistry?.activeDeviceId()
             }.getOrNull()
-            deviceInventoryLines(invRows, invActive, System.currentTimeMillis() / 1000L) { relTime(it) }
+            deviceInventoryLines(invRows, invActive, com.noop.domain.GooseSessionClocks.current().nowMs() / 1000L) { relTime(it) }
                 .forEach { add(it) }
         }.onFailure { add("(strap/data state unavailable: ${it.message})") }
     }
@@ -375,7 +368,7 @@ object AndroidDiagnostics {
             val id = runCatchingCancellable {
                 (context.applicationContext as? com.noop.NoopApplication)?.deviceRegistry?.activeDeviceId()
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: "my-whoop"
-            val nowSec = System.currentTimeMillis() / 1000L
+            val nowSec = com.noop.domain.GooseSessionClocks.current().nowMs() / 1000L
             // Pick the MOST RECENT night that actually carries skin-temp — not the OLDEST. The old
             // `sleepSessions(…, 1).lastOrNull()` returned the oldest session in the window (ASC order), so a
             // fresh gap night read "skin=0" and the funnel never saw a real night. Walk newest→oldest.
@@ -394,28 +387,34 @@ object AndroidDiagnostics {
             }
             val newestSession = recent.last()   // non-null (list checked non-empty), newest by ASC start
             var session = newestSession
-            var skin = repo.skinTempSamples(id, session.startTs, session.endTs, Int.MAX_VALUE)
-            if (skin.isEmpty()) {
-                for (s in recent.asReversed()) {
-                    val sk = repo.skinTempSamples(id, s.startTs, s.endTs, Int.MAX_VALUE)
-                    if (sk.isNotEmpty()) { session = s; skin = sk; break }
+            suspend fun hasSkin(start: Long, end: Long) = repo.skinTempSamples(id, start, end, 1).isNotEmpty()
+            if (!hasSkin(session.startTs, session.endTs)) {
+                for (i in recent.lastIndex - 1 downTo 0) {
+                    val earlier = recent[i]
+                    if (hasSkin(earlier.startTs, earlier.endTs)) {
+                        session = earlier
+                        break
+                    }
                 }
             }
-            val grav = repo.gravitySamplesForDevice(id, session.startTs, session.endTs, Int.MAX_VALUE)
-            val hr = repo.hrSamplesForDevice(id, session.startTs, session.endTs, Int.MAX_VALUE)
-            // Beats BANKED, not beats scored: the raw read, so `rr=` keeps the meaning it had in every log
-            // filed before the one-Oura-channel selection, on both platforms (Swift `DebugDataDiagnostics`).
-            // On a WHOOP 5 this steps the number UP rather than restoring it: the strict transport
-            // selection predates that change, so `rr=` now counts every banked transport. Banked is what
-            // this line has always meant. See `rawRrIntervals` for why, and for the #2456 interaction.
-            val rr = repo.rawRrIntervalsForDevice(id, session.startTs, session.endTs, Int.MAX_VALUE)
-            val resp = repo.respSamples(id, session.startTs, session.endTs, Int.MAX_VALUE)
+            val funnels = withContext(Dispatchers.IO) {
+                CoreMath.call("diagnostics.nightFunnels", JSONObject()
+                    .put("deviceId", id).put("start", session.startTs).put("end", session.endTs)
+                    .put("anchorFrom", nowSec - 14L * 86400L).put("anchorTo", nowSec)
+                    .put("whoop5", reportedModel(context) == com.noop.ble.WhoopModel.WHOOP5_MG))
+            }
+            if (funnels == null) {
+                add("(night funnels unavailable from Swift core)")
+                return@runCatchingCancellable
+            }
+            val gravity = funnels.getInt("gravity")
+            val hr = funnels.getInt("heartRate")
             add(
                 "Night ${dayStamp(session.startTs)}" +
                     funnelFallbackNote(dayStamp(session.startTs), dayStamp(newestSession.startTs)) +
-                    ": grav=${grav.size} hr=${hr.size} rr=${rr.size} resp=${resp.size} skin=${skin.size}",
+                    ": grav=$gravity hr=$hr rr=${funnels.getInt("rr")} resp=${funnels.getInt("respiration")} skin=${funnels.getInt("skin")}",
             )
-            if (grav.isEmpty() && hr.isEmpty()) {
+            if (gravity == 0 && hr == 0) {
                 // #1617 follow-up: do NOT assert "freshly re-added" without testing the other explanation.
                 // Several ids can hold one physical strap's data (#1193/#740), and when the history spine
                 // and the raw stream split, the samples exist - just under a different id. The old line
@@ -439,69 +438,8 @@ object AndroidDiagnostics {
                 add(orphanedSamplesLine(id, elsewhere, otherStraps))
                 return@runCatchingCancellable
             }
-            com.noop.analytics.SleepStager.remFunnelDiagnostic(session.startTs, session.endTs, grav, hr, rr, resp)
-                ?.let {
-                    // The funnel replays the V1 classifier, but the shipped hypnogram is staged by V2
-                    // whenever the default-on flag says so — name both, or the two totals read as one
-                    // fact disagreeing. On a 5/MG the gap is maximal: V1's primary REM gate needs the
-                    // raw resp channel that hardware never emits, while V2 recovers respiration from
-                    // R-R. Suffix byte-identical to the Swift twin in DebugDataDiagnostics.
-                    val screenStager =
-                        com.noop.ble.PuffinExperiment.from(context).sleepStagerMethod.uppercase(java.util.Locale.ROOT)
-                    var summary = it.summary + " · funnel replays V1; currently selected pipeline $screenStager"
-                    if (screenStager != "V1") summary += " — totals can differ"
-                    add(summary)
-                } ?: add("REM funnel: insufficient motion data (<2 gravity samples)")
-            val det = com.noop.analytics.DetectedSleep(
-                start = session.startTs, end = session.endTs,
-                efficiency = session.efficiency ?: 0.0, stages = emptyList(),
-                restingHR = session.restingHr, avgHRV = session.avgHrv,
-            )
-            // Unknown still resolves to WHOOP4 here: this one picks an analysis default, it does not
-            // report an observation, and every prior export took that branch.
-            val family = if (reportedModel(context) == com.noop.ble.WhoopModel.WHOOP5_MG)
-                com.noop.protocol.DeviceFamily.WHOOP5 else com.noop.protocol.DeviceFamily.WHOOP4
-            // Mirror the real per-device anchor (#404): learn it from the WHOLE recent window's raws — not
-            // just this night — so a single sparse night (<100 in-band) can't misreport under the global
-            // fallback when the window as a whole has enough in-band samples for analyzeDay to learn one.
-            val windowSkin = repo.skinTempSamples(id, nowSec - 14L * 86400L, nowSec, Int.MAX_VALUE)
-            val devAnchor = if (family == com.noop.protocol.DeviceFamily.WHOOP4)
-                com.noop.protocol.Whoop4SkinTemp.deviceAnchorRaw(windowSkin.map { it.raw }) else null
-            add(com.noop.analytics.AnalyticsEngine.skinTempFunnel(listOf(det), hr, skin, family, devAnchor).summary)
-
-            // #112/#103 — the 5/MG SpO2 CANDIDATE (@82), as one number a wearer can check against the
-            // figure the WHOOP app reports for the same night. The candidate cannot be promoted while two
-            // straps disagree about it, and until now the only way to read it was to scroll the Deep
-            // Timeline and eyeball it, which is not an instrument to hand a volunteer. Diagnostic only:
-            // nothing scores this and it is NOT a blood-oxygen reading. Absent on a WHOOP 4.0, which
-            // carries raw red/IR ADC and no candidate — said explicitly so a 4.0 owner is not left
-            // wondering. Twin of the Swift `DebugDataDiagnostics` line.
-            // Same explicit limit as the Swift twin's `spo2CandidateAuxLimit`, rather than Int.MAX_VALUE,
-            // so the two platforms visibly read the same window. A night is ~30k rows at 1 Hz.
-            //
-            // The aux read gets its OWN runCatching rather than riding the enclosing one. Letting it
-            // propagate would abort the whole funnels block on a failure here — the skin-temp and REM
-            // lines above would be followed by a generic "(funnels unavailable)" instead of this line
-            // saying which of the two things happened. A failed read and a night with no candidate are
-            // different facts, and this is a diagnostic. Byte-for-byte the same four outcomes, in the
-            // same order, with the same wording as the Swift `DebugDataDiagnostics` twin.
-            val auxRead = runCatchingCancellable {
-                repo.v18AuxSamples(id, session.startTs, session.endTs, SPO2_CANDIDATE_AUX_LIMIT)
-            }.getOrNull()
-            val cand = auxRead?.let {
-                com.noop.analytics.AnalyticsEngine.nightlySpo2CandidateMean(listOf(det), it)
-            }
-            when {
-                auxRead == null -> add(
-                    "SpO₂ candidate @82: could not read the aux stream for this night — " +
-                        "a read failure, NOT an absence of readings.")
-                cand != null -> add(
-                    "SpO₂ candidate @82 (5/MG): mean ${cand.first} over ${cand.second} in-band readings " +
-                        "— UNVERIFIED, compare against the WHOOP app's figure for this night (#103).")
-                family == com.noop.protocol.DeviceFamily.WHOOP5 ->
-                    add("SpO₂ candidate @82 (5/MG): no in-band readings inside this night's span.")
-                else -> add("SpO₂ candidate @82: not carried by a WHOOP 4.0 (raw red/IR ADC only).")
-            }
+            add(funnels.getString("skinTemp"))
+            add(funnels.getString("spo2Candidate"))
         }.onFailure { add("(funnels unavailable: ${it.message})") }
     }
 
@@ -515,7 +453,7 @@ object AndroidDiagnostics {
         add("Workouts by source")
         runCatchingCancellable {
             val repo = com.noop.data.WhoopRepository.from(context)
-            val now = System.currentTimeMillis() / 1000
+            val now = com.noop.domain.GooseSessionClocks.current().nowMs() / 1000
             val active = runCatchingCancellable {
                 (context.applicationContext as com.noop.NoopApplication).activeDeviceId
             }.getOrNull() ?: "unknown"
@@ -602,9 +540,8 @@ object AndroidDiagnostics {
         }.onFailure { add("(daily data unavailable: ${it.message})") }
     }
 
-    /** Alarm state for the debug export: the configured wake + the last arm's sent-vs-strap-reports (#34), so
-     *  a "didn't buzz" report shows whether the strap accepted the time. Reads persisted prefs (written by
-     *  WhoopBleClient.armStrapAlarm + the GET_ALARM_TIME readback). Best-effort.
+    /** Alarm state for the debug export: the configured wake and what the core keeps of each strap's alarm (#34), so
+     *  a "didn't buzz" report shows whether the strap accepted the time. Best-effort.
      *
      *  [activePeripheralId] and [clockPairedCount] attribute the strap-clock verdict to the active strap,
      *  the same way Firmware and Last sync are in [strapAndDataLines]. Passed in rather than read here
@@ -622,27 +559,9 @@ object AndroidDiagnostics {
             val on = com.noop.prefs.NoopPrefs.smartAlarmEnabled(context)
             val mins = com.noop.prefs.NoopPrefs.smartAlarmMinutes(context)
             add("Enabled: ${if (on) "yes" else "no"} · set ${"%02d:%02d".format(mins / 60, mins % 60)}")
-            // #3: model + the 5/MG experimental gate (a 5/MG firmware alarm is NOT armed unless it's on).
-            when (reportedModel(context)) {
-                com.noop.ble.WhoopModel.WHOOP5_MG -> {
-                    val exp = com.noop.ble.PuffinExperiment.from(context).isEnabled
-                    // displayName, not a literal: this block spelled it "WHOOP 5.0/MG" while the enum (and
-                    // the header a few lines up) says "WHOOP 5.0 / MG", so one export disagreed with itself.
-                    // Name the switch a reader can actually find. #2464 was filed because the Alarms copy
-                    // sent a wearer to "Experimental" in Settings, which is neither where nor what the gate
-                    // is; the copy and the refusal logs were corrected in #2484 / #2488 and this line was
-                    // missed, so a wearer reading their own strap log was still sent after the old name.
-                    add(
-                        "Model: ${com.noop.ble.WhoopModel.WHOOP5_MG.displayName} · " +
-                            "Protocol probes (Test Centre): " +
-                            if (exp) "on" else "off → firmware alarm NOT armed",
-                    )
-                }
-                com.noop.ble.WhoopModel.WHOOP4 -> add("Model: ${com.noop.ble.WhoopModel.WHOOP4.displayName}")
-                null -> add("Model: unknown (family not yet detected)")
-            }
-            // #4: strap clock health — a reset/stale OR future-dated clock (the #34 / #928 causes) breaks
-            // the alarm even when armed.
+            add("Model: ${reportedModel(context)?.displayName ?: "unknown (family not yet detected)"}")
+            // #4: how old the strap's newest record is. It is no reading of the strap's clock: an unworn strap with a right
+            // clock has an old one, and one whose clock was set right can still lead with a future one.
             //
             // Attributed to THIS strap, the same way Firmware and Last sync above are. The global key
             // reported whichever strap last answered a range reply, so a two-strap capture asserted
@@ -657,75 +576,28 @@ object AndroidDiagnostics {
             if (newest <= 0L && clockPairedCount > 1) {
                 // Say why there is no verdict, rather than printing nothing and leaving the reader to
                 // assume the clock was checked and found fine.
-                add("Strap clock: not known for this strap (no range reply recorded against it; the " +
+                add("Newest record: not known for this strap (no range reply recorded against it; the " +
                     "legacy shared reading is not attributable with $clockPairedCount straps paired)")
             }
             if (newest > 0L) {
-                val behind = System.currentTimeMillis() / 1000L - newest
+                val behind = com.noop.domain.GooseSessionClocks.current().nowMs() / 1000L - newest
                 add(when {
-                    behind > 3 * 86400L -> "Strap clock: ${behind / 86400L}d behind wall (reset/stale — alarm unreliable)"
-                    behind < -3 * 86400L -> "Strap clock: ${-behind / 86400L}d AHEAD of wall (future-dated — alarm unreliable)"
-                    // #1706: say what this is measuring. It reads RECORD timestamps, and sat two lines
-                    // above an alarm readback claiming 2045, which reads as the two contradicting.
-                    else -> "Strap clock: OK (from record timestamps, not the alarm readback)"
+                    behind > 3 * 86400L -> "Newest record: ${behind / 86400L}d old"
+                    behind < -3 * 86400L -> "Newest record: dated ${-behind / 86400L}d ahead of the phone"
+                    else -> "Newest record: from the last three days"
                 })
             }
-            val sent = p.getLong("alarm.lastArmSentEpoch", 0L)
-            if (sent > 0L) {
-                val at = p.getLong("alarm.lastArmAt", 0L)
-                // #2322: "for <alarm time> · sent <ago>". The old shape put both clocks on one line as
-                // "sent <alarm time> · <ago>", which reads as "we sent that time, that long ago" — but the
-                // stamp is the FUTURE instant armed and the relative time is when the command went out.
-                var line = "Last arm: for ${alarmStamp(sent)}"
-                if (at > 0L) line += " · sent ${relTime(System.currentTimeMillis() - at)}"
-                if (!p.getBoolean("alarm.lastArmConnected", false)) line += " · strap NOT connected (queued)"
-                // #34: live HR at arm, logged only to test whether the strap's own sleep/rest detection
-                // (not anything NOOP sends) gates the physical haptic — see recordAlarmArm's doc comment.
-                if (p.contains("alarm.lastArmHeartRate")) line += " · HR ${p.getInt("alarm.lastArmHeartRate", 0)} bpm at arm"
-                add(line)
-                val reported = p.getLong("alarm.lastReportedEpoch", 0L)
-                if (reported > 0L) {
-                    // #1706: only judge when both halves are known to be the SAME strap. The readback is
-                    // written on the WHOOP 4.0 path alone, so a 5.0-active install comparing these was
-                    // always comparing two devices and then blaming one of them.
-                    // #2322: and only when the readback ANSWERED this arm. A readback that failed to
-                    // decode leaves the previous one standing, so without the arrival stamps this line
-                    // compared two different arms and blamed the strap for the difference.
-                    val reportedAt = p.getLong("alarm.lastReportedAt", 0L)
-                    val verdict = com.noop.analytics.AlarmReadback.verdict(
-                        sentEpoch = sent,
-                        reportedEpoch = reported,
-                        sentDeviceId = p.getString("alarm.lastArmDeviceId", null),
-                        reportedDeviceId = p.getString("alarm.lastReportedDeviceId", null),
-                        sentAt = at,
-                        reportedAt = reportedAt,
-                    )
-                    var rl = "Strap reports: ${alarmStamp(reported)}" + com.noop.analytics.AlarmReadback.suffix(verdict)
-                    // When the readback landed, so a reader can see the provenance of both halves rather
-                    // than having to trust that they belong together.
-                    if (reportedAt > 0L) rl += " · read ${relTime(System.currentTimeMillis() - reportedAt)}"
-                    add(rl)
-                    // The bytes the epoch was decoded from: what tells a stored stale alarm from a misdecode.
-                    // #1707 started banking the frame on 2026-08-28, so a readback taken before that has an
-                    // epoch and no frame. Printing nothing there read as "the frame was checked and was
-                    // fine", and a 2045 readback in a 2026-09-28 capture cost a trip through git history to
-                    // explain. Say which of the two it is, the way the strap-clock verdict above says why it
-                    // abstains rather than printing no line at all.
-                    val reportedRaw = p.getString("alarm.lastReportedRaw", null)?.takeIf { it.isNotBlank() }
-                    add(
-                        if (reportedRaw != null) {
-                            "Readback frame: $reportedRaw"
-                        } else {
-                            "Readback frame: not stored (this readback predates the frame capture, or the " +
-                                "write failed), so a genuinely-stored stale alarm cannot be told from a " +
-                                "misdecode of a fixed response field here"
-                        },
-                    )
-                } else add("Strap reports: (no readback)")
-            } else add("Last arm: never")
+            com.noop.ble.lastStrapClockSet(context, activePeripheralId)?.let {
+                add("Strap clock: set by Goose on ${alarmStamp(it.atSec)}, ${it.wasOff}" + if (it.isConfirmed) "" else ", not confirmed by the strap")
+            }
+            // What the core goes by for each strap (`StrapAlarm.Slot`): what it was sent and when, what it answered, and what is doubted. The bytes
+            // of each answer are in the strap log, on the lines that begin with "Alarm:".
+            val notes = com.noop.ble.strapAlarmNotes(context)
+            if (notes.isEmpty()) add("Strap alarm: nothing kept of any strap")
+            for (note in notes) add("Strap alarm: ${com.noop.ble.ledger.LinkLedgerRedactor.redact(note)}")
             // #1: did the strap actually fire? (STRAP_DRIVEN_ALARM_EXECUTED)
             val firedAt = p.getLong("alarm.lastFiredAt", 0L)
-            add(if (firedAt > 0L) "Last fired: ${relTime(System.currentTimeMillis() - firedAt)}" else "Last fired: never observed")
+            add(if (firedAt > 0L) "Last fired: ${relTime(com.noop.domain.GooseSessionClocks.current().nowMs() - firedAt)}" else "Last fired: never observed")
         }.onFailure { add("(alarm state unavailable: ${it.message})") }
     }
 
@@ -846,7 +718,7 @@ object AndroidDiagnostics {
             val active = runCatchingCancellable {
                 (context.applicationContext as com.noop.NoopApplication).activeDeviceId
             }.getOrNull() ?: "unknown"
-            val nowMs = System.currentTimeMillis()
+            val nowMs = com.noop.domain.GooseSessionClocks.current().nowMs()
             val now = nowMs / 1000L
             val tz = java.util.TimeZone.getDefault().getOffset(nowMs) / 1000L
             val buckets = repo.hrBucketsUnion(active, now - 14L * 86_400L, now, 3_600L)
@@ -888,7 +760,7 @@ object AndroidDiagnostics {
 
     private fun tzLine(): String = runCatching {
         val tz = java.util.TimeZone.getDefault()
-        val offMin = tz.getOffset(System.currentTimeMillis()) / 60_000
+        val offMin = tz.getOffset(com.noop.domain.GooseSessionClocks.current().nowMs()) / 60_000
         val a = kotlin.math.abs(offMin)
         "${tz.id} (UTC${if (offMin >= 0) "+" else "-"}${a / 60}:${"%02d".format(a % 60)})"
     }.getOrDefault("unknown")

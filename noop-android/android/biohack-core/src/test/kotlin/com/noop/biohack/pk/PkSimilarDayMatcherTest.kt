@@ -273,7 +273,8 @@ class PkSimilarDayMatcherTest {
         val wrapMatches = PkSimilarDayMatcher.findSimilarDays(
             targetDose = lateTarget,
             candidateDoses = listOf(earlyPast),
-            outcomesByDayIso = mapOf(dayIso(2) to outcome(2)),
+            // 00:15 is of the evening before.
+            outcomesByDayIso = mapOf(dayIso(3) to outcome(3)),
             zoneId = ZoneOffset.UTC,
         )
         assertEquals(1, wrapMatches.size)

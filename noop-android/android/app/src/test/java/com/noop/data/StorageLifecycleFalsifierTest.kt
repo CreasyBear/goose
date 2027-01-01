@@ -12,7 +12,9 @@ import android.database.sqlite.SQLiteDatabaseLockedException
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteFullException
 import com.noop.biohack.InMemoryBiohackStore
-import com.noop.ble.Backfiller
+import com.noop.ble.HistoryCoreStandIn
+import com.noop.ble.HistorySync
+import com.noop.ble.give
 import com.noop.ble.ClockRef
 import com.noop.ble.WhoopBleClient
 import com.noop.ble.ledger.InMemoryLinkLedger
@@ -93,6 +95,7 @@ import java.util.zip.ZipInputStream
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class StorageLifecycleFalsifierTest {
+    @get:org.junit.Rule val historyAckOffered = com.noop.ble.HistoryAckOffered()
 
     @get:Rule
     val tempFolder = TemporaryFolder()
@@ -2218,7 +2221,7 @@ class StorageLifecycleFalsifierTest {
                         setField(client, "gattOps", ops)
                         setField(client, "cmdCharacteristic", BluetoothGattCharacteristic(UUID.randomUUID(), 0, 0))
                         setField(client, "connectedFamily", family)
-                        client.coreBankedForAck = { true }
+                        client.historyCore = HistoryCoreStandIn()
                         client.rawOutbox = raw
                         client.historyOffloadLedger = offload
 
@@ -2235,11 +2238,11 @@ class StorageLifecycleFalsifierTest {
                         assertEquals("Maintenance/export/guard must produce 0 BLE writes", 0, ops.writes.size)
                         assertFalse("ACK 23 preference must stay OFF", NoopPrefs.historyAckEnabled(app))
 
-                        // Exhausted raw outbox with ACK ON must withhold ACK 23 even on subsequent empty HISTORY_END!
+                        // Gate 2 Blocker #2: raw outbox storage exhaustion MUST withhold opcode 23 and latch loss across later ENDs.
                         NoopPrefs.setHistoryAckEnabled(app, true)
                         try {
                             raw.storageExhaustedAdmissionBlock = true
-                            val backfiller = getField(client, "backfiller") as Backfiller
+                            val sync = getField(client, "sync") as HistorySync
                             val genCounter = getField(client, "offloadGeneration") as java.util.concurrent.atomic.AtomicInteger
                             val gen1 = genCounter.incrementAndGet()
                             val attempt = offload.startAttempt(offloadAttempt(1, nowMs, closed = false))
@@ -2247,14 +2250,15 @@ class StorageLifecycleFalsifierTest {
                             setField(client, "activeOffloadAttemptId", attempt)
                             setField(client, "activeOffloadMode", OffloadMode.ACK)
                             setField(client, "offloadAckRevision", NoopPrefs.historyAckRevision())
-                            backfiller.begin(family, attemptId = attempt, generation = gen1)
-                            // Feed a raw chunk then HISTORY_END -> storage exhaustion fails raw archive -> 0 ACKs!
-                            for (f in syntheticChunk(family, 100L)) backfiller.ingest(f)
+                            sync.begin(family, attemptId = attempt, generation = gen1, mayTell = true)
+                            for (f in syntheticChunk(family, 100L)) sync.give(f)
                             completeWrites(client)
-                            // Subsequent empty HISTORY_END must STILL withhold ACK!
-                            backfiller.ingest(emptyHistoryEnd(family, 101L))
+                            sync.give(emptyHistoryEnd(family, 101L))
                             completeWrites(client)
-                            assertEquals("Storage exhaustion must withhold ALL opcode-23 ACKs ($family)", 0, ops.ack23Count)
+                            assertEquals("raw archive failure must withhold opcode 23 across both blocks ($family)", 0, ops.ack23Count)
+                            assertEquals("and no copy of them is there ($family)", 0, raw.allBatches().size)
+                            assertTrue("sync must report stalled on raw archive failure ($family)", sync.totals.isStalled)
+                            assertEquals("rawNotStored", sync.totals.heldBecause)
 
                             // Production recovery refuses while disk is still below floor!
                             assertFalse(
@@ -2279,17 +2283,17 @@ class StorageLifecycleFalsifierTest {
                             )
                             assertFalse(raw.isStorageExhausted)
 
-                            // Once storage recovers via production transition, owner-enabled ACK 23 succeeds ONLY after durable raw commit!
+                            // Once there is room again, the next block has its copy.
                             val gen2 = genCounter.incrementAndGet()
                             val attempt2 = offload.startAttempt(offloadAttempt(2, nowMs + 1_000L, closed = false))
                             setField(client, "backfilling", true)
                             setField(client, "activeOffloadAttemptId", attempt2)
                             setField(client, "activeOffloadMode", OffloadMode.ACK)
                             setField(client, "offloadAckRevision", NoopPrefs.historyAckRevision())
-                            backfiller.begin(family, attemptId = attempt2, generation = gen2)
-                            for (f in syntheticChunk(family, 102L)) backfiller.ingest(f)
+                            sync.begin(family, attemptId = attempt2, generation = gen2, mayTell = true)
+                            for (f in syntheticChunk(family, 102L)) sync.give(f)
                             completeWrites(client)
-                            assertEquals("Recovered durable raw commit with ACK ON must send 1 ACK ($family)", 1, ops.ack23Count)
+                            assertEquals("recovered block is acknowledged once durable raw copy commits ($family)", 1, ops.ack23Count)
                             assertEquals(1, raw.allBatches().size)
                         } finally {
                             NoopPrefs.setHistoryAckEnabled(app, false)
@@ -2408,28 +2412,24 @@ class StorageLifecycleFalsifierTest {
             assertEquals(62, bpm)
         }
 
-        // 5. Pin Swift Database.swift and SchemaOracleTests.swift untouched by sidecars
-        //    (v92-ts-source retained; Phase 3C intentionally added v93-cold-tier-and-indexes; R5-06 added the data-only
-        //    v94-rr-whoop5-sentinel mark; no sidecar tables).
-        val mainJavaRoot = System.getProperty("noop.mainJavaRoot")?.let(::File)
-        if (mainJavaRoot != null && mainJavaRoot.isDirectory) {
-            val noopAndroidRoot = mainJavaRoot.parentFile?.parentFile?.parentFile?.parentFile?.parentFile
-            if (noopAndroidRoot != null) {
-                val dbSwift = File(noopAndroidRoot, "Packages/WhoopStore/Sources/WhoopStore/Database.swift")
-                val oracleSwift = File(noopAndroidRoot, "Packages/WhoopStore/Tests/WhoopStoreTests/SchemaOracleTests.swift")
-                if (dbSwift.isFile) {
-                    val text = dbSwift.readText()
-                    assertTrue("Database.swift must retain v92-ts-source", text.contains("v92-ts-source"))
-                    assertFalse("Database.swift must NOT contain a v94 sidecar migration",
-                        text.replace("v94-rr-whoop5-sentinel", "").contains("v94-"))
-                    assertFalse("Database.swift must NOT add pruning_coverage", text.contains("pruning_coverage"))
-                    assertFalse("Database.swift must NOT add export_watermark", text.contains("export_watermark"))
-                }
-                if (oracleSwift.isFile) {
-                    val text = oracleSwift.readText()
-                    assertFalse("SchemaOracleTests.swift must NOT reference pruning_coverage", text.contains("pruning_coverage"))
-                }
-            }
+        // 5. Negative control: on disposable storage with NO unexported local data and the valid replacement
+        //    archive (`backupFile` containing `l1`), restore follows the authorised path and replacement is
+        //    observable upon reopening disposable storage while leaving `noop-core.sqlite` untouched.
+        val authorizedLinkName = uniqueDb("l12_link_authorized")
+        SqliteLinkLedger(app, authorizedLinkName).use { cleanLink ->
+            assertEquals(0, cleanLink.count())
+            val restoreOutcome = cleanLink.restoreFrom(backupFile, nowMs)
+            assertTrue(
+                "Expected authorised restore when no unexported local data exists, got $restoreOutcome",
+                restoreOutcome is LinkRestoreResult.Imported,
+            )
+            assertEquals(1, (restoreOutcome as LinkRestoreResult.Imported).importedLinkCount)
         }
+        SqliteLinkLedger(app, authorizedLinkName).use { reopenedLink ->
+            assertEquals(listOf("l1"), reopenedLink.all().map { it.linkId })
+            assertEquals(t1Ms, reopenedLink.findById("l1")?.startedAtMs)
+        }
+        assertEquals(beforeSha, sha256(coreFile.readBytes()))
+        assertArrayEquals(beforeBytes, coreFile.readBytes())
     }
 }

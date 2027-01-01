@@ -187,39 +187,70 @@ internal class WhoopLinkDiagnosticsState(private val a: WhoopClientAssembly) {
     internal var consecutiveEmptyOffloads = 0
 
     /** #364 spin-detector: the trim cursor as of the END of the PREVIOUS backfill session this
-     *  connection. [exitBackfilling] compares Backfiller.lastAckedTrim against this to decide whether the
-     *  just-ended session advanced the strap's trim (progress) or froze (stop re-kicking). null until the
-     *  first session ends; reset on disconnect. Mirrors Swift `lastSessionEndTrim`. */
+     *  connection. [exitBackfilling] compares THIS attempt's [HistorySync.Totals.lastToldTrim] against
+     *  this to decide whether the just-ended session advanced the strap's trim (progress) or froze
+     *  (stop re-kicking). null until the first session ends; reset on disconnect. Mirrors Swift
+     *  `lastSessionEndTrim`. */
     internal var lastSessionEndTrim: Long? = null
 
-    /** Newest unix the strap reports having (from GET_DATA_RANGE); refreshed each connect. */
+    /** The time of the strap's newest record (GET_DATA_RANGE), refreshed at each connect. It is no reading of its clock. */
     @Volatile
     internal var strapNewestTs: Long? = null
 
-    /** Wall-clock (unix s) captured at the SAME instant [strapNewestTs] was read from a GET_DATA_RANGE
-     *  reply. The backfiller clock correlation must pair the strap's device time with the wall time of
-     *  that same reading — pairing it with a later `now` inflates the offset by all the elapsed wall time
-     *  since the fetch (WHOOP4 doesn't re-fetch the range at each offload). */
-    internal var strapNewestTsWall: Long? = null
+    /** The time of its oldest record, from the same reply. Null when that did not say it. */
+    @Volatile
+    internal var strapOldestTs: Long? = null
+
+    /** Ledger writes the disk refused, oldest first. The writer's thread owns it; [diagnosticWritesWaiting] is for readers. */
+    internal val waitingWrites = ArrayDeque<() -> Unit>()
+
+    @Volatile
+    internal var diagnosticWritesWaiting = false
 
     /** W3.2/W3.3 seam: last verified structured `GET_DATA_RANGE` reply on this link; cleared in [reset]. */
     @Volatile
     internal var lastStructuredRange: com.noop.protocol.DataRangeReply.Result.Structured? = null
 }
 
+private const val DIAGNOSTIC_RETRY_MS = 30_000L
+
+/** Past this many the oldest waiting write is let go, so one that can never succeed does not hold up the rest. */
+private const val DIAGNOSTIC_WRITES_KEPT = 64
+
+/** Writes to the link ledger, in order. One the disk refuses waits, with all after it, and is tried again. */
 internal fun WhoopClientAssembly.diagnosticWrite(block: () -> Unit) {
     if (diagnostics.diagnosticWriter.isShutdown) return
     runCatching {
         diagnostics.diagnosticWriter.execute {
-            runCatching(block).onFailure { log("Link ledger write failed: ${it.javaClass.simpleName}") }
+            diagnostics.waitingWrites.addLast(block)
+            drainDiagnosticWrites()
         }
     }
+}
+
+/** On the writer's thread only. */
+private fun WhoopClientAssembly.drainDiagnosticWrites() {
+    val waiting = diagnostics.waitingWrites
+    while (waiting.isNotEmpty()) {
+        val failure = runCatching(waiting.first()).exceptionOrNull()
+        if (failure != null) {
+            log("Link ledger write failed: ${failure.javaClass.simpleName}")
+            if (waiting.size <= DIAGNOSTIC_WRITES_KEPT) {
+                diagnostics.diagnosticWritesWaiting = true
+                handler.postDelayed({
+                    runCatching { diagnostics.diagnosticWriter.execute { drainDiagnosticWrites() } }
+                }, DIAGNOSTIC_RETRY_MS)
+                return
+            }
+        }
+        waiting.removeFirst()
+    }
+    diagnostics.diagnosticWritesWaiting = false
 }
 
 /** Blocks until every write queued so far has run: for a reader that wants the rows on disk, and for tests. */
 internal fun WhoopClientAssembly.awaitDiagnosticWrites() {
     runCatching { diagnostics.diagnosticWriter.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) }
-    runCatching { diagnostics.diagnosticLinkLedger.flush() }
 }
 
 internal fun WhoopClientAssembly.activeLinkLedgerSnapshot(): com.noop.ble.ledger.LinkLedgerRecord? =
@@ -289,13 +320,15 @@ internal fun WhoopClientAssembly.noteStreamRequestAccepted(
     }
 }
 
-/** The selected strap's latest persisted link, even if it was last worn before many newer links. */
-internal fun WhoopClientAssembly.selectedStrapLastLink(address: String?): com.noop.ble.ledger.LinkLedgerRecord? = runCatching {
-    val key = address?.takeIf { it.isNotBlank() }?.let { com.noop.ble.ledger.LinkDeviceKey.of(it) }
-        ?: return@runCatching null
+/** The selected strap's latest persisted link, even if it was last worn before many newer links. Null: it never had one.
+ *  Throws when the ledger cannot be read, because that is not "no link", and while the last link's own row could not be
+ *  written: what stands there then is an older one. */
+internal fun WhoopClientAssembly.selectedStrapLastLink(address: String?): com.noop.ble.ledger.LinkLedgerRecord? {
+    val key = address?.takeIf { it.isNotBlank() }?.let { com.noop.ble.ledger.LinkDeviceKey.of(it) } ?: return null
     awaitDiagnosticWrites()
-    diagnostics.diagnosticLinkLedger.latestForDevice(key)
-}.getOrNull()
+    check(!diagnostics.diagnosticWritesWaiting) { "The last link is not written yet" }
+    return diagnostics.diagnosticLinkLedger.latestForDevice(key)
+}
 
 /**
  * The redacted link-ledger JSON for sharing: every persisted link, with the live link's row as it
@@ -313,19 +346,22 @@ internal fun WhoopClientAssembly.exportLinkLedgerJson(): String {
 /**
  * The link identity to show: the live link's own row while one is up, else the newest persisted one.
  * Reads SQLite and waits for queued writes, so call it off the main thread. Null when no link has
- * ever been recorded.
+ * ever been recorded. Throws when the ledger cannot be read, or when the last link's row could not be
+ * written yet: then the newest row in it is an older link.
  */
-internal fun WhoopClientAssembly.linkIdentitySnapshot(): WhoopBleClient.LinkIdentitySnapshot? = runCatching {
+internal fun WhoopClientAssembly.linkIdentitySnapshot(): WhoopBleClient.LinkIdentitySnapshot? {
     awaitDiagnosticWrites()   // a link that has just ended is read after its closing row is written
+    val live = diagnostics.activeLinkSession?.snapshot()
+    check(live != null || !diagnostics.diagnosticWritesWaiting) { "The last link is not written yet" }
     val recent = diagnostics.diagnosticLinkLedger.recent(IDENTITY_CHANGE_LOOKBACK)
-    val row = diagnostics.activeLinkSession?.snapshot() ?: recent.firstOrNull() ?: return@runCatching null
+    val row = live ?: recent.firstOrNull() ?: return null
     val fw = row.firmwareVersion
-    WhoopBleClient.LinkIdentitySnapshot(
+    return WhoopBleClient.LinkIdentitySnapshot(
         row = row,
         capability = if (fw.isNullOrBlank()) null else diagnostics.firmwareCapabilityStore.find(row.deviceKey, row.fwSource, fw),
         firmwareChange = recent.firstOrNull { it.deviceKey == row.deviceKey && it.firmwareChangedFrom != null },
     )
-}.getOrNull()
+}
 
 /** Battery mode derivation needs the current snapshot, not a stale, still-open process-death row. */
 internal fun WhoopClientAssembly.recentLinkLedgerRecords(limit: Int = 500): List<com.noop.ble.ledger.LinkLedgerRecord> = runCatching {

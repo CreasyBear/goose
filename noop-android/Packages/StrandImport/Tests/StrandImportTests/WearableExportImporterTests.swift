@@ -1,5 +1,6 @@
 import XCTest
 import Foundation
+import ZIPFoundation
 @testable import StrandImport
 
 /// Pins the offline file-import of a user's OWN Oura / Fitbit / Garmin data export onto NOOP's daily
@@ -52,7 +53,7 @@ final class WearableExportImporterTests: XCTestCase {
         XCTAssertEqual(s.totalSleepMin!, 420, accuracy: 1e-6)   // 25200s → 420 min
         XCTAssertEqual(s.deepMin!, 90, accuracy: 1e-6)
         XCTAssertEqual(s.remMin!, 100, accuracy: 1e-6)
-        XCTAssertEqual(s.efficiencyPct!, 92, accuracy: 1e-6)
+        XCTAssertEqual(s.efficiencyPct!, 0.92, accuracy: 1e-6)
         XCTAssertEqual(s.avgHrvMs!, 65, accuracy: 1e-6)
         XCTAssertEqual(s.lowestHr, 48)
         XCTAssertEqual(s.respRateBpm!, 14.2, accuracy: 1e-6)
@@ -139,7 +140,7 @@ final class WearableExportImporterTests: XCTestCase {
         XCTAssertEqual(d1.totalSleepMin!, 420, accuracy: 1e-6)   // 25200s → 420 min
         XCTAssertEqual(d1.deepMin!, 90, accuracy: 1e-6)
         XCTAssertEqual(d1.remMin!, 100, accuracy: 1e-6)
-        XCTAssertEqual(d1.efficiencyPct!, 92, accuracy: 1e-6)
+        XCTAssertEqual(d1.efficiencyPct!, 0.92, accuracy: 1e-6)
         XCTAssertEqual(d1.restingHr, 49)
         XCTAssertEqual(d1.avgHrvMs!, 65, accuracy: 1e-6)
         XCTAssertEqual(d1.skinTempDevC!, -0.2, accuracy: 1e-6)
@@ -248,7 +249,7 @@ final class WearableExportImporterTests: XCTestCase {
         XCTAssertEqual(s.totalSleepMin!, 420, accuracy: 1e-6)   // 25200s → 420 min
         XCTAssertEqual(s.deepMin!, 90, accuracy: 1e-6)
         XCTAssertEqual(s.remMin!, 100, accuracy: 1e-6)
-        XCTAssertEqual(s.efficiencyPct!, 92, accuracy: 1e-6)
+        XCTAssertEqual(s.efficiencyPct!, 0.92, accuracy: 1e-6)
         XCTAssertEqual(s.avgHrvMs!, 65, accuracy: 1e-6)
         XCTAssertEqual(s.lowestHr, 48)
         XCTAssertEqual(s.respRateBpm!, 14.2, accuracy: 1e-6)    // average_breath
@@ -334,6 +335,19 @@ final class WearableExportImporterTests: XCTestCase {
 
     // MARK: - Fitbit
 
+    func testFitbitMissingRestingRateSentinelAndMalformedMeasurements() {
+        for (value, skipped) in [("0", 0), ("{\"value\":0}", 0), ("{\"value\":\"NaN\"}", 1), ("{}", 1), ("-1", 1)] {
+            let count = ImportCount()
+            let rows = FitbitExportParser.parse([
+                "resting_heart_rate.json": bytes("""
+                    [{"dateTime":"2026-06-01T00:00:00.000","value":\(value)}]
+                    """)
+            ], count)
+            XCTAssertTrue(rows.days.isEmpty)
+            XCTAssertEqual(count.records, skipped, value)
+        }
+    }
+
     func testFitbitSleepRestingHrSteps() {
         let sleep = """
         [ { "dateOfSleep": "2026-06-01", "startTime": "2026-05-31T23:00:00.000",
@@ -364,7 +378,7 @@ final class WearableExportImporterTests: XCTestCase {
         XCTAssertEqual(s.totalSleepMin!, 400, accuracy: 1e-6)
         XCTAssertEqual(s.deepMin!, 80, accuracy: 1e-6)
         XCTAssertEqual(s.remMin!, 100, accuracy: 1e-6)
-        XCTAssertEqual(s.efficiencyPct!, 94, accuracy: 1e-6)
+        XCTAssertEqual(s.efficiencyPct!, 0.94, accuracy: 1e-6)
 
         XCTAssertEqual(r.days.count, 1)
         let d = r.days[0]
@@ -439,6 +453,91 @@ final class WearableExportImporterTests: XCTestCase {
         }
     }
 
+    // MARK: - What an import leaves out
+
+    func testFitbitCountsWhatItCannotKeepAndKeepsASleepOverTheHourThatComesTwice() {
+        let r = WearableExportImporter.parse(brand: .fitbit, files: [
+            "sleep-2024-11-03.json": bytes("""
+                [{"dateOfSleep": "2024-11-03", "startTime": "2024-11-03T14:00:00.000", "endTime": "2024-11-03T14:30:00.000", "timeInBed": 30,
+                  "minutesAsleep": 25},
+                 {"dateOfSleep": "2024-11-03", "startTime": "2024-11-03T01:50:00.000", "endTime": "2024-11-03T01:10:00.000", "timeInBed": 20,
+                  "minutesAsleep": 18, "isMainSleep": true},
+                 {"dateOfSleep": "2024-11-04", "startTime": "not a time"}]
+                """),
+            "steps-2024-11-03.json": bytes(#"[{"dateTime": "11/03/24 08:0"#),
+            "sleep_score.csv": bytes("overall_score\n80\n"),
+        ])
+        XCTAssertEqual(r.sleeps.count, 2)
+        XCTAssertTrue(r.sleeps.contains { $0.end.timeIntervalSince($0.start) == 1_200 })
+        XCTAssertEqual(r.days.map(\.totalSleepMin), [18], "the night of the day, and not the nap that comes first in the file")
+        XCTAssertEqual(r.summary.leftOut, "1 file and 1 record could not be read, so they are not in it")
+    }
+
+    func testGarminReadsEveryListOfAFileAndATimeWithAFraction() {
+        func night(_ day: Int) -> String {
+            """
+            {"calendarDate": "2023-01-0\(day)", "sleepStartTimestampGMT": "2023-01-0\(day - 1)T22:10:00.0",
+             "sleepEndTimestampGMT": "2023-01-0\(day)T06:10:00.0", "deepSleepSeconds": 3600}
+            """
+        }
+        let r = WearableExportImporter.parse(brand: .garmin, files: ["2023_sleepdata.json": bytes("""
+            {"first": [\(night(5))], "second": [\(night(6)), {"calendarDate": "2023-01-07"},
+             {"calendarDate": "2023-01-08", "deepSleepSeconds": 3600}, null], "devices": [1, 2],
+             "summaries": [{"calendarDate": "2023-01-06", "totalSteps": 9000}]}
+            """)])
+        XCTAssertEqual(r.days.map(\.day), ["2023-01-05", "2023-01-06"])
+        XCTAssertEqual(r.days.last?.steps, 9_000, "a list of days beside the nights is read too")
+        XCTAssertEqual(r.summary.leftOutRecords, 2, "a day without a sleep is nothing that was lost, and a null takes no night with it")
+    }
+
+    func testOuraCountsANightWithoutItsEndAndKeepsOneWithoutItsDay() {
+        let r = WearableExportImporter.parse(brand: .oura, files: [
+            "oura.json": bytes("""
+                {"sleep": [{"day": "2026-06-01", "bedtime_start": "2026-05-31T23:00:00+00:00", "total_sleep_duration": 25200},
+                           {"day": "2026-06-01", "type": "deleted"}],
+                 "daily_activity": {"data": [{"steps": 9000}, null, {"day": "2026-06-01", "steps": 8000}]}}
+                """),
+            "sleep.csv": bytes("""
+                day;bedtime_start;bedtime_end;total_sleep_duration
+                ;2026-06-01T23:00:00+00:00;2026-06-02T07:00:00+00:00;25200
+                """),
+        ])
+        XCTAssertEqual(r.days.map(\.day), ["2026-06-01", "2026-06-02"])
+        XCTAssertEqual(r.sleeps.count, 1)
+        XCTAssertEqual(r.summary.leftOut, "3 records could not be read, so they are not in it")
+    }
+
+    func testAnEmptyOrDamagedFileOfAnExportIsCounted() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("noop-import-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let night = bytes(#"[{"dateOfSleep": "2024-11-05", "startTime": "2024-11-04T23:00:00.000", "endTime": "2024-11-05T06:00:00.000"}]"#)
+        try night.write(to: folder.appendingPathComponent("sleep-2024-11-05.json"))
+        try Data().write(to: folder.appendingPathComponent("sleep-2024-11-06.json"))
+        try Data().write(to: folder.appendingPathComponent("friends.json"))
+        let count = ImportCount()
+        XCTAssertEqual(try WearableExportImporter().collectFiles(from: folder, count).count, 1)
+        XCTAssertEqual(count.files, 1, "a file of another kind is nothing that was lost")
+
+        // One byte of a stored file is changed, so its checksum is another one.
+        let zip = folder.appendingPathComponent("export.zip")
+        try {
+            let archive = try Archive(url: zip, accessMode: .create)
+            for name in ["sleep-2024-11-05.json", "sleep-2024-11-07.json"] {
+                try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(night.count), compressionMethod: .none) { at, size in
+                    night.subdata(in: Int(at)..<Int(at) + size)
+                }
+            }
+        }()
+        var stored = try Data(contentsOf: zip)
+        let last = try XCTUnwrap(stored.range(of: night, options: .backwards))
+        stored[last.lowerBound + 20] ^= 1
+        try stored.write(to: zip)
+        let unpacked = ImportCount()
+        XCTAssertEqual(try WearableExportImporter().collectFiles(from: zip, unpacked).keys.sorted(), ["sleep-2024-11-05.json"])
+        XCTAssertEqual(unpacked.files, 1)
+    }
+
     func testHugeOutOfRangeNumberDoesNotTrap() {
         // A finite-but-out-of-Int-range number (1e19 > 9e18) must be dropped by the safeInt guard, never
         // trap the Int(Double) conversion. The valid sibling field still imports.
@@ -450,5 +549,21 @@ final class WearableExportImporterTests: XCTestCase {
         XCTAssertNotNil(d)
         XCTAssertNil(d?.steps)                                   // 1e19 out of Int range → dropped
         XCTAssertEqual(d?.activeKcal, 500)                       // the valid field still imports
+    }
+
+    func testEfficiencyNormalizesFractionalPercentAndClampsToOne() {
+        let json = """
+        {
+          "sleep": [
+            { "day": "2026-06-10", "bedtime_start": "2026-06-09T23:00:00+00:00",
+              "bedtime_end": "2026-06-10T07:00:00+00:00", "total_sleep_duration": 25200, "efficiency": 0.88 },
+            { "day": "2026-06-11", "bedtime_start": "2026-06-10T23:00:00+00:00",
+              "bedtime_end": "2026-06-11T07:00:00+00:00", "total_sleep_duration": 25200, "efficiency": 110 }
+          ]
+        }
+        """
+        let r = WearableExportImporter.parse(brand: .oura, files: ["oura.json": bytes(json)])
+        XCTAssertEqual(r.sleeps[0].efficiencyPct!, 0.88, accuracy: 1e-6)
+        XCTAssertEqual(r.sleeps[1].efficiencyPct!, 1.0, accuracy: 1e-6)
     }
 }

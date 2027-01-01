@@ -45,37 +45,37 @@ import Foundation
 //
 // Kotlin twin: `com.noop.analytics.HrvArtefacts`.
 
-public enum HRVArtefacts {
+package enum HRVArtefacts {
 
     // MARK: - Constants (pinned identically in Swift & Kotlin)
 
     /// Gross physical pre-screen lower bound (ms) before L-T threshold estimation.
-    public static let grossMinMs: Double = 150.0
+    static let grossMinMs: Double = 150.0
     /// Gross physical pre-screen upper bound (ms) before L-T threshold estimation.
-    public static let grossMaxMs: Double = 4000.0
+    static let grossMaxMs: Double = 4000.0
     /// Final physiological NN lower bound (ms).
-    public static let nnMinMs: Double = 300.0
+    static let nnMinMs: Double = 300.0
     /// Final physiological NN upper bound (ms).
-    public static let nnMaxMs: Double = 2000.0
+    static let nnMaxMs: Double = 2000.0
     /// Minimum contiguous run length required for L-T classification.
-    public static let minRunLength: Int = 5
+    static let minRunLength: Int = 5
     /// Half-width of the 11-beat centered local-median window (i-5 ... i+5).
-    public static let medianRadius: Int = 5
+    static let medianRadius: Int = 5
     /// Half-width of the 91-beat centered quartile-deviation neighborhood (i-45 ... i+45).
-    public static let thresholdRadius: Int = 45
+    static let thresholdRadius: Int = 45
     /// Adaptive threshold multiplier (Lipponen & Tarvainen 2019, alpha = 5.2).
-    public static let alpha: Double = 5.2
+    static let alpha: Double = 5.2
     /// Ectopic subspace slope constant c1 (Lipponen & Tarvainen 2019).
-    public static let c1: Double = 0.13
+    static let c1: Double = 0.13
     /// Ectopic subspace intercept constant c2 (Lipponen & Tarvainen 2019).
-    public static let c2: Double = 0.17
+    static let c2: Double = 0.17
     /// Median-deviation z-score threshold for long/short beats.
-    public static let zThreshold: Double = 3.0
+    static let zThreshold: Double = 3.0
 
     // MARK: - Types
 
     /// Per-beat classification label. Raw values are part of the dual-side parity contract.
-    public enum BeatClass: Int, Codable, Equatable, Sendable {
+    package enum BeatClass: Int, Codable, Equatable, Sendable {
         case normal = 0
         case ectopic = 1
         case missed = 2
@@ -87,19 +87,19 @@ public enum HRVArtefacts {
     }
 
     /// Exact accounting of artefact classes and distinct affected originals.
-    public struct Counts: Codable, Equatable, Sendable {
-        public let nInput: Int
-        public let nObservedNormal: Int
-        public let nReconstructed: Int
-        public let nEctopic: Int
-        public let nMissed: Int
-        public let nExtra: Int
-        public let nLongShort: Int
-        public let nRangeRejected: Int
+    package struct Counts: Codable, Equatable, Sendable {
+        package let nInput: Int
+        package let nObservedNormal: Int
+        package let nReconstructed: Int
+        package let nEctopic: Int
+        package let nMissed: Int
+        package let nExtra: Int
+        package let nLongShort: Int
+        package let nRangeRejected: Int
         /// Distinct original indices in `0..<nInput` that were dropped or touched by a repair.
-        public let affectedOriginalCount: Int
+        package let affectedOriginalCount: Int
 
-        public init(
+        package init(
             nInput: Int,
             nObservedNormal: Int,
             nReconstructed: Int,
@@ -124,27 +124,27 @@ public enum HRVArtefacts {
 
     /// Output of `correct(_:classes:)` / `clean(_:)`: reuses `HRVAnalyzer.CleanSeries` so
     /// `rmssdGapAware`, `pnn50GapAware`, and `sdnnRaw` consume it directly.
-    public struct CleanResult: Equatable, Sendable {
-        public let series: HRVAnalyzer.CleanSeries
+    package struct CleanResult: Equatable, Sendable {
+        package let series: HRVAnalyzer.CleanSeries
         /// Parallel to `series.nn`: true for untouched observed normal beats, false for synthetic
         /// beats emitted by missed/extra/midpoint repair.
-        public let isObserved: [Bool]
+        package let isObserved: [Bool]
         /// Per-input-index classification labels.
-        public let classes: [BeatClass]
+        package let classes: [BeatClass]
         /// Per-input-index indicator of whether the original beat was dropped or touched by repair.
-        public let affectedOriginals: [Bool]
-        public let counts: Counts
+        package let affectedOriginals: [Bool]
+        package let counts: Counts
     }
 
     /// Computed feature vectors for a single gross-valid contiguous run.
-    public struct Features: Equatable, Sendable {
-        public let d: [Double]
-        public let m: [Double]
-        public let e: [Double]
-        public let th1: [Double]
-        public let th2: [Double]
-        public let D: [Double]
-        public let Z: [Double]
+    struct Features: Equatable, Sendable {
+        let d: [Double]
+        let m: [Double]
+        let e: [Double]
+        let th1: [Double]
+        let th2: [Double]
+        let D: [Double]
+        let Z: [Double]
     }
 
     // MARK: - Exact Deterministic Quantile & Median Kernels
@@ -152,7 +152,7 @@ public enum HRVArtefacts {
     /// Exact sorted linear-interpolation quantile:
     /// `h = Double(len - 1) * p`, `q = v[floor(h)] + (h - floor(h)) * (v[ceil(h)] - v[floor(h)])`.
     /// Assumes `values` is non-empty and finite.
-    public static func linearQuantile(_ values: [Double], p: Double) -> Double {
+    static func linearQuantile(_ values: [Double], p: Double) -> Double {
         precondition(!values.isEmpty, "linearQuantile requires non-empty input")
         let sorted = values.sorted()
         return linearQuantileSorted(sorted, p: p)
@@ -169,7 +169,7 @@ public enum HRVArtefacts {
     }
 
     /// Exact arithmetic-midpoint median over a non-empty array of finite values.
-    public static func exactMedian(_ values: [Double]) -> Double {
+    static func exactMedian(_ values: [Double]) -> Double {
         precondition(!values.isEmpty, "exactMedian requires non-empty input")
         let sorted = values.sorted()
         let n = sorted.count
@@ -182,13 +182,13 @@ public enum HRVArtefacts {
 
     /// True iff `x` passes the gross physical pre-screen `[150, 4000] ms` and is finite.
     @inline(__always)
-    public static func isGrossValid(_ x: Double) -> Bool {
+    static func isGrossValid(_ x: Double) -> Bool {
         x.isFinite && x >= grossMinMs && x <= grossMaxMs
     }
 
     /// True iff `x` passes the final physiological NN gate `[300, 2000] ms` and is finite.
     @inline(__always)
-    public static func isFinalNNValid(_ x: Double) -> Bool {
+    static func isFinalNNValid(_ x: Double) -> Bool {
         x.isFinite && x >= nnMinMs && x <= nnMaxMs
     }
 
@@ -196,7 +196,7 @@ public enum HRVArtefacts {
 
     /// Compute L-T features (`d`, `m`, `e`, `th1`, `th2`, `D`, `Z`) over a single contiguous
     /// gross-valid run `x[0..n-1]`.
-    public static func computeFeatures(_ x: [Double]) -> Features {
+    static func computeFeatures(_ x: [Double]) -> Features {
         let n = x.count
         if n == 0 {
             return Features(d: [], m: [], e: [], th1: [], th2: [], D: [], Z: [])
@@ -276,7 +276,7 @@ public enum HRVArtefacts {
     /// Classify an RR series (ms). Gross physical outliers (`!isFinite || < 150 || > 4000`) are
     /// marked `.rangeRejected` and break the series into independent contiguous sub-runs before
     /// threshold estimation.
-    public static func classify(_ rr: [Double]) -> [BeatClass] {
+    static func classify(_ rr: [Double]) -> [BeatClass] {
         let n = rr.count
         guard n > 0 else { return [] }
         var out = Array(repeating: BeatClass.normal, count: n)
@@ -303,7 +303,7 @@ public enum HRVArtefacts {
     /// Classify a single gross-valid contiguous run `x[0..n-1]`.
     /// Runs with `n < 5` skip L-T classification (all `.normal`); edge indices `0, 1, n-2, n-1`
     /// are never classified.
-    public static func classifyContiguousRun(_ x: [Double]) -> [BeatClass] {
+    static func classifyContiguousRun(_ x: [Double]) -> [BeatClass] {
         let n = x.count
         var classes = Array(repeating: BeatClass.normal, count: n)
         guard n >= minRunLength else { return classes }
@@ -405,7 +405,7 @@ public enum HRVArtefacts {
     }
 
     /// Classify and apply immutable-footprint gap-aware correction to `rr` (ms).
-    public static func clean(_ rr: [Double], dropOnly: Bool = false) -> CleanResult {
+    package static func clean(_ rr: [Double], dropOnly: Bool = false) -> CleanResult {
         let classes = classify(rr)
         return correct(rr, classes: classes, dropOnly: dropOnly)
     }
@@ -413,7 +413,7 @@ public enum HRVArtefacts {
     /// Apply immutable-footprint gap-aware correction to `rr` given precomputed `classes`.
     /// Gross physical outliers (`!isGrossValid`) break the input into sub-runs so no repair or
     /// successive difference crosses a gross reject.
-    public static func correct(
+    package static func correct(
         _ rr: [Double],
         classes inputClasses: [BeatClass],
         dropOnly: Bool = false
@@ -637,7 +637,7 @@ public enum HRVArtefacts {
     /// Lag-1 Pearson autocorrelation of successive legal differences `delta[k] = nn[k] - nn[k-1]`
     /// within contiguous runs only (both `contiguous[k]` and `contiguous[k+1]` must be true).
     /// Returns nil if fewer than 2 adjacent difference pairs exist or variance is zero.
-    public static func lag1DiffAutocorrelation(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
+    package static func lag1DiffAutocorrelation(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
         precondition(nn.count == contiguous.count, "nn and contiguous must have the same length")
         guard nn.count >= 3 else { return nil }
         var xs: [Double] = []
@@ -652,7 +652,7 @@ public enum HRVArtefacts {
     }
 
     /// Paired Pearson correlation across arbitrary collections of (dx, dy) pairs.
-    public static func pearson(_ xs: [Double], _ ys: [Double]) -> Double? {
+    static func pearson(_ xs: [Double], _ ys: [Double]) -> Double? {
         guard xs.count == ys.count, xs.count >= 2 else { return nil }
         let n = Double(xs.count)
         let meanX = xs.reduce(0.0, +) / n

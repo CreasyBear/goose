@@ -59,6 +59,9 @@ object MgCommandGate {
         OPCODE_TOGGLE_LABRADOR_FILTERED,
     )
 
+    /** The strap's alarm: set or cleared only for a tap, so never as a standard command. */
+    private val ALARM_WRITE_OPCODES: Set<Int> = setOf(OPCODE_SET_ALARM_TIME, OPCODE_DISABLE_ALARM)
+
     /** Opcodes that mutate persistent strap state. */
     val PERSISTENT_WRITE_OPCODES: Set<Int> = setOf(
         OPCODE_SET_ADVERTISING_NAME_4,
@@ -71,7 +74,7 @@ object MgCommandGate {
     enum class Intent {
         /** Standard read-only or session-scoped non-destructive command (e.g. GET_CLOCK, TOGGLE_REALTIME_HR). */
         READ_OR_SESSION_STANDARD,
-        /** Non-persistent active control (ECG start, IMU start, firmware alarm arm). */
+        /** Non-persistent active control (ECG start, IMU start, firmware alarm arm and clear). */
         NORMAL_CONTROL,
         /** Persistent strap configuration write (`119`, `120`, `123`, `140`, `77`). Default-OFF. */
         PERSISTENT_CONFIG_WRITE,
@@ -132,14 +135,6 @@ object MgCommandGate {
         val allowed: Boolean get() = this is Allowed
     }
 
-    /**
-     * #205 consent for the 5/MG strap alarm write (66): the owner's one-time confirmation from the sleep planner, never
-     * the engineering Protocol Probes switch. Clearing (69) and reading back (67) need none: they cannot leave the
-     * strap armed, so they ride the standard intent.
-     */
-    fun strapAlarmConsent(context: android.content.Context): Boolean =
-        com.noop.prefs.NoopPrefs.mgStrapAlarmConfirmed(context)
-
     fun isForbiddenOpcode(opcode: Int): Boolean =
         CommandSendPolicy.isForbidden(opcode) || opcode in EXTRA_FORBIDDEN_OPCODES
 
@@ -186,7 +181,9 @@ object MgCommandGate {
         // 6. Intent-specific policy checks.
         return when (request.intent) {
             Intent.READ_OR_SESSION_STANDARD -> {
-                if (request.opcode in PERSISTENT_WRITE_OPCODES || request.opcode in MG_ONLY_OPCODES) {
+                if (request.opcode in PERSISTENT_WRITE_OPCODES || request.opcode in MG_ONLY_OPCODES ||
+                    request.opcode in ALARM_WRITE_OPCODES
+                ) {
                     Decision.Denied("standard-intent-cannot-carry-control-or-persistent:${request.opcode}")
                 } else {
                     Decision.Allowed

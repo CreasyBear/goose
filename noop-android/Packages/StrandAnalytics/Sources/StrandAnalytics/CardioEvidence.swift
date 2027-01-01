@@ -25,17 +25,17 @@ import Foundation
 //   3. otherwise no evidence, and the verdict only describes the load.
 
 /// The VO₂max number every surface shows, and the Apple reading kept beside it.
-public struct VO2maxDisplay: Equatable, Sendable {
+struct VO2maxDisplay: Equatable, Sendable {
     /// The headline value: the latest NOOP estimate, or the latest Apple reading when there is none.
-    public let primary: VO2maxReading?
+    let primary: VO2maxReading?
     /// The headline source's line over the last eight weeks, one estimator segment only — for a chart,
     /// never for a verdict.
-    public let line: VO2maxResponse
+    let line: VO2maxResponse
     /// The latest Apple Watch reading, shown with its date beside a NOOP headline. Nil when the headline
     /// is itself Apple's, or Apple has none.
-    public let appleLatest: VO2maxReading?
+    let appleLatest: VO2maxReading?
 
-    public init(primary: VO2maxReading?, line: VO2maxResponse, appleLatest: VO2maxReading?) {
+    init(primary: VO2maxReading?, line: VO2maxResponse, appleLatest: VO2maxReading?) {
         self.primary = primary
         self.line = line
         self.appleLatest = appleLatest
@@ -43,18 +43,18 @@ public struct VO2maxDisplay: Equatable, Sendable {
 }
 
 /// Heart-rate efficiency in one sport over the evidence window.
-public struct HeartRateEfficiencyReading: Equatable, Sendable {
+struct HeartRateEfficiencyReading: Equatable, Sendable {
     /// The stored sport label the line was drawn through; sessions of other labels are not mixed in.
-    public let sport: String
+    let sport: String
     /// `.improving` when fewer beats cover a kilometre.
-    public let direction: FitnessDirection
-    public let sessions: Int
+    let direction: FitnessDirection
+    let sessions: Int
     /// The change the line implies across its span, as a percentage of the typical value. Negative is
     /// fewer beats per kilometre. Nil without a line.
-    public let changePercent: Double?
-    public let spanDays: Int
+    let changePercent: Double?
+    let spanDays: Int
 
-    public init(sport: String, direction: FitnessDirection, sessions: Int, changePercent: Double?, spanDays: Int) {
+    init(sport: String, direction: FitnessDirection, sessions: Int, changePercent: Double?, spanDays: Int) {
         self.sport = sport
         self.direction = direction
         self.sessions = sessions
@@ -64,22 +64,22 @@ public struct HeartRateEfficiencyReading: Equatable, Sendable {
 }
 
 /// Where the cardio lane's performance evidence came from.
-public enum CardioEvidenceSource: String, Equatable, Sendable, Codable {
+enum CardioEvidenceSource: String, Equatable, Sendable, Codable {
     case appleVO2max
     case heartRateEfficiency
     case none
 }
 
 /// The cardio lane's performance evidence and what it rests on.
-public struct CardioEvidenceReading: Equatable, Sendable {
-    public let evidence: LaneEvidence
-    public let source: CardioEvidenceSource
+struct CardioEvidenceReading: Equatable, Sendable {
+    let evidence: LaneEvidence
+    let source: CardioEvidenceSource
     /// Apple's line, when fresh Apple readings decided the evidence.
-    public let apple: VO2maxResponse?
+    let apple: VO2maxResponse?
     /// The efficiency line, whenever one could be read — also when fresh Apple readings took precedence.
-    public let efficiency: HeartRateEfficiencyReading?
+    let efficiency: HeartRateEfficiencyReading?
 
-    public init(evidence: LaneEvidence, source: CardioEvidenceSource, apple: VO2maxResponse?,
+    init(evidence: LaneEvidence, source: CardioEvidenceSource, apple: VO2maxResponse?,
                 efficiency: HeartRateEfficiencyReading?) {
         self.evidence = evidence
         self.source = source
@@ -88,7 +88,7 @@ public struct CardioEvidenceReading: Equatable, Sendable {
     }
 
     /// How many readings or sessions the evidence rests on.
-    public var observations: Int {
+    var observations: Int {
         switch source {
         case .appleVO2max: return apple?.readings.count ?? 0
         case .heartRateEfficiency: return efficiency?.sessions ?? 0
@@ -97,18 +97,18 @@ public struct CardioEvidenceReading: Equatable, Sendable {
     }
 }
 
-public enum CardioEvidence {
+enum CardioEvidence {
 
     /// The oldest the latest Apple reading may be for Apple to count as current.
-    public static let appleFreshnessDays = 14
+    static let appleFreshnessDays = 14
     /// The smallest change in beats per kilometre, relative to its typical value, that counts as a
     /// direction. NOOP's own floor.
-    public static let efficiencyMinimumChange = 0.03
+    static let efficiencyMinimumChange = 0.03
 
     // MARK: - Display
 
     /// The headline VO₂max and the Apple reading beside it.
-    public static func display(estimates: [VO2maxReading], apple: [VO2maxReading],
+    static func display(estimates: [VO2maxReading], apple: [VO2maxReading],
                                through day: String) -> VO2maxDisplay {
         let known = estimates.filter { $0.day <= day && $0.value > 0 }
         let appleKnown = apple.filter { $0.day <= day && $0.value > 0 }.sorted { $0.day < $1.day }
@@ -123,7 +123,7 @@ public enum CardioEvidence {
     }
 
     /// Whether Apple's readings are current enough to be the evidence.
-    public static func appleIsFresh(_ apple: [VO2maxReading], through day: String) -> Bool {
+    static func appleIsFresh(_ apple: [VO2maxReading], through day: String) -> Bool {
         let windowStart = WeeklyDigestEngine.addDays(day, -(TrainingStatusModel.vo2maxWindowDays - 1))
         let inWindow = apple.filter { $0.day >= windowStart && $0.day <= day && $0.value > 0 }
         guard inWindow.count >= StrengthProgress.minimumTrendPoints,
@@ -134,7 +134,7 @@ public enum CardioEvidence {
     // MARK: - Evidence
 
     /// The cardio lane's evidence, in order of strength: fresh Apple VO₂max, heart-rate efficiency, none.
-    public static func reading(apple: [VO2maxReading], sessions: [CardioSessionMetrics],
+    static func reading(apple: [VO2maxReading], sessions: [CardioSessionMetrics],
                                through day: String) -> CardioEvidenceReading {
         let efficiency = heartRateEfficiency(sessions, through: day)
         if appleIsFresh(apple, through: day) {
@@ -157,7 +157,7 @@ public enum CardioEvidence {
     /// (ties go to the alphabetically first label, so the choice never depends on read order). Only that
     /// exact label is read: "Running" and "Treadmill run" are both on foot and do not cost the same beats.
     /// Nil when no endurance session in the window carries the figure.
-    public static func heartRateEfficiency(_ sessions: [CardioSessionMetrics],
+    static func heartRateEfficiency(_ sessions: [CardioSessionMetrics],
                                            through day: String) -> HeartRateEfficiencyReading? {
         let windowStart = WeeklyDigestEngine.addDays(day, -(TrainingStatusModel.vo2maxWindowDays - 1))
         let endurance: Set<CardioModality> = [.foot, .cycling, .swimming, .rowing]

@@ -1,0 +1,7 @@
+{
+  "seed.sql": "e7c2e298e1fc1efd69e8b284d69fb1f92a61012b054f55393a59739b95bde336",
+  "scenario.json": "f3ef7136065fc3645f7d12595f7c3f51c58b37fc63b26cd0cedd3698a3b3f85d",
+  "expected.json": "95fcee9c4aa84b4236ea9a1933d20c4b8cf652181a443c947239fb39250e560e",
+  "WhoopStore/Database.swift": "43d5ecc5a0cfc5c955d71b52bff89080ab06d752c62854c389aba7fa114234a4",
+  "GooseBiohack/BiohackSchema.swift": "6760bcef564db7676d9d8fca4c6a24bad6c9ccf9f9f872b59116d1566780f912"
+}

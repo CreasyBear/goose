@@ -43,6 +43,13 @@ class PuffinExperiment(
      *  a persistent feature flag to the strap (the `enable_r22_*` SET_CONFIG sequence). Kept distinct
      *  from [isEnabled] because it changes strap state; reversible, default false. Mirrors the macOS
      *  `PuffinExperiment.deepDataKey`. Driven only from `WhoopBleClient.enableWhoop5DeepData()`. (#174) */
+    /** Calls [action] after each change of a switch here, from whichever page, until the handle is closed. */
+    internal fun onChange(action: () -> Unit): AutoCloseable {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> action() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return AutoCloseable { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     var isDeepDataEnabled: Boolean
         get() = prefs.getBoolean(KEY_DEEP_DATA, false)
         set(v) {
@@ -97,33 +104,17 @@ class PuffinExperiment(
         get() = prefs.getBoolean(KEY_ECG, false)
         set(v) = prefs.edit().putBoolean(KEY_ECG, v).apply()
 
-    /** Phase-engine compatibility for legacy Kotlin call sites. Shared-core detection uses
-     *  [sleepStagerMethod], including the V3 conservative onset policy. */
-    var experimentalSleepV2: Boolean
-        get() = sleepStagerMethod != "v1"
-        set(v) { sleepStagerMethod = if (v) "v2" else "v1" }
+    /** The Boolean argument of the core's analysis call. It says nothing any more: [sleepStagerMethod] goes with the call
+     *  in its extras. */
+    val experimentalSleepV2: Boolean get() = true
 
-    /** Complete shared-core pipeline. Explicit new choices override the legacy phase-engine flag. */
+    /** How the core finds and stages a night. */
     var sleepStagerMethod: String
-        get() = prefs.getString(KEY_SLEEP_STAGER_METHOD, null)?.takeIf { it in SLEEP_METHODS }
-            ?: if (prefs.contains(KEY_EXPERIMENTAL_SLEEP_V2) &&
-                   !prefs.getBoolean(KEY_EXPERIMENTAL_SLEEP_V2, true)) "v1" else "v3"
+        get() = storedSleepMethod(prefs.getString(KEY_SLEEP_STAGER_METHOD, null))
         set(v) {
             require(v in SLEEP_METHODS)
             prefs.edit().putString(KEY_SLEEP_STAGER_METHOD, v).apply()
         }
-
-    /** True if the user opted in to "HR-from-PPG sub-lag interpolation" (default false): the v26 optical-PPG
-     *  gap-fill HR estimator ([com.noop.protocol.PpgHr]) refines its integer autocorrelation lag with a
-     *  parabolic (Variant A) interpolation of the ACF peak, removing the ~+-8 bpm lag-quantization near a
-     *  high HR. Pure OPT-IN research variant: default OFF is byte-identical to the integer-lag estimate, and
-     *  it only ever fills seconds the strap never reported an HR for (it NEVER overrides a WHOOP-stored HR).
-     *  The pure [com.noop.protocol.PpgHr] package cannot read prefs, so this flag is read at the app-layer
-     *  call site (the Backfiller / archive replay / capture import) and threaded into the estimator. Mirrors
-     *  the macOS `PuffinExperiment.ppgHrSubLagInterpKey`. */
-    var ppgHrSubLagInterp: Boolean
-        get() = prefs.getBoolean(KEY_PPG_HR_SUBLAG_INTERP, false)
-        set(v) = prefs.edit().putBoolean(KEY_PPG_HR_SUBLAG_INTERP, v).apply()
 
     /** True if the user opted in to the experimental "HRV readiness (Plews/Altini)" tier readout (default
      *  false): a read-only Test Centre readout of the SWC log-HRV tier ([com.noop.analytics.HRVReadiness]).
@@ -285,27 +276,6 @@ class PuffinExperiment(
         set(v) = prefs.edit().putBoolean(KEY_EXPLICIT_BOND, v).apply()
 
     /**
-     * Turn OFF every 5/MG-only experimental probe — exactly the switches in [FIVE_MG_GATED_KEYS], which is
-     * the one list rather than a prose copy of it that drifts (this doc named four while the list already
-     * held six). Called on a strap FAMILY switch (WHOOP 4.0 ↔ 5/MG) so a 5/MG-only option can never linger
-     * enabled and get applied to a strap it doesn't belong to. One atomic edit.
-     *
-     * The line is "does it SEND something to the strap": these arm probes, raw-capture writes, the R22
-     * deep-data write, the broadcast-HR write, the ECG gate, an explicit pairing and the unbonded offload
-     * probe, all of which target hardware that may not support
-     * them. Pure analysis flags are deliberately left alone even when they only do anything on one
-     * family — [ppgHrSubLagInterp] only affects v26 optical records, which a 4.0 never sends, so it is
-     * inert rather than misapplied. [experimentalSleepV2], [hrvReadiness] and [motionAwareWake] are
-     * model-agnostic (the last self-gates on observed sample density, never on family, per #345).
-     */
-    fun resetFiveMGGatedProbes() {
-        val editor = prefs.edit()
-        FIVE_MG_GATED_KEYS.forEach { editor.putBoolean(it, false) }
-        editor.apply()
-        notifyDeepDataOptOut()
-    }
-
-    /**
      * "Clear a stale phone pairing" - may NOOP call removeBond() when the OS holds a pairing the strap
      * no longer honours? Default OFF, like every other switch here that changes hardware or OS state.
      * See [shouldRemoveStaleBond] for the gate and why the threshold is above the guide's.
@@ -365,19 +335,12 @@ class PuffinExperiment(
         /** #1635: send the CLIENT_HELLO even when the suppression latch is set. Default OFF. */
         const val KEY_HELLO_DESPITE_REFUSAL = "noopWhoop5HelloDespiteRefusal"
 
-        /** The 5/MG-only probe keys, in ONE place: [resetFiveMGGatedProbes] clears exactly these, and
-         *  SettingsScreen watches exactly these for external writes. Two lists would drift. */
-        internal val FIVE_MG_GATED_KEYS =
-            listOf(KEY, KEY_CAPTURE, KEY_DEEP_DATA, KEY_BROADCAST_HR, KEY_ECG, KEY_ECG_RAW_DATA, KEY_EXPLICIT_BOND,
-                   KEY_UNBONDED_OFFLOAD, KEY_CLEAR_STALE_BOND)
-
-        /** "Experimental sleep staging (V2)" opt-in (mirrors macOS `PuffinExperiment.experimentalSleepV2Key`). */
-        const val KEY_EXPERIMENTAL_SLEEP_V2 = "noopExperimentalSleepV2"
         const val KEY_SLEEP_STAGER_METHOD = "noopSleepStagerMethod"
-        val SLEEP_METHODS = listOf("v3", "v2", "v1")
+        val SLEEP_METHODS = listOf("v3", "v2")
 
-        /** "HR-from-PPG sub-lag interpolation" opt-in (mirrors macOS `PuffinExperiment.ppgHrSubLagInterpKey`). */
-        const val KEY_PPG_HR_SUBLAG_INTERP = "noopPpgHrSubLagInterp"
+        /** The method for a stored choice, or for one from a backup. A choice that is gone, such as "v1", is v3. Twin of the
+         *  core's `SleepStager.Method.stored`. */
+        fun storedSleepMethod(raw: String?): String = raw?.takeIf { it in SLEEP_METHODS } ?: "v3"
 
         /** "HRV readiness (Plews/Altini)" readout opt-in (mirrors macOS `PuffinExperiment.hrvReadinessKey`). */
         const val KEY_HRV_READINESS = "noopHrvReadiness"
@@ -393,7 +356,7 @@ class PuffinExperiment(
 
         /**
          * Register a weakly-held callback invoked synchronously whenever R22 deep-data opt-in is
-         * disabled (`isDeepDataEnabled = false` or [resetFiveMGGatedProbes]). Callers MUST retain a
+         * disabled (`isDeepDataEnabled = false`). Callers MUST retain a
          * strong reference to [listener] for as long as they wish to be notified.
          */
         internal fun registerDeepDataOptOutListener(listener: () -> Unit) {

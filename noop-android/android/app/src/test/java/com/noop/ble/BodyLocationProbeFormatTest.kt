@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * #690: byte-parity twin of the Swift `BodyLocationProbeTests` — same synthetic fixtures, same expectations
- * — for `WhoopBleClient.formatBodyLocationProbe`. Fixtures are SYNTHETIC (the 4-byte layout is RE'd, not yet
+ * — for `formatBodyLocationProbe`. Fixtures are SYNTHETIC (the 4-byte layout is RE'd, not yet
  * hardware-captured); they pin the decode/format contract until a strap answers 0x54.
  */
 class BodyLocationProbeFormatTest {
@@ -20,7 +20,7 @@ class BodyLocationProbeFormatTest {
     private val wristFrame = "aa09000024005401015a00deadbeef"
 
     @Test fun whoop4AcceptedDecodesTheFourFields() {
-        val (text, payHex) = WhoopBleClient.formatBodyLocationProbe(hexToBytes(wristFrame), 6, false, null)
+        val (text, payHex) = formatBodyLocationProbe(hexToBytes(wristFrame), 6, false, null)
         assertTrue(text.contains("WHOOP 4.0"))
         assertTrue(text.contains("opcode 84 ACCEPTED — 4-byte payload"))
         assertTrue(text.contains(wristFrame))
@@ -34,7 +34,7 @@ class BodyLocationProbeFormatTest {
     }
 
     @Test fun unknownLocationIsPreservedAsRaw() {
-        val (text, _) = WhoopBleClient.formatBodyLocationProbe(hexToBytes("aa09000024005401060000deadbeef"), 6, false, null)
+        val (text, _) = formatBodyLocationProbe(hexToBytes("aa09000024005401060000deadbeef"), 6, false, null)
         assertTrue(text.contains("location:   6  (raw6)"))
     }
 
@@ -43,24 +43,24 @@ class BodyLocationProbeFormatTest {
             128 to "NOT_CONCLUSIVE", 160 to "UNKNOWN_GARMENT")
         for ((raw, label) in cases) {
             val frame = "aa090000240054" + "01" + "%02x".format(raw) + "0000" + "deadbeef"
-            val (text, _) = WhoopBleClient.formatBodyLocationProbe(hexToBytes(frame), 6, false, null)
+            val (text, _) = formatBodyLocationProbe(hexToBytes(frame), 6, false, null)
             assertTrue("location $raw should read $label", text.contains("($label)"))
         }
     }
 
     @Test fun diffFlagsTheChangedLocationByte() {
         val first = hexToBytes(wristFrame)
-        val (_, prev) = WhoopBleClient.formatBodyLocationProbe(first, 6, false, null)
+        val (_, prev) = formatBodyLocationProbe(first, 6, false, null)
         val second = first.copyOf()
         second[8] = 0x03            // location WRIST(01) -> CALF(03)
-        val (text, _) = WhoopBleClient.formatBodyLocationProbe(second, 6, false, prev)
+        val (text, _) = formatBodyLocationProbe(second, 6, false, prev)
         assertTrue(text.contains("Δ vs previous capture:"))
         assertTrue(text.contains("@01:01→03"))
         assertTrue(text.contains("location:   3  (CALF)"))
     }
 
     @Test fun bareStubIsCalledOut() {
-        val (text, payHex) = WhoopBleClient.formatBodyLocationProbe(hexToBytes("aa0700fa24005446758858"), 6, false, null)
+        val (text, payHex) = formatBodyLocationProbe(hexToBytes("aa0700fa24005446758858"), 6, false, null)
         assertTrue(text.contains("bare stub"))
         // Twin of the Swift assertion: a bare stub is one reply, not a firmware capability.
         assertTrue(text.contains("ambiguous"))
@@ -72,7 +72,7 @@ class BodyLocationProbeFormatTest {
     /** Golden FULL-output lock: the exact byte-for-byte report, identical to the Swift
      *  `BodyLocationProbeTests.testFullOutput_goldenParityLock`, so the two twins can't drift. */
     @Test fun fullOutputGoldenParityLock() {
-        val (text, _) = WhoopBleClient.formatBodyLocationProbe(hexToBytes(wristFrame), 6, false, null)
+        val (text, _) = formatBodyLocationProbe(hexToBytes(wristFrame), 6, false, null)
         val golden = listOf(
             "#690 BODY-LOCATION PROBE — WHOOP 4.0",
             "Verdict: opcode 84 ACCEPTED — 4-byte payload",
@@ -95,14 +95,14 @@ class BodyLocationProbeFormatTest {
     }
 
     @Test fun whoop5SuccessDoesNotMisdecodeTheResultCodeAsAField() {
-        val (text, _) = WhoopBleClient.formatBodyLocationProbe(hexToBytes("aa000c000000000000005400010102030405060708090a46758858"), 10, true, null)
+        val (text, _) = formatBodyLocationProbe(hexToBytes("aa000c000000000000005400010102030405060708090a46758858"), 10, true, null)
         assertTrue(text.contains("Result code @12: SUCCESS(1)"))
         assertTrue("must never present the result code as a location", !text.contains("location:"))
         assertTrue(text.contains("unconfirmed"))
     }
 
     @Test fun whoop5UnsupportedIsDecisiveVerdict() {
-        val (text, _) = WhoopBleClient.formatBodyLocationProbe(hexToBytes("aa000c000000000000005400030046758858"), 10, true, null)
+        val (text, _) = formatBodyLocationProbe(hexToBytes("aa000c000000000000005400030046758858"), 10, true, null)
         assertTrue(text.contains("REJECTED by firmware (UNSUPPORTED)"))
         assertTrue(text.contains("Result code @12: UNSUPPORTED(3)"))
     }

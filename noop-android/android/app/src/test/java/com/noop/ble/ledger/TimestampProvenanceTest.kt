@@ -3,6 +3,7 @@ package com.noop.ble.ledger
 import android.os.Looper
 import android.app.Application
 import com.noop.ble.WhoopBleClient
+import com.noop.ble.lastLiveBiometricObservation
 import com.noop.protocol.DeviceFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,7 +117,7 @@ class TimestampProvenanceTest {
             byteArrayOf(0x10, 0x3C, 0xE8.toByte(), 0x03), recvMs,
         )
 
-        val obs = client.lastLiveBiometricObservation()
+        val obs = client.assembly.lastLiveBiometricObservation()
         assertNotNull(obs)
         assertEquals(TsSource.PHONE_LIVE_RX, obs!!.tsSource)
         assertEquals(60, obs.hrBpm)

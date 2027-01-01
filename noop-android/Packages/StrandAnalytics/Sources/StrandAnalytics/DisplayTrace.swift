@@ -17,30 +17,30 @@ import Foundation
 /// (UITraitCollection / UIScreen, NSScreen, or the Android Configuration), so this type is pure data and
 /// the formatter below has no platform dependency. Optionals are for metrics a platform cannot offer
 /// (e.g. a true size class is iOS-only); the formatter prints "n/a" for a nil, never fabricating a value.
-public struct DisplayMetrics: Sendable, Equatable {
+struct DisplayMetrics: Sendable, Equatable {
     /// Horizontal size class, "compact" / "regular" / nil where the platform has no size class (macOS).
-    public let horizontalSizeClass: String?
+    let horizontalSizeClass: String?
     /// Vertical size class, same convention.
-    public let verticalSizeClass: String?
+    let verticalSizeClass: String?
     /// Logical points wide / tall of the key window (or the screen on macOS).
-    public let widthPt: Double
-    public let heightPt: Double
+    let widthPt: Double
+    let heightPt: Double
     /// Backing scale (UIScreen.scale / NSScreen.backingScaleFactor); 0 when unknown.
-    public let scale: Double
+    let scale: Double
     /// Safe-area insets in points (top, bottom, leading, trailing). Zeroed where there is no notch / inset.
-    public let safeTop: Double
-    public let safeBottom: Double
-    public let safeLeading: Double
-    public let safeTrailing: Double
+    let safeTop: Double
+    let safeBottom: Double
+    let safeLeading: Double
+    let safeTrailing: Double
     /// Dynamic Type / font scale: the content-size category name on iOS (e.g. "L", "XXL", "AX3"), or a
     /// scale-factor label on Android ("1.30"). nil where the platform exposes neither (macOS).
-    public let dynamicType: String?
+    let dynamicType: String?
     /// "portrait" / "landscape" / "unknown".
-    public let orientation: String
+    let orientation: String
     /// "light" / "dark".
-    public let theme: String
+    let theme: String
 
-    public init(horizontalSizeClass: String?, verticalSizeClass: String?,
+    init(horizontalSizeClass: String?, verticalSizeClass: String?,
                 widthPt: Double, heightPt: Double, scale: Double,
                 safeTop: Double, safeBottom: Double, safeLeading: Double, safeTrailing: Double,
                 dynamicType: String?, orientation: String, theme: String) {
@@ -57,29 +57,29 @@ public struct DisplayMetrics: Sendable, Equatable {
 /// the screens, so import-driven lag shows what it's rendering over, not just frame stats. Every count is
 /// already read from the STORE by the caller (never via the Repository / @Published view-models), so this
 /// type is pure data and the formatter below has no store dependency.
-public struct DataVolume: Sendable, Equatable {
+struct DataVolume: Sendable, Equatable {
     /// Total raw stream rows in the store (HR + RR + events + the biometric streams) , the dominant cost.
-    public let dbRows: Int
+    let dbRows: Int
     /// Number of distinct days that carry IMPORTED daily metrics (the #799 import surface).
-    public let importedDays: Int
+    let importedDays: Int
     /// Total detected/recorded workout rows.
-    public let workouts: Int
+    let workouts: Int
     /// Rows touched by the most recent render the caller measured, or nil when it hasn't measured one yet.
-    public let lastRenderRows: Int?
+    let lastRenderRows: Int?
 
-    public init(dbRows: Int, importedDays: Int, workouts: Int, lastRenderRows: Int?) {
+    init(dbRows: Int, importedDays: Int, workouts: Int, lastRenderRows: Int?) {
         self.dbRows = dbRows; self.importedDays = importedDays
         self.workouts = workouts; self.lastRenderRows = lastRenderRows
     }
 }
 
-public enum DisplayTrace {
+enum DisplayTrace {
 
     /// The data-volume line (CAPTURE-D / #797): one upfront `.display` summary of the store's read-set, so a
     /// "feels laggy after import" report shows HOW MUCH data the screens are rendering over (db rows,
     /// imported days, workouts, last render's row count), not only frame timings. A nil `lastRenderRows`
     /// (no render measured yet) prints "n/a" rather than fabricating a 0.
-    public static func dataVolumeLine(_ v: DataVolume) -> String {
+    static func dataVolumeLine(_ v: DataVolume) -> String {
         let last = v.lastRenderRows.map(String.init) ?? "n/a"
         return "dataVolume dbRows=\(v.dbRows) importedDays=\(v.importedDays) "
             + "workouts=\(v.workouts) lastRenderRows=\(last)"
@@ -89,7 +89,7 @@ public enum DisplayTrace {
     /// "screen looks wrong" report carries the exact layout environment the screen was rendered in. All
     /// numbers are rounded to whole points (sub-point precision is noise for a layout bug). A nil size
     /// class / Dynamic Type prints "n/a" rather than a fabricated value.
-    public static func deviceMetricsLine(_ m: DisplayMetrics) -> String {
+    static func deviceMetricsLine(_ m: DisplayMetrics) -> String {
         let h = m.horizontalSizeClass ?? "n/a"
         let v = m.verticalSizeClass ?? "n/a"
         let dt = m.dynamicType ?? "n/a"
@@ -105,7 +105,7 @@ public enum DisplayTrace {
     /// `hitches` is the count of frames over the hitch threshold this window, and `worstMs` is the single
     /// longest frame. Emitted on a cadence (e.g. once a window of N frames), never every frame, so the
     /// trace itself is not a performance cost. `frames` is the window size the digest summarises.
-    public static func frameSummaryLine(frames: Int, meanMs: Double, p95Ms: Double,
+    static func frameSummaryLine(frames: Int, meanMs: Double, p95Ms: Double,
                                         hitches: Int, worstMs: Double, hitchThresholdMs: Double) -> String {
         "frameSummary frames=\(frames) mean=\(ms(meanMs))ms p95=\(ms(p95Ms))ms "
             + "hitches=\(hitches) worst=\(ms(worstMs))ms threshold=\(ms(hitchThresholdMs))ms"
@@ -115,7 +115,7 @@ public enum DisplayTrace {
     /// caller reads the live footprint (phys_footprint via task_info on Apple, Debug / Runtime on Android)
     /// and tracks the maximum; this formats that single peak so a "feels laggy / killed" report shows how
     /// close the app ran to its memory ceiling.
-    public static func memoryHighWaterLine(peakMB: Double) -> String {
+    static func memoryHighWaterLine(peakMB: Double) -> String {
         "memoryHighWater peak=\(ms(peakMB))MB"
     }
 
@@ -134,13 +134,13 @@ public enum DisplayTrace {
 /// the device-metrics emitter writes, so the panel reflects exactly the metrics line in the report
 /// without the platform layer having to expose new published properties. No state, no IO, no em-dashes.
 /// The Kotlin twin is the DisplayReadout object in DisplayTrace.kt.
-public enum DisplayReadout {
+enum DisplayReadout {
 
     /// The most recent device-metrics summary for the `deviceMetricsNow` id: everything after the
     /// "deviceMetrics " marker on the last device-metrics line in the tagged tail, so the panel reads the
     /// same size / size-class / Dynamic Type / orientation / theme the report carries. nil when no metrics
     /// line is present yet (the emitter writes one on activate and on each trait change).
-    public static func deviceMetricsNow(taggedTail: [String]) -> String? {
+    static func deviceMetricsNow(taggedTail: [String]) -> String? {
         for line in taggedTail.reversed() {
             if let r = line.range(of: "deviceMetrics ") {
                 let frag = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -153,7 +153,7 @@ public enum DisplayReadout {
     /// The most recent frame-summary fragment for an at-a-glance perf read (mean / p95 / hitches), or nil
     /// when the frame monitor has not yet emitted a window. Parsed off the same tagged tail; the panel uses
     /// it as a secondary readout line under the device metrics.
-    public static func frameSummaryNow(taggedTail: [String]) -> String? {
+    static func frameSummaryNow(taggedTail: [String]) -> String? {
         for line in taggedTail.reversed() {
             if let r = line.range(of: "frameSummary ") {
                 let frag = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)

@@ -121,11 +121,6 @@ object ConnectionTrace {
         "firmware layout=v$version " +
             if (decodable) "decodable" else "UNMAPPED (no motion/HR decoded)"
 
-    /** The trim / no-cursor sentinel line: the strap reported trim=0xFFFFFFFF, its "no valid flash
-     *  cursor" marker (a clock/charge state, not a decode bug). Mirrors the Swift formatter. */
-    fun noCursorLine(): String =
-        "offload trim=0xFFFFFFFF noCursor (strap has no banked history to offload)"
-
     /** Compact ISO-8601 date-time (no fractional seconds), UTC, matching the Swift line. */
     internal fun isoDate(unix: Long): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -195,7 +190,7 @@ object ConnectionReadout {
         return null
     }
 
-    /** #990: parse the Backfiller session summary ("Backfill: session decoded N rows (...) across K
+    /** #990: parse the summary of a sync ("Backfill: session decoded N rows (...) across K
      *  night(s).", "persisted" on Apple) back into its row count so a log sink can fold each session into
      *  the stored ALL-TIME drained-rows tally. That summary is emitted UNCONDITIONALLY whenever rows were
      *  decoded (the #150 win-rate line), so the cumulative counter accrues on every session, not only
@@ -205,7 +200,7 @@ object ConnectionReadout {
      *  since 2026-11-15 (the shared core is the only writer, so the count is what a batch offered it) while
      *  the Swift line still says persisted. This parser is the one reader of that sentence, so a log
      *  exported from either platform, or from an older Android build, resolves through it. Android's own
-     *  counter does not go through here at all: it folds `Backfiller.sessionRowsPersisted` directly. */
+     *  counter does not go through here at all: it folds `HistorySync.totals` directly. */
     fun drainedRowsFromSummary(line: String): Int? {
         val i = listOf("session decoded ", "session persisted ")
             .map { it to line.indexOf(it) }.firstOrNull { it.second >= 0 } ?: return null
@@ -361,7 +356,7 @@ object ConnectionReadout {
      * lands, and the epitaph reports hundreds of healthy inbound frames.
      *
      * The split has to be by PATH, not by stream, and an earlier live-only version of this line got that
-     * wrong. `extractStreams` — the realtime decoder — produces only hr, rr, events and battery. Gravity,
+     * wrong. The realtime decoder produces only hr, rr, events and battery. Gravity,
      * respiratory, skin temperature, SpO2 and steps come exclusively from the historical decoder behind
      * the offload. A live-only tally therefore printed "nothing banked live for: gravity, resp, …" on
      * EVERY link, bonded or not: a constant wearing the costume of a finding.

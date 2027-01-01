@@ -52,7 +52,8 @@ class GooseRestModeTest {
             val mode = GooseRestMode(prefs, available = { true }) { op, args ->
                 if (op == "restMode.latest") {
                     org.json.JSONObject().put("version", 1).put("startDay", "2025-01-01")
-                        .put("activatedAtEpochMs", 1000L).put("deviceToken", args.getString("deviceToken")).toString()
+                        .put("activatedAtEpochMs", 1000L).put("deviceToken", args.getString("deviceToken"))
+                        .apply { if (closed) put("expiresAtEpochMs", 5000L) }.toString()
                 } else {
                     assertEquals("restMode.close", op)
                     assertEquals(1, args.length())
@@ -72,7 +73,9 @@ class GooseRestModeTest {
             prefs.edit().remove(GooseRestMode.KEY).commit()
             assertTrue(mode.sync(null))
             assertTrue(closed)
-            assertNull(mode.read())
+            assertFalse(mode.read()!!.active(System.currentTimeMillis()))
+            // RECOVERY-029: the period that has ended still covers its own days.
+            assertEquals(RestWindow(1000L, 5000L), mode.read())
         } finally { com.noop.core.CoreRuntime.resetScopeForTest() }
     }
 
@@ -110,7 +113,7 @@ class GooseRestModeTest {
                 assertTrue(mode.sync(null))
                 assertNull(mode.read())
             }
-            assertEquals(listOf("restMode.close", "restMode.close"), calls)
+            assertEquals(listOf("restMode.close", "restMode.latest", "restMode.close", "restMode.latest"), calls)
         } finally { com.noop.core.CoreRuntime.resetScopeForTest() }
     }
 

@@ -1,13 +1,15 @@
 package com.noop.notif
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.noop.NoopApplication
 import com.noop.ble.WhoopConnectionService
+import com.noop.stability.WorkManagerAccess
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
@@ -30,7 +32,7 @@ class StaleBatteryWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        runCatching {
+        runCatchingCancellable {
             val app = applicationContext as NoopApplication
             // T2-5: skip Room DB queries immediately while the foreground service holds a live
             // BLE connection (short-circuits on serviceActive first so cold workers never init ble).
@@ -39,12 +41,12 @@ class StaleBatteryWorker(
                     isConnected = { app.ble.state.value.connected },
                 )
             ) {
-                return@runCatching
+                return@runCatchingCancellable
             }
             // The SUSPEND registry accessor, not `app.activeDeviceId`: that property resolves through
             // `runBlocking` on first access, and in a worker cold start this IS the first access, so
             // reading it here would block the coroutine's thread inside a suspend function.
-            val deviceId = app.deviceRegistry.activeDeviceId() ?: return@runCatching
+            val deviceId = app.deviceRegistry.activeDeviceId() ?: return@runCatchingCancellable
             val last = app.repository.latestBattery(deviceId)
             BatteryAlertNotifier.onStrapNotSeen(
                 applicationContext,
@@ -66,10 +68,15 @@ class StaleBatteryWorker(
     }
 
     companion object {
-        private const val WORK = "noop.staleBattery"
+        internal const val WORK = "noop.staleBattery"
 
         /** Battery moves slowly and the warning is about hours of silence, so a half hour is ample. */
         const val INTERVAL_MINUTES = 30L
+
+        internal fun periodicRequest(): PeriodicWorkRequest = PeriodicWorkRequestBuilder<StaleBatteryWorker>(
+            INTERVAL_MINUTES,
+            TimeUnit.MINUTES,
+        ).build()
 
         /** T2-5: pure skip gate — short-circuits on [serviceActive] so cold workers never touch BLE. */
         internal fun shouldSkipForActiveConnectedLink(
@@ -82,12 +89,9 @@ class StaleBatteryWorker(
          * every launch restarts the period, so someone who opens NOOP often would never reach a run.
          */
         fun ensureScheduled(context: Context) {
-            val request = PeriodicWorkRequestBuilder<StaleBatteryWorker>(
-                INTERVAL_MINUTES, TimeUnit.MINUTES,
-            ).build()
             runCatching {
-                WorkManager.getInstance(context.applicationContext)
-                    .enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+                WorkManagerAccess.orNull(context, "stale battery schedule")
+                    ?.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, periodicRequest())
             }
         }
     }

@@ -1,0 +1,65 @@
+{
+  "byAdjustedP" : [
+    0.08378230207096805,
+    0.08378230207096805,
+    1
+  ],
+  "compoundId" : "caffeine",
+  "impact" : [
+
+  ],
+  "kdeBandwidthWith" : 1.5270278,
+  "kdeGrid" : "+KxVQuzDVkLg2ldC1PFYQsgIWkK8H1tCsDZcQqRNXUKYZF5CjXtfQoGSYEJ1qWFCacBiQl3XY0JR7mRCRQVmQjkcZ0ItM2hCIUppQhVhakIJeGtC/Y5sQvGlbULmvG5C2tNvQs7qcELCAXJCthhzQqovdEKeRnVCkl12QoZ0d0J6i3hCbqJ5QmK5ekJW0HtCSud8Qj7+fUIyFX9CExaAQo2hgEIHLYFCgbiBQvtDgkJ1z4JC71qDQmrmg0LkcYRCXv2EQtiIhUJSFIZCzJ+GQkYrh0LAtodCOkKIQrTNiEIuWYlCqOSJQiJwikKc+4pCFoeLQpASjEIKnoxChCmNQg==",
+  "kdeWith" : "fU7LNmnqVzehJd43g21dOCvV1ThMEkg5PGG1OShWHzr4pIc62dXfOscDMzvVzIo7KrfQO2s1GDy+Zlc8+PGTPFRexTzd3v88QUwhPd/zRT1bvGw9jR+KPeB/nT3gy689rW7APUUAzz1VS9s9NkvlPT0j7T1aEvM9A2b3PbJu+j0ud/w9q779PTR1/j2buf49Zpj+PW4L/j0L+vw96jn7PbWQ+D0Tt/Q9pl3vPcY06D0f9949cHbTPWGoxT04sbU92uejPfnSkD3uOno9eghTPWaBLT0j6Ao9g13YPMnKozyG4nA8BPcrPJxC7jslHaA7SbFQOxvdAzusiKE6e8o/Og==",
+  "kdeWithout" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAI96JwJ6uBsOuM7DGO1qJiLMPT8qR5MUMU4SnDZOrN069drUPYYtij+MkfI/wvAPP8b65jyBlHo5Esi3NDNAti5IVXQnxXrdHjG6BxWE7eAJAPgBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "tabs" : [
+    {
+      "adjustedCiHigh" : 11.2699175,
+      "adjustedCiLow" : -1.2699176,
+      "ar1Vif" : 1,
+      "holmP" : 0.09139887498651061,
+      "lag1Rho" : 0,
+      "meanDiff" : 5,
+      "meanWith" : 63,
+      "meanWithout" : 58,
+      "metricKey" : "HRV",
+      "nWith" : 4,
+      "nWithout" : 4,
+      "powered" : false,
+      "rawP" : 0.030466291662170204,
+      "tone" : "NEUTRAL_SILVER"
+    },
+    {
+      "adjustedCiHigh" : 1.2699176,
+      "adjustedCiLow" : -11.2699175,
+      "ar1Vif" : 1,
+      "holmP" : 0.09139887498651061,
+      "lag1Rho" : 0,
+      "meanDiff" : -5,
+      "meanWith" : 52,
+      "meanWithout" : 57,
+      "metricKey" : "RHR",
+      "nWith" : 4,
+      "nWithout" : 4,
+      "powered" : false,
+      "rawP" : 0.030466291662170204,
+      "tone" : "NEUTRAL_SILVER"
+    },
+    {
+      "adjustedCiHigh" : 0,
+      "adjustedCiLow" : -0,
+      "ar1Vif" : 1,
+      "holmP" : 1,
+      "lag1Rho" : 0,
+      "meanDiff" : 0,
+      "meanWith" : 83,
+      "meanWithout" : 0,
+      "metricKey" : "DEEP_SLEEP",
+      "nWith" : 4,
+      "nWithout" : 0,
+      "powered" : false,
+      "rawP" : 1,
+      "tone" : "NEUTRAL_SILVER"
+    }
+  ]
+}

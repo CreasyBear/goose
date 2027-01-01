@@ -340,6 +340,191 @@ class ConciergeCaptureQueueTest {
     }
 
     @Test
+    fun failedManifestReplacementKeepsBothJobsAcrossReopenAndRemovalRetry() {
+        val now = 1_700_000_000_000L
+        val queue = ConciergeCaptureQueue(tempDir) { now }
+        val meal = byteArrayOf(1, 2, 3)
+        val other = byteArrayOf(4, 5)
+        val ready = requireNotNull(queue.enqueue(meal, "2026-11-30", CaptureQueueStatus.READY, jobId = "meal"))
+        val pending = requireNotNull(queue.enqueue(other, "2026-11-30", jobId = "other", nowEpochMs = now + 1))
+        val manifest = File(tempDir, ConciergeCaptureQueue.MANIFEST_NAME)
+        val original = manifest.readBytes()
+        val staged = File(tempDir, "queue.json.tmp")
+        var attempted = false
+        val blocked = ConciergeCaptureQueue(tempDir, { now }) { source, target ->
+            assertEquals(manifest, target)
+            assertEquals(staged, source)
+            assertEquals(listOf(pending), ConciergeCaptureQueue.parseManifestJson(source.readText()))
+            attempted = true
+            false
+        }
+
+        assertFalse(blocked.remove(ready.jobId))
+        assertTrue(attempted)
+        assertFalse(staged.exists())
+        val reopened = ConciergeCaptureQueue(tempDir) { now + 2 }
+        assertEquals(listOf(ready, pending), reopened.list())
+        assertArrayEquals(original, manifest.readBytes())
+        assertEquals(0, reopened.sweep())
+        assertArrayEquals(meal, reopened.photoFile(ready.jobId).readBytes())
+        assertArrayEquals(other, reopened.photoFile(pending.jobId).readBytes())
+
+        assertTrue(reopened.remove(ready.jobId))
+        assertFalse(reopened.photoFile(ready.jobId).exists())
+        val afterRetry = ConciergeCaptureQueue(tempDir)
+        assertEquals(listOf(pending), afterRetry.list())
+        assertArrayEquals(other, afterRetry.photoFile(pending.jobId).readBytes())
+    }
+
+    @Test
+    fun failedPhotoReplacementKeepsTheOriginalBytesAndEntry() {
+        val now = 1_700_000_000_000L
+        val queue = ConciergeCaptureQueue(tempDir) { now }
+        val original = byteArrayOf(1, 2, 3)
+        val replacement = byteArrayOf(4, 5)
+        val entry = requireNotNull(queue.enqueue(original, "2026-11-30", jobId = "meal"))
+        val photo = queue.photoFile(entry.jobId)
+        var attempted = false
+        val blocked = ConciergeCaptureQueue(tempDir, { now + 1 }) { source, target ->
+            assertEquals(photo, target)
+            assertArrayEquals(replacement, source.readBytes())
+            attempted = true
+            false
+        }
+
+        assertNull(blocked.enqueue(replacement, "2026-11-30", jobId = entry.jobId))
+        assertTrue(attempted)
+        assertFalse(File(tempDir, "meal.jpg.tmp").exists())
+        val reopened = ConciergeCaptureQueue(tempDir) { now + 2 }
+        assertEquals(entry, reopened.get(entry.jobId))
+        assertTrue(photo.isFile)
+        assertArrayEquals(original, photo.readBytes())
+        assertNotNull(reopened.enqueue(replacement, "2026-11-30", jobId = entry.jobId))
+        assertArrayEquals(replacement, photo.readBytes())
+    }
+
+    @Test
+    fun refusedManifestAfterPhotoReplacementRestoresOriginalJobAndBytes() {
+        val now = 1_700_000_000_000L
+        val queue = ConciergeCaptureQueue(tempDir) { now }
+        val original = byteArrayOf(1, 2, 3)
+        val replacement = byteArrayOf(4, 5, 6, 7)
+        val other = byteArrayOf(8, 9)
+        assertNotNull(queue.enqueue(original, "2026-11-30", note = "original", jobId = "meal"))
+        val ready = requireNotNull(queue.updateStatus(
+            "meal", CaptureQueueStatus.READY, resolvedJson = """{"foods":[]}""", incrementRetry = true, nowEpochMs = now + 1,
+        ))
+        val pending = requireNotNull(queue.enqueue(other, "2026-11-30", jobId = "other", nowEpochMs = now + 2))
+        val manifest = File(tempDir, ConciergeCaptureQueue.MANIFEST_NAME)
+        val before = manifest.readBytes()
+        val photo = queue.photoFile(ready.jobId)
+        var refused = false
+        val blocked = ConciergeCaptureQueue(tempDir, { now + 3 }) { source, target ->
+            if (target == manifest) {
+                assertArrayEquals(replacement, photo.readBytes())
+                val staged = ConciergeCaptureQueue.parseManifestJson(source.readText())
+                assertEquals("replacement", staged.single { it.jobId == ready.jobId }.note)
+                refused = true
+                false
+            } else {
+                source.renameTo(target)
+            }
+        }
+
+        assertNull(blocked.enqueue(replacement, "2026-12-01", note = "replacement", jobId = ready.jobId))
+        assertTrue(refused)
+        val reopened = ConciergeCaptureQueue(tempDir) { now + 4 }
+        assertEquals(listOf(ready, pending), reopened.list())
+        assertArrayEquals(before, manifest.readBytes())
+        reopened.sweep()
+        assertEquals(listOf(ready, pending), reopened.list())
+        assertArrayEquals(original, reopened.photoFile(ready.jobId).readBytes())
+        assertArrayEquals(other, reopened.photoFile(pending.jobId).readBytes())
+        assertEquals((original.size + other.size).toLong(), reopened.totalPhotoBytes())
+
+        val retried = requireNotNull(reopened.enqueue(replacement, "2026-12-01", note = "replacement", jobId = ready.jobId))
+        val saved = ConciergeCaptureQueue(tempDir) { now + 5 }
+        saved.sweep()
+        assertEquals(listOf(pending, retried), saved.list())
+        assertArrayEquals(replacement, saved.photoFile(ready.jobId).readBytes())
+        assertArrayEquals(other, saved.photoFile(pending.jobId).readBytes())
+    }
+
+    @Test
+    fun interruptedPhotoReplacementUsesManifestRenameEvenWithIdenticalMetadata() {
+        val now = 1_700_000_000_000L
+        val live = File(tempDir, "live")
+        val beforePhoto = File(tempDir, "before_photo")
+        val before = File(tempDir, "before")
+        val after = File(tempDir, "after")
+        val original = byteArrayOf(1, 2, 3)
+        val replacement = byteArrayOf(4, 5, 6)
+        val entry = requireNotNull(ConciergeCaptureQueue(live) { now }.enqueue(original, "2026-11-30", jobId = "meal"))
+        val manifest = File(live, ConciergeCaptureQueue.MANIFEST_NAME)
+        val queue = ConciergeCaptureQueue(live, { now }) { source, target ->
+            if (target == manifest) {
+                // Snapshot the actual on-disk state on either side of commit, before cleanup.
+                assertArrayEquals(replacement, File(live, entry.photoFileName).readBytes())
+                assertEquals(listOf(entry), ConciergeCaptureQueue.parseManifestJson(source.readText()))
+                assertTrue(live.copyRecursively(before))
+                assertTrue(source.renameTo(target))
+                assertTrue(live.copyRecursively(after))
+                true
+            } else {
+                assertEquals(entry.photoFileName, target.name)
+                assertTrue(live.copyRecursively(beforePhoto))
+                source.renameTo(target)
+            }
+        }
+        assertEquals(entry, queue.enqueue(replacement, entry.dayKey, jobId = entry.jobId))
+        for ((snapshot, expected) in listOf(beforePhoto to original, before to original, after to replacement)) {
+            val reopened = ConciergeCaptureQueue(snapshot) { now }
+            assertEquals(listOf(entry), reopened.list())
+            assertArrayEquals(expected, reopened.photoFile(entry.jobId).readBytes())
+            reopened.sweep()
+            val again = ConciergeCaptureQueue(snapshot) { now }
+            assertEquals(listOf(entry), again.list())
+            assertArrayEquals(expected, again.photoFile(entry.jobId).readBytes())
+            assertEquals(setOf(".nomedia", manifest.name, entry.photoFileName), snapshot.list()!!.toSet())
+            assertTrue(again.remove(entry.jobId))
+            assertFalse(ConciergeCaptureQueue(snapshot).photoFile(entry.jobId).exists())
+        }
+    }
+
+    @Test
+    fun blockedRollbackRetainsOriginalThroughSweepUntilCanonicalNameIsAvailable() {
+        val now = 1_700_000_000_000L
+        val original = byteArrayOf(1, 2, 3)
+        val queue = ConciergeCaptureQueue(tempDir) { now }
+        val entry = requireNotNull(queue.enqueue(original, "2026-11-30", jobId = "meal"))
+        val photo = queue.photoFile(entry.jobId)
+        val blocked = ConciergeCaptureQueue(tempDir, { now + 1 }) { source, target ->
+            if (target.name == ConciergeCaptureQueue.MANIFEST_NAME) {
+                // Obstruct the rollback rename after the new bytes have been published.
+                assertArrayEquals(byteArrayOf(4, 5), photo.readBytes())
+                assertTrue(photo.delete())
+                assertTrue(photo.mkdir())
+                false
+            } else {
+                source.renameTo(target)
+            }
+        }
+        assertNull(blocked.enqueue(byteArrayOf(4, 5), "2026-12-01", jobId = entry.jobId))
+        val reopened = ConciergeCaptureQueue(tempDir) { now + 2 }
+        assertEquals(0, reopened.sweep())
+        assertNull(reopened.updateStatus(entry.jobId, CaptureQueueStatus.PROCESSING))
+        assertEquals(entry, reopened.get(entry.jobId))
+        assertArrayEquals(original, reopened.photoFile(entry.jobId).readBytes())
+        assertTrue(photo.isDirectory)
+        assertTrue(photo.delete())
+        val recovered = ConciergeCaptureQueue(tempDir) { now + 3 }
+        assertArrayEquals(original, photo.readBytes())
+        assertEquals(entry, recovered.get(entry.jobId))
+        assertTrue(recovered.remove(entry.jobId))
+        assertFalse(ConciergeCaptureQueue(tempDir).photoFile(entry.jobId).exists())
+    }
+
+    @Test
     fun failedManifestPersistDoesNotDeleteEvictedPhotos() {
         val baseTime = 1_700_000_000_000L
         val queue = ConciergeCaptureQueue(tempDir) { baseTime }

@@ -14,25 +14,25 @@ import StrandAnalytics
 // Analysis migration required: no. New series only; no stored value changes meaning.
 extension DailyAnalysis {
 
-    public nonisolated static let rhythmAdvanceKey = "rhythm_age_advance"
-    public nonisolated static let rhythmMesorKey = "rhythm_mesor"
-    public nonisolated static let rhythmAmplitudeKey = "rhythm_amplitude"
-    public nonisolated static let rhythmPeakKey = "rhythm_peak_hour"
-    public nonisolated static let rhythmSDKey = "rhythm_sd_years"
+    package nonisolated static let rhythmAdvanceKey = "rhythm_age_advance"
+    package nonisolated static let rhythmMesorKey = "rhythm_mesor"
+    package nonisolated static let rhythmAmplitudeKey = "rhythm_amplitude"
+    package nonisolated static let rhythmPeakKey = "rhythm_peak_hour"
+    package nonisolated static let rhythmSDKey = "rhythm_sd_years"
     /// Observed hours in the window. Written for every scored day, so its presence marks the day as done.
-    public nonisolated static let rhythmHoursKey = "rhythm_hours"
+    package nonisolated static let rhythmHoursKey = "rhythm_hours"
 
     /// The window's average movement in one local clock hour, `rhythm_hour_00` to `rhythm_hour_23`.
-    public nonisolated static func rhythmHourKey(_ hour: Int) -> String { String(format: "rhythm_hour_%02d", hour) }
+    package nonisolated static func rhythmHourKey(_ hour: Int) -> String { String(format: "rhythm_hour_%02d", hour) }
 
-    public nonisolated static var rhythmKeys: [String] {
+    package nonisolated static var rhythmKeys: [String] {
         [rhythmAdvanceKey, rhythmMesorKey, rhythmAmplitudeKey, rhythmPeakKey, rhythmSDKey, rhythmHoursKey]
             + (0..<24).map(rhythmHourKey)
     }
 
     /// The stored rows of one outcome. A collecting window keeps only its hours, so no readout survives from a
     /// fuller window it replaced.
-    public nonisolated static func rhythmRows(_ outcome: RhythmAge.Outcome, day: String) -> [MetricPoint] {
+    package nonisolated static func rhythmRows(_ outcome: RhythmAge.Outcome, day: String) -> [MetricPoint] {
         switch outcome {
         case .noData:
             return []
@@ -110,36 +110,27 @@ extension DailyAnalysis {
                 return
             }
             if postLoopCacheGeneration == cacheGen { rhythmAgeNoDataCache = nil }
-            for key in Self.rhythmKeys where !fresh.contains(where: { $0.key == key }) {
-                _ = try await store.deleteMetricSeriesPoint(deviceId: computedId, day: day, key: key)
-            }
-            _ = try await store.upsertMetricSeries(fresh, deviceId: computedId)
+            _ = try await store.replaceMetricSeriesWindow(fresh, deviceId: computedId, keys: Self.rhythmKeys, from: day, to: day)
         } catch {
             // Leave the stored rows as they were; the next pass tries again.
         }
     }
 
     /// Score `day` from the seven local days before it, unless it was already scored (`force` re-scores, e.g.
-    /// when the switch is turned on). A failed read writes nothing: it is not an empty week.
-    public nonisolated static func runRhythmAgePass(store: WhoopStore, strapId: String, computedId: String, age: Int,
-                                             sex: String, day: String, tzOffset: Int, force: Bool = false) async {
+    /// when the switch is turned on). Its rows change together or not at all. It throws when a read or the write failed, and the
+    /// stored rows are then as they were: a failed read is not an empty week.
+    package nonisolated static func runRhythmAgePass(store: WhoopStore, strapId: String, computedId: String, age: Int,
+                                             sex: String, day: String, tzOffset: Int, force: Bool = false) async throws {
         guard age > 0, let dayStart = midnightForDayKey(day, offsetSec: tzOffset) else { return }
-        do {
-            if !force, !(try await store.metricSeries(deviceId: computedId, key: rhythmHoursKey,
-                                                      from: day, to: day)).isEmpty { return }
-            let rows = try await store.gravitySamples(deviceId: strapId, from: dayStart - 7 * 86_400,
-                                                      to: dayStart - 1, limit: Int.max)
-            let samples = rows.compactMap { g in g.dynAccel.map { CosinorAgeEngine.ActivitySample(ts: g.ts, g: $0) } }
-            let outcome = RhythmAge.evaluate(dyn41: samples, age: Double(age),
-                                             sex: RhythmAge.sex(profileValue: sex), tzOffsetSeconds: tzOffset)
-            let fresh = rhythmRows(outcome, day: day)
-            guard !fresh.isEmpty else { return }
-            for key in rhythmKeys where !fresh.contains(where: { $0.key == key }) {
-                _ = try await store.deleteMetricSeriesPoint(deviceId: computedId, day: day, key: key)
-            }
-            _ = try await store.upsertMetricSeries(fresh, deviceId: computedId)
-        } catch {
-            // Leave the stored rows as they were; the next pass tries again.
-        }
+        if !force, !(try await store.metricSeries(deviceId: computedId, key: rhythmHoursKey,
+                                                  from: day, to: day)).isEmpty { return }
+        let rows = try await store.gravitySamples(deviceId: strapId, from: dayStart - 7 * 86_400,
+                                                  to: dayStart - 1, limit: Int.max)
+        let samples = rows.compactMap { g in g.dynAccel.map { CosinorAgeEngine.ActivitySample(ts: g.ts, g: $0) } }
+        let outcome = RhythmAge.evaluate(dyn41: samples, age: Double(age),
+                                         sex: RhythmAge.sex(profileValue: sex), tzOffsetSeconds: tzOffset)
+        let fresh = rhythmRows(outcome, day: day)
+        guard !fresh.isEmpty else { return }
+        _ = try await store.replaceMetricSeriesWindow(fresh, deviceId: computedId, keys: rhythmKeys, from: day, to: day)
     }
 }

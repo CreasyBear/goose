@@ -1,10 +1,18 @@
 package com.noop.testcentre
 
 import android.content.Context
+import com.noop.core.LiveWaiting
 import com.noop.mgcore.ImuPayload
 import com.noop.mgcore.ImuRecord
 import com.noop.protocol.Whoop5RawImu
+import com.noop.data.mg.atomicSidecar
+import com.noop.data.mg.directorySync
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Stores decoded NOOPIMU2 100 Hz IMU in fixed UTC half-hour segments owned by one capture session. */
 class ImuSessionFileStore(private val context: Context) {
@@ -13,9 +21,12 @@ class ImuSessionFileStore(private val context: Context) {
                              val sampleCount: Int)
     private val prefs = context.getSharedPreferences("imu-session-windows", Context.MODE_PRIVATE)
     private val directory = File(context.filesDir, "raw-imu-sessions").apply { mkdirs() }
+    private val receipt = File(context.noBackupFilesDir, "imu-device-erasure.json")
 
     fun start(id: String, deviceId: String, fromMs: Long) = synchronized(lock) {
+        check(id !in reserved())
         prefs.edit().putStringSet("ids", ids() + id).putString("$id.device", deviceId)
+            .putString("$id.capture", UUID.randomUUID().toString())
             .putLong("$id.from", fromMs / 1_000L).putLong("$id.fromMs", fromMs)
             .remove("$id.to").remove("$id.toMs").apply()
         sessionDir(id).mkdirs()
@@ -32,9 +43,10 @@ class ImuSessionFileStore(private val context: Context) {
 
     /** Remove routing only. Files are removed separately so callers can keep deletion retryable. */
     fun remove(id: String) = synchronized(lock) {
+        check(id !in reserved())
         pending.keys.filter { it.startsWith("$id/") }.forEach(pending::remove)
-        seen.keys.filter { it.startsWith(sessionDir(id).absolutePath) }.forEach(seen::remove)
-        prefs.edit().putStringSet("ids", ids() - id).remove("$id.device").remove("$id.from")
+        seen.keys.filter { it.startsWith(sessionDir(id).absolutePath + File.separator) }.forEach(seen::remove)
+        prefs.edit().putStringSet("ids", ids() - id).remove("$id.device").remove("$id.capture").remove("$id.from")
             .remove("$id.fromMs").remove("$id.to").remove("$id.toMs").apply()
     }
 
@@ -58,18 +70,119 @@ class ImuSessionFileStore(private val context: Context) {
         }
     }
 
-    fun deleteFiles(id: String): Boolean = synchronized(lock) {
-        flushSession(id)
-        val dir = sessionDir(id)
-        if (dir.listFiles().orEmpty().any { it.isDirectory || !it.delete() }) return@synchronized false
-        !dir.exists() || dir.delete()
+    /** Only this exact offer can resume. A missing registry answer can only be resolved by keeping the files. */
+    internal data class Cleanup(val token: String, val confirmed: Boolean)
+
+    private fun readPlan(): JSONObject? =
+        if (Files.notExists(receipt.toPath(), LinkOption.NOFOLLOW_LINKS)) null else JSONObject(receipt.readText())
+
+    private fun JSONObject.offer() = Cleanup(getString("token"), getBoolean("confirmed"))
+
+    private fun reserved() = readPlan()?.getJSONObject("sessions")?.keys()?.asSequence()?.toSet().orEmpty()
+
+    internal fun cleanup(): Cleanup? = synchronized(lock) { readPlan()?.offer() }
+
+    /** A stop between a registry commit and its receipt leaves the result unknown.
+     * Hold those exact files until cleanup or an explicit decision to keep them.
+     * Other files and new live inserts can continue. */
+    internal fun heldFiles(queue: String): Set<String> = synchronized(lock) {
+        val plan = readPlan() ?: return@synchronized emptySet()
+        plan.optJSONObject("queues")?.optJSONObject(queue)?.keys()?.asSequence()?.toSet().orEmpty()
     }
 
-    fun deleteDevice(deviceId: String): Boolean = synchronized(lock) {
-        val owned = ids().filter { prefs.getString("$it.device", null) == deviceId }
-        if (owned.any { !deleteFiles(it) }) return@synchronized false
-        owned.forEach(::remove)
-        true
+    private fun save(plan: JSONObject) = atomicSidecar(receipt) { it.write(plan.toString().toByteArray()) }
+
+    private fun checkedDirectory(id: String): File {
+        check(id.isNotBlank() && id != "." && id != ".." && File(id).name == id)
+        return sessionDir(id).also { check(it.canonicalFile.parentFile == directory.canonicalFile && !Files.isSymbolicLink(it.toPath())) }
+    }
+
+    private fun window(id: String) = JSONArray()
+        .put(checkNotNull(prefs.getString("$id.device", null)))
+        .put(prefs.getString("$id.capture", ""))
+        .put(prefs.getLong("$id.from", Long.MIN_VALUE))
+        .put(prefs.getLong("$id.to", Long.MAX_VALUE)).toString()
+
+    internal fun checkClosed(devices: Set<String>) = synchronized(lock) {
+        check(readPlan() == null)
+        for (id in ids()) {
+            if (checkNotNull(prefs.getString("$id.device", null)) in devices) check(prefs.contains("$id.to"))
+        }
+    }
+
+    /** No routing change or unlink before the registry answers. Reserve only closed windows. */
+    internal fun prepareErasure(devices: Set<String>, drops: List<LiveWaiting.Drop> = emptyList()): Cleanup? = synchronized(lock) {
+        checkClosed(devices)
+        val sessions = JSONObject()
+        for (id in ids()) {
+            if (checkNotNull(prefs.getString("$id.device", null)) !in devices) continue
+            checkedDirectory(id)
+            flushSession(id)
+            sessions.put(id, window(id))
+        }
+        if (sessions.length() == 0 && drops.isEmpty()) return@synchronized null
+        val queues = JSONObject()
+        for (drop in drops) {
+            val name = drop.directory.name
+            check(!queues.has(name) && drop.directory == queueDirectory(name))
+            queues.put(name, drop.selection)
+        }
+        val plan = JSONObject().put("token", UUID.randomUUID().toString())
+            .put("confirmed", false).put("sessions", sessions).put("queues", queues)
+        save(plan)
+        plan.offer()
+    }
+
+    private fun queueDirectory(name: String): File {
+        check(name == "live-waiting" || name == "live-waiting-plain")
+        return File(context.filesDir, name).also { check(!Files.isSymbolicLink(it.toPath())) }
+    }
+
+    internal fun confirmErasure(expected: Cleanup) = synchronized(lock) {
+        val plan = checkNotNull(readPlan())
+        check(!expected.confirmed && plan.offer() == expected)
+        save(plan.put("confirmed", true))
+        plan.offer()
+    }
+
+    /** Retry only the reserved directories, even if the device disappeared or was paired again. */
+    internal fun resolveErasure(expected: Cleanup) = synchronized(lock) {
+        val plan = checkNotNull(readPlan())
+        check(plan.offer() == expected)
+        if (expected.confirmed) {
+            val queues = plan.optJSONObject("queues") ?: JSONObject()
+            for (name in queues.keys()) {
+                LiveWaiting.Drop(queueDirectory(name), queues.getJSONObject(name)).finish()
+            }
+            val sessions = plan.getJSONObject("sessions")
+            val owned = sessions.keys().asSequence().toSortedSet()
+            val routed = ids()
+            val edit = prefs.edit().putStringSet("ids", routed - owned)
+            for (id in owned) {
+                checkedDirectory(id)
+                if (id in routed) {
+                    check(prefs.contains("$id.to") && window(id) == sessions.getString(id))
+                }
+                edit.remove("$id.device").remove("$id.capture").remove("$id.from").remove("$id.fromMs")
+                    .remove("$id.to").remove("$id.toMs")
+            }
+            // Force a write even after a failed commit changed SharedPreferences in memory.
+            check(edit.putString("lastCleanup", UUID.randomUUID().toString()).commit())
+            for (id in owned) {
+                pending.keys.filter { it.startsWith("$id/") }.forEach(pending::remove)
+                val dir = checkedDirectory(id)
+                seen.keys.filter { it.startsWith(dir.absolutePath + File.separator) }.forEach(seen::remove)
+                if (Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+                for (part in checkNotNull(dir.listFiles())) {
+                    check(Files.isRegularFile(part.toPath(), LinkOption.NOFOLLOW_LINKS) && part.extension == "imus")
+                    Files.delete(part.toPath())
+                }
+                Files.delete(dir.toPath())
+            }
+            directorySync(directory)
+        }
+        Files.delete(receipt.toPath())
+        directorySync(checkNotNull(receipt.parentFile))
     }
 
     fun stats(id: String, from: Long, to: Long): Stats = synchronized(lock) {

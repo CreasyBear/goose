@@ -10,6 +10,47 @@ import WhoopStore
 /// `DaytimeStress.analyze` scores the same samples, the way Apple's `StressDayCurve` does.
 @MainActor
 final class CoreStressTests: XCTestCase {
+    func testStressFingerprintRPCUsesTheFrozenSessionThroughFourAM() async throws {
+        let dir = try CoreV3TestSupport.makeScratchDir("stress_clock")
+        let path = dir.appendingPathComponent("store.sqlite").path
+        addTeardownBlock {
+            if let session = ShadowSession.storeAndPath, session.path == path {
+                let drained = await Task.detached { ShadowSession.awaitQueuedEvents() }.value
+                XCTAssertTrue(drained, "The stress fixture must finish queued work before closing")
+                if ShadowSession.storeAndPath?.path == path {
+                    ShadowSession.stop()
+                    #if !os(Android)
+                    // Stopping the writer leaves the reader attached for later RPCs.
+                    ShadowSession.detachReader()
+                    #endif
+                }
+                try session.store.close()
+            }
+            try FileManager.default.removeItem(at: dir)
+        }
+        let rollover = 1_577_937_600 // 2020-01-02 04:00:00 UTC
+        XCTAssertEqual(ShadowSession.start(path: path, deviceId: "my-whoop", sampleNowMs: Int64(rollover) * 1_000), 0)
+        guard ShadowSession.storeAndPath?.path == path else { return XCTFail("Expected the synthetic stress store") }
+        let reader = try XCTUnwrap(ShadowSession.reader)
+        let previousStart = rollover - 86_400
+        let samples = [previousStart - 1, previousStart, rollover - 1, rollover, rollover + 1].map {
+            HRSample(ts: $0, bpm: 70)
+        }
+        try await reader.store.insert(Streams(hr: samples), deviceId: "my-whoop")
+
+        // The same store must yield two different answers even if the wall clock never moves.
+        let (before, at) = await HostTimeZone.withSessionZone(.gmt, history: nil) {
+            let earlier = GooseClock.fixed(instant: Date(timeIntervalSince1970: TimeInterval(rollover - 1)), mode: .sample)
+            let before = await ShadowSession.withClock(earlier) { await CoreCall.run("stress.fingerprint", "{}") }
+            return (before, await CoreCall.run("stress.fingerprint", "{}"))
+        }
+        let yesterday = await reader.hrFingerprintUnion(from: previousStart, to: rollover - 1)
+        let today = await reader.hrFingerprintUnion(from: rollover, to: rollover)
+        XCTAssertNotEqual(yesterday, today)
+        XCTAssertEqual(try CoreV3TestSupport.parse(before)["fingerprint"] as? String, yesterday)
+        XCTAssertEqual(try CoreV3TestSupport.parse(at)["fingerprint"] as? String, today)
+    }
+
     func testTheCoreScoresTodayAsTheAnalyticsDo() async throws {
         let store = try await WhoopStore.inMemory()
         let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
@@ -34,11 +75,14 @@ final class CoreStressTests: XCTestCase {
                                              tzOffsetSeconds: TimeZone.current.secondsFromGMT(for: now),
                                              mode: .dayRelative, includeTimeline: true)
         XCTAssertFalse(output.usesPersonalBaseline)
-        XCTAssertEqual(output.hours.map(\.level), expected.hours.map(\.level))
-        XCTAssertEqual(output.timeline.count, expected.timeline.count)
+        XCTAssertEqual(output.hours.filter { $0.level != nil }.map(\.startTs), expected.scored.map(\.startTs))
+        XCTAssertEqual(output.hours.compactMap(\.level), expected.scored.compactMap(\.level))
         XCTAssertEqual(output.dayMean, expected.dayMean)
         XCTAssertEqual(output.highStressMinutes, expected.highStressMinutes)
         XCTAssertFalse(output.hours.compactMap(\.level).isEmpty)
+        let minutes = try XCTUnwrap(output.minutes)
+        XCTAssertEqual(minutes.low + minutes.medium + minutes.high, minutes.total)
+        XCTAssertNil(output.missingReason)
 
         // The answer Kotlin parses (`CoreStressTest`), pinned by shape; NOOP_UPDATE_TRAINING_FIXTURES=1 rewrites it.
         var root = URL(fileURLWithPath: #filePath)
@@ -52,15 +96,24 @@ final class CoreStressTests: XCTestCase {
         }
         let pinned = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let fresh = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(Set(pinned.keys), Set(fresh.keys))
+        XCTAssertTrue(Set(pinned.keys).isSubset(of: fresh.keys), "what Kotlin reads today is still there")
     }
 
-    func testTooLittleHeartRateIsAnEmptyDay() async throws {
+    func testADayWithoutReadingsHasNoFigureAndSaysWhy() async throws {
         let store = try await WhoopStore.inMemory()
         let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
-        let output = await CoreStress.day(reader: reader, personalBaseline: true)
-        XCTAssertTrue(output.hours.isEmpty)
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(12 * 3_600)
+        let output = await CoreStress.day(reader: reader, personalBaseline: true, now: noon)
         XCTAssertNil(output.dayMean)
+        XCTAssertNil(output.minutes, "nothing measured is not zero minutes")
+        XCTAssertEqual(output.missingReason, "no_readings")
+        XCTAssertFalse(output.hours.isEmpty)
+        XCTAssertTrue(output.hours.allSatisfy { $0.level == nil && $0.maskReason != nil })
         XCTAssertFalse(output.usesPersonalBaseline)
+
+        try await store.insert(Streams(hr: [HRSample(ts: Int(noon.timeIntervalSince1970) - 10, bpm: 60)]), deviceId: "my-whoop")
+        let yesterday = HostTimeZone.dayKey(for: noon.addingTimeInterval(-86_400))
+        let off = await CoreStress.day(reader: reader, personalBaseline: false, day: yesterday, now: noon)
+        XCTAssertEqual(off.missingReason, "not_worn", "the strap has been read since, and it had nothing for that day")
     }
 }

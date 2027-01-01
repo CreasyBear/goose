@@ -126,8 +126,9 @@ private let utcRangeFormatter: DateFormatter = {
     return f
 }()
 
-func registerPostHooks() {
-    postHooks["realtime_data"] = { fb, frame, length, _ in
+let postHooks: [String: PostHook] = {
+    var hooks: [String: PostHook] = [:]
+    hooks["realtime_data"] = { fb, frame, length, _ in
         let limit = payloadLimit(frame, trailerStart: length)
         // D7: the R-R count is a named inner field, so it comes from payload bytes only. On a frame
         // whose record is cut short, the byte at 13 is part of the CRC32 trailer — reading it as a
@@ -145,7 +146,7 @@ func registerPostHooks() {
         fb.parsed["rr_intervals"] = .intArray(rrs)
     }
 
-    postHooks["event"] = { fb, frame, length, schema in
+    hooks["event"] = { fb, frame, length, schema in
         let limit = payloadLimit(frame, trailerStart: length)
         let evVal = u8(frame, 6, limit)
         let evName = evVal.flatMap { schema.enums["EventNumber"]?[String($0)] }
@@ -183,7 +184,7 @@ func registerPostHooks() {
         }
     }
 
-    postHooks["command_response"] = { fb, frame, length, schema in
+    hooks["command_response"] = { fb, frame, length, schema in
         guard let length = length else { return }
         // Already the D7 bound: `payloadLimit` is exactly this minimum, so the response payload was
         // never read out of the CRC32 trailer. Kept as the shared helper so the rule has one spelling.
@@ -261,7 +262,7 @@ func registerPostHooks() {
         }
     }
 
-    postHooks["raw_data"] = { fb, frame, length, schema in
+    hooks["raw_data"] = { fb, frame, length, schema in
         guard let length = length else { return }
         let limit = payloadLimit(frame, trailerStart: length)
         let spec = schema.packet(forType: Int(frame[4]))
@@ -336,7 +337,7 @@ func registerPostHooks() {
         }
     }
 
-    postHooks["historical_data"] = { fb, frame, length, schema in
+    hooks["historical_data"] = { fb, frame, length, schema in
         guard let length = length else { return }
         let limit = payloadLimit(frame, trailerStart: length)
         let spec = schema.packet(forType: Int(frame[4]))
@@ -443,7 +444,7 @@ func registerPostHooks() {
         }
     }
 
-    postHooks["metadata"] = { fb, frame, length, _ in
+    hooks["metadata"] = { fb, frame, length, _ in
         guard let length = length else { return }
         // The metadata TYPE byte is read by the interpreter's schema pass, which is bounded there; this
         // hook only reads the timestamp/trim block, and `payloadLimit` is the same minimum the previous
@@ -464,7 +465,7 @@ func registerPostHooks() {
         }
     }
 
-    postHooks["console_logs"] = { fb, frame, length, _ in
+    hooks["console_logs"] = { fb, frame, length, _ in
         guard let length = length else { return }
         var txt = ""
         let lo = 11
@@ -480,4 +481,5 @@ func registerPostHooks() {
         // arbitrary bytes per frame as a String on the parse path. A log line is never this long.
         fb.parsed["log"] = .string(String(txt.prefix(2048)))
     }
-}
+    return hooks
+}()

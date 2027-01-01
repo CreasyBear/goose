@@ -1,5 +1,8 @@
 package com.noop.concierge
 
+import com.noop.biohack.CaffeineBedtimeAssessment
+import com.noop.biohack.CaffeineRiskTier
+import com.noop.biohack.DoseEvent
 import com.noop.biohack.JournalCatalogDescriptor
 import com.noop.biohack.JournalProposal
 import com.noop.biohack.JournalSentenceParser
@@ -50,6 +53,17 @@ class ConciergeTwentyFixtureTest {
         }
 
     private val allowedCanonicals: Set<String> = starterCatalog.mapTo(LinkedHashSet()) { it.canonical }
+
+    /** Fixed-answer test assessor for pure Concierge parsing checks (`decision-android-pk.md` step 5). */
+    private val fixedClearCaffeineAssessor: (List<DoseEvent>, Long) -> CaffeineBedtimeAssessment = { doses, _ ->
+        CaffeineBedtimeAssessment(
+            residualMgAtBedtime = 0.0,
+            totalDailyMg = doses.filter { !it.doseUnknown }.sumOf { it.doseMg },
+            riskTier = CaffeineRiskTier.LOW,
+            hoursSinceLastDose = null,
+            summary = "stub clear",
+        )
+    }
 
     private val offlineBlsCatalog: Map<String, FoodLookupCandidate> = mapOf(
         "4008400404127" to FoodLookupCandidate(
@@ -121,7 +135,7 @@ class ConciergeTwentyFixtureTest {
     private class ConciergeStoreSpy {
         val journalWrites = mutableListOf<Triple<String, String, Boolean>>() // (deviceId, canonical, yes)
         val doseWrites = mutableListOf<Double>()
-        val metabolicLogs = mutableListOf<Pair<Long, MealTimingClass>>()
+        val metabolicLogs = mutableListOf<Pair<Long, MealTimingClass?>>()
         val moodWrites = mutableListOf<Pair<String, Double>>()
         val foodCartWrites = mutableListOf<LoggedFoodCartLine>()
         val foodQuickWrites = mutableListOf<MealCardItem>()
@@ -310,6 +324,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F01")
         assertEquals(1, cards.size)
@@ -339,6 +354,44 @@ class ConciergeTwentyFixtureTest {
     }
 
     @Test
+    fun f01_repeatedOnPastDayCarriesOriginalDayThroughReviewAndCommitsOnlyConfirmedEvents() {
+        val pastDate = LocalDate.of(2026, 11, 21)
+        val pastDayKey = pastDate.toString()
+        val pastBedtime = pastDate.atTime(23, 0).atZone(zone).toEpochSecond()
+        val spy = ConciergeStoreSpy()
+
+        // Run offline review while wall clock is 2026-11-28 (nowMs), targeting pastDate 2026-11-21.
+        val cards = ConciergeIntentRouter.routeOffline(
+            rawInput = "2 coffees before noon, late dinner at 9:30, took 400mg magnesium, set alarm 6:30",
+            inputMode = ConciergeInputMode.VOICE,
+            date = pastDate,
+            zone = zone,
+            plannedBedtimeEpochSec = pastBedtime,
+            nowEpochMs = nowMs,
+            catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
+        )
+        assertUniversalInvariants(cards, spy, "F01-PastDay")
+        assertEquals(2, cards.size)
+        assertTrue("Every review card must carry the originating past day", cards.all { it.dayKey == pastDayKey })
+
+        val checkIn = cards.filterIsInstance<ConciergeActionCard.CheckInCard>().single()
+        val alarm = cards.filterIsInstance<ConciergeActionCard.CommandCard>().single()
+        assertEquals(
+            pastDate,
+            Instant.ofEpochSecond(checkIn.draft.mealTiming!!.inferredEpochSec).atZone(zone).toLocalDate(),
+        )
+        assertFalse(alarm.confirmed)
+
+        // Confirm ONLY the CheckInCard on the past day; leave CommandCard unconfirmed.
+        spy.commit(checkIn.copy(confirmed = true))
+        assertEquals(3, spy.journalWrites.size)
+        assertEquals(1, spy.doseWrites.size)
+        assertEquals(1, spy.metabolicLogs.size)
+        assertEquals("Unconfirmed alarm card must not commit", 0, spy.alarmUpdates.size)
+    }
+
+    @Test
     fun f02_tier0VoiceCheckInNoAlcoholSaunaCalmAndMood4OutOf5() {
         val spy = ConciergeStoreSpy()
         val cards = ConciergeIntentRouter.routeOffline(
@@ -346,6 +399,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F02")
         assertEquals(1, cards.size)
@@ -372,6 +426,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "set alarm 6:30",
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F03")
         assertEquals(1, cards.size)
@@ -397,6 +452,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "wake me up at 7:15 am on weekdays with a 20 minute window",
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F04")
         assertEquals(1, cards.size)
@@ -422,6 +478,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F05")
         assertEquals(2, cards.size)
@@ -451,6 +508,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "rest mode off",
             inputMode = ConciergeInputMode.TEXT,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F06")
         assertEquals(1, cards.size)
@@ -471,6 +529,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "turn on travel mode",
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F07")
         assertEquals(1, cards.size)
@@ -502,6 +561,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.TEXT,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             biometricSnapshot = snapshot,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F08")
         assertEquals(1, cards.size)
@@ -593,6 +653,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = utterance, inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(offlineCards, offlineSpy, "F09-Offline")
         assertEquals(3, offlineCards.size)
@@ -629,6 +690,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = utterance, inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(fallbackCards, spy, "F10")
         assertEquals(3, fallbackCards.size)
@@ -695,6 +757,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "log protein shake 320 kcal 40g protein 15g carbs 8g fat",
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F13")
         assertEquals(1, cards.size)
@@ -721,6 +784,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             foodLookup = blsLookup,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertUniversalInvariants(cards, spy, "F14")
         assertEquals(1, cards.size)
@@ -1093,6 +1157,7 @@ class ConciergeTwentyFixtureTest {
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
             catalog = starterCatalog,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertEquals(1, coffeeCards.size)
         val coffeeCheckIn = coffeeCards.single() as ConciergeActionCard.CheckInCard
@@ -1106,6 +1171,7 @@ class ConciergeTwentyFixtureTest {
             rawInput = "set alarm for 6:30 on Monday and Wednesday",
             inputMode = ConciergeInputMode.VOICE,
             date = date, zone = zone, plannedBedtimeEpochSec = bedtime2300, nowEpochMs = nowMs,
+            caffeineAssessor = fixedClearCaffeineAssessor,
         )
         assertEquals(1, alarmCards.size)
         val alarmCmd = (alarmCards.single() as ConciergeActionCard.CommandCard).command as ConciergeCommand.SetPhoneAlarm

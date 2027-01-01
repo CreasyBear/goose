@@ -17,7 +17,7 @@ import java.time.ZoneId
 import java.util.concurrent.Executors
 
 /**
- * RC-H4.1a: verifies Health Connect SDK range guards (out-of-range HRV/RHR/SpO2/Resp/VO2 max
+ * RC-H4.1a: verifies Health Connect SDK range guards (out-of-range HRV/RHR/Resp/VO2 max
  * skipped individually without failing valid siblings) and PII-safe exception telemetry formatting.
  */
 class HealthConnectWriterTest {
@@ -26,13 +26,12 @@ class HealthConnectWriterTest {
     private val version = 1_795_800_000L
 
     @Test
-    fun `out of range HRV is skipped without failing valid RHR SpO2 and Resp siblings`() {
+    fun `out of range HRV is skipped without failing valid RHR and Resp siblings`() {
         val dayWithHighHrv = DailyMetric(
             deviceId = "my-whoop-noop",
             day = "2026-11-28",
             restingHr = 46,
             avgHrv = 245.5, // above HC SDK cap of 200.0 ms
-            spo2Pct = 97.5,
             respRateBpm = 14.8,
         )
         val dayWithLowHrv = DailyMetric(
@@ -40,7 +39,6 @@ class HealthConnectWriterTest {
             day = "2026-11-27",
             restingHr = 48,
             avgHrv = 0.4, // below HC SDK floor of 1.0 ms
-            spo2Pct = 98.0,
             respRateBpm = 15.1,
         )
         val dayWithNonFiniteHrv = DailyMetric(
@@ -48,7 +46,6 @@ class HealthConnectWriterTest {
             day = "2026-11-26",
             restingHr = 50,
             avgHrv = Double.NaN,
-            spo2Pct = 96.8,
             respRateBpm = 14.2,
         )
 
@@ -61,18 +58,16 @@ class HealthConnectWriterTest {
 
         assertEquals(0, records.count { it is HeartRateVariabilityRmssdRecord })
         assertEquals(3, records.count { it is RestingHeartRateRecord })
-        assertEquals(3, records.count { it is OxygenSaturationRecord })
         assertEquals(3, records.count { it is RespiratoryRateRecord })
     }
 
     @Test
-    fun `out of range RHR SpO2 Resp and VO2max are skipped while exact SDK boundary values succeed`() {
+    fun `out of range RHR Resp and VO2max are skipped while exact SDK boundary values succeed`() {
         val outOfRange = DailyMetric(
             deviceId = "my-whoop-noop",
             day = "2026-11-25",
             restingHr = 350,
             avgHrv = 81.9,
-            spo2Pct = 101.5,
             respRateBpm = 1005.0,
         )
         val boundariesLow = DailyMetric(
@@ -80,7 +75,6 @@ class HealthConnectWriterTest {
             day = "2026-11-26",
             restingHr = 1,
             avgHrv = 1.0,
-            spo2Pct = 0.0,
             respRateBpm = 0.0,
         )
         val boundariesHigh = DailyMetric(
@@ -88,7 +82,6 @@ class HealthConnectWriterTest {
             day = "2026-11-27",
             restingHr = 300,
             avgHrv = 200.0,
-            spo2Pct = 100.0,
             respRateBpm = 1000.0,
         )
 
@@ -98,11 +91,10 @@ class HealthConnectWriterTest {
             version = version,
             zone = zone,
         )
-        // outOfRange contributes only HRV (1); boundariesLow + boundariesHigh contribute 4 + 4 = 8.
-        assertEquals(9, records.size)
+        // outOfRange contributes only HRV (1); the two boundary rows contribute three records each.
+        assertEquals(7, records.size)
         assertEquals(3, records.count { it is HeartRateVariabilityRmssdRecord })
         assertEquals(2, records.count { it is RestingHeartRateRecord })
-        assertEquals(2, records.count { it is OxygenSaturationRecord })
         assertEquals(2, records.count { it is RespiratoryRateRecord })
 
         val vo2 = HealthConnectWriter.buildVo2MaxRecords(
@@ -114,6 +106,15 @@ class HealthConnectWriterTest {
             zone = zone,
         )
         assertEquals(1, vo2.size)
+    }
+
+    @Test
+    fun `stale computed SpO2 never reaches Health Connect writeback`() {
+        val stale = DailyMetric("whoop-SYNTH01-noop", "2025-02-10", restingHr = 51, spo2Pct = 95.0)
+        val records = HealthConnectWriter.buildDailyVitalRecords(listOf(stale), emptyMap(), version, zone)
+        assertEquals(51L, records.filterIsInstance<RestingHeartRateRecord>().single().beatsPerMinute)
+        assertEquals(0, records.count { it is OxygenSaturationRecord })
+        assertFalse("android.permission.health.WRITE_OXYGEN_SATURATION" in HealthConnectWriter.PERMISSIONS)
     }
 
     @Test

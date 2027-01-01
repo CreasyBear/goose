@@ -32,6 +32,10 @@ class GooseStrapHistoryReadoutTest {
 
     @Test
     fun idleReadoutUsesCleanDashesAndNoPeekFooter() {
+        val unreadable = GooseStrapHistory.readout(attempt = null, latch = null, unreadable = true)
+        assertEquals("CANNOT BE READ NOW", unreadable.trailing)
+        assertEquals("a record that cannot be read is not zero", "Cannot be read now", unreadable.decoded.sub)
+
         val r = GooseStrapHistory.readout(attempt = null, latch = null)
         assertEquals("NO ATTEMPT", r.trailing)
         assertEquals("—", r.mode.value)

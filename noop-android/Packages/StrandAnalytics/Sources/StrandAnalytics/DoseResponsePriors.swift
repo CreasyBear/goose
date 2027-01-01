@@ -23,7 +23,7 @@ import Foundation
 
 /// Identifies a dosed behaviour whose dose-response has a documented population prior.
 /// The raw string is the stable storage / lookup key (mirrors Kotlin's enum `raw`).
-public enum DosedBehavior: String, Equatable, Sendable, Codable, CaseIterable {
+enum DosedBehavior: String, Equatable, Sendable, Codable, CaseIterable {
     /// Alcoholic drinks, dose = number of drinks (0/1/2/3+ ⇒ 0,1,2,3).
     case alcohol
     /// Caffeine, dose = a TIME-OF-DAY bucket (morning/midday/after-2pm/evening ⇒ 0..3);
@@ -33,20 +33,20 @@ public enum DosedBehavior: String, Equatable, Sendable, Codable, CaseIterable {
 
 /// A single documented population prior: the typical per-unit effect of a dosed behaviour
 /// on one outcome, with a sane clamp range so a runaway extrapolation can never escape it.
-public struct DoseResponsePrior: Equatable, Sendable {
+struct DoseResponsePrior: Equatable, Sendable {
     /// The dosed behaviour this prior describes.
-    public let behavior: DosedBehavior
+    let behavior: DosedBehavior
     /// The outcome label this prior is expressed in (e.g. "Charge", "HRV").
-    public let outcome: String
+    let outcome: String
     /// Typical signed effect per ONE extra unit of dose (e.g. −X Charge points per drink).
     /// Negative = the outcome typically sits lower with more dose.
-    public let slopePerUnit: Double
+    let slopePerUnit: Double
     /// Lower clamp for the (shrunk) per-unit effect — keeps a noisy personal slope sane.
-    public let clampLow: Double
+    let clampLow: Double
     /// Upper clamp for the (shrunk) per-unit effect.
-    public let clampHigh: Double
+    let clampHigh: Double
 
-    public init(behavior: DosedBehavior, outcome: String, slopePerUnit: Double,
+    init(behavior: DosedBehavior, outcome: String, slopePerUnit: Double,
                 clampLow: Double, clampHigh: Double) {
         self.behavior = behavior
         self.outcome = outcome
@@ -56,11 +56,11 @@ public struct DoseResponsePrior: Equatable, Sendable {
     }
 }
 
-public enum DoseResponsePriors {
+enum DoseResponsePriors {
 
     /// The default outcome each dosed behaviour's headline prior is expressed in.
     /// Alcohol's headline effect is on Charge; caffeine's is on HRV (timing proxy).
-    public static func defaultOutcome(for behavior: DosedBehavior) -> String {
+    static func defaultOutcome(for behavior: DosedBehavior) -> String {
         switch behavior {
         case .alcohol: return "Charge"
         case .caffeine: return "HRV"
@@ -82,12 +82,12 @@ public enum DoseResponsePriors {
 
     /// Look up the documented prior for a `(behaviour, outcome)` pair, or nil if none is
     /// documented (the engine then can't shrink — it returns a prior-less / nil result).
-    public static func prior(for behavior: DosedBehavior, outcome: String) -> DoseResponsePrior? {
+    static func prior(for behavior: DosedBehavior, outcome: String) -> DoseResponsePrior? {
         table.first { $0.behavior == behavior && $0.outcome == outcome }
     }
 
     /// Convenience: the prior for a behaviour's default headline outcome.
-    public static func prior(for behavior: DosedBehavior) -> DoseResponsePrior? {
+    static func prior(for behavior: DosedBehavior) -> DoseResponsePrior? {
         prior(for: behavior, outcome: defaultOutcome(for: behavior))
     }
 }

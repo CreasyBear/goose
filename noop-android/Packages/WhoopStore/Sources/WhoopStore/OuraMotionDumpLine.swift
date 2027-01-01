@@ -13,11 +13,11 @@ import Foundation
 ///
 /// FORMAT: newline-delimited JSON (JSONL), one record per line, append-only, FIXED key order so it is stable
 /// and testable byte-for-byte. Parallels `OuraActivityDumpLine`.
-public enum OuraMotionDumpLine {
+package enum OuraMotionDumpLine {
     /// Bump when the record shape changes so a downstream reader can branch on `schema`. v2 corrects the
     /// layout to open_oura's `decode_motion` (orientation = b0>>5, adds motion_seconds + low_intensity,
     /// masks intensities to 0x3f) — a v1 file had a wrong `orientation` and no motion_seconds.
-    public static let schema = 2
+    package static let schema = 2
 
     /// One JSONL record (NO trailing newline — the writer adds it). `deviceId` is a controlled registry id
     /// (e.g. `oura-<serial>`) and `iso` is app-generated, so neither needs JSON string-escaping here.
@@ -28,7 +28,7 @@ public enum OuraMotionDumpLine {
     ///   - motionSeconds: seconds of motion in the window (record byte0 & 0x1f, 0…31).
     ///   - x/y/z:         the ring's averaged accel vector, signed record byte × 8 (open_oura convention).
     ///   - low/highIntensity: period intensity counts (record byte4/byte5 & 0x3f); nil ⇒ JSON `null`.
-    public static func encode(deviceId: String, ringTs: UInt32, utc: Int, iso: String,
+    package static func encode(deviceId: String, ringTs: UInt32, utc: Int, iso: String,
                               orientation: Int, motionSeconds: Int, x: Int, y: Int, z: Int,
                               lowIntensity: Int?, highIntensity: Int?) -> String {
         let lo = lowIntensity.map(String.init) ?? "null"

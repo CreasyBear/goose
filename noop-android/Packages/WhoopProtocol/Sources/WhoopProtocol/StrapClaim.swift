@@ -56,6 +56,9 @@ public enum StrapClaim {
     /// ordinary first run does not feel stalled.
     public static let listenMilliseconds = 4_000
 
+    /// How long a search goes on before it says that no strap was found, or lists the ones that were.
+    public static let searchMilliseconds = 20_000
+
     /// The heard straps with one entry per address (addresses are compared without case, as SQLite's own
     /// `peripheralId` reads are), strongest signal first. An address keeps the spelling it was first heard
     /// in, which is the one the host has in hand, and gains the strongest signal and any name that arrived

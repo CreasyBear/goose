@@ -1,38 +1,40 @@
 package com.noop.ui.device
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import com.noop.BuildConfig
 import com.noop.BuildIdentity
+import com.noop.biohack.format.GooseFormatter
 import com.noop.ui.AppChangelog
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePageShell
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.today.WhatsNewSheet
-import com.noop.ui.designsystem.GooseModalSheet
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseRecordRow
 import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseHeader
+import com.noop.ui.designsystem.components.GooseListRow
+import com.noop.ui.designsystem.components.GooseProblemLine
+import com.noop.ui.designsystem.components.GooseRowKind
+import com.noop.ui.designsystem.components.GooseSettingsPage
+import com.noop.ui.designsystem.components.GooseSettingsSection
+import com.noop.ui.designsystem.components.GooseShown
+import com.noop.ui.designsystem.components.GooseText
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/** The parts of the app under one licence. The page shows each part of [body] by itself. */
 @Immutable
 internal data class GooseLegalNotice(
     val category: String,
@@ -69,61 +71,142 @@ internal object GooseLegalNoticesCatalog {
     )
 }
 
-/** More › About: what changed in this release (H28 reopens the What's new page) and the open-source notices. */
+/** One licence on the page, by what it covers. */
+@Immutable
+private data class Licence(val title: String, val detail: String, val parts: List<Part>) {
+    /**
+     * [title] only where the page has more than one part. [text] is written in this file. [file] is an asset, byte for byte as its
+     * project ships it.
+     */
+    @Immutable
+    data class Part(val title: String? = null, val text: List<String> = emptyList(), val file: String? = null)
+}
+
+private fun partsOf(category: String): List<String> = GooseLegalNoticesCatalog.sections.first { it.category == category }.body.split(" · ")
+
+/** The same five as on iOS, by the same names. */
+private val LICENCES: List<Licence> = listOf(
+    Licence(
+        "Goose", "PolyForm Noncommercial License 1.0.0",
+        // The two required notices stand word for word with the licence that requires them.
+        listOf(
+            Licence.Part(
+                text = GooseLegalNoticesCatalog.requiredPolyFormNotices + partsOf("PolyForm Noncommercial License 1.0.0"),
+                file = "licenses/LICENSE",
+            ),
+        ),
+    ),
+    Licence(
+        "Typefaces", "SIL Open Font License 1.1",
+        listOf(
+            Licence.Part("Space Grotesk", file = "licenses/SpaceGrotesk-OFL.txt"),
+            Licence.Part("Inter", file = "licenses/Inter-OFL.txt"),
+            Licence.Part("Roboto Mono", file = "licenses/RobotoMono-OFL.txt"),
+            Licence.Part("Plus Jakarta Sans", file = "licenses/PlusJakartaSans-OFL.txt"),
+        ),
+    ),
+    Licence(
+        "Code under the MIT License", "GRDB, ZIPFoundation and other parts",
+        listOf(
+            // The shared core has the first two in it.
+            Licence.Part("GRDB", file = "licenses/GRDB-LICENSE.txt"),
+            Licence.Part("ZIPFoundation", file = "licenses/ZIPFoundation-LICENSE.txt"),
+            Licence.Part("MuscleMap", file = "musclemap/LICENSE"),
+            Licence.Part("Other parts", text = partsOf("MIT License Components")),
+        ),
+    ),
+    Licence(
+        "Code under the Apache License", "Version 2.0",
+        listOf(
+            // One text for all of them, as Swift Crypto brings it.
+            Licence.Part("Parts", text = partsOf("Apache License 2.0 Components"), file = "licenses/SwiftCrypto-LICENSE.txt"),
+            Licence.Part("Notices of Swift Crypto", file = "licenses/SwiftCrypto-NOTICE.txt"),
+            Licence.Part("Notices of Swift ASN.1", file = "licenses/SwiftASN1-NOTICE.txt"),
+            Licence.Part("Notices of OkHttp", file = "licenses/OkHttp-PublicSuffix-NOTICE.txt"),
+        ),
+    ),
+    Licence(
+        "Data sets and references", "Foods, compounds and formulas",
+        listOf(Licence.Part(text = partsOf("Open Datasets & Typefaces") + partsOf("Interoperability & Physiology References"))),
+    ),
+)
+
+/** More, About: what this build is, what changed in it, and the licences that ship with it. The twin of `AboutLicencesView.swift`. */
 @Composable
 fun GooseAboutScreen(onBack: () -> Unit) {
     var showWhatsNew by rememberSaveable { mutableStateOf(false) }
-    var showLegal by rememberSaveable { mutableStateOf(false) }
+    var opened by rememberSaveable { mutableStateOf<Int?>(null) }
+    // Kept here, so the page is where it was when a licence closes.
+    val list = rememberLazyListState()
     if (showWhatsNew) {
         BackHandler { showWhatsNew = false }
         WhatsNewSheet(onClose = { showWhatsNew = false })
         return
     }
-    GoosePageShell(title = "About", subtitle = "goose · v${BuildIdentity.uiVersion}", onBack = onBack) {
-        item(key = "about") {
-            GooseSection(title = "This app", showBottomRule = false) {
-                GooseRecordRow(title = "What’s new", subtitle = "Changes in v${AppChangelog.CURRENT_VERSION} and before", onClick = { showWhatsNew = true })
-                GooseHairlineDivider()
-                GooseRecordRow(
-                    title = "Open-source notices",
-                    subtitle = "PolyForm NC 1.0.0, MIT & Apache-2.0",
-                    onClick = { showLegal = true },
-                )
-            }
-        }
+    opened?.let { LICENCES.getOrNull(it) }?.let { licence ->
+        BackHandler { opened = null }
+        LicencePage(licence) { opened = null }
+        return
     }
-    if (showLegal) GooseSettingsLegalSheet(onDismiss = { showLegal = false })
+    GooseSettingsPage(
+        header = GooseHeader(title = "About", back = GooseAction("Back", run = onBack)),
+        listState = list,
+        sections = listOf(
+            GooseSettingsSection {
+                GooseListRow(
+                    title = "Version", kind = GooseRowKind.Fact(BuildIdentity.displayVersion),
+                    detail = GooseFormatter.build(BuildIdentity.stamp ?: "${BuildConfig.VERSION_CODE}"),
+                )
+                GooseListRow(
+                    title = "Stays on this phone", kind = GooseRowKind.Fact(""),
+                    detail = "No account. Backups go only where you choose",
+                )
+                GooseListRow(title = "Not a medical device", kind = GooseRowKind.Fact(""), detail = "Numbers are for your own record")
+            },
+            GooseSettingsSection("Changes") {
+                GooseListRow(title = "What’s new", kind = GooseRowKind.Link(AppChangelog.CURRENT_VERSION), open = { showWhatsNew = true })
+            },
+            GooseSettingsSection("Licences") {
+                LICENCES.forEachIndexed { index, licence ->
+                    GooseListRow(title = licence.title, kind = GooseRowKind.Link(), detail = licence.detail, open = { opened = index })
+                }
+            },
+        ),
+    )
 }
 
-/** About: the build, the licence notices the licences require verbatim, and what each third-party part is under. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** What a part's file says: null while it is read, empty when it could not be. */
+private typealias FileText = List<String>?
+
+/** The text of one licence. Its files are read off the main thread. */
 @Composable
-internal fun GooseSettingsLegalSheet(onDismiss: () -> Unit) {
-    val tokens = GooseTheme.tokens
-    GooseModalSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        title = "About & open-source notices",
-        subtitle = "goose · v${BuildIdentity.uiVersion}",
-    ) {
-        SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8),
-                verticalArrangement = Arrangement.spacedBy(GooseSpacing.S12),
-            ) {
-                Text("${BuildConfig.APPLICATION_ID} · Offline wellness companion (not a medical device).", style = GooseType.Caption.copy(color = tokens.contentSecondary))
-                GooseLegalNoticesCatalog.requiredPolyFormNotices.forEach { Text(it, style = GooseType.Caption.copy(color = tokens.contentPrimary)) }
-                GooseLegalNoticesCatalog.sections.forEach { section ->
-                    GooseHairlineDivider()
-                    Text(section.category, style = GooseType.RowTitle)
-                    Text(section.body, style = GooseType.Caption.copy(color = tokens.contentSecondary))
-                }
-                GoosePrimaryButton(text = "Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
-            }
-        }
+private fun LicencePage(licence: Licence, back: () -> Unit) {
+    val context = LocalContext.current
+    var tries by remember { mutableIntStateOf(0) }
+    val files by produceState<List<FileText>>(licence.parts.map { null }, licence, tries) {
+        value = withContext(Dispatchers.IO) { licence.parts.map { part -> part.file?.let { readLicence(context, it) } } }
     }
+    GooseSettingsPage(
+        header = GooseHeader(title = licence.title, back = GooseAction("Back", run = back)),
+        sections = licence.parts.mapIndexed { index, part ->
+            GooseSettingsSection(part.title) {
+                Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S16)) {
+                    for (paragraph in part.text) GooseText(paragraph, GooseType.Body)
+                    val file = files[index]
+                    when {
+                        part.file == null -> Unit
+                        file == null -> GooseListRow(title = "Reading the text", kind = GooseRowKind.Reading(GooseShown.Loading))
+                        file.isEmpty() -> GooseProblemLine("This licence did not load.", retry = GooseAction("Try again") { tries++ })
+                        else -> file.forEach { GooseText(it, GooseType.Body) }
+                    }
+                }
+            }
+        },
+    )
+}
+
+private fun readLicence(context: Context, file: String): List<String> = try {
+    GooseFormatter.licenceParagraphs(context.assets.open(file).bufferedReader().use { it.readText() })
+} catch (_: IOException) {
+    emptyList()
 }

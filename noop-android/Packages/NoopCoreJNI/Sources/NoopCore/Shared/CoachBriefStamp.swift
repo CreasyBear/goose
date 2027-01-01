@@ -1,1 +1,0 @@
-../../../../../Strand/AI/CoachBriefStamp.swift

@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import WhoopProtocol
 @testable import WhoopStore
 
 final class DeviceRegistryStoreTests: XCTestCase {
@@ -246,6 +247,104 @@ final class DeviceRegistryStoreTests: XCTestCase {
         XCTAssertEqual(try store.activeDeviceId(), "my-whoop")
     }
 
+    /// A strap with one recorded and one typed row of each kind that holds both, plus the evidence beside a workout.
+    private func seedRecordedAndTyped(_ dbq: DatabaseQueue, _ id: String) throws {
+        try dbq.write { db in
+            try db.execute(sql: """
+                INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('\(id)', 10, 55);
+                INSERT INTO workout (deviceId, startTs, endTs, sport, source) VALUES
+                    ('\(id)', 100, 200, 'Running', 'manual'), ('\(id)', 300, 400, 'Cycling', 'whoop'),
+                    ('\(id)', 500, 600, 'Rowing', 'detected-confirmed');
+                INSERT INTO workoutRecording (deviceId, startTs, sport, payloadJSON) VALUES
+                    ('\(id)', 100, 'Running', '{}'), ('\(id)', 300, 'Cycling', '{}');
+                INSERT INTO sleepSession (deviceId, startTs, endTs, userEdited, startTsAdjusted, stagesJSON) VALUES
+                    ('\(id)-noop', 1000, 2000, 1, NULL, '[{"start":1000,"end":2000,"stage":"asleep"}]'),
+                    ('\(id)-noop', 3000, 4000, 1, 3100, '[{"start":3000,"end":4000,"stage":"light"}]'),
+                    ('\(id)-noop', 5000, 6000, 0, NULL, '[{"start":5000,"end":6000,"stage":"deep"}]'),
+                    ('\(id)-noop', 7000, 8000, 1, NULL, '[{"start":7000,"end":8000,"stage":"unscored"}]'),
+                    ('\(id)-noop', 9000, 9900, 1, 9100, '[{"start":9100,"end":9900,"stage":"asleep"}]');
+                INSERT INTO journal (deviceId, day, question, answeredYes) VALUES ('\(id)', '2026-06-15', 'Alcohol?', 1);
+                """)
+            // What the two moved ones were: a night that the app found, and a nap that the wearer added.
+            try WhoopStore.set(db: db, key: "sleep.editBase.v1:\(id)-noop:3000",
+                               value: #"{"start":3000,"end":4000,"edited":false,"stages":"[{\"start\":3000,\"end\":4000,\"stage\":\"light\"}]"}"#)
+            try WhoopStore.set(db: db, key: "sleep.editBase.v1:\(id)-noop:9000",
+                               value: #"{"start":9000,"end":9900,"edited":true,"stages":"[{\"start\":9000,\"end\":9900,\"stage\":\"asleep\"}]"}"#)
+        }
+    }
+
+    private func starts(_ dbq: DatabaseQueue, _ table: String, _ id: String) throws -> [Int] {
+        try dbq.read {
+            try Int.fetchAll($0, sql: "SELECT startTs FROM \(table) WHERE deviceId = ? ORDER BY startTs", arguments: [id])
+        }
+    }
+
+    private func editBases(_ dbq: DatabaseQueue) throws -> [String] {
+        try dbq.read { try String.fetchAll($0, sql: "SELECT key FROM coreHostState WHERE key LIKE 'sleep.editBase%' ORDER BY key") }
+    }
+
+    func testDeletingADevicesDataLeavesWhatTheWearerTyped() async throws {
+        let dbq = try makeDB(); let store = DeviceRegistryStore(dbQueue: dbq)
+        try seedRecordedAndTyped(dbq, "my-whoop")
+
+        for _ in 1...2 {   // a second press finds nothing more to take
+            _ = try await store.clearRecordings("my-whoop")
+            XCTAssertEqual(try hrCount(dbq, "my-whoop"), 0)
+            XCTAssertEqual(try starts(dbq, "workout", "my-whoop"), [100, 500])
+            XCTAssertEqual(try starts(dbq, "workoutRecording", "my-whoop"), [100])
+            XCTAssertEqual(try starts(dbq, "sleepSession", "my-whoop-noop"), [1000, 7000, 9000])
+            XCTAssertEqual(try editBases(dbq), ["sleep.editBase.v1:my-whoop-noop:9000"], "or the next deletion would not know the nap")
+            let journalRows = try await dbq.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM journal") }
+            XCTAssertEqual(journalRows, 1)
+        }
+    }
+
+    func testForgettingADeviceMovesWhatTheWearerTypedToWhereItIsRead() async throws {
+        let dbq = try makeDB(); let store = DeviceRegistryStore(dbQueue: dbq)
+        try store.add(PairedDevice(id: "whoop-b", brand: "WHOOP", model: "WHOOP 5.0", peripheralId: "B",
+                                   sourceKind: .liveBLE, capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
+        try seedRecordedAndTyped(dbq, "whoop-b")
+
+        _ = try await store.forgetDevice("whoop-b")
+
+        XCTAssertEqual(try store.all().map(\.id), ["my-whoop"])
+        XCTAssertEqual(try hrCount(dbq, "whoop-b"), 0)
+        XCTAssertEqual(try starts(dbq, "workout", "whoop-b"), [])
+        XCTAssertEqual(try starts(dbq, "workout", "my-whoop"), [100, 500])
+        XCTAssertEqual(try starts(dbq, "workoutRecording", "my-whoop"), [100])
+        XCTAssertEqual(try starts(dbq, "sleepSession", "my-whoop-noop"), [1000, 7000, 9000])
+        XCTAssertEqual(try editBases(dbq), ["sleep.editBase.v1:my-whoop-noop:9000"])
+    }
+
+    /// A strap brings a name of its own, on every pairing. One that the wearer typed is not that.
+    func testANameThatTheWearerGaveStaysWhenTheEntryGetsAnotherStrapOrId() throws {
+        let dbq = try makeDB(); let store = DeviceRegistryStore(dbQueue: dbq)
+        func name(_ id: String) throws -> String? { try store.all().first { $0.id == id }?.nickname }
+        func take(_ advertised: String) throws {
+            _ = try store.takeOverWhoopEntry(peripheralId: advertised, model: "5.0 MG", nickname: advertised, makeActive: true)
+        }
+        try take("WHOOP 5AG0123456")
+        try take("WHOOP 5AG0999999")
+        XCTAssertEqual(try name("my-whoop"), "WHOOP 5AG0999999")
+        for given in ["Left wrist", "WHOOP 2"] {
+            try store.rename("my-whoop", nickname: given)
+            try take("WHOOP 5AG0123456")
+            XCTAssertEqual(try name("my-whoop"), given)
+        }
+
+        func pair(_ id: String, _ nickname: String, _ status: DeviceStatus) throws {
+            try store.add(PairedDevice(id: id, brand: "WHOOP", model: "MG", nickname: nickname, peripheralId: id, sourceKind: .liveBLE,
+                                       capabilities: [.hr], status: status, addedAt: 1, lastSeenAt: 1))
+        }
+        try pair("whoop-MGB1234567", "WHOOP MGB1234567", .archived)
+        try pair("whoop-new", "Gym strap", .paired)
+        XCTAssertTrue(try store.adoptSerialIdentity(from: "whoop-new", to: "whoop-MGB1234567"))
+        XCTAssertEqual(try name("whoop-MGB1234567"), "Gym strap")
+        try pair("whoop-again", "WHOOP MGB1234567", .paired)
+        XCTAssertTrue(try store.adoptSerialIdentity(from: "whoop-again", to: "whoop-MGB1234567"))
+        XCTAssertEqual(try name("whoop-MGB1234567"), "Gym strap")
+    }
+
     // Regression guard (audit finding): every table with a `deviceId` column MUST appear in
     // `deviceScopedTables`, or `deleteAllData` silently leaves that device's rows behind — a privacy
     // defect for a delete-means-gone app. Enumerate the live schema and fail if any deviceId-keyed table
@@ -376,6 +475,111 @@ final class DeviceRegistryStoreTests: XCTestCase {
         XCTAssertEqual(Set(try store.all().map(\.id)), ["my-whoop", serial])
         let row = try store.all().first { $0.id == serial }
         XCTAssertEqual(row?.peripheralId, "0102A826")        // fresh pairing's BLE identity carried onto serial
+    }
+
+    /// A recorded workout points at its row by the strap's id. It stopped the whole move, so the strap's history stayed
+    /// under an id that nobody reads. One workout is there under both ids, and only the old one was recorded.
+    func testAdoptSerialCarriesRecordedWorkoutsAndTheirRecordings() throws {
+        let dbq = try makeDB(); let store = DeviceRegistryStore(dbQueue: dbq)
+        let old = "whoop-4DD70E24", serial = "whoop-MGB1234567"
+        try addOura(store, serial, peripheralId: "OLDPID", status: .paired, addedAt: 50)
+        try addOura(store, old, peripheralId: "4DD70E24", status: .paired, addedAt: 100)
+        try store.setActive(old)
+        try seedRecordedAndTyped(dbq, old)
+        try dbq.write { db in
+            try db.execute(sql: """
+                INSERT INTO workout (deviceId, startTs, endTs, sport, source) VALUES ('\(serial)', 300, 400, 'Cycling', 'whoop');
+                INSERT INTO activitySuggestionAnswer
+                    (track, candidateStartTs, candidateEndTs, answer, origin, modelVersion, startWeightVersion, answeredAtTs,
+                     workoutDeviceId, workoutStartTs, workoutSport)
+                    VALUES ('walk', 500, 600, 'sport', 'today', 'm', 'w', 700, '\(old)', 500, 'Rowing')
+                """)
+        }
+
+        XCTAssertTrue(try store.adoptSerialIdentity(from: old, to: serial))
+
+        XCTAssertEqual(try hrCount(dbq, serial), 1)
+        XCTAssertEqual(try starts(dbq, "workout", serial), [100, 300, 500])
+        XCTAssertEqual(try starts(dbq, "workoutRecording", serial), [100, 300])
+        XCTAssertEqual(try starts(dbq, "workout", old), [])
+        let pointsAt = try dbq.read { try String.fetchOne($0, sql: "SELECT workoutDeviceId FROM activitySuggestionAnswer") }
+        XCTAssertEqual(pointsAt, serial, "Undo looks the workout up there")
+    }
+
+    /// A block or a reading that was on its way while the strap got the id of its serial still names the old one.
+    func testAWriteUnderTheOldIdGoesToTheIdTheStrapWasGiven() async throws {
+        let store = try await WhoopStore.inMemory(), registry = store.deviceRegistry
+        let old = "whoop-4DD70E24", serial = "whoop-MGB1234567"
+        func write(_ ts: Int) async throws {
+            _ = try await store.insert(Streams(hr: [HRSample(ts: ts, bpm: 60)]), deviceId: old, clock: .strapClockRaw)
+        }
+        func times(_ id: String) async throws -> [Int] {
+            try await store.hrSamples(deviceId: id, from: 0, to: 1_000, limit: 10).map(\.ts)
+        }
+        try addOura(registry, old, peripheralId: "4DD70E24", status: .paired, addedAt: 100)
+        try await write(10)
+        XCTAssertTrue(try registry.adoptSerialIdentity(from: old, to: serial))
+        try await write(20)
+        let given = try await times(serial), left = try await times(old)
+        XCTAssertEqual(given, [10, 20])
+        XCTAssertEqual(left, [])
+
+        // Paired anew under the old id, it is a strap of its own until its serial is read again.
+        try addOura(registry, old, peripheralId: "4DD70E24", status: .paired, addedAt: 200)
+        try await write(30)
+        let own = try await times(old)
+        XCTAssertEqual(own, [30])
+    }
+
+    /// A reading that waits on a phone does not bring back what the user deleted, by whichever of the strap's ids.
+    func testWhatWaitsUnderAnyIdOfADeletedStrapIsNotStored() async throws {
+        let store = try await WhoopStore.inMemory(), registry = store.deviceRegistry
+        let old = "whoop-4DD70E24", serial = "whoop-MGB1234567", now = Int(Date().timeIntervalSince1970)
+        func write(_ ts: Int, _ id: String) async throws -> Int {
+            try await store.insert(Streams(hr: [HRSample(ts: ts, bpm: 60)]), deviceId: id, clock: .strapClockRaw).hr
+        }
+        func rows() async throws -> [String] {
+            try await store.syncRead { db in
+                try String.fetchAll(db, sql: "SELECT deviceId || ' ' || ts FROM hrSample ORDER BY ts, deviceId")
+            }
+        }
+        try addOura(registry, old, peripheralId: "4DD70E24", status: .paired, addedAt: 100)
+        XCTAssertTrue(try registry.adoptSerialIdentity(from: old, to: serial))
+        _ = try await write(now - 100, serial)
+
+        // Only its data goes. The entry stays, and takes new readings.
+        _ = try await registry.clearRecordings(serial)
+        let cleared = try await write(now - 100, old)
+        XCTAssertEqual(cleared, 0, "from before it had its serial, so from before the deletion")
+        let kept = try await write(now + 100, serial)
+        XCTAssertEqual(kept, 1)
+
+        // The entry goes too.
+        _ = try await registry.forgetDevice(serial)
+        for id in [old, serial] {
+            let late = try await write(now - 100, id)
+            XCTAssertEqual(late, 0, id)
+        }
+        let none = try await rows()
+        XCTAssertEqual(none, [])
+
+        // Paired again, it is a strap like any other.
+        try addOura(registry, serial, peripheralId: "4DD70E24", status: .paired, addedAt: 200)
+        _ = try await write(now - 50, serial)
+        _ = try await write(now - 40, old)
+        let again = try await rows()
+        XCTAssertEqual(again, ["\(serial) \(now - 50)"])
+    }
+
+    /// `my-whoop` is written to also while it is no entry. A deletion holds for what was there, and not for ever.
+    func testADeletionDoesNotRefuseWhatComesAfterIt() async throws {
+        let store = try await WhoopStore.inMemory(), registry = store.deviceRegistry
+        let now = Int(Date().timeIntervalSince1970)
+        _ = try await registry.forgetDevice("my-whoop")
+        for (ts, expected) in [(now - 100, 0), (now + 100, 1)] {
+            let new = try await store.insert(Streams(hr: [HRSample(ts: ts, bpm: 60)]), deviceId: "my-whoop", clock: .strapClockRaw)
+            XCTAssertEqual(new.hr, expected)
+        }
     }
 
     func testAdoptSerialLeavesOtherOuraPairingsUntouched() throws {

@@ -55,7 +55,8 @@ public enum DietProgram {
             .compactMap { w in HostTimeZone.noon(forDayKey: w.day).map { (date: $0, value: w.kg, day: w.day) } }
             .sorted { $0.date < $1.date }
         let smoothed = WeightTrendSummary.smoothedSeries(samples.map { ($0.date, $0.value) })
-        for (point, sample) in zip(smoothed, samples) {
+        // The trend's first point is the first weigh-in itself.
+        for (point, sample) in zip(smoothed, samples).dropFirst(MeanStretch.readingsByHand - 1) {
             let reached = plan.goal == .lose ? point.value <= goal : point.value >= goal
             if reached { return sample.day }
         }
@@ -71,7 +72,7 @@ public enum DietProgram {
         }
         guard let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return .main }
         // A break the wearer took on a suggestion runs a week from its first day.
-        if let breakFrom = plan.breakFromDay.flatMap { HostTimeZone.noon(forDayKey: $0, calendar: calendar) } {
+        if let breakFrom = plan.breakFromDay.flatMap({ HostTimeZone.noon(forDayKey: $0, calendar: calendar) }) {
             let days = calendar.dateComponents([.day], from: breakFrom, to: date).day ?? -1
             if days >= 0 && days < breakDays { return .dietBreak }
         }

@@ -23,14 +23,14 @@ import WhoopStore
 // Everything here counts PRIMARY muscle only, exactly like `hardSetsByMuscle`. Secondary involvement is
 // not folded in with a fraction anywhere in this lane, and a balance figure is no place to start.
 
-public enum StrengthBalance {
+enum StrengthBalance {
 
     /// One axis the tally can be split along.
-    public enum Axis: String, CaseIterable, Sendable, Codable {
+    enum Axis: String, CaseIterable, Sendable, Codable {
         case pushPull, upperLower, quadsPosterior
 
         /// Locale-stable keys. The display layer localizes both sides.
-        public var sideLabels: (a: String, b: String) {
+        var sideLabels: (a: String, b: String) {
             switch self {
             case .pushPull:       return ("Push", "Pull")
             case .upperLower:     return ("Upper body", "Lower body")
@@ -39,7 +39,7 @@ public enum StrengthBalance {
         }
 
         /// The muscle groups counted on each side. Conventions, stated once.
-        public var sides: (a: Set<HevyMuscleGroup>, b: Set<HevyMuscleGroup>) {
+        var sides: (a: Set<HevyMuscleGroup>, b: Set<HevyMuscleGroup>) {
             switch self {
             case .pushPull:
                 return ([.chest, .shoulders, .triceps],
@@ -56,29 +56,29 @@ public enum StrengthBalance {
     }
 
     /// One axis, read off a set tally.
-    public struct Reading: Equatable, Sendable {
-        public let axis: Axis
-        public let setsA: Int
-        public let setsB: Int
+    struct Reading: Equatable, Sendable {
+        let axis: Axis
+        let setsA: Int
+        let setsB: Int
         /// `setsA / setsB`, or nil when one side has no sets at all — a ratio against zero is not a
         /// large number, it is an undefined one, and the caller says "no pulling logged" instead.
-        public let ratio: Double?
+        let ratio: Double?
 
-        public init(axis: Axis, setsA: Int, setsB: Int) {
+        init(axis: Axis, setsA: Int, setsB: Int) {
             self.axis = axis
             self.setsA = setsA
             self.setsB = setsB
             self.ratio = (setsA > 0 && setsB > 0) ? Double(setsA) / Double(setsB) : nil
         }
 
-        public var total: Int { setsA + setsB }
+        var total: Int { setsA + setsB }
         /// Share of the axis' sets on side A, 0…1 — what a two-sided bar is drawn from. Nil when the
         /// axis holds no sets, so an empty axis draws nothing rather than a half-full bar.
-        public var shareA: Double? { total > 0 ? Double(setsA) / Double(total) : nil }
+        var shareA: Double? { total > 0 ? Double(setsA) / Double(total) : nil }
     }
 
     /// Read every axis off one tally of primary-muscle sets.
-    public static func readings(setsByMuscle: [HevyMuscleGroup: Int]) -> [Reading] {
+    static func readings(setsByMuscle: [HevyMuscleGroup: Int]) -> [Reading] {
         Axis.allCases.map { axis in
             let (a, b) = axis.sides
             return Reading(axis: axis,
@@ -94,7 +94,7 @@ public enum StrengthBalance {
     /// counting it as zero would drag the band toward a number nobody trained at. Fewer than three
     /// usable weeks yields no band, matching `typicalWeeklySets` — three points is the least that can
     /// pretend to be a typical value.
-    public static func typicalRatios(_ workouts: [HevyWorkout],
+    static func typicalRatios(_ workouts: [HevyWorkout],
                                      templates: [String: HevyExerciseTemplate],
                                      endingBefore anchorDay: String,
                                      weeks: Int = 8,
@@ -138,7 +138,7 @@ public enum StrengthBalance {
     /// So the figure is reported rather than left implicit, exactly as `unattributedSetCount` is on the
     /// muscle list. The caller shows it beside the bars; what it must NOT do is fold these sets into a
     /// side to make the total add up.
-    public static func setsOffAxis(setsByMuscle: [HevyMuscleGroup: Int])
+    static func setsOffAxis(setsByMuscle: [HevyMuscleGroup: Int])
         -> (sets: Int, groups: [HevyMuscleGroup]) {
         var covered: Set<HevyMuscleGroup> = []
         for axis in Axis.allCases {
@@ -162,7 +162,7 @@ public enum StrengthBalance {
     /// `.cardio`, `.fullBody` and `.other` are left out: they are catch-alls in Hevy's own enumeration,
     /// not muscles someone forgot to train, and listing them would make every reader's "untrained"
     /// list permanently three entries long.
-    public static func untrainedGroups(setsByMuscle: [HevyMuscleGroup: Int]) -> [HevyMuscleGroup] {
+    static func untrainedGroups(setsByMuscle: [HevyMuscleGroup: Int]) -> [HevyMuscleGroup] {
         HevyMuscleGroup.allCases
             .filter { $0 != .cardio && $0 != .fullBody && $0 != .other }
             .filter { (setsByMuscle[$0] ?? 0) == 0 }

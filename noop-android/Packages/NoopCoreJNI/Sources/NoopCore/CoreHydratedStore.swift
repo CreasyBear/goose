@@ -1,12 +1,13 @@
 import Foundation
 import WhoopStore
 
-/// Read-only hydrated store RPCs (`store.*`) serving Android's `CoreWhoopDao` and
+/// Read-only hydrated store RPCs (`store.*`) serving Android's typed store readers and
 /// `ClaspAgreementReader` transparently across both hot tables and `coldHourBlock`.
 enum CoreHydratedStore {
     static let ops: Set<String> = [
         "store.hrSamples",
         "store.hrBuckets",
+        "store.hrBucketsForNights",
         "store.hrWindowStats",
         "store.timedSamples",
         "store.rrIntervals",
@@ -14,6 +15,10 @@ enum CoreHydratedStore {
         "store.stepQuery",
         "store.meta",
     ]
+
+    private static func bucketWire(_ rows: [HRBucket]) -> [[Any]] {
+        rows.map { [$0.ts, $0.bpm, $0.minBpm, $0.maxBpm] }
+    }
 
     static func run(_ op: String, args: [String: Any], store: WhoopStore) async -> String {
         func str(_ k: String) -> String { args[k] as? String ?? "" }
@@ -39,7 +44,20 @@ enum CoreHydratedStore {
                     to: int("to"),
                     bucketSeconds: int("bucketSeconds", 300)
                 )
-                return json(["rows": rows.map { [$0.ts, $0.bpm, $0.minBpm, $0.maxBpm] as [Any] }])
+                return json(["rows": bucketWire(rows)])
+
+            case "store.hrBucketsForNights":
+                guard let windows = args["windows"] as? [[Int]], windows.allSatisfy({ $0.count == 2 }) else {
+                    return #"{"error":"invalidWindows"}"#
+                }
+                let id = str("deviceId")
+                let width = int("bucketSeconds", 900)
+                var nights: [[[Any]]] = []
+                for window in windows {
+                    let rows = try await store.hrBuckets(deviceId: id, from: window[0], to: window[1], bucketSeconds: width)
+                    nights.append(bucketWire(rows))
+                }
+                return json(["nights": nights])
 
             case "store.hrWindowStats":
                 let stats = try await store.hrWindowStats(

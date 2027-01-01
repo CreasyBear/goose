@@ -17,12 +17,12 @@ import Foundation
 //
 // Pure formatter: no I/O, no state, no em-dashes, no PII (a record is sensor payload; the serial never
 // rides in it). The Kotlin twin is Spo2ReTrace.kt; the emitted line is byte-identical on both platforms.
-public enum Spo2ReTrace {
+package enum Spo2ReTrace {
 
     /// Max records dumped per offload session, across all layout versions. A handful is enough for an
     /// offline correlation pass and keeps the strap log bounded; the Backfiller counter spans chunks and
     /// resets per session.
-    public static let maxSamples = 12
+    package static let maxSamples = 12
 
     /// Max records dumped per DISTINCT layout version, so the budget cannot be spent entirely on the
     /// layout we already understand.
@@ -33,7 +33,7 @@ public enum Spo2ReTrace {
     /// announce "historical records use layout vN" while carrying no bytes of vN at all: proof a thing
     /// exists, with no material to work on it. Stratifying guarantees every layout the strap emits gets
     /// samples, including one at 1% of traffic, and stops re-dumping a layout already at parity.
-    public static let maxPerVersion = 3
+    package static let maxPerVersion = 3
 
     /// Max records this dump may EXAMINE per session, separate from how many it may dump.
     ///
@@ -46,14 +46,14 @@ public enum Spo2ReTrace {
     /// already-parsed record. It is applied on BOTH so the two platforms examine the same frames and so
     /// dump the same records: a budget on one side only would silently diverge the two logs on a long
     /// offload, which is the one thing this line's byte-identical promise cannot survive.
-    public static let maxExamined = 512
+    package static let maxExamined = 512
 
     /// One record's RE line: the mapped SpO2 channels + timestamp + layout version, then the FULL frame
     /// hex (no prefix cap - a v24 record is ~84 B and the unmapped tail is exactly where a banked SpO2
     /// would sit). Absent channels render "null" so a channel-less record still proves what it lacks.
     /// Takes already-extracted ints (ConnectionTrace's primitive style) so this package stays free of a
     /// WhoopProtocol dependency; the caller reads them off its parsed frame.
-    public static func recordLine(frame: [UInt8], version: Int?, unix: Int?,
+    package static func recordLine(frame: [UInt8], version: Int?, unix: Int?,
                                   red: Int?, ir: Int?, skinRaw: Int?) -> String {
         let hex = frame.map { String(format: "%02x", $0) }.joined()
         func f(_ v: Int?) -> String { v.map(String.init) ?? "null" }

@@ -102,7 +102,7 @@ data class UpdateItem(
 // on every mutation — the same snapshot-state idiom `AppearancePrefs`/`ChartStylePrefs` use for a
 // scalar, here over a list.
 //
-// First-run seeding: posts the current What's New (AppChangelog.releases.first) once, tracking
+// First-run seeding: posts the current What's New for the installed build once, tracking
 // `lastSeededWhatsNewVersion` so the same version is never double-posted across launches.
 class UpdateStore private constructor(private val prefs: SharedPreferences) {
 
@@ -218,7 +218,7 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
      */
     fun seedWhatsNewIfNeeded(
         version: String = AppChangelog.CURRENT_VERSION,
-        title: String = AppChangelog.releases.firstOrNull()?.title ?: "",
+        title: String = AppChangelog.releases.firstOrNull { it.version == version }?.title.orEmpty(),
     ) {
         if (version.isEmpty()) return
         if (prefs.getString(KEY_LAST_SEEDED, null) == version) return
@@ -229,7 +229,7 @@ class UpdateStore private constructor(private val prefs: SharedPreferences) {
             UpdateItem(
                 kind = UpdateKind.WHATS_NEW,
                 title = if (title.isEmpty()) "What's new in goose $version" else title,
-                message = "goose $version is here — tap to read what's new.",
+                message = "goose $version is here — Read what's new.",
                 // #984: this row promised "tap to read what's new" while carrying NO deep link, so the
                 // tap resolved to nothing and only marked it read. Every release since the inbox shipped
                 // has posted an entry that could not be opened.

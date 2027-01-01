@@ -1,0 +1,186 @@
+{
+  "patientId": "A",
+  "label": "Dense Dec 20 synthetic mixed-model patient",
+  "zone": "Australia/Perth",
+  "utcOffsetSeconds": 28800,
+  "clockIso": "2026-12-20T02:30:00",
+  "clockEpochSec": 1797705000,
+  "profile": {
+    "sex": "MALE",
+    "weightKg": 78.0,
+    "heightCm": 180.0
+  },
+  "compounds": [
+    "semaglutide_sc",
+    "bpc_157",
+    "caffeine",
+    "melatonin_er",
+    "tirzepatide_sc",
+    "l_theanine"
+  ],
+  "programs": [
+    {
+      "id": "prog_semaglutide_titration",
+      "title": "Program B · Semaglutide Titration",
+      "kind": "TITRATION",
+      "startDayIso": "2026-09-21",
+      "scheduleId": "sched_sema_weekly",
+      "compoundId": "semaglutide_sc",
+      "doseAmount": 0.5,
+      "doseUnit": "MG",
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "intervalHours": 168.0,
+      "durationDays": 91,
+      "populateHistory": true,
+      "compoundName": "Semaglutide SC",
+      "halfLifeHours": 168.0,
+      "missedDays": ["2026-12-14"]
+    }
+  ],
+  "lots": [
+    {
+      "id": "lot_bpc_active_2rem",
+      "compoundId": "bpc_157",
+      "label": "dec10",
+      "mode": "VIAL_RECONSTITUTION",
+      "initialAmount": 5.0,
+      "remainingAmount": 0.5,
+      "lowThreshold": 1.0,
+      "unitLabel": "mg",
+      "vialMg": 5.0,
+      "diluentMl": 2.0,
+      "reconstitutedAtEpochSec": 1796832000,
+      "expiresAtEpochSec": 1797976800,
+      "isActiveDraw": true
+    },
+    {
+      "id": "lot_bpc_expired_dec15",
+      "compoundId": "bpc_157",
+      "label": "dec15",
+      "mode": "VIAL_RECONSTITUTION",
+      "initialAmount": 5.0,
+      "remainingAmount": 1.5,
+      "lowThreshold": 1.0,
+      "unitLabel": "mg",
+      "vialMg": 5.0,
+      "diluentMl": 2.0,
+      "reconstitutedAtEpochSec": 1796054400,
+      "expiresAtEpochSec": 1797285600,
+      "isActiveDraw": false
+    }
+  ],
+  "doses": [
+    {
+      "id": "dose_a_caf_dec19",
+      "compoundId": "caffeine",
+      "compoundName": "Caffeine",
+      "doseAmount": 150.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797642000,
+      "halfLifeHours": 5.5
+    },
+    {
+      "id": "dose_a_mel_dec19",
+      "compoundId": "melatonin_er",
+      "compoundName": "Melatonin ER",
+      "doseAmount": 2.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "EXTENDED_BIMODAL",
+      "takenAtEpochSec": 1797690600,
+      "halfLifeHours": 0.75
+    },
+    {
+      "id": "dose_a_bpc_dec19",
+      "compoundId": "bpc_157",
+      "compoundName": "BPC-157",
+      "doseAmount": 0.25,
+      "doseUnit": "MG",
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797645600,
+      "halfLifeHours": 4.0,
+      "injectionSite": "ABDOMEN_UL",
+      "injectionSiteSource": "userPicked",
+      "lotId": "lot_bpc_active_2rem"
+    },
+    {
+      "id": "dose_a_caf_dec18",
+      "compoundId": "caffeine",
+      "compoundName": "Caffeine",
+      "doseAmount": 200.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797555600,
+      "halfLifeHours": 5.5
+    },
+    {
+      "id": "dose_a_theanine_dec19",
+      "compoundId": "l_theanine",
+      "compoundName": "L-Theanine",
+      "doseAmount": 200.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797642300,
+      "halfLifeHours": 1.1
+    },
+    {
+      "id": "dose_a_bpc_dec18",
+      "compoundId": "bpc_157",
+      "compoundName": "BPC-157",
+      "doseAmount": 0.25,
+      "doseUnit": "MG",
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797559200,
+      "halfLifeHours": 4.0,
+      "injectionSite": "ABDOMEN_UR",
+      "injectionSiteSource": "userPicked"
+    },
+    {
+      "id": "dose_a_tirz_dec15",
+      "compoundId": "tirzepatide_sc",
+      "compoundName": "Tirzepatide SC",
+      "doseAmount": 2.5,
+      "doseUnit": "MG",
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1797292800,
+      "halfLifeHours": 120.0,
+      "injectionSite": "RIGHT_QUAD",
+      "injectionSiteSource": "userPicked"
+    }
+  ],
+  "biomarkers": [
+    {
+      "id": "panel_a_sep10",
+      "panelDate": "2026-09-10",
+      "markers": [
+        { "key": "apob", "label": "ApoB", "value": 96.0, "unit": "mg/dL" },
+        { "key": "hs_crp", "label": "hs-CRP", "value": 0.9, "unit": "mg/L" },
+        { "key": "hba1c", "label": "HbA1c", "value": 5.7, "unit": "%" }
+      ]
+    },
+    {
+      "id": "panel_a_dec17",
+      "panelDate": "2026-12-17",
+      "markers": [
+        { "key": "apob", "label": "ApoB", "value": 68.0, "unit": "mg/dL" },
+        { "key": "hs_crp", "label": "hs-CRP", "value": 2.8, "unit": "mg/L" },
+        { "key": "hba1c", "label": "HbA1c", "value": 5.1, "unit": "%" },
+        { "key": "hla_b27", "label": "HLA-B27", "valueText": "Negative", "unit": "" }
+      ]
+    }
+  ],
+  "checkins": { "answered": 5, "total": 7 },
+  "strap": {
+    "model": "WHOOP 5.0",
+    "batteryPct": 68,
+    "lastSyncEpochSec": 1797705000
+  }
+}

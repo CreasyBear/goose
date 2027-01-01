@@ -1,9 +1,7 @@
 package com.noop.ui.recovery
 
-import androidx.compose.runtime.key
-import androidx.compose.foundation.layout.size
+import com.noop.biohack.pk.Spo2DeviationRule
 import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.designsystem.*
 import com.noop.ui.glossary.GooseGlossary
 import com.noop.analytics.BaselineState
 import com.noop.analytics.Baselines
@@ -13,7 +11,7 @@ import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
 import java.time.LocalDate
 import java.util.Locale
-import kotlin.math.roundToInt
+import com.noop.biohack.format.GooseFormatter
 import com.noop.ui.recovery.GooseDeviationRadarMath.VitalDeviation
 
 internal object VitalDeviationSignals {
@@ -51,22 +49,23 @@ internal object VitalDeviationSignals {
         } else if (!isAbsolute) {
             value / 0.30
         } else {
-            0.0
+            null
         }
-        val delta = if (state.nValid > 0) value - state.baseline else if (!isAbsolute) value else 0.0
+        val delta = if (state.usable) value - state.baseline else value
         val currentText = tempText(value, temp)
-        val deltaText = if (state.nValid > 0 || !isAbsolute) {
+        val deltaText = if (state.usable || !isAbsolute) {
             "${tempText(delta, temp)} vs base"
         } else {
             "Building baseline"
         }
-        val outside = feverFlagged || z >= IllnessSignalEngine.signalZThreshold
+        val outside = feverFlagged || (z != null && z >= IllnessSignalEngine.signalZThreshold)
         return VitalDeviation(
             key = "skin",
             label = GooseGlossary.SKIN_TEMP,
             metricKey = GooseMetricKey.SkinTemp,
             currentText = currentText,
-            deltaText = deltaText,
+            hasData = true,
+            deltaText = if (state.usable && !state.trusted) "$deltaText · Provisional (${state.nValid} nights)" else deltaText,
             zIllnessward = z,
             normalizedPosition = normalizeZ(z),
             isOutsideBand = outside,
@@ -91,8 +90,8 @@ internal object VitalDeviationSignals {
             )
         }
         val v = rhr.toDouble()
-        val z = if (state.nValid >= 3) Baselines.deviation(v, state).z else 0.0
-        val delta = if (state.nValid > 0) v - state.baseline else null
+        val z = if (state.usable) Baselines.deviation(v, state).z else null
+        val delta = if (state.usable) v - state.baseline else null
         val deltaText = if (delta != null) {
             String.format(Locale.US, "%+.0f bpm vs base", delta)
         } else {
@@ -102,11 +101,12 @@ internal object VitalDeviationSignals {
             key = "rhr",
             label = GooseGlossary.RESTING_HR,
             metricKey = GooseMetricKey.RestingHr,
-            currentText = "$rhr bpm",
-            deltaText = deltaText,
+            currentText = GooseFormatter.heartRate(v).text,
+            hasData = true,
+            deltaText = if (state.usable && !state.trusted) "$deltaText · Provisional (${state.nValid} nights)" else deltaText,
             zIllnessward = z,
             normalizedPosition = normalizeZ(z),
-            isOutsideBand = state.trusted && z >= IllnessSignalEngine.signalZThreshold,
+            isOutsideBand = state.trusted && z != null && z >= IllnessSignalEngine.signalZThreshold,
         )
     }
 
@@ -127,8 +127,8 @@ internal object VitalDeviationSignals {
                 hasData = false,
             )
         }
-        val z = if (state.nValid >= 3) Baselines.deviation(resp, state).z else 0.0
-        val delta = if (state.nValid > 0) resp - state.baseline else null
+        val z = if (state.usable) Baselines.deviation(resp, state).z else null
+        val delta = if (state.usable) resp - state.baseline else null
         val deltaText = if (delta != null) {
             String.format(Locale.US, "%+.1f rpm vs base", delta)
         } else {
@@ -138,11 +138,12 @@ internal object VitalDeviationSignals {
             key = "resp",
             label = GooseGlossary.RESPIRATORY_RATE_SHORT,
             metricKey = GooseMetricKey.RespRate,
-            currentText = String.format(Locale.US, "%.1f rpm", resp),
-            deltaText = deltaText,
+            currentText = GooseFormatter.scaleEnd(resp, "", 1).text + " rpm",
+            hasData = true,
+            deltaText = if (state.usable && !state.trusted) "$deltaText · Provisional (${state.nValid} nights)" else deltaText,
             zIllnessward = z,
             normalizedPosition = normalizeZ(z),
-            isOutsideBand = state.trusted && z >= IllnessSignalEngine.signalZThreshold,
+            isOutsideBand = state.trusted && z != null && z >= IllnessSignalEngine.signalZThreshold,
         )
     }
 
@@ -164,8 +165,8 @@ internal object VitalDeviationSignals {
                 hasData = false,
             )
         }
-        val zIllnessward = if (state.nValid >= 3) -Baselines.deviation(lnVal, state).z else 0.0
-        val baseMs = if (state.nValid > 0) Baselines.hrvMsFromLn(state.baseline) else null
+        val zIllnessward = if (state.usable) -Baselines.deviation(lnVal, state).z else null
+        val baseMs = if (state.usable) Baselines.hrvMsFromLn(state.baseline) else null
         val deltaText = if (baseMs != null) {
             String.format(Locale.US, "%+.0f ms vs base", hrvMs - baseMs)
         } else {
@@ -175,11 +176,12 @@ internal object VitalDeviationSignals {
             key = "hrv",
             label = GooseGlossary.HRV,
             metricKey = GooseMetricKey.Hrv,
-            currentText = "${hrvMs.roundToInt()} ms",
-            deltaText = deltaText,
+            currentText = GooseFormatter.hrv(hrvMs).text,
+            hasData = true,
+            deltaText = if (state.usable && !state.trusted) "$deltaText · Provisional (${state.nValid} nights)" else deltaText,
             zIllnessward = zIllnessward,
             normalizedPosition = normalizeZ(zIllnessward),
-            isOutsideBand = state.trusted && zIllnessward >= IllnessSignalEngine.signalZThreshold,
+            isOutsideBand = state.trusted && zIllnessward != null && zIllnessward >= IllnessSignalEngine.signalZThreshold,
         )
     }
 
@@ -191,45 +193,22 @@ internal object VitalDeviationSignals {
         hcSpo2ByDay: Map<String, Double>,
     ): VitalDeviation? {
         val resolved = GooseSpo2Data.resolveDaySpo2(dayKey, todayRow, hcSpo2ByDay)
-        val pct: Double
-        val badge: String
-        when (resolved) {
-            is GooseSpo2Data.ResolvedDaySpo2.CalibratedStrap -> {
-                pct = resolved.spo2Pct
-                badge = resolved.badge
-            }
-            is GooseSpo2Data.ResolvedDaySpo2.HealthConnect -> {
-                if (resolved.ageDays != 0) return null
-                pct = resolved.spo2Pct
-                badge = resolved.badge
-            }
-            is GooseSpo2Data.ResolvedDaySpo2.WhoopCsv,
-            GooseSpo2Data.ResolvedDaySpo2.Absent -> return null
-        }
+            as? GooseSpo2Data.ResolvedDaySpo2.HealthConnect ?: return null
+        val pct = resolved.spo2Pct
 
-        // Trailing 28-calendar-day personal median over calibrated or Health Connect nights
+        // Trailing 28-calendar-day personal median over Health Connect nights.
         val cutoff28Key = selectedDate.minusDays(28).toString()
         val byDayBefore = historyBefore.associateBy { it.day }
-        val candidateSpo2Days = LinkedHashSet<String>().apply {
-            for (row in historyBefore) if (row.day >= cutoff28Key) add(row.day)
-            for (dIso in hcSpo2ByDay.keys) if (dIso >= cutoff28Key && dIso < dayKey) add(dIso)
-        }
-        val recent28 = candidateSpo2Days.mapNotNull { dIso ->
-            when (val prior = GooseSpo2Data.resolveDaySpo2(dIso, byDayBefore[dIso], hcSpo2ByDay)) {
-                is GooseSpo2Data.ResolvedDaySpo2.CalibratedStrap -> prior.spo2Pct
-                is GooseSpo2Data.ResolvedDaySpo2.HealthConnect -> prior.spo2Pct
-                else -> null
-            }
+        val recent28 = hcSpo2ByDay.keys.mapNotNull { dIso ->
+            if (dIso < cutoff28Key || dIso >= dayKey) return@mapNotNull null
+            (GooseSpo2Data.resolveDaySpo2(dIso, byDayBefore[dIso], hcSpo2ByDay)
+                as? GooseSpo2Data.ResolvedDaySpo2.HealthConnect)?.spo2Pct
         }.sorted()
 
-        val median = if (recent28.size >= 5) {
-            val mid = recent28.size / 2
-            if (recent28.size % 2 == 1) recent28[mid] else (recent28[mid - 1] + recent28[mid]) / 2.0
-        } else {
-            null
-        }
-        val delta = median?.let { pct - it }
-        val zFromMedian = delta?.let { (-it) / 0.75 } ?: ((96.5 - pct) / 1.25)
+        // The median, the sigmas and the population fallback are `Spo2DeviationRule`'s (Gate 1 P0-1).
+        val personalMedian = Spo2DeviationRule.personalMedian(recent28)
+        val delta = personalMedian?.let { pct - it }
+        val zFromMedian = Spo2DeviationRule.zScore(pct, personalMedian)
         val zIllnessward = if (pct < 94.0) maxOf(zFromMedian, 2.3) else zFromMedian
         val isOutside = pct < 94.0 || (delta != null && delta <= -1.5)
         val deltaText = when {
@@ -242,12 +221,12 @@ internal object VitalDeviationSignals {
             key = "spo2",
             label = GooseGlossary.SPO2,
             metricKey = GooseMetricKey.SpO2,
-            currentText = String.format(Locale.US, "%.1f%%", pct),
+            currentText = GooseFormatter.scaleEnd(pct, "%", 1).text,
             deltaText = deltaText,
             zIllnessward = zIllnessward,
             normalizedPosition = normalizeZ(zIllnessward),
             isOutsideBand = isOutside,
-            provenanceBadge = badge,
+            provenanceBadge = resolved.badge,
         )
     }
 }

@@ -1,5 +1,6 @@
 package com.noop.push
 
+import com.noop.core.runCatchingCancellable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -60,7 +61,7 @@ class PushHttpTransport(
     }
 
     override suspend fun post(batch: PushBatch): PushTransportResponse {
-        runCatching { onBatchStart(batch) }
+        runCatchingCancellable { onBatchStart(batch) }
         val compressedBody = gzip(batch.body)
         val compressed = execute(compressedBody, contentEncoding = "gzip")
         if (compressed.statusCode != 415) return compressed

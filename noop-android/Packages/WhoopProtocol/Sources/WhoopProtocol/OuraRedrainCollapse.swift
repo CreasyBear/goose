@@ -22,13 +22,13 @@ import Foundation
 /// nothing if the ring never re-serves, and it repairs nights that were already double-stored, which a
 /// write-side key can never do. It does not reclaim the disk those rows occupy. The structural fix is
 /// still to dedup on a clock the ring owns; this makes the nights readable in the meantime.
-public enum OuraRedrainCollapse {
+package enum OuraRedrainCollapse {
 
     /// Beats within `withinSeconds` that repeat an earlier run of at least `minimumRun` beats, dropped.
     ///
     /// Order is preserved, only Oura channels are considered, and a run is compared against the last run
     /// KEPT with that signature, so a record served three times collapses to one rather than to two.
-    public static func withoutRedrainedRuns(_ beats: [RRInterval],
+    package static func withoutRedrainedRuns(_ beats: [RRInterval],
                                             withinSeconds: Int = 2,
                                             minimumRun: Int = 3) -> [RRInterval] {
         guard minimumRun > 1, withinSeconds > 0, beats.count > minimumRun else { return beats }

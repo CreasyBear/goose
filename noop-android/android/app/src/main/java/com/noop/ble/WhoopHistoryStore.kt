@@ -5,10 +5,8 @@ import android.content.Context
 import android.os.SystemClock
 import com.noop.ble.offload.MgHistoryHead
 import com.noop.ble.offload.RangeSnapshot
-import com.noop.NoopApplication
 import com.noop.data.InsertCounts
 import com.noop.data.StreamBatch
-import com.noop.protocol.DYN_ACCEL_STILL_THRESHOLD_G
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
 import com.noop.core.CoreRuntime
@@ -16,14 +14,12 @@ import com.noop.core.CoreShadowHost
 import com.noop.core.CoreAnalysis
 import com.noop.core.StrapNativeSession
 import com.noop.core.StrapActiveSelection
-import com.noop.analytics.Baselines
-import com.noop.analytics.IntelligenceEngine
-import com.noop.analytics.RegistryDayOwnerSource
 import com.noop.ingest.HealthConnectWriter
 import com.noop.prefs.HrvWindow
 import com.noop.prefs.NoopPrefs
 import com.noop.prefs.ProfileStore
 import com.noop.prefs.UnitPrefs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,22 +28,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import com.noop.ble.control.StrapOperationalTruth
-import com.noop.ble.offload.HistoryStore
 
 // A kick and its positive ACKs belong to one attempt. END can repeat and cannot settle it.
 internal data class PartialRetry(val owner: String, val selection: StrapActiveSelection, val generation: Int, val range: RangeSnapshot)
 
-internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : HistoryStore {
-    /**
-     * Durable archive for undecodable history record frames (#77/#91). Written BEFORE the strap is
-     * acked, so an unrecognised firmware layout can't cost the user their only copy: the ack frees
-     * the strap's records, and this archive is the only remaining copy until the layout is mapped.
-     */
-    internal val rawHistoryArchive = RawHistoryArchive(a.context)
+private const val STOP_SYNC_CLOSE_DELAY_MS = 3_000L
 
+internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) {
     /**
      * Durability-first local raw BLE frame outbox (issue #65, fsync-before-ACK). Lazily opened so
      * tests that instantiate [WhoopBleClient] without offloading history do not touch SQLite; tests
@@ -90,42 +79,74 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
 
     @Volatile internal var activeOffloadAttemptId: Long = 0L
 
-    /** The offload state machine. Sole opcode-23 wire path is [sendHistoryAck] via [HistoryAck23.positive]. */
-    internal val backfiller = Backfiller(
-        repository = a.repository,
+    /** What the syncs ask. A test gives its own answers here, before the first sync. */
+    internal var core: HistoryCore = HistoryCore.Native
+
+    /** The sync of the strap's history. Its answers about a block are the only thing that [sendHistoryAck] ever sends. */
+    internal val sync = HistorySync(
         deviceId = a.deviceId,
-        cursorStore = a.cursorStore,
-        ackSink = { committedChunk ->
-            a.sendHistoryAck(com.noop.ble.offload.HistoryAck23.positive(committedChunk))
-        },
-        onChunkCommitted = { batch -> a.onBackfillChunkCommitted(batch) },
-        onConsoleChunk = { consoleChunksThisSession.incrementAndGet() },
-        rejectedSink = { frames, trim, family ->
+        core = { core },
+        ledger = { historyOffloadLedger },
+        rawCopy = com.noop.ble.offload.RawOutboxChunkArchive { rawOutbox },
+        tell = { told -> a.sendHistoryAck(com.noop.ble.offload.HistoryAck23.positive(told)) },
+        mayTell = { a.historyAckAllowedForAttempt() },
+        generation = { offloadGeneration.get() },
+        isSampleMode = { a.isSampleMode },
+        admitLive = { block -> admitLive(block) },
+        storedByCore = { owner, new -> a.repository.storedByCore(StreamBatch(), owner, new) },
+        noteScoresDue = { owner ->
+            // Kept apart from the scores that are due already, so that a pass that runs meanwhile cannot settle it.
             try {
-                val r = rawHistoryArchive.append(frames, trim, family)
-                if (r.written) a.log("Backfill: ${frames.size} undecodable frame(s) archived before ack")
-                else a.log("Backfill: reject archive did not retain ${frames.size} frame(s) — holding ack")
-                r.ok && r.written
-            } catch (t: Throwable) {
-                a.log("Backfill: reject-archive write FAILED (${t.message}) — holding ack so the strap re-sends")
+                NoopPrefs.markSensorIntentInFlightSync(a.context, "pre_commit_intent", owner)
+                runCatching { (a.context.applicationContext as? com.noop.NoopApplication)?.refreshScoringPendingState() }
+                true
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
                 false
             }
         },
+        scoresAreDue = { owner, reason ->
+            NoopPrefs.markSensorIntentCommittedSync(a.context, owner, reason)
+            runCatching { (a.context.applicationContext as? com.noop.NoopApplication)?.refreshScoringPendingState() }
+        },
+        onBlockStored = { a.onHistoryBlockStored() },
+        onTextBlock = { consoleChunksThisSession.incrementAndGet() },
+        onLayout = { v -> a.projection._state.update { it.copy(historyLayoutVersion = v) } },
+        observed = { observation ->
+            val session = a.capture.imuSession
+            if (!session.blocks) session.unasked.observe(observation, session.deviceKey, offloadGeneration.get())
+        },
+        noted = { text -> a.projection._state.update { it.copy(historyNote = text) } },
+        background = { work -> a.ioScope.launch { work() } },
         log = { s -> a.log(s) },
-        connectionActive = { a.decoder.testCentre.active(com.noop.testcentre.TestDomain.CONNECTION) },
-        connectionLog = { s -> a.log(s, com.noop.testcentre.TestDomain.CONNECTION) },
-        ppgHrSubLagInterp = { a.puffinExperiment.ppgHrSubLagInterp },
-        firmwareLayout = { v -> a.projection._state.update { it.copy(historyLayoutVersion = v) } },
-        rawArchiveSink = com.noop.ble.offload.HighRateChunkArchive({ File(a.context.filesDir,"banked-high-rate") }, com.noop.ble.offload.RawOutboxChunkArchive { rawOutbox }),
-        ack23Enabled = { a.historyAckAllowedForAttempt() },
-        offloadLedgerProvider = { historyOffloadLedger },
-        generationProvider = { offloadGeneration.get() },
+        isTracing = { a.decoder.testCentre.active(com.noop.testcentre.TestDomain.CONNECTION) },
+        trace = { s -> a.log(s, com.noop.testcentre.TestDomain.CONNECTION) },
+        wallClockMs = { com.noop.domain.GooseSessionClocks.current().nowMs() },
         elapsedClockMs = { a.diagnostics.diagnosticElapsedClock() },
-        scopedCore = true,
-        confirmDecodedDurability = { _, token, _, _, offered, ack -> !offered && (!ack || a.historyAck.coreBankedForAck?.invoke(token.rawBytes) != false) },
+        strapNowSec = {
+            a.commands.strapClock.knownBehindSec?.let { behind ->
+                (com.noop.domain.GooseSessionClocks.current().nowMs() / 1000L) - behind
+            }
+        },
+        firmwareVersion = { a.diagnostics.activeOffloadFirmware ?: a.projection._state.value.strapFirmware },
     )
 
-    /** True while a historical offload is in progress (offload frames route to the Backfiller). */
+    /** How often this link has waited for the core to open its store before it asked for history. */
+    internal var waitsForCore = 0
+
+    /** Runs [block] with the app's one lock for writers. False when nothing may be written, such as in Sample mode. */
+    internal suspend fun admitLive(block: suspend () -> Unit): Boolean {
+        val admission = a.writerAdmission
+        if (admission == null) {
+            block()
+            return true
+        }
+        return admission.admit(com.noop.ProcessWriterAdmission.Kind.LIVE_MUTATION, block = block) is
+            com.noop.ProcessWriterAdmission.AdmissionResult.Executed
+    }
+
+    /** True while a historical offload is in progress (offload frames route to [sync]). */
     @Volatile
     internal var backfilling = false
 
@@ -140,10 +161,6 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
     internal val consoleChunksThisSession = AtomicInteger(0)
 
     internal var consoleFramesThisSession = 0
-
-    internal var consoleFrameSeenThisChunk = false
-
-    internal var nonConsoleFrameSeenThisChunk = false
 
     /** #617 bond-loop detector: tracks consecutive bond-then-quick-timeout cycles on a WHOOP 4. When it
      *  trips, the client surfaces the existing re-pair guide ([LiveState.reconnectGuide]) instead of
@@ -252,9 +269,12 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
 
     internal var connFrameWindowStartMs = 0L
 
-    /** Genuine offload frames seen this session — zero at timeout means the strap never answered
-     *  the history request at all (5/MG retry trigger, #78 fork). Main-looper only. */
+    /** Frames of history in this sync ([historyTypes]). Zero at a timeout means that the strap never answered the request
+     *  at all (5/MG retry trigger, #78 fork). */
     internal var offloadFramesThisSession = 0
+
+    /** Those of them that are records, and not the START or END around them. Without one, nothing was read. */
+    internal var recordFramesThisSession = 0
 
     /** Wall time (ms) this offload burst began, for the #1007 throughput line. Stamped by
      *  [enterBackfilling] and NEVER cleared, so it holds the PREVIOUS burst's start between bursts - both
@@ -262,6 +282,9 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
      *  Read in [exitBackfilling] for a classified exit, and in [reset] for a burst a disconnect cut short -
      *  the same two paths that already own [offloadFramesThisSession], so this adds no new thread. */
     internal var backfillStartedAtMs = 0L
+
+    /** When the open pages were last told of new history, or the sync began. */
+    @Volatile internal var pagesToldAtMs = 0L
 
     /** #174 deep-packet cooldown: wall time (ms) of the most recent offload frame OR HISTORY_COMPLETE.
      *  A type-0x2F arriving just after a backfill ends (backfilling already flipped false) is a TRAILING
@@ -286,7 +309,15 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
 
     internal val sampledHeads = MgHistoryHead()
 
-    internal val historyTailTypes = setOf(47, 49, 52, 56)
+    internal val historyRecordTypes = setOf(47, 52)
+
+    internal val historyMetadataTypes = setOf(49, 56)
+
+    /**
+     * The packet types that come only when history was asked for: records, and what opens and closes a block. They alone say that a sync
+     * goes on. An event and the strap's own text also come live, so they say nothing about it (strap-125b).
+     */
+    internal val historyTypes = historyRecordTypes + historyMetadataTypes
 
     internal val endDiagnostic = HistoryEndDiagnostic()
 
@@ -313,7 +344,8 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
 
     internal val analyzeAfterBackfillPending = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    internal val lastBackfillChunkAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+    /** Originating device owner captured when a chunk commits so debounce cannot settle a different device (`2B`). */
+    @Volatile internal var pendingPostBackfillOwner: String? = null
 
     /** Guards the once-per-connect initial offload kick (Swift `backfillStarted`). */
     internal var backfillStarted = false
@@ -331,16 +363,6 @@ internal class WhoopHistoryStoreState(private val a: WhoopClientAssembly) : Hist
      */
     internal var peekEndQuiet: Runnable? = null
 
-    override fun persistHistoryFrame(frame: ByteArray, attemptId: Long, generation: Int) {
-        if (a.history.activeOffloadAttemptId != attemptId || a.history.offloadGeneration.get() != generation) return
-        a.ioScope.launch { backfiller.ingest(frame.copyOf()) }
-    }
-
-    override fun persistHistoryEnd(frame: ByteArray, attemptId: Long, generation: Int, receipt: Long): Boolean {
-        if (a.history.activeOffloadAttemptId != attemptId || a.history.offloadGeneration.get() != generation) return false
-        a.ioScope.launch { backfiller.ingest(frame.copyOf()) }
-        return true
-    }
 }
 
 /**
@@ -357,17 +379,30 @@ internal fun WhoopClientAssembly.seedLastSyncFromActiveStrap() {
     val registry = (context.applicationContext as? com.noop.NoopApplication)?.deviceRegistry ?: return
     val expectedDevice = deviceId
     ioScope.launch {
-        val rows = runCatching { registry.all() }.getOrDefault(emptyList())
+        // A list that cannot be read does not say that there was no sync, so it is read again.
+        var again = STAMP_RETRY_MS
+        var read = com.noop.core.runCatchingCancellable { registry.all() }.getOrNull()
+        while (read == null) {
+            delay(again)
+            if (deviceId != expectedDevice || disposed) return@launch
+            again = (again * 2).coerceAtMost(STAMP_RETRY_MAX_MS)
+            read = com.noop.core.runCatchingCancellable { registry.all() }.getOrNull()
+        }
+        val rows = read
         val address = (rows.firstOrNull { it.id == expectedDevice } ?: rows.singleOrNull())?.peripheralId
         runCatching { NoopPrefs.migrateLegacyHistorySyncFor(context, address, rows.size) }
         val sync = runCatching { NoopPrefs.lastSyncAtFor(context, address) }.getOrDefault(0L).takeIf { it > 0L }
         val peek = runCatching { NoopPrefs.lastPeekAtFor(context, address) }.getOrDefault(0L).takeIf { it > 0L }
         projection._state.update { st ->
             if (deviceId != expectedDevice) st
-            else st.copy(lastSyncAt = st.lastSyncAt ?: sync, lastPeekAt = st.lastPeekAt ?: peek)
+            else st.copy(lastSyncAt = st.lastSyncAt ?: sync, lastPeekAt = st.lastPeekAt ?: peek, syncStampsRead = true)
         }
     }
 }
+
+private const val STAMP_RETRY_MS = 2_000L
+/** Until it is read, a day page can only say that there was no sync, so it is not left for minutes. */
+private const val STAMP_RETRY_MAX_MS = 15_000L
 
 /** Read-only seam for Strap Hub UI and W2.5. */
 internal fun WhoopClientAssembly.historyOffloadLedgerReader(): com.noop.ble.offload.HistoryOffloadLedgerReader = history.historyOffloadLedger
@@ -466,11 +501,12 @@ internal fun WhoopClientAssembly.closeDiagnosticLinkSession(session: com.noop.bl
     }
 }
 
-@Suppress("UNUSED_PARAMETER")
-internal fun WhoopClientAssembly.onBackfillChunkCommitted(batch: StreamBatch) {
-    noteScore(history.historySampleOwner ?: deviceId, com.noop.ble.control.StrapOperationalTruth.Scoring.BACKLOG)
+/** The core has stored a block with readings. */
+internal fun WhoopClientAssembly.onHistoryBlockStored() {
+    val chunkOwner = history.historySampleOwner ?: deviceId
+    history.pendingPostBackfillOwner = chunkOwner
+    noteScore(chunkOwner, com.noop.ble.control.StrapOperationalTruth.Scoring.BACKLOG)
     history.decodedChunksThisSession += 1   // invoked once per non-empty decoded chunk (#77 family tally)
-    history.lastBackfillChunkAtMs.set(android.os.SystemClock.elapsedRealtime())
     if (history.decodedChunksThisSession == 1 || history.decodedChunksThisSession % 10 == 0) {
         val isPeek = diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.PEEK
         projection._state.update {
@@ -480,8 +516,42 @@ internal fun WhoopClientAssembly.onBackfillChunkCommitted(batch: StreamBatch) {
             )
         }
     }
+    tellPagesOfNewHistory(isOver = false)
     schedulePostBackfillAnalysis()
 }
+
+/** A long sync stores a block every second or two, and each time the open pages read everything again. */
+private const val PAGES_HEAR_OF_HISTORY_EVERY_MS = 60_000L
+
+/**
+ * The open pages read the store again when a sync brought something new: at most once a minute while it runs, and once when it
+ * is over. They do not wait for the scores, which come later and can fail (strap-52).
+ */
+private fun WhoopClientAssembly.tellPagesOfNewHistory(isOver: Boolean) {
+    if (history.sync.totals.rows <= 0) return
+    val nowMs = diagnostics.diagnosticElapsedClock()
+    if (!isOver && nowMs - history.pagesToldAtMs < PAGES_HEAR_OF_HISTORY_EVERY_MS) return
+    history.pagesToldAtMs = nowMs
+    CoreRuntime.noteDataChanged()
+}
+
+/**
+ * Stores once more what the raw copy of the last seven days has and the store has not
+ * ([com.noop.ble.offload.RawCopyReadBack]), and scores the days it changed. No page asks for it yet.
+ */
+internal suspend fun WhoopClientAssembly.readRawCopyBack(): com.noop.ble.offload.RawCopyReadBack.Result =
+    withContext(Dispatchers.IO) {
+        CoreShadowHost.ensureStarted(context, deviceId, followActive = false)
+        val result = com.noop.ble.offload.RawCopyReadBack(history.rawOutbox, history::admitLive).readBack()
+        log(result.line())
+        if (result.newRows.isNotEmpty()) {
+            NoopPrefs.markSensorIntentCommittedSync(context, deviceId, "raw_copy_read_back")
+            schedulePostBackfillAnalysis()
+        }
+        result
+    }
+
+private const val SCORING_WAIT_POLL_MS = 500L
 
 internal fun WhoopClientAssembly.schedulePostBackfillAnalysis() {
     if (!history.analyzeAfterBackfillScheduled.compareAndSet(false, true)) {
@@ -494,210 +564,137 @@ internal fun WhoopClientAssembly.schedulePostBackfillAnalysis() {
     // The debounce is part of the calculation lifecycle. Publish this before waiting so Sleep never
     // flashes a final "not detected" verdict between HISTORY_COMPLETE and the scoring pass starting.
     projection._state.update { it.copy(analyzingHistory = true) }
+    val queuedOwner = history.pendingPostBackfillOwner ?: history.historySampleOwner ?: deviceId
+    val appAtQueue = context.applicationContext as? com.noop.NoopApplication
+    val capturedAdmissionGen = appAtQueue?.writerAdmission?.currentGeneration()
     ioScope.launch {
         try {
             delay(POST_BACKFILL_ANALYZE_DELAY_MS) // let trailing chunks of the same session land
-            val waitStartedMs = android.os.SystemClock.elapsedRealtime()
-            while (PostBackfillPacing.keepWaiting(android.os.SystemClock.elapsedRealtime(), waitStartedMs,
-                                                  history.lastBackfillChunkAtMs.get())) {
-                delay(PostBackfillPacing.POLL_MS)
-            }
+            // Not before the strap has handed over everything, however long that takes. The core knows when that is.
+            while (CoreRuntime.scoringWaits()) delay(SCORING_WAIT_POLL_MS)
             // Every chunk that landed during the wait is already in the pass that starts now.
             history.analyzeAfterBackfillPending.set(false)
-            val profileStore = ProfileStore.from(context)
-            // #1493: was built longhand here and silently omitted waistCm, so this pass scored VO₂max
-            // with the Uth fallback while the 15-minute pass used the waist-based Nes estimate — the
-            // card flipped between two estimators depending on which ran last.
-            val profile = profileStore.toUserProfile()
-            // #836: the post-backfill pass is a real update path, so it ALWAYS re-scores (mirroring the
-            // Swift `analyzeRecent(force: true)` call `refreshAfterCompletedBackfill` makes) — but it must
-            // ADVANCE the shared raw-analysis watermark on success, which it previously did NOT. That
-            // watermark logic lived only in AppViewModel's 15-min loop, so after this pass the very next
-            // idle tick saw `fp != watermark` and re-ran the IDENTICAL maxDays×~54h re-score — the
-            // double-charge that made every reconnect pay for the multi-day pass twice. Swift already
-            // advances the watermark at the end of EVERY successful analyzeRecent (IntelligenceEngine.swift);
-            // this brings Android into lockstep. Captured before the run, written only on success, so an
-            // interrupted/failed pass can never advance the watermark past unscored data.
-            val scoreOwner = deviceId
+            // 2B: scope pass strictly to the originating chunk owner; if device switched away, do NOT settle another device's debt.
+            val scoreOwner = queuedOwner
             val scoreEpoch = StrapNativeSession.activeSelection
             fun currentOwner() = scoreOwner == deviceId && scoreEpoch === StrapNativeSession.activeSelection
-            val native = IntelligenceEngine.coreOwnsScores()
-            if (native) {
+            val app = context.applicationContext as? com.noop.NoopApplication
+            if (app?.writerAdmission?.isSampleMode == true || isSampleMode) return@launch
+            if (CoreRuntime.available) {
+                val profileStore = ProfileStore.from(context)
                 CoreShadowHost.ensureStarted(context, scoreOwner, followActive = false)
                 if (!CoreRuntime.flushAndAwaitQueuedEvents() || !currentOwner()) return@launch
                 log("re-score: trigger=post-offload native=true")
-                runCatching {
-                    val committed = com.noop.core.CoreAnalysis.analyzeAndWait(scoreOwner,
-                        profile.age.toInt(), profile.sex, profile.weightKg,
-                        profile.heightCm, profileStore.effectiveHrMaxForCore,
-                        effortBanister = NoopPrefs.banisterEffort(context),
-                        sleepStagerV2 = puffinExperiment.experimentalSleepV2,
-                        motionAwareWake = puffinExperiment.motionAwareWake,
-                        deepHrvWindow = com.noop.prefs.UnitPrefs.hrvWindow(context) == com.noop.prefs.HrvWindow.DEEP_SLEEP,
-                        dayCycleMode = NoopPrefs.dayCycleMode(context).persistedValue,
-                        healthspan = com.noop.core.CoreFeatures.healthspan(context),
-                        rhythmAge = com.noop.core.CoreFeatures.rhythmAge(context),
-                        extras = com.noop.core.CoreAnalysis.extras(
-                            context,
-                            profileStore, rawMutation = true,
-                            dismissedSleep = repository.dismissedSleeps(scoreOwner).map { it.startTs to it.endTs },
-                            dismissedWorkouts = repository.dismissedDetectedUnion(scoreOwner).map { it.startTs to it.endTs },
-                            spo2CandidateDisplay = NoopPrefs.spo2CandidateDisplay(context),
-                            afterOffload = true,
-                        ),
-                    )
-                    com.noop.core.CoreRuntime.flushPassLog { line -> log(line) }
+                com.noop.core.runCatchingCancellable {
+                    // 2B + 2D: snapshot (scoreOwner, storeGen, dirtyGen) AND settle debt inside the admission lease!
+                    val runPassInsideLease: suspend () -> Pair<Boolean, Boolean> = {
+                        val snapshotStoreGen = NoopPrefs.scoringStoreGeneration(context)
+                        val targetDirtyGen = NoopPrefs.lastDirtySensorGeneration(context, scoreOwner)
+                        val committed = CoreAnalysis.analyzeAndWait(scoreOwner,
+                            profileStore,
+                            effortBanister = NoopPrefs.banisterEffort(context),
+                            sleepStagerV2 = puffinExperiment.experimentalSleepV2,
+                            motionAwareWake = puffinExperiment.motionAwareWake,
+                            deepHrvWindow = UnitPrefs.hrvWindow(context) == HrvWindow.DEEP_SLEEP,
+                            dayCycleMode = NoopPrefs.dayCycleMode(context).persistedValue,
+                            healthspan = com.noop.core.CoreFeatures.healthspan(context),
+                            rhythmAge = com.noop.core.CoreFeatures.rhythmAge(context),
+                            extras = CoreAnalysis.extras(
+                                context,
+                                profileStore, rawMutation = true,
+                                spo2CandidateDisplay = NoopPrefs.spo2CandidateDisplay(context),
+                                afterOffload = true,
+                            ),
+                        )
+                        CoreRuntime.flushPassLog { line -> log(line) }
+                        if (committed && currentOwner()) {
+                            var settlementFailed = false
+                            val cleared = if (targetDirtyGen > 0L) {
+                                try {
+                                    NoopPrefs.markSensorGenerationScoredSync(
+                                        context = context,
+                                        scoredUpToGeneration = targetDirtyGen,
+                                        deviceId = scoreOwner,
+                                        expectedStoreGeneration = snapshotStoreGen,
+                                    )
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                    settlementFailed = true
+                                    false
+                                }
+                            } else {
+                                NoopPrefs.scoringStoreGeneration(context) == snapshotStoreGen &&
+                                    !NoopPrefs.hasPendingScoringDebt(context, scoreOwner)
+                            }
+                            val fullyCleared = !settlementFailed && cleared && !NoopPrefs.hasPendingScoringDebt(context, scoreOwner)
+                            app?.refreshScoringPendingState()
+                            (!settlementFailed) to fullyCleared
+                        } else {
+                            NoopPrefs.markScoringDeferredSync(context, "deferred_post_offload", scoreOwner)
+                            app?.refreshScoringPendingState()
+                            false to false
+                        }
+                    }
+                    val (committed, debtCleared) = if (app != null) {
+                        when (val res = app.writerAdmission.admit(
+                            kind = com.noop.ProcessWriterAdmission.Kind.SCORING,
+                            expectedGeneration = capturedAdmissionGen,
+                            block = runPassInsideLease,
+                        )) {
+                            is com.noop.ProcessWriterAdmission.AdmissionResult.Executed -> res.value
+                            else -> {
+                                try {
+                                    NoopPrefs.markScoringDeferredSync(context, "admission_rejected", scoreOwner)
+                                    app.refreshScoringPendingState()
+                                } catch (_: Exception) {
+                                    // Dirty generation remains > scored.
+                                }
+                                false to false
+                            }
+                        }
+                    } else {
+                        runPassInsideLease()
+                    }
                     if (committed && currentOwner()) {
-                        noteScore(scoreOwner, com.noop.ble.control.StrapOperationalTruth.Scoring.CURRENT)
-                        runCatching {
+                        // 2B: keep BACKLOG whenever a newer chunk arrived during analysis!
+                        val truth = if (debtCleared) {
+                            com.noop.ble.control.StrapOperationalTruth.Scoring.CURRENT
+                        } else {
+                            com.noop.ble.control.StrapOperationalTruth.Scoring.BACKLOG
+                        }
+                        noteScore(scoreOwner, truth)
+                        try {
                             NoopPrefs.of(context).edit()
                                 .putLong("score.lastPassAt", System.currentTimeMillis() / 1000).apply()
+                        } catch (_: Exception) {
+                            // Best-effort in minimal mock-context unit tests.
                         }
-                        com.noop.core.CoreAnalysis.today()?.let { log("Core shadow analysis: $it") }
-                        log("Backfill: post-sync SwiftCore scoring pass done")
+                        CoreAnalysis.today()?.let { log("Core shadow analysis: $it") }
+                        log("Backfill: post-sync SwiftCore scoring pass done (debtCleared=$debtCleared)")
                     } else {
                         log("Backfill: SwiftCore scoring pass did not commit; watermark retained")
                     }
                 }.onFailure { err ->
+                    try {
+                        NoopPrefs.markScoringDeferredSync(context, "failed_post_offload", scoreOwner)
+                        app?.refreshScoringPendingState()
+                    } catch (_: Exception) {
+                        // Dirty generation remains > scored.
+                    }
                     log("Backfill: post-sync SwiftCore scoring failed: ${err.message}")
                 }
             } else {
-                val analyzeFp = repository.analysisFingerprint()
-                val newData = analyzeFp != NoopPrefs.analyzeWatermark(context)
-                log("re-score: trigger=post-offload newData=$newData")
-                if (newData) runCatching {
-                // #1816: set the motion sink so a fresh strap's first backfill flips the Today caption
-                // from "No motion synced yet" to the phone-step-days countdown as soon as it lands.
-                IntelligenceEngine.stepsHasMotionSink = { hasMotion ->
-                    profileStore.stepsHasBankedMotion = hasMotion
+                try {
+                    NoopPrefs.markScoringDeferredSync(context, "core_unavailable", scoreOwner)
+                    app?.refreshScoringPendingState()
+                } catch (_: Exception) {
+                    // Dirty generation remains > scored.
                 }
-                IntelligenceEngine.analyzeRecent(
-                    repo = repository,
-                    profile = profile,
-                    importedDeviceId = scoreOwner,
-                    // #1567: resolve the day's owner from the registry on THIS pass too. Until now the
-                    // post-backfill pass was the documented exception ("a null ownerSource ... skips
-                    // resolution entirely"), which was harmless while the parameter only chose a day's
-                    // owner — a single-WHOOP install resolves to importedDeviceId either way, byte for
-                    // byte. #938 then made the skin-temp raw->C SCALE read the same source, and that is
-                    // not byte-identical: with no owner source every day falls back to WHOOP5, so a
-                    // WHOOP 4.0's raw ADC (~772) is read as centidegrees (7.7 C), missing the 28-42 C
-                    // worn gate entirely. The sync pass would persist that, and the next UI pass would
-                    // silently correct it — so the stored value depended on which pass wrote last.
-                    ownerSource = (context.applicationContext as? NoopApplication)
-                        ?.deviceRegistry?.let { RegistryDayOwnerSource(it) },
-                    maxHROverride = profileStore.effectiveHrMaxForCore.takeIf { it > 0 }?.toDouble(),
-                    // Steps-estimate calibration: honor the user's manual override and persist the fit
-                    // after a backfill too, so the Settings/Steps screen reflects the latest data.
-                    manualStepCoefficient = profileStore.stepsManualOverride,
-                    persistStepsCalibration = { cal ->
-                        profileStore.stepsCalibrationCoefficient = cal.coefficient
-                        profileStore.stepsCalibrationSampleDays = cal.sampleDays
-                        profileStore.stepsCalibrationConfidence = cal.confidence
-                        profileStore.stepsCalibrationManual = cal.manual
-                    },
-                    // Persisted steps-calibration motion folds. The analytics layer is Context-free, so
-                    // the payload is read and written here; without it the sixty-day fold is re-paid in
-                    // full after every relaunch. A derived cache — a missing or unreadable payload just
-                    // re-folds (see StepsMotionCache).
-                    stepsMotionCacheGet = { NoopPrefs.stepsMotionCache(context) },
-                    stepsMotionCacheSet = { NoopPrefs.setStepsMotionCache(context, it) },
-                    // Manual "Recalibrate baseline" anchor (noop.hrvBaselineEpoch, whole seconds in a
-                    // Long). The analytics layer is Context-free, so read it here and thread it down so
-                    // the post-backfill scoring pass honours the recalibration too — not just the UI's
-                    // 15-min loop. 0 = no recalibration.
-                    baselineEpoch = NoopPrefs.of(context)
-                        .getLong(Baselines.hrvBaselineEpochKey, 0L).toDouble(),
-                    recoveryEpoch = NoopPrefs.of(context)
-                        .getLong(Baselines.recoveryBaselineEpochKey, 0L).toDouble(),
-                    // #195/#141: nightly HRV over deep-sleep windows only when the user picked WHOOP-style.
-                    // Read here (the analytics layer is Context-free) and thread it down, exactly like
-                    // baselineEpoch above — otherwise this post-backfill pass would recompute + persist every
-                    // night's HRV over the WHOLE night, silently overwriting the deep-window value the UI
-                    // loop just wrote (the "deep sleep window changes nothing" bug).
-                    deepHrvWindow = UnitPrefs.hrvWindow(context) == HrvWindow.DEEP_SLEEP,
-                    // #691: route the engine's per-day diagnostics (incl. the new RHR floor-vs-mean
-                    // line) into THIS sync's strap log, so a "NOOP RHR reads lower than my sleeping-HR
-                    // app" report carries the proof — the floor (NOOP's WHOOP-style resting HR) beside
-                    // the night MEAN (the other app's number) — from the post-backfill scoring pass, not
-                    // only the UI's 15-min loop. log() PII-scrubs at the sink. Best-effort + logging only.
-                    diag = { s -> log(s) },
-                    // Experimental sleep staging (V2): stage this post-backfill pass with the same
-                    // engine the user chose in Settings, read off SharedPreferences here (the analytics
-                    // layer is Context-free). The stored preference is default TRUE
-                    // (getBoolean(KEY, true)), so this normally passes V2 — turning the Settings toggle
-                    // off is what falls back to V1. (V7 Pillar 3b)
-                    useExperimentalSleepV2 = PuffinExperiment.from(context).experimentalSleepV2,
-                    // Opt-in motion-aware wake refinement (#364 follow-up) — same Context-free threading.
-                    useMotionAwareWake = PuffinExperiment.from(context).motionAwareWake,
-                    // Sleep & Rest test mode (Test Centre E5): when the SLEEP domain is on, route this
-                    // post-backfill pass's per-day sleep gate trace into the .sleep-tagged strap log, so a
-                    // shared report carries the staging proof from THIS scoring pass too, not only the UI
-                    // 15-min loop. Zero-cost when off (the gate is one SharedPreferences bool read and the
-                    // sink stays null → analyzeDay's byte-identical untraced path). log() PII-scrubs.
-                    sleepTraceSink =
-                        if (decoder.testCentre.active(com.noop.testcentre.TestDomain.SLEEP))
-                            { s -> log(s, com.noop.testcentre.TestDomain.SLEEP) }
-                        else null,
-                    // Recovery (Charge) test mode (Test Centre Group G): when the RECOVERY domain is on,
-                    // route this post-backfill pass's per-night Charge term-breakdown into the
-                    // .recovery-tagged strap log too, not only the UI 15-min loop. Zero-cost when off
-                    // (the gate is one SharedPreferences bool read and the sink stays null → the Charge
-                    // score path is byte-identical). log() PII-scrubs.
-                    recoveryTraceSink =
-                        if (decoder.testCentre.active(com.noop.testcentre.TestDomain.RECOVERY))
-                            { s -> log(s, com.noop.testcentre.TestDomain.RECOVERY) }
-                        else null,
-                    // Steps test mode (Test Centre): when the STEPS domain is on, route this post-backfill
-                    // pass's per-day 5/MG raw-counter trace + WHOOP-4 calibration trace into the
-                    // .steps-tagged strap log too, not only the UI 15-min loop. Zero-cost when off (the
-                    // gate is one SharedPreferences bool read and the sink stays null, so the steps total
-                    // path is byte-identical). log() PII-scrubs.
-                    stepsTraceSink =
-                        if (decoder.testCentre.active(com.noop.testcentre.TestDomain.STEPS))
-                            { s -> log(s, com.noop.testcentre.TestDomain.STEPS) }
-                        else null,
-                    // #103: SpO₂ candidate @82 display toggle — when ON, the engine computes and
-                    // persists the nightly @82 mean as "spo2_candidate" in metricSeries.
-                    spo2CandidateDisplay = NoopPrefs.spo2CandidateDisplay(context),
-                    effortMethod = NoopPrefs.effortMethod(context),
-                    dayCycleMode = NoopPrefs.dayCycleMode(context),
-                )
-            }.onSuccess {
-                if (!currentOwner()) return@onSuccess
-                // Advance the shared watermark so the next 15-min tick sees no change and skips (#836).
-                noteScore(scoreOwner, com.noop.ble.control.StrapOperationalTruth.Scoring.CURRENT)
-                NoopPrefs.setAnalyzeWatermark(context, analyzeFp)
-                // #1735: stamp the post-sync pass too, not just the idle one in AppViewModel. This is
-                // the pass that runs right after an offload, so it is the one a "synced but nothing
-                // appeared" report is actually asking about.
-                runCatching {
-                    NoopPrefs.of(context).edit()
-                        .putLong("score.lastPassAt", System.currentTimeMillis() / 1000).apply()
-                }
-                log("Backfill: post-sync scoring pass done")
-                // #277 diagnostic: surface the day-key the dashboard treats as "today" against the
-                // newest banked row, so a UTC-bucket vs local-day split (rows persist but Today
-                // freezes) shows up plainly in the shared strap log. Best-effort — a diagnostic read
-                // must never break scoring.
-                runCatching {
-                    val merged = repository.daysMerged(deviceId)
-                    val newest = merged.maxByOrNull { it.day }?.day ?: "—"
-                    val todayKey = com.noop.ui.logicalDayKeyNow()
-                    val present = if (merged.any { it.day == todayKey }) "present" else "MISSING"
-                    log("Backfill: ${merged.size} day(s) banked; newest=$newest, dashboard-today=$todayKey ($present)")
-                }
-            }.onFailure {
-                // The scoring pass now hops to Dispatchers.Default; shutdown() cancels it, which is
-                // not a scoring failure — rethrow so the cancellation isn't swallowed/mis-logged. (#125)
-                if (it is kotlin.coroutines.cancellation.CancellationException) throw it
-                log("Backfill: post-sync scoring failed: ${it.message}")
+                log("Backfill: SwiftCore unavailable; scoring skipped")
             }
-            }
-            // #1816: clear the motion sink after the post-backfill pass completes.
-            IntelligenceEngine.stepsHasMotionSink = null
             // Keep the opt-in Health Connect writeback fresh in background-only operation too.
-            if (NoopPrefs.hcWriteback(context)) {
+            if (NoopPrefs.hcWriteback(context) && !isSampleMode && app?.writerAdmission?.isSampleMode != true) {
                 // #660: log the count AND any PII-safe failure categories (the writer also persists
                 // the outcome to prefs, so Data Sources surfaces a failing background share).
                 runCatching { HealthConnectWriter.write(context, repository, deviceId) }
@@ -759,10 +756,28 @@ internal fun WhoopClientAssembly.flushFrameTimingSummary() {
  */
 internal fun WhoopClientAssembly.beginBackfill() = beginBackfill(BackfillTrigger.MANUAL)
 
+private const val CORE_WAIT_MS = 5_000L
+private const val CORE_WAITS_PER_LINK = 12
+
 internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger) = beginBackfill(trigger, null)
 
 internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: PartialRetry?,
         recovery: CapturePriorityReconnect.Purpose.Recovery? = null) {
+    if (isSampleMode) {
+        log("Backfill: $trigger skipped while Sample mode is active")
+        return
+    }
+    // Only the core can store history, and at the start of the app it may still be opening its store.
+    if (!history.core.isReady) {
+        val isAskedAgain = history.waitsForCore < CORE_WAITS_PER_LINK
+        log("Backfill: $trigger, but the core has no store open" + if (isAskedAgain) "; asked again in ${CORE_WAIT_MS / 1000} s" else "")
+        if (isAskedAgain) {
+            history.waitsForCore += 1
+            runOnThisLink(CORE_WAIT_MS) { beginBackfill(trigger, retry, recovery) }
+        }
+        return
+    }
+    history.waitsForCore = 0
     if (aliasInFlight(deviceId) || capture.claspEcg.blocksHistory || capture.imuSession.blocks || projection.transferLease.owner != null || history.capturePriority.reserved.value) {
         log("Backfill: $trigger deferred by active capture, transfer or replacement")
         return
@@ -810,22 +825,13 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
         return
     }
     if (history.backfilling) return
-    val sampleOwner = history.backfiller.selectedOwner()
+    val sampleOwner = history.sync.selectedOwner()
     val gen = bumpOffloadGeneration()
     if (!projection.transferLease.beginHistory(gen)) {
         log("Backfill: $trigger refused by transfer lease")
         return
     }
     completePendingPostAttemptRange(rangeAfter = null, allowAutoContinue = false)
-    if (derivesClockCorrelation(link.connectedFamily)) {
-        diagnostics.strapNewestTs?.let { newest ->
-            val wall = diagnostics.strapNewestTsWall ?: (System.currentTimeMillis() / 1000L)
-            if (newest !in 0L..Int.MAX_VALUE.toLong() || wall !in 0L..Int.MAX_VALUE.toLong()) return@let
-            history.backfiller.clockRef = ClockRef(device = newest.toInt(), wall = wall.toInt())
-            com.noop.core.StrapNativeSession.clock(newest, wall)
-            log("Clock: seeded backfiller correlation from Data Range (device=$newest wall=$wall, offset ${wall - newest}s)")
-        }
-    }
     val startedAtMs = diagnostics.diagnosticWallClock()
     if (!diagnostics.offloadOrphansClosed) {
         diagnostics.offloadOrphansClosed = true
@@ -861,27 +867,22 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
                 estMinBefore = initialRangeBefore?.takeIf { it.isValidStructuredRing() }?.estMin,
             ),
         )
-    }.getOrDefault(0L)
-    if (attemptId <= 0L) {
-        projection.transferLease.endHistory()
-        log("Backfill: offload ledger unavailable; not requesting history")
-        return
+    }.getOrDefault(0L).takeIf { it > 0L } ?: com.noop.ble.offload.HistoryController.nextNativeHandle().also {
+        // The ledger says how a sync went, and holds no reading. So the history is asked for without a row in it.
+        log("Backfill: the record of this sync could not be begun. The history is asked for all the same.")
     }
     val ackEnabled = mode == com.noop.ble.offload.OffloadMode.ACK &&
         ackRevision == NoopPrefs.historyAckRevision() && historyAckAllowed()
-    val eligibleForCore = link.connectedFamily == DeviceFamily.WHOOP4 || ackEnabled
     var bound = false
     try {
-        bound = history.backfiller.begin(
+        bound = history.sync.begin(
             family = link.connectedFamily,
-            continuedAfterRows = diagnostics.consecutiveAutoContinues > 0,
-            strapOffWrist = livePersistence.wristEventThisLink == false,
-            beginCore = { eligibleForCore && CoreRuntime.running },
             attemptId = attemptId,
             generation = gen,
-            deviceKey = devKey,
-            expectedOwner = sampleOwner,
-            attemptAckEnabled = ackEnabled,
+            mayTell = ackEnabled,
+            continuedAfterRows = diagnostics.consecutiveAutoContinues > 0,
+            strapOffWrist = livePersistence.wristEventThisLink == false,
+            expected = sampleOwner,
         )
     } catch (e: android.database.SQLException) {
         diagnostics.offloadOrphansClosed = false
@@ -912,9 +913,15 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
     diagnostics.activeOffloadFirmware = fw
     history._historyOffloadRevision.update { it + 1L }
 
-    // WHOOP 4 does not requery at kickoff. Use the verified link sample only if still current.
+    // A WHOOP 4 is not asked for its range again now, so what it said last on this link counts. It has gone on recording since, so
+    // everything up to now can be its own. A record from long before its oldest one cannot: its time is wrong.
+    if (link.connectedFamily == DeviceFamily.WHOOP4) {
+        history.sync.oldestUnix = diagnostics.strapOldestTs
+        history.sync.newestUnix = diagnostics.strapNewestTs?.let { maxOf(it, startedAtMs / 1000L) }
+    }
+    // Use the verified link sample only if still current.
     if (link.connectedFamily == DeviceFamily.WHOOP4 && projection._state.value.backlogAtConnect?.heuristic == false) {
-        history.backfiller.sessionRangeAtStart = diagnostics.lastStructuredRange
+        history.sync.rangeAtStart = diagnostics.lastStructuredRange
     }
     history.backfilling = true
     livePersistence.lastBackfillAtMs = diagnostics.diagnosticElapsedClock()   // the BackfillPolicy floor is measured from the last KICK
@@ -922,13 +929,13 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
     history.decodedChunksThisSession = 0
     history.consoleChunksThisSession.set(0)
     history.consoleFramesThisSession = 0
-    history.consoleFrameSeenThisChunk = false
-    history.nonConsoleFrameSeenThisChunk = false
     history.offloadFramesThisSession = 0
+    history.recordFramesThisSession = 0
     history.backfillStartedAtMs = diagnostics.diagnosticElapsedClock()
+    history.pagesToldAtMs = history.backfillStartedAtMs
     history.historicalKickSent = false
     projection._state.update {
-        it.copy(backfilling = true, peekingHistory = mode == com.noop.ble.offload.OffloadMode.PEEK,
+        it.copy(backfilling = true, peekingHistory = mode == com.noop.ble.offload.OffloadMode.PEEK, historyNote = null,
             syncChunksThisSession = 0, decodedChunksThisSession = 0)
     }
     val repairDevice = deviceId
@@ -974,12 +981,12 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
 }
 
 internal fun WhoopClientAssembly.abortRetiredHistoryKick(ticket: Int?): Boolean {
-    if (!history.backfilling || ticket != history.offloadGeneration.get() || history.backfiller.ownsSelection(history.backfiller.activeIdentity)) return false
+    if (!history.backfilling || ticket != history.offloadGeneration.get() || history.sync.ownsSelection(history.sync.activeIdentity)) return false
     if (commands.pendingRetry?.let { it.cmd == CommandNumber.SEND_HISTORICAL_DATA && it.historyTicket == ticket } == true) {
         commands.pendingRetry = null
         commands.writeRetries = 0
     }
-    history.backfiller.linkEnded()
+    history.sync.linkEnded()
     exitBackfilling("selection-retired")
     return true
 }
@@ -989,14 +996,14 @@ internal fun WhoopClientAssembly.sendHistoricalKick() {
     if (history.historicalKickSent || !history.backfilling || abortRetiredHistoryKick(history.offloadGeneration.get())) return
     if (history.activeRecovery?.let { !recoveryMatches(it) || (link.connectedFamily == DeviceFamily.WHOOP5 &&
             diagnostics.activeOffloadRangeBefore?.isValidStructuredRing() != true) } == true) {
-        history.backfiller.linkEnded()
+        history.sync.linkEnded()
         exitBackfilling("recovery-unverified")
         return
     }
     val retry = history.activePartialRetry
     if (retry != null && (!eligibleReplacement(retry) ||
             !history.sampledHeads.matchesPendingHead(retry.range, diagnostics.activeOffloadRangeBefore))) {
-        history.backfiller.linkEnded()
+        history.sync.linkEnded()
         exitBackfilling("sampled-head")
         return
     }
@@ -1004,7 +1011,7 @@ internal fun WhoopClientAssembly.sendHistoricalKick() {
         !history.sampledHeads.admit(diagnostics.activeOffloadDeviceKey, diagnostics.activeOffloadRangeBefore,
             manual = history.historyTrigger == BackfillTrigger.MANUAL,
             peek = diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.PEEK, link = history.connectGeneration)) {
-        history.backfiller.linkEnded()
+        history.sync.linkEnded()
         exitBackfilling("sampled-head")
         return
     }
@@ -1057,7 +1064,7 @@ internal fun WhoopClientAssembly.requestSync(trigger: BackfillTrigger, recovery:
                 // cause, which is how this line misled a reader of a real capture.
                 (if (streakGatesThisTrigger)
                     " (empty streak ${historyController.consecutiveEmptySyncs}" +
-                        "${if (clockUntrusted) ", clock future-dated" else ""})"
+                        "${if (clockUntrusted) ", newest record future-dated" else ""})"
                 else ""),
         )
         return
@@ -1067,6 +1074,9 @@ internal fun WhoopClientAssembly.requestSync(trigger: BackfillTrigger, recovery:
         capture.deferredImuConnect = pendingOwner to history.connectGeneration
         log("Backfill: CONNECT deferred for the selected IMU Stop")
         return
+    }
+    if (trigger != BackfillTrigger.AUTO_CONTINUE && recovery == null) {
+        diagnostics.consecutiveAutoContinues = 0
     }
     beginBackfill(trigger, retry, recovery)
 }
@@ -1124,18 +1134,18 @@ internal fun WhoopClientAssembly.stopBackfillTimer() {
 }
 
 /**
- * Feed an offload frame to the Backfiller preserving exact arrival order. Frames are appended
+ * Feed an offload frame to [HistorySync] preserving exact arrival order. Frames are appended
  * synchronously (callback order) and drained sequentially by a single coroutine, so START/data/
  * END chunk assembly is never reordered. Port of `routeBackfillFrame` + the serial drain task.
  */
-internal fun WhoopClientAssembly.routeBackfillFrame(ingress: Backfiller.Ingress) {
+internal fun WhoopClientAssembly.routeBackfillFrame(ingress: HistorySync.Ingress) {
     val lease = livePersistence.backfillDrain.enqueue(ingress) ?: return
     val link = diagnostics.activeLinkSession
     val generation = history.connectGeneration
     val onBankedOffload: (InsertCounts) -> Unit = { addBankedOffload(link, it) }
     // Single-flight across links: a previous link's drain can still be suspended in an ingest (a chunk's END in
     // its store write) after [BackfillDrainGate.reset] handed this link a fresh lease. Waiting for it keeps the
-    // Backfiller from running two ingests at once; its stale lease then polls nothing and it ends. Adapted from
+    // sync from running two ingests at once; its stale lease then polls nothing and it ends. Adapted from
     // ayiskakov/noop (W06-008); the Swift twin is `BackfillDrain`.
     val previous = livePersistence.lastBackfillDrainJob
     livePersistence.lastBackfillDrainJob = ioScope.launch {
@@ -1152,23 +1162,35 @@ internal fun WhoopClientAssembly.routeBackfillFrame(ingress: Backfiller.Ingress)
                     break
                 }
                 val completed = try {
-                    history.backfiller.ingest(f, onBankedOffload)
+                    history.sync.ingest(f, onBankedOffload)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (t: Throwable) {
-                    log("Backfill: drain error (${t.message}) — skipping frame, offload continues")
+                    // It is noted there: nothing more of this sync is acknowledged.
+                    log("Backfill: drain error (${t.message}) — skipping frame, offload continues without acknowledging")
                     null
                 }
-                // If the Backfiller consumed all historical data, exit the session cleanly.
+                // The strap said that it is done.
                 if (completed != null) {
                     handler.post {
                         if (completed.attempt.generation == history.offloadGeneration.get() && completed.attempt.id == history.activeOffloadAttemptId &&
                             history.connectGeneration == generation && diagnostics.activeLinkSession === link
                         ) {
-                            exitBackfilling("HISTORY_COMPLETE", completed.discardedFrames)
+                            exitBackfilling("HISTORY_COMPLETE", completed.framesBehind)
                         }
                     }
                     livePersistence.afterHistoryCompletePosted?.invoke()
+                } else if (history.sync.totals.stopSyncRequested) {
+                    // Core signaled stopSync (repeated identical held copy brought nothing new):
+                    // close cleanly after a brief quiet grace instead of burning 60 extra seconds idle.
+                    handler.post {
+                        if (history.backfilling && history.connectGeneration == generation &&
+                            history.sync.totals.stopSyncRequested
+                        ) {
+                            handler.removeCallbacks(livePersistence.backfillTimeoutRunnable)
+                            handler.postDelayed(livePersistence.backfillTimeoutRunnable, STOP_SYNC_CLOSE_DELAY_MS)
+                        }
+                    }
                 }
             }
         } finally {
@@ -1192,8 +1214,8 @@ internal fun WhoopClientAssembly.armPeekEndQuiet() {
             val drain = livePersistence.lastBackfillDrainJob
             if (drain != null && !drain.isCompleted) {
                 drain.invokeOnCompletion { handler.post(this) }
-            } else if (history.backfiller.isBackfilling && history.backfiller.repeatedPeekEnd) {
-                history.backfiller.linkEnded()
+            } else if (history.sync.isRunning && history.sync.isRepeatingItsEnd) {
+                history.sync.linkEnded()
                 exitBackfilling("peek-repeat-limit")
             }
         }
@@ -1211,14 +1233,16 @@ internal fun WhoopClientAssembly.armBackfillTimeout() {
 internal fun WhoopClientAssembly.onBackfillTimeout() {
     diagnostics.activeLinkSession?.recordGap()
     if (history.offloadFramesThisSession == 0) diagnostics.activeLinkSession?.recordHistoryRequestTimedOut()
-    // 5/MG: a session that timed out with ZERO offload frames means the strap never answered the
-    // history request (seen on real hardware — the first request after connect can be swallowed).
-    // Retry once with a clean teardown; after 2 attempts the 900s periodic timer owns it. (#78 fork)
+    // 5/MG: a session that timed out with ZERO offload frames before GATT accepted opcode 22
+    // means the history request never reached the strap. Retry once with a clean teardown; after
+    // 2 attempts the 900s periodic timer owns it. Once opcode 22 was accepted at GATT, Kick A is
+    // unresolved on the strap (late END/COMPLETE can still arrive) and MUST fence the link rather
+    // than emitting an overlapping Kick B on the same link. (#78 / Wave-1 invariant)
     if (link.connectedFamily == DeviceFamily.WHOOP5 && history.offloadFramesThisSession == 0 &&
         !history.activeHistoryWriteAccepted && history.whoop5HistoryAttempts < 2 && historyLinkUp(projection._state.value)
     ) {
         history.whoop5HistoryAttempts++
-        history.backfiller.timeoutFired()
+        history.sync.timeoutFired()
         exitBackfilling("timeout")
         log("Backfill: no history frames arrived — retrying request (attempt ${history.whoop5HistoryAttempts + 1})")
         // Bounded mid-attempt retry (whoop5HistoryAttempts < 2): AUTO_CONTINUE so the 90s event floor
@@ -1229,7 +1253,7 @@ internal fun WhoopClientAssembly.onBackfillTimeout() {
         }, WHOOP5_HISTORY_RETRY_DELAY_MS)
         return
     }
-    history.backfiller.timeoutFired()
+    history.sync.timeoutFired()
     exitBackfilling("timeout")
 }
 
@@ -1266,19 +1290,42 @@ internal fun WhoopClientAssembly.abortBackfill() {
         return
     }
     sendBestEffortAbortHistorical("user")
-    history.backfiller.linkEnded()
+    history.sync.linkEnded()
     exitBackfilling("aborted by user")
+}
+
+/**
+ * Cleanly closes an active backfill attempt and releases `projection.transferLease` BEFORE
+ * requesting fenced link replacement when all 256 opcode-23 sequence slots on [linkGeneration]
+ * are occupied or quarantined. Preserves prior `trimAdvanced` progress without calling `frameLost()`.
+ */
+internal fun WhoopClientAssembly.onAckSequenceSpaceExhausted(linkGeneration: Int): Boolean {
+    if (history.connectGeneration != linkGeneration) return false
+    history.linkHasUnsettledHistoryAttempt = true
+    if (history.backfilling) {
+        history.sync.linkEnded()
+        exitBackfilling("ack-seq-exhausted")
+    } else {
+        projection.transferLease.endHistory()
+        projection._state.update { it.copy(historyCaptureBlocked = true) }
+    }
+    val replaced = replaceFencedLink(null, null, BackfillTrigger.AUTO_CONTINUE)
+    log(
+        "Backfill: all 256 opcode-23 sequence slots exhausted on gen=$linkGeneration — " +
+            "backfill closed & lease released; replaceFencedLink accepted=$replaced",
+    )
+    return replaced
 }
 
 internal fun WhoopClientAssembly.rememberHistoryObservation(settled: Boolean = false, discardedFrames: Int = 0) {
     if (!history.activeHistoryWriteAccepted || link.connectedFamily != DeviceFamily.WHOOP5) return
-    val withheld = diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.ACK && history.backfiller.receivedLocalOnlyEnd
+    val withheld = diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.ACK && history.sync.totals.hasShortEnd
     if (withheld || discardedFrames > 0 || diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.PEEK) {
         history.sampledHeads.remember(diagnostics.activeOffloadDeviceKey, diagnostics.activeOffloadRangeBefore,
             coverage = when {
-                history.backfiller.persistStalled -> MgHistoryHead.Coverage.STORE_FAILURE
+                history.sync.totals.isStalled -> MgHistoryHead.Coverage.STORE_FAILURE
                 discardedFrames > 0 -> MgHistoryHead.Coverage.DISCARDED_TAIL
-                history.backfiller.sessionRawRetained == 0 -> MgHistoryHead.Coverage.EMPTY
+                history.sync.totals.frames == 0 -> MgHistoryHead.Coverage.EMPTY
                 settled -> MgHistoryHead.Coverage.SAMPLED
                 else -> MgHistoryHead.Coverage.PARTIAL
             }, link = history.connectGeneration, withheldInAckMode = withheld)
@@ -1291,7 +1338,15 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String) = exitBackfilli
 internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames: Int) {
     if (!history.backfilling) return
     history.backfilling = false
-    if (reason == "HISTORY_COMPLETE") {
+    val totals = history.sync.totals
+    val attemptHeld = totals.heldBecause != null || totals.firstHeldBecause != null || totals.isStalled
+    val settledPeekRepeatLimit = reason == "peek-repeat-limit" && !totals.isStalled
+    val settledHealthyWhoop4Timeout = reason == "timeout" &&
+        link.connectedFamily == DeviceFamily.WHOOP4 &&
+        history.sync.endRepeats == 0 &&
+        !projection._state.value.writeStalled &&
+        !attemptHeld
+    if (reason == "HISTORY_COMPLETE" || settledPeekRepeatLimit || settledHealthyWhoop4Timeout) {
         if (history.activeHistoryWriteAccepted && !history.linkHasUnsettledHistoryAttempt &&
             history.unconfirmedHistoryAttemptTokens.singleOrNull() == history.activeOffloadAttemptId) {
             history.unconfirmedHistoryAttemptTokens.removeFirst()
@@ -1302,6 +1357,7 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     rememberHistoryObservation(settled = reason == "HISTORY_COMPLETE" || reason == "peek-repeat-limit", discardedFrames = discardedFrames)
     projection._state.update { it.copy(historyCaptureBlocked = history.linkHasUnsettledHistoryAttempt) }
     projection.transferLease.endHistory()
+    capture.imuSession.unasked.syncOver(complete = reason == "HISTORY_COMPLETE", device = capture.imuSession.deviceKey)
     bumpOffloadGeneration()
     refreshConnectionPriority()   // #477: offload done — drop back to idle priority. No-op unless enabled.
     // #533: offload done — hand the PHY back to 1M too, so the 2M preference is BOUNDED to the burst
@@ -1329,7 +1385,8 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     // second the live stream had already stored read as history the core had lost (a tester's log on
     // 2026-11-14 showed hr=27 against hr=1976, with gravity, which the live stream never writes, equal on
     // both sides). The core's own accounting is still there for the on-device replay test (CoreAnalysis.tally).
-    com.noop.core.StrapNativeSession.flush()
+    if (!isSampleMode) com.noop.core.StrapNativeSession.flush()
+    tellPagesOfNewHistory(isOver = true)
     // #174: a backfill just ended. Start (or extend) the deep-packet cooldown from this instant so
     // any type-0x2F records the strap flushes in the seconds after the session aren't miscounted as
     // the live R22 stream — they're the offload's tail.
@@ -1349,13 +1406,10 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     // banked rows on an earlier cycle won't trip it.
     // #1146: snapshot THIS completed session's persisted-row verdict ONCE (frontier advanced iff a new
     // sensor row landed), from the same read `classifyCompletedOffload` sees. The auto-continue decision
-    // below gates on this snapshot — never a fresh `backfiller.sessionRowsPersisted` re-read that a
+    // below gates on this snapshot — never a fresh read that a
     // re-kicked session / trailing frames could have mutated across the main-looper↔BLE-thread boundary.
-    val rowCounts = history.backfiller.sessionRows()
-    val rowsThisSession = rowCounts.total
+    val rowsThisSession = totals.rows
     val persistedSensorRows = rowsThisSession > 0
-    history.consoleFrameSeenThisChunk = false
-    history.nonConsoleFrameSeenThisChunk = false
     val consoleChunks = history.consoleChunksThisSession.get()
     val (bankedSensorRecords, bankedNothingRaw) = classifyCompletedOffload(
         decodedChunks = history.decodedChunksThisSession,
@@ -1368,36 +1422,33 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     // the sustained-empty streak (the productive session already cleared it).
     val productiveBurstTail = diagnostics.consecutiveAutoContinues > 0
     // An empty offload from a strap whose last wrist event was WRIST_OFF is not a clock or charge state. Read from
-    // the Backfiller's snapshot, the one its no-cursor line used, so the line and the banner cannot disagree. It is
+    // the sync's snapshot, the one the core's no-cursor line used, so the line and the banner cannot disagree. It is
     // excused only from raising the banner: one the streak already holds keeps its branch. Mirrors Swift.
-    val strapOffWrist = history.backfiller.strapOffWrist
+    val strapOffWrist = totals.strapOffWrist
     // #126: only escalate to the clock-lost banner once emptiness is SUSTAINED. A banking cycle (any
     // decoded records / rows persisted) clears the streak, so a single transient empty cycle on a
     // healthy strap stays silent. Track on every completed sync so banking cycles reset it.
-    val sustainedEmpty = if (reason == "HISTORY_COMPLETE" && !productiveBurstTail)
+    // A sync that held something back does not say that the strap has nothing. The iPhone goes by the same.
+    val isWhole = !totals.holdsBack
+    val sustainedEmpty = if (reason == "HISTORY_COMPLETE" && !productiveBurstTail && isWhole)
         historyController.recordCompletedSync(
             bankedSensorRecords = bankedSensorRecords,
             consoleOnly = bankedNothingRaw,
             strapOffWrist = strapOffWrist,
         ) else false
-    val bankedNothing = reason == "HISTORY_COMPLETE" && bankedNothingRaw && !productiveBurstTail &&
+    val bankedNothing = reason == "HISTORY_COMPLETE" && bankedNothingRaw && !productiveBurstTail && isWhole &&
         (!strapOffWrist || sustainedEmpty)
     if (reason == "HISTORY_COMPLETE" && bankedNothingRaw && strapOffWrist && !productiveBurstTail) {
         log("Backfill: completed with no sensor history while the strap's last wrist event was WRIST_OFF; " +
             "not counted as an empty sync (consecutive empty syncs stay ${historyController.consecutiveEmptySyncs}).")
     }
-    // #1683: the strap's newest stored record, ONLY when it is stale enough to be worth naming.
-    // Declared out here because both the log line inside the block below and the user-facing banner
-    // further down consume it, and they must not disagree about whether the strap is stale.
-    // WHOOP4 only, explicitly, on BOTH platforms. The underlying field is not populated alike: Swift
-    // gates it on `feedsSync` (#695 - WHOOP4 today, the 5/MG path deliberately leaves it unset), while
-    // this side sets it for any family that answers GET_DATA_RANGE. Reading it without a gate would
-    // let a 5/MG show the dated wording here and not on iOS. Gating the READ on both keeps the two in
-    // step whichever way that pre-existing difference is settled later, and a 5/MG that cannot offload
-    // has no business being told it stopped saving to flash.
-    val staleNewestSeen: Long? = diagnostics.strapNewestTs
-        ?.takeIf { link.connectedFamily == DeviceFamily.WHOOP4 }
-        ?.takeIf { Backfiller.isStaleNewestRecord(it, nowSec) }
+    // What the core says about a strap that hands over nothing: three texts, by how old its newest record is and whether it has a place in
+    // its memory to go on from. The newest record is asked about for a 4.0 alone, on both phones.
+    val aboutNothing = if (bankedNothing) com.noop.core.CoreBle.aboutNothing(
+        nowSec = nowSec,
+        newestSec = diagnostics.strapNewestTs.takeIf { link.connectedFamily == DeviceFamily.WHOOP4 },
+        noFlashCursor = totals.noFlashCursor,
+    ) else null
     if (bankedNothing) {
         val detail = if (consoleChunks >= 3)
             "console-only across $consoleChunks chunks"
@@ -1406,11 +1457,7 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
             "Backfill: completed but the strap banked no sensor history ($detail); " +
                 "consecutive empty syncs = ${historyController.consecutiveEmptySyncs}.",
         )
-        // #1683: say HOW OLD the strap's newest stored record is. Without this the line above reads
-        // identically for a strap that is caught up and one that stopped banking three weeks ago -
-        // NOOP knows the difference (GET_DATA_RANGE gave it) and simply never said so, which is why
-        // #1541 stayed open and unactionable. Rare-event evidence, so always-on.
-        staleNewestSeen?.let { log(Backfiller.staleRecordLine(it, nowSec)) }
+        aboutNothing?.line?.let(::log)
     }
     // #battery: maintain the empty-offload backoff counter (see [consecutiveEmptyOffloads]). A 0-row
     // session — clean HISTORY_COMPLETE-empty OR an idle-timeout STALL — means there was nothing new to
@@ -1419,7 +1466,8 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     // burst already banked) neither counts nor resets.
     diagnostics.consecutiveEmptyOffloads = when {
         reason == "sampled-head" -> diagnostics.consecutiveEmptyOffloads
-        history.backfiller.sessionRowsPersisted > 0 -> 0
+        attemptHeld -> diagnostics.consecutiveEmptyOffloads
+        totals.rows > 0 -> 0
         productiveBurstTail -> diagnostics.consecutiveEmptyOffloads
         else -> diagnostics.consecutiveEmptyOffloads + 1
     }
@@ -1431,10 +1479,10 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     val isAckMode = attemptMode == com.noop.ble.offload.OffloadMode.ACK
     val endedAtMs = diagnostics.diagnosticWallClock()
     val elapsedNow = diagnostics.diagnosticElapsedClock()
-    val (timeoutEnd, timeoutMsSinceEnd) = history.backfiller.classifyIdleTimeout(elapsedNow)
+    val (timeoutEnd, timeoutMsSinceEnd) = history.sync.classifyIdleTimeout(elapsedNow)
     val offloadEnd = when (reason) {
         "HISTORY_COMPLETE" ->
-            if (history.backfiller.persistStalled) com.noop.ble.offload.OffloadEnd.STORE_FAILURE
+            if (totals.isStalled) com.noop.ble.offload.OffloadEnd.STORE_FAILURE
             else com.noop.ble.offload.OffloadEnd.HISTORY_COMPLETE
         "peek-repeat-limit" -> com.noop.ble.offload.OffloadEnd.PEEK_REPEAT_LIMIT
         "sampled-head" -> com.noop.ble.offload.OffloadEnd.HEAD_DEFERRED
@@ -1442,40 +1490,41 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
         "link_lost" -> com.noop.ble.offload.OffloadEnd.LINK_LOST
         else -> com.noop.ble.offload.OffloadEnd.ABORTED
     }
-    val msSinceLastEnd = if (reason == "timeout") timeoutMsSinceEnd else history.backfiller.msSinceLastEnd(elapsedNow)
+    val msSinceLastEnd = if (reason == "timeout") timeoutMsSinceEnd else history.sync.msSinceLastEnd(elapsedNow)
 
-    val futureClockBanner = futureDatedStrapBanner(diagnostics.strapNewestTs, nowSec, ackMode = isAckMode)
-    if (futureClockBanner != null) {
+    val futureRecordsBanner = futureDatedRecordsBanner(diagnostics.strapNewestTs, nowSec)
+    if (futureRecordsBanner != null) {
         val aheadH = ((diagnostics.strapNewestTs ?: 0L) - nowSec) / 3600
-        log("Backfill: the strap's newest banked record is ${aheadH}h AHEAD of the wall clock (#324/#928) - clock set in the future; showing the future-clock banner and importing nothing from this range.")
+        log("Backfill: the strap's newest banked record is ${aheadH}h AHEAD of the wall clock (#324/#928); the page says so, and nothing is imported from this range.")
     }
     // W3.3: stamp lastSyncAt ONLY on mode == ACK && end == history_complete; stamp lastPeekAt on peek sessions.
     val stampSyncComplete = isAckMode && offloadEnd == com.noop.ble.offload.OffloadEnd.HISTORY_COMPLETE &&
-        historyAckAllowedForAttempt() && history.ackedChunksThisSession == history.backfiller.sessionChunks
+        historyAckAllowedForAttempt() && totals.told == totals.blocks && !totals.holdsBack
+    val isWhoop5 = link.connectedFamily == DeviceFamily.WHOOP5
+    // A START, an event or a line of text is no history (strap-51).
+    val bankedThisOffload = history.recordFramesThisSession > 0 || totals.rows > 0
     val stampPeek = !isAckMode && (
         offloadEnd == com.noop.ble.offload.OffloadEnd.HISTORY_COMPLETE ||
             offloadEnd == com.noop.ble.offload.OffloadEnd.PEEK_REPEAT_LIMIT ||
-            offloadEnd == com.noop.ble.offload.OffloadEnd.STRAP_ENDED ||
-            offloadEnd == com.noop.ble.offload.OffloadEnd.APP_TIMEOUT ||
+            // A strap that sent nothing was not read.
+            (bankedThisOffload && offloadEnd == com.noop.ble.offload.OffloadEnd.STRAP_ENDED) ||
+            (bankedThisOffload && offloadEnd == com.noop.ble.offload.OffloadEnd.APP_TIMEOUT) ||
             (offloadEnd == com.noop.ble.offload.OffloadEnd.STORE_FAILURE && history.decodedChunksThisSession > 0)
         )
-    if (stampSyncComplete) {
-        NoopPrefs.setLastSyncAtFor(context, link.lastDeviceAddress, nowSec)
-    } else if (stampPeek) {
-        NoopPrefs.setLastPeekAtFor(context, link.lastDeviceAddress, nowSec)
+    val isStamped = when {
+        stampSyncComplete -> NoopPrefs.setLastSyncAtFor(context, link.lastDeviceAddress, nowSec)
+        stampPeek -> NoopPrefs.setLastPeekAtFor(context, link.lastDeviceAddress, nowSec)
+        else -> true
     }
+    if (!isStamped) log("Backfill: the phone could not write when this strap was read; after a restart the pages show the time before it")
     runCatching {
         val p = NoopPrefs.of(context).edit()
         val okKey = writeHealthPrefKey(link.lastDeviceAddress, "lastWriteOkAt")
         val stalledKey = writeHealthPrefKey(link.lastDeviceAddress, "lastWriteStalledAt")
-        if (history.backfiller.sessionRowsPersisted > 0 && okKey != null) p.putLong(okKey, nowSec)
-        if (history.backfiller.persistStalled && stalledKey != null) p.putLong(stalledKey, nowSec)
+        if (totals.rows > 0 && okKey != null) p.putLong(okKey, nowSec)
+        if (totals.isStalled && stalledKey != null) p.putLong(stalledKey, nowSec)
         p.apply()
     }
-    val isWhoop5 = link.connectedFamily == DeviceFamily.WHOOP5
-    val bankedThisOffload = history.offloadFramesThisSession > 0 ||
-        history.backfiller.sessionRowsPersisted > 0 || projection._state.value.deepPacketsThisSession > 0
-    var whoop5HistoryExperimental = projection._state.value.historySyncExperimental
     val subscriptionsComplete = linkController.countsTowardEmptyStreak(
         confirmedNotifyChars = commands.confirmedNotifyChars.size,
         totalNotifyChars = WHOOP5_NOTIFY_CHARS.size,
@@ -1487,13 +1536,11 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
         ))
     } else if (reason == "timeout" && isWhoop5) {
         val crossed = historyController.recordWhoop5Offload(bankedRecords = bankedThisOffload)
-        whoop5HistoryExperimental = historyController.whoop5HistoryEmpty
         if (crossed) {
-            log("Backfill: WHOOP 5/MG offload empty ${historyController.whoop5ConsecutiveEmpty}× — history sync is experimental on 5.0; surfacing 'connected, history experimental' (not a sync error) and backing off the bounce loop.")
+            log("Backfill: the WHOOP 5/MG sent no history ${historyController.whoop5ConsecutiveEmpty} times in a row; the page says so, and the syncs come less often.")
         }
     } else if (reason == "HISTORY_COMPLETE" && isWhoop5 && bankedSensorRecords) {
         historyController.resetWhoop5EmptyOffload()
-        whoop5HistoryExperimental = false
     }
     val sessionChunksVisible = if (isAckMode) history.ackedChunksThisSession else history.decodedChunksThisSession
     projection._state.update { when (reason) {
@@ -1504,14 +1551,12 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
             lastSyncAt = if (stampSyncComplete) nowSec else it.lastSyncAt,
             lastPeekAt = if (stampPeek) nowSec else it.lastPeekAt,
             lastSyncError = when {
-                bankedNothing && sustainedEmpty ->
-                    staleNewestSeen?.let { Backfiller.staleRecordBanner(it, nowSec, ackMode = isAckMode) }
-                        ?: if (history.backfiller.sawNoFlashCursor) Backfiller.noFlashCursorBanner(ackMode = isAckMode)
-                            else Backfiller.noSensorRecordsBanner(ackMode = isAckMode)
+                totals.cannotStore -> SYNC_NOT_STORED
+                attemptHeld -> futureRecordsBanner ?: SYNC_NOT_WHOLE
+                bankedNothing && sustainedEmpty -> aboutNothing?.text
                 bankedNothing -> null
-                else -> futureClockBanner
+                else -> futureRecordsBanner ?: SYNC_NOT_WHOLE.takeUnless { isWhole }
             },
-            historySyncExperimental = whoop5HistoryExperimental,
             sustainedEmptyOffload = sustainedEmpty,
         )
         "timeout", "peek-repeat-limit" -> it.copy(
@@ -1519,22 +1564,26 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
             syncChunksThisSession = sessionChunksVisible,
             decodedChunksThisSession = history.decodedChunksThisSession,
             lastPeekAt = if (stampPeek) nowSec else it.lastPeekAt,
-            lastSyncError = if (isWhoop5) null
-                else timeoutSyncError(
-                    futureClockBanner,
+            lastSyncError = when {
+                totals.cannotStore -> SYNC_NOT_STORED
+                attemptHeld -> futureRecordsBanner ?: SYNC_NOT_WHOLE
+                isWhoop5 -> whoop5NoHistoryLine(
+                    reason == "timeout" && !bankedThisOffload && historyController.whoop5HistoryEmpty)
+                else -> timeoutSyncError(
+                    futureRecordsBanner,
                     offloadBankedAnything(
                         chunks = sessionChunksVisible,
                         rows = rowsThisSession,
                         deepPackets = it.deepPacketsThisSession,
                     ),
-                ),
-            historySyncExperimental = whoop5HistoryExperimental,
+                )
+            },
         )
         else -> it.copy(
             backfilling = false,
             syncChunksThisSession = sessionChunksVisible,
             decodedChunksThisSession = history.decodedChunksThisSession,
-            historySyncExperimental = whoop5HistoryExperimental,
+            lastSyncError = if (totals.cannotStore) SYNC_NOT_STORED else it.lastSyncError,
         )
     } }
     cancelPeekEndQuiet()
@@ -1542,20 +1591,23 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     livePersistence.backfillDrain.reset()
     closeWhoop5BackfillCapture(flushSummary = true)
     log("Backfill: session ended — reason=$reason" + sessionEndedOutcome(reason, persistedSensorRows) +
-        " trigger=${history.historyTrigger} attempt=${history.activeOffloadAttemptId} decoded=${history.backfiller.sessionDecodedRecords}" +
-        " ${rowCounts.diagnostic()} rawRetained=${history.backfiller.sessionRawRetained} repeats=${history.backfiller.sessionEndRepeats}" +
-        " discardedTail=$discardedFrames withheldStep=${history.backfiller.withheldStep} withheldReason=${history.backfiller.withheldReason}")
+        " trigger=${history.historyTrigger} attempt=${history.activeOffloadAttemptId} records=${totals.records} rows=${totals.rows}" +
+        " blocks=${totals.blocks} told=${totals.told} rawCopy=${totals.framesInRawCopy} repeats=${history.sync.endRepeats}" +
+        " behindLastEnd=$discardedFrames heldBecause=${totals.heldBecause} firstHeldBecause=${totals.firstHeldBecause}")
 
     // W3.3: compute auto-continue trigger BEFORE post-attempt range probe so any follow-up pass
     // runs cleanly AFTER range_after settles (avoiding overlapping GET_DATA_RANGE wire replies).
-    val currentTrim = history.backfiller.lastAckedTrim
-    val trimAdvanced = currentTrim != null && currentTrim != diagnostics.lastSessionEndTrim
-    diagnostics.lastSessionEndTrim = currentTrim
+    // Use THIS attempt's actual submissions (`totals.told` / `totals.lastToldTrim`) so a prior
+    // link's retained `sync.lastToldTrim` can never masquerade as progress after disconnect resets
+    // `diagnostics.lastSessionEndTrim`.
+    val currentTrim = totals.lastToldTrim
+    val trimAdvanced = totals.told > 0 && currentTrim != null && currentTrim != diagnostics.lastSessionEndTrim
+    if (currentTrim != null) diagnostics.lastSessionEndTrim = currentTrim
     val range = diagnostics.activeOffloadRangeBefore
     val selection = history.historySelection
     val partial = if (selection != null && selection === StrapNativeSession.activeSelection && range != null && whoop5Variant().isMG && history.activeHistoryWriteAccepted &&
-        history.historySampleOwner == deviceId && history.backfiller.sessionRawRetained > 0 && !history.backfiller.persistStalled &&
-        (!isAckMode || history.backfiller.receivedLocalOnlyEnd) && offloadEnd.allowsPartialRetry
+        history.historySampleOwner == deviceId && totals.frames > 0 && !totals.isStalled &&
+        (!isAckMode || totals.hasShortEnd) && offloadEnd.allowsPartialRetry
         && livePersistence.lastBackfillDrainJob?.isCompleted != false
     ) PartialRetry(deviceId, selection, history.connectGeneration, range) else null
     val triggerAutoContinue: (RangeSnapshot?) -> Unit = { after ->
@@ -1571,6 +1623,7 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
                 trimAdvanced = trimAdvanced,
                 persistedSensorRows = persistedSensorRows,
                 historyComplete = reason == "HISTORY_COMPLETE",
+                attemptHeld = attemptHeld,
             )
         }
     }
@@ -1585,7 +1638,7 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     if (finishedAttemptId > 0L) {
         val connPrioLabel = if (link.connectionPriorityEnabled) "HIGH" else "BALANCED"
         val phyLabel = offloadPhyLabel(link.negotiatedTxPhy, link.negotiatedRxPhy, deviceCommands.fastLinkPhyEnabled)
-        val recordsDecoded = history.backfiller.sessionDecodedRecords
+        val recordsDecoded = totals.records
         val acksSent = history.ackedChunksThisSession
         val canQueryPostRange = projection._state.value.connected &&
             link.gatt != null &&
@@ -1610,11 +1663,11 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
                 startedAtMs = diagnostics.activeOffloadStartedAtMs,
                 endedAtMs = endedAtMs,
                 rangeBefore = finishedRangeBefore,
-                recordsDecoded = history.backfiller.sessionDecodedRecords,
-                frames = maxOf(history.offloadFramesThisSession, history.backfiller.sessionFrames),
-                bytes = history.backfiller.sessionBytes,
-                chunks = history.backfiller.sessionChunks,
-                endRepeats = history.backfiller.sessionEndRepeats,
+                recordsDecoded = totals.records,
+                frames = maxOf(history.offloadFramesThisSession, totals.frames),
+                bytes = totals.bytes,
+                chunks = totals.blocks,
+                endRepeats = history.sync.endRepeats,
                 msSinceLastEnd = msSinceLastEnd,
                 acksSent = history.ackedChunksThisSession,
                 liveHrSeen = diagnostics.liveHrSeenThisLink,
@@ -1639,11 +1692,11 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
                 endedAtMs = endedAtMs,
                 rangeBefore = finishedRangeBefore,
                 rangeAfter = null,
-                recordsDecoded = history.backfiller.sessionDecodedRecords,
-                frames = maxOf(history.offloadFramesThisSession, history.backfiller.sessionFrames),
-                bytes = history.backfiller.sessionBytes,
-                chunks = history.backfiller.sessionChunks,
-                endRepeats = history.backfiller.sessionEndRepeats,
+                recordsDecoded = totals.records,
+                frames = maxOf(history.offloadFramesThisSession, totals.frames),
+                bytes = totals.bytes,
+                chunks = totals.blocks,
+                endRepeats = history.sync.endRepeats,
                 msSinceLastEnd = msSinceLastEnd,
                 acksSent = history.ackedChunksThisSession,
                 liveHrSeen = diagnostics.liveHrSeenThisLink,
@@ -1654,7 +1707,10 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     }
     // Downstream export also treats a WHOOP 4 idle timeout with persisted rows as successful: that
     // firmware routinely finishes productive offloads without emitting HISTORY_COMPLETE.
-    if (isAckMode && historyAckAllowedForAttempt() && shouldNotifySuccessfulOffload(reason, persistedSensorRows)) {
+    // Held or stalled attempts are excluded so an incomplete/held transfer never fires the success hook.
+    if (isAckMode && historyAckAllowedForAttempt() &&
+        shouldNotifySuccessfulOffload(reason, persistedSensorRows, attemptHeld = attemptHeld)
+    ) {
         runCatching { successfulOffloadSink() }
     }
     // Existing inactivity/stress/nap hooks retain their stricter HISTORY_COMPLETE semantics.
@@ -1668,49 +1724,21 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
         // by default); never auto-writes a sleep session.
         maybeDetectNaps()
     }
-    // Success-side summary (#150 forensics): we logged failures (decoded-to-0) but never successes,
-    // so a strap log couldn't tell a banking strap from a broken one. Emit the per-session persistence
-    // tally whenever anything actually landed — the win-rate signal a log previously lacked. Mirrors
-    // the Swift exitBackfilling.
-    Backfiller.sessionSummaryLine(
-        history.backfiller.sessionRowsPersisted, history.backfiller.sessionMotionRows, history.backfiller.sessionSkinTempRows,
-        history.backfiller.sessionNights,
-    )?.let {
-        log(it)
-        // #1008/#1118: the pre-storage R-R census for this offload, next to the persisted tally so one
-        // line pair shows decoder offers and any known insert count. Twin of the Swift emit.
-        history.backfiller.sessionRrEmissionLine()?.let { rrLine -> log(rrLine) }
-        // #2019: and the v26 optical census, in the same place, so one block says what the offload
-        // banked AND whether those optical windows can be reconstructed at all.
-        com.noop.protocol.ppgWaveformCensusLine(
-            history.backfiller.sessionPpgWindows, history.backfiller.sessionPpgWithBase,
-            history.backfiller.sessionPpgSaturated, history.backfiller.sessionPpgBaseMin,
-            history.backfiller.sessionPpgBaseMax,
-        )?.let { ppgLine -> log(ppgLine) }
-        // #990: fold this session's drained rows into the persisted ALL-TIME tally at the single
-        // summary emit point, so the Connection readout can show install-lifetime progress beside
-        // the per-session count (which resets on every reconnect). Unconditional, like the summary
-        // itself - not gated on the Connection test mode. Twin of the macOS LiveState sink hook.
-        decoder.testCentre.noteDrainedRows(history.backfiller.sessionRowsPersisted)
-    }
-
-    // #520: the motion-magnitude diagnostic for this session. Emitted independently of the summary
-    // above (a caught-up session banks no rows but can still have decoded records), and silent when
-    // nothing carried the field — a WHOOP 4.0 never does. Twin of the macOS exitBackfilling hook.
-    history.backfiller.sessionDynAccel.logLine(DYN_ACCEL_STILL_THRESHOLD_G)?.let { log(it) }
+    // The core's lines about the whole sync say what was new. #990: the Connection readout shows the all-time number beside them.
+    if (totals.rows > 0) decoder.testCentre.noteDrainedRows(totals.rows)
 
     // Connection test mode: the offload OUTCOME the readout's lastOffloadResult id binds. Gated
     // zero-cost (the CONNECTION bool is read before any string is built). Diagnostic only - it reads
     // the same per-session tallies the summary above does. A timeout/idle-cap exit is a STALL; a
     // HISTORY_COMPLETE with rows is a clean complete; with none it is an empty cycle. Twin of macOS.
     if (decoder.testCentre.active(com.noop.testcentre.TestDomain.CONNECTION)) {
-        val rows = history.backfiller.sessionRowsPersisted
+        val rows = totals.rows
         val result = when {
             // #1466: an idle timeout that banked rows is a productive end, not a stall. Only rows=0 is
             // a genuine stall; calling both "stalled" made a healthy night read as a failure.
             reason == "timeout" && rows > 0 -> "idle-timeout after rows=$rows"
             reason == "timeout" -> "stalled (idle timeout, rows=0)"
-            reason == "HISTORY_COMPLETE" && rows > 0 -> "complete rows=$rows nights=${history.backfiller.sessionNights}"
+            reason == "HISTORY_COMPLETE" && rows > 0 -> "complete rows=$rows nights=${totals.nights}"
             reason == "HISTORY_COMPLETE" -> "empty (console only, no sensor records)"
             else -> "$reason rows=$rows"
         }
@@ -1721,13 +1749,15 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     // wandering clock and may have banked similar garbage on an OLDER build whose gate was weaker. Arm a
     // heal re-run so the next analyze tick purges any such pollution — not gated behind the one-shot done
     // flag. Pure prefs set (no engine handle here); AppViewModel honours it on the next analyze tick.
-    if (history.backfiller.sessionDroppedImplausible > 0) {
+    if (totals.impossible > 0) {
         NoopPrefs.setTsHealPending(context, true)
     }
 
     if (!deferredAutoContinue) {
         triggerAutoContinue(null)
     }
+    // Somebody asked for a score meanwhile, such as after an edit. A sync with new records asks by itself.
+    if (CoreRuntime.takeScoringPutOff()) schedulePostBackfillAnalysis()
 }
 
 internal fun WhoopClientAssembly.completePendingPostAttemptRange(
@@ -1801,11 +1831,13 @@ internal fun WhoopClientAssembly.finalizeOffloadAttempt(
     val ledger = history.historyOffloadLedger
     // RC-H6 T3-2: run all offload-ledger finalization reads/writes + passive raw-outbox checkpoint
     // in strict FIFO order on the ledger's single-thread IO executor (zero SQLite on goose-ble-gatt).
-    ledger.enqueueOrdered {
-        val previous = runCatching {
-            ledger.recentAttempts(limit = 5, deviceKey = deviceKey)
-                .firstOrNull { it.id != attemptId && it.end != null }
-        }.getOrNull()
+    // What fails here is not hidden: the ledger tries the whole block again, and until then it does not let a page read it. A
+    // second run changes nothing that the first one wrote.
+    fun finish() {
+        val last = ledger.recentAttempts(limit = 5, deviceKey = deviceKey)
+        // Saved already, and with it the verdict that this sync counted for.
+        if (last.any { it.id == attemptId && it.end != null }) return
+        val previous = last.firstOrNull { it.id != attemptId && it.end != null }
         // If `previous` captured a valid `rangeAfter` AFTER its own ACKs settled, Goose sent 0 ACKs
         // between `previous.rangeAfter` and `this.rangeBefore`. Only when falling back to
         // `previous.rangeBefore` did `previous.acksSent` occur after the baseline snapshot.
@@ -1817,44 +1849,48 @@ internal fun WhoopClientAssembly.finalizeOffloadAttempt(
             currentRangeBefore = rangeBefore,
             acksSentSincePrevious = acksSinceBaseline,
         )
-        runCatching {
-            ledger.finishAttempt(
-                attemptId,
-                com.noop.ble.offload.OffloadAttemptFinish(
-                    endedAtMs = endedAtMs,
-                    end = end,
-                    rangeAfter = rangeAfter,
-                    recordsDecoded = recordsDecoded,
-                    frames = frames,
-                    bytes = bytes,
-                    chunks = chunks,
-                    endRepeats = endRepeats,
-                    msSinceLastEnd = msSinceLastEnd,
-                    acksSent = acksSent,
-                    recordsPerSec = rate,
-                    connPriority = connPriority,
-                    phy = phy,
-                    externalTrimDeltaPages = externalDelta,
-                    summary = summary,
-                ),
-            )
-            runCatching { history.rawOutbox.checkpointPassive() }
-            val prevLatch = ledger.historyServedLatch(deviceKey)
-            val nextLatch = com.noop.ble.offload.HistoryServedLatch.evaluate(
-                previous = prevLatch,
-                deviceKey = deviceKey,
-                firmware = firmware ?: "unknown",
-                attemptEndedAtMs = endedAtMs,
+        ledger.finishAttempt(
+            attemptId,
+            com.noop.ble.offload.OffloadAttemptFinish(
+                endedAtMs = endedAtMs,
                 end = end,
+                rangeAfter = rangeAfter,
                 recordsDecoded = recordsDecoded,
-                backlogPagesBefore = rangeBefore?.takeIf { it.isValidStructuredRing() }?.backlogPages,
-                liveHrSeen = liveHrSeen,
-                rangeBeforeStructured = rangeBefore?.isValidStructuredRing() == true,
-            )
-            ledger.upsertHistoryServedLatch(nextLatch)
-        }
-        history._historyOffloadRevision.update { it + 1L }
+                frames = frames,
+                bytes = bytes,
+                chunks = chunks,
+                endRepeats = endRepeats,
+                msSinceLastEnd = msSinceLastEnd,
+                acksSent = acksSent,
+                recordsPerSec = rate,
+                connPriority = connPriority,
+                phy = phy,
+                externalTrimDeltaPages = externalDelta,
+                summary = summary,
+            ),
+        )
+        runCatching { history.rawOutbox.checkpointPassive() }
+        val prevLatch = ledger.historyServedLatch(deviceKey)
+        val nextLatch = com.noop.ble.offload.HistoryServedLatch.evaluate(
+            previous = prevLatch,
+            deviceKey = deviceKey,
+            firmware = firmware ?: "unknown",
+            attemptEndedAtMs = endedAtMs,
+            end = end,
+            recordsDecoded = recordsDecoded,
+            backlogPagesBefore = rangeBefore?.takeIf { it.isValidStructuredRing() }?.backlogPages,
+            liveHrSeen = liveHrSeen,
+            rangeBeforeStructured = rangeBefore?.isValidStructuredRing() == true,
+        )
+        ledger.upsertHistoryServedLatch(nextLatch)
     }
+    runCatching {
+        ledger.enqueueOrdered {
+            // The pages read again also when the disk refused it: they say then that it is not known, and not that the sync still runs.
+            try { finish() } finally { history._historyOffloadRevision.update { it + 1L } }
+        }
+    }
+        .onFailure { log("Backfill: the record of this sync was not written: ${it.javaClass.simpleName}") }
     log("Backfill: $summary")
 }
 
@@ -1878,6 +1914,7 @@ internal fun WhoopClientAssembly.maybeAutoContinueBackfill(
     trimAdvanced: Boolean,
     persistedSensorRows: Boolean,
     historyComplete: Boolean,
+    attemptHeld: Boolean = false,
 ) {
     val s = projection._state.value
     if (!historyLinkUp(s)) return
@@ -1907,10 +1944,14 @@ internal fun WhoopClientAssembly.maybeAutoContinueBackfill(
         //    same evidence #1144 added to the auto-continue predicate for this exact latch;
         //    a caught-up strap is already false via the gap, so gating on it only bites the
         //    phantom case.
-        val pending = newest != null && frontier != null &&
-            !isFutureDatedNewest(newest, wallNow) &&
-            persistedSensorRows &&
-            (newest - frontier) > AUTO_CONTINUE_BEHIND_GAP_SECONDS
+        val pending = postOffloadPendingSync(
+            newestUnix = newest,
+            frontierUnix = frontier,
+            wallNowUnix = wallNow,
+            persistedSensorRows = persistedSensorRows,
+            attemptHeld = attemptHeld,
+            thresholdSec = AUTO_CONTINUE_BEHIND_GAP_SECONDS,
+        )
         withContext(bleDispatcher) {
             if (!current()) return@withContext
             if (projection._state.value.historyPendingSync != pending) {
@@ -1925,6 +1966,7 @@ internal fun WhoopClientAssembly.maybeAutoContinueBackfill(
                         futureDated = newest != null && isFutureDatedNewest(newest, wallNow),
                         persistedRows = persistedSensorRows,
                         thresholdSec = AUTO_CONTINUE_BEHIND_GAP_SECONDS,
+                        attemptHeld = attemptHeld,
                     ),
                 )
                 projection._state.value = projection._state.value.copy(historyPendingSync = pending)

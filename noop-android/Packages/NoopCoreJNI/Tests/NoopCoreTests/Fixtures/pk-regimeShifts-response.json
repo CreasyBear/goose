@@ -1,0 +1,30 @@
+{
+  "segments": [
+    {
+      "start": 0,
+      "end": 7,
+      "firstDayIndex": 0,
+      "lastDayIndex": 6,
+      "mean": 50.0,
+      "stdDev": 0.5
+    },
+    {
+      "start": 7,
+      "end": 14,
+      "firstDayIndex": 8,
+      "lastDayIndex": 14,
+      "mean": 60.0,
+      "stdDev": 0.5
+    }
+  ],
+  "shifts": [
+    {
+      "dayIndex": 8,
+      "preMean": 50.0,
+      "postMean": 60.0,
+      "delta": 10.0,
+      "pooledSd": 0.5,
+      "snr": 20.0
+    }
+  ]
+}

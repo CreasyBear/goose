@@ -14,12 +14,12 @@ import Foundation
 public enum ActivityDetectionScore {
 
     /// The overlap a suggestion needs with an entry to count as finding it.
-    public static let minimumIoU = 0.3
+    static let minimumIoU = 0.3
 
-    public struct Span: Equatable, Sendable {
-        public let start: Int
-        public let end: Int
-        public init(start: Int, end: Int) {
+    package struct Span: Equatable, Sendable {
+        package let start: Int
+        package let end: Int
+        package init(start: Int, end: Int) {
             self.start = start
             self.end = end
         }
@@ -42,16 +42,16 @@ public enum ActivityDetectionScore {
         }
     }
 
-    public struct Label: Equatable, Sendable {
-        public let span: Span
-        public let kind: Kind
-        public init(span: Span, kind: Kind) {
+    package struct Label: Equatable, Sendable {
+        package let span: Span
+        package let kind: Kind
+        package init(span: Span, kind: Kind) {
             self.span = span
             self.kind = kind
         }
     }
 
-    public static func iou(_ a: Span, _ b: Span) -> Double {
+    static func iou(_ a: Span, _ b: Span) -> Double {
         let inter = max(0, min(a.end, b.end) - max(a.start, b.start))
         let union = a.length + b.length - inter
         return union > 0 ? Double(inter) / Double(union) : 0
@@ -61,7 +61,7 @@ public enum ActivityDetectionScore {
     /// remaining ones, so one long suggestion that spans two entries finds at most one of them. Ties go to
     /// the earlier suggestion, then the earlier entry, so the result does not depend on input order.
     /// Returns, for every suggestion, the index of the entry it found (nil = unlabelled).
-    public static func match(candidates: [Span], labels: [Label]) -> [Int?] {
+    package static func match(candidates: [Span], labels: [Label]) -> [Int?] {
         var pairs: [(iou: Double, c: Int, l: Int)] = []
         for (c, cand) in candidates.enumerated() {
             for (l, label) in labels.enumerated() {
@@ -84,24 +84,24 @@ public enum ActivityDetectionScore {
         return byCandidate
     }
 
-    public struct Summary: Equatable, Sendable {
-        public var hits: [Kind: Int] = [:]
-        public var entries: [Kind: Int] = [:]
-        public var suggestions = 0
-        public var unlabelled = 0
-        public var wornAwakeDays = 0
+    struct Summary: Equatable, Sendable {
+        var hits: [Kind: Int] = [:]
+        var entries: [Kind: Int] = [:]
+        var suggestions = 0
+        var unlabelled = 0
+        var wornAwakeDays = 0
         /// Mean absolute start and end error of the matched pairs, in seconds; nil without a match.
-        public var meanStartErrorS: Double?
-        public var meanEndErrorS: Double?
+        var meanStartErrorS: Double?
+        var meanEndErrorS: Double?
 
-        public init() {}
+        init() {}
 
-        public var unlabelledPerWornDay: Double? {
+        var unlabelledPerWornDay: Double? {
             wornAwakeDays > 0 ? Double(unlabelled) / Double(wornAwakeDays) : nil
         }
     }
 
-    public static func summarize(candidates: [Span], labels: [Label], wornAwakeDays: Int) -> Summary {
+    static func summarize(candidates: [Span], labels: [Label], wornAwakeDays: Int) -> Summary {
         let matched = match(candidates: candidates, labels: labels)
         var out = Summary()
         out.suggestions = candidates.count
@@ -123,13 +123,13 @@ public enum ActivityDetectionScore {
     }
 
     /// Pieces of one session less than this apart are one entry (a session logged in three parts).
-    public static let entryJoinGapS = 10 * 60
+    static let entryJoinGapS = 10 * 60
 
     /// Entries the wearer logged twice (a walk in Apple Health and again by hand) are one entry: any two
     /// that overlap in time merge into the earliest start and latest end, keeping the first one's kind
     /// (earliest start). So are pieces of the same kind less than `entryJoinGapS` apart. Without this one
     /// walk counts as two entries and at most one can ever be found.
-    public static func uniqueLabels(_ labels: [Label]) -> [Label] {
+    package static func uniqueLabels(_ labels: [Label]) -> [Label] {
         let sorted = labels.sorted { ($0.span.start, $0.span.end) < ($1.span.start, $1.span.end) }
         var out: [Label] = []
         for label in sorted {
@@ -148,7 +148,7 @@ public enum ActivityDetectionScore {
     /// The Workouts test-mode shadow line for one suggestion of the daily pass: which track found it, the
     /// rule version, its rounded length and heart rate, and whether it matched an entry. Counts and bpm
     /// only, no timestamps beyond the day key. `result` is `matched` or `unlabelled`, never "false".
-    public static func shadowLine(day: String, track: String, ruleVersion: String, span: Span, avgBpm: Int,
+    package static func shadowLine(day: String, track: String, ruleVersion: String, span: Span, avgBpm: Int,
                                   matchedKind: Kind?) -> String {
         "activityShadow day=\(day) track=\(track) rule=\(ruleVersion) durMin=\(span.length / 60) "
             + "avgBpm=\(avgBpm) result=\(matchedKind.map { "matched kind=\($0.rawValue)" } ?? "unlabelled")"

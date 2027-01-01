@@ -1,5 +1,14 @@
 package com.noop.biohack
 
+import com.noop.biohack.pk.ClinicalCatalog
+import com.noop.biohack.pk.DoseQuantity
+import com.noop.biohack.pk.DoseUnit
+import com.noop.core.CoreBiohack
+import com.noop.ui.biohack.createDoseEventForSpec
+import java.io.File
+import java.time.ZoneOffset
+import org.json.JSONObject
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -106,5 +115,122 @@ class BiomarkerVaultTest {
         val decodedTrial = BiohackJsonCodec.decodeTrial(BiohackJsonCodec.encodeTrial(trial))
         assertEquals(trial, decodedTrial)
         assertNotNull(decodedTrial.protocol.trialId)
+        val inMicrograms = trial.copy(protocol = trial.protocol.copy(doseMg = 250.0, doseUnit = com.noop.biohack.pk.DoseUnit.MCG))
+        assertEquals(inMicrograms, BiohackJsonCodec.decodeTrial(BiohackJsonCodec.encodeTrial(inMicrograms)))
+    }
+}
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [34], manifest = org.robolectric.annotation.Config.NONE)
+class SupplyWriteContractTest {
+    private val spec = ClinicalCatalog.CAFFEINE
+
+    @Test
+    fun unmeasuredVolumeCannotDebitMassAndHistoryRemainsReadable() {
+        val history = PkInventoryItem(spec.id, "mL", 7.0)
+        assertEquals(history, BiohackJsonCodec.decodeInventory(BiohackJsonCodec.encodeInventory(history)))
+        val old = DoseEvent("old", spec.id, spec.name, 0.0, 1797705000, 5.5, 1.0, DoseUnit.ML)
+        assertEquals(old, BiohackJsonCodec.decodeDose(BiohackJsonCodec.encodeDose(old)))
+        val db = File.createTempFile("supply", ".sqlite")
+        val previous = CoreBiohack.callSeam
+        val writes = mutableListOf<String>()
+        try {
+            CoreBiohack.callSeam = { op, args ->
+                if (op == CoreBiohack.DOSE_UNITS) {
+                    if (JSONObject(args).getString("lotId") == "mixed") """{"units":["MG","ML"],"ownUnit":"MG"}"""
+                    else """{"units":["MG"],"ownUnit":"MG"}"""
+                } else {
+                    if (op.endsWith("Write")) writes.add(JSONObject(args).getString("op"))
+                    """{"ok":true,"changed":true,"journalRevision":1}"""
+                }
+            }
+            CoreBiohackStore(BiohackStoreHandle(BiohackStoreMode.LIVE, db.path, ZoneOffset.UTC, 1)).use { store ->
+                assertThrows(IllegalArgumentException::class.java) { store.upsertInventory(history) }
+                assertThrows(IllegalArgumentException::class.java) { store.logDose(old) }
+                assertThrows(IllegalArgumentException::class.java) { store.updateDose(old) }
+                assertTrue(writes.isEmpty())
+                store.upsertInventory(history.copy(unitLabel = "mg"))
+                store.logDose(old.copy(doseAmount = 125.0, doseUnit = DoseUnit.MCG, doseMg = 0.125))
+                val draw = createDoseEventForSpec("draw", spec, DoseQuantity(0.25, DoseUnit.ML), 1797705000,
+                    lotId = "mixed", concentrationMgPerMl = 4.0)
+                assertThrows(IllegalArgumentException::class.java) { store.updateDose(draw.copy(lotId = "unmixed")) }
+                assertThrows(IllegalArgumentException::class.java) { store.logDose(draw.copy(doseMg = 0.0)) }
+                store.updateDose(draw)
+                assertEquals(listOf("upsertInventory", "logDose", "updateDose"), writes)
+            }
+        } finally {
+            CoreBiohack.callSeam = previous
+            db.delete()
+        }
+    }
+
+    @Test
+    fun aDrawRequiresItsOwnStrengthAndUnknownIsExplicit() {
+        val volume = DoseQuantity(0.25, DoseUnit.ML)
+        for (strength in listOf(null, 0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                createDoseEventForSpec("draw", spec, volume, 1797705000, concentrationMgPerMl = strength, lotId = "v")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            createDoseEventForSpec("draw", spec, volume, 1797705000, concentrationMgPerMl = 4.0)
+        }
+        val draw = createDoseEventForSpec("draw", spec, volume, 1797705000, concentrationMgPerMl = 4.0, lotId = "v")
+        assertEquals(1.0, draw.heldMg!!, 0.0)
+        assertEquals(0.25, draw.doseAmount, 0.0)
+        assertEquals(DoseUnit.ML, draw.doseUnit)
+        val unknown = createDoseEventForSpec("unknown", spec, volume, 1797705000, doseUnknown = true)
+        assertTrue(unknown.doseUnknown)
+        assertEquals(0.0, unknown.doseMg, 0.0)
+        assertThrows(IllegalArgumentException::class.java) {
+            createDoseEventForSpec("zero", spec, DoseQuantity(0.0, DoseUnit.MG), 1797705000)
+        }
+    }
+
+    @Test
+    fun restoredAppleTrialAndEvidenceKeepTheirMicrogramsAfterAndroidSave() {
+        // The paired Swift archive test can supply the actual post-restore JNI payloads.
+        val transfer = System.getenv("GOOSE_MCG_TRANSFER")?.let { JSONObject(File(it).readText()) }
+        val restored = transfer?.getString("trial") ?: """
+            {"protocol":{"trialId":"mcg","hypothesisId":"h","compound":"caffeine","doseUnit":"MCG","doseMg":112.5,
+             "primaryMetric":"HRV_MS","expectedDirection":"INCREASE","baselineDaysRequired":14,"activeDaysRequired":14,
+             "washoutDays":7,"minAdherencePct":80,"maxConfounderOverlapPct":25,"frozenAtEpochSec":1797705000},
+             "state":"INCONCLUSIVE","evidence":{"evidenceId":"e","trialId":"mcg","hypothesisId":"h","compound":"caffeine",
+             "doseUnit":"MCG","doseMg":112.5,"primaryMetric":"HRV_MS","expectedDirection":"INCREASE","verdict":"INCONCLUSIVE",
+             "effect":{"metric":"HRV_MS","pointEstimate":1,"ciLower95":-1,"ciUpper95":3,"baselineMeanResidual":0,
+             "activeMeanResidual":1,"baselineCount":14,"activeCount":14,"blockLengthDays":2,"bootstrapIterations":1000,
+             "practicalThreshold":2},"adherencePct":100,"confounderOverlapPct":0,"washoutCleanDays":7,"auditedAtEpochSec":1797705000}}
+        """.trimIndent()
+        val trial = BiohackJsonCodec.decodeTrial(restored)
+        val evidence = transfer?.getString("evidence")?.let(BiohackJsonCodec::decodeEvidence) ?: requireNotNull(trial.evidence)
+        assertEquals(evidence, trial.evidence)
+        assertEquals(DoseUnit.MCG, trial.protocol.doseUnit)
+        assertEquals(112.5, trial.protocol.doseMg, 0.0)
+        val db = File.createTempFile("trial", ".sqlite")
+        val previous = CoreBiohack.callSeam
+        val saved = mutableMapOf<String, String>()
+        try {
+            CoreBiohack.callSeam = { op, args ->
+                if (op == "biohack.trialWrite") {
+                    val request = JSONObject(args)
+                    saved[request.getString("op")] = request.getString("payloadJson")
+                }
+                """{"ok":true,"changed":true,"journalRevision":1}"""
+            }
+            CoreBiohackStore(BiohackStoreHandle(BiohackStoreMode.LIVE, db.path, ZoneOffset.UTC, 1)).use {
+                it.saveTrial(trial)
+                it.saveEvidence(evidence)
+            }
+        } finally {
+            CoreBiohack.callSeam = previous
+            db.delete()
+        }
+        val again = BiohackJsonCodec.decodeTrial(saved.getValue("saveTrial"))
+        assertEquals(DoseUnit.MCG, again.protocol.doseUnit)
+        assertEquals(112.5, again.protocol.doseMg, 0.0)
+        for (entry in listOf(requireNotNull(again.evidence), BiohackJsonCodec.decodeEvidence(saved.getValue("saveEvidence")))) {
+            assertEquals(DoseUnit.MCG, entry.doseUnit)
+            assertEquals(112.5, entry.doseMg, 0.0)
+        }
     }
 }

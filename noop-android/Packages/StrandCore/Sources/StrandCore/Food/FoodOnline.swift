@@ -82,6 +82,22 @@ public enum FoodOnline {
         (.vitaminDUg, "vitamin-d_100g"), (.vitaminB12Ug, "vitamin-b12_100g"), (.cholesterolMg, "cholesterol_100g"),
     ]
 
+    // The quantity can also be a volume. Only use it as a weight when the serving label
+    // gives that same number in grams, even if the label also mentions a drink or water.
+    private static let gramWeight = try? NSRegularExpression(
+        pattern: #"(?<![\d.,+-])(?<!\d/)(\d+(?:[.,]\d+)?)\s*(?:g|gr|grams?|gramm|grammes?)\b"#,
+        options: .caseInsensitive)
+
+    private static func servingGrams(_ quantity: Any?, label: String?) -> Double? {
+        let value = (quantity as? NSNumber)?.doubleValue ?? (quantity as? String).flatMap(Double.init)
+        guard let value, value > 0, value <= 5_000, let label, let gramWeight else { return nil }
+        for match in gramWeight.matches(in: label, range: NSRange(label.startIndex..., in: label)) {
+            guard let range = Range(match.range(at: 1), in: label) else { continue }
+            if Double(label[range].replacingOccurrences(of: ",", with: ".")) == value { return value }
+        }
+        return nil
+    }
+
     static func product(_ json: [String: Any], language: String) -> FoodItem? {
         func text(_ key: String) -> String? {
             (json[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -109,13 +125,12 @@ public enum FoodOnline {
         let energy = FoodEnergy.filling(NutrientAmounts(amounts))
         guard FoodEnergy.required.allSatisfy({ energy.amounts[$0] != nil }),
               let kcal = energy.amounts[.energyKcal], kcal <= 950 else { return nil }
-        let serving = (json["serving_quantity"] as? NSNumber)?.doubleValue
-            ?? (json["serving_quantity"] as? String).flatMap(Double.init)
+        let label = text("serving_size")
         let group = text("pnns_groups_2").flatMap { $0 == "unknown" ? nil : $0.lowercased().replacingOccurrences(of: " ", with: "-") }
         return FoodItem(id: "off:\(code)", source: .online, name: name,
                         brand: text("brands")?.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces),
                         group: group, nova: (json["nova_group"] as? NSNumber)?.intValue,
-                        servingG: serving.flatMap { $0 > 0 && $0 <= 5_000 ? $0 : nil }, servingLabel: text("serving_size"),
+                        servingG: servingGrams(json["serving_quantity"], label: label), servingLabel: label,
                         per100g: energy.amounts, barcode: code,
                         estimatedKeys: energy.filled ? [FoodEnergy.mark] : nil)
     }

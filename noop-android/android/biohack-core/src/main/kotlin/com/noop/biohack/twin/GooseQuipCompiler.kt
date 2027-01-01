@@ -81,7 +81,7 @@ object GooseQuipCompiler {
                 // run below it).
                 val bpm = snap.liveBpm
                 val z4 = snap.z4ThresholdBpm
-                val atZ4 = bpm != null && bpm >= z4
+                val atZ4 = z4 != null && bpm != null && bpm >= z4
                 TwinQuip(
                     text = when {
                         atZ4 -> selectVoice(

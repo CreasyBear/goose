@@ -7,30 +7,32 @@ import WhoopProtocol
 /// wearer's resting band. The verdict is tri-state and never writes a sleep session: a NAP is offered for review,
 /// an INCONCLUSIVE window is shown as "couldn't tell". All times are wall-clock unix seconds.
 public enum NapDetector {
-    public enum Verdict: String, Sendable { case nap, none, inconclusive }
+    package enum Verdict: String, Sendable { case nap, none, inconclusive }
 
     public struct Candidate: Equatable, Sendable {
         public let start: Int
         public let end: Int
-        /// Mean HR over the quiet stretch, nil when no HR landed.
-        public let meanHr: Int?
+        /// Mean HR over the quiet stretch, nil when the heart rate covers too little of it (`MeasuredEnough`).
+        package let meanHr: Int?
+        /// The share of its minutes that have a reading.
+        package let heartRatePercent: Int
         /// 0...1 ordering confidence; not a probability, not a diagnosis.
         public let confidence: Double
         public var durationS: Int { end - start }
     }
 
-    public struct Decision: Equatable, Sendable {
-        public let verdict: Verdict
-        public let candidate: Candidate?
+    package struct Decision: Equatable, Sendable {
+        package let verdict: Verdict
+        package let candidate: Candidate?
     }
 
     public struct Config: Equatable, Sendable {
         public var enabled: Bool
-        public var minNapMinutes: Int
-        public var maxNapMinutes: Int
-        public var stillThresholdG: Double
-        public var hrSettleMarginBpm: Int
-        public var smoothWindowSeconds: Double
+        var minNapMinutes: Int
+        var maxNapMinutes: Int
+        var stillThresholdG: Double
+        var hrSettleMarginBpm: Int
+        var smoothWindowSeconds: Double
         public init(enabled: Bool = false, minNapMinutes: Int = 20, maxNapMinutes: Int = 90,
                     stillThresholdG: Double = 0.08, hrSettleMarginBpm: Int = 8, smoothWindowSeconds: Double = 120) {
             self.enabled = enabled; self.minNapMinutes = minNapMinutes; self.maxNapMinutes = maxNapMinutes
@@ -40,12 +42,12 @@ public enum NapDetector {
     }
 
     /// A data hole longer than this ends a quiet run: a hole is not sleep.
-    public static let maxGapS = 10 * 60
-    public static let minGravitySamples = 20
-    public static let maxMedianGapS = 90
+    static let maxGapS = 10 * 60
+    static let minGravitySamples = 20
+    static let maxMedianGapS = 90
 
     /// Whether the gravity window is dense enough to judge: enough rows, and a median gap no larger than the cap.
-    public static func isWindowDense(_ gravity: [GravitySample], minSamples: Int = minGravitySamples,
+    static func isWindowDense(_ gravity: [GravitySample], minSamples: Int = minGravitySamples,
                                      maxMedianGap: Int = maxMedianGapS) -> Bool {
         guard gravity.count >= minSamples else { return false }
         let ts = gravity.map(\.ts).sorted()
@@ -57,7 +59,7 @@ public enum NapDetector {
 
     /// The longest stretch of smoothed wrist-motion at or under `stillThresholdG`, unbroken by motion or by a gap
     /// longer than `maxGapS`, as (start, end); nil when there is none.
-    public static func longestQuietRun(_ gravity: [GravitySample], stillThresholdG: Double = 0.08,
+    static func longestQuietRun(_ gravity: [GravitySample], stillThresholdG: Double = 0.08,
                                        smoothWindowSeconds: Double = 120) -> (start: Int, end: Int)? {
         let rows = gravity.sorted { $0.ts < $1.ts }
         guard rows.count >= 2 else { return nil }
@@ -85,16 +87,16 @@ public enum NapDetector {
         return best
     }
 
-    /// Mean HR over `[start, end]` from plausible samples, nil when none fell in the window.
-    public static func meanHr(_ hr: [HRSample], start: Int, end: Int) -> Int? {
+    /// Mean HR over `[start, end]` from plausible samples, nil when they cover too little of the window.
+    static func meanHr(_ hr: [HRSample], start: Int, end: Int) -> Int? {
         let inWindow = hr.filter { $0.ts >= start && $0.ts <= end && (25...220).contains($0.bpm) }
-        guard !inWindow.isEmpty else { return nil }
+        guard WorkoutHeartRateFill.hasUsableCoverage(inWindow, start: start, end: end) else { return nil }
         return Int(Double(inWindow.reduce(0) { $0 + $1.bpm }) / Double(inWindow.count))
     }
 
     /// The tri-state verdict for one window: off or sparse is inconclusive, no long enough quiet run is none, a run
     /// longer than a nap is inconclusive, a run whose HR did not settle is none, anything else is a nap.
-    public static func evaluate(gravity: [GravitySample], hr: [HRSample], restingHr: Int?, config: Config) -> Decision {
+    package static func evaluate(gravity: [GravitySample], hr: [HRSample], restingHr: Int?, config: Config) -> Decision {
         guard config.enabled, isWindowDense(gravity) else { return Decision(verdict: .inconclusive, candidate: nil) }
         guard let quiet = longestQuietRun(gravity, stillThresholdG: config.stillThresholdG,
                                           smoothWindowSeconds: config.smoothWindowSeconds) else {
@@ -103,12 +105,17 @@ public enum NapDetector {
         let durationMin = Double(quiet.end - quiet.start) / 60
         if durationMin < Double(config.minNapMinutes) { return Decision(verdict: .none, candidate: nil) }
         if durationMin > Double(config.maxNapMinutes) { return Decision(verdict: .inconclusive, candidate: nil) }
-        let mean = meanHr(hr, start: quiet.start, end: quiet.end)
-        if let restingHr, let mean, mean > restingHr + config.hrSettleMarginBpm {
+        let plausible = hr.filter { $0.ts >= quiet.start && $0.ts <= quiet.end && (25...220).contains($0.bpm) }
+        // However few readings there are, high ones say that this was no sleep. The average that a page shows needs more.
+        if let restingHr, !plausible.isEmpty,
+           plausible.reduce(0, { $0 + $1.bpm }) / plausible.count > restingHr + config.hrSettleMarginBpm {
             return Decision(verdict: .none, candidate: nil)
         }
+        let mean = meanHr(hr, start: quiet.start, end: quiet.end)
+        let minutes = WorkoutHeartRateFill.coverage(plausible, start: quiet.start, end: quiet.end)
         return Decision(verdict: .nap, candidate: Candidate(
             start: quiet.start, end: quiet.end, meanHr: mean,
+            heartRatePercent: MeasuredEnough.percent(covered: minutes.covered, possible: minutes.possible),
             confidence: confidence(durationMin: durationMin, restingHr: restingHr, meanHr: mean, config: config)))
     }
 

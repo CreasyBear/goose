@@ -90,11 +90,4 @@ class DeviceRawSourceParityTest {
             assertEquals(case.getString("name"), expected, actual)
         }
     }
-
-    @Test
-    fun aiCoachUsesAllSourceRawFacades() {
-        val coach = production("android/app/src/main/java/com/noop/ai/AiCoach.kt")
-        assertTrue("AI Coach stress context must union R-R across the worn timeline", coach.contains("repo.rrIntervalsUnion("))
-        assertFalse("AI Coach must not select one R-R owner", coach.contains("repo.rrIntervalsForDevice(activeStrapId()"))
-    }
 }

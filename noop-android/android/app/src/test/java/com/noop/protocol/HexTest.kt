@@ -1,6 +1,7 @@
 package com.noop.protocol
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -36,5 +37,19 @@ class HexTest {
     fun `output is lowercase and unseparated`() {
         val b = byteArrayOf(0xAB.toByte(), 0xCD.toByte(), 0xEF.toByte())
         assertEquals("abcdef", b.toHexLower())
+    }
+
+    @Test
+    fun hexToBytesRoundTripsAndRejectsBadInput() {
+        assertEquals(2, hexToBytes("aa50")!!.size)
+        assertEquals(0xaa.toByte(), hexToBytes("aa50")!![0])
+        assertNull(hexToBytes("abc"))   // odd length
+        assertNull(hexToBytes("zz"))    // non-hex
+    }
+
+    /** 600 bytes are longer than any frame that a log has. */
+    @Test
+    fun hexToBytesRejectsWhatIsTooLongForAFrame() {
+        assertNull(hexToBytes("ab".repeat(600)))
     }
 }

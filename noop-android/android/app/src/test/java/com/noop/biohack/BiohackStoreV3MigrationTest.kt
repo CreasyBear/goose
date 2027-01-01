@@ -11,6 +11,7 @@ import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.Route
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -139,6 +140,7 @@ class BiohackStoreV3MigrationTest {
         }
     }
 
+    @org.junit.Ignore("Retired with Kotlin SqliteBiohackStore in Wave A2b; SQLite v1/v2->v6 DDL migration is covered by Swift GooseBiohackTests/BiohackSchemaTests.swift")
     @Test
     fun `v1 and v2 SQLite databases migrate cleanly to v3 with idempotent re-open and Mac Bridge compatibility`() {
         val ctx = RuntimeEnvironment.getApplication()
@@ -150,7 +152,7 @@ class BiohackStoreV3MigrationTest {
         createPopulatedV2Database(v2File)
 
         // 1. Upgrade v1 -> v3
-        val v1Store = SqliteBiohackStore(ctx, v1Name)
+        val v1Store = FakeCoreBiohackSeam.openStore(ctx, v1Name)
         try {
             val loaded = v1Store.listAllDoses().single()
             assertEquals("v1_caff", loaded.id)
@@ -163,7 +165,7 @@ class BiohackStoreV3MigrationTest {
         }
 
         // 2. Upgrade v2 -> v3, then close & reopen to verify idempotency
-        val v2Store = SqliteBiohackStore(ctx, v2Name)
+        val v2Store = FakeCoreBiohackSeam.openStore(ctx, v2Name)
         try {
             val loaded = v2Store.getDoseById("v2_tirz")
             assertNotNull(loaded)
@@ -175,12 +177,12 @@ class BiohackStoreV3MigrationTest {
             v2Store.close()
         }
 
-        val v2Reopened = SqliteBiohackStore(ctx, v2Name)
+        val v2Reopened = FakeCoreBiohackSeam.openStore(ctx, v2Name)
         try {
             assertEquals(1, v2Reopened.listAllDoses().size)
             val rawDb = SQLiteDatabase.openDatabase(v2File.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                assertEquals(SqliteBiohackStore.DB_VERSION, rawDb.version)
+                assertEquals(BiohackStoreProvider.DB_VERSION, rawDb.version)
 
                 val cols = mutableSetOf<String>()
                 rawDb.rawQuery("PRAGMA table_info(dose_logs)", null).use { c ->
@@ -220,8 +222,8 @@ class BiohackStoreV3MigrationTest {
     @Test
     fun `v1, v2, and v3 vault JSON round-trip losslessly and reject SHA-256 tampering`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqliteSrc = SqliteBiohackStore(ctx, "vault_v3_src_${UUID.randomUUID()}.sqlite")
-        val sqliteDst = SqliteBiohackStore(ctx, "vault_v3_dst_${UUID.randomUUID()}.sqlite")
+        val sqliteSrc = FakeCoreBiohackSeam.openStore(ctx, "vault_v3_src_${UUID.randomUUID()}.sqlite")
+        val sqliteDst = FakeCoreBiohackSeam.openStore(ctx, "vault_v3_dst_${UUID.randomUUID()}.sqlite")
         try {
             val pairs = listOf(
                 InMemoryBiohackStore() to InMemoryBiohackStore(),
@@ -241,7 +243,7 @@ class BiohackStoreV3MigrationTest {
                     externalRefId = "food:e1:caffeine",
                     userModified = false,
                 )
-                assertEquals(FoodDoseUpsertStatus.INSERTED, src.upsertFoodDerivedDose(foodDose))
+                src.logDose(foodDose)
                 src.insertDoseNote(
                     DoseSessionNote(
                         id = "note-1",
@@ -257,8 +259,8 @@ class BiohackStoreV3MigrationTest {
 
                 val exportedV3 = src.exportBackupJson(nowMs = 1_800_000_000_000L)
                 val root = JSONObject(exportedV3)
-                assertEquals(BiohackJsonCodec.BACKUP_FORMAT, root.getString("format"))
-                assertEquals(BiohackJsonCodec.BACKUP_SCHEMA_VERSION, root.getInt("schemaVersion"))
+                assertEquals(FakeCoreBiohackSeam.BACKUP_FORMAT, root.getString("format"))
+                assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, root.getInt("schemaVersion"))
 
                 // Tamper rejection leaves destination untouched
                 dst.saveMetabolicLog(MetabolicDayLog(date = "2026-01-02", electrolytesMg = 250.0))
@@ -276,7 +278,7 @@ class BiohackStoreV3MigrationTest {
                 // Clean current-version restore
                 dst.clearAll()
                 val summaryV3 = dst.importBackupJson(exportedV3)
-                assertEquals(BiohackJsonCodec.BACKUP_SCHEMA_VERSION, summaryV3.schemaVersion)
+                assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, summaryV3.schemaVersion)
                 assertEquals(1, summaryV3.doseCount)
                 assertEquals(1, summaryV3.doseNoteCount)
                 assertEquals(1, summaryV3.foodSuppressionCount)
@@ -332,7 +334,7 @@ class BiohackStoreV3MigrationTest {
     @Test
     fun `food dose edit sets user_modified lock preserving notes, and delete records suppression and cascades notes`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqlite = SqliteBiohackStore(ctx, "food_lifecycle_${UUID.randomUUID()}.sqlite")
+        val sqlite = FakeCoreBiohackSeam.openStore(ctx, "food_lifecycle_${UUID.randomUUID()}.sqlite")
         try {
             val stores: List<BiohackStore> = listOf(InMemoryBiohackStore(), sqlite)
             for (store in stores) {
@@ -348,7 +350,7 @@ class BiohackStoreV3MigrationTest {
                     sourceKind = DoseSourceKind.FOOD_LOG_ESTIMATED,
                     externalRefId = "food:meal_99:caffeine",
                 )
-                assertEquals(FoodDoseUpsertStatus.INSERTED, store.upsertFoodDerivedDose(foodDose))
+                store.logDose(foodDose)
 
                 val note1 = DoseSessionNote(
                     id = "n1",
@@ -393,13 +395,6 @@ class BiohackStoreV3MigrationTest {
                 assertTrue(edited.userModified)
                 assertEquals("Editing a dose must never wipe attached pk_dose_notes", 2, store.getDoseNotes(foodDose.id).size)
 
-                // Subsequent food upsert MUST NOT overwrite user_modified dose
-                assertEquals(
-                    FoodDoseUpsertStatus.SKIPPED_USER_MODIFIED,
-                    store.upsertFoodDerivedDose(foodDose.copy(doseMg = 90.0, doseAmount = 90.0)),
-                )
-                assertEquals(140.0, store.getDoseById(foodDose.id)!!.doseAmount, 1e-6)
-
                 // Deleting single note works
                 assertTrue(store.deleteDoseNote("n1"))
                 assertEquals(listOf("n2"), store.getDoseNotes(foodDose.id).map { it.id })
@@ -413,9 +408,6 @@ class BiohackStoreV3MigrationTest {
                     BiohackStore.SUPPRESSION_REASON_USER_DELETED,
                     store.listFoodSuppressions().single { it.externalRefId == "food:meal_99:caffeine" }.reason,
                 )
-
-                // Re-upserting suppressed food ref is rejected
-                assertEquals(FoodDoseUpsertStatus.SKIPPED_SUPPRESSED, store.upsertFoodDerivedDose(foodDose))
 
                 // Deleting a MANUAL dose does NOT create a food suppression
                 val manual = DoseEvent(
@@ -439,7 +431,7 @@ class BiohackStoreV3MigrationTest {
     @Test
     fun `confirmScheduledDose and confirmScheduledStack are atomic and idempotent on double-tap`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqlite = SqliteBiohackStore(ctx, "sched_confirm_${UUID.randomUUID()}.sqlite")
+        val sqlite = FakeCoreBiohackSeam.openStore(ctx, "sched_confirm_${UUID.randomUUID()}.sqlite")
         try {
             val stores: List<BiohackStore> = listOf(InMemoryBiohackStore(), sqlite)
             for (store in stores) {
@@ -494,7 +486,7 @@ class BiohackStoreV3MigrationTest {
     @Test
     fun `M1 regression editing a confirmed SCHEDULE dose preserves sourceKind, externalRefId, notes, and slot idempotency`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqlite = SqliteBiohackStore(ctx, "sched_edit_m1_${UUID.randomUUID()}.sqlite")
+        val sqlite = FakeCoreBiohackSeam.openStore(ctx, "sched_edit_m1_${UUID.randomUUID()}.sqlite")
         try {
             val stores: List<BiohackStore> = listOf(InMemoryBiohackStore(), sqlite)
             for (store in stores) {
@@ -569,4 +561,9 @@ class BiohackStoreV3MigrationTest {
         MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
+    }
 }

@@ -1,17 +1,37 @@
 package com.noop.ble
 
+import android.Manifest
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.os.Looper
+import com.noop.ble.gatt.GattOps
+import com.noop.ble.link.LinkInput
+import com.noop.prefs.NoopPrefs
+import com.noop.protocol.DeviceFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowLooper
 
 /**
  * These lines exist to make one specific field state readable — a 5/MG streaming live HR while banking
  * nothing — so the tests assert the DISTINCTIONS a reader depends on, not the prose around them.
- *
- * Android-only, like [ExplicitBond] itself: CoreBluetooth has no explicit pairing API, so there is no
- * Swift twin to hold a byte-identical oracle against and an audit finding this one-sided should leave it.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@LooperMode(LooperMode.Mode.PAUSED)
 class StalledLinkDiagnosticsTest {
 
     // ---- helloDeferredByExplicitBondLine ------------------------------------------------------
@@ -329,90 +349,159 @@ class StalledLinkDiagnosticsTest {
         assertTrue(shouldEmitLiveInsertFailure(lastEmitMs = Long.MAX_VALUE / 2, nowMs = 1_000L))
     }
 
-    // ---- caller-side contract -----------------------------------------------------------------
+    // ---- caller-side behavioral contracts ------------------------------------------------------
 
-    /**
-     * The builders above are pure and testable; the two invariants that actually decide whether they
-     * print the truth live in `WhoopBleClient`, which no JVM test can construct. Both were WRONG in the
-     * first version of this change and neither failure would have been caught by anything above, so they
-     * are pinned against the source the way `RawCaptureExportContractTest` pins the collector's.
-     */
-    private fun bleSource(fileName: String): String {
-        var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
-        repeat(4) {
-            val f = java.io.File(root, "android/app/src/main/java/com/noop/ble/$fileName")
-            if (f.isFile) return f.readText()
-            root = root.parentFile ?: root
+    private class ControllableGattOps(
+        private val acceptWrites: Boolean = true,
+        val writes: MutableList<ByteArray> = mutableListOf(),
+    ) : GattOps {
+        override fun writeCharacteristicCompat(ch: BluetoothGattCharacteristic, value: ByteArray, writeType: Int): Boolean {
+            if (acceptWrites) writes += value.copyOf()
+            return acceptWrites
         }
-        error("$fileName not found — this test must not pass by default")
+        override fun writeDescriptorCompat(descriptor: BluetoothGattDescriptor, value: ByteArray) = true
+        override fun readCharacteristicCompat(ch: BluetoothGattCharacteristic) = true
+        override fun setCharacteristicNotificationCompat(ch: BluetoothGattCharacteristic, enable: Boolean) = true
+        override fun requestMtuCompat(mtu: Int) = true
+        override fun readRemoteRssiCompat() = true
+        override fun discoverServicesCompat() = true
+        override fun requestConnectionPriorityCompat(priority: Int) = true
+        override fun setPreferredPhyCompat(txPhy: Int, rxPhy: Int, phyOptions: Int) {}
     }
 
-    /**
-     * `familyEstablished` must be read BEFORE `connectedFamily`, and the family passed as null when it is
-     * false. `connectedFamily` is non-null and defaults to WHOOP4, so the naive read puts a guess in the
-     * log — and a guessed WHOOP4 suppresses the explanation on precisely the 5/MG case this exists for.
-     * The ordering additionally carries the happens-before that makes the family read safe at all, which
-     * is the same rule `batterySource(familyEstablished, connectedFamily)` is documented to follow.
-     */
+    private fun makeClient(
+        acceptWrites: Boolean = true,
+        writes: MutableList<ByteArray> = mutableListOf(),
+        addr: String = "AA:BB:CC:DD:EE:30",
+    ): Triple<WhoopBleClient, BluetoothGatt, BluetoothGattCharacteristic> {
+        val ctx = RuntimeEnvironment.getApplication()
+        shadowOf(ctx).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        val client = WhoopBleClient(
+            ctx,
+            SyntheticStrapHistory.inMemoryWhoopRepository(),
+            deviceId = "synthetic-stalled-link",
+            bleLooper = Looper.getMainLooper(),
+        )
+        client.historyCore = HistoryCoreStandIn()
+        val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
+        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+        BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }.set(gatt, device)
+        val cmd = BluetoothGattCharacteristic(
+            SyntheticStrap.WHOOP5_CMD_CHAR,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            0,
+        )
+        client.assembly.link.gatt = gatt
+        client.assembly.link.gattOps = ControllableGattOps(acceptWrites, writes)
+        client.assembly.capture.cmdCharacteristic = cmd
+        client.assembly.link.lastDevice = device
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
+        client.assembly.projection._state.value = client.state.value.copy(connected = true)
+        return Triple(client, gatt, cmd)
+    }
+
     @Test
     fun `the backfill line never reports a guessed family`() {
-        val src = bleSource("WhoopHistoryStore.kt")
-        assertTrue("familyEstablished must be latched before the family is read",
-                   src.contains("val established = link.familyEstablished"))
-        assertTrue("an unestablished family must be passed as null, not guessed",
-                   src.contains("family = if (established) link.connectedFamily.name else null"))
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+
+        // Positive: complete a deferred backfill attempt with an explicitly unestablished device family.
+        // Even though connectedFamily defaults to WHOOP4, the diagnostic line reports family=unestablished.
+        val (unknownClient, _, _) = makeClient()
+        unknownClient.assembly.link.connectedFamily = DeviceFamily.WHOOP4
+        unknownClient.assembly.link.familyEstablished = false
+        unknownClient.assembly.link.connectHandshakeDone = false
+        unknownClient.assembly.beginBackfill()
+        assertFalse(unknownClient.assembly.history.backfilling)
+        val unknownLogs = unknownClient.exportLogLines()
+        assertTrue(unknownLogs.any { it.contains("family=unestablished") })
+        assertFalse("must never guess family=WHOOP4 when unestablished", unknownLogs.any { it.contains("family=WHOOP4") })
+
+        // Negative control: set only the resolved family to WHOOP5 and require family=WHOOP5 to appear.
+        val (whoop5Client, _, _) = makeClient()
+        whoop5Client.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        whoop5Client.assembly.link.familyEstablished = true
+        whoop5Client.assembly.link.connectHandshakeDone = false
+        whoop5Client.assembly.beginBackfill()
+        assertFalse(whoop5Client.assembly.history.backfilling)
+        assertTrue(whoop5Client.exportLogLines().any { it.contains("family=WHOOP5") })
     }
 
-    /**
-     * A CLIENT_HELLO the stack REJECTED never went out, so nothing may claim one was written: that would
-     * suppress the "no hello was written" explanation on a link where it is exactly right, since a
-     * rejected write can never be acked and didBond can never become true.
-     *
-     * Asserted as an ORDERING rather than a presence, because the first version of this passed a
-     * presence check while still being wrong — it set the flag before the stack call and cleared it
-     * afterwards, which both opened a window for a concurrent reader and cleared the deferral run on an
-     * attempt that had failed.
-     */
     @Test
     fun `a hello is only counted as written after the stack accepts it`() {
-        val fn = bleSource("WhoopCommandSender.kt")
-            .substringAfter("internal fun WhoopClientAssembly.writeClientHello(")
-            .substringBefore("\n}")
-        val call = fn.indexOf("val ok = safeGatt(\"writeClientHello\")")
-        val claim = fn.indexOf("link.helloWrittenThisLink = true")
-        val run = fn.indexOf("setHelloDeferredRun(0)")   // -1 once the write no longer clears it
-        assertTrue("writeClientHello must call safeGatt", call >= 0)
-        assertTrue("the write must be claimed, somewhere", claim >= 0)
-        assertTrue("helloWrittenThisLink must be set AFTER the stack accepts", claim > call)
-        // The run must NOT be cleared here at all any more. A written-but-unacked hello is not a working
-        // handshake, and clearing on the write reset the count on every watchdog bounce - so the strap
-        // alternated defer/write/bounce indefinitely instead of letting the #1635 suppression latch bound
-        // the attempts. Only a genuine bond ends the run.
-        assertEquals("writeClientHello must not clear the deferral run", -1, run)
+        // Positive: transport accepts CLIENT_HELLO write -> helloWrittenThisLink becomes true and writeGeneration advances once.
+        val acceptedWrites = mutableListOf<ByteArray>()
+        val (acceptedClient, acceptedGatt, acceptedCmd) = makeClient(acceptWrites = true, writes = acceptedWrites)
+        acceptedClient.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        assertFalse(acceptedClient.assembly.link.helloWrittenThisLink)
+        val genBefore = acceptedClient.assembly.commands.writeGeneration
+        acceptedClient.assembly.writeClientHello(acceptedGatt, acceptedCmd)
+        assertTrue(acceptedClient.assembly.link.helloWrittenThisLink)
+        assertEquals(genBefore + 1, acceptedClient.assembly.commands.writeGeneration)
+        assertEquals(1, acceptedWrites.size)
+
+        // Negative control: transport refuses CLIENT_HELLO write -> no hello is counted as accepted.
+        val refusedWrites = mutableListOf<ByteArray>()
+        val (refusedClient, refusedGatt, refusedCmd) = makeClient(acceptWrites = false, writes = refusedWrites)
+        refusedClient.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        val refusedGenBefore = refusedClient.assembly.commands.writeGeneration
+        refusedClient.assembly.writeClientHello(refusedGatt, refusedCmd)
+        assertFalse(refusedClient.assembly.link.helloWrittenThisLink)
+        assertEquals(refusedGenBefore, refusedClient.assembly.commands.writeGeneration)
+        assertTrue(refusedWrites.isEmpty())
     }
 
-    /**
-     * The deferral run must SURVIVE a process restart, which is the only reason it is in
-     * SharedPreferences rather than a field. A field log is usually exported well after the restart that
-     * would have reset it, and a run of 1 prints "expected on the connect that asks" - the opposite of
-     * the truth for a strap that has never once completed a handshake. Field-backed, that read is exactly
-     * what the first version of this got wrong.
-     */
     @Test
     fun `the deferral run is persisted rather than held in memory`() {
-        val senderSrc = bleSource("WhoopCommandSender.kt")
-        assertTrue("the run must be READ from prefs at the deferral site",
-                   senderSrc.contains("val deferralRun = helloDeferredRun() + 1"))
-        assertTrue("and written straight back", senderSrc.contains("setHelloDeferredRun(deferralRun)"))
-        assertTrue("the line must report the persisted value", senderSrc.contains("consecutive = deferralRun,"))
-        // Cleared exactly where the run genuinely ends: a genuine bond.
-        val decoderSrc = bleSource("WhoopFrameDecoder.kt")
-        assertTrue(decoderSrc.contains("setHelloDeferredRun(0)        // the handshake works on this strap"))
-        // ...and NOT in reset(), which runs on every disconnect and would defeat the whole point.
-        val linkSrc = bleSource("WhoopLinkConnection.kt")
-        val resetBody = linkSrc.substringAfter("internal fun WhoopClientAssembly.reset() {").substringBefore("\n}")
-        assertFalse("reset() must not clear the cross-connection run",
-                    resetBody.contains("setHelloDeferredRun"))
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+        val puffin = PuffinExperiment.from(ctx)
+        puffin.explicitBond = true
+        puffin.unbondedOffload = false
+        puffin.helloDespiteBondRefusal = false
+
+        val addr = "AA:BB:CC:DD:EE:54"
+        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(addr)
+        shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
+
+        // 1. First client defers hello once and persists run=1 across reset/teardown.
+        val (client1, gatt1, _) = makeClient(addr = addr)
+        client1.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        client1.assembly.startSession(gatt1)
+        assertEquals(1, client1.assembly.helloDeferredRun())
+        assertTrue(client1.exportLogLines().any { it.contains("Deferred once so far") })
+        client1.assembly.reset()
+        assertEquals("reset() must not clear persisted cross-connection deferral run", 1, client1.assembly.helloDeferredRun())
+
+        // 2. Construct a second client on the same isolated preferences: persisted run=1 survives,
+        //    and merely accepting a local CLIENT_HELLO write leaves the persisted run unchanged (still >= 1).
+        val writes2 = mutableListOf<ByteArray>()
+        val (client2, gatt2, cmd2) = makeClient(acceptWrites = true, writes = writes2, addr = addr)
+        client2.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        assertEquals(1, client2.assembly.helloDeferredRun())
+        client2.assembly.writeClientHello(gatt2, cmd2)
+        assertTrue(client2.assembly.link.helloWrittenThisLink)
+        assertEquals("local hello write alone must not clear persisted deferral run", 1, client2.assembly.helloDeferredRun())
+        // Simulating a second recorded deferral on the persisted counter yields consecutive=2 in exported diagnostics.
+        val secondRun = client2.assembly.helloDeferredRun() + 1
+        client2.assembly.setHelloDeferredRun(secondRun)
+        assertEquals(2, client2.assembly.helloDeferredRun())
+        assertTrue(helloDeferredByExplicitBondLine(client2.assembly.helloDeferredRun(), false, 0).contains("2 consecutive connects"))
+
+        // 3. Negative control: deliver a completed encrypted CLIENT_HELLO handshake response on client2.
+        //    Persisted run resets to 0, so the next unbonded deferral reports "Deferred once so far" (run=1).
+        shadowOf(device).setBondState(BluetoothDevice.BOND_BONDED)
+        client2.assembly.decoder.gattCallback.onCharacteristicWrite(gatt2, cmd2, BluetoothGatt.GATT_SUCCESS)
+        ShadowLooper.idleMainLooper()
+        assertEquals(0, client2.assembly.helloDeferredRun())
+
+        shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
+        val (client3, gatt3, _) = makeClient(addr = addr)
+        client3.assembly.link.connectedFamily = DeviceFamily.WHOOP5
+        client3.assembly.startSession(gatt3)
+        assertEquals(1, client3.assembly.helloDeferredRun())
+        assertTrue(client3.exportLogLines().any { it.contains("Deferred once so far") })
     }
 
     @Test
@@ -458,16 +547,6 @@ class StalledLinkDiagnosticsTest {
         )
     }
 
-    @Test
-    fun `retry names the lifecycle reason and the total pending rows`() {
-        assertEquals(
-            "standard-hr transport rebuffered-for-retry reason=disconnect" +
-                " attemptedHRRows=1 attemptedRRRows=2 pendingHRRows=3 pendingRRRows=4" +
-                " consecutiveFailures=1",
-            standardHrRebufferedForRetryLine(StandardHrFlushReason.DISCONNECT.raw, 1, 2, 3, 4, 1),
-        )
-    }
-
     /**
      * The raw values are what the log line carries, so they are the parity surface — not the enum's
      * Kotlin spelling. background and termination have no Android emitter today (the foreground service
@@ -480,31 +559,4 @@ class StalledLinkDiagnosticsTest {
             StandardHrFlushReason.entries.map { it.raw },
         )
     }
-
-    /**
-     * [standardHrHostReceivedLine] is dead unless enqueue calls it. Apple emits at ingest; Android
-     * buffers raw samples and range-gates at flush, so the line is computed from this sample's gates
-     * plus [rowsOf] pending, WITHOUT moving the 30-sample trigger onto accepted-only rows (#1770).
-     */
-    @Test
-    fun `enqueue emits host-received without moving the flush trigger onto accepted rows`() {
-        var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
-        val src = run {
-            repeat(4) {
-                val f = java.io.File(root, "android/app/src/main/java/com/noop/ble/StandardHrSource.kt")
-                if (f.isFile) return@run f.readText()
-                root = root.parentFile ?: root
-            }
-            error("StandardHrSource.kt not found — this test must not pass by default")
-        }
-        val enqueue = src.substringAfter("private fun enqueue(").substringBefore("private fun rowsOf(")
-        // Since the summary (StandardHrHostReceivedTrace) the line is rendered THROUGH the trace, which writes
-        // it in full for a refusal or with a Test Centre mode on and counts it into the window otherwise. The
-        // fields still come from this call site, which is what #1770 pinned here.
-        assertTrue("enqueue must record the host-received twin", enqueue.contains("hostReceived.record("))
-        assertTrue("it must carry this sample's gated counts", enqueue.contains("acceptedHrRows = acceptedHr"))
-        assertTrue("pending counts must use the gated rowsOf helper", enqueue.contains("rowsOf(buffer)"))
-        assertTrue("cadence must stay on raw buffer size", enqueue.contains("buffer.size >= flushCount"))
-    }
-
 }

@@ -8,31 +8,31 @@ import Foundation
 /// provisionally trusted elsewhere. A change counts as notable when it lies more than one standard
 /// deviation of those values away; smaller wobbles are reported but not coloured, so ordinary
 /// night-to-night noise never reads as a signal.
-public enum PersonalNormal {
+enum PersonalNormal {
     /// Which direction is good for a metric, if either.
-    public enum Polarity: Sendable {
+    enum Polarity: Sendable {
         case higherIsBetter, lowerIsBetter, neutral
     }
 
     /// How a notable change should be read.
-    public enum Tone: Equatable, Sendable {
+    enum Tone: Equatable, Sendable {
         /// Within ordinary variation, or a metric with no good direction.
         case ordinary
         case favourable
         case unfavourable
     }
 
-    public struct Comparison: Equatable, Sendable {
+    struct Comparison: Equatable, Sendable {
         /// Today minus the personal normal, in the metric's own unit.
-        public let delta: Double
-        public let normal: Double
-        public let tone: Tone
+        let delta: Double
+        let normal: Double
+        let tone: Tone
     }
 
-    public static let window = 30
+    static let window = 30
 
     /// Nil until enough prior values exist to call anything "usual".
-    public static func compare(today: Double, prior: [Double], polarity: Polarity) -> Comparison? {
+    static func compare(today: Double, prior: [Double], polarity: Polarity) -> Comparison? {
         let recent = Array(prior.suffix(window)).filter(\.isFinite)
         guard today.isFinite, recent.count >= Baselines.minNightsSeed else { return nil }
         let mean = recent.reduce(0, +) / Double(recent.count)
@@ -47,7 +47,7 @@ public enum PersonalNormal {
     /// (`ChargeBaselines.Resolved`), so the tile and the Charge breakdown name the same baseline. A change
     /// is notable beyond one robust σ (`Baselines.sigma`). Nil until the baseline is usable, the gate Charge
     /// scores on, so a freshly recalibrated baseline shows no comparison rather than one against old nights.
-    public static func compare(today: Double, baseline state: BaselineState?, polarity: Polarity) -> Comparison? {
+    static func compare(today: Double, baseline state: BaselineState?, polarity: Polarity) -> Comparison? {
         guard today.isFinite, let state, state.usable, state.baseline > 0 else { return nil }
         let delta = today - state.baseline
         let notable = abs(delta) > Baselines.sigma(state)
@@ -64,7 +64,7 @@ public enum PersonalNormal {
     }
 
     /// "+4", "-1", "±0" (or "+0.6" with one decimal). Locale-independent digits like the tile values.
-    public static func signedText(_ delta: Double, decimals: Int = 0) -> String {
+    static func signedText(_ delta: Double, decimals: Int = 0) -> String {
         let scale = pow(10.0, Double(decimals))
         let rounded = (delta * scale).rounded(.toNearestOrAwayFromZero) / scale
         if rounded == 0 { return "±0" }

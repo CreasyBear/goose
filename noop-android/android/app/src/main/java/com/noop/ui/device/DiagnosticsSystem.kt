@@ -1,12 +1,16 @@
 package com.noop.ui.device
 
+import com.noop.domain.GooseSessionClocks
+
 import android.content.Context
 import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,18 +19,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.BuildConfig
 import com.noop.analytics.Baselines
 import com.noop.ble.PuffinExperiment
 import com.noop.ble.WhoopBleClient
 import com.noop.ble.WhoopModel
-import com.noop.data.StorageFootprint
-import com.noop.data.WhoopDatabase
+import com.noop.R
+import com.noop.ui.LogExport
+import androidx.compose.ui.res.stringResource
+import com.noop.domain.formatShortDayLabel
 import com.noop.prefs.NoopPrefs
 import com.noop.testcentre.CaptureKind
-import com.noop.testcentre.DisplayPerformanceMonitor
 import com.noop.testcentre.ReportReviewGate
 import com.noop.testcentre.TestBundleAssembler
 import com.noop.testcentre.TestBundleMeta
@@ -37,36 +41,38 @@ import com.noop.testcentre.TestMode
 import com.noop.testcentre.TestPriority
 import com.noop.testcentre.TestReportFlow
 import com.noop.ui.AppViewModel
-import com.noop.ui.designsystem.GooseConfirmDialog
-import com.noop.ui.designsystem.GooseGhostButton
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.designsystem.GooseSwitchRow
-import com.noop.ui.designsystem.GooseTextDoor
-import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseCoreActionPill
+import com.noop.ui.designsystem.GooseCoreSwitchRow
+import com.noop.ui.designsystem.GooseCustomModal
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.glossary.GooseGlossary
+import com.noop.ui.presenter.ToolsAndMorePresenter
 import java.io.File
+import java.time.LocalDate
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** Starts the frame-timing monitor of the display test mode, logging into the strap log. */
-internal fun startDisplayMonitor(context: Context, viewModel: AppViewModel) {
-    DisplayPerformanceMonitor.dataVolumeProvider = { viewModel.repo.dataVolumeSnapshot(viewModel.activeStrapId) }
-    DisplayPerformanceMonitor.start(context) { line -> viewModel.ble.externalLog(line, TestDomain.DISPLAY) }
-}
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import androidx.compose.ui.Alignment
 
 /**
  * System: the diagnostic test modes with their reviewed, redacted reports, the opt-in research readouts and the
  * baseline reset. The N-of-1 Lab is on More, the Silly Goose's own switches in Settings.
  */
 @Composable
-internal fun DiagnosticsSystem(
+internal fun DiagnosticReports(
     viewModel: AppViewModel,
     testCentre: TestCentre,
+    session: DiagnosticsSession,
     confirm: (GateConfirm) -> Unit,
+    monitor: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -77,19 +83,26 @@ internal fun DiagnosticsSystem(
     var pendingReport by remember { mutableStateOf<LabPendingReport?>(null) }
     var reportShareBusy by remember { mutableStateOf(false) }
     val puffin = remember(context) { PuffinExperiment.from(context) }
+    val spo2CandidateByDay by viewModel.spo2CandidateByDay.collectAsStateWithLifecycle()
+    var spo2CandidateOn by remember { mutableStateOf(NoopPrefs.spo2CandidateDisplay(context)) }
     fun review(mode: TestMode) {
-        scope.launch { pendingReport = buildLabPendingReport(context = context, mode = mode, logText = viewModel.ble.exportLogText(), vm = viewModel) }
+        if (!session.current()) return
+        scope.launch {
+            val report = buildLabPendingReport(context = context, mode = mode, logText = viewModel.ble.exportLogText(), vm = viewModel)
+            if (session.current()) pendingReport = report
+        }
     }
 
-    GooseSection(title = "Test modes", trailingDoor = "${activeDomains.size} on") {
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4), Arrangement.SpaceBetween, Alignment.CenterVertically) { CoreText("Test modes", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.weight(1f)); ("${activeDomains.size} on")?.takeIf { it.isNotBlank() }?.let { t -> CoreText(t, role = GooseType.Caption, color = GooseTheme.colors.coreMeta) } }
         modes.forEach { mode ->
             val isOn = mode.domain in activeDomains
-            GooseSwitchRow(
+            GooseCoreSwitchRow(
                 title = mode.title,
                 subtitle = mode.blurb,
                 checked = isOn,
-                subtitleMaxLines = 4,
                 onCheckedChange = { on ->
+                    if (!session.current()) return@GooseCoreSwitchRow
                     if (on) {
                         testCentre.activate(mode.domain)
                         activeDomains = activeDomains + mode.domain
@@ -97,67 +110,79 @@ internal fun DiagnosticsSystem(
                         testCentre.deactivate(mode.domain)
                         activeDomains = activeDomains - mode.domain
                     }
-                    if (mode.domain == TestDomain.DISPLAY) {
-                        if (on) {
-                            startDisplayMonitor(context, viewModel)
-                            scope.launch { DisplayPerformanceMonitor.emitDataVolume() }
-                        } else {
-                            DisplayPerformanceMonitor.stop()
-                        }
-                    }
+                    if (mode.domain == TestDomain.DISPLAY) monitor(on)
                 },
             )
-            if (isOn) GooseGhostButton(text = "Review & share ${mode.title}", icon = Icons.Rounded.BugReport, onClick = { review(mode) })
-            GooseHairlineDivider()
+            if (isOn) {
+                Column(Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4)) {
+                    GooseCoreActionPill("Review & share ${mode.title}", modifier = Modifier.fillMaxWidth()) { review(mode) }
+                }
+            }
         }
-        GoosePrimaryButton(text = "Build redacted diagnostic bundle", icon = Icons.Rounded.BugReport, onClick = { review(LAB_MASTER_REPORT_MODE) })
-    }
+        Column(Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) {
+            GooseCoreActionPill("Build redacted diagnostic bundle", solid = true, modifier = Modifier.fillMaxWidth()) {
+                review(LAB_MASTER_REPORT_MODE)
+            }
+        }
+    }}
 
-    GooseSection(title = "Research readouts") {
-        StoredFlagSwitch("Heart rate from PPG, sub-lag interpolation", "Parabolic refinement for reconstructed 5/MG optical heart rate.", puffin.ppgHrSubLagInterp) { puffin.ppgHrSubLagInterp = it }
-        StoredFlagSwitch("HRV readiness (Plews/Altini)", "Read-only 7-night HRV baseline indicator.", puffin.hrvReadiness) { puffin.hrvReadiness = it }
-        StoredFlagSwitch("Motion-aware wake refinement", "Experimental pass over staged wake segments.", puffin.motionAwareWake) { puffin.motionAwareWake = it }
-        StoredFlagSwitch("Unverified SpO₂ strap estimate", "Shows the uncalibrated WHOOP 5/MG estimate.", NoopPrefs.spo2CandidateDisplay(context)) { viewModel.setSpo2CandidateDisplay(it) }
-        StoredFlagSwitch("Today concierge composer", "Shows the voice, photo and text capture composer on Today.", NoopPrefs.conciergeComposerEnabled(context)) {
-            NoopPrefs.setConciergeComposerEnabled(context, it)
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        CoreText("Research readouts", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4))
+        StoredFlagSwitch("HRV readiness (Plews/Altini)", "Read-only 7-night HRV baseline indicator.", stored = { puffin.hrvReadiness }) { if (session.current()) puffin.hrvReadiness = it }
+        StoredFlagSwitch("Motion-aware wake refinement", "Experimental pass over staged wake segments.", stored = { puffin.motionAwareWake }) { if (session.current()) puffin.motionAwareWake = it }
+        GooseCoreSwitchRow(
+            title = SPO2_CANDIDATE_SWITCH_TITLE,
+            subtitle = spo2CandidateSwitchSubtitle(spo2CandidateOn, latestSpo2Candidate(spo2CandidateByDay)),
+            checked = spo2CandidateOn,
+            onCheckedChange = { on ->
+                    if (!session.current()) return@GooseCoreSwitchRow
+                spo2CandidateOn = on
+                viewModel.setSpo2CandidateDisplay(on)
+            },
+        )
+        StoredFlagSwitch("Today concierge composer", "Shows the voice, photo and text capture composer on Today.", stored = { NoopPrefs.conciergeComposerEnabled(context) }) {
+            if (session.current()) NoopPrefs.setConciergeComposerEnabled(context, it)
         }
-        StoredFlagSwitch("Raw data donation", "Off by default · opt-in local export bundle for community research", NoopPrefs.rawDataDonationEnabled(context)) {
-            NoopPrefs.setRawDataDonationEnabled(context, it)
+        StoredFlagSwitch("Raw data donation", "Off by default · opt-in local export bundle for community research", stored = { NoopPrefs.rawDataDonationEnabled(context) }) {
+            if (session.current()) NoopPrefs.setRawDataDonationEnabled(context, it)
         }
-    }
+    }}
 
-    GooseSection(title = "Calibration", showBottomRule = false) {
-        GooseGhostButton(text = "Recalibrate ${GooseGlossary.RECOVERY} baseline", onClick = {
-            confirm(GateConfirm(
-                "Recalibrate ${GooseGlossary.RECOVERY} baseline",
-                "Resets HRV, resting HR, respiration, and skin-temp recovery baselines from tonight onward. Stored history is preserved.",
-                "Recalibrate",
-            ) {
-                val editor = NoopPrefs.of(context).edit()
-                Baselines.recalibrateRecoveryBaselines(editor, System.currentTimeMillis() / 1000L)
-                editor.apply()
-                viewModel.syncNow()
-            })
-        })
-    }
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        CoreText("Calibration", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4))
+        Column(Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) {
+            GooseCoreActionPill("Recalibrate ${GooseGlossary.RECOVERY} baseline", modifier = Modifier.fillMaxWidth()) {
+                confirm(GateConfirm(
+                    "Recalibrate ${GooseGlossary.RECOVERY} baseline",
+                    "Resets HRV, resting HR, respiration, and skin-temp recovery baselines from tonight onward. Stored history is preserved.",
+                    "Recalibrate",
+                ) {
+                    val editor = NoopPrefs.of(context).edit()
+                    Baselines.recalibrateRecoveryBaselines(editor, GooseSessionClocks.current().nowSec())
+                    editor.apply()
+                    viewModel.syncNow()
+                })
+            }
+        }
+    }}
 
     pendingReport?.let { report ->
-        GooseConfirmDialog(
-            onDismissRequest = { pendingReport = null },
-            title = { Text("Review before sharing") },
-            text = {
-                Text(
-                    text = listOfNotNull(
-                        "This test mode is off, so no mode-specific lines were collected.".takeIf { report.modeInactive },
-                        report.gate.previewText.ifBlank { "(nothing to share yet)" },
-                    ).joinToString("\n\n"),
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    style = GooseType.Caption,
-                )
-            },
-            confirmButton = {
-                GooseTextDoor(text = "Share", onClick = {
-                    if (!reportShareBusy) {
+        GooseCustomModal(onDismissRequest = { pendingReport = null }) {
+            CoreText("Review before sharing", size = 18, color = GooseTheme.colors.contentPrimary)
+            CoreText(
+                text = listOfNotNull(
+                    "This test mode is off, so no mode-specific lines were collected.".takeIf { report.modeInactive },
+                    report.gate.previewText.ifBlank { "(nothing to share yet)" },
+                ).joinToString("\n\n"),
+                size = 12,
+                color = GooseTheme.colors.contentSecondary,
+                maxLines = 24,
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8)) {
+                GooseCoreActionPill("Cancel", modifier = Modifier.weight(1f)) { pendingReport = null }
+                GooseCoreActionPill("Share", solid = true, modifier = Modifier.weight(1f)) {
+                    if (!reportShareBusy && session.current()) {
                         reportShareBusy = true
                         report.gate.confirm()
                         scope.launch {
@@ -172,11 +197,30 @@ internal fun DiagnosticsSystem(
                         }
                     }
                     pendingReport = null
-                })
-            },
-            dismissButton = { GooseTextDoor(text = "Cancel", onClick = { pendingReport = null }) },
-        )
+                }
+            }
+        }
     }
+}
+
+internal const val SPO2_CANDIDATE_SWITCH_TITLE = "Unverified SpO₂ candidate"
+
+/** The newest night that carries a strap SpO₂ candidate, as (day, percent); null when none is stored. */
+internal fun latestSpo2Candidate(candidateByDay: Map<String, Double>): Pair<String, Double>? =
+    candidateByDay.filterValues { it.isFinite() }.maxByOrNull { it.key }?.toPair()
+
+/**
+ * What the SpO₂ candidate switch does, stated as it is: it keeps the strap's uncalibrated overnight estimate and
+ * prints the latest one here. It never promises a Blood O₂ readout on Health Monitor, which shows that number only
+ * from a calibrated or imported reading.
+ */
+internal fun spo2CandidateSwitchSubtitle(enabled: Boolean, latest: Pair<String, Double>?): String {
+    val healthMonitor = "Health Monitor shows Blood O₂ only from a calibrated or imported reading."
+    if (!enabled) return "Off. The strap's uncalibrated overnight estimate is not kept. $healthMonitor"
+    if (latest == null) return "On. No candidate is stored yet. $healthMonitor"
+    val day = runCatching { LocalDate.parse(latest.first) }.getOrNull()?.let(::formatShortDayLabel) ?: latest.first
+    val percent = latest.second.roundToInt()
+    return "On. Latest candidate $percent% on $day, uncalibrated and not displayed elsewhere. $healthMonitor"
 }
 
 private class LabPendingReport(
@@ -207,14 +251,10 @@ private suspend fun buildLabPendingReport(
     logText: String,
     vm: AppViewModel,
 ): LabPendingReport = withContext(Dispatchers.IO) {
-    val dbPath = context.getDatabasePath(WhoopDatabase.DB_NAME)
-    var dbBytes = 0L
-    for (suffix in listOf("", "-wal", "-shm")) {
-        val f = File(dbPath.path + suffix)
-        if (f.exists()) dbBytes += f.length()
-    }
-    val rows = vm.repo.storageRowCounts()
-    val rowBytes = StorageFootprint(WhoopDatabase.get(context)).byteEstimates(rows)
+    val dbMetrics = ToolsAndMorePresenter.loadDbStorageMetrics(context, vm)
+    val dbBytes = dbMetrics.dbBytes
+    val rows = dbMetrics.rows
+    val rowBytes = dbMetrics.rowBytes
     var rawBytes = 0L
     for (name in listOf(
         WhoopBleClient.WHOOP5_CAPTURE_FILE,
@@ -245,4 +285,46 @@ private suspend fun buildLabPendingReport(
     val entries = TestBundleAssembler.assemble(context, mode.domain, logText, storage, strapModel)
     val modeInactive = mode.domain != TestDomain.MASTER && !TestCentre.from(context).active(mode.domain)
     LabPendingReport(mode.domain, mode.title, entries, ReportReviewGate(entries), modeInactive)
+}
+
+@Composable
+internal fun PacketLogs(viewModel: AppViewModel, session: DiagnosticsSession) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val live by viewModel.live.collectAsStateWithLifecycle()
+    val puffin = remember(context) { PuffinExperiment.from(context) }
+    var rawCaptureBusy by remember { mutableStateOf(false) }
+    var rawAndLogBusy by remember { mutableStateOf(false) }
+
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        CoreText("Packets and logs", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4))
+        StoredFlagSwitch(stringResource(R.string.raw_diag_passive), "Captures raw frames already arriving during history sync.", stored = { puffin.isCaptureEnabled }) { if (session.current()) puffin.isCaptureEnabled = it }
+        StoredFlagSwitch("Debug log mirror", "Mirrors the strap connection log to Android logcat.", stored = { NoopPrefs.debugLogging(context) }) { if (session.current()) viewModel.setDebugLogging(it) }
+        StoredFlagSwitch("Rolling detailed capture", "Keeps a rolling strap log file across app restarts.", stored = { NoopPrefs.detailedCapture(context) }) { if (session.current()) viewModel.setDetailedCapture(it) }
+        Column(
+            Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8),
+            verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
+        ) {
+            GooseCoreActionPill("Share raw capture", enabled = !rawCaptureBusy, modifier = Modifier.fillMaxWidth()) {
+                rawCaptureBusy = true
+                scope.launch {
+                    try {
+                        if (session.current()) LogExport.shareWhoop5Capture(context, live.whoop5Detected, live.encryptedBond)
+                    } finally {
+                        rawCaptureBusy = false
+                    }
+                }
+            }
+            GooseCoreActionPill(stringResource(R.string.raw_diag_export_log), enabled = !rawAndLogBusy, modifier = Modifier.fillMaxWidth()) {
+                rawAndLogBusy = true
+                scope.launch {
+                    try {
+                        if (session.current()) LogExport.shareRawAndLog(context, viewModel.ble.exportLogText(), live.whoop5Detected, live.encryptedBond)
+                    } finally {
+                        rawAndLogBusy = false
+                    }
+                }
+            }
+        }
+    }}
 }

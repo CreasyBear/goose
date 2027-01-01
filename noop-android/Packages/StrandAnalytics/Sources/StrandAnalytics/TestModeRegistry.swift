@@ -1,16 +1,16 @@
 import Foundation
 
 /// Whether a guided capture counts nights (Sleep) or days (Battery).
-public enum CaptureUnit: String, Sendable, Codable { case nights, days }
+enum CaptureUnit: String, Sendable, Codable { case nights, days }
 
 /// How a mode captures: a plain on/off toggle, or a guided "wear it for N nights/days" window.
-public enum CaptureKind: Sendable, Codable, Equatable {
+enum CaptureKind: Sendable, Codable, Equatable {
     case toggle
     case guided(unit: CaptureUnit, defaultCount: Int)   // "defaultCount" (not "default", a reserved word)
 }
 
 /// Display priority on the Test Centre screen.
-public enum TestPriority: String, Sendable, Codable { case high, med, low }
+enum TestPriority: String, Sendable, Codable { case high, med, low }
 
 /// One questionnaire prompt declared by a mode. Answers are stored in meta.json under `id`.
 public struct Question: Sendable, Codable, Equatable {
@@ -27,21 +27,21 @@ public struct Question: Sendable, Codable, Equatable {
 /// A test mode is DATA, not code (spec section 3.1). The screen, the export and the questionnaire all
 /// render from this. `captures` / `liveReadout` are declarative ids; the emitters and readout panels
 /// bind to them by name. Phase 1 registers exactly `.sleep` and `.battery`.
-public struct TestMode: Sendable, Identifiable {
-    public let domain: TestDomain
-    public let title: String
-    public let blurb: String
-    public let icon: String                 // SF Symbol on Apple; mapped to a drawable id on Android
-    public let priority: TestPriority
-    public let captures: [String]           // LogVariable ids, declarative
-    public let questionnaire: [Question]
-    public let liveReadout: [String]        // ReadoutSpec ids the in-app panel binds
-    public let capture: CaptureKind
-    public let includesScreenshot: Bool
-    public let requires5MG: Bool
-    public var id: String { domain.id }
+struct TestMode: Sendable, Identifiable {
+    let domain: TestDomain
+    let title: String
+    let blurb: String
+    let icon: String                 // SF Symbol on Apple; mapped to a drawable id on Android
+    let priority: TestPriority
+    let captures: [String]           // LogVariable ids, declarative
+    let questionnaire: [Question]
+    let liveReadout: [String]        // ReadoutSpec ids the in-app panel binds
+    let capture: CaptureKind
+    let includesScreenshot: Bool
+    let requires5MG: Bool
+    var id: String { domain.id }
 
-    public init(domain: TestDomain, title: String, blurb: String, icon: String, priority: TestPriority,
+    init(domain: TestDomain, title: String, blurb: String, icon: String, priority: TestPriority,
                 captures: [String], questionnaire: [Question], liveReadout: [String],
                 capture: CaptureKind, includesScreenshot: Bool, requires5MG: Bool) {
         self.domain = domain; self.title = title; self.blurb = blurb; self.icon = icon
@@ -53,15 +53,15 @@ public struct TestMode: Sendable, Identifiable {
 
 /// The single source the Test Centre IA iterates. Order is priority order on screen. The Kotlin twin is
 /// TestModeRegistry.kt, byte-aligned (same ids, titles, captures), verified by a parity test.
-public enum TestModeRegistry {
+enum TestModeRegistry {
 
     /// Phase 1 shipped sleep + battery; Phase 2 appends the 🔴 high-pain domains plus the scoring chain
     /// (connection, workouts, display, import, steps, recovery, hrv). Order is screen priority order.
-    public static let all: [TestMode] = [
+    static let all: [TestMode] = [
         sleep, connection, workouts, display, dataImport, steps, battery, recovery, hrv, circadian,
     ]
 
-    public static func mode(_ d: TestDomain) -> TestMode? { all.first { $0.domain == d } }
+    static func mode(_ d: TestDomain) -> TestMode? { all.first { $0.domain == d } }
 
     static let sleep = TestMode(
         domain: .sleep, title: "Sleep & Rest",

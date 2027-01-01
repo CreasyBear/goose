@@ -41,9 +41,8 @@ object ResonanceEngine {
     /** Drop this many leading seconds of each pace as a settling transient before scoring (spec ~30 s). */
     const val TRANSIENT_DROP_SECONDS: Int = 30
 
-    /** Minimum clean beats over a pace's steady window before its RSA/RMSSD are trusted (mirrors
-     *  [HrvAnalyzer.MIN_BEATS]). */
-    val MIN_BEATS_PER_PACE: Int = HrvAnalyzer.MIN_BEATS
+    /** Minimum clean beats over a pace's steady window before its RSA/RMSSD are trusted. */
+    val MIN_BEATS_PER_PACE: Int = HrvArtefacts.MIN_BEATS
 
     /** Minimum breath cycles with a measurable swing before a pace is scorable. */
     const val MIN_CYCLES_PER_PACE: Int = 3
@@ -123,7 +122,7 @@ object ResonanceEngine {
 
         // Clean R-R (range + Malik) for both the RMSSD and the swing, so ectopic beats can't fabricate an
         // RSA swing. Cleaning operates on the rrMs values; we keep ts alongside for cycle bucketing.
-        val cleanMs = HrvAnalyzer.cleanRR(steady.map { it.rrMs.toDouble() })
+        val cleanMs = HrvArtefacts.cleanRR(steady.map { it.rrMs.toDouble() })
         if (cleanMs.size < MIN_BEATS_PER_PACE) {
             return PaceScore(sample.bpm, rsaAmplitude = null, rmssd = null,
                 cleanBeats = cleanMs.size, scoredCycles = 0)
@@ -132,7 +131,7 @@ object ResonanceEngine {
         // Re-pair the cleaned values back to timestamps by matching them in order against `steady`
         // (cleaning preserves order and only drops beats), so each surviving beat keeps its ts.
         val cleanBeats = repairTimestamps(steady, cleanMs)
-        val rmssd = HrvAnalyzer.rmssdRaw(cleanMs)
+        val rmssd = HrvArtefacts.rmssdRaw(cleanMs)
 
         // Bucket clean beats into paced breath cycles relative to windowStart; per cycle, take the
         // peak-to-trough swing of instantaneous HR (60000/RR).

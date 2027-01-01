@@ -15,17 +15,17 @@ import WhoopStore
 
 /// Active W5.3 sleep provenance schema & engine revision constants.
 public enum SleepProvenanceConstants {
-    public static let schemaVersion: Int = 1
-    public static let activeEngine: Int = 5300
-    public static let activeMethod: String = "v3"
-    public static let sidecarMaxCount: Int = 120
-    public static let rangeCapDays: Int = 400
-    public static let unsureThreshold: Double = 0.60
-    public static let unsureEpsilon: Double = 1e-12
-    public static let unscoredMinEpochs: Int = 20
+    package static let schemaVersion: Int = 1
+    package static let activeEngine: Int = 5300
+    package static let activeMethod: String = "v3"
+    package static let sidecarMaxCount: Int = 120
+    package static let rangeCapDays: Int = 400
+    static let unsureThreshold: Double = 0.60
+    static let unsureEpsilon: Double = 1e-12
+    static let unscoredMinEpochs: Int = 20
     public static let sriMinPairs: Int = 240
-    public static let midsleepMinNights: Int = 2
-    public static let midsleepMinR: Double = 1e-9
+    static let midsleepMinNights: Int = 2
+    static let midsleepMinR: Double = 1e-9
 }
 
 /// Origin / binding state of a night's sleep provenance record.
@@ -63,7 +63,7 @@ public enum SleepClockSource: Int, Codable, Equatable, Sendable {
         }
     }
 
-    public static func fromRaw(_ raw: String) -> SleepClockSource {
+    package static func fromRaw(_ raw: String) -> SleepClockSource {
         switch raw {
         case "phone-receipt": return .phoneReceipt
         case "strap-clock-corrected": return .strapClockCorrected
@@ -120,28 +120,28 @@ public enum SleepEpochKind: Int, Codable, Equatable, Sendable {
 }
 
 /// Bitmask flags stored in `slp_flags`.
-public enum SleepProvenanceFlags {
-    public static let gravitySparse: Int = 1 << 0          // 1  (4 * N_gravity <= D, inclusive)
-    public static let hrOnly: Int = 1 << 1                 // 2
-    public static let clockBad: Int = 1 << 2               // 4
-    public static let hasUnscored: Int = 1 << 3            // 8
-    public static let rrOvercount: Int = 1 << 4            // 16
-    public static let auxExpired: Int = 1 << 5             // 32
-    public static let holedTimeline: Int = 1 << 6          // 64
-    public static let napAccepted: Int = 1 << 7            // 128
-    public static let legacyDetectionSparse: Int = 1 << 8  // 256 (separate 0.50 / 1200s bridge flag)
+enum SleepProvenanceFlags {
+    static let gravitySparse: Int = 1 << 0          // 1  (4 * N_gravity <= D, inclusive)
+    static let hrOnly: Int = 1 << 1                 // 2
+    static let clockBad: Int = 1 << 2               // 4
+    static let hasUnscored: Int = 1 << 3            // 8
+    static let rrOvercount: Int = 1 << 4            // 16
+    static let auxExpired: Int = 1 << 5             // 32
+    static let holedTimeline: Int = 1 << 6          // 64
+    static let napAccepted: Int = 1 << 7            // 128
+    static let legacyDetectionSparse: Int = 1 << 8  // 256 (separate 0.50 / 1200s bridge flag)
 }
 
 /// Shared math utilities pinned across Swift and Kotlin.
-public enum SleepProvenanceMath {
+package enum SleepProvenanceMath {
     /// Round half away from zero to nearest integer.
-    public static func roundHalfAway(_ value: Double) -> Int {
+    static func roundHalfAway(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         return value >= 0 ? Int(floor(value + 0.5)) : -Int(floor(-value + 0.5))
     }
 
     /// FNV-1a 64-bit hash over UTF-8 bytes.
-    public static func fnv1a64(_ text: String) -> UInt64 {
+    static func fnv1a64(_ text: String) -> UInt64 {
         var h: UInt64 = 0xcbf29ce484222325
         let prime: UInt64 = 0x100000001b3
         for b in text.utf8 {
@@ -152,13 +152,13 @@ public enum SleepProvenanceMath {
     }
 
     /// Lowercase 16-character zero-padded hex string of a 64-bit value.
-    public static func hex64(_ v: UInt64) -> String {
+    static func hex64(_ v: UInt64) -> String {
         let s = String(v, radix: 16, uppercase: false)
         return s.count < 16 ? String(repeating: "0", count: 16 - s.count) + s : s
     }
 
     /// Numerically stable log-sum-exp over finite log-weights.
-    public static func logSumExp(_ xs: [Double]) -> Double {
+    static func logSumExp(_ xs: [Double]) -> Double {
         var m = -Double.infinity
         for x in xs where x > m { m = x }
         if !m.isFinite { return -Double.infinity }
@@ -170,13 +170,13 @@ public enum SleepProvenanceMath {
     }
 
     /// Floor-modulo into [0, modulus).
-    public static func floorMod(_ x: Double, _ modulus: Double) -> Double {
+    static func floorMod(_ x: Double, _ modulus: Double) -> Double {
         let r = x.truncatingRemainder(dividingBy: modulus)
         return r < 0 ? r + modulus : r
     }
 
     /// Floor-division for integer timestamps (handles negative timestamps cleanly).
-    public static func floorDiv(_ a: Int, _ b: Int) -> Int {
+    package static func floorDiv(_ a: Int, _ b: Int) -> Int {
         precondition(b > 0)
         let q = a / b
         let r = a % b
@@ -185,7 +185,7 @@ public enum SleepProvenanceMath {
 
     /// Civil date string `yyyy-MM-dd` from an epoch second and signed UTC offset in seconds.
     /// Uses Howard Hinnant's civil-from-days algorithm (pure, calendar-independent).
-    public static func civilDay(utcEpoch: Int, offsetSec: Int) -> String {
+    static func civilDay(utcEpoch: Int, offsetSec: Int) -> String {
         let local = utcEpoch + offsetSec
         let z = floorDiv(local, 86_400) + 719_468
         let era = floorDiv(z, 146_097)
@@ -223,7 +223,7 @@ public struct SleepStreamCoverage: Equatable, Codable, Sendable {
     public let gravitySeconds: Int
     public let rrSeconds: Int
     public let skinTempSeconds: Int
-    public let bandSeconds: Int
+    let bandSeconds: Int
 
     public init(
         expectedSeconds: Int,
@@ -242,7 +242,7 @@ public struct SleepStreamCoverage: Equatable, Codable, Sendable {
     }
 
     /// True iff gravity covers at most 25.0% of expected seconds (inclusive: `4 * N_gravity <= D`).
-    public var isGravitySparse: Bool {
+    package var isGravitySparse: Bool {
         expectedSeconds > 0 && (4 * gravitySeconds <= expectedSeconds)
     }
 
@@ -253,13 +253,13 @@ public struct SleepStreamCoverage: Equatable, Codable, Sendable {
     }
 
     /// One-decimal percent (rounded half away), nil when `expectedSeconds == 0`.
-    public func percentTenth(_ coveredSeconds: Int) -> Double? {
+    func percentTenth(_ coveredSeconds: Int) -> Double? {
         guard expectedSeconds > 0 else { return nil }
         return Double(SleepProvenanceMath.roundHalfAway(1000.0 * Double(coveredSeconds) / Double(expectedSeconds))) / 10.0
     }
 
     /// Formatted one-decimal percent string (e.g. `"25.0%"`), or nil when `expectedSeconds == 0`.
-    public func percentText(_ coveredSeconds: Int) -> String? {
+    func percentText(_ coveredSeconds: Int) -> String? {
         guard let tenths = expectedSeconds > 0
             ? SleepProvenanceMath.roundHalfAway(1000.0 * Double(coveredSeconds) / Double(expectedSeconds))
             : nil else { return nil }
@@ -316,7 +316,7 @@ public struct SleepStreamCoverage: Equatable, Codable, Sendable {
     }
 
     /// Convenience overload taking already-validated integer timestamps.
-    public static func computeFromValidTimestamps(
+    static func computeFromValidTimestamps(
         start: Int,
         end: Int,
         hrTs: [Int],
@@ -350,19 +350,19 @@ public struct SleepStreamCoverage: Equatable, Codable, Sendable {
 
 /// Per-epoch posterior & quality/abstention classification.
 public struct SleepEpochConfidence: Equatable, Sendable {
-    public static let unsureThreshold: Double = SleepProvenanceConstants.unsureThreshold
-    public static let unsureEpsilon: Double = SleepProvenanceConstants.unsureEpsilon
+    static let unsureThreshold: Double = SleepProvenanceConstants.unsureThreshold
+    static let unsureEpsilon: Double = SleepProvenanceConstants.unsureEpsilon
     public static let unscoredMinEpochs: Int = SleepProvenanceConstants.unscoredMinEpochs
-    public static let stageOrder: [String] = ["awake", "light", "deep", "rem"]
+    static let stageOrder: [String] = ["awake", "light", "deep", "rem"]
 
     /// Per-epoch forward-backward posterior result.
-    public struct PosteriorResult: Equatable, Sendable {
-        public let conf: Double?
-        public let margin: Double?
-        public let binaryAsleepProb: Double?
-        public let gamma: [String: Double]?
+    package struct PosteriorResult: Equatable, Sendable {
+        package let conf: Double?
+        package let margin: Double?
+        let binaryAsleepProb: Double?
+        package let gamma: [String: Double]?
 
-        public init(conf: Double?, margin: Double?, binaryAsleepProb: Double?, gamma: [String: Double]?) {
+        package init(conf: Double?, margin: Double?, binaryAsleepProb: Double?, gamma: [String: Double]?) {
             self.conf = conf
             self.margin = margin
             self.binaryAsleepProb = binaryAsleepProb
@@ -370,14 +370,14 @@ public struct SleepEpochConfidence: Equatable, Sendable {
         }
     }
 
-    public let kinds: [SleepEpochKind]
+    package let kinds: [SleepEpochKind]
     public let confidence: [Double?]
-    public let binaryAsleepProb: [Double?]
-    public let excludedOffWrist: Int
-    public let excludedOnWrist: Int
-    public let excludedHrFlag: Int
-    public let excludedRrOvercount: Int
-    public let excludedRrCount: Int
+    let binaryAsleepProb: [Double?]
+    package let excludedOffWrist: Int
+    package let excludedOnWrist: Int
+    let excludedHrFlag: Int
+    let excludedRrOvercount: Int
+    let excludedRrCount: Int
 
     public init(
         kinds: [SleepEpochKind],
@@ -403,17 +403,17 @@ public struct SleepEpochConfidence: Equatable, Sendable {
 
     public var total: Int { kinds.count }
     public var scored: Int { kinds.filter { $0 == .scored || $0 == .unsure }.count }
-    public var unsure: Int { kinds.filter { $0 == .unsure }.count }
+    var unsure: Int { kinds.filter { $0 == .unsure }.count }
     public var unscored: Int { kinds.filter { $0 == .unscored }.count }
-    public var excludedUnion: Int { kinds.filter(\.isExcluded).count }
+    var excludedUnion: Int { kinds.filter(\.isExcluded).count }
 
     /// Unsure fraction over scorable epochs (`unsure / scorable`), nil when `scorable == 0`.
-    public var unsureFraction: Double? {
+    var unsureFraction: Double? {
         scored > 0 ? Double(unsure) / Double(scored) : nil
     }
 
     /// Unscored + excluded fraction over all epochs (`(unscored + excluded) / total`), nil when `total == 0`.
-    public var unscoredFraction: Double? {
+    var unscoredFraction: Double? {
         total > 0 ? Double(unscored + excludedUnion) / Double(total) : nil
     }
 
@@ -421,6 +421,17 @@ public struct SleepEpochConfidence: Equatable, Sendable {
     static func abstainInHoles(_ stages: [StageSegment], start: Int, end: Int,
                                hr: [HRSample], gravity: [GravitySample]) -> [StageSegment] {
         guard end > start else { return [] }
+        return masking(stages, from: start, ranges: holes(start: start, end: end, hr: hr, gravity: gravity))
+    }
+
+    /// The parts of the time between two blocks of a night in which nothing was read. THE answer to what is awake there and what is
+    /// not known. A gap shorter than the shortest hole is awake.
+    public static func unread(in gap: Range<Int>, hr: [HRSample], gravity: [GravitySample]) -> [Range<Int>] {
+        gap.count < 30 * unscoredMinEpochs ? [] : holes(start: gap.lowerBound, end: gap.upperBound, hr: hr, gravity: gravity)
+    }
+
+    /// The stretches of `unscoredMinEpochs` or more without a heart rate or a movement reading, or all of it when there is none.
+    private static func holes(start: Int, end: Int, hr: [HRSample], gravity: [GravitySample]) -> [Range<Int>] {
         let n = (end - start + 29) / 30
         var seen = [Bool](repeating: false, count: n)
         for h in hr where h.ts >= start && h.ts < end && (25...240).contains(h.bpm) {
@@ -440,10 +451,10 @@ public struct SleepEpochConfidence: Equatable, Sendable {
                 holes.append((start + first * 30)..<min(end, start + i * 30))
             }
         }
-        return masking(stages, from: start, ranges: holes)
+        return holes
     }
 
-    public static func excludingR18Cells(_ session: SleepSession, masked: [Bool]) -> SleepSession {
+    package static func excludingR18Cells(_ session: SleepSession, masked: [Bool]) -> SleepSession {
         let start = session.start, end = session.end, n = masked.count
         var ranges: [Range<Int>] = []
         var i = 0
@@ -456,7 +467,8 @@ public struct SleepEpochConfidence: Equatable, Sendable {
         guard !ranges.isEmpty else { return session }
         let stages = masking(session.stages, from: start, ranges: ranges)
         return SleepSession(start: start, end: end, efficiency: SleepStager.efficiency(start: start, end: end, stages: stages),
-                            stages: stages, restingHR: session.restingHR, avgHRV: session.avgHRV, hrOnly: session.hrOnly)
+                            stages: stages, restingHR: session.restingHR, avgHRV: session.avgHRV, hrOnly: session.hrOnly,
+                            readings: session.readings)
     }
 
     static func masking(_ stages: [StageSegment], from start: Int, ranges: [Range<Int>]) -> [StageSegment] {
@@ -482,7 +494,7 @@ public struct SleepEpochConfidence: Equatable, Sendable {
     }
 
     /// Mean confidence of scorable epochs × 1000, rounded half away; nil when none have confidence.
-    public var meanConfidenceQ: Int? {
+    var meanConfidenceQ: Int? {
         var sum = 0.0, count = 0
         for i in kinds.indices where kinds[i] == .scored || kinds[i] == .unsure {
             if let c = confidence[i], c.isFinite {
@@ -500,7 +512,7 @@ public struct SleepEpochConfidence: Equatable, Sendable {
     /// `transition[from][to]` are probabilities in `[0, 1]` (`0` maps to `-infinity`, or `log(1e-9)` when
     /// `floorZeroTransitions` is true to match `SleepStagerV2.viterbi`'s exact lattice).
     /// `logPrior[s]` are log initial probabilities (uniform `0.0` if omitted for a state).
-    public static func posterior(
+    static func posterior(
         emissions: [[String: Double]],
         transition: [String: [String: Double]],
         logPrior: [String: Double],
@@ -715,18 +727,18 @@ public struct SleepEpochConfidence: Equatable, Sendable {
 
 /// Compact, deterministic run-length encoded epoch sidecar stored in `coreHostState`
 /// (`sleep.epochs.v1:<computedId>:<startTs>`), bound to `stagesJSON` via FNV-1a 64 signature.
-public struct SleepEpochSidecar: Equatable, Codable, Sendable {
-    public let v: Int
-    public let s: Int
-    public let e: Int
-    public let g: Int
-    public let m: Int
-    public let eng: Int
-    public let sig: String
-    public let n: Int
-    public let r: [[Int]]
+package struct SleepEpochSidecar: Equatable, Codable, Sendable {
+    package let v: Int
+    package let s: Int
+    package let e: Int
+    package let g: Int
+    package let m: Int
+    package let eng: Int
+    let sig: String
+    package let n: Int
+    package let r: [[Int]]
 
-    public init(v: Int = 1, s: Int, e: Int, g: Int = 30, m: Int, eng: Int, sig: String, n: Int, r: [[Int]]) {
+    package init(v: Int = 1, s: Int, e: Int, g: Int = 30, m: Int, eng: Int, sig: String, n: Int, r: [[Int]]) {
         self.v = v
         self.s = s
         self.e = e
@@ -739,13 +751,13 @@ public struct SleepEpochSidecar: Equatable, Codable, Sendable {
     }
 
     /// FNV-1a 64-bit signature of `stagesJSON` UTF-8 bytes.
-    public static func signature(_ stagesJSON: String) -> UInt64 {
+    package static func signature(_ stagesJSON: String) -> UInt64 {
         SleepProvenanceMath.fnv1a64(stagesJSON)
     }
 
     /// Encode epoch kinds & confidences into a deterministic sorted-keys JSON string.
     /// Codes `0...19` carry a confidence decile; `100`/`101` mean scored/unsure with absent confidence.
-    public static func encode(
+    package static func encode(
         start: Int,
         end: Int,
         method: Int,
@@ -794,7 +806,7 @@ public struct SleepEpochSidecar: Equatable, Codable, Sendable {
     }
 
     /// Decode and verify signature and run-length sum; returns `nil` on any mismatch or corruption.
-    public static func decode(_ text: String, expectingStagesJSON: String) -> SleepEpochSidecar? {
+    package static func decode(_ text: String, expectingStagesJSON: String) -> SleepEpochSidecar? {
         guard let data = text.data(using: .utf8),
               let sc = try? JSONDecoder().decode(SleepEpochSidecar.self, from: data) else {
             return nil
@@ -816,7 +828,7 @@ public struct SleepEpochSidecar: Equatable, Codable, Sendable {
     }
 
     /// Expand RLE into parallel `(kinds, approxConfQ)` arrays (`confQ = decile * 100 + 50`, or `-1` when absent).
-    public func expand(hasConfidenceBasis: Bool = true) -> (kinds: [SleepEpochKind], confQ: [Int]) {
+    package func expand(hasConfidenceBasis: Bool = true) -> (kinds: [SleepEpochKind], confQ: [Int]) {
         var kinds: [SleepEpochKind] = []
         var confQ: [Int] = []
         kinds.reserveCapacity(n)
@@ -841,37 +853,37 @@ public struct SleepEpochSidecar: Equatable, Codable, Sendable {
 // MARK: - Clock Offset & DST Wake-Day Assignment (S06)
 
 /// Pure clock offset estimation, bad-clock quarantine, and per-instant DST wake-day assignment.
-public enum SleepClock {
-    public struct Anchor: Equatable, Codable, Sendable {
-        public let strapUnix: Int
-        public let wallUnix: Int
-        public init(strapUnix: Int, wallUnix: Int) {
+enum SleepClock {
+    struct Anchor: Equatable, Codable, Sendable {
+        let strapUnix: Int
+        let wallUnix: Int
+        init(strapUnix: Int, wallUnix: Int) {
             self.strapUnix = strapUnix
             self.wallUnix = wallUnix
         }
     }
 
     /// Pure UTC-transition timezone table so Swift & Kotlin evaluate identical DST rules.
-    public struct ZoneRule: Equatable, Codable, Sendable {
-        public struct Transition: Equatable, Codable, Sendable {
-            public let utcEpoch: Int
-            public let offsetSec: Int
-            public init(utcEpoch: Int, offsetSec: Int) {
+    struct ZoneRule: Equatable, Codable, Sendable {
+        struct Transition: Equatable, Codable, Sendable {
+            let utcEpoch: Int
+            let offsetSec: Int
+            init(utcEpoch: Int, offsetSec: Int) {
                 self.utcEpoch = utcEpoch
                 self.offsetSec = offsetSec
             }
         }
 
-        public let defaultOffsetSec: Int
-        public let transitions: [Transition]
+        let defaultOffsetSec: Int
+        let transitions: [Transition]
 
-        public init(defaultOffsetSec: Int = 0, transitions: [Transition] = []) {
+        init(defaultOffsetSec: Int = 0, transitions: [Transition] = []) {
             self.defaultOffsetSec = defaultOffsetSec
             self.transitions = transitions.sorted { $0.utcEpoch < $1.utcEpoch }
         }
 
         /// Resolve UTC offset in seconds at exact instant `utcEpoch`.
-        public func offsetSec(at utcEpoch: Int) -> Int {
+        func offsetSec(at utcEpoch: Int) -> Int {
             var off = defaultOffsetSec
             for tr in transitions {
                 if utcEpoch >= tr.utcEpoch {
@@ -884,24 +896,24 @@ public enum SleepClock {
         }
     }
 
-    public struct Result: Equatable, Codable, Sendable {
-        public let startTs: Int?
-        public let endTs: Int?
-        public let durationS: Int
-        public let fullEpochs30: Int
-        public let appliedOffsetS: Int
-        public let clockSource: SleepClockSource
-        public let wakeDay: String?
-        public let badClock: Bool
-        public let rejectedCount: Int
+    struct Result: Equatable, Codable, Sendable {
+        let startTs: Int?
+        let endTs: Int?
+        let durationS: Int
+        let fullEpochs30: Int
+        let appliedOffsetS: Int
+        let clockSource: SleepClockSource
+        let wakeDay: String?
+        let badClock: Bool
+        let rejectedCount: Int
     }
 
-    public static let maxAnchorJitterS: Int = 2
-    public static let minPlausibleUnix: Int = 1_577_836_800 // 2020-01-01T00:00:00Z
+    static let maxAnchorJitterS: Int = 2
+    static let minPlausibleUnix: Int = 1_577_836_800 // 2020-01-01T00:00:00Z
 
     /// Apply median anchor offset once (never double-shift), verify anchor consistency (`<= 2 s`),
     /// and assign local wake day from the exclusive `endTs` instant using per-instant `zone` rules.
-    public static func assign(
+    static func assign(
         rawStart: Int,
         rawEnd: Int,
         anchors: [Anchor],
@@ -986,23 +998,28 @@ public struct SleepNapCandidate: Equatable, Codable, Sendable {
     public let id: String
     public let start: Int
     public let end: Int
-    public let meanHr: Int?
-    public let order: Double
+    package let meanHr: Int?
+    package let order: Double
     public let state: State
+    /// The share of the nap's minutes that have a heart rate, and why there is no mean of it.
+    package let heartRatePercent: Int?
+    let meanHrMissing: MissingFigure?
 
-    public init(id: String, start: Int, end: Int, meanHr: Int?, order: Double, state: State) {
+    public init(id: String, start: Int, end: Int, meanHr: Int?, order: Double, state: State, heartRatePercent: Int? = nil) {
         self.id = id
         self.start = start
         self.end = end
         self.meanHr = meanHr
         self.order = order
         self.state = state
+        self.heartRatePercent = heartRatePercent
+        meanHrMissing = meanHr != nil ? nil : heartRatePercent.flatMap { MeasuredEnough.whyNoAverage(percent: $0) }
     }
 
-    public static func idFor(start: Int, end: Int) -> String { "\(start)|\(end)" }
+    static func idFor(start: Int, end: Int) -> String { "\(start)|\(end)" }
 
     /// Overlap >= 50% of shorter duration: `2 * intersection >= min(durA, durB)`.
-    public static func overlapsHalf(_ a: (start: Int, end: Int), _ b: (start: Int, end: Int)) -> Bool {
+    static func overlapsHalf(_ a: (start: Int, end: Int), _ b: (start: Int, end: Int)) -> Bool {
         let ov = min(a.end, b.end) - max(a.start, b.start)
         guard ov > 0 else { return false }
         let shorter = min(max(1, a.end - a.start), max(1, b.end - b.start))
@@ -1017,7 +1034,8 @@ public struct SleepNapCandidate: Equatable, Codable, Sendable {
         order: Double,
         acceptedWindows: [(start: Int, end: Int)],
         dismissedIds: Set<String>,
-        dismissedWindows: [(start: Int, end: Int)] = []
+        dismissedWindows: [(start: Int, end: Int)] = [],
+        heartRatePercent: Int? = nil
     ) -> SleepNapCandidate {
         let cid = idFor(start: start, end: end)
         let span = (start: start, end: end)
@@ -1029,7 +1047,8 @@ public struct SleepNapCandidate: Equatable, Codable, Sendable {
         } else {
             state = .pending
         }
-        return SleepNapCandidate(id: cid, start: start, end: end, meanHr: meanHr, order: order, state: state)
+        return SleepNapCandidate(id: cid, start: start, end: end, meanHr: meanHr, order: order, state: state,
+                                 heartRatePercent: heartRatePercent)
     }
 
     public static func resolve(
@@ -1039,7 +1058,8 @@ public struct SleepNapCandidate: Equatable, Codable, Sendable {
         dismissedWindows: [(start: Int, end: Int)] = []
     ) -> SleepNapCandidate {
         resolve(start: c.start, end: c.end, meanHr: c.meanHr, order: c.confidence,
-                acceptedWindows: acceptedWindows, dismissedIds: dismissedIds, dismissedWindows: dismissedWindows)
+                acceptedWindows: acceptedWindows, dismissedIds: dismissedIds, dismissedWindows: dismissedWindows,
+                heartRatePercent: c.heartRatePercent)
     }
 }
 
@@ -1047,26 +1067,26 @@ public struct SleepNapCandidate: Equatable, Codable, Sendable {
 ///
 /// Never fabricates Light/Deep/REM and never falls back to all-`"wake"` on an accepted manual nap
 /// when raw streams are absent (which would make the nap disappear and zero its sleep-debt credit).
-public enum SleepNapStaging {
-    public static let stillDeltaMaxG: Double = 0.01
-    public static let hrDipMult: Double = 0.90
-    public static let epochS: Int = 30
-    public static let minAdjacentGravPairs: Int = 15
-    public static let minHrSecondsPerCell: Int = 15
+package enum SleepNapStaging {
+    static let stillDeltaMaxG: Double = 0.01
+    static let hrDipMult: Double = 0.90
+    package static let epochS: Int = 30
+    static let minAdjacentGravPairs: Int = 15
+    static let minHrSecondsPerCell: Int = 15
 
-    public struct Result: Equatable, Sendable {
-        public let segments: [StageSegment]
-        public let asleepSeconds: Int
-        public let wakeSeconds: Int
-        public let unscoredSeconds: Int
-        public let anchorBpm: Double?
-        public let qualifiedSuggestion: Bool
+    package struct Result: Equatable, Sendable {
+        package let segments: [StageSegment]
+        let asleepSeconds: Int
+        let wakeSeconds: Int
+        let unscoredSeconds: Int
+        package let anchorBpm: Double?
+        package let qualifiedSuggestion: Bool
     }
 
     /// Stage a nap window `[start, end)` into strictly `"asleep"` / `"wake"` (or `"unscored"` on deficient cells).
     /// When `allowNoRawFallback` is true and neither HR nor gravity is available in `[start, end)`,
     /// emits a single `"asleep"` segment over `[start, end)` so an accepted/manual nap retains its asleep credit.
-    public static func twoClass(
+    package static func twoClass(
         start: Int,
         end: Int,
         gravity: [GravitySample],
@@ -1207,8 +1227,8 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
 
     public struct SriResult: Equatable, Codable, Sendable {
         public let sri: Double?
-        public let matchedPairs: Int
-        public let agreedPairs: Int
+        package let matchedPairs: Int
+        let agreedPairs: Int
         public init(sri: Double?, matchedPairs: Int, agreedPairs: Int) {
             self.sri = sri
             self.matchedPairs = matchedPairs
@@ -1216,24 +1236,24 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
         }
     }
 
-    public struct NightSpan: Equatable, Codable, Sendable {
-        public let day: String
-        public let asleepStartTs: Int
-        public let asleepEndTs: Int
-        public init(day: String, asleepStartTs: Int, asleepEndTs: Int) {
+    package struct NightSpan: Equatable, Codable, Sendable {
+        package let day: String
+        let asleepStartTs: Int
+        let asleepEndTs: Int
+        package init(day: String, asleepStartTs: Int, asleepEndTs: Int) {
             self.day = day
             self.asleepStartTs = asleepStartTs
             self.asleepEndTs = asleepEndTs
         }
     }
 
-    public struct MidsleepResult: Equatable, Codable, Sendable {
-        public let meanSec: Int?
-        public let meanMin: Int?
-        public let sdMin: Double?
-        public let nightsUsed: Int
-        public let resultantLength: Double?
-        public init(meanSec: Int?, meanMin: Int?, sdMin: Double?, nightsUsed: Int, resultantLength: Double?) {
+    package struct MidsleepResult: Equatable, Codable, Sendable {
+        let meanSec: Int?
+        package let meanMin: Int?
+        package let sdMin: Double?
+        package let nightsUsed: Int
+        let resultantLength: Double?
+        package init(meanSec: Int?, meanMin: Int?, sdMin: Double?, nightsUsed: Int, resultantLength: Double?) {
             self.meanSec = meanSec
             self.meanMin = meanMin
             self.sdMin = sdMin
@@ -1243,11 +1263,11 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
     }
 
     public let sri: Double?
-    public let matchedPairs: Int
-    public let dayPairs: Int
-    public let midsleepMin: Int?
-    public let midsleepMeanMin: Int?
-    public let midsleepSdMin: Double?
+    package let matchedPairs: Int
+    let dayPairs: Int
+    let midsleepMin: Int?
+    let midsleepMeanMin: Int?
+    let midsleepSdMin: Double?
     public let nightsUsed: Int
 
     public init(
@@ -1311,7 +1331,7 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
     /// - Preserves `.5` s midpoint precision (`start + (end - start) / 2.0`).
     /// - Converts each midpoint using `offsetSecFor(Int(floor(midUtc)))`.
     /// - Requires `nights.count >= 2` and resultant length `R >= 1e-9`; `00:00` (`0`) is valid, never nil.
-    public static func midsleep(
+    package static func midsleep(
         nights: [NightSpan],
         offsetSecFor: (Int) -> Int
     ) -> MidsleepResult {
@@ -1345,7 +1365,7 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
     }
 
     /// Local minute of day `0...1439` for a single night's midpoint.
-    public static func nightMidsleepMinute(asleepStartTs: Int, asleepEndTs: Int, offsetSecFor: (Int) -> Int) -> Int? {
+    package static func nightMidsleepMinute(asleepStartTs: Int, asleepEndTs: Int, offsetSecFor: (Int) -> Int) -> Int? {
         guard asleepEndTs > asleepStartTs else { return nil }
         let midUtc = Double(asleepStartTs) + Double(asleepEndTs - asleepStartTs) / 2.0
         let off = offsetSecFor(Int(floor(midUtc)))
@@ -1356,18 +1376,18 @@ public struct SleepRegularity: Equatable, Codable, Sendable {
 
 // MARK: - Read-Only A/B Comparison (S12)
 
-/// Pure read-only A/B comparison across stager arms (V1, V3, challengers). Never mutates storage.
+/// Pure read-only A/B comparison across stager arms (V2, V3, challengers). Never mutates storage.
 public struct SleepAbComparison: Equatable, Codable, Sendable {
     public struct Arm: Equatable, Codable, Sendable {
         public let method: String
-        public let tstMin: Double
+        package let tstMin: Double
         public let deepMin: Double
         public let remMin: Double
         public let lightMin: Double
-        public let wakeMin: Double
-        public let unscoredMin: Double
-        public let onsetTs: Int?
-        public let finalWakeTs: Int?
+        let wakeMin: Double
+        package let unscoredMin: Double
+        let onsetTs: Int?
+        let finalWakeTs: Int?
 
         public init(
             method: String,
@@ -1394,19 +1414,19 @@ public struct SleepAbComparison: Equatable, Codable, Sendable {
 
     public struct Delta: Equatable, Codable, Sendable {
         public let method: String
-        public let tstMin: Double
+        package let tstMin: Double
         public let deepMin: Double
         public let remMin: Double
         public let lightMin: Double
-        public let wakeMin: Double
-        public let unscoredMin: Double
-        public let onsetMin: Double?
-        public let finalWakeMin: Double?
+        let wakeMin: Double
+        package let unscoredMin: Double
+        let onsetMin: Double?
+        let finalWakeMin: Double?
     }
 
     public let day: String
     public let state: String // "ok" | "raw_unavailable" | "edited" | "no_night"
-    public let reference: Arm?
+    package let reference: Arm?
     public let arms: [Arm]
     public let deltas: [Delta]
 
@@ -1465,7 +1485,7 @@ public struct SleepAbComparison: Equatable, Codable, Sendable {
 
     /// Signed minute deltas (`arm - reference`) for each arm.
     /// On identical windows, `wakeMin + lightMin + deepMin + remMin + unscoredMin` sums to `0`.
-    public static func diff(reference: Arm, arms: [Arm]) -> [Delta] {
+    package static func diff(reference: Arm, arms: [Arm]) -> [Delta] {
         arms.map { a in
             let onsetDelta: Double? = (a.onsetTs != nil && reference.onsetTs != nil)
                 ? Double(a.onsetTs! - reference.onsetTs!) / 60.0 : nil
@@ -1493,32 +1513,32 @@ public struct SleepAbComparison: Equatable, Codable, Sendable {
 public struct SleepNightProvenance: Equatable, Codable, Sendable {
     public let day: String
     public let state: SleepProvenanceState
-    public let originCode: Int           // 1 detector, 2 edited-restaged, 3 edited-reclipped, 4 manual
+    package let originCode: Int           // 1 detector, 2 edited-restaged, 3 edited-reclipped, 4 manual
     public let method: String?
-    public let engine: Int?
+    package let engine: Int?
     public let startTs: Int?
     public let endTs: Int?
-    public let fragments: Int
+    let fragments: Int
     public let coverage: SleepStreamCoverage?
-    public let flagsMask: Int
-    public let excludedOffWrist: Int
-    public let excludedHrFlag: Int
-    public let excludedRrOvercount: Int
-    public let excludedOnWrist: Int
-    public let excludedRrCount: Int?
-    public let excludedEpochUnion: Int?
-    public let epochsScored: Int
-    public let epochsUnscored: Int
-    public let epochsUnsure: Int
-    public let confidenceBasis: Int      // 0 none, 1 forward-backward posterior
-    public let meanConfidenceQ: Int?
+    let flagsMask: Int
+    package let excludedOffWrist: Int
+    let excludedHrFlag: Int
+    let excludedRrOvercount: Int
+    package let excludedOnWrist: Int
+    let excludedRrCount: Int?
+    let excludedEpochUnion: Int?
+    let epochsScored: Int
+    package let epochsUnscored: Int
+    package let epochsUnsure: Int
+    package let confidenceBasis: Int      // 0 none, 1 forward-backward posterior
+    let meanConfidenceQ: Int?
     public let clock: SleepClockSource
-    public let clockOffsetS: Int
-    public let bandVeto: SleepBandVeto
+    let clockOffsetS: Int
+    let bandVeto: SleepBandVeto
     public let detectorStartTs: Int?
     public let detectorEndTs: Int?
-    public let regularity: SleepRegularity?
-    public let challenger: SleepAbComparison.Arm?
+    let regularity: SleepRegularity?
+    let challenger: SleepAbComparison.Arm?
 
     public init(
         day: String,
@@ -1580,25 +1600,25 @@ public struct SleepNightProvenance: Equatable, Codable, Sendable {
         self.challenger = challenger
     }
 
-    public var excludedEpochs: Int {
+    var excludedEpochs: Int {
         excludedEpochUnion ?? (excludedOffWrist + excludedHrFlag + excludedRrOvercount + excludedOnWrist + (excludedRrCount ?? 0))
     }
 
-    public var isGravitySparse: Bool {
+    package var isGravitySparse: Bool {
         (flagsMask & SleepProvenanceFlags.gravitySparse) != 0
     }
 
-    public var unsurePercent: Int? {
+    package var unsurePercent: Int? {
         guard confidenceBasis > 0, epochsScored > 0 else { return nil }
         return SleepProvenanceMath.roundHalfAway(100.0 * Double(epochsUnsure) / Double(epochsScored))
     }
 
-    public var unsureFraction: Double? {
+    var unsureFraction: Double? {
         guard confidenceBasis > 0, epochsScored > 0 else { return nil }
         return Double(epochsUnsure) / Double(epochsScored)
     }
 
-    public func withState(_ newState: SleepProvenanceState) -> SleepNightProvenance {
+    package func withState(_ newState: SleepProvenanceState) -> SleepNightProvenance {
         SleepNightProvenance(
             day: day, state: newState, originCode: originCode, method: method, engine: engine,
             startTs: startTs, endTs: endTs, fragments: fragments, coverage: coverage,
@@ -1614,8 +1634,8 @@ public struct SleepNightProvenance: Equatable, Codable, Sendable {
 }
 
 /// Zero-migration Lane A (`metricSeries`) key definitions and deterministic codec.
-public enum SleepProvenanceKeys {
-    public static let all: [String] = [
+package enum SleepProvenanceKeys {
+    package static let all: [String] = [
         "slp_schema", "slp_state", "slp_method", "slp_engine",
         "slp_start_ts", "slp_end_ts", "slp_fragments", "slp_sig_hi", "slp_sig_lo",
         "slp_cov_exp_s", "slp_cov_hr_s", "slp_cov_grav_s", "slp_cov_rr_s", "slp_cov_skin_s", "slp_cov_band_s",
@@ -1630,7 +1650,7 @@ public enum SleepProvenanceKeys {
         "slp_ch_id", "slp_ch_tst", "slp_ch_deep", "slp_ch_rem", "slp_ch_light", "slp_ch_wake",
     ]
 
-    public static func methodCode(_ method: String?) -> Int {
+    static func methodCode(_ method: String?) -> Int {
         switch method {
         case "v1": return 1
         case "v2": return 2
@@ -1641,7 +1661,7 @@ public enum SleepProvenanceKeys {
         }
     }
 
-    public static func methodName(_ code: Int) -> String? {
+    package static func methodName(_ code: Int) -> String? {
         switch code {
         case 1: return "v1"
         case 2: return "v2"
@@ -1653,7 +1673,7 @@ public enum SleepProvenanceKeys {
     }
 
     /// Encode a `SleepNightProvenance` record + binding signature into `metricSeries` points.
-    public static func encode(_ p: SleepNightProvenance, signature: UInt64) -> [MetricPoint] {
+    package static func encode(_ p: SleepNightProvenance, signature: UInt64) -> [MetricPoint] {
         var pts: [MetricPoint] = []
         func add(_ k: String, _ v: Double) {
             if v.isFinite { pts.append(MetricPoint(day: p.day, key: k, value: v)) }
@@ -1717,7 +1737,7 @@ public enum SleepProvenanceKeys {
     }
 
     /// Decode a `metricSeries` day map back into `(SleepNightProvenance, signature)`.
-    public static func decode(day: String, valuesByKey: [String: Double]) -> (provenance: SleepNightProvenance, signature: UInt64)? {
+    package static func decode(day: String, valuesByKey: [String: Double]) -> (provenance: SleepNightProvenance, signature: UInt64)? {
         guard let schema = valuesByKey["slp_schema"], Int(schema) == SleepProvenanceConstants.schemaVersion else {
             return nil
         }
@@ -1807,7 +1827,7 @@ public enum SleepProvenanceKeys {
         return (prov, sig)
     }
 
-    public static func decode(day: String, points: [MetricPoint]) -> (provenance: SleepNightProvenance, signature: UInt64)? {
+    package static func decode(day: String, points: [MetricPoint]) -> (provenance: SleepNightProvenance, signature: UInt64)? {
         var map: [String: Double] = [:]
         for p in points where p.day == day { map[p.key] = p.value }
         return decode(day: day, valuesByKey: map)
@@ -1818,13 +1838,13 @@ public enum SleepProvenanceKeys {
 
 /// Builds Lane A `metricSeries` points and Lane B RLE epoch sidecars from pure inputs.
 public enum SleepProvenanceBuilder {
-    public struct SessionInput: Sendable {
-        public let detectedStartTs: Int
-        public let effectiveStartTs: Int
-        public let endTs: Int
-        public let stagesJSON: String
-        public let epochs: SleepEpochConfidence
-        public init(detectedStartTs: Int, effectiveStartTs: Int, endTs: Int, stagesJSON: String, epochs: SleepEpochConfidence) {
+    package struct SessionInput: Sendable {
+        package let detectedStartTs: Int
+        package let effectiveStartTs: Int
+        package let endTs: Int
+        package let stagesJSON: String
+        package let epochs: SleepEpochConfidence
+        package init(detectedStartTs: Int, effectiveStartTs: Int, endTs: Int, stagesJSON: String, epochs: SleepEpochConfidence) {
             self.detectedStartTs = detectedStartTs
             self.effectiveStartTs = effectiveStartTs
             self.endTs = endTs
@@ -1833,30 +1853,30 @@ public enum SleepProvenanceBuilder {
         }
     }
 
-    public struct Context: Sendable {
-        public let day: String
-        public let originCode: Int
-        public let method: String?
-        public let engine: Int
-        public let sessions: [SessionInput]
-        public let coverage: SleepStreamCoverage?
-        public let hrOnly: Bool
-        public let legacyDetectionSparse: Bool
-        public let rrOvercountNight: Bool
-        public let auxExpired: Bool
-        public let holedTimeline: Bool
-        public let napAccepted: Bool
-        public let clock: SleepClockSource
-        public let clockOffsetS: Int
-        public let clockBad: Bool
-        public let bandVeto: SleepBandVeto
-        public let confidenceBasis: Int
-        public let detectorStartTs: Int?
-        public let detectorEndTs: Int?
-        public let regularity: SleepRegularity?
-        public let challenger: SleepAbComparison.Arm?
+    package struct Context: Sendable {
+        package let day: String
+        package let originCode: Int
+        package let method: String?
+        package let engine: Int
+        package let sessions: [SessionInput]
+        package let coverage: SleepStreamCoverage?
+        package let hrOnly: Bool
+        let legacyDetectionSparse: Bool
+        let rrOvercountNight: Bool
+        let auxExpired: Bool
+        let holedTimeline: Bool
+        let napAccepted: Bool
+        package let clock: SleepClockSource
+        let clockOffsetS: Int
+        let clockBad: Bool
+        let bandVeto: SleepBandVeto
+        package let confidenceBasis: Int
+        package let detectorStartTs: Int?
+        package let detectorEndTs: Int?
+        let regularity: SleepRegularity?
+        let challenger: SleepAbComparison.Arm?
 
-        public init(
+        package init(
             day: String,
             originCode: Int = 1,
             method: String? = SleepProvenanceConstants.activeMethod,
@@ -1911,11 +1931,11 @@ public enum SleepProvenanceBuilder {
     }
 
     /// Deterministic signature of a group of sessions (ascending `detectedStartTs`).
-    public static func groupSignature(_ stagesJSONs: [String]) -> UInt64 {
+    package static func groupSignature(_ stagesJSONs: [String]) -> UInt64 {
         SleepProvenanceMath.fnv1a64(stagesJSONs.joined(separator: "\n"))
     }
 
-    public static func build(_ ctx: Context) -> Built {
+    package static func build(_ ctx: Context) -> Built {
         let ordered = ctx.sessions.sorted { $0.detectedStartTs < $1.detectedStartTs }
         let startTs = ordered.map(\.effectiveStartTs).min()
         let endTs = ordered.map(\.endTs).max()

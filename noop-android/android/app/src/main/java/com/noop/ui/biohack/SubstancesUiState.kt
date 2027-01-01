@@ -1,39 +1,28 @@
 package com.noop.ui.biohack
 
+import com.noop.domain.formatDayLabel
+
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.noop.BuildConfig
 import com.noop.biohack.BiohackJsonCodec
-import com.noop.biohack.BiohackStoreProvider
-import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.Pk24hSnapshot
 import com.noop.biohack.PkInventoryItem
-import com.noop.biohack.PkOverlaySnapshot
-import com.noop.biohack.PkPreset
-import com.noop.biohack.PkSnapshotLoader
-import com.noop.biohack.pk.DoseQuantity
-import com.noop.biohack.pk.KineticModel
 import com.noop.biohack.pk.PkCompoundCategory
 import com.noop.biohack.pk.PkCompoundSpec
-import com.noop.biohack.pk.PkOverlapNote
-import com.noop.biohack.pk.PkOverlapNotes
-import com.noop.ui.today.GooseUnifiedDayProfileMath
-import com.noop.ui.formatDayLabel
-import java.time.Instant
+import com.noop.biohack.pk.Formulation
+import com.noop.biohack.pk.Route
+import com.noop.core.CoreBiohack
+import com.noop.ui.presenter.MissedDose
+import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class PkSheetRequest(
@@ -41,6 +30,8 @@ internal data class PkSheetRequest(
     val compoundId: String? = null,
     val editingDose: DoseEvent? = null,
     val supplyTab: PkReconstitutionSheetTab? = null,
+    val scheduleId: String? = null,
+    val missed: MissedDose? = null,
 ) {
     companion object {
         val Saver: Saver<PkSheetRequest?, String> = Saver(
@@ -54,6 +45,17 @@ internal data class PkSheetRequest(
                 put("mode", req.mode.name)
                 req.compoundId?.let { put("compoundId", it) }
                 req.supplyTab?.let { put("supplyTab", it.name) }
+                req.scheduleId?.let { put("scheduleId", it) }
+                req.missed?.let { dose ->
+                    put("missed", JSONObject().apply {
+                        put("slot", Json.encodeToString(CoreBiohack.DaySlotWire.serializer(), dose.slot))
+                        put("spec", BiohackJsonCodec.encodeCustomCompound(dose.spec))
+                        put("route", dose.route.name)
+                        put("formulation", dose.formulation.name)
+                        put("zone", dose.zoneId)
+                        put("generation", dose.generation)
+                    })
+                }
                 req.editingDose?.let { put("editingDose", BiohackJsonCodec.encodeDose(it)) }
             }.toString()
         }
@@ -75,6 +77,15 @@ internal data class PkSheetRequest(
                     compoundId = o.optString("compoundId", "").ifEmpty { null },
                     editingDose = editingDose,
                     supplyTab = supplyTab,
+                    scheduleId = o.optString("scheduleId", "").ifEmpty { null },
+                    missed = if (!o.has("missed")) null else o.getJSONObject("missed").let {
+                        MissedDose(
+                            Json.decodeFromString(CoreBiohack.DaySlotWire.serializer(), it.getString("slot")),
+                            BiohackJsonCodec.decodeCustomCompound(it.getString("spec")),
+                            Route.valueOf(it.getString("route")), Formulation.valueOf(it.getString("formulation")),
+                            it.getString("zone"), it.getLong("generation"),
+                        )
+                    },
                 )
             } catch (_: Exception) {
                 null
@@ -122,26 +133,6 @@ internal fun buildPkLedgerDerivedState(
     )
 }
 
-internal suspend fun executePkStoreMutation(
-    mutateOffMain: suspend () -> Unit,
-    notifyCoreDataChanged: () -> Unit,
-    bumpRefreshTick: () -> Unit,
-) {
-    var succeeded = false
-    try {
-        mutateOffMain()
-        succeeded = true
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        succeeded = false
-    }
-    if (succeeded) {
-        notifyCoreDataChanged()
-    }
-    bumpRefreshTick()
-}
-
 internal data class PkCalendarNavState(
     val month: YearMonth,
     val selectedDay: LocalDate,
@@ -165,106 +156,6 @@ private val calendarVisitSaver = listSaver<PkCalendarNavState, Any>(
 @Composable
 internal fun rememberPkCalendarNavState(day: LocalDate) = rememberSaveable(day, stateSaver = calendarVisitSaver) {
     mutableStateOf(PkCalendarNavState(YearMonth.from(day), day))
-}
-
-internal data class SubstancesUiState(
-    val loading: Boolean = true,
-    val snapshot24h: Pk24hSnapshot? = null,
-    val waterfall: PkVerticalWaterfallModel? = null,
-    val linkedBiomarkers: Map<String, BiomarkerReading> = emptyMap(),
-    val allDoses: List<DoseEvent> = emptyList(),
-    val presets: List<PkPreset> = emptyList(),
-    val inventory: List<PkInventoryItem> = emptyList(),
-    val overlapNotes: List<PkOverlapNote> = emptyList(),
-)
-
-internal suspend fun loadSubstancesStateOffMain(
-    context: Context,
-    selectedDate: LocalDate,
-    zone: ZoneId,
-): SubstancesUiState = withContext(Dispatchers.IO) {
-    try {
-        val store = BiohackStoreProvider.get(context)
-        if (BuildConfig.ENABLE_DEMO) {
-            BiohackStoreProvider.seedSyntheticDemoIfEmpty(store, selectedDate)
-        }
-        val loader = PkSnapshotLoader.create(context)
-        val snap = loader.load24hSnapshot(day = selectedDate, zone = zone)
-        val panels = store.listBiomarkerPanels()
-        val linked = linkedMapOf<String, BiomarkerReading>()
-        for (spec in snap.allCompounds) {
-            val key = (spec.model as? KineticModel.TissueStore)?.linkedBiomarkerKey ?: continue
-            val targetNorm = key.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-            val reading = panels
-                .flatMap { it.readings }
-                .filter { r ->
-                    val kNorm = r.markerKey.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-                    val nNorm = r.displayName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-                    kNorm == targetNorm || nNorm == targetNorm || nNorm.contains(targetNorm)
-                }
-                .maxByOrNull { it.date }
-            if (reading != null) linked[spec.id] = reading
-        }
-        val selectedMonth = YearMonth.from(selectedDate)
-        val windowStartDate = minOf(selectedDate.minusDays(180L), selectedMonth.atDay(1).minusDays(7L))
-        val windowEndDate = maxOf(selectedDate.plusDays(1L), selectedMonth.atEndOfMonth().plusDays(1L))
-        val windowStartSec = windowStartDate.atStartOfDay(zone).toEpochSecond()
-        val windowEndSec = windowEndDate.plusDays(1L).atStartOfDay(zone).toEpochSecond() - 1L
-        val allDoses = store.dosesForWindow(windowStartSec, windowEndSec)
-        val presets = store.listPresets()
-        val inventory = store.listInventory()
-        val overlapNotes = PkOverlapNotes.findOverlapsFromCurves(
-            doses = snap.lookbackDoses,
-            curvesByCompoundId = snap.curvesByCompoundId,
-            catalog = snap.allCompounds,
-            bedtimeEpochSec = snap.nocturnalNadir.sleepStartEpochSec,
-        )
-        SubstancesUiState(
-            loading = false,
-            snapshot24h = snap,
-            waterfall = GoosePkVerticalWaterfallMath.buildDayModel(snap, zone, Instant.now().epochSecond),
-            linkedBiomarkers = linked,
-            allDoses = allDoses,
-            presets = presets,
-            inventory = inventory,
-            overlapNotes = overlapNotes,
-        )
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        SubstancesUiState(loading = false)
-    }
-}
-
-internal suspend fun loadOverlayOffMain(
-    context: Context,
-    compoundId: String,
-    endDay: LocalDate,
-    windowDays: Int,
-    includeForecast: Boolean = true,
-    zone: ZoneId,
-): Pair<PkOverlaySnapshot?, Map<String, Set<String>>> = withContext(Dispatchers.IO) {
-    try {
-        val loader = PkSnapshotLoader.create(context)
-        val snap = loader.loadBiometricOverlay(
-            compoundId = compoundId,
-            endDay = endDay,
-            windowDays = windowDays,
-            includeForecast = includeForecast,
-            zone = zone,
-        )
-        val markers = loader.loadMultiWeekStepMarkers(
-            windowDays = windowDays,
-            endDay = endDay,
-            compoundIdFilter = compoundId,
-            zone = zone,
-        )
-        snap to markers.dayContextTagsByIso
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        null to emptyMap()
-    }
 }
 
 internal fun pickDefaultOverlayCompoundId(
@@ -292,7 +183,7 @@ internal fun decodePkPageTrailEntry(raw: String): Pair<GoosePkTab, LocalDate>? {
     return tab to day
 }
 
-internal fun formatPkDayHeading(day: LocalDate): String = formatDayLabel(day, today = day)
+internal fun formatPkDayHeading(day: LocalDate): String = formatDayLabel(day)
 
 internal fun pkPageTitle(tab: GoosePkTab): String = when (tab) {
     GoosePkTab.BODY_LOAD_24H -> "Substances"
@@ -302,17 +193,11 @@ internal fun pkPageTitle(tab: GoosePkTab): String = when (tab) {
 }
 
 internal fun pkPageSubtitle(tab: GoosePkTab, day: LocalDate): String = when (tab) {
-    GoosePkTab.BODY_LOAD_24H -> formatDayLabel(day)
+    GoosePkTab.BODY_LOAD_24H -> formatPkDayHeading(day)
     GoosePkTab.MG_OVERLAY_30_90 -> "Level against your nights to ${formatPkDayHeading(day)}"
     GoosePkTab.CALENDAR -> "Entries by day"
     GoosePkTab.LEDGER_SCHEDULES -> "Compounds, schedules and supply"
 }
-
-internal fun pkWaterfallFootnote(disclaimer: String?, hasUnrecordedAmount: Boolean): String = buildList {
-    add("Estimates · each curve as a share of its own peak")
-    disclaimer?.takeIf { it.isNotBlank() }?.let(::add)
-    if (hasUnrecordedAmount) add("an entry without an amount is not in the totals")
-}.joinToString(" · ")
 
 internal data class PkCarriedEntry(
     val dose: DoseEvent,
@@ -323,38 +208,37 @@ internal data class PkCarriedEntry(
 )
 
 internal fun pkDoseAmountText(dose: DoseEvent): String =
-    dose.journalQuantity?.toString()
-        ?: if (dose.doseUnknown) "unrecorded" else DoseQuantity(dose.doseAmount, dose.doseUnit).formatCompact()
-
-internal fun buildPkCarriedEntries(
-    snapshot: Pk24hSnapshot,
-    lanes: List<PkWaterfallLaneModel>,
-    zone: ZoneId,
-): List<PkCarriedEntry> {
-    fun canonical(dose: DoseEvent) = resolveCanonicalPkCompoundId(dose.compoundId, snapshot.allCompounds)
-    return lanes.mapNotNull { lane ->
-        if (snapshot.todayDoses.any { canonical(it) == lane.compoundId }) return@mapNotNull null
-        val dose = snapshot.lookbackDoses.filter { canonical(it) == lane.compoundId }
-            .maxByOrNull { it.takenAtEpochSec } ?: return@mapNotNull null
-        val shotDay = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone).toLocalDate()
-        val spec = snapshot.allCompounds.firstOrNull { it.id == lane.compoundId }
-        val cycleDays = snapshot.activeSchedules.firstOrNull { it.compoundId == lane.compoundId }
-            ?.steps?.firstOrNull()?.let { (it.intervalHours / 24.0).roundToInt() }?.takeIf { it > 1 }
-            ?: 7.takeIf { GooseUnifiedDayProfileMath.isWeeklyDepotSpec(spec) }
-        val dayN = ChronoUnit.DAYS.between(shotDay, snapshot.day)
-        val shotHm = formatEpochHm(dose.takenAtEpochSec, zone)
-        val subtitle = buildString {
-            append(if (cycleDays != null) "carried · shot " else "carried · taken ")
-            append("${formatDayLabel(shotDay)} $shotHm")
-            if (cycleDays != null) append(" · day $dayN of $cycleDays")
-        }
-        PkCarriedEntry(dose, lane.compoundName, pkDoseAmountText(dose), subtitle, shotDay)
-    }
-}
+    dose.unreadable?.let { com.noop.biohack.DOSE_CANNOT_BE_READ } ?: dose.journalQuantity?.toString()
+        ?: com.noop.biohack.format.GooseFormatter.amount(dose.doseAmount.takeUnless { dose.doseUnknown }, dose.doseUnit).text
 
 internal fun pkLowestHrRowText(snapshot: Pk24hSnapshot): String? {
     val hrSummary = snapshot.nocturnalNadir
     val hours = hrSummary.rhrNadirOffsetHours ?: return null
     val timingWord = if (hrSummary.nadirDelayed == true) "late" else "early"
     return "${String.format(Locale.US, "%.1f", hours)}h after onset · $timingWord"
+}
+
+internal suspend fun loadSubstancesOverlay(
+    context: Context,
+    compoundId: String,
+    anchorDay: LocalDate,
+    windowDays: Int = 30,
+    includeForecast: Boolean = true,
+    zone: ZoneId = ZoneId.systemDefault(),
+): com.noop.data.JournalStore.DosesOverlayData {
+    val query = com.noop.corebridge.ExposureQuery(anchorDay, zone, windowDays, compoundId)
+    return requireNotNull(com.noop.corebridge.TrendsAdapter.levelsAgainstMeasurements<com.noop.data.JournalStore.DosesOverlayData>(
+        query,
+        identity = { data ->
+            data.overlay?.let { overlay ->
+                com.noop.corebridge.ExposureQuery(LocalDate.parse(overlay.windowEndDayIso), zone,
+                    overlay.windowDays, overlay.compound.id)
+            } ?: query
+        },
+    ) {
+        com.noop.ui.presenter.JournalPresenter.loadDosesOverlay(
+            context = context, compoundId = compoundId, endDay = anchorDay,
+            windowDays = windowDays, includeForecast = includeForecast, zone = zone,
+        )
+    })
 }

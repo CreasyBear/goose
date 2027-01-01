@@ -1,7 +1,9 @@
 package com.noop.ui.recovery
 
 import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.designsystem.GooseDateFormats
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseMissing
+import com.noop.domain.logicalDayNow
 import com.noop.ui.glossary.GooseGlossary
 
 import com.noop.analytics.ChargeFlags
@@ -11,13 +13,12 @@ import com.noop.analytics.ChargeReason
 import com.noop.analytics.ChargeTermProvenance
 import com.noop.analytics.LowConfidenceCauses
 import com.noop.analytics.TermQuality
-import com.noop.core.CoreRead
+import com.noop.data.CoreReadDay
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /**
@@ -25,8 +26,6 @@ import kotlin.math.roundToInt
  * Pinned by `GooseUiLogicTest`.
  */
 object GooseChargeProvenanceText {
-
-    private val shortDates = GooseDateFormats(is24Hour = false, locale = Locale.UK) // day-first: "3 Dec"
 
     data class TelemetryDrawerLines(
         val baselineLine: String?,
@@ -74,7 +73,7 @@ object GooseChargeProvenanceText {
     }
 
     /** Provenance of a different score or a local refusal cannot explain the displayed headline. */
-    fun forHeadline(provenance: ChargeProvenance?, day: CoreRead.Day?): ChargeProvenance? =
+    fun forHeadline(provenance: ChargeProvenance?, day: CoreReadDay?): ChargeProvenance? =
         provenance?.takeIf {
             day == null || (it.day == day.day && it.scoreRaw == day.charge)
         }
@@ -132,6 +131,8 @@ object GooseChargeProvenanceText {
             ChargeReason.OFF_WRIST -> "Strap" to "Off wrist"
             ChargeReason.SLEEP_UNSETTLED -> "Sleep" to "Syncing"
             ChargeReason.HRV_MISSING -> "HRV" to "No value"
+            ChargeReason.HRV_TOO_FEW_BEATS -> "HRV" to "Too few clean beats"
+            ChargeReason.WATCH_ONLY -> "HRV" to GooseMissing.WatchOnly.text
             ChargeReason.HRV_REFUSED_OVERCOUNT -> "HRV" to "Refused · over-count"
             ChargeReason.LOW_CONFIDENCE -> {
                 if ((provenance.lowCausesMask and LowConfidenceCauses.BASELINE_STALE) != 0) {
@@ -141,6 +142,7 @@ object GooseChargeProvenanceText {
                 }
             }
             ChargeReason.RHR_MISSING -> "Resting HR" to "No value"
+            ChargeReason.RHR_TOO_FEW_READINGS -> "Resting HR" to "Not enough heart rate"
             ChargeReason.HRV_BASELINE_CALIBRATING -> {
                 val have = provenance.reasonDetail?.have ?: 0
                 val need = provenance.reasonDetail?.need ?: 4
@@ -254,7 +256,7 @@ object GooseChargeProvenanceText {
 
     /** Human label for an omitted term row rendered under scored drivers. */
     fun omittedTermRow(term: ChargeTermProvenance): Pair<String, String> {
-        return termLabel(term.id) to inputQualityLabel(term.quality)
+        return termLabel(term.id) to if (term.quality == "absent") "—" else inputQualityLabel(term.quality)
     }
 
     /** Quiet shadow strip rows displayed in σ units only (never a competing 0–100 score). */
@@ -308,7 +310,7 @@ object GooseChargeProvenanceText {
             val statusText = "${b.nightsUsed} · ${b.status.lowercase(Locale.US)}"
             val deltaText: String? = when (id) {
                 "hrv" -> snap?.hrv?.let { s ->
-                    val prevMs = if (b.domain == "ln") exp(s.mu) else s.mu
+                    val prevMs = s.meanDisplay(b.domain)
                     val d = b.meanDisplay - prevMs
                     "Δ ${signedDecimal(d, 0)}"
                 }
@@ -352,7 +354,7 @@ object GooseChargeProvenanceText {
         return fmt.replace('-', '−')
     }
 
-    fun formatShortDate(iso: String): String? = runCatching {
-        shortDates.dayMonth(LocalDate.parse(iso))
-    }.getOrNull()
+    /** `Thu 3 Dec`, or null when [iso] is not a date. */
+    fun formatShortDate(iso: String): String? =
+        runCatching { LocalDate.parse(iso) }.getOrNull()?.let { GooseFormatter.shortDate(it, today = logicalDayNow()) }
 }

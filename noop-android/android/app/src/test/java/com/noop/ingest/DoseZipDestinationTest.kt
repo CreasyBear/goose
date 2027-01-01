@@ -1,23 +1,21 @@
 package com.noop.ingest
 
 import android.app.Application
-import android.net.Uri
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.JournalQuantity
-import com.noop.biohack.SqliteBiohackStore
+import com.noop.biohack.FakeCoreBiohackSeam
 import com.noop.data.WhoopDao
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.IOException
-import java.io.OutputStream
 import java.lang.reflect.Proxy
 import java.time.ZoneOffset
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -26,7 +24,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -34,7 +31,7 @@ import org.robolectric.annotation.Config
 class DoseZipDestinationTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test fun pickerDestinationContainsTheLegacyArchiveAndOnlyTheRequestedExtraMember() = runBlocking {
+    @Test fun theFileIsTheLegacyArchiveAndOnlyTheRequestedExtraMember() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val workout = WorkoutRow("my-whoop", 60, 120, "Walk", source = "manual")
         val dao = Proxy.newProxyInstance(WhoopDao::class.java.classLoader, arrayOf(WhoopDao::class.java)) { _, method, args ->
@@ -53,9 +50,7 @@ class DoseZipDestinationTest {
             "noop_metric_series.json" to "[]",
         )
         val plain = File(temp.root, "plain.zip")
-        val plainUri = Uri.parse("content://export-test/plain")
-        shadowOf(context.contentResolver).registerOutputStreamSupplier(plainUri) { plain.outputStream() }
-        WhoopCsvExporter.exportZip(context, plainUri, repo, "my-whoop")
+        plain.writeBytes(WhoopCsvExporter.exportZip(repo, "my-whoop").zip)
         val legacy = ByteArrayOutputStream()
         ZipFile(plain).use { actual ->
             ZipOutputStream(legacy).use { expected ->
@@ -69,7 +64,7 @@ class DoseZipDestinationTest {
         }
         assertArrayEquals(legacy.toByteArray(), plain.readBytes())
 
-        val store = SqliteBiohackStore(context, "dose-export.sqlite")
+        val store = FakeCoreBiohackSeam.openStore(context, "dose-export.sqlite")
         val snapshot = try {
             store.logDose(DoseEvent("D", "tea", "Tea", 30.0, 60, 5.0, utcOffsetSeconds = 0))
             store.logDose(DoseEvent("E", "journal_blend", "My blend", 0.0, 120, 0.0,
@@ -77,9 +72,7 @@ class DoseZipDestinationTest {
             DoseCsvSnapshot.from(store.doseExportPayloads(), ZoneOffset.UTC)
         } finally { store.close() }
         val withDoses = File(temp.root, "with-doses.zip")
-        val dosesUri = Uri.parse("content://export-test/with-doses")
-        shadowOf(context.contentResolver).registerOutputStreamSupplier(dosesUri) { withDoses.outputStream() }
-        WhoopCsvExporter.exportZip(context, dosesUri, repo, "my-whoop", snapshot.confirmedCsv(snapshot.digest))
+        withDoses.writeBytes(WhoopCsvExporter.exportZip(repo, "my-whoop", snapshot.confirmedCsv(snapshot.digest)).zip)
         ZipFile(withDoses).use { zip ->
             assertEquals(existing.keys.toList() + "doses.csv", zip.entries().asSequence().map { it.name }.toList())
             for ((name, text) in existing) assertArrayEquals(text.toByteArray(), zip.getInputStream(zip.getEntry(name)).readBytes())
@@ -88,20 +81,10 @@ class DoseZipDestinationTest {
                 "1969-12-31T19:02:00-05:00,My blend,2.50,scoops,,Logged,E,",
             ), zip.getInputStream(zip.getEntry("doses.csv")).bufferedReader().readLines().drop(1))
         }
+    }
 
-        val destination = Uri.parse("content://export-test/interrupted")
-        for (operation in listOf("write", "flush", "close")) {
-            shadowOf(context.contentResolver).registerOutputStreamSupplier(destination) {
-                object : OutputStream() {
-                    override fun write(byte: Int) { if (operation == "write") throw IOException(operation) }
-                    override fun flush() { if (operation == "flush") throw IOException(operation) }
-                    override fun close() { if (operation == "close") throw IOException(operation) }
-                }
-            }
-            val attempt = runCatching {
-                WhoopCsvExporter.exportZip(context, destination, repo, "my-whoop", snapshot.confirmedCsv(snapshot.digest))
-            }
-            assertEquals(operation, attempt.exceptionOrNull()?.message)
-        }
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
     }
 }

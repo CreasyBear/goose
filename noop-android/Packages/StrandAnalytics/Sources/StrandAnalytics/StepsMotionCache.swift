@@ -30,7 +30,7 @@ import Foundation
 /// neither — it describes gravity rows AS THEY WERE ON ONE DEVICE. Shipping it to another device would be
 /// the one way to serve a fold whose key no longer witnesses anything, which is the failure every other
 /// guard here exists to prevent. A restored device simply re-folds once.
-public enum StepsMotionCache {
+enum StepsMotionCache {
     /// The per-day reuse key. Reuse a cached motion volume iff this string is unchanged.
     ///
     /// - `owner`: the resolved owning device the fold was measured against. A day whose owner flips between
@@ -40,7 +40,7 @@ public enum StepsMotionCache {
     ///   moves one of the two. Deliberately NOT the wider `dayStreamFingerprint`: that also counts HR, R-R,
     ///   respiration, SpO2, steps, skin temp and sleep state, so an ordinary HR offload would invalidate a
     ///   motion volume that cannot have changed by it.
-    public static func cacheKey(owner: String, gravityCount: Int, gravityMaxTs: Int) -> String {
+    static func cacheKey(owner: String, gravityCount: Int, gravityMaxTs: Int) -> String {
         "\(owner)|\(gravityCount)|\(gravityMaxTs)"
     }
 
@@ -49,7 +49,7 @@ public enum StepsMotionCache {
     /// `reused` and `folded` sum to the days scanned, so the ratio is readable without a second line. A pass
     /// reporting `folded=60` every time means the key is moving when it should not, which is the failure
     /// this cache can have and the reason the number is reported at all rather than assumed.
-    public static func logLine(reused: Int, folded: Int, size: Int) -> String {
+    static func logLine(reused: Int, folded: Int, size: Int) -> String {
         "analyzeRecent stepsMotion reused=\(reused)/\(reused + folded) size=\(size)"
     }
 
@@ -61,7 +61,7 @@ public enum StepsMotionCache {
     /// build, and `cacheKey` witnesses the INPUTS only — a day whose gravity has not moved keys identically
     /// across an app update, so without this the old volume would be served until that day's stream happened
     /// to change. A bump discards every entry and costs one full re-fold, once, which is the cheap side.
-    public static let foldVersion = 1
+    static let foldVersion = 1
 
     /// Render the cache for storage. Days are emitted in sorted order so an unchanged cache renders to an
     /// identical payload and the write is a no-op rather than churn.
@@ -69,7 +69,7 @@ public enum StepsMotionCache {
     /// One line per day, `day\tkey\tmotion`, under a header naming `foldVersion`. Tab-separated because the
     /// key itself contains `|`; the motion is written by raw bit pattern so it round-trips exactly and
     /// locale-free, the same reason `cacheKey` encodes the skin anchor that way.
-    public static func serialize(_ entries: [String: (key: String, motion: Double)]) -> String {
+    static func serialize(_ entries: [String: (key: String, motion: Double)]) -> String {
         var out = header
         for day in entries.keys.sorted() {
             guard let e = entries[day] else { continue }
@@ -82,7 +82,7 @@ public enum StepsMotionCache {
     /// older `foldVersion` included), a malformed line, or an implausible entry count. Every rejection costs
     /// one re-fold, so this discards rather than salvages: a half-trusted cache is the one failure mode that
     /// could feed a stale volume into the calibration fit.
-    public static func deserialize(_ raw: String) -> [String: (key: String, motion: Double)] {
+    static func deserialize(_ raw: String) -> [String: (key: String, motion: Double)] {
         var lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
         guard lines.first == Substring(header) else { return [:] }
         lines.removeFirst()

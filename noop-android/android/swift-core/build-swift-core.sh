@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the shared Swift core for Android (Android plan D-5): libNoopCore.so from Packages/NoopCoreJNI with
+# Builds libgoose_core.so for Android from the SwiftPM NoopCore product in Packages with
 # every shared library it needs at runtime, into the jniLibs directory given as the only argument
 # (<out>/arm64-v8a/*.so). Gradle's buildSwiftCore task runs it.
 #
@@ -38,10 +38,11 @@ if [ ! -f "$SQLITE/libsqlite3.so" ]; then
   unzip -p "$SQLITE/sqlite.zip" sqlite-amalgamation-3530400/sqlite3.h > "$SQLITE/sqlite3.h"
   echo "$SQLITE_C_SHA256  $SQLITE/sqlite3.c" | shasum -a 256 -c - >/dev/null
   "$LLVM/aarch64-linux-android28-clang" -shared -fPIC -O2 -DSQLITE_ENABLE_SNAPSHOT=1 \
+    -ffile-prefix-map="$SQLITE=." -fdebug-prefix-map="$SQLITE=." \
     -Wl,-z,max-page-size=16384 -o "$SQLITE/libsqlite3.so" "$SQLITE/sqlite3.c"
 fi
 
-PKG="$ROOT/Packages/NoopCoreJNI"
+PKG="$ROOT/Packages"
 SCRATCH="$BUILD/swiftpm"
 "$SWIFT" package --disable-automatic-resolution --skip-update resolve --package-path "$PKG" --scratch-path "$SCRATCH" >/dev/null
 python3 "$HERE/patch_dependencies.py" "$SCRATCH"
@@ -57,9 +58,34 @@ PKGCONFIG="$BUILD/pkgconfig"
 mkdir -p "$PKGCONFIG"
 printf 'Name: zlib\nDescription: zlib from the NDK sysroot\nVersion: 1.3\nLibs: -lz\nCflags:\n' > "$PKGCONFIG/zlib.pc"
 export PKG_CONFIG_PATH="$PKGCONFIG"
+# Strip host workspace/home paths from C/BoringSSL __FILE__, Swift #filePath, and debug maps so release .so files
+# never embed local home or workspace paths.
+PREFIX_MAP_FLAGS=(
+  -Xswiftc -enable-upcoming-feature -Xswiftc ConciseMagicFile
+  -Xcc "-ffile-prefix-map=$SCRATCH=."
+  -Xcc "-fdebug-prefix-map=$SCRATCH=."
+  -Xswiftc -file-prefix-map -Xswiftc "$SCRATCH=."
+  -Xswiftc -debug-prefix-map -Xswiftc "$SCRATCH=."
+  -Xcc "-ffile-prefix-map=$ROOT=."
+  -Xcc "-fdebug-prefix-map=$ROOT=."
+  -Xswiftc -file-prefix-map -Xswiftc "$ROOT=."
+  -Xswiftc -debug-prefix-map -Xswiftc "$ROOT=."
+)
+if [ -n "${HOME:-}" ] && [ "$HOME" != "$ROOT" ] && [ "$HOME" != "$SCRATCH" ]; then
+  PREFIX_MAP_FLAGS+=(
+    -Xcc "-ffile-prefix-map=$HOME=."
+    -Xcc "-fdebug-prefix-map=$HOME=."
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME=."
+    -Xswiftc -debug-prefix-map -Xswiftc "$HOME=."
+  )
+fi
 FLAGS=(--package-path "$PKG" --scratch-path "$SCRATCH" -c release --swift-sdk "$SDK_ID" --triple "$TRIPLE"
        --pkg-config-path "$PKGCONFIG"
-       -Xcc "-I$SQLITE" -Xlinker "-L$SQLITE" -Xlinker -z -Xlinker max-page-size=16384 "${EXTRA[@]}")
+       -Xcc "-I$SQLITE" -Xlinker "-L$SQLITE" -Xlinker -z -Xlinker max-page-size=16384
+       "${PREFIX_MAP_FLAGS[@]}" "${EXTRA[@]}")
+# NOOP_BENCH=1 marks a bench build (Packages/Package.swift): only then is the goose.benchSnapshot latency op
+# compiled in, for the androidTest bench. Production builds leave it unset.
+if [ "${NOOP_BENCH:-}" = 1 ]; then echo "build-swift-core: NOOP_BENCH=1, bench build (goose.benchSnapshot compiled in)" >&2; fi
 "$SWIFT" build "${FLAGS[@]}" --product NoopCore
 BIN="$("$SWIFT" build "${FLAGS[@]}" --show-bin-path)"
 
@@ -88,4 +114,5 @@ while [ ${#queue[@]} -gt 0 ]; do
   "$LLVM/llvm-strip" --strip-unneeded "$DEST/$lib"
   while read -r needed; do queue+=("$needed"); done < <("$LLVM/llvm-readelf" -d "$src" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')
 done
+mv "$DEST/libNoopCore.so" "$DEST/libgoose_core.so"
 echo "build-swift-core: $(ls "$DEST" | wc -l | tr -d ' ') libraries, $(du -sh "$DEST" | cut -f1), in $DEST"

@@ -4,16 +4,38 @@ import android.content.Context
 import android.os.Build
 import com.noop.stability.CrashLoopGuard
 import java.io.File
+import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/** What the phone has of the last crash. */
+sealed interface CrashLog {
+    data object None : CrashLog
+
+    /** Goose did crash, and what was written about it cannot be read. That is not the same as no crash. */
+    data object Unreadable : CrashLog
+
+    /** With what the error said, so it is for this phone's own screen. What leaves the phone is [CrashCapture.forSharing]. */
+    data class Text(val text: String) : CrashLog
+}
 
 /**
  * Captures the last uncaught exception to a file so a crash that only reproduces on a user's own
  * device — a deterministic crash on a specific data shape, like the Insights tab (#224/#267) — lands
  * in the shareable strap log instead of being lost to a logcat no one can reach without adb. The
  * handler records the trace, then chains to the previous handler so the process still dies normally
- * (we never swallow the crash). [LogExport] appends [lastCrash] to the strap log header.
+ * (we never swallow the crash).
+ *
+ * The one owner of the crash log: it writes it, reads it ([read]), says when it was ([lastCrashMs]), takes it away ([clear]) and
+ * says what of it may leave the phone ([forSharing]). Nothing else opens the file.
+ *
+ * The file has two parts, both written as Goose stops. The first is made from the error itself: its kind, its lines of code and those
+ * of what caused it. Only that leaves the phone. The second is the trace as Java prints it, with what each error said, and nothing
+ * tries to tell those words from the rest again.
  */
 object CrashCapture {
     private const val FILE = "last_crash.txt"
@@ -21,6 +43,22 @@ object CrashCapture {
     private const val ACKNOWLEDGED = "acknowledged_fingerprint"
     private const val KEY_CRASH_TIMESTAMPS = "crash_timestamps_ms"
     private const val KEY_SAFE_MODE = "safe_mode"
+    /** The first line of a file with two parts: this, when it was in milliseconds, and how long the first part is. */
+    private const val TWO_PARTS = "goose-crash-2"
+
+    private fun file(context: Context) = File(context.applicationContext.filesDir, FILE)
+
+    /** The end of a crash's name until it stands in [file]. One that was cut short keeps it, until the next crash or [clear]. */
+    private const val UNFINISHED = ".new"
+    private fun unfinished(context: Context): List<File> =
+        context.applicationContext.filesDir.listFiles { file -> file.name.startsWith(FILE) && file.name.endsWith(UNFINISHED) }
+            .orEmpty().toList()
+
+    /** Counts the crashes of this process, as they begin. A clock can go back. */
+    private val begun = AtomicInteger()
+    /** The one that [file] has, when it is of this process. Held while one takes the place of another. */
+    private var published = 0
+    private val publishing = Any()
 
     fun install(context: Context, onBeforeCrash: () -> Unit = {}) {
         val appContext = context.applicationContext
@@ -29,29 +67,90 @@ object CrashCapture {
             // Flush buffered strap logs synchronously before process death so the final lines survive.
             runCatching { onBeforeCrash() }
             // The handler itself must never throw, or we replace one crash with another.
-            runCatching {
-                val sw = StringWriter()
-                throwable.printStackTrace(PrintWriter(sw))
-                val text = buildString {
-                    append(crashHeader(
-                        whenText = java.util.Date().toString(),
-                        threadName = thread.name,
-                        appVersion = BuildConfig.VERSION_NAME,
-                        versionCode = BuildConfig.VERSION_CODE,
-                        packageName = appContext.packageName,
-                        androidRelease = Build.VERSION.RELEASE,
-                        sdk = Build.VERSION.SDK_INT,
-                        manufacturer = Build.MANUFACTURER,
-                        model = Build.MODEL,
-                    ))
-                    appendLine(sw.toString())
-                }
-                File(appContext.filesDir, FILE).writeText(text)
-            }
+            val now = System.currentTimeMillis()
+            runCatching { begin(appContext, throwable, thread.name, now).publish() }
             // Record crash timestamp & arm Safe Mode loop-breaker synchronously before process death.
-            runCatching { recordCrashAt(appContext, System.currentTimeMillis()) }
+            runCatching { recordCrashAt(appContext, now) }
             previous?.uncaughtException(thread, throwable)
         }
+    }
+
+    /**
+     * A crash that is written whole, in a file of its own. Two threads can crash at once, and neither may cut short what the other has
+     * written. [publish] puts it in place of the crash before, in one step. While that does not work the one before stays, with its time.
+     */
+    internal class Written(private val number: Int, private val from: File, private val to: File) {
+        /** The newest one stays: one that began before the one that is there already goes. */
+        fun publish() {
+            synchronized(publishing) {
+                if (number > published && from.renameTo(to)) {
+                    published = number
+                } else {
+                    from.delete()
+                }
+            }
+        }
+    }
+
+    internal fun begin(context: Context, error: Throwable, threadName: String, atMs: Long): Written {
+        val number = begun.incrementAndGet()
+        fun about(thread: String?) = crashHeader(
+            whenText = java.util.Date(atMs).toString(),
+            threadName = thread,
+            appVersion = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            packageName = context.packageName,
+            androidRelease = Build.VERSION.RELEASE,
+            sdk = Build.VERSION.SDK_INT,
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+        )
+        val leaves = about(thread = null) + "What each error said is left out, because it can hold personal details.\n" +
+            withoutWords(error)
+        // An error can fail to print itself. What is known about it without that still counts.
+        val printed = runCatching {
+            StringWriter().also { error.printStackTrace(PrintWriter(it, true)) }.toString()
+        }.getOrElse { withoutWords(error) }
+        val own = File(context.applicationContext.filesDir, "$FILE.$number$UNFINISHED")
+        try {
+            own.writeText("$TWO_PARTS $atMs ${leaves.length}\n$leaves${about(threadName)}$printed")
+        } catch (e: IOException) {
+            own.delete()
+            throw e
+        }
+        return Written(number, from = own, to = file(context))
+    }
+
+    /**
+     * [error] and all that caused it, the way Java prints them, without one word that an error said. Each part comes from the error's
+     * own fields, so nothing has to be told from its text: the class, and the frames, which name code.
+     */
+    internal fun withoutWords(error: Throwable): String = buildString {
+        val seen: MutableSet<Throwable> = Collections.newSetFromMap(IdentityHashMap())
+        fun add(one: Throwable, label: String, indent: String, around: List<StackTraceElement>) {
+            append(indent).append(label).append(one.javaClass.name).append('\n')
+            // Two errors can name each other as the cause.
+            if (!seen.add(one)) return
+            val frames = one.stackTrace.asList()
+            val same = frames.asReversed().zip(around.asReversed()).takeWhile { (own, its) -> own == its }.size
+            for (frame in frames.dropLast(same)) append(indent).append("\tat ").append(frame.toString()).append('\n')
+            if (same > 0) append(indent).append("\t... ").append(same).append(" more\n")
+            for (other in one.suppressedExceptions) add(other, "Suppressed: ", "$indent\t", frames)
+            one.cause?.let { add(it, "Caused by: ", indent, frames) }
+        }
+        add(error, label = "", indent = "", around = emptyList())
+    }
+
+    /** What [file] has. An older build wrote one text with no line that says so, and then only [text] is known. */
+    private class Parts(val text: String, val leaves: String? = null, val atMs: Long? = null)
+
+    private fun parts(raw: String): Parts {
+        val first = raw.substringBefore('\n').split(' ')
+        val rest = raw.substringAfter('\n', missingDelimiterValue = "")
+        val atMs = first.getOrNull(1)?.toLongOrNull()
+        val length = first.getOrNull(2)?.toIntOrNull()
+        if (first.first() != TWO_PARTS || atMs == null || length == null || length !in 0..rest.length) return Parts(raw)
+        return Parts(text = rest.drop(length), leaves = rest.take(length), atMs = atMs)
     }
 
     /** True when repeated crashes within 60 s triggered Goose Safe Mode. Total (never throws). */
@@ -96,12 +195,33 @@ object CrashCapture {
         return safeNow
     }
 
-    /** The captured crash text, or null if there hasn't been one. Surfaced by [LogExport]. */
-    fun lastCrash(context: Context): String? {
-        val f = File(context.applicationContext.filesDir, FILE)
-        if (!f.exists()) return null
-        return runCatching { f.readText() }.getOrNull()?.ifBlank { null }
+    /** The last crash as Java printed it. Blocking: off the main thread, except before the app has started. */
+    fun read(context: Context): CrashLog {
+        val file = file(context)
+        if (!file.exists()) return CrashLog.None
+        val text = runCatching { parts(file.readText()).text }.getOrNull()
+        return if (text.isNullOrBlank()) CrashLog.Unreadable else CrashLog.Text(text)
     }
+
+    /** The text alone, or null when there is none to show, for whatever reason. For this phone's own screen, as [CrashLog.Text]. */
+    fun lastCrash(context: Context): String? = (read(context) as? CrashLog.Text)?.text
+
+    /** When the last crash was, in milliseconds. Null when there is none. An older build kept no time, so its file says it. */
+    fun lastCrashMs(context: Context): Long? {
+        val file = file(context)
+        if (!file.exists()) return null
+        return runCatching { parts(file.readText()).atMs }.getOrNull() ?: file.lastModified().takeIf { it > 0 }
+    }
+
+    /** Takes the last crash away, with its time. False when a file is still there. Safe mode stays as it is. */
+    fun clear(context: Context): Boolean = (unfinished(context) + file(context)).map { it.delete() || !it.exists() }.all { it }
+
+    /**
+     * The last crash as it may leave the phone: which build and phone, the kinds of error, and the lines of code. What an error said
+     * is not in it, because it can hold anything: a name, a file, a reading. Everything that shares, copies or packs a crash takes it
+     * from here. Null when there is no crash, and when an older build wrote it: that text has the words in it.
+     */
+    fun forSharing(context: Context): String? = runCatching { parts(file(context).readText()).leaves }.getOrNull()
 
     /**
      * A crash not yet dismissed by the user, shown before launch touches the database or BLE stack.
@@ -123,7 +243,7 @@ object CrashCapture {
         val lastUpdate = runCatching {
             app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
         }.getOrDefault(0L)
-        if (isPreUpgradeCrash(File(app.filesDir, FILE).lastModified(), lastUpdate)) return@runCatching null
+        if (isPreUpgradeCrash(file(app).lastModified(), lastUpdate)) return@runCatching null
         val acknowledged = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(ACKNOWLEDGED, null)
         crash.takeIf { isPending(fingerprint(it), acknowledged) }
@@ -167,7 +287,7 @@ object CrashCapture {
 
     internal fun crashHeader(
         whenText: String,
-        threadName: String,
+        threadName: String?,
         appVersion: String,
         versionCode: Int,
         packageName: String,
@@ -180,6 +300,7 @@ object CrashCapture {
         appendLine("app:    $appVersion ($versionCode) · $packageName")
         appendLine("os:     Android $androidRelease (API $sdk)")
         appendLine("device: $manufacturer $model")
-        appendLine("thread: $threadName")
+        // Its name can hold an address.
+        if (threadName != null) appendLine("thread: $threadName")
     }
 }

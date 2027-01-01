@@ -284,6 +284,8 @@ public enum PuffinPacketType {
     public static let puffinCommandResponse: Int = 38
     /// Puffin metadata — behaves like METADATA (type 49).
     public static let puffinMetadata: Int = 56
+    /// WHOOP 5/MG fw 50.44 live pedometer steps.
+    public static let liveSteps: Int = 41
 }
 
 /// Canonical type name for a packet type byte, aliasing the Whoop 5.0 "puffin" types onto the

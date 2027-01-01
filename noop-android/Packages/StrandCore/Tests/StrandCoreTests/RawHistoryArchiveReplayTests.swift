@@ -39,11 +39,11 @@ final class RawHistoryArchiveReplayTests: XCTestCase {
         func cursor(_ name: String) async throws -> Int? { nil }
     }
 
-    private func bytes(_ s: String) -> [UInt8] {
-        var out = [UInt8](); out.reserveCapacity(s.count / 2); var i = s.startIndex
-        while i < s.endIndex { let j = s.index(i, offsetBy: 2)
-            out.append(UInt8(s[i..<j], radix: 16)!); i = j }
-        return out
+    /// This build reads the layout, so its own `archive` would file these records for their time alone, where `replay`
+    /// does not look. They stand in the file as the build that could not read them left them.
+    private func writeAsAnOlderBuild(_ records: [String], to archive: RawHistoryArchive) throws {
+        let lines = records.map { #"{"capturedAtMs":1790000000000,"trim":70476,"family":"whoop4","frameHex":"\#($0)"}"# + "\n" }
+        try Data(lines.joined().utf8).write(to: archive.fileURL)
     }
 
     func testReplayDecodesArchivedV25IntoGravityRows() async throws {
@@ -54,22 +54,38 @@ final class RawHistoryArchiveReplayTests: XCTestCase {
 
         let archive = RawHistoryArchive(directory: dir)
         // Real WHOOP 4.0 v25 records (84 B each, 1 Hz) — undecodable on pre-v25 builds.
-        let frames = [
+        let records = [
             "aa50000c2f190013390000140d2b6a4075010068a2010032fdbcfd98fdd3fdccfd47ffb00366064f073e06c103d3016cffa2fc87fa2ffae5fdbe03140675060c0510012dff1bfec0018f3c500500010068dc8f44",
             "aa50000c2f190014390000150d2b6a487001003ab301008dfd6afdaffda9fdaffd68fddbfb0dfc09fd77fe89fe62febffec9fe91ff0bff81ff5fff3e00d600790078ff3dff4bff801d553c5005010000d7c016b3",
             "aa50000c2f190015390000160d2b6a586b01006d8f0100a3ff94ffc4ffbcffbeff22004a009400cb0048005d006b004400d700130115013301f20088001d0031ffd9fe5eff75ff0048933c50050001008bdf2c2c",
-        ].map(bytes)
+        ]
 
-        // Archive durably, then confirm read-back + replay recover gravity.
-        if case .failed = archive.archive(frames, trim: 70476, family: .whoop4) {
-            return XCTFail("archive write should not fail")
-        }
+        try writeAsAnOlderBuild(records, to: archive)
         XCTAssertEqual(archive.readAll().count, 3, "every archived line should read back")
 
         let store = CaptureStore()
         let rows = try await archive.replay(into: store, deviceId: "test")
         XCTAssertEqual(rows, 3, "all three v25 records should retro-decode to a gravity sample")
         XCTAssertEqual(store.insertedGravity, 3, "decoded gravity should be forwarded to the store")
+    }
+
+    /// The strap said that its clock was two days behind when this record came. A sync moves the record by that, and so
+    /// does an update that can read it only later.
+    func testARecordIsReadAgainByTheClockThatStandsBesideIt() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("noop-replay-clock-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = RawHistoryArchive(directory: dir)
+        let says = 1_781_206_292, days = 2 * 86_400, wall = says + 100 + days
+        let hex = "aa50000c2f190013390000140d2b6a4075010068a2010032fdbcfd98fdd3fdccfd47ffb00366064f073e06c103d3016cffa2fc87fa2ffae5fdbe03140675060c0510012dff1bfec0018f3c500500010068dc8f44"
+        try Data(#"{"capturedAtMs":\#(wall)000,"trim":1,"clockDevice":\#(says + 100),"clockWall":\#(wall),"family":"whoop4","frameHex":"\#(hex)"}\#n"#.utf8)
+            .write(to: archive.fileURL)
+        let store = try await WhoopStore.inMemory()
+        let rows = try await archive.replay(into: store, deviceId: "test")
+        XCTAssertEqual(rows, 1)
+        let stored = try await store.gravitySamples(deviceId: "test", from: 0, to: Int.max, limit: 5)
+        XCTAssertEqual(stored.map(\.ts), [says + days])
     }
 
     func testReplayOnEmptyArchiveIsNoOp() async throws {
@@ -90,10 +106,8 @@ final class RawHistoryArchiveReplayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let archive = RawHistoryArchive(directory: dir)
-        let frame = bytes("aa50000c2f190013390000140d2b6a4075010068a2010032fdbcfd98fdd3fdccfd47ffb00366064f073e06c103d3016cffa2fc87fa2ffae5fdbe03140675060c0510012dff1bfec0018f3c500500010068dc8f44")
-        if case .failed = archive.archive([frame], trim: 70476, family: .whoop4) {
-            return XCTFail("archive write should not fail")
-        }
+        try writeAsAnOlderBuild(["aa50000c2f190013390000140d2b6a4075010068a2010032fdbcfd98fdd3fdccfd47ffb00366064f073e06c103d3016cffa2fc87fa2ffae5fdbe03140675060c0510012dff1bfec0018f3c500500010068dc8f44"],
+                                to: archive)
 
         do {
             _ = try await archive.replay(into: ThrowingStore(), deviceId: "test")

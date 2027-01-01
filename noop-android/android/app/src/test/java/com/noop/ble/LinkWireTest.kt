@@ -15,8 +15,13 @@ import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.noop.prefs.NoopPrefs
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
+import com.noop.ui.AppViewModel
+import com.noop.ui.ViewModelStoreRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -42,6 +47,8 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class LinkWireTest {
+    @get:org.junit.Rule val historyAckOffered = HistoryAckOffered()
+    @get:org.junit.Rule val viewModels = ViewModelStoreRule()
 
     private val ADDR = "AA:BB:CC:DD:EE:FF"
 
@@ -80,10 +87,11 @@ class LinkWireTest {
             RuntimeEnvironment.getApplication(),
             gattOpsFactory = { g ->
                 SyntheticStrapGattOps(strap, g, field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback,
-                    listOf(cmd, hr, resp).associateBy { it.uuid }).also { ops = it; lastOps = it }
+                    listOf(cmd, hr, resp).associateBy { it.uuid }).also { ops = it }
             },
             bleLooper = Looper.getMainLooper(),
         )
+        client.historyCore = HistoryCoreStandIn()
         val priv = { name: String, types: Array<Class<*>>, args: Array<Any?> ->
             BleTestAccess.invokeMethod(client, name, types, *args)
         }
@@ -92,6 +100,8 @@ class LinkWireTest {
         priv("startScan", arrayOf(WhoopModel::class.java, Boolean::class.java), arrayOf(WhoopModel.WHOOP5_MG, false))
         assertEquals("startScan reports scanning itself", "scanning", client.state.value.linkState)
         priv("connectToDevice", arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java), arrayOf(device, false, true))
+        // The writes of this link. A client of an earlier run connects again by itself, and must not take their place.
+        lastOps = ops
         val gatt = field(client, "gatt") as BluetoothGatt
         shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
         val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
@@ -135,12 +145,12 @@ class LinkWireTest {
         set(client, "connectedFamily", DeviceFamily.WHOOP5)
         set(client, "cmdCharacteristic", cmd)
         set(client, "sessionStarted", true)
-        client.linkEvent(LinkInput.DirectConnect(false))
-        client.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
         var elapsed = 0L
         var wall = 1_750_000_000_000L
-        client.diagnosticElapsedClock = { elapsed }
-        client.diagnosticWallClock = { wall }
+        client.assembly.diagnostics.diagnosticElapsedClock = { elapsed }
+        client.assembly.diagnostics.diagnosticWallClock = { wall }
         assertNull(client.msSinceClientHello)
         invoke(client, "writeClientHello", arrayOf(BluetoothGatt::class.java, BluetoothGattCharacteristic::class.java), gatt, cmd)
         assertEquals(0L, client.msSinceClientHello)
@@ -174,7 +184,7 @@ class LinkWireTest {
         )
         val ledger = com.noop.ble.ledger.InMemoryLinkLedger()
         client.diagnosticLinkLedger = ledger
-        client.firmwareCapabilityStore = com.noop.ble.ledger.InMemoryFirmwareCapabilityStore(ledger)
+        client.assembly.diagnostics.firmwareCapabilityStore = com.noop.ble.ledger.InMemoryFirmwareCapabilityStore(ledger)
         val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
         val connect = {
             BleTestAccess.invokeMethod(client, "connectToDevice", arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java), device, false, true)
@@ -290,11 +300,11 @@ class LinkWireTest {
     fun `bond refused, heart rate flows but the link ends connected-unbonded and never bonded-encrypted`() {
         val client = run(bondRefused = true, osBonded = false) {
             assertEquals(5, field(it, "inboundFrames"))
-            assertTrue(it.state.value.heartRate != null)
+            assertTrue(it.keptHeart() != null)
             assertFalse("HR flowing must not mark bonded", it.state.value.bonded)
             // The refused-hello link behaves as before: established, so sync, keep-alive, alarm and display run.
             assertTrue(it.state.value.linkEstablished)
-            assertTrue(WhoopBleClient.historyLinkUp(it.state.value))
+            assertTrue(historyLinkUp(it.state.value))
             assertFalse("refused link is not fully paired", it.state.value.encryptedBond)
             // requestSync runs on this link (it reads linkEstablished, not bonded): the offload begins.
             set(it, "connectHandshakeDone", true)
@@ -386,12 +396,11 @@ class LinkWireTest {
     @Test
     fun `refused-hello link keeps history follow-ups and the link-up edge`() {
         val refused = LiveState(connected = true, bonded = false, hrLinked = true)
-        assertTrue(WhoopBleClient.historyLinkUp(refused))
+        assertTrue(historyLinkUp(refused))
         assertTrue(com.noop.ui.strapLinkRisingEdge(refused, false))
         assertFalse(com.noop.ui.strapLinkRisingEdge(refused, true))
-        assertFalse("no pairing edge without a bond", com.noop.ui.strapPairingRisingEdge(refused, false))
-        assertFalse(WhoopBleClient.historyLinkUp(refused.copy(connected = false)))
-        assertFalse(WhoopBleClient.historyLinkUp(LiveState(connected = true)))
+        assertFalse(historyLinkUp(refused.copy(connected = false)))
+        assertFalse(historyLinkUp(LiveState(connected = true)))
     }
 
     // ---- Real consumers on a refused-hello link (connected, bonded=false, hrLinked=true) ----
@@ -422,63 +431,73 @@ class LinkWireTest {
     }
 
     @Test
-    fun `P - the collector step saves the strap on link-up but arms the alarm only once bonded`() {
+    fun `P - the collector step saves the strap on link-up, once`() {
         refusedLink { c ->
             set(c, "familyEstablished", true)   // service discovery, which the synthetic harness skips
-            var reconciles = 0
             val saved = mutableListOf<Pair<String, WhoopModel>>()
             var seen = com.noop.ui.StrapLinkSeen()
             val step = { st: LiveState ->
                 seen = com.noop.ui.onStrapLinkState(
                     st, seen, c.establishedModel, c.lastDeviceAddress,
-                    reconcileStrapAlarm = { reconciles++ },
                     saveLastDevice = { a, m -> saved += a to m },
                 )
             }
             step(c.state.value)
-            assertEquals("unpaired link: no alarm reconcile", 0, reconciles)
             assertEquals("last device saved on establishment", 1, saved.size)
             assertEquals(c.lastDeviceAddress, saved[0].first)
             step(c.state.value)
-            assertEquals(0, reconciles)
-            assertEquals(1, saved.size)
-            // Pairing achieved after HR was already flowing: the alarm reconcile runs on that edge, once.
             step(c.state.value.copy(bonded = true, encryptedBond = true))
-            assertEquals(1, reconciles)
-            step(c.state.value.copy(bonded = true, encryptedBond = true))
-            assertEquals(1, reconciles)
             assertEquals("no second save", 1, saved.size)
         }
     }
 
-    private fun alarmFrames() = lastOps!!.writes.count {
-        it.size > 10 && (it[10].toInt() and 0xFF).let { op ->
-            op == CommandNumber.SET_ALARM_TIME.rawValue || op == CommandNumber.DISABLE_ALARM.rawValue
+    /** Every alarm command that was written: 66 set, 67 read, 68 ring now, 69 clear. */
+    private fun alarmFrames() = lastOps!!.writes.count { it.size > 10 && (it[10].toInt() and 0xFF) in 66..69 }
+
+    /** The core answers a tap with a clear, whatever the link is. So only the phone's own check of the pairing holds it back. */
+    private fun theCoreSaysClear(c: WhoopBleClient) = c.assembly.commands.strapAlarm.run {
+        inOrder = kotlinx.coroutines.Dispatchers.Unconfined
+        askCore = { told ->
+            org.json.JSONObject("""{"alarm":{},"state":"working","step":"${if (told.getString("say") == "tap") "clearAlarm" else "wait"}"}""")
         }
     }
 
-    private fun alarmWritesAfterLinkUp(osBonded: Boolean): Int {
-        var frames = -1
-        run(bondRefused = false, osBonded = osBonded) {
-            set(it, "familyEstablished", true)
-            // The collector's reconcile step, as AppViewModel runs it with an alarm configured (a disarm is
-            // the alarm write that 5/MG sends without the Protocol-probes opt-in).
-            com.noop.ui.onStrapLinkState(it.state.value, com.noop.ui.StrapLinkSeen(), it.establishedModel, it.lastDeviceAddress,
-                reconcileStrapAlarm = { com.noop.ui.applyStrapAlarm(it, null) }, saveLastDevice = { _, _ -> })
-            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
-            frames = alarmFrames()
+    /** Two seconds are more than the clear takes. */
+    private fun tapAlarmOff(c: WhoopBleClient) {
+        c.strapAlarmTapped(StrapWake.OWN)
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
+    }
+
+    private fun clears() = lastOps!!.writes.count { it.size > 10 && (it[10].toInt() and 0xFF) == CommandNumber.DISABLE_ALARM.rawValue }
+
+    /** A fresh install, both alarm features off, and the real pairing of a 5/MG: whatever alarm it holds stays its own. */
+    @Test
+    fun `pairing writes no alarm command`() {
+        com.noop.prefs.NoopPrefs.of(RuntimeEnvironment.getApplication()).edit().clear().commit()
+        run(bondRefused = false, osBonded = true) {
+            assertTrue(it.state.value.bonded)
+            it.assembly.sendWaitingWishes()   // the end of the handshake, which needs the other channels in this harness
+            ShadowLooper.idleMainLooper(6, TimeUnit.SECONDS)
+            assertEquals(0, alarmFrames())
         }
-        return frames
     }
 
     @Test
-    fun `unpaired hello link - a configured alarm writes no alarm frame`() {
-        assertEquals(0, alarmWritesAfterLinkUp(osBonded = false))
+    fun `a clear that the core asks for reaches a paired link, once`() {
+        run(bondRefused = false, osBonded = true) {
+            theCoreSaysClear(it)
+            tapAlarmOff(it)
+            assertEquals(1, clears())
+        }
     }
 
     @Test
-    fun `paired link - the alarm reconcile writes its frame (positive control)`() {
-        assertTrue(alarmWritesAfterLinkUp(osBonded = true) > 0)
+    fun `a clear that the core asks for does not go to a link that is not paired`() {
+        run(bondRefused = false, osBonded = false) {
+            theCoreSaysClear(it)
+            tapAlarmOff(it)
+            assertEquals(0, alarmFrames())
+        }
     }
 
     /** Delivers a strap EVENT frame carrying BLE_BONDED through the client's real handleFrame. */
@@ -489,13 +508,12 @@ class LinkWireTest {
         BleTestAccess.invokeMethod(c, "handleFrame", arrayOf(ByteArray::class.java, com.noop.protocol.ParsedFrame::class.java, Boolean::class.java), ByteArray(16), parsed, replayed)
     }
 
-    /** After the event: the collector's alarm step, a keep-alive tick and the bonded-only reconcile. */
+    /** After the event: a tap on the alarm's switch and a keep-alive tick. */
     private fun assertNoPairingWrites(c: WhoopBleClient, alarmBefore: Int, toggleBefore: Int) {
         assertFalse(c.state.value.bonded)
         assertFalse(c.state.value.encryptedBond)
-        var seen = com.noop.ui.StrapLinkSeen()
-        seen = com.noop.ui.onStrapLinkState(c.state.value, seen, c.establishedModel, c.lastDeviceAddress,
-            reconcileStrapAlarm = { com.noop.ui.applyStrapAlarm(c, null) }, saveLastDevice = { _, _ -> })
+        theCoreSaysClear(c)   // so only the missing pairing holds it back
+        c.strapAlarmTapped(StrapWake.OWN)
         invokeKeepAlive(c)
         ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
         assertEquals(alarmBefore, alarmFrames())
@@ -550,8 +568,8 @@ class LinkWireTest {
         shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
         @Suppress("UNCHECKED_CAST")
         val state = field(c, "_state") as kotlinx.coroutines.flow.MutableStateFlow<LiveState>
-        c.linkEvent(LinkInput.DirectConnect(false))
-        c.linkEvent(LinkInput.GattConnected)
+        c.assembly.linkEvent(LinkInput.DirectConnect(false))
+        c.assembly.linkEvent(LinkInput.GattConnected)
         state.value = state.value.copy(connected = true)
         set(c, "unbondedProbeAwaitingReply", true)
         set(c, "unbondedProbeEvidence", UnbondedProbeEvidence.ANSWERS_COMMANDS)
@@ -562,7 +580,8 @@ class LinkWireTest {
         deliverBondedEvent(c, replayed = true)
         assertFalse(c.state.value.bonded)
         assertFalse(c.state.value.encryptedBond)
-        com.noop.ui.applyStrapAlarm(c, null)
+        theCoreSaysClear(c)
+        c.strapAlarmTapped(StrapWake.OWN)
         drain(c)
         assertEquals("no alarm frame", 0, writes.size)
         // Control: the OS reports the bond and the event is live: promoted.
@@ -570,39 +589,6 @@ class LinkWireTest {
         deliverBondedEvent(c, replayed = false)
         assertTrue(c.state.value.bonded)
         assertTrue(c.state.value.encryptedBond)
-    }
-
-    // reconcileStrapAlarm (daily tick, every setter, the pairing edge) ends in applyStrapAlarm.
-    @Test
-    fun `alarm reconcile entry writes nothing on an unpaired link, disarm or arm`() {
-        run(bondRefused = false, osBonded = false) {
-            com.noop.ui.applyStrapAlarm(it, null)
-            com.noop.ui.applyStrapAlarm(it, 1_800_000_000L)
-            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
-            assertEquals(0, alarmFrames())
-        }
-    }
-
-    @Test
-    fun `alarm reconcile entry writes on a paired link (positive control)`() {
-        run(bondRefused = false, osBonded = true) {
-            com.noop.ui.applyStrapAlarm(it, null)
-            ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
-            assertTrue(alarmFrames() > 0)
-        }
-    }
-
-    @Test
-    fun `AppViewModel reaches the strap alarm only through applyStrapAlarm`() {
-        val userDir = java.io.File(System.getProperty("user.dir") ?: ".")
-        val rel = "src/main/java/com/noop/ui/AppViewModel.kt"
-        val src = listOf(java.io.File(userDir, rel), java.io.File(userDir, "app/$rel"), java.io.File(userDir, "android/app/$rel"))
-            .first { it.isFile }.readText()
-        val reconcile = src.substring(src.indexOf("private fun reconcileStrapAlarm()"))
-            .let { it.substring(0, it.indexOf("\n    }\n")) }
-        assertTrue(reconcile.contains("applyStrapAlarm(ble, "))
-        val outside = src.replace(Regex("(?s)internal fun applyStrapAlarm.*?\n}\n"), "")
-        assertFalse("no other path may write the alarm", outside.contains("ble.armStrapAlarm(") || outside.contains("ble.disableStrapAlarm("))
     }
 
     private fun lapsedReArmWrites(osBonded: Boolean): Int {
@@ -634,19 +620,119 @@ class LinkWireTest {
 
     @Test
     fun `P - AppViewModel's state collector calls the link-up step rather than gating on bonded`() {
-        val userDir = java.io.File(System.getProperty("user.dir") ?: ".")
-        val rel = "src/main/java/com/noop/ui/AppViewModel.kt"
-        val src = listOf(java.io.File(userDir, rel), java.io.File(userDir, "app/$rel"), java.io.File(userDir, "android/app/$rel"))
-            .firstOrNull { it.isFile }?.readText()
-        org.junit.Assert.assertNotNull("AppViewModel.kt not found from user.dir=$userDir", src)
-        val start = src!!.indexOf("ble.state.collect { state ->")
-        assertTrue("collector not found", start > 0)
-        val body = src.substring(start, src.indexOf("viewModelScope.launch", start))
-        assertTrue("the collector must assign lastSeen from onStrapLinkState on its own statement",
-            Regex("(?m)^\\s*lastSeen = onStrapLinkState\\($").containsMatchIn(body))
-        assertTrue("the collector must pass reconcileStrapAlarm", body.contains("reconcileStrapAlarm = { reconcileStrapAlarm() }"))
-        assertTrue("the collector must save the last device", body.contains("NoopPrefs.setLastDevice("))
-        assertFalse("the collector must not read bonded", body.contains(".bonded"))
+        val host = RuntimeEnvironment.getApplication()
+        val app = viewModels.newApplication(host)
+        NoopPrefs.of(app).edit().clear().commit()
+        assertNull(NoopPrefs.lastDevice(app))
+
+        val vm = ViewModelProvider(
+            viewModels.newStore(),
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = AppViewModel(app) as T
+            },
+        )[AppViewModel::class.java]
+        val client = vm.ble
+        client.historyCore = HistoryCoreStandIn()
+        val callback = field(client, "gattCallback") as BluetoothGattCallback
+
+        fun connectUnbondedWhoop5(address: String): Pair<BluetoothGatt, BluetoothGattCharacteristic> {
+            val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(address)
+            shadowOf(device).setBondState(BluetoothDevice.BOND_NONE)
+            val strap = SyntheticStrap(bondRefused = true)
+            val cmd = BluetoothGattCharacteristic(SyntheticStrap.WHOOP5_CMD_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE, 0)
+            val hr = BluetoothGattCharacteristic(SyntheticStrap.HR_MEASUREMENT_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0).apply {
+                addDescriptor(BluetoothGattDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0))
+            }
+            val resp = BluetoothGattCharacteristic(SyntheticStrap.WHOOP5_RESPONSE_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
+            invoke(
+                client,
+                "connectToDevice",
+                arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java),
+                device,
+                false,
+                true,
+            )
+            val gatt = field(client, "gatt") as BluetoothGatt
+            val ops = SyntheticStrapGattOps(strap, gatt, callback, listOf(cmd, hr, resp).associateBy { it.uuid })
+            set(client, "gattOps", ops)
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            set(client, "cmdCharacteristic", cmd)
+            set(client, "connectedFamily", DeviceFamily.WHOOP5)
+            set(client, "familyEstablished", true)
+            set(client, "sessionStarted", true)
+            client.onBondStateChanged(BluetoothDevice.BOND_NONE, BluetoothDevice.BOND_BONDING, address)
+            invoke(client, "writeClientHello", arrayOf(BluetoothGatt::class.java, BluetoothGattCharacteristic::class.java), gatt, cmd)
+            @Suppress("UNCHECKED_CAST")
+            (field(client, "cccdQueue") as java.util.Queue<BluetoothGattCharacteristic>).add(hr)
+            invoke(client, "drainCccdQueue", arrayOf(BluetoothGatt::class.java), gatt)
+            ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS)
+            return gatt to hr
+        }
+
+        // 1. Connection without a bond: refused-hello 5/MG link establishes via HR and AppViewModel's live collector records lastDevice.
+        val (gattA, hrA) = connectUnbondedWhoop5(ADDR)
+        assertTrue(client.state.value.connected)
+        assertFalse("Unbonded refused-hello link must keep bonded=false", client.state.value.bonded)
+        assertFalse(client.state.value.encryptedBond)
+        assertTrue(client.state.value.hrLinked)
+        assertTrue(client.state.value.linkEstablished)
+        assertEquals(ADDR to WhoopModel.WHOOP5_MG, NoopPrefs.lastDevice(app))
+
+        // 2. Repeat emissions on the same established link: clear pref while link stays up and deliver more packets -> no duplicate save.
+        NoopPrefs.clearLastDevice(app)
+        assertNull(NoopPrefs.lastDevice(app))
+        callback.onCharacteristicChanged(gattA, hrA, byteArrayOf(0x00, 0x4A))
+        callback.onCharacteristicChanged(gattA, hrA, byteArrayOf(0x00, 0x4C))
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        assertTrue(client.state.value.linkEstablished)
+        assertFalse(client.state.value.bonded)
+        assertNull("Repeated emissions on an already-established link must not re-save lastDevice", NoopPrefs.lastDevice(app))
+
+        // 3. Disconnect and reconnect without a bond: rising edge fires again and updates lastDevice to the reconnected strap.
+        callback.onConnectionStateChange(gattA, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        ShadowLooper.idleMainLooper()
+        assertFalse(client.state.value.connected)
+        assertFalse(client.state.value.linkEstablished)
+
+        val reconnectedAddr = "BB:CC:DD:EE:FF:01"
+        val (gattB, _) = connectUnbondedWhoop5(reconnectedAddr)
+        assertTrue(client.state.value.connected)
+        assertFalse("Reconnected link remains unbonded", client.state.value.bonded)
+        assertTrue(client.state.value.linkEstablished)
+        assertEquals(reconnectedAddr to WhoopModel.WHOOP5_MG, NoopPrefs.lastDevice(app))
+
+        callback.onConnectionStateChange(gattB, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        ShadowLooper.idleMainLooper()
+
+        // 4. Negative control: a bare GATT connect with no bond and no HR/probe never establishes and does not overwrite lastDevice.
+        val unestablishedAddr = "CC:DD:EE:FF:00:22"
+        val devC = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(unestablishedAddr)
+        shadowOf(devC).setBondState(BluetoothDevice.BOND_NONE)
+        invoke(
+            client,
+            "connectToDevice",
+            arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java),
+            devC,
+            false,
+            true,
+        )
+        val gattC = field(client, "gatt") as BluetoothGatt
+        set(client, "gattOps", CapturingOps(mutableListOf()))
+        callback.onConnectionStateChange(gattC, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        set(client, "connectedFamily", DeviceFamily.WHOOP4)
+        set(client, "familyEstablished", true)
+        ShadowLooper.idleMainLooper()
+        assertTrue(client.state.value.connected)
+        assertFalse(client.state.value.linkEstablished)
+        assertEquals(
+            "Unestablished GATT link must leave prior remembered strap intact",
+            reconnectedAddr to WhoopModel.WHOOP5_MG,
+            NoopPrefs.lastDevice(app),
+        )
+        callback.onConnectionStateChange(gattC, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        client.disconnect()
+        ShadowLooper.idleMainLooper()
     }
 
     @Test
@@ -709,7 +795,7 @@ class LinkWireTest {
     @Test
     fun `pull-to-sync and manual sync are eligible on a refused-hello link once history is ready`() {
         val refused = LiveState(connected = true, bonded = false, hrLinked = true, historyReady = true)
-        assertTrue(WhoopBleClient.canRequestSync(refused.connected, refused.linkEstablished, false))
+        assertTrue(canRequestSync(refused.connected, refused.linkEstablished, false))
     }
 
     private class CapturingOps(val writes: MutableList<ByteArray>) : GattOps {
@@ -748,8 +834,8 @@ class LinkWireTest {
         set(c, "connectedFamily", DeviceFamily.WHOOP4)
         @Suppress("UNCHECKED_CAST")
         val state = field(c, "_state") as kotlinx.coroutines.flow.MutableStateFlow<LiveState>
-        c.linkEvent(LinkInput.DirectConnect(false))
-        c.linkEvent(LinkInput.GattConnected)
+        c.assembly.linkEvent(LinkInput.DirectConnect(false))
+        c.assembly.linkEvent(LinkInput.GattConnected)
         state.value = state.value.copy(connected = true)
         set(c, "unbondedProbeAwaitingReply", true)
         set(c, "unbondedProbeEvidence", UnbondedProbeEvidence.ANSWERS_COMMANDS)
@@ -785,13 +871,13 @@ class LinkWireTest {
         val observed = mutableListOf<LinkTransitionResult>()
         val client = run(bondRefused = false, osBonded = true) { c ->
             c.linkTransitionObserver = { observed += it }
-            assertTrue(c.currentLinkState().isStreaming)
-            assertTrue(c.currentLinkState().osBonded)
-            assertTrue(c.currentLinkState().encryptedOk)
+            assertTrue(c.assembly.currentLinkState().isStreaming)
+            assertTrue(c.assembly.currentLinkState().osBonded)
+            assertTrue(c.assembly.currentLinkState().encryptedOk)
 
             // Illegal transition while streaming is refused, leaves currentLinkState unchanged, and notifies observer.
-            c.linkEvent(LinkInput.ScanStarted)
-            assertTrue(c.currentLinkState().isStreaming)
+            c.assembly.linkEvent(LinkInput.ScanStarted)
+            assertTrue(c.assembly.currentLinkState().isStreaming)
             assertEquals("scan-needs-down", observed.last().refused)
 
             // Stall during keep-alive quiet window transitions Streaming -> Degraded and records a gap on activeLinkSession.
@@ -800,19 +886,19 @@ class LinkWireTest {
             set(c, "lastDataAtMs", android.os.SystemClock.elapsedRealtime() - 90_000L)
             val gapsBefore = c.activeLinkLedgerSnapshot()?.gapCount ?: 0
             invokeKeepAlive(c)
-            assertTrue(c.currentLinkState().isDegraded)
+            assertTrue(c.assembly.currentLinkState().isDegraded)
             assertEquals("degraded", c.state.value.linkState)
             val gapsAfter = c.activeLinkLedgerSnapshot()?.gapCount ?: 0
             assertTrue("DataStalled must record a gap on the active diagnostic session", gapsAfter > gapsBefore)
 
             // Subsequent data resumes Degraded -> Streaming.
-            c.linkEvent(LinkInput.DataFlowing)
-            assertTrue(c.currentLinkState().isStreaming)
+            c.assembly.linkEvent(LinkInput.DataFlowing)
+            assertTrue(c.assembly.currentLinkState().isStreaming)
             assertEquals("streaming", c.state.value.linkState)
         }
-        assertEquals("down(status=0)", client.currentLinkState().stateLabel)
-        assertFalse(client.currentLinkState().osBonded)
-        assertFalse(client.currentLinkState().encryptedOk)
+        assertEquals("down(status=0)", client.assembly.currentLinkState().stateLabel)
+        assertFalse(client.assembly.currentLinkState().osBonded)
+        assertFalse(client.assembly.currentLinkState().encryptedOk)
         assertTrue(observed.any { it.event == "data-stalled" && it.to == "degraded" && it.refused == null })
     }
 
@@ -824,14 +910,14 @@ class LinkWireTest {
         val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(ADDR)
         set(client, "lastDevice", device)
 
-        client.linkEvent(LinkInput.ScanStarted)
-        client.linkEvent(LinkInput.ConnectRequested)
-        client.linkEvent(LinkInput.GattConnected)
-        client.linkEvent(LinkInput.BondRequested)
-        assertTrue(client.currentLinkState().isBonding)
+        client.assembly.linkEvent(LinkInput.ScanStarted)
+        client.assembly.linkEvent(LinkInput.ConnectRequested)
+        client.assembly.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.BondRequested)
+        assertTrue(client.assembly.currentLinkState().isBonding)
 
         client.onBondStateChanged(BluetoothDevice.BOND_BONDING, BluetoothDevice.BOND_NONE, ADDR)
-        assertEquals("down(bond-refused)", client.currentLinkState().stateLabel)
+        assertEquals("down(bond-refused)", client.assembly.currentLinkState().stateLabel)
         assertEquals("down(bond-refused)", client.state.value.linkState)
         assertEquals("bond-refused", observed.last().event)
         assertNull(observed.last().refused)
@@ -840,19 +926,19 @@ class LinkWireTest {
     @Test
     fun `SM-01 and SM-02 onBluetoothRadioOff transitions link to Down(bluetooth-off) and disarms WriteArmingGate`() {
         val client = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
-        client.linkEvent(LinkInput.ScanStarted)
+        client.assembly.linkEvent(LinkInput.ScanStarted)
         BleTestAccess.setField(
             client, "writeArmingGate", WriteArmingGate.arm(WriteArmTarget.ADVERTISING_NAME_5MG, System.currentTimeMillis(), token = 7L),
         )
-        assertTrue(client.currentLinkState().isScanning)
-        assertTrue(client.currentWriteArmingGate() is WriteArmingGate.Armed)
+        assertTrue(client.assembly.currentLinkState().isScanning)
+        assertTrue(client.assembly.currentWriteArmingGate() is WriteArmingGate.Armed)
 
         client.onBluetoothRadioOff()
         ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
 
-        assertEquals("down(bluetooth-off)", client.currentLinkState().stateLabel)
+        assertEquals("down(bluetooth-off)", client.assembly.currentLinkState().stateLabel)
         assertEquals("down(bluetooth-off)", client.state.value.linkState)
-        assertEquals(WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+        assertEquals(WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
     }
 
     @Test
@@ -865,24 +951,24 @@ class LinkWireTest {
             val client = run(bondRefused = false, osBonded = true) { c ->
                 // Start feature-flag probe -> active probe is FeatureFlags.
                 c.probeFeatureFlags()
-                assertTrue(c.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
+                assertTrue(c.assembly.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
 
                 // Starting DeviceConfig or R22Disable while FeatureFlags is active must be strictly refused.
                 c.probeDeviceConfigValues()
-                assertTrue("DeviceConfig must not preempt FeatureFlags", c.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
+                assertTrue("DeviceConfig must not preempt FeatureFlags", c.assembly.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
                 c.disableWhoop5DeepData()
-                assertTrue("R22Disable must not preempt FeatureFlags", c.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
+                assertTrue("R22Disable must not preempt FeatureFlags", c.assembly.currentActiveProbe() is ActiveBleProbe.FeatureFlags)
 
                 // Arm write gate before disconnect and confirm disconnect unconditionally disarms both.
                 BleTestAccess.setField(
                     c, "writeArmingGate", WriteArmingGate.arm(WriteArmTarget.ADVERTISING_NAME_5MG, System.currentTimeMillis(), token = 99L),
                 )
-                assertTrue(c.currentWriteArmingGate() is WriteArmingGate.Armed)
+                assertTrue(c.assembly.currentWriteArmingGate() is WriteArmingGate.Armed)
             }
 
             // After disconnect callback completed inside run(), both probe and write gate must be cleared.
-            assertTrue("disconnect must return active probe to Idle", client.currentActiveProbe() is ActiveBleProbe.Idle)
-            assertEquals("disconnect must disarm WriteArmingGate", WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+            assertTrue("disconnect must return active probe to Idle", client.assembly.currentActiveProbe() is ActiveBleProbe.Idle)
+            assertEquals("disconnect must disarm WriteArmingGate", WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
         } finally {
             tc.deactivate(com.noop.testcentre.TestDomain.CONNECTION)
         }

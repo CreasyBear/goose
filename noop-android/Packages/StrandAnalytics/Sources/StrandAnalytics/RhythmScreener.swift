@@ -35,35 +35,35 @@ import WhoopProtocol
 // NON-CLINICAL: every label is descriptive and benign. There are no disease names,
 // no diagnostic claims, and no call-to-action anywhere in this file.
 
-public enum RhythmScreener {
+enum RhythmScreener {
 
     // MARK: - Thresholds (named, tunable in one place; tuned only on synthetic fixtures)
 
     /// Minimum clean range-filtered intervals required to read a window at all.
     /// Set well above HRV's 20 — a regularity read needs a denser, steadier window.
-    public static let windowMinBeats: Int = 60
+    static let windowMinBeats: Int = 60
 
     /// Resting heart-rate band (bpm). Outside this, the window is treated as
     /// unreadable (likely activity the motion gate missed, or artifact) rather than
     /// described — a regularity read is only meaningful at rest.
-    public static let restingHrMinBpm: Double = 40
-    public static let restingHrMaxBpm: Double = 110
+    static let restingHrMinBpm: Double = 40
+    static let restingHrMaxBpm: Double = 110
 
     /// SD1:SD2 ratio at/above which the cloud is rounding out (less comet-like).
     /// A tight sinus comet sits well below this; a diffuse cloud approaches 1.
-    public static let tauRatio: Double = 0.55
+    static let tauRatio: Double = 0.55
 
     /// Normalised-RMSSD (RMSSD / meanNN) at/above which beat-to-beat variation is high.
-    public static let tauNRmssd: Double = 0.12
+    static let tauNRmssd: Double = 0.12
 
     /// Normalised turning-point rate at/above which beat-to-beat direction flips are
     /// frequent (close to or above the random-series expectation).
-    public static let tauTP: Double = 0.90
+    static let tauTP: Double = 0.90
 
     /// Ectopic-beat fraction at/above which isolated extra/skipped beats are notable
     /// enough to read as "occasional", provided the rhythm is otherwise smooth (low
     /// turning-point rate). Kept conservative.
-    public static let tauEctopicLow: Double = 0.04
+    static let tauEctopicLow: Double = 0.04
 
     // MARK: - Night-persistence thresholds (descriptive aggregation only — §3.3)
     //
@@ -75,39 +75,39 @@ public enum RhythmScreener {
 
     /// Minimum varied windows in a night before the night is *described* as having had
     /// recurring variation (vs a one-off blip). Tuned high to avoid over-reading noise.
-    public static let nightMinVariedWindows: Int = 3
+    static let nightMinVariedWindows: Int = 3
     /// Minimum span (seconds) over which varied windows must be spread for the night to
     /// read as "recurring" rather than a single clustered moment.
-    public static let nightMinSpanSeconds: Int = 30 * 60
+    static let nightMinSpanSeconds: Int = 30 * 60
 
     // MARK: - Confidence (mirrors ScoreConfidence's calibrating/building/solid pattern)
 
     /// Clean-beat count at/above which a single window's read is "solid".
-    public static let solidBeats: Int = 200
+    static let solidBeats: Int = 200
 
     // MARK: - Types
 
     /// One resting window, already assembled by the caller (app layer). Pure inputs —
     /// no I/O. `rrMs` is the raw successive R-R series (ms); `ts` is the matching
     /// wall-clock seconds (used only for night-span aggregation, optional).
-    public struct WindowInput: Equatable, Sendable {
+    struct WindowInput: Equatable, Sendable {
         /// Raw successive R-R intervals (ms), in time order, BEFORE cleaning.
-        public let rrMs: [Double]
+        let rrMs: [Double]
         /// Wall-clock seconds for each interval (same length as `rrMs`), or empty if
         /// the caller doesn't track timestamps. Used only for span/aggregation.
-        public let ts: [Int]
+        let ts: [Int]
         /// Optional PPG-derived inter-beat intervals (ms) for the same window — an
         /// independent timing channel. When present, the same stats are computed on it
         /// and cross-source agreement is reported. nil on the R-R-only path.
-        public let ppgIBIms: [Double]?
+        let ppgIBIms: [Double]?
         /// True when the per-window accelerometer variance was below the "still"
         /// threshold (the caller applies the GravitySample motion gate). A regularity
         /// read is only attempted on a firmly-still window.
-        public let motionStill: Bool
+        let motionStill: Bool
         /// Mean heart rate (bpm) over the window, used for the resting-band gate.
-        public let meanHR: Double
+        let meanHR: Double
 
-        public init(rrMs: [Double], ts: [Int] = [], ppgIBIms: [Double]? = nil,
+        init(rrMs: [Double], ts: [Int] = [], ppgIBIms: [Double]? = nil,
                     motionStill: Bool, meanHR: Double) {
             self.rrMs = rrMs
             self.ts = ts
@@ -118,7 +118,7 @@ public enum RhythmScreener {
 
         /// Convenience: assemble from decoded `RRInterval` rows. Computes meanHR from the
         /// cleaned series so the caller need not. `motionStill` still comes from the caller.
-        public init(rr: [RRInterval], ppgIBIms: [Double]? = nil, motionStill: Bool) {
+        init(rr: [RRInterval], ppgIBIms: [Double]? = nil, motionStill: Bool) {
             let raw = rr.map { Double($0.rrMs) }
             let clean = HRVAnalyzer.rangeFilter(raw)
             let meanNN = clean.isEmpty ? 0 : clean.reduce(0, +) / Double(clean.count)
@@ -129,40 +129,40 @@ public enum RhythmScreener {
     }
 
     /// A single (NN[i], NN[i+1]) pair on the Poincaré plot (ms, ms).
-    public struct PoincarePoint: Equatable, Sendable, Codable {
-        public let x: Double
-        public let y: Double
-        public init(x: Double, y: Double) { self.x = x; self.y = y }
+    struct PoincarePoint: Equatable, Sendable, Codable {
+        let x: Double
+        let y: Double
+        init(x: Double, y: Double) { self.x = x; self.y = y }
     }
 
     /// Descriptive statistics + neutral label for one window. All optional stats are
     /// nil when the window was unreadable. Nothing here is a clinical metric.
-    public struct WindowResult: Equatable, Sendable, Codable {
+    struct WindowResult: Equatable, Sendable, Codable {
         /// Neutral, visualization-scoped category (see RhythmRegularity).
-        public let label: RhythmRegularity
+        let label: RhythmRegularity
         /// Poincaré short-axis SD (ms), = RMSSD/√2. nil if unreadable.
-        public let sd1: Double?
+        let sd1: Double?
         /// Poincaré long-axis SD (ms). nil if unreadable.
-        public let sd2: Double?
+        let sd2: Double?
         /// SD1 / SD2 (cloud roundness; → 1 as the cloud rounds out). nil if unreadable.
-        public let sd1sd2: Double?
+        let sd1sd2: Double?
         /// Normalised RMSSD (RMSSD / meanNN). nil if unreadable.
-        public let normRmssd: Double?
+        let normRmssd: Double?
         /// Normalised turning-point rate (sign-change rate / (2/3)). nil if unreadable.
-        public let turningPointRate: Double?
+        let turningPointRate: Double?
         /// Fraction of beats the Malik ectopic filter would drop. nil if unreadable.
-        public let ectopicFraction: Double?
+        let ectopicFraction: Double?
         /// Clean (range-filtered) beat count actually analysed.
-        public let nBeats: Int
+        let nBeats: Int
         /// Read certainty (calibrating/building/solid), mirrors ScoreConfidence.
-        public let confidence: RhythmConfidence
+        let confidence: RhythmConfidence
         /// True only when an independent PPG IBI channel was present AND its label agreed
         /// with the R-R label. false when no PPG channel, or when the two disagreed.
-        public let agreedAcrossSources: Bool
+        let agreedAcrossSources: Bool
         /// The Poincaré point cloud for the plot (empty when unreadable).
-        public let poincare: [PoincarePoint]
+        let poincare: [PoincarePoint]
 
-        public init(label: RhythmRegularity, sd1: Double?, sd2: Double?, sd1sd2: Double?,
+        init(label: RhythmRegularity, sd1: Double?, sd2: Double?, sd1sd2: Double?,
                     normRmssd: Double?, turningPointRate: Double?, ectopicFraction: Double?,
                     nBeats: Int, confidence: RhythmConfidence, agreedAcrossSources: Bool,
                     poincare: [PoincarePoint]) {
@@ -191,22 +191,22 @@ public enum RhythmScreener {
 
     /// A descriptive roll-up of a night's readable windows for the VISUALIZATION's night
     /// view. Counts only — NO verdict, NO notification trigger, NO call-to-action.
-    public struct NightRhythmSummary: Equatable, Sendable, Codable {
+    struct NightRhythmSummary: Equatable, Sendable, Codable {
         /// Windows that were readable (passed the gates).
-        public let readableWindows: Int
+        let readableWindows: Int
         /// Of those, how many looked steady.
-        public let steadyWindows: Int
+        let steadyWindows: Int
         /// Of those, how many showed occasional extra/skipped beats.
-        public let occasionalWindows: Int
+        let occasionalWindows: Int
         /// Of those, how many varied a lot.
-        public let variedWindows: Int
+        let variedWindows: Int
         /// Whether varied windows recurred across a sustained span (descriptive only:
         /// "this happened in a few separate windows tonight", not a flag).
-        public let variationRecurred: Bool
+        let variationRecurred: Bool
         /// The most prominent neutral label for the night, for a one-line summary.
-        public let overall: RhythmRegularity
+        let overall: RhythmRegularity
 
-        public init(readableWindows: Int, steadyWindows: Int, occasionalWindows: Int,
+        init(readableWindows: Int, steadyWindows: Int, occasionalWindows: Int,
                     variedWindows: Int, variationRecurred: Bool, overall: RhythmRegularity) {
             self.readableWindows = readableWindows
             self.steadyWindows = steadyWindows
@@ -221,7 +221,7 @@ public enum RhythmScreener {
 
     /// Screen one resting window: apply the gates, then compute the descriptive stats and
     /// a neutral regularity label. Pure — takes plain inputs, returns a plain result.
-    public static func screenWindow(_ input: WindowInput) -> WindowResult {
+    static func screenWindow(_ input: WindowInput) -> WindowResult {
         // Gate 1: motion. A regularity read is only attempted on a firmly-still window;
         // movement masquerades as irregularity and is the single biggest false signal.
         guard input.motionStill else {
@@ -294,7 +294,7 @@ public enum RhythmScreener {
 
     /// Aggregate a night's window results into a descriptive summary for the night view.
     /// Counting only — produces no verdict and triggers nothing.
-    public static func summarizeNight(_ windows: [WindowResult]) -> NightRhythmSummary {
+    static func summarizeNight(_ windows: [WindowResult]) -> NightRhythmSummary {
         let readable = windows.filter { $0.label != .unreadable }
         let steady = readable.filter { $0.label == .steady }.count
         let occasional = readable.filter { $0.label == .occasionalEctopy }.count
@@ -336,7 +336,7 @@ public enum RhythmScreener {
     /// when timestamps are absent or length-mismatched: a live spot capture carries none and is
     /// perfectly time-accurate, not "banked". This is the device-class (#1108) signal, and it is
     /// independent of the motion gate — so it is still measurable on a night the motion gate refused.
-    public static func nightBeatsAreBanked(rrMs: [Double], tsSec: [Int]) -> Bool {
+    static func nightBeatsAreBanked(rrMs: [Double], tsSec: [Int]) -> Bool {
         guard tsSec.count == rrMs.count, !tsSec.isEmpty else { return false }
         let accurate = HRVAnalyzer.beatAccurateFraction(tsSec: tsSec, rrMs: rrMs)
         return !HRVAnalyzer.beatValuesAreTrustworthy(beatAccurateFraction: accurate)
@@ -358,7 +358,7 @@ public enum RhythmScreener {
     ///                            copy (its beats arrive batched) over the plain no-stillness one.
     /// `hadMotionSignal` = any stillness/gravity sample existed for the night; `beatsAreBanked` = the result
     /// of `nightBeatsAreBanked` over the night's stored R-R.
-    public static func classifyEmptyState(windows: [WindowResult],
+    static func classifyEmptyState(windows: [WindowResult],
                                           hadMotionSignal: Bool,
                                           beatsAreBanked: Bool) -> RhythmEmptyState {
         if windows.contains(where: { $0.label != .unreadable }) { return .none }
@@ -496,7 +496,7 @@ public enum RhythmScreener {
 ///   .occasionalEctopy → "some occasional extra or skipped beats"
 ///   .varied           → "varied more than usual"
 ///   .unreadable       → "couldn't read clearly"
-public enum RhythmRegularity: String, Codable, Sendable, Equatable {
+enum RhythmRegularity: String, Codable, Sendable, Equatable {
     case steady
     case occasionalEctopy
     case varied
@@ -505,7 +505,7 @@ public enum RhythmRegularity: String, Codable, Sendable, Equatable {
 
 /// Read certainty for a regularity result — mirrors `ScoreConfidence`'s tiers so a thin
 /// window reads truthfully instead of faking a confident shape.
-public enum RhythmConfidence: String, Codable, Sendable, Equatable {
+enum RhythmConfidence: String, Codable, Sendable, Equatable {
     case calibrating
     case building
     case solid
@@ -515,7 +515,7 @@ public enum RhythmConfidence: String, Codable, Sendable, Equatable {
 /// reading "try again tomorrow" (#1360). A structural capture limit (`.deviceBanksBeats` /
 /// `.deviceNoMotion`) is PERMANENT for that device and must not be phrased as a one-off bad night;
 /// `.gatheringData` is the only state that means "try again". Produced by `RhythmScreener.classifyEmptyState`.
-public enum RhythmEmptyState: String, Codable, Sendable, Equatable {
+enum RhythmEmptyState: String, Codable, Sendable, Equatable {
     /// At least one window was readable — the caller shows the plot, not an empty state.
     case none
     /// Not enough evidence yet, or a genuine restless night. The only "try again" state.

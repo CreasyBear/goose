@@ -132,7 +132,7 @@ final class FrameIntegrityTests: XCTestCase {
         XCTAssertEqual(reasons, [.noStartOfFrame, .belowMinimumLength, .lengthMismatch,
                                  .headerChecksumMismatch, .payloadCRCMismatch, .none])
         XCTAssertEqual(Set(reasons).count, reasons.count, "the reasons must not collapse into each other")
-        XCTAssertEqual(FrameRejectReason.allCases.count, 6)
+        XCTAssertEqual(FrameRejectReason.allCases.count, 7)
     }
 
     func testValidFrameCarriesNoReason() {
@@ -287,38 +287,12 @@ final class FrameIntegrityTests: XCTestCase {
         XCTAssertEqual(fragmentParsed.rejectReason, .belowMinimumLength)
     }
 
-    func testAcknowledgementBlockOfTheRealHistoryEndFrameIsUnchanged() {
-        // The 8-byte block the trim acknowledgement mirrors back to the strap is NOT a decoded
-        // field: it is an opaque echo, and by construction it reaches into the CRC32 trailer. The
-        // field bound must never be applied to it — a clipped block either makes the strap refuse
-        // the acknowledgement (the offload stops) or makes it trim on altered bytes.
+    func testShortHistoryEndDecodesItsCursorButNotASecondWord() {
         let frame = Self.hex(Self.w4HistoryEnd25)
-        XCTAssertEqual(frame.count, 25)
-        let check = verifyFrame(frame)
-        XCTAssertTrue(check.ok)
-        XCTAssertEqual(check.length, 21, "the CRC32 trailer starts at 21 …")
-        // … and the block runs 17..25, four bytes of it inside that trailer. Derive the block from
-        // the frame rather than from a second literal: comparing one spelling of the fixture with
-        // another cannot fail, and this assertion exists to fail when a later tidy-up narrows the
-        // block. The literal pin stays as the byte-level record of what the strap is echoed.
-        let ackStart = 25 - 8
-        let block = Array(frame.suffix(8))
-        XCTAssertEqual(block, Array(frame[ackStart..<25]))
-        XCTAssertEqual(block, Self.hex("39300000c3401bdb"))
-        // The exception has to BE an exception: the block must straddle the D7 bound, or this test
-        // would be pinning an ordinary payload read and would go on passing after a clip.
-        let bound = check.length!
-        XCTAssertLessThan(ackStart, bound, "the block starts inside the payload …")
-        XCTAssertGreaterThan(25, bound, "… and ends inside the CRC32 trailer")
-        // What a clipped block would look like, spelled out so the difference is not a matter of
-        // reading: applying the field bound would hand the strap four bytes instead of eight.
-        XCTAssertNotEqual(block, Array(frame[ackStart..<min(25, bound)]))
-        XCTAssertEqual(Array(frame[ackStart..<min(25, bound)]).count, 4)
-        // The extraction itself lives in `Strand/Collect/Backfiller.swift` (`endData(from:family:)`,
-        // start 17), which belongs to package 2 — its caller-side proof is owed there, not here.
-        // The trim cursor is the block's first u32 and lies in the payload, so it still decodes.
-        XCTAssertEqual(parseFrame(frame).parsed["trim_cursor"], .int(0x3039))
-        XCTAssertEqual(parseFrame(frame).parsed["meta_type"], .string("HISTORY_END(2)"))
+        XCTAssertTrue(verifyFrame(frame).ok)
+        let parsed = parseFrame(frame)
+        XCTAssertEqual(parsed.parsed["trim_cursor"], .int(0x3039))
+        XCTAssertEqual(parsed.parsed["meta_type"], .string("HISTORY_END(2)"))
     }
 
     // MARK: - Zusammensetzer gibt keinen unterlangen Rahmen aus

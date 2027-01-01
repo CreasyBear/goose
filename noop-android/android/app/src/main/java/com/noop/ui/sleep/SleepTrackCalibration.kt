@@ -1,14 +1,15 @@
 package com.noop.ui.sleep
 
+import com.noop.domain.ValueState
+import com.noop.domain.YAxisDomain
+
 import com.noop.analytics.SleepEpochKind
-import com.noop.core.CoreRead
-import com.noop.core.CoreSleepEpochs
+import com.noop.data.CoreReadHeartPoint
+import com.noop.data.CoreSleepEpochsNight
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.GooseTelemetryMath
-import com.noop.ui.goose.ValueState
-import com.noop.ui.goose.YAxisDomain
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -28,10 +29,10 @@ internal object SleepTrackCalibration {
     }
 
     fun maskedFallbackHrSegments(
-        fallbackHrPoints: List<CoreRead.HeartPoint>,
+        fallbackHrPoints: List<CoreReadHeartPoint>,
         overlaySpans: List<GooseSleepProvenanceText.OverlaySpan>,
         maxGapSec: Long = GooseTelemetryMath.OFF_WRIST_GAP_SEC,
-    ): List<List<CoreRead.HeartPoint>> {
+    ): List<List<CoreReadHeartPoint>> {
         val maskedSpans = overlaySpans.filter { it.kind == SleepEpochKind.UNSCORED || it.kind.isExcluded }
         val filtered = fallbackHrPoints
             .filter { pt -> pt.bpm.isFinite() && !isInsideMaskedOverlaySpan(pt.ts, maskedSpans) }
@@ -39,7 +40,7 @@ internal object SleepTrackCalibration {
         if (filtered.isEmpty()) return emptyList()
         if (maskedSpans.isEmpty()) return GooseTelemetryMath.splitHeartRateByGaps(filtered, maxGapSec)
 
-        val segments = ArrayList<MutableList<CoreRead.HeartPoint>>()
+        val segments = ArrayList<MutableList<CoreReadHeartPoint>>()
         var current = mutableListOf(filtered.first())
         for (i in 1 until filtered.size) {
             val prev = filtered[i - 1]
@@ -140,7 +141,7 @@ internal object SleepTrackCalibration {
     fun trackLaneReadout(
         kind: GooseSleepProvenanceText.SleepTrackLaneKind,
         activeState: ValueState?,
-        epochs: CoreSleepEpochs.Night?,
+        epochs: CoreSleepEpochsNight?,
         values: List<Double?>?,
         temp: TemperatureUnit,
     ): String {

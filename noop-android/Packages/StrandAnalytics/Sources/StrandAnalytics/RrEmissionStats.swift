@@ -27,31 +27,31 @@ import Foundation
 /// bounded by physics, not by resemblance.
 ///
 /// Pure and framework-free. Byte-parity twin of Kotlin `RrEmissionStats`.
-public enum RrEmissionStats {
+package enum RrEmissionStats {
 
-    public struct Result: Equatable, Sendable {
+    package struct Result: Equatable, Sendable {
         /// Distinct timestamps carrying at least one interval (≈ records that reported R-R).
-        public let secondsWithRr: Int
+        let secondsWithRr: Int
         /// Total intervals offered by the decoder, before any storage de-dup.
-        public let intervals: Int
+        package let intervals: Int
         /// Σ of every interval, in milliseconds.
-        public let sumRrMs: Int
+        package let sumRrMs: Int
         /// Wall span the batch covers, inclusive, in seconds. 0 when fewer than one timestamp.
-        public let spanSec: Int
+        let spanSec: Int
         /// `sumRrMs / 1000 / spanSec` — beat-time per second of wall time. >1 means the batch carries
         /// more beat-time than the clock allows, which is physically impossible and therefore an
         /// emission or decode defect rather than a heart.
-        public let ratio: Double
+        package let ratio: Double
         /// Histogram of intervals-per-second: index 0 = seconds with exactly 1, 1 = exactly 2,
         /// 2 = exactly 3, 3 = 4 or more.
-        public let perSecond: [Int]
+        package let perSecond: [Int]
         /// Histogram of the gap between consecutive records THAT CARRIED R-R, in seconds: index 0 = 1 s,
         /// … index 6 = 7 s, index 7 = 8 s or more. Not the strap's raw record cadence — a record banking
         /// no interval is invisible here — but that is exactly the right set, because `ratioRep` divides
         /// by the same one: healthy `ratioRep` ≈ the mean of these gaps, whose mode this reports. A strap
         /// banking R-R every 5 s reads `ratioRep` ≈ 5 while perfectly healthy, so reading it against 1.0
         /// would invent a defect (#1451). Ties resolve to the smaller gap on both platforms.
-        public let gapHist: [Int]
+        package let gapHist: [Int]
         /// Histogram of per-record FILL: that record's Σ(rrMs) over its own slot (the gap to the next
         /// record). Index 0 = ≤1.0, 1 = ≤1.5, 2 = ≤2.0, 3 = >2.0. This is the measurement a timeline fix
         /// needs and no aggregate can supply: whether ONE record carries more beat-time than the interval
@@ -61,9 +61,9 @@ public enum RrEmissionStats {
         /// excluded. Known bias: the slot is the gap to the next R-R-carrying record, so if a strap
         /// interleaves records without intervals the slot spans more than one record period and fill reads
         /// LOW. It can therefore understate overflow, never manufacture it.
-        public let fill: [Int]
+        package let fill: [Int]
 
-        public init(secondsWithRr: Int, intervals: Int, sumRrMs: Int, spanSec: Int,
+        package init(secondsWithRr: Int, intervals: Int, sumRrMs: Int, spanSec: Int,
                     ratio: Double, perSecond: [Int],
                     gapHist: [Int] = [0, 0, 0, 0, 0, 0, 0, 0], fill: [Int] = [0, 0, 0, 0]) {
             self.secondsWithRr = secondsWithRr
@@ -78,14 +78,14 @@ public enum RrEmissionStats {
 
         /// The modal record gap in seconds — the mode of `gapHist`, with 8 meaning "8 or more".
         /// 0 when the batch held fewer than two records. This is the healthy baseline for `ratioRep`.
-        public var modalGapSec: Int {
+        var modalGapSec: Int {
             guard let m = gapHist.max(), m > 0, let i = gapHist.firstIndex(of: m) else { return 0 }
             return i + 1
         }
     }
 
     /// Census a decoded batch. `rr` is the decoder's output order; nothing is mutated or sorted in place.
-    public static func compute(_ rr: [(ts: Int, rrMs: Int)]) -> Result {
+    package static func compute(_ rr: [(ts: Int, rrMs: Int)]) -> Result {
         guard !rr.isEmpty else {
             return Result(secondsWithRr: 0, intervals: 0, sumRrMs: 0, spanSec: 0,
                           ratio: 0, perSecond: [0, 0, 0, 0])
@@ -128,7 +128,7 @@ public enum RrEmissionStats {
     }
 
     /// 15 minutes: rare enough not to bury the log, frequent enough to sample a night several times.
-    public static let liveCensusMinGapSec: Int = 900
+    package static let liveCensusMinGapSec: Int = 900
 
     /// Should a LIVE census line be emitted now? (#1118 instrumentation.)
     ///
@@ -144,7 +144,7 @@ public enum RrEmissionStats {
     /// until wall time catches up, and a silent instrument is worse than a duplicated line.
     ///
     /// Byte-parity twin of Kotlin `RrEmissionStats.shouldEmitLiveCensus`.
-    public static func shouldEmitLiveCensus(lastEmitSec: Int, nowSec: Int,
+    package static func shouldEmitLiveCensus(lastEmitSec: Int, nowSec: Int,
                                             minGapSec: Int = liveCensusMinGapSec) -> Bool {
         // The "never emitted" sentinel is checked EXPLICITLY. Falling through to the gap arithmetic
         // gets the right answer in production only because a real unix `nowSec` is ~1.8e9 and so
@@ -168,7 +168,7 @@ public enum RrEmissionStats {
     /// gapless, and `ratioRep` is the one to trust when they disagree. (`ratioRep`'s denominator can
     /// double-count at most one second per chunk boundary when a session's counts are summed, which is
     /// negligible against thousands of seconds — and errs the same safe way, low.)
-    public static func logLine(path: String, offered: Int, inserted: Int?, _ r: Result) -> String {
+    package static func logLine(path: String, offered: Int, inserted: Int?, _ r: Result) -> String {
         // NIL renders "n/a", never a number. Only the historical path can see what the store's conflict
         // key actually kept; the live paths census BEFORE the insert and have no such count. Echoing
         // `offered` there would print `offered=N inserted=N`, which reads as "the primary key absorbed

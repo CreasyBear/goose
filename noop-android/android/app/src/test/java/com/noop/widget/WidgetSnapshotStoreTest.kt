@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
  * [WidgetPlacementCache.FALLBACK_TTL_MS].
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@Config(sdk = [34], manifest = Config.NONE, application = Application::class, shadows = [com.noop.widget.WidgetLaunchShadow::class])
 class WidgetSnapshotStoreTest {
 
     private fun app(): Application = RuntimeEnvironment.getApplication()

@@ -322,6 +322,22 @@ class MgEcgPipelineTest {
     }
 
     @Test
+    fun edfMarksASampleThatWasNeverMeasured() {
+        val counts = doubleArrayOf(-32767.0, 0.0, Double.NaN, 1200.0)
+        val parsed = EcgExporter.parseEdf(
+            EcgExporter.exportEdfFromRawCounts(rawCounts = counts, sampleRateHz = 4.0, startEpochMs = 1_760_000_000_000L),
+        )
+        assertEquals((-32768).toShort(), parsed.digitalSamples[2])
+        assertEquals("only the missing one takes the mark", 1, parsed.digitalSamples.count { it == (-32768).toShort() })
+        assertEquals(0.0, parsed.physicalSamples[1], 1.0)
+        assertTrue(parsed.prefiltering.startsWith("missing=-32768 "))
+        val whole = EcgExporter.parseEdf(
+            EcgExporter.exportEdfFromRawCounts(rawCounts = doubleArrayOf(1.0, 2.0, 3.0, 4.0), sampleRateHz = 4.0, startEpochMs = 0L),
+        )
+        assertFalse(whole.prefiltering.contains("missing"))
+    }
+
+    @Test
     fun wfdbExportWritesValidFormat16HeaderAndDatWithStandard16BitChecksum() {
         val fs = 250.0
         val startMs = 1_760_000_000_000L

@@ -29,7 +29,7 @@ extension WhoopStore {
     }
 
     func insertLegacyRrWithoutOrdForTest(deviceId: String, ts: Int, rrMs: Int) async throws {
-        try await registryWriter.write { db in
+        try syncWrite { db in
             try db.execute(sql: """
                 INSERT INTO rrInterval (deviceId, ts, rrMs, seq, ord) VALUES (?, ?, ?, 0, NULL)
                 ON CONFLICT(deviceId, ts, rrMs, seq) DO NOTHING

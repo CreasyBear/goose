@@ -15,7 +15,7 @@ import org.junit.Test
  * is PUFFIN_METADATA = 56, NOT 49. Omitting 56 silently broke 5/MG offload (the strap never trims),
  * which is why this whole path stayed dead on Android even though the decoder was ready. These tests
  * pin the family-aware plumbing against that exact regression, mirroring the hardware-proven Swift
- * path (BLEManager.isOffloadFrame, Backfiller.endData, decodeWhoop5Metadata).
+ * path (BLEManager.isOffloadFrame, the core's Backfiller.endData, decodeWhoop5Metadata).
  */
 class Whoop5OffloadTest {
 
@@ -74,6 +74,16 @@ class Whoop5OffloadTest {
         }
         val live = ByteArray(12); live[8] = 40 // REALTIME_DATA
         assertFalse(WhoopBleClient.isOffloadFrame(live, DeviceFamily.WHOOP5))
+    }
+
+    /** The END counts every frame of its block, so a type that nobody has mapped belongs to it as well. The rule is the core's `belongsToSync`. */
+    @Test
+    fun onlyAnswersAndLiveStreamsAreNoPartOfABlock() {
+        val outside = setOf(35, 36, 37, 38, 40, 41, 43, 51)
+        for (family in DeviceFamily.entries) for (type in 0..255) {
+            val f = ByteArray(12).also { it[if (family == DeviceFamily.WHOOP5) 8 else 4] = type.toByte() }
+            assertEquals("$family type $type", type !in outside, WhoopBleClient.isOffloadFrame(f, family))
+        }
     }
 
     /**

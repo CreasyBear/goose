@@ -35,7 +35,7 @@ enum OuraExportParser {
     /// brand detection so a renamed JSON still routes to Oura.
     static func looksLikeOura(_ dict: [String: Any]) -> Bool {
         for key in ["sleep", "daily_readiness", "daily_activity", "daily_sleep", "readiness", "activity"] {
-            guard let arr = categoryArray(dict, key), let first = arr.first else { continue }
+            guard let arr = categoryArray(dict, key, ImportCount()), let first = arr.first else { continue }
             if first["bedtime_start"] != nil || first["total_sleep_duration"] != nil
                 || first["contributors"] != nil || first["temperature_deviation"] != nil
                 || (first["day"] != nil && (first["score"] != nil || first["steps"] != nil)) {
@@ -45,7 +45,7 @@ enum OuraExportParser {
         return false
     }
 
-    static func parse(_ files: [String: Data]) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
+    static func parse(_ files: [String: Data], _ count: ImportCount = ImportCount()) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
         var byDay: [String: WearableDailyRow] = [:]
         var sleeps: [WearableSleepSession] = []
         // The (rank, totalSleepMin) of the session CURRENTLY backing each day's sleep rollup. A day can
@@ -60,12 +60,22 @@ enum OuraExportParser {
 
         func day(_ key: String) -> WearableDailyRow { byDay[key] ?? WearableDailyRow(day: key) }
 
-        for data in files.values {
-            guard let root = WearableJSON.object(data) else { continue }
+        for (name, data) in files where !name.hasSuffix(".csv") {
+            guard let root = WearableJSON.object(data) else { WearableJSON.checkReadable(data, count); continue }
+            // A category's records that say their day.
+            func dated(_ names: String...) -> [(day: String, record: [String: Any])] {
+                var records: [[String: Any]]?
+                for name in names where records == nil { records = categoryArray(root, name, count) }
+                return (records ?? []).compactMap { record in
+                    guard let day = WearableJSON.str(record, "day") else { count.records += 1; return nil }
+                    return (day, record)
+                }
+            }
 
             // Sleep periods → sleep sessions + a per-day sleep rollup.
-            for s in categoryArray(root, "sleep") ?? [] {
-                guard let session = sleepSession(s) else { continue }
+            for s in categoryArray(root, "sleep", count) ?? [] {
+                if WearableJSON.str(s, "type")?.lowercased() == "deleted" { continue } // a sleep that the user removed at Oura (#862)
+                guard let session = sleepSession(s) else { count.records += 1; continue }
                 sleeps.append(session)
                 // Fold the night onto its calendar day (Oura's "day" = the wake day).
                 let key = WearableJSON.str(s, "day") ?? WearableExportImporter.dayString(session.end)
@@ -97,8 +107,7 @@ enum OuraExportParser {
             // 0-100 readiness contributor SCORE, not bpm — it must never land on row.restingHr (the API
             // lane had the same bug; the old code here also clobbered the sleep-derived value above).
             // The real resting HR comes only from the sleep loop's `lowest_heart_rate`.
-            for r in categoryArray(root, "daily_readiness") ?? categoryArray(root, "readiness") ?? [] {
-                guard let key = WearableJSON.str(r, "day") else { continue }
+            for (key, r) in dated("daily_readiness", "readiness") {
                 var row = day(key)
                 row.skinTempDevC = WearableJSON.dbl(r, "temperature_deviation") ?? row.skinTempDevC
                 row.readinessScore = WearableJSON.posInt(r, "score") ?? row.readinessScore
@@ -106,16 +115,14 @@ enum OuraExportParser {
             }
 
             // Daily sleep → reference sleep score only (the night's metrics come from "sleep").
-            for d in categoryArray(root, "daily_sleep") ?? [] {
-                guard let key = WearableJSON.str(d, "day") else { continue }
+            for (key, d) in dated("daily_sleep") {
                 var row = day(key)
                 row.sleepScore = WearableJSON.posInt(d, "score") ?? row.sleepScore
                 byDay[key] = row
             }
 
             // Daily activity → steps + calories + walking-equivalent distance.
-            for a in categoryArray(root, "daily_activity") ?? categoryArray(root, "activity") ?? [] {
-                guard let key = WearableJSON.str(a, "day") else { continue }
+            for (key, a) in dated("daily_activity", "activity") {
                 var row = day(key)
                 row.steps = WearableJSON.posInt(a, "steps") ?? row.steps
                 row.activeKcal = WearableJSON.posDbl(a, "active_calories") ?? row.activeKcal
@@ -127,8 +134,7 @@ enum OuraExportParser {
 
             // Daily SpO2 -> the average. The value is NESTED: spo2_percentage = { "average": float }, not a
             // flat number, so reading it flat (the old assumption) would always miss it (#862).
-            for o in categoryArray(root, "daily_spo2") ?? categoryArray(root, "spo2") ?? [] {
-                guard let key = WearableJSON.str(o, "day") else { continue }
+            for (key, o) in dated("daily_spo2", "spo2") {
                 var row = day(key)
                 if let pct = o["spo2_percentage"] as? [String: Any], let avg = WearableJSON.posDbl(pct, "average") {
                     row.spo2Pct = row.spo2Pct ?? avg
@@ -139,8 +145,7 @@ enum OuraExportParser {
             }
 
             // VO2max → mL/kg/min (Oura key is `vo2_max`). Feeds NOOP's Fitness Age, same as Apple Health.
-            for v in categoryArray(root, "vo2max") ?? categoryArray(root, "vo2_max") ?? [] {
-                guard let key = WearableJSON.str(v, "day") else { continue }
+            for (key, v) in dated("vo2max", "vo2_max") {
                 var row = day(key)
                 row.vo2max = WearableJSON.posDbl(v, "vo2_max") ?? WearableJSON.posDbl(v, "vo2max") ?? row.vo2max
                 byDay[key] = row
@@ -149,7 +154,7 @@ enum OuraExportParser {
 
         // Fold any Oura CSV daily-summary rows in too. An export can be JSON, CSV, or a mix; JSON is
         // richer so it WINS field-by-field, CSV only fills a day's gaps (#857). CSV-only sessions append.
-        let csv = parseCSV(files)
+        let csv = parseCSV(files, count)
         for d in csv.days {
             var row = byDay[d.day] ?? WearableDailyRow(day: d.day)
             row.totalSleepMin = row.totalSleepMin ?? d.totalSleepMin
@@ -227,7 +232,7 @@ enum OuraExportParser {
 
     /// Parse Oura CSV files (daily summaries) into the same day/sleep model the JSON path produces. A CSV
     /// that is only a raw HR-sample file (`heartrate.csv`) yields nothing, so the day stays honestly empty.
-    static func parseCSV(_ files: [String: Data]) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
+    static func parseCSV(_ files: [String: Data], _ count: ImportCount = ImportCount()) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
         var byDay: [String: WearableDailyRow] = [:]
         var sleeps: [WearableSleepSession] = []
         // Same day-winner rule as the JSON path (`parse()`) / OuraApiParser: the REAL per-category CSV
@@ -236,12 +241,15 @@ enum OuraExportParser {
         // winning row's fields can replace (never mix with) a previously-folded loser's.
         var sleepDayWinner: [String: (rank: Int, totalMin: Double)] = [:]
 
-        for data in files.values {
+        for (name, data) in files where name.hasSuffix(".csv") {
             let table = CSVTable(data: data)
             guard looksLikeOuraCSV(table.normalizedHeaders) else { continue }
             for cells in table.rows {
-                guard let key = cells.cell("date", "day", "summary_date", "calendar_date")
-                    .map(normalizeDayKey) else { continue }
+                let start = WhoopTime.parseISOWithOffset(cells.cell("bedtime_start", "sleep_start"))
+                let end = WhoopTime.parseISOWithOffset(cells.cell("bedtime_end", "sleep_end"))
+                // Without a day of its own a night is of the day it ended, as in the JSON.
+                guard let key = cells.cell("date", "day", "summary_date", "calendar_date").map(normalizeDayKey)
+                    ?? end.map(WearableExportImporter.dayString) else { count.records += 1; continue }
 
                 // A `deleted` sleep-period row (Oura's `type` enum) is a night the user removed, so skip it
                 // entirely so it neither folds onto the day nor becomes a session (#862).
@@ -259,7 +267,7 @@ enum OuraExportParser {
                 let light = minutes("light_sleep_duration", "light_sleep")
                 let rem = minutes("rem_sleep_duration", "rem_sleep")
                 let awake = minutes("awake_time", "awake_duration", "time_awake")
-                let efficiency = cells.double("sleep_efficiency", "efficiency").flatMap { $0 > 0 ? $0 : nil }
+                let efficiency = normalizedEfficiency(cells.double("sleep_efficiency", "efficiency"))
                 let restingHr = cells.double("average_resting_heart_rate", "resting_heart_rate")
                     ?? cells.double("lowest_resting_heart_rate", "lowest_heart_rate")
                 let hrv = cells.double("average_hrv", "hrv").flatMap { $0 > 0 ? $0 : nil }
@@ -347,9 +355,7 @@ enum OuraExportParser {
                 // a single winner. Uses THIS row's own values (not `row.efficiencyPct`/`row.avgHrvMs`, which
                 // may now hold a different, winning session's fields) so a losing session's own record is
                 // never contaminated by the day's rollup winner.
-                if let start = WhoopTime.parseISOWithOffset(cells.cell("bedtime_start", "sleep_start")),
-                   let end = WhoopTime.parseISOWithOffset(cells.cell("bedtime_end", "sleep_end")),
-                   end > start {
+                if let start, let end, end > start {
                     sleeps.append(WearableSleepSession(
                         start: start, end: end,
                         deepMin: deep, lightMin: light, remMin: rem, awakeMin: awake,
@@ -380,16 +386,18 @@ enum OuraExportParser {
     // MARK: - Helpers
 
     /// Pull a category out of the root, accepting both a bare array and a `{ "data": [...] }` wrapper.
-    private static func categoryArray(_ root: [String: Any], _ key: String) -> [[String: Any]]? {
-        if let arr = root[key] as? [[String: Any]] { return arr }
-        if let wrap = root[key] as? [String: Any], let arr = wrap["data"] as? [[String: Any]] { return arr }
-        return nil
+    private static func categoryArray(_ root: [String: Any], _ key: String, _ count: ImportCount) -> [[String: Any]]? {
+        WearableJSON.records(in: root[key], count) ?? WearableJSON.records(in: (root[key] as? [String: Any])?["data"], count)
+    }
+
+    /// Normalize Oura's 0..100 efficiency percent (or already-fractional 0..1) into 0..1.
+    private static func normalizedEfficiency(_ raw: Double?) -> Double? {
+        guard let raw, raw > 0 else { return nil }
+        let fraction = raw > 1.0 ? raw / 100.0 : raw
+        return min(1.0, max(0.0, fraction))
     }
 
     private static func sleepSession(_ s: [String: Any]) -> WearableSleepSession? {
-        // Skip a `deleted` period (Oura's `type` enum marks user-deleted sleeps); folding it would count
-        // a night the user removed. Any other type (`long_sleep`/`short_sleep`/missing) is kept (#862).
-        if let type = WearableJSON.str(s, "type")?.lowercased(), type == "deleted" { return nil }
         guard let start = WhoopTime.parse(WearableJSON.str(s, "bedtime_start"), offsetMinutes: 0),
               let end = WhoopTime.parse(WearableJSON.str(s, "bedtime_end"), offsetMinutes: 0),
               end > start else { return nil }
@@ -405,7 +413,7 @@ enum OuraExportParser {
             remMin: min("rem_sleep_duration"),
             awakeMin: min("awake_time"),
             totalSleepMin: min("total_sleep_duration"),
-            efficiencyPct: WearableJSON.posDbl(s, "efficiency"),
+            efficiencyPct: normalizedEfficiency(WearableJSON.posDbl(s, "efficiency")),
             avgHr: WearableJSON.posInt(s, "average_heart_rate"),
             lowestHr: WearableJSON.posInt(s, "lowest_heart_rate"),
             avgHrvMs: WearableJSON.posDbl(s, "average_hrv"),

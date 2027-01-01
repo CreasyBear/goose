@@ -483,41 +483,16 @@ internal fun Map<String, String>.bool(vararg keys: String): Boolean? {
 
 internal object WhoopTime {
 
-    /**
-     * Parse a `Cycle timezone` string like `UTC+01:00`, `UTC-05:00`, `+01:00`, or
-     * `Z` into an offset in **minutes**. Returns 0 for UTC / GMT / Z / blank.
-     */
-    fun tzOffsetMinutes(raw: String?): Int {
-        var s = raw?.trim() ?: return 0
-        if (s.isEmpty()) return 0
-        val upper = s.uppercase()
-        if (upper == "UTC" || upper == "Z" || upper == "GMT") return 0
-        if (upper.startsWith("UTC")) s = s.substring(3)
-        else if (upper.startsWith("GMT")) s = s.substring(3)
-        s = s.trim()
-        if (s.isEmpty() || s == "Z") return 0
+    private val cycleOffset = Regex("""(?:UTC|GMT)?([+-])([0-9]{2})(?::?([0-9]{2}))?""")
 
-        var sign = 1
-        if (s.startsWith("+")) s = s.substring(1)
-        else if (s.startsWith("-")) { sign = -1; s = s.substring(1) }
-
-        // Accept HH:MM or HHMM.
-        var hours: Int
-        var minutes = 0
-        val colonIdx = s.indexOf(':')
-        if (colonIdx >= 0) {
-            hours = s.substring(0, colonIdx).toIntOrNull() ?: 0
-            minutes = s.substring(colonIdx + 1).toIntOrNull() ?: 0
-        } else {
-            val digits = s.takeWhile { it.isDigit() }
-            if (digits.length >= 3) {
-                hours = digits.substring(0, digits.length - 2).toIntOrNull() ?: 0
-                minutes = digits.substring(digits.length - 2).toIntOrNull() ?: 0
-            } else {
-                hours = digits.toIntOrNull() ?: 0
-            }
-        }
-        return sign * (hours * 60 + minutes)
+    fun parseTzOffsetMinutes(raw: String?): Int? {
+        val zone = raw?.trim()?.uppercase() ?: return null
+        if (zone == "UTC" || zone == "GMT" || zone == "Z") return 0
+        val (sign, hours, minutes) = cycleOffset.matchEntire(zone)?.destructured ?: return null
+        val remainder = minutes.toIntOrNull() ?: 0
+        val total = hours.toInt() * 60 + remainder
+        if (remainder >= 60 || total > 18 * 60) return null
+        return if (sign == "-") -total else total
     }
 
     /**

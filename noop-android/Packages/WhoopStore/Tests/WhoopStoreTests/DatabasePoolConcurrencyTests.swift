@@ -122,16 +122,15 @@ final class DatabasePoolConcurrencyTests: XCTestCase {
         defer { removeDB(path) }
 
         let store = try await WhoopStore(path: path)
-        let pool = store.registryWriter   // the production-configured DatabasePool
 
-        // A `.read` runs on a pooled reader connection; cache_size reflects its prepareDatabase pragma.
-        let cacheSize = try await pool.read { db in
+        // `asyncRead` runs on a pooled reader connection; cache_size reflects its prepareDatabase pragma.
+        let cacheSize = try await store.asyncRead { db in
             try Int.fetchOne(db, sql: "PRAGMA cache_size") ?? 0
         }
         XCTAssertEqual(cacheSize, -16000,
                        "production prepareDatabase pragmas must apply on pooled reader connections, not just the writer")
 
-        let journalMode = try await pool.read { db in
+        let journalMode = try await store.asyncRead { db in
             try String.fetchOne(db, sql: "PRAGMA journal_mode") ?? ""
         }
         XCTAssertEqual(journalMode.lowercased(), "wal", "DatabasePool must put the file in WAL mode")
@@ -156,9 +155,7 @@ final class DatabasePoolConcurrencyTests: XCTestCase {
                     let store = try await WhoopStore(path: path)
                     // A trivial read proves the returned store is migrated and usable, not a half-open
                     // handle that merely dodged the throw.
-                    let applied = try await store.registryWriter.read { db in
-                        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM grdb_migrations") ?? 0
-                    }
+                    let applied = try store.appliedMigrationIdentifiers().count
                     XCTAssertGreaterThan(applied, 0, "each concurrent open must land on a fully-migrated store")
                 }
             }

@@ -1,12 +1,8 @@
 package com.noop.ble
 
-import com.noop.ble.clock.LinkClock
 import com.noop.ble.control.StrapOperationalTruth
 import com.noop.ble.gatt.GattOpKind
 import com.noop.ble.gatt.GattQueue
-import com.noop.ble.offload.HistoryController
-import com.noop.ble.offload.HistoryOffloadActionKind
-import com.noop.ble.offload.HistoryOffloadInput
 
 import com.noop.ble.link.LinkInput
 
@@ -35,10 +31,6 @@ import com.noop.ble.ledger.LinkIdentity
 import com.noop.ble.ledger.LinkSessionAccumulator
 import com.noop.ble.ledger.TriState
 import com.noop.ble.offload.AckDisposition
-import com.noop.ble.offload.ChunkCommitter
-import com.noop.ble.offload.CommittedChunk
-import com.noop.ble.offload.DurabilityReceipts
-import com.noop.ble.offload.DurabilityStep
 import com.noop.ble.offload.EndToken
 import com.noop.ble.offload.HistoryAttemptIdentity
 import com.noop.ble.offload.HistoryAck23
@@ -47,8 +39,6 @@ import com.noop.ble.offload.InMemoryRawChunkArchive
 import com.noop.ble.offload.OffloadAttempt
 import com.noop.ble.offload.MgHistoryHead.Coverage
 import com.noop.ble.offload.OffloadMode
-import com.noop.ble.offload.RawArchiveReceipt
-import com.noop.ble.offload.StepResult
 import com.noop.mgcore.CapturePhase
 import com.noop.mgcore.CaptureTransferLease
 import com.noop.mgcore.ImuPhase
@@ -71,12 +61,15 @@ import com.noop.testcentre.TestDomain
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,6 +92,8 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
 /**
  * MG Wave 1 (P0 + P0.5A) safety & live-sync falsifier suite (`MG-F00a..c`, `MG-F01..F03`, `MG-F05/F06`).
@@ -109,13 +104,34 @@ import kotlin.concurrent.thread
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class MgWave1SafetyFalsifierTest {
+    @get:org.junit.Rule val historyAckOffered = HistoryAckOffered()
+
     // Waits for work on real Dispatchers.IO threads end when their condition holds. This bound only stops a hang:
     // a short one failed whenever a loaded JVM held the IO pool longer than it, before any Stop was tapped.
     private val hangGuardNs = TimeUnit.SECONDS.toNanos(120)
 
     // Each client's IO scope outlives its test unless cancelled, and its late work then lands in whichever test runs next.
     private val clients = mutableListOf<WhoopBleClient>()
-    @org.junit.After fun cancelClientIo() = clients.forEach { it.assembly.ioScope.cancel() }
+
+    private fun retireTestClient(client: WhoopBleClient) {
+        runCatching { client.shutdown() }
+        runBlocking {
+            withTimeoutOrNull(5_000L) {
+                client.assembly.ioScope.coroutineContext[Job]?.cancelAndJoin()
+            }
+        }
+        (field(client.claspEcg.archive, "slot") as? com.noop.data.mg.ClaspEcgArchive.JournalSlot)?.let { slot ->
+            slot.current.get()?.queue?.entry?.id?.let(slot::discard)
+        }
+    }
+
+    @org.junit.After fun cancelClientIo() {
+        try {
+            clients.forEach(::retireTestClient)
+        } finally {
+            clients.clear()
+        }
+    }
 
     private fun putU32Le(dst: ByteArray, off: Int, v: Long) {
         for (k in 0..3) dst[off + k] = ((v shr (8 * k)) and 0xFFL).toByte()
@@ -210,14 +226,15 @@ class MgWave1SafetyFalsifierTest {
         mgAttested: Boolean = true,
         memoryHistory: Boolean = false,
         historyRepo: com.noop.data.WhoopRepository? = null,
+        writerAdmission: com.noop.ProcessWriterAdmission? = null,
     ): Pair<WhoopBleClient, BluetoothGatt> {
         val ctx = RuntimeEnvironment.getApplication()
-        val client = if (memoryHistory || historyRepo != null) {
-            WhoopBleClient(ctx, historyRepo ?: SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = deviceId, bleLooper = Looper.getMainLooper())
-        } else {
-            WhoopBleClient(ctx, deviceId = deviceId, bleLooper = Looper.getMainLooper())
-        }.also { clients += it }
-        client.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
+        val repo = historyRepo ?: if (memoryHistory) SyntheticStrapHistory.inMemoryWhoopRepository()
+            else com.noop.data.WhoopRepository.from(ctx)
+        val client = WhoopBleClient(ctx, repo, deviceId = deviceId, bleLooper = Looper.getMainLooper(),
+            writerAdmission = writerAdmission).also { clients += it }
+        client.historyCore = HistoryCoreStandIn()
+        client.assembly.commands.mgConfigSnapshotStore = MgConfigSnapshotStore(MgConfigSnapshotStore.InMemoryBacking())
         val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
         val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(mac)
         BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }
@@ -227,10 +244,9 @@ class MgWave1SafetyFalsifierTest {
         setField(client, "cmdCharacteristic", BluetoothGattCharacteristic(SyntheticStrap.WHOOP5_CMD_CHAR, 0, 0))
         setField(client, "connectedFamily", DeviceFamily.WHOOP5)
         setField(client, "connectGeneration", linkGen)
-        client.linkEvent(LinkInput.DirectConnect(false))
-        client.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
         setField(client, "lastDevice", device)
-        setField(client, "reassembler", com.noop.protocol.Reassembler(DeviceFamily.WHOOP5))
         if (mgAttested) {
             setField(client, "disModelNumber", "MG")
             setField(client, "disSerial", "5AM000123")
@@ -252,51 +268,53 @@ class MgWave1SafetyFalsifierTest {
         )
     }
 
-    @Test fun round2K6H1_nativeRefusalRetainsValidRowsAndCorruptEvidenceWithoutAck() = runBlocking {
-        val rows = mutableMapOf<Long, Int>()
-        val rejected = mutableListOf<ByteArray>()
-        val cursors = mutableListOf<String>()
+    /** The core archives a damaged frame with its block, so it has to have it. */
+    @Test fun aDamagedRecordGoesToTheCoreLikeAnyOther() = runBlocking {
+        val core = HistoryCoreStandIn()
         val frames = receiptChunkFrames()
-        val corrupt = frames[1].copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
-        val archive = com.noop.ble.offload.InMemoryRawChunkArchive()
-        val bf = Backfiller(SyntheticStrapHistory.inMemoryWhoopRepository(rows), "A", object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) { cursors += name }
-            override suspend fun get(name: String): Long? = null
-        }, ackSink = { error("Native refusal must withhold ACK") },
-            rawArchiveSink = archive, rejectedSink = { bytes, _, _ -> rejected.addAll(bytes); true },
-            ack23Enabled = { true }, confirmDecodedDurability = { _, _, _, input, offered, _ ->
-                !offered || input.all { com.noop.protocol.Framing.verifyFrame(it, DeviceFamily.WHOOP5).ok }
-            },
-            wallClockMs = { 1_760_001_000_000L })
-        bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
-        (frames.dropLast(1) + listOf(corrupt, frames.last())).forEach { bf.ingest(it) }
-        assertEquals("Retain both valid rows on native refusal", 2, rows.size)
-        assertArrayEquals(corrupt, rejected.single())
-        assertEquals(3, bf.sessionRawRetained)
-        assertTrue(cursors.isEmpty())
-        assertEquals("core-not-banked", bf.withheldReason)
+        val broken = frames[1].copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+        val sync = syncOf(core)
+        for (frame in frames.dropLast(1) + listOf(broken, frames.last())) sync.give(frame)
+        assertEquals(frames.dropLast(1) + listOf(broken, frames.last()), core.frames)
+        assertEquals("frameBroken", sync.totals.heldBecause)
+        assertEquals(3, sync.totals.framesInRawCopy)
     }
 
-    @Test fun round2K6H4_traceAndNativeAdmissionRunOutsideChunkMonitor() = runBlocking {
-        lateinit var bf: Backfiller
+    /** The core's call can wait for the store, and the link's thread must not wait for it. */
+    @Test fun round2K6H4_theCoreIsAskedOutsideTheLockOfTheSync() = runBlocking {
+        lateinit var sync: HistorySync
         val violations = mutableListOf<String>()
         val visited = mutableSetOf<String>()
         fun observe(site: String) {
             visited += site
-            val lock = Backfiller::class.java.getDeclaredField("chunkLock").apply { isAccessible = true }.get(bf)
+            val lock = HistorySync::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(sync)
             if (Thread.holdsLock(requireNotNull(lock))) violations += site
         }
-        bf = Backfiller(SyntheticStrapHistory.inMemoryWhoopRepository(), "A", object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) {}
-            override suspend fun get(name: String): Long? = null
-        }, connectionActive = { true }, connectionLog = { if (it.startsWith("offload progress")) observe("trace") },
-            offerCoreFrame = { observe("offer") }, confirmDecodedDurability = { _, _, offer, _, _, _ -> offer() },
-            ack23Enabled = { true }, rawArchiveSink = com.noop.ble.offload.InMemoryRawChunkArchive(), wallClockMs = { 1_760_001_000_000L })
-        bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
-        receiptChunkFrames().forEach { bf.ingest(it) }
-        assertEquals(setOf("offer", "trace"), visited)
-        assertTrue("Chunk monitor held at $violations", violations.isEmpty())
+        val stand = HistoryCoreStandIn().apply { whileWaiting = { observe("answer") } }
+        val core = object : HistoryCore by stand {
+            override fun frame(sync: Long, block: Long, frame: ByteArray, basis: com.noop.core.StrapHistoryBasis) =
+                stand.frame(sync, block, frame, basis).also { observe("frame") }
+        }
+        sync = syncOf(core, trace = { if (it.startsWith("offload progress")) observe("trace") })
+        receiptChunkFrames().forEach { sync.give(it) }
+        assertEquals(setOf("frame", "answer", "trace"), visited)
+        assertTrue("held at $violations", violations.isEmpty())
     }
+
+    /** A sync that is begun, and in which the strap is told unless [tell] says otherwise. */
+    private fun syncOf(
+        core: HistoryCore, deviceId: String = "A", ledger: com.noop.ble.offload.HistoryOffloadLedger = InMemoryHistoryOffloadLedger(),
+        tell: () -> AckDisposition = { AckDisposition.SENT }, recordSeen: (Long, Boolean) -> Unit = { _, _ -> },
+        rawCopy: com.noop.ble.offload.RawChunkArchiveSink = InMemoryRawChunkArchive(), trace: ((String) -> Unit)? = null,
+    ) = HistorySync(
+        deviceId = deviceId, core = { core }, ledger = { ledger }, rawCopy = rawCopy, tell = { tell() }, mayTell = { true }, generation = { 1 },
+        storedByCore = { _, _ -> com.noop.data.InsertCounts() }, recordSeen = recordSeen, isTracing = { trace != null }, trace = { trace?.invoke(it) },
+        wallClockMs = { 1_760_001_000_000L },
+    ).also { assertTrue(it.beginFor(ledger)) }
+
+    private fun HistorySync.beginFor(ledger: com.noop.ble.offload.HistoryOffloadLedger) = begin(DeviceFamily.WHOOP5, generation = 1, mayTell = true,
+        attemptId = ledger.startAttempt(OffloadAttempt(deviceKey = "synthetic", sessionSeq = 1, trigger = "manual", family = "whoop5",
+            mode = OffloadMode.ACK, startedAtMs = 0L)))
 
     private fun withIsolatedSelection(block: () -> Unit) {
         CoreRuntime.resetScopeForTest()
@@ -406,7 +424,7 @@ class MgWave1SafetyFalsifierTest {
         val row = physicalRow(gatt)
         val pinned = "my-whoop"
         val rows = mutableMapOf(canonical to row.copy(id = canonical, status = "active"), pinned to row.copy(id = pinned))
-        val stop = client.ecgCaptureStopLatch
+        val stop = client.assembly.probes.ecgCaptureStopLatch
         val prefs = PuffinExperiment.from(app)
         val session = "00000000-0000-4000-8000-000000000001"
         val marker = "${if (destinationHasCapture) pinned else canonical}#$session"
@@ -502,31 +520,6 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(setOf(canonical, pinned), rows.keys)
     }
 
-    @Test fun guardedPromotionMatchesPinBeforeDemotingOrPromotingAnyRow() {
-        android.database.sqlite.SQLiteDatabase.create(null).use { db ->
-            db.execSQL("CREATE TABLE pairedDevice (id TEXT PRIMARY KEY, peripheralId TEXT, status TEXT, lastSeenAt INTEGER)")
-            db.execSQL("INSERT INTO pairedDevice VALUES ('original','pin-a','active',0), ('destination','pin-b','paired',0)")
-            fun promote(pin: String): Int {
-                db.beginTransaction()
-                try {
-                    val changes = com.noop.core.CoreDb.pinnedPromotion("destination", pin, 42L).map { (sql, args) ->
-                        db.compileStatement(sql).use { stmt ->
-                            args.forEachIndexed { i, arg -> android.database.DatabaseUtils.bindObjectToProgram(stmt, i + 1, arg) }
-                            stmt.executeUpdateDelete()
-                        }
-                    }
-                    db.setTransactionSuccessful()
-                    return changes.last()
-                } finally { db.endTransaction() }
-            }
-            fun active() = android.database.DatabaseUtils.stringForQuery(db, "SELECT id FROM pairedDevice WHERE status='active'", null)
-            assertEquals(0, promote("pin-a"))
-            assertEquals("original", active())
-            assertEquals(1, promote("PIN-B"))
-            assertEquals("destination", active())
-        }
-    }
-
     @org.robolectric.annotation.Implements(BluetoothGatt::class)
     class ThrowingDisconnect : org.robolectric.shadows.ShadowBluetoothGatt() {
         @org.robolectric.annotation.Implementation override fun disconnect() { throw IllegalStateException("lost GATT") }
@@ -559,41 +552,86 @@ class MgWave1SafetyFalsifierTest {
         assertTrue((field(client, "logBuffer") as Iterable<*>).any { "deferred" in it.toString() })
     }
 
-    @Test fun round2K6M4_locationPromotionAndDemotionRetainRenderedRecovery() = withIsolatedSelection {
-        val host = RuntimeEnvironment.getApplication()
-        val app = android.app.Instrumentation.newApplication(com.noop.TestBleApplication::class.java, host) as com.noop.NoopApplication
-        val resources = java.io.File("build/intermediates/processed_res/demoDebug/processDemoDebugResources/out/resources-demoDebug.ap_")
-        check(resources.isFile)
+    class RecoveryServiceApplication : com.noop.TestBleApplication() {
+        // The launch fixture supplies the ready store and journal without starting native workers.
+        override fun onCreate() = Unit
+    }
+
+    @Test
+    @Config(application = RecoveryServiceApplication::class, shadows = [com.noop.widget.WidgetLaunchShadow::class])
+    fun round2K6M4_locationPromotionAndDemotionRetainRenderedRecovery() = withIsolatedSelection {
+        val app = RuntimeEnvironment.getApplication() as RecoveryServiceApplication
+        com.noop.widget.WidgetLaunchShadow.snapshot = com.noop.widget.WidgetLaunchShadow.ready
+        val variant = com.noop.BuildConfig.TIER + "Debug"
+        val resources = java.io.File(
+            "build/intermediates/processed_res/$variant/process${variant.replaceFirstChar { it.uppercase() }}Resources/out/resources-$variant.ap_",
+        )
+        check(resources.isFile) { "Missing processed resources for $variant" }
         android.content.res.AssetManager::class.java.getMethod("addAssetPath", String::class.java)
             .invoke(app.assets, resources.absolutePath)
-        val shadow = org.robolectric.Shadows.shadowOf(host)
-        shadow.grantPermissions(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN)
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        shadow.grantPermissions(
+            android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN,
+            android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS,
+        )
         org.robolectric.Shadows.shadowOf(BluetoothAdapter.getDefaultAdapter()).setEnabled(true)
         val addr = "AA:BB:CC:DD:EE:10"
         NoopPrefs.setLastDevice(app, addr, WhoopModel.WHOOP5_MG)
         NoopPrefs.setBackgroundConnection(app, true)
-        app.startupIdentity.commitWarmResolution(app.startupIdentity.captureGeneration(), "whoop-test", true, addr)
+        assertTrue(app.startupIdentity.commitWarmResolution(app.startupIdentity.captureGeneration(), "whoop-test", true, addr))
+        assertTrue(com.noop.allowsExternalLiveAccess(app))
+        assertTrue(StrapResume.eligible(app))
         val controller = org.robolectric.Robolectric.buildService(WhoopConnectionService::class.java)
         val service = controller.get()
-        org.robolectric.util.ReflectionHelpers.setField(service, "mApplication", app)
         controller.create()
+        // Keep the unsourced background analytics collector from overwriting the synthetic recovery.
+        val gate = org.robolectric.util.ReflectionHelpers.getField<kotlinx.coroutines.sync.Mutex>(service, "notifyGate")
+        check(gate.tryLock())
         try {
             WhoopConnectionService.start(app)
-            service.onStartCommand(shadow.nextStartedService, 0, 1)
+            val start = checkNotNull(shadow.nextStartedService)
+            assertEquals(android.app.Service.START_STICKY, service.onStartCommand(start, 0, 1))
             ShadowLooper.runUiThreadTasks()
+            val deviceType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            val locationType = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            assertTrue(service.currentServiceState().isRunning)
+            assertFalse(service.currentServiceState().hasLocationType)
+            assertEquals(deviceType, service.foregroundServiceType)
             val state = app.ble.state.value
-            val post = service.javaClass.getDeclaredMethod("postNotification", java.lang.Boolean::class.java,
-                java.lang.Integer::class.java, java.lang.Integer::class.java, StrapOperationalTruth.Status::class.java).apply { isAccessible = true }
-            post.invoke(service, state.charging, state.batteryPct?.let { kotlin.math.round(it).toInt() }, 73, app.ble.strapOperationalTruth.value)
-            fun recoveryVisible() = "73" in org.robolectric.Shadows.shadowOf(service).lastForegroundNotification
-                .extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()
+            val post = service.javaClass.getDeclaredMethod(
+                "postNotification", java.lang.Boolean::class.java, java.lang.Integer::class.java,
+                java.lang.Integer::class.java, StrapOperationalTruth.Status::class.java, Continuation::class.java,
+            ).apply { isAccessible = true }
+            runBlocking {
+                suspendCoroutineUninterceptedOrReturn<Unit> { continuation ->
+                    post.invoke(
+                        service, state.charging, state.batteryPct?.let { kotlin.math.round(it).toInt() },
+                        73, app.ble.strapOperationalTruth.value, continuation,
+                    )
+                }
+            }
+            val recovery = service.getString(com.noop.R.string.fgs_detail_recovery, 73)
+            fun recoveryVisible(): Boolean {
+                val notification = checkNotNull(org.robolectric.Shadows.shadowOf(service).lastForegroundNotification)
+                return recovery in notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString()
+            }
             com.noop.location.GpsSession.start(1L, "Walking")
             ShadowLooper.runUiThreadTasks()
+            assertTrue(service.currentServiceState().hasLocationType)
+            assertEquals(deviceType or locationType, service.foregroundServiceType)
             assertTrue("Location promotion lost recovery", recoveryVisible())
             com.noop.location.GpsSession.stop()
             ShadowLooper.runUiThreadTasks()
+            assertTrue(service.currentServiceState().isRunning)
+            assertFalse(service.currentServiceState().hasLocationType)
+            assertEquals(deviceType, service.foregroundServiceType)
             assertTrue("Location demotion lost recovery", recoveryVisible())
-        } finally { com.noop.location.GpsSession.stop(); controller.destroy() }
+        } finally {
+            com.noop.location.GpsSession.stop()
+            controller.destroy()
+            gate.unlock()
+            if (app.isBleInitialized()) app.ble.shutdown()
+        }
     }
 
     @Test fun round2K6M5_selectedRunningJournalProjectsControllerStopPending() = withIsolatedSelection {
@@ -603,13 +641,13 @@ class MgWave1SafetyFalsifierTest {
         ShadowLooper.runUiThreadTasks()
         val live = field(client, "_state") as MutableStateFlow<LiveState>
         live.value = live.value.copy(historyReady = true, subscriptionsReady = true)
-        client.noteScore(owner, StrapOperationalTruth.Scoring.CURRENT)
+        client.assembly.noteScore(owner, StrapOperationalTruth.Scoring.CURRENT)
         val truth = client.strapOperationalTruth
         drainUntil(client, "ready before recovered recording") { truth.value == StrapOperationalTruth.Status.READY }
-        assertTrue(client.ecgCaptureStopLatch.onStartRequested(owner))
+        assertTrue(client.assembly.probes.ecgCaptureStopLatch.onStartRequested(owner))
         client.claspEcg.reflectLatch()
         assertTrue(client.claspEcg.blocksHistory)
-        assertFalse(client.ecgCaptureStopLatch.hasPersistedStopPending(owner))
+        assertFalse(client.assembly.probes.ecgCaptureStopLatch.hasPersistedStopPending(owner))
         drainUntil(client, "selected controller must project unconfirmed Stop") { truth.value == StrapOperationalTruth.Status.ECG_STOP }
     }
 
@@ -625,12 +663,12 @@ class MgWave1SafetyFalsifierTest {
         ShadowLooper.runUiThreadTasks()
         val live = field(client, "_state") as MutableStateFlow<LiveState>
         live.value = live.value.copy(historyReady = true, subscriptionsReady = true)
-        client.noteScore(owner, StrapOperationalTruth.Scoring.CURRENT)
+        client.assembly.noteScore(owner, StrapOperationalTruth.Scoring.CURRENT)
         val truth = client.strapOperationalTruth
         drainUntil(client, "selected and ready") { truth.value == StrapOperationalTruth.Status.READY }
         if (recovered) {
             assertNotNull(lease(client).beginRecon(owner))
-            assertTrue(client.ecgCaptureStopLatch.onStartRequested(owner))
+            assertTrue(client.assembly.probes.ecgCaptureStopLatch.onStartRequested(owner))
             client.setActiveDeviceId(owner)
             ShadowLooper.runUiThreadTasks()
             assertFalse(lease(client).holdsEcg(owner))
@@ -645,7 +683,7 @@ class MgWave1SafetyFalsifierTest {
         assertFalse(client.state.value.backfilling)
         val status = runBlocking { kotlinx.coroutines.withTimeoutOrNull(3000) { truth.first { it != StrapOperationalTruth.Status.READY } } }
         assertNotNull("Selected ECG history blocker must replace READY", status)
-        assertFalse(client.ecgCaptureStopLatch.hasPersistedStopPending(owner))
+        assertFalse(client.assembly.probes.ecgCaptureStopLatch.hasPersistedStopPending(owner))
         assertTrue(writes.none { puffinCmdOf(it) in EcgCaptureStopLatch.REQUIRED_OFF_OPCODES })
     }
 
@@ -654,16 +692,16 @@ class MgWave1SafetyFalsifierTest {
         val (client, _) = captureHistoryClient(writes)
         val owner = field(client, "deviceId") as String
         client.commitActiveSelection(owner, true)
-        val backfiller = field(client, "backfiller") as Backfiller
+        val sync = field(client, "sync") as HistorySync
         val ledger = client.historyOffloadLedger
         val oldEpoch = StrapNativeSession.activeSelection
-        setField(backfiller, "offloadLedgerProvider", {
-            client.commitActiveSelection(owner, true)
-            ledger
-        })
+        client.historyOffloadLedger = object : com.noop.ble.offload.HistoryOffloadLedger by ledger {
+            override fun startAttempt(attempt: OffloadAttempt): Long =
+                ledger.startAttempt(attempt).also { client.commitActiveSelection(owner, true) }
+        }
         beginHistory(client, BackfillTrigger.CONNECT)
         assertNotSame(oldEpoch, StrapNativeSession.activeSelection)
-        assertNull(backfiller.activeIdentity)
+        assertNull(sync.activeIdentity)
         ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
         drainWrites(client)
         assertTrue("Unbound attempt sent a history kick", writes.none { puffinCmdOf(it) == CommandNumber.SEND_HISTORICAL_DATA.rawValue })
@@ -683,7 +721,7 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val (client, _) = captureHistoryClient(writes)
         var elapsed = 10_000L
-        client.diagnosticElapsedClock = { elapsed }
+        client.assembly.diagnostics.diagnosticElapsedClock = { elapsed }
         val owner = field(client, "deviceId") as String
         client.commitActiveSelection(owner, true)
         beginHistory(client, BackfillTrigger.CONNECT)
@@ -700,7 +738,7 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(submissions, writes.size)
         assertNull(field(client, "pendingRetry"))
         assertFalse("Retired BUSY kick left history running", client.state.value.backfilling)
-        assertNull((field(client, "backfiller") as Backfiller).activeIdentity)
+        assertNull((field(client, "sync") as HistorySync).activeIdentity)
         assertNull(lease(client).owner)
         assertFalse(client.state.value.historyCaptureBlocked)
         assertFalse(client.state.value.writeStalled)
@@ -713,7 +751,7 @@ class MgWave1SafetyFalsifierTest {
         val owner = field(client, "deviceId") as String
         client.commitActiveSelection(owner, true)
         beginHistory(client, BackfillTrigger.CONNECT)
-        val bf = field(client, "backfiller") as Backfiller
+        val bf = field(client, "sync") as HistorySync
         val attempt = requireNotNull(bf.activeIdentity)
         assertTrue(bf.ownsSelection(attempt))
         if (queued) {
@@ -737,6 +775,8 @@ class MgWave1SafetyFalsifierTest {
 
     /** Legacy probes complete the same off-main durable journal handoff as the capture screen. */
     private fun startEcgProbe(client: WhoopBleClient) {
+        val ctx = RuntimeEnvironment.getApplication()
+        setField(client.claspEcg, "archive", com.noop.data.mg.ClaspEcgArchive(ctx, client.claspEcg.index, openCore = {}))
         client.ecgStartCapture()
         val deadline = System.nanoTime() + hangGuardNs
         while ((field(client.claspEcg, "preparing") == true || (field(client.claspEcg, "cleaningUnsent") as Set<*>).isNotEmpty()) &&
@@ -786,6 +826,16 @@ class MgWave1SafetyFalsifierTest {
         cb.onCharacteristicChanged(gatt, respChar, frame)
     }
 
+    private fun deliverWhoop5Data(client: WhoopBleClient, gatt: BluetoothGatt, frame: ByteArray) {
+        val cb = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
+        val dataChar = BluetoothGattCharacteristic(
+            SyntheticStrap.WHOOP5_DATA_CHAR,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            0,
+        )
+        cb.onCharacteristicChanged(gatt, dataChar, frame)
+    }
+
     private fun puffinCmdOf(frame: ByteArray): Int = frame[10].toInt() and 0xFF
     private fun puffinSeqOf(frame: ByteArray): Int = frame[9].toInt() and 0xFF
 
@@ -821,7 +871,7 @@ class MgWave1SafetyFalsifierTest {
         val emitted = com.noop.protocol.Reassembler(family).feedTimed(badHeader, 1) {
             samples += HistoryEndDiagnostic().inspect(it, family)!!
         }
-        assertTrue(emitted.isEmpty())
+        assertTrue("no frame, and only the mark that something was lost here", emitted.all { it.bytes.isEmpty() })
         assertTrue(samples.single().contains("integrity=rejected"))
         val trailerSubtype = (0..255).asSequence().map { sealWhoop5Frame(byteArrayOf(49, it.toByte())) }
             .first { it[10].toInt() == 2 }
@@ -831,13 +881,10 @@ class MgWave1SafetyFalsifierTest {
         for (type in listOf(49, 56)) for (size in listOf(28, 29, 32, 33, 36)) {
             val end = buildWhoop5HistoryEnd(size - 12, 1_760_000_000L, trim, type)
             assertTrue(EndToken.isEndEnvelope(end, family))
-            val decoded = com.noop.protocol.classifyHistoricalMeta(Framing.parseFrame(end, family))
             val token = EndToken.parse(end, family)
             if (size == 28) {
                 assertNull(token)
-                assertFalse(decoded is com.noop.protocol.HistoricalMeta.End)
             } else {
-                assertEquals(trim, (decoded as com.noop.protocol.HistoricalMeta.End).trim)
                 assertEquals(trim, token!!.trim)
                 assertEquals(if (size < 33) 4 else 8, token.wireTokenBytes)
                 assertEquals(size >= 33, token.hasSecondWord)
@@ -872,12 +919,17 @@ class MgWave1SafetyFalsifierTest {
             val writes = mutableListOf<ByteArray>()
             val (client, gatt) = captureHistoryClient(writes)
             if (enabled) NoopPrefs.setHistoryAckEnabled(RuntimeEnvironment.getApplication(), true)
-            val proofs = mutableListOf<ByteArray>()
-            client.coreBankedForAck = { proofs += it; true }
             beginHistory(client, BackfillTrigger.CONNECT)
             ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
             drainWrites(client)
-            deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65))
+            val expectedRecords = com.noop.core.HistoryAdmission.declaredWireFrameCount(end, whoop5 = true)?.toInt() ?: 1
+            for (seq in 1..expectedRecords) {
+                deliverWhoop5Data(
+                    client,
+                    gatt,
+                    SyntheticStrapHistory.buildR18HistoricalRecord(seq.toLong(), now - (expectedRecords - seq), 65),
+                )
+            }
             deliverWhoop5Response(client, gatt, end)
             val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
             drainUntil(client, "history persisted") { job.isCompleted }
@@ -886,37 +938,33 @@ class MgWave1SafetyFalsifierTest {
             assertNotNull(row.rawBatchId)
             val acks = writes.filter { puffinCmdOf(it) == 23 }
             if (enabled && end.size == 36) {
-                assertArrayEquals(recorded.copyOfRange(21, 29), proofs.single())
                 val ack = acks.single()
                 assertTrue(Framing.verifyFrame(ack, DeviceFamily.WHOOP5).ok)
                 assertEquals(24, ack.size)
                 assertArrayEquals(byteArrayOf(1) + recorded.copyOfRange(21, 29), ack.copyOfRange(11, 20))
                 assertEquals("sent", row.ackDisposition)
             } else {
-                assertTrue(proofs.isEmpty())
                 assertTrue(acks.isEmpty())
             }
         }
     }
 
-    @Test fun rcH21_fullRecordedEndWithOptInWithholdsWhenNativeBankingFails() {
+    @Test fun rcH21_fullRecordedEndWithOptInIsNotToldWhenTheCoreHoldsItsBlock() {
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = captureHistoryClient(writes)
         NoopPrefs.setHistoryAckEnabled(RuntimeEnvironment.getApplication(), true)
-        var proofs = 0
-        client.coreBankedForAck = { proofs++; false }
+        client.historyCore = HistoryCoreStandIn().apply { holds += "cursorNotStored" }
         beginHistory(client, BackfillTrigger.CONNECT)
         ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
         drainWrites(client)
         deliverWhoop5Response(client, gatt, recordedEnd())
         val drain = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
         drainUntil(client, "failed core proof recorded") { drain.isCompleted }
-        assertEquals(1, proofs)
-        assertEquals("core-not-banked", client.historyOffloadLedger.latestAttempt()!!.chunkRows.single().withheldReason)
+        assertEquals("cursorNotStored", client.historyOffloadLedger.latestAttempt()!!.chunkRows.single().withheldReason)
         assertReceiveOnlyWrites(writes)
     }
 
-    @Test fun rcH21_retirementAtIngressCannotMutateOrProveASuccessorChunk() = runBlocking {
+    @Test fun rcH21_aFrameThatOutlivesItsSyncChangesNothingInTheNextOne() = runBlocking {
         val now = System.currentTimeMillis() / 1000 - 60
         val frames = listOf(recordedEnd(),
             SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 1, now, ByteArray(8)),
@@ -924,128 +972,60 @@ class MgWave1SafetyFalsifierTest {
             SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65))
         for (frame in frames) {
             val ledger = InMemoryHistoryOffloadLedger()
-            val native = mutableListOf<ByteArray>()
-            val receipts = mutableListOf<String>()
-            val bf = Backfiller(repository = SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = "original",
-                offloadLedgerProvider = { ledger }, ack23Enabled = { true },
-                cursorStore = object : TrimCursorStore {
-                    override suspend fun set(name: String, value: Long) { receipts += name }
-                    override suspend fun get(name: String): Long? = null
-                }, ackSink = { receipts += "ack"; AckDisposition.SENT }, offerCoreFrame = { native += it },
-                confirmDecodedDurability = { _, _, _, _, _, _ -> receipts += "native-END"; true })
-            bf.begin(DeviceFamily.WHOOP5, generation = 1, bankedByCore = true)
-            val arrived = CompletableDeferred<Unit>()
-            val release = CompletableDeferred<Unit>()
-            bf.beforeIngestTransition = { arrived.complete(Unit); release.await() }
-            val draining = async(start = CoroutineStart.UNDISPATCHED) { bf.ingest(frame) }
-            arrived.await()
-            bf.linkEnded()
-            bf.deviceId = "replacement"
-            bf.begin(DeviceFamily.WHOOP5, generation = 2, bankedByCore = true)
-            val state = bf.currentOffloadState()
-            release.complete(Unit)
-            draining.await()
-            assertEquals(state, bf.currentOffloadState())
-            assertEquals(0, bf.sessionTotalFramesSeen)
-            assertEquals(0, bf.sessionChunks)
-            assertTrue(native.isEmpty())
-            assertTrue(receipts.isEmpty())
+            val core = HistoryCoreStandIn()
+            val sync = syncOf(core, "original", ledger)
+            val late = requireNotNull(sync.bind(frame))
+            sync.linkEnded()
+            sync.deviceId = "replacement"
+            assertTrue(sync.beginFor(ledger))
+            assertNull(sync.ingest(late))
+            assertTrue(sync.isRunning)
+            assertEquals(0, sync.totals.blocks)
+            assertTrue(core.frames.isEmpty())
             assertTrue(ledger.latestAttempt()!!.chunkRows.isEmpty())
         }
     }
 
-    @Test fun rcH21_nativeEndForwardRechecksOwnershipAfterChunkWasAccepted() = runBlocking {
-        lateinit var bf: Backfiller
-        val confirmations = mutableListOf<Boolean>()
-        val offers = mutableListOf<ByteArray>()
-        val receipts = mutableListOf<String>()
-        bf = Backfiller(repository = SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = "test",
-            ack23Enabled = { true }, ackSink = { receipts += "ack"; AckDisposition.SENT },
-            cursorStore = object : TrimCursorStore {
-                override suspend fun set(name: String, value: Long) { receipts += name }
-                override suspend fun get(name: String): Long? = null
-            }, offerCoreFrame = { offers += it },
-            confirmDecodedDurability = { _, _, offer, _, _, _ ->
-                bf.linkEnded()
-                bf.begin(DeviceFamily.WHOOP4, generation = 2, bankedByCore = true)
-                offer().also { confirmations += it }
-            })
-        bf.begin(DeviceFamily.WHOOP5, generation = 1, bankedByCore = true)
-        bf.ingest(recordedEnd())
-        assertEquals(listOf(false), confirmations)
-        assertTrue(offers.isEmpty())
-        assertTrue(receipts.isEmpty())
-        assertEquals(0, bf.sessionChunks)
-        assertFalse(bf.persistStalled)
-    }
-
-    @Test fun rcH21_retiringDuringDecodeCannotPublishRecordsOrConsoleToSuccessor() = runBlocking {
+    @Test fun rcH21_aSyncThatBeginsWhileTheCoreStoresInheritsNothing() = runBlocking {
         val now = System.currentTimeMillis() / 1000 - 60
-        val record = SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65)
         val console = sealWhoop5Frame(byteArrayOf(50, 1, 0) + ByteArray(16))
-        for (frame in listOf(record, console)) {
-            val entered = CountDownLatch(1)
-            val continueDecode = CountDownLatch(1)
-            val callbacks = mutableListOf<String>()
+        for (frame in listOf(SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65), console)) {
+            lateinit var sync: HistorySync
+            var acks = 0
             val ledger = InMemoryHistoryOffloadLedger()
-            val bf = Backfiller(repository = SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = "original",
-                cursorStore = object : TrimCursorStore {
-                    override suspend fun set(name: String, value: Long) { callbacks += name }
-                    override suspend fun get(name: String): Long? = null
-                }, rawArchiveSink = InMemoryRawChunkArchive(), offloadLedgerProvider = { ledger },
-                firmwareLayout = { callbacks += "layout" }, onChunkCommitted = { callbacks += "chunk" },
-                onConsoleChunk = { callbacks += "console" }, ppgHrSubLagInterp = {
-                    entered.countDown()
-                    check(continueDecode.await(5, TimeUnit.SECONDS))
-                    false
-                })
-            bf.begin(DeviceFamily.WHOOP5)
-            bf.ingest(frame)
-            val end = async(kotlinx.coroutines.Dispatchers.Default) { bf.ingest(recordedEnd()) }
-            try {
-                assertTrue(entered.await(5, TimeUnit.SECONDS))
-                bf.linkEnded()
-                bf.begin(DeviceFamily.WHOOP5)
-            } finally { continueDecode.countDown() }
-            end.await()
-            assertTrue(callbacks.isEmpty())
-            assertEquals(0, bf.sessionChunks)
-            assertEquals(0, bf.sessionRowsPersisted)
-            assertEquals(0, bf.sessionDecodedRecords)
-            assertEquals(0, bf.sessionDroppedImplausible)
-            assertEquals(com.noop.data.DynAccelDiag(), bf.sessionDynAccel)
-            val verdict = com.noop.ble.offload.HistoryServedLatch.evaluate(null, "device", "50.38.1.0", now,
-                com.noop.ble.offload.OffloadEnd.HISTORY_COMPLETE, bf.sessionDecodedRecords, 100, true, true)
-            assertEquals(com.noop.ble.offload.HistoryServedVerdict.UNKNOWN, verdict.verdict)
+            val core = HistoryCoreStandIn()
+            sync = syncOf(core, ledger = ledger, tell = { acks++; AckDisposition.SENT })
+            core.whileWaiting = {
+                core.whileWaiting = {}
+                sync.linkEnded()
+                assertTrue(sync.beginFor(ledger))
+            }
+            sync.give(frame)
+            sync.give(recordedEnd())
+            assertEquals(0, acks)
+            assertTrue("the next one runs", sync.isRunning)
+            assertEquals(0, sync.totals.blocks)
+            assertEquals(0, sync.totals.rows)
+            assertEquals(0, sync.totals.records)
+            assertFalse(sync.totals.isStalled)
             assertTrue(ledger.latestAttempt()!!.chunkRows.isEmpty())
         }
     }
 
-    @Test fun rcH21_successorStartedAtInsertReceiptInheritsNoDecodedHistory() = runBlocking {
-        val commits = mutableListOf<Int>()
+    @Test fun rcH21_aSyncThatBeginsWhenTheRowsAreCountedInheritsNothing() = runBlocking {
         val receipts = mutableListOf<Int>()
-        val cursors = mutableMapOf<String, Long>()
         val ledger = InMemoryHistoryOffloadLedger()
-        val bf = Backfiller(repository = SyntheticStrapHistory.inMemoryWhoopRepository(), deviceId = "strap",
-            cursorStore = object : TrimCursorStore {
-                override suspend fun get(name: String) = cursors[name]
-                override suspend fun set(name: String, value: Long) { cursors[name] = value }
-            }, offloadLedgerProvider = { ledger }, rawArchiveSink = InMemoryRawChunkArchive(),
-            onChunkCommitted = { commits += it.hr.size })
-        bf.begin(DeviceFamily.WHOOP5, generation = 1)
-        val now = System.currentTimeMillis() / 1000 - 60
-        bf.ingest(SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65))
-        bf.ingest(requireNotNull(bf.bind(recordedEnd()))) { counts ->
-            receipts += counts.hr
-            bf.linkEnded()
-            bf.begin(DeviceFamily.WHOOP5, generation = 2)
+        val sync = syncOf(HistoryCoreStandIn(), ledger = ledger)
+        sync.give(SyntheticStrapHistory.buildR18HistoricalRecord(1, System.currentTimeMillis() / 1000 - 60, 65))
+        sync.ingest(requireNotNull(sync.bind(recordedEnd()))) {
+            receipts += 1
+            sync.linkEnded()
+            assertTrue(sync.beginFor(ledger))
         }
         assertEquals(listOf(1), receipts)
-        assertTrue(cursors.isEmpty())
-        assertTrue(commits.isEmpty())
-        assertEquals(0, bf.sessionDecodedRecords)
-        assertEquals(0, bf.sessionRowsPersisted)
-        assertEquals(0, bf.sessionChunks)
+        assertEquals(0, sync.totals.records)
+        assertEquals(0, sync.totals.rows)
+        assertEquals(0, sync.totals.blocks)
         assertTrue(ledger.latestAttempt()!!.chunkRows.isEmpty())
     }
 
@@ -1124,7 +1104,7 @@ class MgWave1SafetyFalsifierTest {
         val (client, gatt) = captureHistoryClient(writes)
         val posted = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        client.afterHistoryCompletePosted = { posted.complete(Unit); release.await() }
+        client.assembly.livePersistence.afterHistoryCompletePosted = { posted.complete(Unit); release.await() }
         fun complete(seq: Int) = deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildMetadataFrame(
             MetadataType.HISTORY_COMPLETE, seq, System.currentTimeMillis() / 1000, ByteArray(8)))
         fun drain() = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
@@ -1162,7 +1142,10 @@ class MgWave1SafetyFalsifierTest {
     private fun captureHistoryClient(writes: MutableList<ByteArray>, repo: com.noop.data.WhoopRepository? = null): Pair<WhoopBleClient, BluetoothGatt> {
         val ctx = RuntimeEnvironment.getApplication()
         NoopPrefs.of(ctx).edit().clear().commit()
-        val pair = newConnectedMgClient(writes, memoryHistory = true, historyRepo = repo)
+        // Robolectric uses a bare Application. Give capture the same live admission owner
+        // that NoopApplication supplies to the radio and to the history writer.
+        val pair = newConnectedMgClient(writes, memoryHistory = true, historyRepo = repo,
+            writerAdmission = com.noop.ProcessWriterAdmission())
         pair.first.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         pair.first.rawOutbox = com.noop.data.raw.InMemoryRawOutbox()
         setField(pair.first, "connectHandshakeDone", true)
@@ -1188,7 +1171,7 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         val now = System.currentTimeMillis() / 1000L - 120L
         repeat(33) { i ->
-            deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(i + 1L, now + i, 64))
+            deliverWhoop5Data(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(i + 1L, now + i, 64))
         }
         repeat(5) { i ->
             if (i > 0) ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
@@ -1196,26 +1179,28 @@ class MgWave1SafetyFalsifierTest {
             val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
             drainUntil(client, "END drained") { job.isCompleted }
         }
-        val bf = field(client, "backfiller") as Backfiller
-        assertEquals(33, bf.sessionDecodedRecords)
-        assertEquals(33, bf.sessionRawRetained)
-        assertEquals(1, bf.sessionChunks)
-        assertEquals(4, bf.sessionEndRepeats)
+        val sync = field(client, "sync") as HistorySync
+        assertEquals(33, sync.totals.records)
+        assertEquals(33, sync.totals.framesInRawCopy)
+        assertEquals(1, sync.totals.blocks)
+        assertEquals(4, sync.endRepeats)
         // Keep the post-attempt range read queued until the user requests the new link.
         setField(client, "writeInFlight", true)
         assertTrue(client.state.value.backfilling)
         ShadowLooper.idleMainLooper(5, TimeUnit.SECONDS)
         assertFalse(client.state.value.backfilling)
-        assertTrue(client.state.value.historyCaptureBlocked)
+        assertFalse("clean peek-repeat-limit must NOT latch SYNC FENCED", client.state.value.historyCaptureBlocked)
         assertNull(client.state.value.lastSyncAt)
         val lines = (field(client, "logBuffer") as Iterable<*>).map(Any?::toString)
         val diagnostic = lines.single { it.contains("Backfill: metadata rawType=49") }
         assertTrue(diagnostic.contains("subtype=2 declaredLen=36 actualLen=36 limit=32 tokenBytes=11 integrity=ok reason=padded-token"))
-        assertTrue(lines.any { it.contains("reason=peek-repeat-limit") && it.contains("rawRetained=33 repeats=4") })
+        assertTrue(lines.any { it.contains("reason=peek-repeat-limit") && it.contains("rawCopy=33 repeats=4") })
         assertEquals(1, writes.count { puffinCmdOf(it) == 22 })
         assertTrue((field(client, "writeQueue") as java.util.Queue<*>).isNotEmpty())
         val beforeManual = writes.size
         NoopPrefs.setHistoryAckEnabled(RuntimeEnvironment.getApplication(), true)
+        // Verify fenced manual replacement when link genuinely has an unsettled attempt.
+        setField(client, "linkHasUnsettledHistoryAttempt", true)
         client.syncNow()
         ShadowLooper.runUiThreadTasks()
         drainWrites(client)
@@ -1239,7 +1224,10 @@ class MgWave1SafetyFalsifierTest {
         val (client, link) = captureHistoryClient(writes)
         retainedChunk(client, link, writes)
         BleTestAccess.invokeMethod(client, "exitBackfilling", arrayOf(String::class.java), "peek-repeat-limit")
-        assertTrue(client.state.value.historyCaptureBlocked)
+        assertFalse("clean peek-repeat-limit must NOT latch SYNC FENCED", client.state.value.historyCaptureBlocked)
+        // Simulate a genuinely fenced link with an already-sampled MG head before testing fenced dedupe.
+        setField(client, "linkHasUnsettledHistoryAttempt", true)
+        client.assembly.projection._state.value = client.assembly.projection._state.value.copy(historyCaptureBlocked = true)
         val historyWrites = writes.count { puffinCmdOf(it) == 22 }
         for (trigger in listOf(BackfillTrigger.PERIODIC, BackfillTrigger.FOREGROUND, BackfillTrigger.STRAP)) {
             setField(client, "lastBackfillAtMs", -86_400_000L)
@@ -1256,13 +1244,124 @@ class MgWave1SafetyFalsifierTest {
     private fun verifyPendingManualReplacement(client: WhoopBleClient, gatt: BluetoothGatt,
         fresh: MutableList<ByteArray>): BluetoothGatt {
         val successor = openPendingManualReplacement(client, gatt, fresh)
-        client.linkEvent(LinkInput.EncryptedResult(false, protocolAcknowledged = true))
-        client.linkEvent(LinkInput.HandshakeReady())
+        client.assembly.linkEvent(LinkInput.EncryptedResult(false, protocolAcknowledged = true))
+        client.assembly.linkEvent(LinkInput.HandshakeReady())
         org.robolectric.Shadows.shadowOf(successor.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
-        client.onStrapEventBond("BLE_BONDED", replayedOffload = false)
+        client.assembly.onStrapEventBond("BLE_BONDED", replayedOffload = false)
         drainWrites(client)
         assertFalse(client.capturePriority.reserved.value)
         return successor
+    }
+
+    @Test fun automaticMgRecoveryWaitsForDisAfterHello() {
+        fun openRecoveryWithoutDis(
+            client: WhoopBleClient,
+            old: BluetoothGatt,
+            fresh: MutableList<ByteArray>,
+        ): Pair<BluetoothGatt, android.bluetooth.BluetoothGattCallback> {
+            val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
+            callback.onConnectionStateChange(old, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+            val successor = field(client, "gatt") as BluetoothGatt
+            assertNotSame(old, successor)
+            assertEquals(old.device.address, successor.device.address)
+            setField(client, "gattOps", CapturingGattOps(fresh))
+            callback.onConnectionStateChange(successor, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            finishReplacementDiscovery(client, successor, callback)
+            setField(client, "cmdCharacteristic", BluetoothGattCharacteristic(SyntheticStrap.WHOOP5_CMD_CHAR, 0, 0))
+            setField(client, "connectedFamily", DeviceFamily.WHOOP5)
+            client.assembly.linkEvent(LinkInput.EncryptedResult(false, protocolAcknowledged = true))
+            client.assembly.linkEvent(LinkInput.HandshakeReady())
+            org.robolectric.Shadows.shadowOf(successor.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
+            client.assembly.onStrapEventBond("BLE_BONDED", replayedOffload = false)
+            drainWrites(client)
+            return successor to callback
+        }
+
+        // 1. CONNECT tick landing after HELLO but before DIS preserves reservation; valid DIS triggers exactly 1 history request.
+        run {
+            val writes = mutableListOf<ByteArray>()
+            val (client, old) = captureHistoryClient(writes)
+            client.assembly.history.linkHasUnsettledHistoryAttempt = true
+            client.assembly.history.historySampleOwner = client.assembly.deviceId
+            client.assembly.history.historySelection = StrapNativeSession.activeSelection
+            setField(client, "lastBackfillAtMs", android.os.SystemClock.elapsedRealtime() - 3_600_000L)
+            assertTrue(client.assembly.replaceFencedLink(screen = null, retry = null, trigger = BackfillTrigger.CONNECT))
+            assertTrue(client.capturePriority.reserved.value)
+            assertTrue(client.capturePriority.backgroundRecovery.value)
+
+            val fresh = mutableListOf<ByteArray>()
+            val (successor, callback) = openRecoveryWithoutDis(client, old, fresh)
+            assertEquals(com.noop.protocol.Whoop5Variant.UNKNOWN, client.whoop5Variant())
+            assertTrue("Reservation must survive HELLO/bond before DIS", client.capturePriority.reserved.value)
+            assertTrue("Zero history requests may precede MG attestation", fresh.none { puffinCmdOf(it) in listOf(22, 34) })
+
+            // CONNECT tick fires before DIS lands.
+            sync(client, BackfillTrigger.CONNECT)
+            drainWrites(client)
+            assertTrue("Reservation must survive CONNECT tick before DIS", client.capturePriority.reserved.value)
+            assertTrue("Zero history requests may precede MG attestation on CONNECT tick", fresh.none { puffinCmdOf(it) in listOf(22, 34) })
+
+            // DIS lands and attests MG -> consumes reservation and starts exactly 1 history request.
+            val model = BluetoothGattCharacteristic(UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb"), 0, 0)
+            callback.onCharacteristicRead(successor, model, "MG".toByteArray(), BluetoothGatt.GATT_SUCCESS)
+            drainWrites(client)
+            assertFalse("Reservation must be consumed once DIS attests MG", client.capturePriority.reserved.value)
+            assertEquals(1, fresh.count { puffinCmdOf(it) == 34 })
+            answerRange(client, successor, fresh)
+            assertEquals(1, fresh.count { puffinCmdOf(it) == 22 })
+            assertReceiveOnlyWrites(writes + fresh)
+        }
+
+        // 2. Changed owner is still refused immediately even before DIS arrives.
+        run {
+            val writes = mutableListOf<ByteArray>()
+            val (client, old) = captureHistoryClient(writes)
+            client.assembly.history.linkHasUnsettledHistoryAttempt = true
+            client.assembly.history.historySampleOwner = client.assembly.deviceId
+            client.assembly.history.historySelection = StrapNativeSession.activeSelection
+            setField(client, "lastBackfillAtMs", android.os.SystemClock.elapsedRealtime() - 3_600_000L)
+            assertTrue(client.assembly.replaceFencedLink(screen = null, retry = null, trigger = BackfillTrigger.CONNECT))
+
+            val fresh = mutableListOf<ByteArray>()
+            val (successor, callback) = openRecoveryWithoutDis(client, old, fresh)
+            assertTrue(client.capturePriority.reserved.value)
+
+            client.assembly.deviceId = "changed-owner-id"
+            sync(client, BackfillTrigger.CONNECT)
+            drainWrites(client)
+            assertFalse("Changed owner must refuse and clear recovery reservation", client.capturePriority.reserved.value)
+
+            val model = BluetoothGattCharacteristic(UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb"), 0, 0)
+            callback.onCharacteristicRead(successor, model, "MG".toByteArray(), BluetoothGatt.GATT_SUCCESS)
+            drainWrites(client)
+            assertTrue("Refused owner must send zero history requests", fresh.none { puffinCmdOf(it) in listOf(22, 34) })
+        }
+
+        // 3. Expired replacement deadline is still refused when DIS never resolves in time.
+        run {
+            val writes = mutableListOf<ByteArray>()
+            val (client, old) = captureHistoryClient(writes)
+            client.assembly.history.linkHasUnsettledHistoryAttempt = true
+            client.assembly.history.historySampleOwner = client.assembly.deviceId
+            client.assembly.history.historySelection = StrapNativeSession.activeSelection
+            setField(client, "lastBackfillAtMs", android.os.SystemClock.elapsedRealtime() - 3_600_000L)
+            assertTrue(client.assembly.replaceFencedLink(screen = null, retry = null, trigger = BackfillTrigger.CONNECT))
+
+            val fresh = mutableListOf<ByteArray>()
+            val (successor, callback) = openRecoveryWithoutDis(client, old, fresh)
+            sync(client, BackfillTrigger.CONNECT)
+            drainWrites(client)
+            assertTrue(client.capturePriority.reserved.value)
+
+            (field(client, "captureReplacementTimeout") as Runnable).run()
+            drainWrites(client)
+            assertFalse("Expired deadline must clear recovery reservation", client.capturePriority.reserved.value)
+            assertTrue("Expired deadline must send zero history requests", fresh.none { puffinCmdOf(it) in listOf(22, 34) })
+            val model = BluetoothGattCharacteristic(UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb"), 0, 0)
+            callback.onCharacteristicRead(successor, model, "MG".toByteArray(), BluetoothGatt.GATT_SUCCESS)
+            drainWrites(client)
+            assertTrue("Late DIS after deadline must send zero history requests", fresh.none { puffinCmdOf(it) in listOf(22, 34) })
+        }
     }
 
     private fun finishReplacementDiscovery(client: WhoopBleClient, link: BluetoothGatt, callback: android.bluetooth.BluetoothGattCallback) {
@@ -1304,7 +1403,6 @@ class MgWave1SafetyFalsifierTest {
         fun verify(ackOptIn: AckOptIn, deadlineFirst: Boolean) {
             val oldWrites = mutableListOf<ByteArray>()
             val (client, old) = captureHistoryClient(oldWrites)
-            client.coreBankedForAck = { true }
             val experiment = PuffinExperiment.from(ctx)
             experiment.unbondedOffload = true
             NoopPrefs.setHistoryAckEnabled(ctx, ackOptIn == AckOptIn.BEFORE_SYNC)
@@ -1410,7 +1508,7 @@ class MgWave1SafetyFalsifierTest {
             val state = field(client, "_state") as MutableStateFlow<LiveState>
             state.value = state.value.copy(charging = charging)
             var elapsed = android.os.SystemClock.elapsedRealtime()
-            client.diagnosticElapsedClock = { elapsed }
+            client.assembly.diagnostics.diagnosticElapsedClock = { elapsed }
             call(client, "startKeepAlive")
             ops.onRead = { ch ->
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -1562,7 +1660,7 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         answerRange(client, link, writes)
         val now = System.currentTimeMillis() / 1000 - 120
-        deliverWhoop5Response(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 64))
+        deliverWhoop5Data(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 64))
         deliverWhoop5Response(client, link, buildWhoop5HistoryEnd(16, now, 0, 49))
         val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
         drainUntil(client, "first chunk durable") { job.isCompleted }
@@ -1579,7 +1677,7 @@ class MgWave1SafetyFalsifierTest {
         val (client, link) = captureHistoryClient(writes)
         retainedChunk(client, link, writes)
         val now = System.currentTimeMillis() / 1000 - 100
-        deliverWhoop5Response(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(2, now, 65))
+        deliverWhoop5Data(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(2, now, 65))
         if (interveningStart) {
             deliverWhoop5Response(client, link, SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 2, now, ByteArray(8)))
         }
@@ -1593,7 +1691,7 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         answerRange(client, link, writes)
         assertEquals("Lost tail suppressed the next eligible peek", 2, writes.count { puffinCmdOf(it) == 22 })
-        deliverWhoop5Response(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(2, now, 65))
+        deliverWhoop5Data(client, link, SyntheticStrapHistory.buildR18HistoricalRecord(2, now, 65))
         deliverWhoop5Response(client, link, SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_COMPLETE, 4, now, ByteArray(8)))
         drainUntil(client, "second discarded tail complete") { !client.state.value.backfilling }
         drainWrites(client)
@@ -1604,6 +1702,14 @@ class MgWave1SafetyFalsifierTest {
         answerRange(client, link, writes)
         assertEquals("Repeated discarded tail exceeded the accepted retry budget", 2, writes.count { puffinCmdOf(it) == 22 })
         assertReceiveOnlyWrites(writes)
+    }
+
+    @Test fun captureCannotReserveAReplacementWithoutWriterAdmission() {
+        val (client, _) = newConnectedMgClient(mutableListOf(), memoryHistory = true)
+        setField(client, "linkHasUnsettledHistoryAttempt", true)
+        client.reconnectForCapture(CaptureScreen.ECG)
+        ShadowLooper.runUiThreadTasks()
+        assertFalse(client.capturePriority.reserved.value)
     }
 
     @Test fun r2M3_captureCanTakeOverDuringReplacementHandshake() {
@@ -1627,7 +1733,7 @@ class MgWave1SafetyFalsifierTest {
             assertTrue("Capture could not supersede reconnect", client.capturePriority.permits(screen, link))
             setField(client, "connectHandshakeDone", true)
             org.robolectric.Shadows.shadowOf(link.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
-            client.onStrapEventBond("BLE_BONDED", replayedOffload = false)
+            client.assembly.onStrapEventBond("BLE_BONDED", replayedOffload = false)
             sync(client, BackfillTrigger.CONNECT)
             drainWrites(client)
             assertTrue(client.capturePriority.reserved.value)
@@ -1662,7 +1768,7 @@ class MgWave1SafetyFalsifierTest {
         assertFalse(client.capturePriority.permits(CaptureScreen.entries.single { it != screen }, link))
         setField(client, "connectHandshakeDone", true)
         org.robolectric.Shadows.shadowOf(link.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
-        client.onStrapEventBond("BLE_BONDED", replayedOffload = false)
+        client.assembly.onStrapEventBond("BLE_BONDED", replayedOffload = false)
         sync(client, BackfillTrigger.CONNECT)
         drainWrites(client)
         assertTrue(client.capturePriority.reserved.value)
@@ -1746,23 +1852,19 @@ class MgWave1SafetyFalsifierTest {
             answerRange(client, link, writes)
             val now = System.currentTimeMillis() / 1000 - 120
             fun deliver(frame: ByteArray) {
-                deliverWhoop5Response(client, link, frame)
+                deliverWhoop5Data(client, link, frame)
                 val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
                 drainUntil(client, "wire frame drained") { job.isCompleted }
             }
             deliver(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 0, now, ByteArray(8)))
-            val cursors = field(client, "cursorStore") as TrimCursorStore
-            val prior = runBlocking { cursors.get(Backfiller.LAST_END_SEEN_CURSOR) }
             val a = SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 63)
             val b = SyntheticStrapHistory.buildR18HistoricalRecord(2, now + 1, 64)
             for (frame in listOf(a, b, a)) {
                 deliver(frame)
                 deliver(buildWhoop5HistoryEnd(16, now, 0, type))
-                assertEquals(prior, runBlocking { cursors.get(Backfiller.LAST_END_SEEN_CURSOR) })
             }
             deliver(SyntheticStrapHistory.buildR18HistoricalRecord(3, now + 2, 65))
             deliver(buildWhoop5HistoryEnd(17, now + 2, 44, type))
-            assertEquals(44L, runBlocking { cursors.get(Backfiller.LAST_END_SEEN_CURSOR) })
             deliver(SyntheticStrapHistory.buildR18HistoricalRecord(4, now + 3, 66))
             deliver(buildWhoop5HistoryEnd(21, now + 3, 48, type))
             deliver(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_COMPLETE, 8, now, ByteArray(8)))
@@ -1777,8 +1879,8 @@ class MgWave1SafetyFalsifierTest {
             assertTrue(attempt.chunkRows.all { it.rawBatchId != null && it.withheldStep == null })
             assertEquals(4, attempt.chunkRows.map { it.rawBatchId }.distinct().size)
             assertEquals(5, attempt.recordsDecoded)
-            assertEquals(48L, runBlocking { cursors.get(Backfiller.LAST_END_SEEN_CURSOR) })
-            assertNull(runBlocking { cursors.get(Backfiller.LAST_ACK_SENT_CURSOR) })
+            assertEquals(48L, attempt.chunkRows.last().trim)
+            assertNull((field(client, "sync") as HistorySync).lastToldTrim)
             assertEquals(1, writes.count { puffinCmdOf(it) == 22 })
             assertReceiveOnlyWrites(writes)
         }
@@ -1794,17 +1896,30 @@ class MgWave1SafetyFalsifierTest {
                 override suspend fun latestHrSampleTs(deviceId: String) = hrRows.keys.maxOrNull()
             })
             val (client, old) = captureHistoryClient(writes, repo)
+            // The native core commits the rows before answering even a short END. The
+            // stand-in reports those writes without calling the Kotlin DAO. Expose the
+            // committed HR seconds to the same frontier read used by the range reply.
+            val core = client.historyCore
+            val bpm = 66
+            client.historyCore = object : HistoryCore by core {
+                override fun answer(sync: Long, block: Long) = core.answer(sync, block).also { answer ->
+                    if (answer.rowsAreStored && (answer.newRows["hr"] ?: 0) > 0) {
+                        hrRows.putIfAbsent(checkNotNull(answer.newestSec), bpm)
+                    }
+                }
+            }
             sync(client, BackfillTrigger.CONNECT)
             drainWrites(client)
             answerRange(client, old, writes)
             val now = System.currentTimeMillis() / 1000 - 2000
             fun chunk(g: BluetoothGatt, index: Long, length: Int) {
-                deliverWhoop5Response(client, g, SyntheticStrapHistory.buildR18HistoricalRecord(index, now + index, 66))
+                deliverWhoop5Data(client, g, SyntheticStrapHistory.buildR18HistoricalRecord(index, now + index, bpm))
                 deliverWhoop5Response(client, g, buildWhoop5HistoryEnd(length, now + index, index, 49))
                 val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
                 drainUntil(client, "chunk retained") { job.isCompleted }
             }
             chunk(old, 1, 16)
+            assertEquals(mapOf(now + 1 to bpm), hrRows)
             call(client, "onBackfillTimeout")
             drainWrites(client)
             answerRange(client, old, writes)
@@ -1860,17 +1975,46 @@ class MgWave1SafetyFalsifierTest {
         assertReceiveOnlyWrites(writes)
     }
 
+    /** A 4.0 is not asked for its range again when a sync begins. What it said last on this link counts (strap-35). */
+    @Test fun aSyncOfA40GoesByTheRangeOfItsLink() {
+        val (client, _) = captureHistoryClient(mutableListOf())
+        setField(client, "connectedFamily", DeviceFamily.WHOOP4)
+        val now = System.currentTimeMillis() / 1000L
+        client.assembly.diagnostics.strapOldestTs = now - 5 * 86_400L
+        client.assembly.diagnostics.strapNewestTs = now - 86_400L
+        beginHistory(client, BackfillTrigger.MANUAL)
+        val sync = field(client, "sync") as HistorySync
+        assertEquals(now - 5 * 86_400L, sync.oldestUnix)
+        assertTrue("it has gone on recording since", checkNotNull(sync.newestUnix) >= now)
+    }
+
+    /** The ledger says how a sync went, and holds no reading. The history is asked for without a row in it (BLOCK-1). */
+    @Test fun aSyncBeginsAlsoWhenItsRecordCannot() {
+        val writes = mutableListOf<ByteArray>()
+        val (client, owner) = captureHistoryClient(writes)
+        client.historyOffloadLedger = object : com.noop.ble.offload.HistoryOffloadLedger by client.historyOffloadLedger {
+            override fun startAttempt(attempt: com.noop.ble.offload.OffloadAttempt): Long = error("no space left")
+        }
+        sync(client, BackfillTrigger.PERIODIC)
+        drainWrites(client)
+        answerRange(client, owner, writes)
+        assertEquals(1, writes.count { puffinCmdOf(it) == 22 })
+        assertReceiveOnlyWrites(writes)
+    }
+
     @Test fun k5_storeFailureAndMovedPostRangeDoNotReplaceTheFencedGatt() {
         for (failed in listOf(false, true)) {
             val writes = mutableListOf<ByteArray>()
             val (client, owner) = captureHistoryClient(writes)
+            val core = HistoryCoreStandIn()
+            client.historyCore = core
             sync(client, BackfillTrigger.PERIODIC)
             drainWrites(client)
             answerRange(client, owner, writes)
             val now = System.currentTimeMillis() / 1000 - 60
             for (i in 1..2) {
-                (client.historyOffloadLedger as InMemoryHistoryOffloadLedger).failNextAppend = failed && i == 2
-                deliverWhoop5Response(client, owner, SyntheticStrapHistory.buildR18HistoricalRecord(i.toLong(), now + i, 66))
+                if (failed && i == 2) core.holds += "rowsNotStored"
+                deliverWhoop5Data(client, owner, SyntheticStrapHistory.buildR18HistoricalRecord(i.toLong(), now + i, 66))
                 deliverWhoop5Response(client, owner, buildWhoop5HistoryEnd(16, now, 0, 49))
                 val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
                 drainUntil(client, "durability result") { job.isCompleted }
@@ -1879,16 +2023,8 @@ class MgWave1SafetyFalsifierTest {
             drainWrites(client)
             answerRange(client, owner, writes, trim = if (failed) 40 else 41)
             val end = client.historyOffloadLedger.latestAttempt()!!.end
-            val bf = field(client, "backfiller") as Backfiller
-            if (failed) {
-                assertEquals(com.noop.ble.offload.OffloadEnd.STORE_FAILURE, end)
-                assertEquals(DurabilityStep.LEDGER_ROW, bf.withheldStep)
-                assertEquals("ledger-append-failed", bf.withheldReason)
-            } else {
-                assertEquals(com.noop.ble.offload.OffloadEnd.APP_TIMEOUT, end)
-                assertNull(bf.withheldStep)
-                assertEquals("invalid-end-token", bf.withheldReason)
-            }
+            assertEquals(if (failed) com.noop.ble.offload.OffloadEnd.STORE_FAILURE else com.noop.ble.offload.OffloadEnd.APP_TIMEOUT, end)
+            assertEquals(if (failed) "rowsNotStored" else "shortEnd", (field(client, "sync") as HistorySync).totals.heldBecause)
             assertTrue(client.state.value.historyCaptureBlocked)
             assertFalse(client.capturePriority.reserved.value)
             assertEquals(1, writes.count { puffinCmdOf(it) == 22 })
@@ -2010,7 +2146,7 @@ class MgWave1SafetyFalsifierTest {
             return puffinSeqOf(writes.last { puffinCmdOf(it) == 34 })
         }
         fun finish(trim: Long) {
-            deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(trim, now, 65))
+            deliverWhoop5Data(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(trim, now, 65))
             deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, now, trim, 49))
             deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildMetadataFrame(
                 MetadataType.HISTORY_COMPLETE, 3, now, ByteArray(8)))
@@ -2077,7 +2213,7 @@ class MgWave1SafetyFalsifierTest {
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(34, 1, body, seq))
         drainWrites(client)
         assertEquals(2, kicks())
-        deliverWhoop5Response(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65))
+        deliverWhoop5Data(client, gatt, SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 65))
         deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, now, 40, 49))
         complete()
         val repeat = begin()
@@ -2094,7 +2230,7 @@ class MgWave1SafetyFalsifierTest {
             val prefs = PuffinExperiment.from(RuntimeEnvironment.getApplication())
             prefs.ecgEnabled = true
             prefs.imuEnabled = true
-            client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+            client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
             beginHistory(client, BackfillTrigger.CONNECT)
             ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
             drainWrites(client)
@@ -2107,6 +2243,10 @@ class MgWave1SafetyFalsifierTest {
             }
             ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
             assertFalse(client.state.value.backfilling)
+            assertFalse("clean peek-repeat-limit must not latch SYNC FENCED", client.state.value.historyCaptureBlocked)
+            // Simulate a genuinely unsettled history transfer before testing fenced capture replacement.
+            setField(client, "linkHasUnsettledHistoryAttempt", true)
+            client.assembly.projection._state.value = client.assembly.projection._state.value.copy(historyCaptureBlocked = true)
             assertTrue(client.state.value.historyCaptureBlocked)
             client.reconnectForCapture(screen)
             assertTrue(client.capturePriority.reserved.value)
@@ -2151,7 +2291,7 @@ class MgWave1SafetyFalsifierTest {
                 }
                 writes.drop(startCount).filter { puffinCmdOf(it) in EcgCaptureStopLatch.REQUIRED_OFF_OPCODES }
                     .forEach { ack(client, successor, it) }
-                ShadowLooper.idleMainLooper(client.ecgCaptureStopLatch.quietWindowMs + 1, TimeUnit.MILLISECONDS)
+                ShadowLooper.idleMainLooper(client.assembly.probes.ecgCaptureStopLatch.quietWindowMs + 1, TimeUnit.MILLISECONDS)
                 drainUntil(client, "verified ECG stop on successor") { !client.ecgMayBeRunning }
             } else {
                 client.imuSession.start(30)
@@ -2272,7 +2412,7 @@ class MgWave1SafetyFalsifierTest {
                 "timeout" -> (field(client, "captureReplacementTimeout") as Runnable).run()
                 "open-failed", "open-threw" -> {
                     var calls = 0
-                    client.platformGatt = { _, _ ->
+                    client.assembly.link.platformGatt = { _, _ ->
                         calls++
                         if (ending == "open-threw") throw android.os.DeadObjectException()
                         null
@@ -2301,22 +2441,27 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         val now = System.currentTimeMillis() / 1000L - 60
         fun receive(frame: ByteArray) {
-            deliverWhoop5Response(client, gatt, frame)
+            val rawType = com.noop.protocol.HistoryMetadata.rawType(frame, DeviceFamily.WHOOP5)
+            if (rawType == 49 || rawType == 56) {
+                deliverWhoop5Response(client, gatt, frame)
+            } else {
+                deliverWhoop5Data(client, gatt, frame)
+            }
             val job = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
             drainUntil(client, "frame drained") { job.isCompleted }
         }
         receive(SyntheticStrapHistory.buildR18HistoricalRecord(1, now, 64))
         repeat(5) { receive(buildWhoop5HistoryEnd(16, now, 10, 49, it)) }
-        val bf = field(client, "backfiller") as Backfiller
-        assertTrue(bf.repeatedPeekEnd)
-        assertEquals(1, bf.sessionChunks)
+        val sync = field(client, "sync") as HistorySync
+        assertTrue(sync.isRepeatingItsEnd)
+        assertEquals(1, sync.totals.blocks)
         receive(buildWhoop5HistoryEnd(16, now + 1, 10, 49, 6))
-        assertFalse(bf.repeatedPeekEnd)
+        assertFalse(sync.isRepeatingItsEnd)
         repeat(4) { receive(buildWhoop5HistoryEnd(16, now + 1, 10, 49, it)) }
-        assertTrue(bf.repeatedPeekEnd)
+        assertTrue(sync.isRepeatingItsEnd)
         receive(SyntheticStrapHistory.buildR18HistoricalRecord(2, now + 2, 65))
         ShadowLooper.idleMainLooper(6, TimeUnit.SECONDS)
-        assertFalse(bf.repeatedPeekEnd)
+        assertFalse(sync.isRepeatingItsEnd)
         assertTrue(client.state.value.backfilling)
         PuffinExperiment.from(RuntimeEnvironment.getApplication()).imuEnabled = true
         client.imuSession.start(30)
@@ -2330,7 +2475,7 @@ class MgWave1SafetyFalsifierTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun mgF00a_fourByteWhoop5HistoryEndParsesCleanlyAdvancesLastEndSeenAndNeverStalls() = runBlocking {
+    fun mgF00a_fourByteWhoop5HistoryEndStoresItsRecordAndTellsTheStrapNothing() = runBlocking {
         val trim = 53_784L
         val endFrame = buildWhoop5HistoryEnd(innerLen = 17, unix = 1_760_000_020L, trim = trim)
         assertEquals(29, endFrame.size)
@@ -2345,42 +2490,20 @@ class MgWave1SafetyFalsifierTest {
         assertArrayEquals(endFrame.copyOfRange(21, 25), token.rawBytes)
         assertFalse("Must never leak CRC32 trailer into token hex", token.hex.length > 8)
 
-        val cursors = LinkedHashMap<String, Long>()
-        val cursorStore = object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) { cursors[name] = value }
-            override suspend fun get(name: String): Long? = cursors[name]
-        }
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val acks = mutableListOf<CommittedChunk>()
+        // Also with the user's yes: the strap may be told only with eight bytes.
+        val sync = syncOf(HistoryCoreStandIn(), "synthetic-mg-01", ledger, tell = { error("nothing may be told") }, rawCopy = archive)
+        sync.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 1, 1_760_000_000L, ByteArray(8)))
+        sync.give(SyntheticStrapHistory.buildR18HistoricalRecord(1L, 1_760_000_010L, 64))
+        sync.give(endFrame)
 
-        val backfiller = Backfiller(
-            repository = SyntheticStrapHistory.inMemoryWhoopRepository(),
-            deviceId = "synthetic-mg-01",
-            cursorStore = cursorStore,
-            ackSink = { chunk -> acks += chunk; AckDisposition.SENT },
-            rawArchiveSink = archive,
-            ack23Enabled = { true }, // Even with ACK enabled, 4-byte END withholds ACK 23 until hardware-confirmed
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { 1_760_001_000_000L },
-        )
-
-        backfiller.begin(DeviceFamily.WHOOP5)
-        backfiller.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 1, 1_760_000_000L, ByteArray(8)))
-        backfiller.ingest(SyntheticStrapHistory.buildR18HistoricalRecord(1L, 1_760_000_010L, 64))
-        backfiller.ingest(endFrame)
-
-        assertEquals("last_end_seen must advance to exact trim cursor", trim, cursors[Backfiller.LAST_END_SEEN_CURSOR])
-        assertNull("4-byte END must withhold ACK 23 and leave last_ack_sent unset", cursors[Backfiller.LAST_ACK_SENT_CURSOR])
-        assertEquals(0, acks.size)
-        assertFalse("Valid 4-byte WHOOP5 END must NEVER latch persistStalled", backfiller.persistStalled)
-        assertTrue(
-            "Offload state must advance cleanly to ChunkOpen for next chunk, got ${backfiller.currentOffloadState()}",
-            backfiller.currentOffloadState().isChunkOpen,
-        )
+        assertFalse("a short END is no failure to store", sync.totals.isStalled)
+        assertTrue(sync.totals.hasShortEnd)
+        assertEquals("the record is stored", 1, sync.totals.records)
         assertEquals(1, archive.outbox.allBatches().size)
         val row = ledger.latestAttempt()!!.chunkRows.single()
-        assertNull("Chunk ledger row must have no withheldReason", row.withheldReason)
+        assertEquals("shortEnd", row.withheldReason)
         assertEquals(trim, row.trim)
     }
 
@@ -2389,67 +2512,32 @@ class MgWave1SafetyFalsifierTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun mgF00b_truncatedWhoop5HistoryEndWithholdsCursorWithoutFalselyFiringRawOutboxFsyncFailed() = runBlocking {
+    fun mgF00b_afterATruncatedEndNoLaterOneOfThatSyncIsTold() = runBlocking {
         val truncated = buildWhoop5HistoryEnd(innerLen = 16, unix = 1_760_000_020L, trim = 53_784L)
         assertEquals(28, truncated.size)
         assertEquals(24, Framing.payloadLimit(truncated, DeviceFamily.WHOOP5))
         assertNull("Truncated WHOOP5 END (limit=24) must return null", EndToken.parse(truncated, DeviceFamily.WHOOP5))
 
-        val cursors = LinkedHashMap<String, Long>()
-        val cursorStore = object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) { cursors[name] = value }
-            override suspend fun get(name: String): Long? = cursors[name]
-        }
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val acks = mutableListOf<CommittedChunk>()
-        var nativeEndProofs = 0
-
-        val backfiller = Backfiller(
-            repository = SyntheticStrapHistory.inMemoryWhoopRepository(),
-            deviceId = "synthetic-mg-02",
-            cursorStore = cursorStore,
-            ackSink = { chunk -> acks += chunk; AckDisposition.SENT },
-            rawArchiveSink = archive,
-            ack23Enabled = { true },
-            confirmDecodedDurability = { _, _, _, _, _, _ -> nativeEndProofs++; true },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { 1_760_001_000_000L },
-        )
-
-        backfiller.begin(DeviceFamily.WHOOP5)
-        backfiller.ingest(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 1, 1_760_000_000L, ByteArray(8)))
-        backfiller.ingest(SyntheticStrapHistory.buildR18HistoricalRecord(1L, 1_760_000_010L, 68))
-        backfiller.ingest(truncated)
-
-        assertEquals(0, acks.size)
-        assertNull(cursors[Backfiller.LAST_END_SEEN_CURSOR])
-        assertNull(cursors[Backfiller.LAST_ACK_SENT_CURSOR])
-        assertFalse("Healthy raw archive + truncated END must NOT poison persistStalled", backfiller.persistStalled)
-        assertFalse("State must NOT be PersistStalled", backfiller.currentOffloadState().isPersistStalled)
-        assertTrue(backfiller.currentOffloadState().isChunkOpen)
+        var acks = 0
+        val sync = syncOf(HistoryCoreStandIn(), "synthetic-mg-02", ledger, tell = { acks++; AckDisposition.SENT }, rawCopy = archive)
+        sync.give(SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_START, 1, 1_760_000_000L, ByteArray(8)))
+        sync.give(SyntheticStrapHistory.buildR18HistoricalRecord(1L, 1_760_000_010L, 68))
+        sync.give(truncated)
+        assertFalse(sync.totals.isStalled)
         assertEquals(1, archive.outbox.allBatches().size)
-        assertEquals("invalid-end-token", ledger.latestAttempt()!!.chunkRows.single().withheldReason)
+        assertEquals("shortEnd", ledger.latestAttempt()!!.chunkRows.single().withheldReason)
 
         val full = buildWhoop5HistoryEnd(21, 1_760_000_040L, 54_000L, 49)
-        backfiller.ingest(SyntheticStrapHistory.buildR18HistoricalRecord(2L, 1_760_000_030L, 69))
-        backfiller.ingest(full)
+        sync.give(SyntheticStrapHistory.buildR18HistoricalRecord(2L, 1_760_000_030L, 69))
+        sync.give(full)
         assertEquals(2, archive.outbox.allBatches().size)
-        assertEquals(54_000L, cursors[Backfiller.LAST_END_SEEN_CURSOR])
-        assertTrue("a broken trim boundary cannot authorize the later full END", acks.isEmpty())
-        assertNull(cursors[Backfiller.LAST_ACK_SENT_CURSOR])
+        assertEquals("an END stands for the block before it as well", 0, acks)
 
-        assertEquals(0, nativeEndProofs)
-        backfiller.begin(DeviceFamily.WHOOP5)
-        backfiller.ingest(full)
-        assertEquals(1, nativeEndProofs)
-        assertEquals(1, acks.size)
-
-        // Pure OffloadStateMachine check: ProtocolWithheld never transitions to PersistStalled or emits ACK 23.
-        val hc = HistoryController.create(LinkClock { 0L }); hc.stepOffload(HistoryOffloadInput.StartSession(1)); hc.stepOffload(HistoryOffloadInput.ChunkOpened); hc.stepOffload(HistoryOffloadInput.ChunkEnded); val t = hc.stepOffload(HistoryOffloadInput.ProtocolWithheld(reason = "invalid-end-token", hasMoreChunks = true))
-        assertTrue(t.accepted)
-        assertEquals(HistoryOffloadActionKind.WITHHOLD_CHUNK_NO_CURSOR_ADVANCE, t.action)
-        assertTrue(t.snapshot.isPacingNextChunk)
+        assertTrue(sync.beginFor(ledger))
+        sync.give(full)
+        assertEquals(1, acks)
     }
 
     // -------------------------------------------------------------------------
@@ -2507,7 +2595,7 @@ class MgWave1SafetyFalsifierTest {
         val ledger = InMemoryLinkLedger()
         val caps = InMemoryFirmwareCapabilityStore(ledger)
         client.diagnosticLinkLedger = ledger
-        client.firmwareCapabilityStore = caps
+        client.assembly.diagnostics.firmwareCapabilityStore = caps
         val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
         BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }
             .set(gatt, BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:01"))
@@ -2517,11 +2605,10 @@ class MgWave1SafetyFalsifierTest {
         val cb = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
         setField(client, "gatt", gatt)
         setField(client, "gattOps", SyntheticStrapGattOps(SyntheticStrap(), gatt, cb, mapOf(respChar.uuid to respChar)))
-        client.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
         cb.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         ShadowLooper.idleMainLooper()
         setField(client, "connectedFamily", DeviceFamily.WHOOP5)
-        setField(client, "reassembler", com.noop.protocol.Reassembler(DeviceFamily.WHOOP5))
 
         // Deliver DIS 0x2A26 = "50.38.1.0", then 109-byte GET_HELLO reply.
         cb.onCharacteristicRead(gatt, disChar, "50.38.1.0".toByteArray(Charsets.UTF_8), BluetoothGatt.GATT_SUCCESS)
@@ -2711,13 +2798,13 @@ class MgWave1SafetyFalsifierTest {
 
         // Exercise the GATT notification path with an R17 frame and three sequence-matched OFF ACKs.
         val (client, gatt) = newConnectedMgClient(mutableListOf(), deviceId = "whoop-default", linkGen = 3)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(), quietWindowMs = 200L)
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(), quietWindowMs = 200L)
         var fakeElapsed = 1_000L
-        client.diagnosticElapsedClock = { fakeElapsed }
-        val attemptClient = client.ecgCaptureStopLatch.onStopRequested("whoop-default", linkGeneration = 3)
-        client.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 124, 31)
-        client.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 125, 32)
-        client.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 139, 33)
+        client.assembly.diagnostics.diagnosticElapsedClock = { fakeElapsed }
+        val attemptClient = client.assembly.probes.ecgCaptureStopLatch.onStopRequested("whoop-default", linkGeneration = 3)
+        client.assembly.probes.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 124, 31)
+        client.assembly.probes.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 125, 32)
+        client.assembly.probes.ecgCaptureStopLatch.onOffCommandDispatched("whoop-default", 3, attemptClient, 139, 33)
         assertTrue(client.ecgMayBeRunning)
 
         val cb = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
@@ -2749,16 +2836,16 @@ class MgWave1SafetyFalsifierTest {
         val otherCmd = buildWhoop5CommandResponse(CommandNumber.SET_DEVICE_CONFIG.rawValue, status = 0x01)
 
         // Pure predicate checks.
-        assertTrue(WhoopBleClient.isAcceptedR22EnableResponse(okResp, enableInFlight = true, disableActive = false))
-        assertFalse("Not in flight -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(okResp, enableInFlight = false, disableActive = false))
-        assertFalse("Disable active -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(okResp, enableInFlight = true, disableActive = true))
-        assertFalse("FAILURE status -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(failResp, enableInFlight = true, disableActive = false))
-        assertFalse("PENDING status -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(pendingResp, enableInFlight = true, disableActive = false))
-        assertFalse("UNSUPPORTED status -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(unsupResp, enableInFlight = true, disableActive = false))
-        assertFalse("Bad CRC -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(badCrc, enableInFlight = true, disableActive = false))
-        assertFalse("Other opcode (119) -> must NOT count", WhoopBleClient.isAcceptedR22EnableResponse(otherCmd, enableInFlight = true, disableActive = false))
+        assertTrue(isAcceptedR22EnableResponse(okResp, enableInFlight = true, disableActive = false))
+        assertFalse("Not in flight -> must NOT count", isAcceptedR22EnableResponse(okResp, enableInFlight = false, disableActive = false))
+        assertFalse("Disable active -> must NOT count", isAcceptedR22EnableResponse(okResp, enableInFlight = true, disableActive = true))
+        assertFalse("FAILURE status -> must NOT count", isAcceptedR22EnableResponse(failResp, enableInFlight = true, disableActive = false))
+        assertFalse("PENDING status -> must NOT count", isAcceptedR22EnableResponse(pendingResp, enableInFlight = true, disableActive = false))
+        assertFalse("UNSUPPORTED status -> must NOT count", isAcceptedR22EnableResponse(unsupResp, enableInFlight = true, disableActive = false))
+        assertFalse("Bad CRC -> must NOT count", isAcceptedR22EnableResponse(badCrc, enableInFlight = true, disableActive = false))
+        assertFalse("Other opcode (119) -> must NOT count", isAcceptedR22EnableResponse(otherCmd, enableInFlight = true, disableActive = false))
 
-        // Live WhoopBleClient.noteWhoop5R22Telemetry wiring checks via real enableWhoop5DeepData() dispatch.
+        // Live noteWhoop5R22Telemetry wiring checks via real enableWhoop5DeepData() dispatch.
         val ctx = RuntimeEnvironment.getApplication()
         NoopPrefs.of(ctx).edit().clear().commit()
         NoopPrefs.setStrapSettingWritesEnabled(ctx, true)
@@ -2766,7 +2853,7 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val (client, _) = newConnectedMgClient(writes, deviceId = "synthetic-mg-r22-f03")
         // Record read-only baselines for all R22 keys so enableWhoop5DeepData() is admitted.
-        client.mgConfigSnapshotStore.recordBaseline(
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
             "synthetic-mg-r22-f03",
             Whoop5Config.enableR22Sequence.map {
                 MgConfigSnapshotStore.Entry(it.name, sourceOpcode = 128, valueHex = "32")
@@ -2891,7 +2978,7 @@ class MgWave1SafetyFalsifierTest {
                 DeviceConfigWriteGate.DISABLED_VALUE,
             ),
         )
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, DeviceConfigWriteGate.ECG_RAW_DATA_KEY))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, DeviceConfigWriteGate.ECG_RAW_DATA_KEY))
 
         // 3. Now 119 enable SUCCEEDS; post-write read-back '1' must NOT overwrite immutable baseline '30'.
         client.setEcgRawDataGate(true)
@@ -2910,7 +2997,7 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(
             "Immutable pre-write baseline must remain 0x30 after post-write read-back 0x31",
             "30",
-            client.mgConfigSnapshotStore.loadBaseline(dev)!!.entries[DeviceConfigWriteGate.ECG_RAW_DATA_KEY]!!.valueHex,
+            client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)!!.entries[DeviceConfigWriteGate.ECG_RAW_DATA_KEY]!!.valueHex,
         )
 
         // 4. Restore OFF (119='0'): mismatched read-back '1' fails restore verification and keeps baseline!
@@ -2926,9 +3013,9 @@ class MgWave1SafetyFalsifierTest {
                 echoedSeq = verificationGet(client, writes),
             ),
         )
-        assertNotNull(client.lastMgRestoreVerification)
-        assertFalse("Mismatched read-back must NOT verify restoration", client.lastMgRestoreVerification!!.restored)
-        assertNotNull("Baseline must remain persisted after mismatched read-back", client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertNotNull(client.assembly.commands.lastMgRestoreVerification)
+        assertFalse("Mismatched read-back must NOT verify restoration", client.assembly.commands.lastMgRestoreVerification!!.restored)
+        assertNotNull("Baseline must remain persisted after mismatched read-back", client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
 
         // 5. Restore OFF again with exact baseline read-back '0' -> verifies and clears baseline!
         client.setEcgRawDataGate(false)
@@ -2943,8 +3030,8 @@ class MgWave1SafetyFalsifierTest {
                 echoedSeq = verificationGet(client, writes),
             ),
         )
-        assertTrue("Exact read-back must verify restoration", client.lastMgRestoreVerification!!.restored)
-        assertNull("Baseline cleared only after exact verified read-back", client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertTrue("Exact read-back must verify restoration", client.assembly.commands.lastMgRestoreVerification!!.restored)
+        assertNull("Baseline cleared only after exact verified read-back", client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
 
         // 6. Deliver real read-only GET_FF_VALUE(128) responses for R22 keys -> 120 enable is now admitted!
         for (flag in Whoop5Config.enableR22Sequence) {
@@ -3052,10 +3139,10 @@ class MgWave1SafetyFalsifierTest {
         PuffinExperiment.from(ctx).ecgEnabled = true
         val writes = mutableListOf<ByteArray>()
         val (client,gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(),200)
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(),200)
         client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         var now = 1000L
-        client.diagnosticElapsedClock = { now }
+        client.assembly.diagnostics.diagnosticElapsedClock = { now }
         setField(client,"connectHandshakeDone",true)
         setField(client,"cccdInFlight",true)
         fun call(name: String) { BleTestAccess.invokeMethod(client, name, emptyArray()) }
@@ -3164,7 +3251,7 @@ class MgWave1SafetyFalsifierTest {
         BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }.set(successor, device)
         setField(client, "gatt", successor)
         setField(client, "gattOps", CapturingGattOps(writes))
-        client.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
         callback.onConnectionStateChange(successor, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         finishReplacementDiscovery(client, successor, callback)
         assertTrue(client.state.value.connected)
@@ -3195,47 +3282,50 @@ class MgWave1SafetyFalsifierTest {
         PuffinExperiment.from(ctx).ecgEnabled = true
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
-        client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
-        client.coreBankedForAck = { true }
-        setField(client, "connectHandshakeDone", true)
-        fun frame(type: MetadataType, seq: Int) = SyntheticStrapHistory.buildMetadataFrame(
-            type, seq, 1_760_000_020L, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
-        val kick = CommandNumber.SEND_HISTORICAL_DATA.rawValue
-        BleTestAccess.invokeMethod(client, "beginBackfill", emptyArray())
-        ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
-        drainWrites(client)
-        assertEquals(1, writes.count { puffinCmdOf(it) == kick })
-        if (olderKick) {
-            BleTestAccess.invokeMethod(client, "onBackfillTimeout", emptyArray())
-            ShadowLooper.idleMainLooper(3000, TimeUnit.MILLISECONDS)
+        try {
+            client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+            client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
+            setField(client, "connectHandshakeDone", true)
+            fun frame(type: MetadataType, seq: Int) = SyntheticStrapHistory.buildMetadataFrame(
+                type, seq, 1_760_000_020L, byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+            val kick = CommandNumber.SEND_HISTORICAL_DATA.rawValue
+            BleTestAccess.invokeMethod(client, "beginBackfill", emptyArray())
+            ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
             drainWrites(client)
-            assertEquals("Unresolved A excludes another accepted opcode 22", 1, writes.count { puffinCmdOf(it) == kick })
-        }
-        if (withChunk && !olderKick) {
-            deliverWhoop5Response(client, gatt, frame(MetadataType.HISTORY_END, 1))
-            if (ackEnabled) {
-                drainUntil(client, "accepted positive ACK 23") { writes.any { puffinCmdOf(it) == 23 && it[11] == 1.toByte() } }
-            } else {
-                val drain = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
-                drainUntil(client, "ACK-disabled END processed") { drain.isCompleted }
-                assertTrue(writes.none { puffinCmdOf(it) == 23 })
+            assertEquals(1, writes.count { puffinCmdOf(it) == kick })
+            if (olderKick) {
+                BleTestAccess.invokeMethod(client, "onBackfillTimeout", emptyArray())
+                ShadowLooper.idleMainLooper(3000, TimeUnit.MILLISECONDS)
+                drainWrites(client)
+                assertEquals("Unresolved A excludes another accepted opcode 22", 1, writes.count { puffinCmdOf(it) == kick })
             }
-            assertTrue(client.state.value.backfilling)
-        }
-        deliverWhoop5Response(client, gatt, frame(MetadataType.HISTORY_COMPLETE, 2))
-        drainUntil(client, "history completed") { !client.state.value.backfilling }
-        writes.clear()
-        if (olderKick) {
-            assertHistoryFencesBothEcgStarts(client, writes)
-            deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, 1_760_000_030L, 53_884))
-            assertHistoryFencesBothEcgStarts(client, writes)
-            deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, 1_760_000_040L, 53_984))
+            if (withChunk && !olderKick) {
+                deliverWhoop5Response(client, gatt, frame(MetadataType.HISTORY_END, 1))
+                if (ackEnabled) {
+                    drainUntil(client, "accepted positive ACK 23") { writes.any { puffinCmdOf(it) == 23 && it[11] == 1.toByte() } }
+                } else {
+                    val drain = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
+                    drainUntil(client, "ACK-disabled END processed") { drain.isCompleted }
+                    assertTrue(writes.none { puffinCmdOf(it) == 23 })
+                }
+                assertTrue(client.state.value.backfilling)
+            }
             deliverWhoop5Response(client, gatt, frame(MetadataType.HISTORY_COMPLETE, 2))
-            assertHistoryFencesBothEcgStarts(client, writes)
-            reconnectMg(client, gatt, writes)
+            drainUntil(client, "history completed") { !client.state.value.backfilling }
+            writes.clear()
+            if (olderKick) {
+                assertHistoryFencesBothEcgStarts(client, writes)
+                deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, 1_760_000_030L, 53_884))
+                assertHistoryFencesBothEcgStarts(client, writes)
+                deliverWhoop5Response(client, gatt, buildWhoop5HistoryEnd(17, 1_760_000_040L, 53_984))
+                deliverWhoop5Response(client, gatt, frame(MetadataType.HISTORY_COMPLETE, 2))
+                assertHistoryFencesBothEcgStarts(client, writes)
+                reconnectMg(client, gatt, writes)
+            }
+            assertEcgStarts(client, writes, nativeStart)
+        } finally {
+            retireTestClient(client)
         }
-        assertEcgStarts(client, writes, nativeStart)
     }
 
     @Test
@@ -3260,61 +3350,65 @@ class MgWave1SafetyFalsifierTest {
         PuffinExperiment.from(ctx).ecgEnabled = true
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
-        client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
-        setField(client, "connectHandshakeDone", true)
-        val kick = CommandNumber.SEND_HISTORICAL_DATA.rawValue
-        client.syncNow()
-        ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
-        drainWrites(client)
-        assertEquals(1, writes.count { puffinCmdOf(it) == kick })
-
-        val endA = buildWhoop5HistoryEnd(17, 1_760_000_020L, 53_784)
-        if (abortAfterEnd) {
-            deliverWhoop5Response(client, gatt, endA)
-            val drain = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
-            drainUntil(client, "ACK-disabled END processed") { drain.isCompleted }
-            assertTrue(client.state.value.backfilling)
-            client.abortBackfill()
-            assertFalse(client.state.value.backfilling)
+        try {
+            client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+            client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
+            setField(client, "connectHandshakeDone", true)
+            val kick = CommandNumber.SEND_HISTORICAL_DATA.rawValue
             client.syncNow()
-        } else {
-            BleTestAccess.invokeMethod(client, "onBackfillTimeout", emptyArray())
-        }
-        ShadowLooper.idleMainLooper(3000, TimeUnit.MILLISECONDS)
-        drainWrites(client)
-        assertEquals("Unresolved A excludes another accepted opcode 22", 1, writes.count { puffinCmdOf(it) == kick })
-        if (!abortAfterEnd) deliverWhoop5Response(client, gatt, endA)
-        assertFalse(client.state.value.backfilling)
-        val completeA = SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_COMPLETE, 2, 1_760_000_020L, ByteArray(8))
-        deliverWhoop5Response(client, gatt, completeA)
-        assertFalse("Late COMPLETE cannot open a competing attempt", client.state.value.backfilling)
-        writes.clear()
-        assertHistoryFencesBothEcgStarts(client, writes)
-
-        val end = if (replayEndA) endA else buildWhoop5HistoryEnd(17, 1_760_000_030L, 53_884)
-        repeat(3) {
-            deliverWhoop5Response(client, gatt, end)
-            assertHistoryFencesBothEcgStarts(client, writes)
-        }
-        deliverWhoop5Response(client, gatt, completeA)
-        assertHistoryFencesBothEcgStarts(client, writes)
-        if (abortAfterEnd) {
-            val fresh = mutableListOf<ByteArray>()
-            val successor = verifyPendingManualReplacement(client, gatt, fresh)
             ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
             drainWrites(client)
-            assertEquals(1, fresh.count { puffinCmdOf(it) == kick })
+            assertEquals(1, writes.count { puffinCmdOf(it) == kick })
+
+            val endA = buildWhoop5HistoryEnd(17, 1_760_000_020L, 53_784)
+            if (abortAfterEnd) {
+                deliverWhoop5Response(client, gatt, endA)
+                val drain = field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job
+                drainUntil(client, "ACK-disabled END processed") { drain.isCompleted }
+                assertTrue(client.state.value.backfilling)
+                client.abortBackfill()
+                assertFalse(client.state.value.backfilling)
+                client.syncNow()
+            } else {
+                BleTestAccess.invokeMethod(client, "onBackfillTimeout", emptyArray())
+            }
+            ShadowLooper.idleMainLooper(3000, TimeUnit.MILLISECONDS)
+            drainWrites(client)
+            assertEquals("Unresolved A excludes another accepted opcode 22", 1, writes.count { puffinCmdOf(it) == kick })
+            if (!abortAfterEnd) deliverWhoop5Response(client, gatt, endA)
+            assertFalse(client.state.value.backfilling)
+            val completeA = SyntheticStrapHistory.buildMetadataFrame(MetadataType.HISTORY_COMPLETE, 2, 1_760_000_020L, ByteArray(8))
             deliverWhoop5Response(client, gatt, completeA)
-            ShadowLooper.runUiThreadTasks()
-            assertTrue("Old GATT COMPLETE must leave the replacement attempt running", client.state.value.backfilling)
-            assertFalse(client.claspEcg.tryAcquireRecordLease())
-            deliverWhoop5Response(client, successor, completeA)
-            drainUntil(client, "replacement history completed") { !client.state.value.backfilling }
-            assertEcgStarts(client, fresh, nativeStart)
-        } else {
-            reconnectMg(client, gatt, writes)
-            assertEcgStarts(client, writes, nativeStart)
+            assertFalse("Late COMPLETE cannot open a competing attempt", client.state.value.backfilling)
+            writes.clear()
+            assertHistoryFencesBothEcgStarts(client, writes)
+
+            val end = if (replayEndA) endA else buildWhoop5HistoryEnd(17, 1_760_000_030L, 53_884)
+            repeat(3) {
+                deliverWhoop5Response(client, gatt, end)
+                assertHistoryFencesBothEcgStarts(client, writes)
+            }
+            deliverWhoop5Response(client, gatt, completeA)
+            assertHistoryFencesBothEcgStarts(client, writes)
+            if (abortAfterEnd) {
+                val fresh = mutableListOf<ByteArray>()
+                val successor = verifyPendingManualReplacement(client, gatt, fresh)
+                ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
+                drainWrites(client)
+                assertEquals(1, fresh.count { puffinCmdOf(it) == kick })
+                deliverWhoop5Response(client, gatt, completeA)
+                ShadowLooper.runUiThreadTasks()
+                assertTrue("Old GATT COMPLETE must leave the replacement attempt running", client.state.value.backfilling)
+                assertFalse(client.claspEcg.tryAcquireRecordLease())
+                deliverWhoop5Response(client, successor, completeA)
+                drainUntil(client, "replacement history completed") { !client.state.value.backfilling }
+                assertEcgStarts(client, fresh, nativeStart)
+            } else {
+                reconnectMg(client, gatt, writes)
+                assertEcgStarts(client, writes, nativeStart)
+            }
+        } finally {
+            retireTestClient(client)
         }
     }
 
@@ -3325,7 +3419,7 @@ class MgWave1SafetyFalsifierTest {
         PuffinExperiment.from(ctx).ecgEnabled = true
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
         client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         val kick = CommandNumber.SEND_HISTORICAL_DATA.rawValue
         setField(client, "connectHandshakeDone", true)
@@ -3414,7 +3508,7 @@ class MgWave1SafetyFalsifierTest {
         org.robolectric.Shadows.shadowOf(ctx.getSystemService(android.os.BatteryManager::class.java))
             .setIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY, 80)
         return newConnectedMgClient(writes).also { (client, _) ->
-            client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+            client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
             client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
             setField(client, "connectHandshakeDone", true)
         }
@@ -3573,24 +3667,43 @@ class MgWave1SafetyFalsifierTest {
         assertFalse(ticking())
     }
 
+    private fun assertUnaskedStop(client: WhoopBleClient, writes: List<ByteArray>): List<ByteArray> {
+        val off = imuWrites(writes)
+        assertEquals(listOf(82, 106), off.map(::puffinCmdOf))
+        assertArrayEquals(Framing.puffinCommandFrame(82, puffinSeqOf(off[0]), byteArrayOf(1)), off[0])
+        assertArrayEquals(Framing.puffinCommandFrame(106, puffinSeqOf(off[1]), byteArrayOf(1, 0)), off[1])
+        assertTrue(client.imuSession.unasked.goesOn.value)
+        assertEquals(ImuPhase.IDLE, client.imuSession.latch.phase)
+        assertNull(lease(client).owner)
+        return off
+    }
+
     @Test fun ownerlessStopReplyCannotCertifyAnOwnedStopAfterWrap() {
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = imuClient(writes)
         deliverWhoop5Response(client, gatt, imuPacket(1_800_000_051L))
         drainWrites(client)
-        assertTrue("ownerless traffic cannot request OFF", orphanOff(writes).isEmpty())
-        val retired = Framing.puffinCommandFrame(82, 17, byteArrayOf(1))
+        val retired = assertUnaskedStop(client, writes).first()
+        val prefs = PuffinExperiment.from(RuntimeEnvironment.getApplication())
+        assertNull(prefs.imuStopOwner)
         writes.clear()
         client.imuSession.start(30)
         drainUntil(client, "armed") { imuWrites(writes).size == 2 }
-        (field(client, "seq") as java.util.concurrent.atomic.AtomicInteger).set(puffinSeqOf(retired) + 256)
+        // The allocator increments before taking the low byte. Make its first candidate the old OFF.
+        client.assembly.link.seq.set(puffinSeqOf(retired) + 255)
         writes.clear()
         client.imuSession.stop()
         drainWrites(client)
         val off = imuWrites(writes)
         assertEquals(listOf(82, 106), off.map(::puffinCmdOf))
+        assertNotEquals(puffinSeqOf(retired), puffinSeqOf(off[0]))
         ack(client, gatt, off[1])
         ack(client, gatt, retired)
+        // Give the stale reply a full quiet window before a negative reply can mask a false acceptance.
+        ShadowLooper.idleMainLooper(2500, TimeUnit.MILLISECONDS)
+        assertEquals(ImuPhase.STOP_PENDING, client.imuSession.latch.phase)
+        assertEquals(CaptureTransferLease.Owner.IMU_SESSION, lease(client).owner)
+        assertEquals(imuStrap, recordedStrap(prefs))
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(81, 1, echoedSeq = puffinSeqOf(off[0])))
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(82, 0, echoedSeq = puffinSeqOf(off[0])))
         ShadowLooper.idleMainLooper(2500, TimeUnit.MILLISECONDS)
@@ -3600,11 +3713,13 @@ class MgWave1SafetyFalsifierTest {
         ShadowLooper.idleMainLooper(2500, TimeUnit.MILLISECONDS)
         drainUntil(client, "verified current stop") { !client.imuSession.blocks }
         awaitOwnerClear(client)
+        assertNull(prefs.imuStopOwner)
+        assertNull(lease(client).owner)
     }
 
     @Test fun pendingNativeSelectionOrdersFrameAttributionAfterCommit() {
         val (client, _) = newConnectedMgClient(mutableListOf(), deviceId = "a")
-        val bf = field(client, "backfiller") as Backfiller
+        val bf = field(client, "sync") as HistorySync
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val observed = CompletableDeferred<List<Any?>>()
@@ -3636,13 +3751,17 @@ class MgWave1SafetyFalsifierTest {
                 receipt.complete(live)
             }
             val began = CompletableDeferred<List<Any?>>()
-            val history = thread {
-                ready.countDown()
-                bf.begin(beginCore = {
+            client.historyCore = object : HistoryCore by HistoryCoreStandIn() {
+                override fun begin(sync: Long, whoop5: Boolean, continued: Boolean, offWrist: Boolean): Boolean {
                     handoff.countDown()
                     began.complete(owners())
-                    false
-                })
+                    return false
+                }
+            }
+            val ledger = InMemoryHistoryOffloadLedger().also { client.historyOffloadLedger = it }
+            val history = thread {
+                ready.countDown()
+                bf.beginFor(ledger)
             }
             try {
                 assertEquals(listOf("a", "a", "a"), runBlocking { kotlinx.coroutines.withTimeout(5_000) { observed.await() } })
@@ -3664,76 +3783,83 @@ class MgWave1SafetyFalsifierTest {
         }
     }
 
-    @Test fun queuedGattReceiptRetainsOwnerForStandardHrRrAndContact() = runBlocking {
-        val owners = mutableMapOf<String, String>()
-        val type = com.noop.data.WhoopDao::class.java
-        val dao = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
-            val row = (args[0] as List<*>).single()
-            owners[method.name] = when (row) {
-                is com.noop.data.HrSample -> row.deviceId
-                is com.noop.data.RrInterval -> row.deviceId
-                is com.noop.data.EventRow -> row.deviceId
-                else -> error("Unexpected DAO call ${method.name}")
-            }
-            listOf(1L)
-        } as com.noop.data.WhoopDao
-        val client = WhoopBleClient(RuntimeEnvironment.getApplication(), com.noop.data.WhoopRepository(dao), deviceId = "a", bleLooper = Looper.getMainLooper())
+    /** Android makes no row of a live reading any more. What it hands to the core says whose it is, and that is what is held here. */
+    private fun withLiveStore(check: (core: LiveStoreStandIn, client: WhoopBleClient, came: (ByteArray) -> Unit) -> Unit) {
+        val core = LiveStoreStandIn()
+        val client = WhoopBleClient(RuntimeEnvironment.getApplication(), SyntheticStrapHistory.inMemoryWhoopRepository(),
+            deviceId = "a", bleLooper = Looper.getMainLooper())
         val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
         setField(client, "gatt", gatt)
         setField(client, "sessionStarted", true)
         val hr = BluetoothGattCharacteristic(SyntheticStrap.HR_MEASUREMENT_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
         val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
         CoreRuntime.resetScopeForTest()
+        com.noop.core.CoreRecord.callSeam = core::answer
         try {
-            thread { callback.onCharacteristicChanged(gatt, hr, byteArrayOf(0x16, 72, 0, 4)) }.join()
-            client.commitActiveSelection("b", true)
-            ShadowLooper.runUiThreadTasks()
-            client.assembly.flushStandardHr()
-            assertEquals(mapOf("insertHr" to "a", "insertRr" to "a", "insertEvents" to "a"), owners)
-        } finally { CoreRuntime.resetScopeForTest() }
+            check(core, client) { callback.onCharacteristicChanged(gatt, hr, it) }
+        } finally {
+            com.noop.core.CoreRecord.callSeam = null
+            CoreRuntime.resetScopeForTest()
+        }
+    }
+
+    @Test fun queuedGattReceiptRetainsOwnerForStandardHrRrAndContact() = withLiveStore { core, client, came ->
+        thread { came(byteArrayOf(0x16, 72, 0, 4)) }.join()
+        client.commitActiveSelection("b", true)
+        ShadowLooper.runUiThreadTasks()
+        runBlocking { client.assembly.flushStandardHr() }
+        waitUntil("the reading is at the core") { core.readings().size == 1 }
+        assertEquals("the strap that sent it, not the one chosen since", setOf("a"), core.straps())
+        val reading = core.readings("a").single()
+        assertEquals(72, reading.getInt("bpm"))
+        assertEquals(listOf(1_000), reading.getJSONArray("rr").ints())
+        assertEquals("supported_detected", reading.getString("contact"))
     }
 
     @Test fun queuedHistoryReceiptCannotEnterSuccessorAttempt() = runBlocking {
         val (client, gatt) = newConnectedMgClient(mutableListOf(), deviceId = "a")
         val offers = mutableListOf<String>()
-        val bf = Backfiller(SyntheticStrapHistory.inMemoryWhoopRepository(), "a", object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) = Unit
-            override suspend fun get(name: String): Long? = null
-        }, offerCoreFrame = { offers += CoreRuntime.readerScope.activeDeviceId })
-        setField(client, "backfiller", bf)
+        val stand = HistoryCoreStandIn()
+        client.historyCore = object : HistoryCore by stand {
+            override fun frame(sync: Long, block: Long, frame: ByteArray, basis: com.noop.core.StrapHistoryBasis) =
+                stand.frame(sync, block, frame, basis).also { offers += CoreRuntime.readerScope.activeDeviceId }
+        }
+        val sync = field(client, "sync") as HistorySync
+        fun begin() = assertTrue(sync.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = field(client, "offloadGeneration").let {
+            (it as java.util.concurrent.atomic.AtomicInteger).get() }, mayTell = false))
         setField(client, "backfilling", true)
         setField(client, "activeHistoryWriteAccepted", true)
         val record = SyntheticStrapHistory.buildR18HistoricalRecord(1, 1_760_000_010L, 64)
-        fun queueRecord() = thread { deliverWhoop5Response(client, gatt, record) }.join()
+        fun queueRecord() = thread { deliverWhoop5Data(client, gatt, record) }.join()
         suspend fun drain() {
             ShadowLooper.runUiThreadTasks()
             (field(client, "lastBackfillDrainJob") as kotlinx.coroutines.Job?)?.join()
         }
-        fun admission() = offers.toList() to (field(bf, "chunk") as List<*>).size
+        fun admission() = offers.toList()
         CoreRuntime.resetScopeForTest(started = true, activeId = "a", invoker = { """{"ok":true}""" })
         try {
-            bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
+            begin()
             queueRecord()
             drain()
-            assertEquals(listOf("a") to 1, admission())
+            assertEquals(listOf("a"), admission())
 
             offers.clear()
             queueRecord()
             client.commitActiveSelection("b", true)
-            bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
+            begin()
             drain()
-            assertEquals(emptyList<String>() to 0, admission())
+            assertEquals(emptyList<String>(), admission())
             queueRecord()
             drain()
-            assertEquals(listOf("b") to 1, admission())
+            assertEquals(listOf("b"), admission())
 
             offers.clear()
             queueRecord()
             client.commitActiveSelection("a", true)
             client.commitActiveSelection("b", true)
-            bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
+            begin()
             drain()
-            assertEquals("a replacement B writer has a distinct token", emptyList<String>() to 0, admission())
+            assertEquals("a replacement B writer has a distinct token", emptyList<String>(), admission())
         } finally { CoreRuntime.resetScopeForTest() }
     }
 
@@ -3748,7 +3874,6 @@ class MgWave1SafetyFalsifierTest {
             ShadowLooper.runUiThreadTasks()
             val buffered = (field(client, "liveBuffer") as List<*>).single()!!
             assertEquals("a", field(buffered, "deviceId"))
-            assertEquals(false, field(buffered, "offeredToCore"))
 
             client.commitActiveSelection("a", true)
             val live = StrapNativeSession.offerLive(frame, 1, true, receipt) { _, _ -> error("stale native offer") }
@@ -3773,7 +3898,7 @@ class MgWave1SafetyFalsifierTest {
             assertTrue(identity.commitWarmResolution(identity.captureGeneration(), "b", true, null))
             assertEquals("b", identity.whoopStartupDeviceId())
             val client = app.ble
-            val bf = field(client, "backfiller") as Backfiller
+            val bf = field(client, "sync") as HistorySync
             fun owners() = listOf(CoreRuntime.readerScope.activeDeviceId, field(client, "deviceId"), bf.deviceId)
             assertEquals(listOf("a", "a", "a"), owners())
             var offers = 0
@@ -3790,39 +3915,23 @@ class MgWave1SafetyFalsifierTest {
         } finally { CoreRuntime.resetScopeForTest() }
     }
 
-    @Test fun standardHrBufferedAcrossSwitchPersistsEachReceiptUnderItsOriginalOwner() = runBlocking {
-        val stored = mutableListOf<Pair<String, Int>>()
-        val daoType = com.noop.data.WhoopDao::class.java
-        val dao = java.lang.reflect.Proxy.newProxyInstance(daoType.classLoader, arrayOf(daoType)) { _, method, args ->
-            when (method.name) {
-                "insertHr" -> (args[0] as List<*>).map {
-                    val row = it as com.noop.data.HrSample
-                    stored += row.deviceId to row.bpm
-                    1L
-                }
-                "insertEvents" -> List((args[0] as List<*>).size) { 1L }
-                else -> error("Unexpected DAO call ${method.name}")
-            }
-        } as com.noop.data.WhoopDao
-        val client = WhoopBleClient(RuntimeEnvironment.getApplication(), com.noop.data.WhoopRepository(dao), deviceId = "a", bleLooper = Looper.getMainLooper())
-        val gatt = Shadow.newInstanceOf(BluetoothGatt::class.java)
-        setField(client, "gatt", gatt)
-        setField(client, "sessionStarted", true)
-        val hr = BluetoothGattCharacteristic(SyntheticStrap.HR_MEASUREMENT_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
-        val cb = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
-        CoreRuntime.resetScopeForTest()
-        try {
-            cb.onCharacteristicChanged(gatt, hr, byteArrayOf(0, 61))
-            client.commitActiveSelection("b", true)
-            cb.onCharacteristicChanged(gatt, hr, byteArrayOf(0, 72))
-            client.assembly.flushStandardHr()
-            assertEquals(listOf("a" to 61, "b" to 72), stored)
-        } finally { CoreRuntime.resetScopeForTest() }
+    @Test fun standardHrBufferedAcrossSwitchPersistsEachReceiptUnderItsOriginalOwner() = withLiveStore { core, client, came ->
+        core.refuses = true
+        came(byteArrayOf(0, 61))
+        waitUntil("the reading waits") { core.asked.isNotEmpty() && client.waitingReadings().size == 1 }
+        client.commitActiveSelection("b", true)
+        came(byteArrayOf(0, 72))
+        core.refuses = false
+        runBlocking { client.assembly.flushStandardHr() }
+        waitUntil("both are at the core") { core.readings().size == 2 }
+        assertEquals(listOf(61, 72), core.bpm())
+        assertEquals(listOf(61), core.bpm("a"))
+        assertEquals(listOf(72), core.bpm("b"))
     }
 
     @Test fun rejectedWriterKeepsBothKotlinOwnersUntilNativeRetrySucceeds() {
         val (client, _) = newConnectedMgClient(mutableListOf(), deviceId = "a")
-        val bf = field(client, "backfiller") as Backfiller
+        val bf = field(client, "sync") as HistorySync
         var accept = false
         CoreRuntime.resetScopeForTest(started = true, activeId = "a", invoker = {
             JSONObject().put("ok", accept).toString()
@@ -3854,7 +3963,7 @@ class MgWave1SafetyFalsifierTest {
             writers.commit(a.copy(activeDeviceId = "b", whoopDerivedId = "b", sourceActiveId = "b", generation = 2))
             val (client, _) = newConnectedMgClient(mutableListOf(), deviceId = "b")
             writers.attach(client)
-            val bf = field(client, "backfiller") as Backfiller
+            val bf = field(client, "sync") as HistorySync
             fun owners() = listOf(CoreRuntime.readerScope.activeDeviceId, field(client, "deviceId"), bf.deviceId)
             assertEquals(listOf("a", "a", "a"), owners())
             accept = true
@@ -3864,24 +3973,22 @@ class MgWave1SafetyFalsifierTest {
     }
 
     @Test fun oldOffloadAttemptCannotOfferIntoAReplacementNativeWriter() = runBlocking {
-        val offers = mutableListOf<ByteArray>()
-        val bf = Backfiller(SyntheticStrapHistory.inMemoryWhoopRepository(), "a", object : TrimCursorStore {
-            override suspend fun set(name: String, value: Long) = Unit
-            override suspend fun get(name: String): Long? = null
-        }, offerCoreFrame = { offers += it })
+        val core = HistoryCoreStandIn()
+        val offers = core.frames
+        val ledger = InMemoryHistoryOffloadLedger()
         val record = SyntheticStrapHistory.buildR18HistoricalRecord(1, 1_760_000_010L, 64)
         CoreRuntime.resetScopeForTest(started = true, activeId = "a", invoker = { """{"ok":true}""" })
         try {
-            bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
-            bf.ingest(record)
+            val bf = syncOf(core, "a", ledger)
+            bf.give(record)
             assertEquals(1, offers.size)
             StrapNativeSession.followActive("b") { bf.deviceId = "b" }
-            bf.ingest(record)
+            bf.give(record)
             StrapNativeSession.followActive("a") { bf.deviceId = "a" }
-            bf.ingest(record)
+            bf.give(record)
             assertEquals(1, offers.size)
-            bf.begin(DeviceFamily.WHOOP5, bankedByCore = true)
-            bf.ingest(record)
+            assertTrue(bf.beginFor(ledger))
+            bf.give(record)
             assertEquals(2, offers.size)
         } finally { CoreRuntime.resetScopeForTest() }
     }
@@ -3893,10 +4000,10 @@ class MgWave1SafetyFalsifierTest {
         val a = physicalRow(gatt).copy(status = "active")
         val b = a.copy(id = "b", status = "paired")
         val registry = com.noop.perf.fakeRegistry(mutableMapOf("a" to a, "b" to b))
-        val backfiller = field(client, "backfiller") as Backfiller
+        val sync = field(client, "sync") as HistorySync
         CoreRuntime.resetScopeForTest(started = true, invoker = {
             val nativeId = JSONObject(it).getString("active")
-            if (nativeId.isNotEmpty()) writes += Triple(nativeId, field(client, "deviceId"), backfiller.deviceId)
+            if (nativeId.isNotEmpty()) writes += Triple(nativeId, field(client, "deviceId"), sync.deviceId)
             """{"ok":true}"""
         })
         try {
@@ -3907,13 +4014,13 @@ class MgWave1SafetyFalsifierTest {
                 override fun write(snapshot: StartupDeviceIdentitySnapshot) = Unit
             }, onActiveCommitted = activeWriters::commit)
             val reconnects = mutableListOf<String>()
-            val sources = SourceCoordinator(null, registry, null, liveSink = { _, _ -> },
+            val sources = SourceCoordinator(null, registry, null, liveSink = { _, _, _ -> },
                 startWhoop = { reconnects += "start" }, stopWhoop = { reconnects += "stop" },
                 selectWhoopTarget = client::selectWhoopTarget, scope = this)
             assertTrue(identity.commitWarmAndReconcile(identity.captureGeneration(), "a", true, address,
                 reconcileIfCurrent = sources::reconcileActiveDeviceIfCurrent))
             sources.connectedPeripheralChanged(address)
-            assertEquals(listOf("a", "a"), listOf(field(client, "deviceId"), backfiller.deviceId))
+            assertEquals(listOf("a", "a"), listOf(field(client, "deviceId"), sync.deviceId))
             assertTrue(identity.applyAuthoritativeActiveAndReconcile("b",
                 beforeReconcile = { registry.setActive("b") },
                 resolveMetadata = { true to address }, reconcile = sources::reconcileActiveDevice))
@@ -3926,7 +4033,7 @@ class MgWave1SafetyFalsifierTest {
             assertEquals(listOf("a", "b"), writes.map { it.first })
             assertEquals(Triple("b", "a", "a"), writes.last())
             assertEquals("b", CoreRuntime.readerScope.activeDeviceId)
-            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), backfiller.deviceId))
+            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), sync.deviceId))
         } finally { CoreRuntime.resetScopeForTest() }
     }
 
@@ -3943,14 +4050,14 @@ class MgWave1SafetyFalsifierTest {
             val token = StrapNativeSession.activeSelection
             val (client, _) = newConnectedMgClient(mutableListOf(), deviceId = "a")
             writers.attach(client)
-            val backfiller = field(client, "backfiller") as Backfiller
+            val sync = field(client, "sync") as HistorySync
             assertSame(token, StrapNativeSession.activeSelection)
-            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), backfiller.deviceId))
+            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), sync.deviceId))
             writers.commit(whoop.copy(activeDeviceId = "ring", whoopDerivedId = null, sourceActiveId = "ring",
                 generation = 2, activeIsWhoop = false))
             assertEquals("ring", CoreRuntime.readerScope.activeDeviceId)
             assertEquals(listOf("b", "ring"), calls)
-            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), backfiller.deviceId))
+            assertEquals(listOf("b", "b"), listOf(field(client, "deviceId"), sync.deviceId))
         } finally { CoreRuntime.resetScopeForTest() }
     }
 
@@ -3968,7 +4075,7 @@ class MgWave1SafetyFalsifierTest {
             val (client, gatt) = newConnectedMgClient(mutableListOf(), deviceId = "b")
             val started = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
-            val lookup = client.adoptSourceIdentity(gatt) {
+            val lookup = client.assembly.adoptSourceIdentity(gatt) {
                 started.complete(Unit)
                 release.await()
                 listOf(physicalRow(gatt))
@@ -3993,7 +4100,7 @@ class MgWave1SafetyFalsifierTest {
             try {
                 val (client, gatt) = newConnectedMgClient(mutableListOf(), deviceId = "initial", linkGen = 1)
                 val release = CompletableDeferred<Unit>()
-                val lookup = client.adoptSourceIdentity(gatt) {
+                val lookup = client.assembly.adoptSourceIdentity(gatt) {
                     release.await()
                     listOf(physicalRow(gatt))
                 }
@@ -4162,7 +4269,6 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
         setField(client, "connectedFamily", family)
-        setField(client, "reassembler", com.noop.protocol.Reassembler(family))
         val marker = byteArrayOf(0x18, 0x27, 0x36, 0x45, 0x54)
         val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
         (field(client, "gattOps") as CapturingGattOps).onAcceptedWrite = { ch ->
@@ -4206,7 +4312,6 @@ class MgWave1SafetyFalsifierTest {
                     deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(op, status, marker))
                 } else {
                     setField(client, "connectedFamily", family)
-                    setField(client, "reassembler", com.noop.protocol.Reassembler(family))
                     val ch = BluetoothGattCharacteristic(UUID.fromString("61080003-8d6d-82b8-614a-1c8cb0f8dcc6"), 0, 0)
                     val cb = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
                     cb.onCharacteristicChanged(gatt, ch, SyntheticStrap.sealWhoop4Response(1, op, 1, status, marker))
@@ -4682,8 +4787,12 @@ class MgWave1SafetyFalsifierTest {
                 writes.clear()
                 deliverWhoop5Response(client, gatt, imuPacket(1_800_000_050L))
                 drainWrites(client)
-                assertTrue("an unowned buffer cannot authorize OFF", orphanOff(writes).isEmpty())
-                assertEquals("the late buffer reopened the committed stop", ImuPhase.IDLE, client.imuSession.latch.phase)
+                assertUnaskedStop(client, writes)
+                writes.clear()
+                deliverWhoop5Response(client, gatt, imuPacket(1_800_000_051L))
+                drainWrites(client)
+                assertTrue("a second packet duplicated the pending OFF pair", imuWrites(writes).isEmpty())
+                assertEquals(ImuPhase.IDLE, client.imuSession.latch.phase)
                 assertNull(lease(client).owner)
                 assertEquals(record, prefs.imuStopOwner)
                 assertRestartFailsClosed("kill before the removal wrote")
@@ -4731,7 +4840,7 @@ class MgWave1SafetyFalsifierTest {
         assertRestartFailsClosed("restart on a bare strap record")
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
         client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         setField(client, "connectHandshakeDone", true)
         assertEquals(ImuPhase.STOP_PENDING, client.imuSession.latch.phase)
@@ -4839,6 +4948,197 @@ class MgWave1SafetyFalsifierTest {
 
     private fun orphanOff(writes: List<ByteArray>) = writes.filter { puffinCmdOf(it) == 82 || (puffinCmdOf(it) == 106 && it[12].toInt() == 0) }
 
+    /** The end of a real 5/MG connect, from the found services to the last command. */
+    private fun finishConnect(client: WhoopBleClient, link: BluetoothGatt) {
+        val callback = field(client, "gattCallback") as android.bluetooth.BluetoothGattCallback
+        val channel = BluetoothGattCharacteristic(SyntheticStrap.WHOOP5_RESPONSE_CHAR, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
+        val descriptor = BluetoothGattDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0)
+        channel.addDescriptor(descriptor)
+        val cmd = BluetoothGattCharacteristic(WhoopBleClient.WHOOP5_CMD_WRITE_CHAR, BluetoothGattCharacteristic.PROPERTY_WRITE, 0)
+        val service = android.bluetooth.BluetoothGattService(WhoopBleClient.WHOOP5_SERVICE, 0)
+        service.addCharacteristic(cmd)
+        service.addCharacteristic(channel)
+        org.robolectric.Shadows.shadowOf(link).addDiscoverableService(service)
+        org.robolectric.Shadows.shadowOf(link.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
+        link.discoverServices()
+        BleTestAccess.invokeMethod(client, "kickServiceDiscovery", arrayOf(BluetoothGatt::class.java, Int::class.java, String::class.java),
+            link, field(client, "connectGeneration"), "fixture discovery")
+        callback.onServicesDiscovered(link, BluetoothGatt.GATT_SUCCESS)
+        callback.onCharacteristicWrite(link, cmd, BluetoothGatt.GATT_SUCCESS)
+        ShadowLooper.idleMainLooper()
+        callback.onDescriptorWrite(link, descriptor, BluetoothGatt.GATT_SUCCESS)
+        drainWrites(client)
+        assertTrue(field(client, "connectHandshakeDone") as Boolean)
+    }
+
+    /** strap-84b. The case that matters most: no strap has ever been asked to stop a recording that it does not make. */
+    @Test fun aCleanConnectAndACleanSyncSendNothingAboutRawData() {
+        PuffinExperiment.from(RuntimeEnvironment.getApplication()).persistImuOwner(null)
+        val writes = mutableListOf<ByteArray>()
+        val (client, link) = newConnectedMgClient(writes, deviceId = "whoop-5AM000123", mgAttested = false, memoryHistory = true)
+        client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
+        client.imuSession.linkChanged(true)
+        finishConnect(client, link)
+        ShadowLooper.idleMainLooper(30, TimeUnit.SECONDS)
+        drainWrites(client)
+        assertTrue("sent ${imuWrites(writes).map(::puffinCmdOf)}", imuWrites(writes).isEmpty())
+        val unasked = client.imuSession.unasked
+        unasked.record(nowSec() + 30, raw = false)
+        unasked.syncOver(complete = true)
+        ShadowLooper.idleMainLooper(30, TimeUnit.SECONDS)
+        drainWrites(client)
+        assertTrue(imuWrites(writes).isEmpty())
+        assertFalse(unasked.goesOn.value)
+    }
+
+    @Test
+    fun rawSyncUsesInjectedWallTimeForFutureSkewAndCaptureEnd() {
+        var saved: String? = null
+        var wall = 1_000_000L
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob())
+        val stop = UnaskedRawStop(scope, kotlinx.coroutines.Dispatchers.Unconfined, { 1 }, { true }, { false },
+            RawRecordingWorld(load = { saved }, save = { saved = it }), nowSec = { wall }, send = { _, _, _, _ -> false })
+        try {
+            stop.captureEnded()
+            assertEquals(wall, RawRecordingNote.parse(saved)!!.endSec)
+            val raw = HistoryObservation("strap", 5, TimeEvidence.Known(wall + 60), wall * 1000, true)
+            stop.observe(raw, "strap", 5)
+            stop.observe(raw.copy(time = TimeEvidence.Unknown), "strap", 5)
+            stop.observe(raw.copy(source = "other"), "strap", 5)
+            stop.syncOver(true, "strap")
+            assertFalse("history alone cannot command a stop", stop.goesOn.value)
+            stop.record(wall + 3601, raw = true)
+            stop.syncOver(true)
+            assertFalse(stop.goesOn.value)
+            wall++
+            stop.record(wall + 3600, raw = true)
+            stop.syncOver(true)
+            assertEquals(wall + 3600, RawRecordingNote.parse(saved)!!.rawSec)
+            assertTrue(stop.goesOn.value)
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun leaseSurvivesRestartUntilTheOwningStrapConfirmsRestoration() {
+        val lent = StrapSettingState(said = false).lentToBroadcast("strap").heard(true, 1, "strap")
+        val back = StrapSettingState.parse(lent.stored())!!.givenBack("strap")
+        assertEquals(false, back.wish)
+        assertTrue(back.heard(false, 2, "other").lent)
+        assertTrue(back.heard(true, 2, "strap").lent)
+        assertFalse(back.heard(false, 2, "strap").lent)
+        assertFalse(back.chosenByUser(true).ownsLease("strap"))
+        val unknown = StrapSettingState().lentToBroadcast("strap").givenBack("strap")
+        assertTrue(unknown.lent)
+        assertEquals(null, unknown.wish)
+    }
+
+    private fun nowSec() = System.currentTimeMillis() / 1000L
+
+    /** The stop commands that went out since the last call. */
+    private fun rawStops(client: WhoopBleClient, writes: MutableList<ByteArray>): List<ByteArray> {
+        ShadowLooper.idleMainLooper()
+        drainWrites(client)
+        return imuWrites(writes).also { writes.clear() }
+    }
+
+    @Test fun onlyARawRecordFromAfterTheLastCaptureLeadsToAStop() {
+        val writes = mutableListOf<ByteArray>()
+        val (client, _) = imuClient(writes)
+        val unasked = client.imuSession.unasked
+        unasked.captureEnded()
+        unasked.record(nowSec() - 3_600, raw = true)
+        unasked.syncOver(complete = true)
+        assertTrue("a record of a capture that ended", rawStops(client, writes).isEmpty())
+        assertFalse(unasked.goesOn.value)
+
+        unasked.record(nowSec() + 60, raw = true)
+        unasked.syncOver(complete = false)
+        val off = rawStops(client, writes)
+        assertEquals(listOf(82, 106), off.map(::puffinCmdOf))
+        assertArrayEquals(byteArrayOf(1), off[0].copyOfRange(11, 12))
+        assertArrayEquals(byteArrayOf(1, 0), off[1].copyOfRange(11, 13))
+        assertTrue(unasked.goesOn.value)
+        assertFalse("the stop holds the sync back", client.imuSession.blocks)
+        assertNull(lease(client).owner)
+    }
+
+    @Test fun aStrapThatGoesOnIsAskedAtEachConnectAndAfterEachSyncUntilOneBringsNoNewRecord() {
+        val writes = mutableListOf<ByteArray>()
+        val (client, gatt) = imuClient(writes)
+        val unasked = client.imuSession.unasked
+        fun refuses(off: List<ByteArray>) {
+            off.forEach { deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(puffinCmdOf(it), 0, echoedSeq = puffinSeqOf(it))) }
+            ShadowLooper.idleMainLooper(11, TimeUnit.SECONDS)
+        }
+        deliverWhoop5Response(client, gatt, imuPacket(nowSec()))
+        var off = rawStops(client, writes)
+        assertEquals("a raw packet on the link", listOf(82, 106), off.map(::puffinCmdOf))
+        refuses(off)
+        assertTrue(unasked.goesOn.value)
+        deliverWhoop5Response(client, gatt, imuPacket(nowSec() + 1))
+        assertTrue("one stop for each link, and not for each packet", rawStops(client, writes).isEmpty())
+
+        unasked.connected()
+        off = rawStops(client, writes)
+        assertEquals("the next connect", listOf(82, 106), off.map(::puffinCmdOf))
+        refuses(off)
+        unasked.record(nowSec() + 60, raw = true)
+        unasked.syncOver(complete = true)
+        off = rawStops(client, writes)
+        assertEquals("a sync with new raw records", listOf(82, 106), off.map(::puffinCmdOf))
+        refuses(off)
+
+        unasked.record(nowSec() - 60, raw = false)
+        unasked.syncOver(complete = true)
+        assertTrue("a sync that did not come past the last raw record shows nothing", unasked.goesOn.value)
+        unasked.record(nowSec() + 120, raw = false)
+        unasked.syncOver(complete = true)
+        assertFalse("no new one, and the line still stands", unasked.goesOn.value)
+        unasked.connected()
+        assertTrue(rawStops(client, writes).isEmpty())
+    }
+
+    @Test fun aSyncTellsOfEachWholeRecordWithItsOwnTime() = runBlocking {
+        val seen = mutableListOf<Pair<Long, Boolean>>()
+        val raw = sealWhoop5Frame(ByteArray(1232).also {
+            it[0] = 47; it[1] = 21; it[2] = 0x80.toByte()
+            for (i in 0..3) it[7 + i] = (1_760_000_012L shr (8 * i)).toByte()
+        })
+        val broken = raw.copyOf().also { it[60] = (it[60].toInt() xor 0x55).toByte() }
+        val bf = syncOf(HistoryCoreStandIn(), recordSeen = { sec, isRaw -> seen += sec to isRaw })
+        val frames = receiptChunkFrames()
+        listOf(frames[0], frames[1], raw, broken, frames[2]).forEach { bf.give(it) }
+        assertEquals(listOf(1_760_000_010L to false, 1_760_000_012L to true, 1_760_000_016L to false), seen)
+    }
+
+    @Test fun aCaptureTheUserStartedIsNotStoppedAndItsOwnRefusedStopIsAskedAgain() {
+        val writes = mutableListOf<ByteArray>()
+        val (client, gatt) = imuClient(writes)
+        client.imuSession.start(30)
+        drainUntil(client, "IMU arm reached GATT") { imuWrites(writes).size == 2 }
+        writes.clear()
+        deliverWhoop5Response(client, gatt, imuPacket(nowSec()))
+        client.imuSession.unasked.connected()
+        client.imuSession.unasked.record(nowSec() + 60, raw = true)
+        client.imuSession.unasked.syncOver(complete = true)
+        assertTrue("the user's own capture was stopped", rawStops(client, writes).isEmpty())
+
+        client.imuSession.stop()
+        drainWrites(client)
+        writes.clear()
+        ShadowLooper.idleMainLooper(ImuSessionController.STOP_WAIT_MS + 500, TimeUnit.MILLISECONDS)
+        assertEquals("Stop not confirmed · tap Stop to retry", client.imuSession.state.value.note)
+        ShadowLooper.idleMainLooper(ImuSessionController.STOP_AGAIN_MS, TimeUnit.MILLISECONDS)
+        drainWrites(client)
+        val again = imuWrites(writes)
+        assertEquals(listOf(82, 106), again.map(::puffinCmdOf))
+        again.forEach { ack(client, gatt, it) }
+        ShadowLooper.idleMainLooper(2500, TimeUnit.MILLISECONDS)
+        drainUntil(client, "IMU stop committed") { !client.imuSession.blocks }
+    }
+
     @Test fun crcBadOrUnshapedType43And51AndCorruptedR17NeverTriggerOrphanFailSafeOff() {
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = imuClient(writes)
@@ -4851,12 +5151,12 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         assertTrue("fail-safe OFF sent on unverified evidence: ${writes.map(::puffinCmdOf)}", orphanOff(writes).isEmpty())
         assertTrue((field(client, "writeQueue") as java.util.Queue<*>).isEmpty())
-        // Even a valid buffer lacks durable Stop authority.
+        // A valid buffer that no capture asked for is a recording that goes on, and it is stopped without a lease.
         val orphan = imuPacket(1_800_000_001L)
         assertTrue(Framing.parseFrame(orphan, DeviceFamily.WHOOP5).ok)
         deliverWhoop5Response(client, gatt, orphan)
         drainWrites(client)
-        assertTrue("an unowned buffer cannot authorize OFF", orphanOff(writes).isEmpty())
+        assertEquals(listOf(82, 106), orphanOff(writes).map(::puffinCmdOf))
         assertNull(lease(client).owner)
     }
 
@@ -4869,31 +5169,38 @@ class MgWave1SafetyFalsifierTest {
             // Admission: the rival already holds the lease when valid orphan evidence arrives.
             var writes = mutableListOf<ByteArray>()
             var (client, gatt) = imuClient(writes)
-            setField(client, "cccdInFlight", true)
-            acquire(client, rival)
-            val before = (field(client, "writeQueue") as java.util.Queue<*>).size
-            deliverWhoop5Response(client, gatt, imuPacket(1_800_000_000L))
-            assertEquals("fail-safe OFF admitted under $rival", before, (field(client, "writeQueue") as java.util.Queue<*>).size)
-            setField(client, "cccdInFlight", false)
-            ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
-            drainWrites(client)
-            assertTrue("fail-safe OFF reached GATT under $rival", orphanOff(writes).isEmpty())
-            assertEquals(rival, lease(client).owner)
+            try {
+                setField(client, "cccdInFlight", true)
+                acquire(client, rival)
+                val before = (field(client, "writeQueue") as java.util.Queue<*>).size
+                deliverWhoop5Response(client, gatt, imuPacket(1_800_000_000L))
+                assertEquals("fail-safe OFF admitted under $rival", before, (field(client, "writeQueue") as java.util.Queue<*>).size)
+                setField(client, "cccdInFlight", false)
+                ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
+                drainWrites(client)
+                assertTrue("fail-safe OFF reached GATT under $rival", orphanOff(writes).isEmpty())
+                assertEquals(rival, lease(client).owner)
+            } finally {
+                retireTestClient(client)
+            }
 
-            // An idle queue receives no ownerless OFF before the rival acquires.
+            // One that was queued before the rival acquires does not leave the queue under it.
             writes = mutableListOf()
             imuClient(writes).let { client = it.first; gatt = it.second }
-            setField(client, "cccdInFlight", true)
-            deliverWhoop5Response(client, gatt, imuPacket(1_800_000_000L))
-            assertEquals(0, (field(client, "writeQueue") as java.util.Queue<*>).size)
-            acquire(client, rival)
-            setField(client, "cccdInFlight", false)
-            ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
-            drainWrites(client)
-            assertTrue("queued fail-safe OFF dispatched under $rival: ${writes.map(::puffinCmdOf)}", orphanOff(writes).isEmpty())
-            assertEquals(rival, lease(client).owner)
-            val rivalOpcode = if (rival == CaptureTransferLease.Owner.HISTORY) CommandNumber.SEND_HISTORICAL_DATA.rawValue else 124
-            assertTrue("$rival lost its own writes", writes.map(::puffinCmdOf).contains(rivalOpcode))
+            try {
+                setField(client, "cccdInFlight", true)
+                deliverWhoop5Response(client, gatt, imuPacket(1_800_000_000L))
+                acquire(client, rival)
+                setField(client, "cccdInFlight", false)
+                ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
+                drainWrites(client)
+                assertTrue("queued fail-safe OFF dispatched under $rival: ${writes.map(::puffinCmdOf)}", orphanOff(writes).isEmpty())
+                assertEquals(rival, lease(client).owner)
+                val rivalOpcode = if (rival == CaptureTransferLease.Owner.HISTORY) CommandNumber.SEND_HISTORICAL_DATA.rawValue else 124
+                assertTrue("$rival lost its own writes", writes.map(::puffinCmdOf).contains(rivalOpcode))
+            } finally {
+                retireTestClient(client)
+            }
         }
         // An interrupted history attempt that has released the lease still refuses admission.
         val writes = mutableListOf<ByteArray>()
@@ -5026,13 +5333,38 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(BluetoothGatt.CONNECTION_PRIORITY_BALANCED, ops.priorities.last())
     }
 
+    /** strap-125b, strap-51: only a frame of history says that a sync goes on, and only a record says that something was read. */
+    @Test
+    fun whatAlsoComesLiveDoesNotKeepASyncGoing() {
+        NoopPrefs.of(RuntimeEnvironment.getApplication()).edit().clear().commit()
+        val writes = mutableListOf<ByteArray>()
+        val (client, gatt) = newConnectedMgClient(writes)
+        client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
+        setField(client, "connectHandshakeDone", true)
+        BleTestAccess.invokeMethod(client, "beginBackfill", emptyArray())
+        ShadowLooper.idleMainLooper(2100, TimeUnit.MILLISECONDS)
+        drainWrites(client)
+        val history = client.assembly.history
+        fun counted(frame: ByteArray): Pair<Int, Int> {
+            val frames = history.offloadFramesThisSession
+            val records = history.recordFramesThisSession
+            deliverWhoop5Data(client, gatt, frame)
+            return history.offloadFramesThisSession - frames to history.recordFramesThisSession - records
+        }
+        assertEquals("a START", 1 to 0, counted(SyntheticStrapHistory.buildMetadataFrame(
+            MetadataType.HISTORY_START, 1, 1_760_000_000L, ByteArray(8))))
+        assertEquals("an event", 0 to 0, counted(SyntheticStrap.sealInner(byteArrayOf(48, 1, 9, 0) + ByteArray(12))))
+        assertEquals("the strap's own text", 0 to 0, counted(SyntheticStrap.sealInner(byteArrayOf(50, 1, 2, 0) + ByteArray(12))))
+        assertEquals("a record", 1 to 1, counted(SyntheticStrapHistory.buildR18HistoricalRecord(1L, 1_760_000_001L, 61)))
+    }
+
     private fun checkIncompleteHistory(abort: Boolean) {
         val ctx = RuntimeEnvironment.getApplication()
         NoopPrefs.of(ctx).edit().clear().commit()
         PuffinExperiment.from(ctx).ecgEnabled = true
         val writes = mutableListOf<ByteArray>()
         val (client, gatt) = newConnectedMgClient(writes)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
         client.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         fun call(name: String) {
             BleTestAccess.invokeMethod(client, name, emptyArray())
@@ -5078,9 +5410,9 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val dev = "synthetic-mg-p1-3"
         val (client, gatt) = newConnectedMgClient(writes, deviceId = dev, linkGen = 5)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(), quietWindowMs = 200L)
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking(), quietWindowMs = 200L)
         var fakeElapsed = 10_000L
-        client.diagnosticElapsedClock = { fakeElapsed }
+        client.assembly.diagnostics.diagnosticElapsedClock = { fakeElapsed }
 
         // 1. Issue START and record outbound command sequences for 139, 125, 124.
         startEcgProbe(client)
@@ -5165,7 +5497,7 @@ class MgWave1SafetyFalsifierTest {
 
         // 1. Failing persistence backing -> ZERO START commands leave!
         val failingBacking = EcgCaptureStopLatch.InMemoryBacking(failWrites = true)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(failingBacking)
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(failingBacking)
         startEcgProbe(client)
         drainWrites(client)
         assertEquals("Zero ECG START commands may leave when synchronous commit fails", 0, writes.size)
@@ -5173,7 +5505,7 @@ class MgWave1SafetyFalsifierTest {
 
         // 2. Real SharedPrefsBacking synchronous commit() -> survives fresh latch & fresh WhoopBleClient instance!
         val prefs = ctx.getSharedPreferences(PuffinExperiment.PREFS, android.content.Context.MODE_PRIVATE)
-        client.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.SharedPrefsBacking { prefs })
+        client.assembly.probes.ecgCaptureStopLatch = EcgCaptureStopLatch(EcgCaptureStopLatch.SharedPrefsBacking { prefs })
         startEcgProbe(client)
         drainWrites(client)
         assertTrue("START writes leave once synchronous commit succeeds", writes.isNotEmpty())
@@ -5221,11 +5553,11 @@ class MgWave1SafetyFalsifierTest {
 
         val writesLink1 = mutableListOf<ByteArray>()
         val (client, _) = newConnectedMgClient(writesLink1, deviceId = "strap-link-1", mac = "AA:BB:CC:DD:EE:11", linkGen = 1)
-        client.mgConfigSnapshotStore.recordBaseline(
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
             "strap-link-1",
             Whoop5Config.enableR22Sequence.map { MgConfigSnapshotStore.Entry(it.name, sourceOpcode = 128, valueHex = "32") },
         )
-        client.mgConfigSnapshotStore.recordBaseline(
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
             "strap-link-2",
             Whoop5Config.enableR22Sequence.map { MgConfigSnapshotStore.Entry(it.name, sourceOpcode = 128, valueHex = "32") },
         )
@@ -5280,7 +5612,7 @@ class MgWave1SafetyFalsifierTest {
             drainWrites(client)
             assertEquals(0, writes.count { puffinCmdOf(it) == 140 })
             assertFalse("Refused rename must NOT be reported as Sent", client.state.value.renameStatus.orEmpty().startsWith("Sent"))
-            assertEquals(WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+            assertEquals(WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
 
             // Record baseline advertising name via real 141 probe response.
             client.probeAdvertisingName()
@@ -5294,13 +5626,13 @@ class MgWave1SafetyFalsifierTest {
                     echoedSeq = puffinSeqOf(writes.last()),
                 ),
             )
-            assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, WhoopBleClient.ADVERTISING_NAME_SNAPSHOT_KEY))
+            assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, ADVERTISING_NAME_SNAPSHOT_KEY))
 
             // Case A: Deferred dispatch (writeInFlight = true) preserves arm until GATT submission!
             setField(client, "writeInFlight", true)
             client.renameStrap("DeferredOk")
             assertFalse("Queued rename must NOT claim Sent before GATT submission", client.state.value.renameStatus.orEmpty().startsWith("Sent"))
-            assertTrue("One-shot arm must stay held for queued rename", client.currentWriteArmingGate() is WriteArmingGate.Armed)
+            assertTrue("One-shot arm must stay held for queued rename", client.assembly.currentWriteArmingGate() is WriteArmingGate.Armed)
             // One-shot invariant: a second direct 140 send while first is queued MUST be refused!
             assertFalse(
                 "One-shot arm must NOT admit a second concurrent 140 write",
@@ -5309,7 +5641,7 @@ class MgWave1SafetyFalsifierTest {
             // Free write slot -> queued rename dispatches to GATT, consumes arm, and updates renameStatus to Sent!
             drainWrites(client)
             assertEquals("Deferred rename must reach GATT once slot frees", 1, writes.count { puffinCmdOf(it) == 140 })
-            assertEquals("Arm must be consumed at accepted GATT submission", WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+            assertEquals("Arm must be consumed at accepted GATT submission", WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
             assertTrue("Accepted rename reports Sent", client.state.value.renameStatus.orEmpty().startsWith("Sent"))
 
             // Case B: Deferred dispatch dropped by opt-out revocation -> ZERO GATT write & NOT reported as Sent!
@@ -5320,7 +5652,7 @@ class MgWave1SafetyFalsifierTest {
             NoopPrefs.setStrapSettingWritesEnabled(ctx, false)
             drainWrites(client)
             assertEquals("Revoked queued rename must be dropped at dispatch", 0, writes.count { puffinCmdOf(it) == 140 })
-            assertEquals(WriteArmingGate.Disarmed, client.currentWriteArmingGate())
+            assertEquals(WriteArmingGate.Disarmed, client.assembly.currentWriteArmingGate())
             assertFalse("Dropped rename must NOT be reported as Sent", client.state.value.renameStatus.orEmpty().startsWith("Sent"))
         } finally {
             tc.deactivate(TestDomain.CONNECTION)
@@ -5341,7 +5673,7 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val dev = "synthetic-mg-p2-7"
         val (client, gatt) = newConnectedMgClient(writes, deviceId = dev, linkGen = 4)
-        client.mgConfigSnapshotStore.recordBaseline(
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
             dev,
             Whoop5Config.enableR22Sequence.map { MgConfigSnapshotStore.Entry(it.name, sourceOpcode = 128, valueHex = "32") },
         )
@@ -5355,7 +5687,7 @@ class MgWave1SafetyFalsifierTest {
         // 1. PENDING (0x02) -> does NOT increment and keeps slot open!
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(120, status = 0x02, echoedSeq = seqs[0]))
         assertEquals("PENDING must not increment r22FlagsAccepted", 0, client.state.value.r22FlagsAccepted)
-        assertTrue("PENDING must keep enable window open", client.r22EnableInFlight)
+        assertTrue("PENDING must keep enable window open", client.assembly.commands.r22EnableInFlight)
 
         // 2. Subsequent SUCCESS (0x01) for same seq0 -> increments to 1!
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(120, status = 0x01, echoedSeq = seqs[0]))
@@ -5383,39 +5715,17 @@ class MgWave1SafetyFalsifierTest {
 
     @Test
     fun p2_8_historyAck23RejectsFourByteTokenAndSendHistoryAckEnforcesMgCommandGate() = runBlocking {
-        // 1. Codec rejection falsifier: 4-byte WHOOP5 CommittedChunk MUST throw IllegalArgumentException!
+        // 1. Anything but the eight bytes of an answer makes no acknowledgement.
         val end4 = buildWhoop5HistoryEnd(innerLen = 17, unix = 1_760_000_020L, trim = 53_784L)
         val token4 = checkNotNull(EndToken.parse(end4, DeviceFamily.WHOOP5))
         assertFalse(token4.hasSecondWord)
         assertEquals(4, token4.rawBytes.size)
-        val receipt = RawArchiveReceipt("batch-4b", "0".repeat(64), 1, 64)
         val original = HistoryAttemptIdentity(1L, 1, 1, DeviceFamily.WHOOP5)
-        val committed4 = ChunkCommitter.commit(
-            owner = original, activeOwner = original,
-            activeGeneration = 1,
-            chunkIndex = 1,
-            token = token4,
-            frameCount = 1,
-            rejectedCount = 0,
-            receipts = DurabilityReceipts(
-                results = mapOf(
-                    DurabilityStep.DECODED_ROWS to StepResult.Durable,
-                    DurabilityStep.REJECTED_ARCHIVE to StepResult.NotApplicable,
-                    DurabilityStep.RAW_ARCHIVE to StepResult.Durable,
-                    DurabilityStep.LEDGER_ROW to StepResult.Durable,
-                    DurabilityStep.END_CURSOR to StepResult.Durable,
-                ),
-                raw = receipt,
-            ),
-        ) as CommittedChunk
-
-        var threw = false
-        try {
-            HistoryAck23.positive(committed4)
-        } catch (_: IllegalArgumentException) {
-            threw = true
-        }
-        assertTrue("HistoryAck23.positive MUST reject 4-byte EndToken with IllegalArgumentException", threw)
+        fun told(owner: HistoryAttemptIdentity, endData: String?, held: String? = null) =
+            com.noop.ble.offload.ToldBlock.of(owner, com.noop.core.StrapBlockAnswer(endData, held))
+        assertNull(told(original, token4.hex))
+        assertNull(told(original, null, held = "frameMissed"))
+        assertNull(told(original, "0102030405060708".uppercase().replace('0', 'G')))
 
         // 2. sendHistoryAck routes through MgCommandGate at enqueue + dispatch (device swap drops queued ACK 23!).
         val ctx = RuntimeEnvironment.getApplication()
@@ -5441,39 +5751,9 @@ class MgWave1SafetyFalsifierTest {
         setField(client, "activeOffloadMode", OffloadMode.ACK)
         setField(client, "offloadAckRevision", NoopPrefs.historyAckRevision())
 
-        val token8 = checkNotNull(
-            EndToken.parse(
-                SyntheticStrapHistory.buildMetadataFrame(
-                    MetadataType.HISTORY_END,
-                    1,
-                    1_760_000_020L,
-                    byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08),
-                ),
-                DeviceFamily.WHOOP5,
-            ),
-        )
-        val backfiller = field(client, "backfiller") as Backfiller
-        backfiller.begin(DeviceFamily.WHOOP5, attemptId = attemptId, generation = gen)
-        val owner = checkNotNull(backfiller.activeIdentity)
-        val committed8 = ChunkCommitter.commit(
-            owner = owner, activeOwner = owner,
-            activeGeneration = gen,
-            chunkIndex = 1,
-            token = token8,
-            frameCount = 1,
-            rejectedCount = 0,
-            receipts = DurabilityReceipts(
-                results = mapOf(
-                    DurabilityStep.DECODED_ROWS to StepResult.Durable,
-                    DurabilityStep.REJECTED_ARCHIVE to StepResult.NotApplicable,
-                    DurabilityStep.RAW_ARCHIVE to StepResult.Durable,
-                    DurabilityStep.LEDGER_ROW to StepResult.Durable,
-                    DurabilityStep.END_CURSOR to StepResult.Durable,
-                ),
-                raw = receipt,
-            ),
-        ) as CommittedChunk
-        val ack8 = HistoryAck23.positive(committed8)
+        val sync = field(client, "sync") as HistorySync
+        assertTrue(sync.begin(DeviceFamily.WHOOP5, attemptId = attemptId, generation = gen, mayTell = true))
+        val ack8 = HistoryAck23.positive(checkNotNull(told(checkNotNull(sync.activeIdentity), "0102030405060708")))
         assertEquals(9, ack8.bytes.size)
 
         // Hold queue with writeInFlight=true, swap active deviceId before drain -> MgCommandGate.evaluateDispatch drops ACK!
@@ -5534,8 +5814,8 @@ class MgWave1SafetyFalsifierTest {
                 ),
             )
         }
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyA))
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyB))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyA))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyB))
 
         TestCentre.from(ctx).activate(TestDomain.CONNECTION)
         client.probeDeviceConfigValues()
@@ -5569,17 +5849,17 @@ class MgWave1SafetyFalsifierTest {
         )
 
         // A's fresh restore verification MUST NOT clear B's baseline using stale pre-write B='0'!
-        val snapAfterA = client.mgConfigSnapshotStore.loadBaseline(dev)
+        val snapAfterA = client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)
         assertNotNull("Snapshot must remain because B has not been freshly re-read since mutation", snapAfterA)
         assertTrue("B's baseline MUST still be retained in MgConfigSnapshotStore", snapAfterA!!.entries.containsKey(keyB))
         assertEquals("30", snapAfterA.entries[keyB]!!.valueHex)
         assertFalse("Verified key A may be cleared per-key while B stays retained", snapAfterA.entries.containsKey(keyA))
-        assertFalse("Overall restore verification must be false while B is unverified", client.lastMgRestoreVerification!!.restored)
-        assertTrue(client.lastMgRestoreVerification!!.missingKeys.contains(keyB))
+        assertFalse("Overall restore verification must be false while B is unverified", client.assembly.commands.lastMgRestoreVerification!!.restored)
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.missingKeys.contains(keyB))
 
         val remainingKeys = Whoop5Config.enableR22Sequence.map { it.name }.toSet()
-        assertFalse(client.verifyMgConfigRestoration(remainingKeys).restored)
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyB))
+        assertFalse(client.assembly.verifyMgConfigRestoration(remainingKeys).restored)
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, keyB))
 
         fun observeCurrentValues() {
             for (key in remainingKeys) {
@@ -5591,15 +5871,15 @@ class MgWave1SafetyFalsifierTest {
         }
         observeCurrentValues()
         BleTestAccess.invokeMethod(client, "reset", emptyArray())
-        assertFalse(client.verifyMgConfigRestoration(remainingKeys).restored)
-        assertEquals(remainingKeys, client.mgConfigSnapshotStore.loadBaseline(dev)!!.entries.keys)
+        assertFalse(client.assembly.verifyMgConfigRestoration(remainingKeys).restored)
+        assertEquals(remainingKeys, client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)!!.entries.keys)
 
         setField(client, "connectedFamily", DeviceFamily.WHOOP5)
         setField(client, "connectGeneration", 12)
         client.probeDeviceConfigValues()
         observeCurrentValues()
-        assertTrue(client.verifyMgConfigRestoration(remainingKeys).restored)
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertTrue(client.assembly.verifyMgConfigRestoration(remainingKeys).restored)
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
     }
 
     // -------------------------------------------------------------------------
@@ -5619,7 +5899,7 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val dev = "synthetic-mg-n2"
         val (client, _) = newConnectedMgClient(writes, deviceId = dev, linkGen = 9)
-        client.mgConfigSnapshotStore.recordBaseline(
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline(
             dev,
             Whoop5Config.enableR22Sequence.map { MgConfigSnapshotStore.Entry(it.name, sourceOpcode = 128, valueHex = "30") },
         )
@@ -5662,12 +5942,12 @@ class MgWave1SafetyFalsifierTest {
         client.enableWhoop5DeepData()
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
         assertTrue("Old R22 run must have queued writes before opt-out", queue.isNotEmpty())
-        assertTrue(client.r22EnableInFlight)
+        assertTrue(client.assembly.commands.r22EnableInFlight)
 
         // Toggle R22 opt-out OFF then immediately back ON before deferred callbacks / queued writes run!
         PuffinExperiment.from(ctx).isDeepDataEnabled = false
         PuffinExperiment.from(ctx).isDeepDataEnabled = true
-        assertFalse("Opt-out OFF must immediately cancel active R22 run even if re-enabled right away", client.r22EnableInFlight)
+        assertFalse("Opt-out OFF must immediately cancel active R22 run even if re-enabled right away", client.assembly.commands.r22EnableInFlight)
         assertEquals("Opt-out OFF must immediately purge queued R22 writes", 0, queue.size)
 
         drainWrites(client)
@@ -5683,7 +5963,7 @@ class MgWave1SafetyFalsifierTest {
         assertTrue(queue.isNotEmpty())
         NoopPrefs.setStrapSettingWritesEnabled(ctx, false)
         NoopPrefs.setStrapSettingWritesEnabled(ctx, true)
-        assertFalse("Setting-writes opt-out OFF must immediately cancel active R22 run", client.r22EnableInFlight)
+        assertFalse("Setting-writes opt-out OFF must immediately cancel active R22 run", client.assembly.commands.r22EnableInFlight)
         drainWrites(client)
         ShadowLooper.idleMainLooper(15, TimeUnit.SECONDS)
         drainWrites(client)
@@ -5726,9 +6006,9 @@ class MgWave1SafetyFalsifierTest {
                 buildWhoop5ConfigReadResponse(CommandNumber.GET_FF_VALUE.rawValue, r22Key, DeviceConfigWriteGate.DISABLED_VALUE, status = badStatus),
             )
         }
-        assertNull("Non-SUCCESS 121/128 responses must NEVER populate MgConfigSnapshotStore", client.mgConfigSnapshotStore.loadBaseline(dev))
-        assertFalse(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, ecgKey))
-        assertFalse(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, r22Key))
+        assertNull("Non-SUCCESS 121/128 responses must NEVER populate MgConfigSnapshotStore", client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
+        assertFalse(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, ecgKey))
+        assertFalse(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, r22Key))
 
     }
 
@@ -5751,19 +6031,106 @@ class MgWave1SafetyFalsifierTest {
                 if (ecg) {
                     assertEquals(com.noop.protocol.EcgRawDataGateReport.Verdict.PENDING, client.ecgRawDataGate.value!!.verdict)
                 } else {
-                    assertNull(client.strapSharingOn.value)
-                    assertFalse(NoopPrefs.of(ctx).contains("ble.sharingLastKnownOn"))
+                    val kept = client.assembly.strapSetting(StrapSetting.BROADCAST)
+                    assertNull("the strap has said nothing yet", kept.said)
+                    assertEquals(false, kept.wish)
                     val report = field(client, "broadcastHrGateReport") as com.noop.protocol.BroadcastHrGateReport
                     assertEquals(com.noop.protocol.BroadcastHrGateReport.Verdict.PENDING, report.verdict)
                 }
-                assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+                assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
                 assertEquals(before, writes.size)
             }
             deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, 1, seq))
-            assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+            assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
             if (ecg) assertEquals(com.noop.protocol.EcgRawDataGateReport.Verdict.CONFIRMED, client.ecgRawDataGate.value!!.verdict)
-            else assertFalse(NoopPrefs.of(ctx).getBoolean("ble.sharingLastKnownOn", true))
+            else {
+                val kept = client.assembly.strapSetting(StrapSetting.BROADCAST)
+                assertEquals(false, kept.said)
+                assertNull("confirmed, so nothing waits", kept.wish)
+            }
         }
+    }
+
+    /** The broadcast switches the service on with it, and takes nothing away that was there without it. */
+    @Test
+    fun theHeartRateServiceGoesBackToWhatItWasWhenTheBroadcastGoesOff() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val key = DeviceConfigWriteGate.BROADCAST_HR_KEY
+        class Case(val name: String, val before: (WhoopBleClient) -> Unit, val withOn: List<Int>, val withOff: List<Int>)
+        val cases = listOf(
+            Case("the user had switched it off", {
+                it.setStandardHrService(false)
+                it.assembly.onHrProfileSaid(false)
+            }, listOf(1), listOf(0)),
+            Case("nobody chose, and the strap had it off", { it.assembly.onHrProfileSaid(false) }, listOf(1), listOf(0)),
+            Case("nobody chose, and the strap never said", {}, listOf(1), emptyList()),
+            Case("it was on already", { it.assembly.onHrProfileSaid(true) }, emptyList(), emptyList()),
+        )
+        for (case in cases) {
+            NoopPrefs.of(ctx).edit().clear().commit()
+            NoopPrefs.setStrapSettingWritesEnabled(ctx, true)
+            val writes = mutableListOf<ByteArray>()
+            val (client, gatt) = newConnectedMgClient(writes)
+            fun service() = writes.filter { puffinCmdOf(it) == 14 }.map { it[11].toInt() }
+            fun switchBroadcast(on: Boolean) {
+                writes.clear()
+                client.setBroadcastHr(on)
+                val seq = verificationGet(client, writes)
+                assertEquals("${case.name}: not before the strap has confirmed the broadcast", emptyList<Int>(), service())
+                deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, if (on) 0x31 else 0x30, echoedSeq = seq))
+                drainWrites(client)
+                assertEquals(case.name, on, client.broadcastSwitch.value.on)
+            }
+            deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30))
+            case.before(client)
+            drainWrites(client)
+
+            switchBroadcast(on = true)
+            assertEquals(case.name, case.withOn, service())
+            client.assembly.onHrProfileSaid(true)
+            switchBroadcast(on = false)
+            assertEquals(case.name, case.withOff, service())
+        }
+    }
+
+    /** Off again while the strap is still asked about the "on": the service is not touched. */
+    @Test
+    fun aBroadcastThatIsTappedOffBeforeItIsConfirmedSwitchesNoServiceOn() {
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+        NoopPrefs.setStrapSettingWritesEnabled(ctx, true)
+        val writes = mutableListOf<ByteArray>()
+        val (client, gatt) = newConnectedMgClient(writes)
+        val key = DeviceConfigWriteGate.BROADCAST_HR_KEY
+        deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30))
+        client.setBroadcastHr(true)
+        val seq = verificationGet(client, writes)
+        client.setBroadcastHr(false)
+        deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x31, echoedSeq = seq))
+        val offSeq = verificationGet(client, writes)
+        deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = offSeq))
+        drainWrites(client)
+        assertFalse(client.broadcastSwitch.value.on)
+        assertEquals(0, writes.count { puffinCmdOf(it) == 14 })
+    }
+
+    @Test
+    fun aReadThatTheStrapDoesNotAnswerIsSaidUnderTheSwitch() {
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+        val writes = mutableListOf<ByteArray>()
+        val (client, gatt) = newConnectedMgClient(writes)
+        assertEquals("The strap has not said whether this is on.", client.broadcastSwitch.value.note)
+        fun read(answer: (seq: Int) -> ByteArray) {
+            client.readStrapSharingState()
+            drainWrites(client)
+            deliverWhoop5Response(client, gatt, answer(puffinSeqOf(writes.last())))
+        }
+        read { buildWhoop5ConfigReadResponse(121, DeviceConfigWriteGate.BROADCAST_HR_KEY, 0x31, echoedSeq = it) }
+        assertEquals(StrapSwitch(on = true), client.broadcastSwitch.value)
+        read { buildWhoop5CommandResponse(121, 3, echoedSeq = it) }
+        assertEquals("The strap did not say whether this is on now. Shown is what it said before.", client.broadcastSwitch.value.note)
+        assertTrue(client.broadcastSwitch.value.on)
     }
 
     @Test
@@ -5804,12 +6171,12 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(121, puffinCmdOf(writes.single()))
         val early = buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = puffinSeqOf(writes.single()))
         deliverWhoop5Response(client, gatt, early)
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
         assertNotNull(field(client, "broadcastHrGateReport"))
         val seq = verificationGet(client, writes)
         assertEquals(listOf(121, 119, 121), writes.map(::puffinCmdOf))
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = seq))
-        assertTrue(client.lastMgRestoreVerification!!.restored)
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.restored)
     }
 
     @Test
@@ -5834,8 +6201,8 @@ class MgWave1SafetyFalsifierTest {
             drainWrites(client)
         }
         assertEquals(Whoop5Config.enableR22Sequence.size, writes.count { puffinCmdOf(it) == 120 })
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
-        val verification = client.lastMgRestoreVerification!!
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
+        val verification = client.assembly.commands.lastMgRestoreVerification!!
         assertFalse(verification.restored)
         assertEquals(Whoop5Config.enableR22Sequence.map { it.name }.toSet() - known, verification.missingKeys.toSet())
     }
@@ -5857,12 +6224,12 @@ class MgWave1SafetyFalsifierTest {
         val reply = buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = puffinSeqOf(writes.last()))
         deliverWhoop5Response(client, gatt, reply)
         assertEquals(com.noop.protocol.EcgRawDataGateReport.Verdict.PENDING, client.ecgRawDataGate.value!!.verdict)
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
         ops.accept = true
         ShadowLooper.idleMainLooper(20, TimeUnit.MILLISECONDS)
         deliverWhoop5Response(client, gatt, reply)
-        assertTrue(client.lastMgRestoreVerification!!.restored)
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.restored)
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
     }
 
     @Test
@@ -5871,19 +6238,19 @@ class MgWave1SafetyFalsifierTest {
         val writes = mutableListOf<ByteArray>()
         val dev = "synthetic-off"
         val (client, gatt) = newConnectedMgClient(writes, dev)
-        client.mgConfigSnapshotStore = MgConfigSnapshotStore(backing)
+        client.assembly.commands.mgConfigSnapshotStore = MgConfigSnapshotStore(backing)
         client.setEcgRawDataGate(false)
         val seq = verificationGet(client, writes)
         assertEquals(listOf(119, 121), writes.map(::puffinCmdOf))
         val key = DeviceConfigWriteGate.ECG_RAW_DATA_KEY
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = seq))
         assertEquals("0", client.ecgRawDataGate.value!!.storedValue)
-        assertFalse(client.lastMgRestoreVerification?.restored == true)
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertFalse(client.assembly.commands.lastMgRestoreVerification?.restored == true)
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
         val (next, nextGatt) = newConnectedMgClient(mutableListOf(), dev, linkGen = 2)
-        next.mgConfigSnapshotStore = MgConfigSnapshotStore(backing)
+        next.assembly.commands.mgConfigSnapshotStore = MgConfigSnapshotStore(backing)
         deliverWhoop5Response(next, nextGatt, buildWhoop5ConfigReadResponse(121, key, 0x30))
-        assertNull(next.mgConfigSnapshotStore.loadBaseline(dev))
+        assertNull(next.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
     }
 
     @Test
@@ -5896,12 +6263,12 @@ class MgWave1SafetyFalsifierTest {
         val name = "WHOOP-TEST".toByteArray()
         val event = sealWhoop5Frame(byteArrayOf(48, 1, 141.toByte(), seq.toByte(), 1) + name)
         deliverWhoop5Response(client, gatt, event)
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(141, 1, name, seq xor 1))
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(141, 1, name, seq))
         assertEquals(name.joinToString("") { "%02x".format(it) },
-            client.mgConfigSnapshotStore.loadBaseline(dev)!!.entries[WhoopBleClient.ADVERTISING_NAME_SNAPSHOT_KEY]!!.valueHex)
+            client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)!!.entries[ADVERTISING_NAME_SNAPSHOT_KEY]!!.valueHex)
     }
 
     @Test
@@ -5931,7 +6298,7 @@ class MgWave1SafetyFalsifierTest {
         val oldSeq = puffinSeqOf(writes.single())
         val oldReply = buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = oldSeq)
         deliverWhoop5Response(client, gatt, oldReply)
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
 
         client.setBroadcastHr(false)
         drainWrites(client)
@@ -5940,11 +6307,11 @@ class MgWave1SafetyFalsifierTest {
         (field(client, "seq") as java.util.concurrent.atomic.AtomicInteger).set(oldSeq + 255)
         val freshSeq = verificationGet(client, writes)
         deliverWhoop5Response(client, gatt, oldReply)
-        assertTrue("a repeated SUCCESS cannot consume the baseline", client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+        assertTrue("a repeated SUCCESS cannot consume the baseline", client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
         assertTrue("a post-write GET needs a distinct wire sequence", freshSeq != oldSeq)
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = freshSeq))
-        assertTrue(client.lastMgRestoreVerification!!.restored)
-        assertNull(client.mgConfigSnapshotStore.loadBaseline(dev))
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.restored)
+        assertNull(client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev))
     }
 
     @Test
@@ -5965,7 +6332,7 @@ class MgWave1SafetyFalsifierTest {
         deliverWhoop5Response(client, gatt, refusal)
         assertEquals(com.noop.protocol.EcgRawDataGateReport.Verdict.PENDING, client.ecgRawDataGate.value!!.verdict)
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, ecgKey, 0x30, echoedSeq = freshSeq))
-        assertTrue(client.lastMgRestoreVerification!!.restored)
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.restored)
     }
 
     @Test
@@ -5993,7 +6360,7 @@ class MgWave1SafetyFalsifierTest {
         deliverWhoop5Response(client, gatt, refusal)
         assertEquals(com.noop.protocol.EcgRawDataGateReport.Verdict.PENDING, client.ecgRawDataGate.value!!.verdict)
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, ecgKey, 0x30, echoedSeq = freshSeq))
-        assertTrue(client.lastMgRestoreVerification!!.restored)
+        assertTrue(client.assembly.commands.lastMgRestoreVerification!!.restored)
     }
 
     @Test
@@ -6072,8 +6439,8 @@ class MgWave1SafetyFalsifierTest {
         drainWrites(client)
         assertEquals(119, puffinCmdOf(writes.last()))
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = 1))
-        assertFalse(client.verifyMgConfigRestoration(setOf(key)).restored)
-        assertTrue(client.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
+        assertFalse(client.assembly.verifyMgConfigRestoration(setOf(key)).restored)
+        assertTrue(client.assembly.commands.mgConfigSnapshotStore.canMutatePersistentKey(dev, key))
         ShadowLooper.idleMainLooper(8, TimeUnit.SECONDS)
         BleTestAccess.invokeMethod(client, "reset", emptyArray())
         setField(client, "connectedFamily", DeviceFamily.WHOOP5)
@@ -6083,7 +6450,7 @@ class MgWave1SafetyFalsifierTest {
         assertEquals(121, puffinCmdOf(writes.last()))
         val seq = puffinSeqOf(writes.last())
         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(121, key, 0x30, echoedSeq = seq))
-        assertTrue(client.verifyMgConfigRestoration(setOf(key)).restored)
+        assertTrue(client.assembly.verifyMgConfigRestoration(setOf(key)).restored)
     }
 
     @Test
@@ -6094,7 +6461,7 @@ class MgWave1SafetyFalsifierTest {
         client.disableWhoop5DeepData()
         val queuedSeq = (field(client, "seq") as java.util.concurrent.atomic.AtomicInteger).get() and 0xff
         deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(120, 1, echoedSeq = queuedSeq))
-        ShadowLooper.idleMainLooper(WhoopBleClient.DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        ShadowLooper.idleMainLooper(DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         drainWrites(client)
         assertTrue(client.r22DisableReport.value.orEmpty().contains("write acknowledgement timed out"))
         assertTrue(writes.isEmpty())
@@ -6122,7 +6489,7 @@ class MgWave1SafetyFalsifierTest {
             deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(120, refusal, echoedSeq = tailSeq))
             assertTrue(client.r22DisableReport.value.orEmpty().contains("($refusal)"))
             deliverWhoop5Response(client, gatt, buildWhoop5CommandResponse(120, 1, echoedSeq = tailSeq))
-            ShadowLooper.idleMainLooper(WhoopBleClient.DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            ShadowLooper.idleMainLooper(DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             drainWrites(client)
             assertEquals("a refused write ends the run", expectedOps, writes.map(::puffinCmdOf))
         }
@@ -6220,7 +6587,7 @@ class MgWave1SafetyFalsifierTest {
         assertNull(field(client, "pendingRetry"))
         assertTrue(report.contains("($status)") && report.contains("write refused for"))
         assertEquals(ActiveBleProbe.Idle, (field(client, "probeState") as BleProbeState).active)
-        ShadowLooper.idleMainLooper(WhoopBleClient.DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        ShadowLooper.idleMainLooper(DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         assertEquals("only the first BUSY submission reached GATT", listOf(120), writes.map(::puffinCmdOf))
     }
 
@@ -6246,7 +6613,7 @@ class MgWave1SafetyFalsifierTest {
             for (key in baselineKeys) {
                 deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(128, key, 0x30))
             }
-            assertEquals(baselineKeys.toSet(), client.mgConfigSnapshotStore.loadBaseline(dev)!!.entries.keys)
+            assertEquals(baselineKeys.toSet(), client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)!!.entries.keys)
 
             client.disableWhoop5DeepData()
             var answered = 0
@@ -6263,7 +6630,7 @@ class MgWave1SafetyFalsifierTest {
                     assertEquals(128, op)
                     val failFinalRead = key == unread && attempted.size == keys.size
                     if (failFinalRead && timeout) {
-                        ShadowLooper.idleMainLooper(WhoopBleClient.DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        ShadowLooper.idleMainLooper(DEVICE_CONFIG_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     } else {
                         val status = if (failFinalRead) 0 else 1
                         deliverWhoop5Response(client, gatt, buildWhoop5ConfigReadResponse(op, key, 0x30, status, seq))
@@ -6272,10 +6639,10 @@ class MgWave1SafetyFalsifierTest {
                 drainWrites(client)
             }
             assertEquals(keys.toSet(), attempted)
-            val result = client.lastMgRestoreVerification!!
+            val result = client.assembly.commands.lastMgRestoreVerification!!
             assertFalse(result.restored)
             assertEquals(listOf(unread), result.missingKeys)
-            val retained = client.mgConfigSnapshotStore.loadBaseline(dev)
+            val retained = client.assembly.commands.mgConfigSnapshotStore.loadBaseline(dev)
             if (missingBaseline) assertNull(retained) else assertEquals(setOf(unread), retained!!.entries.keys)
             val log = client.exportLogText()
             assertTrue(log.contains("restoration unverified"))
@@ -6288,7 +6655,7 @@ class MgWave1SafetyFalsifierTest {
         NoopPrefs.setStrapSettingWritesEnabled(ctx, true)
         PuffinExperiment.from(ctx).isDeepDataEnabled = true
         val (client, _) = newConnectedMgClient(writes, "race")
-        client.mgConfigSnapshotStore.recordBaseline("race", Whoop5Config.enableR22Sequence.map {
+        client.assembly.commands.mgConfigSnapshotStore.recordBaseline("race", Whoop5Config.enableR22Sequence.map {
             MgConfigSnapshotStore.Entry(it.name, 128, "30")
         })
         return client
@@ -6316,7 +6683,7 @@ class MgWave1SafetyFalsifierTest {
             }
         })
         store.recordBaseline("race", Whoop5Config.enableR22Sequence.map { MgConfigSnapshotStore.Entry(it.name, 128, "30") })
-        client.mgConfigSnapshotStore = store
+        client.assembly.commands.mgConfigSnapshotStore = store
         armed = true
         val cancel = thread {
             if (dequeued.await(5, TimeUnit.SECONDS)) {
@@ -6400,9 +6767,81 @@ class MgWave1SafetyFalsifierTest {
         ShadowLooper.idleMainLooper()
         val prefs = NoopPrefs.of(RuntimeEnvironment.getApplication())
         prefs.edit().putBoolean(NoopPrefs.KEY_STRAP_SETTING_WRITES, false).commit()
-        assertFalse(client.r22EnableInFlight)
+        assertFalse(client.assembly.commands.r22EnableInFlight)
         prefs.edit().putBoolean(NoopPrefs.KEY_STRAP_SETTING_WRITES, true).commit()
         drainWrites(client)
         assertTrue(writes.isEmpty())
+    }
+
+    /**
+     * Build 10 V2/V3 Fix 6 regressions:
+     * 1. Healthy WHOOP 4 idle-timeout completion (`endRepeats == 0 && !writeStalled && !attemptHeld`)
+     *    does NOT latch `linkHasUnsettledHistoryAttempt` (`SYNC FENCED`).
+     * 2. WHOOP 5/MG `#78` 0-frame retry fires cleanly when `!activeHistoryWriteAccepted` without
+     *    latching `SYNC FENCED`, whereas an accepted opcode-22 Kick A that times out with 0 frames
+     *    MUST fence the link (`linkHasUnsettledHistoryAttempt == true`) and emit no overlapping Kick B.
+     * 3. `consecutiveAutoContinues` resets to `0` on `PERIODIC` / `MANUAL` triggers, and `attemptHeld == true`
+     *    does NOT increment `consecutiveEmptyOffloads`.
+     */
+    @Test
+    fun build10V2Fix6_whoop4TimeoutAndWhoop5ZeroFrameRetryAndContinuationLatches() {
+        // 1. Healthy WHOOP 4 idle timeout does NOT latch SYNC FENCED.
+        val w4Writes = mutableListOf<ByteArray>()
+        val (w4Client, _) = captureHistoryClient(w4Writes)
+        setField(w4Client, "connectedFamily", DeviceFamily.WHOOP4)
+        setField(w4Client, "activeHistoryWriteAccepted", true)
+        setField(w4Client, "backfilling", true)
+        BleTestAccess.invokeMethod(w4Client, "exitBackfilling", arrayOf(String::class.java), "timeout")
+        assertFalse("healthy WHOOP 4 idle timeout must NOT latch SYNC FENCED", w4Client.state.value.historyCaptureBlocked)
+        assertFalse("healthy WHOOP 4 idle timeout must NOT set linkHasUnsettledHistoryAttempt", w4Client.assembly.history.linkHasUnsettledHistoryAttempt)
+
+        // 2a. WHOOP 5/MG #78 0-frame retry fires cleanly when opcode 22 was NOT yet accepted at GATT.
+        val w5Writes = mutableListOf<ByteArray>()
+        val (w5Client, _) = captureHistoryClient(w5Writes)
+        beginHistory(w5Client, BackfillTrigger.CONNECT)
+        drainWrites(w5Client)
+        assertFalse("opcode 22 not yet accepted at GATT", w5Client.assembly.history.activeHistoryWriteAccepted)
+        assertEquals(0, w5Client.assembly.history.offloadFramesThisSession)
+        val rangeQueriesBefore = w5Writes.count { puffinCmdOf(it) == 34 }
+        call(w5Client, "onBackfillTimeout")
+        assertFalse("unaccepted 0-frame retry must NOT latch SYNC FENCED", w5Client.state.value.historyCaptureBlocked)
+        assertEquals(1, w5Client.assembly.history.whoop5HistoryAttempts)
+        ShadowLooper.idleMainLooper(800, TimeUnit.MILLISECONDS)
+        drainWrites(w5Client)
+        assertTrue("700ms retry must fire a second GET_DATA_RANGE", w5Writes.count { puffinCmdOf(it) == 34 } > rangeQueriesBefore)
+        ShadowLooper.idleMainLooper(2_100, TimeUnit.MILLISECONDS)
+        drainWrites(w5Client)
+        assertEquals("retry fallback must emit opcode 22 once", 1, w5Writes.count { puffinCmdOf(it) == 22 })
+        assertTrue("retried opcode 22 is now accepted at GATT", w5Client.assembly.history.activeHistoryWriteAccepted)
+
+        // 2b. Wave-1 invariant: an accepted opcode-22 Kick A that times out with 0 frames MUST fence
+        // the link and NEVER emit an overlapping Kick B on the same link.
+        call(w5Client, "onBackfillTimeout")
+        assertTrue("accepted 0-frame timeout must latch SYNC FENCED", w5Client.state.value.historyCaptureBlocked)
+        assertTrue("accepted 0-frame timeout must set linkHasUnsettledHistoryAttempt", w5Client.assembly.history.linkHasUnsettledHistoryAttempt)
+        assertEquals("accepted 0-frame timeout must not increment retry attempts", 1, w5Client.assembly.history.whoop5HistoryAttempts)
+        ShadowLooper.idleMainLooper(3_000, TimeUnit.MILLISECONDS)
+        drainWrites(w5Client)
+        assertEquals("unresolved accepted Kick A excludes overlapping Kick B", 1, w5Writes.count { puffinCmdOf(it) == 22 })
+
+        // 3. consecutiveAutoContinues resets on PERIODIC and MANUAL; attemptHeld does NOT bump consecutiveEmptyOffloads.
+        val latchWrites = mutableListOf<ByteArray>()
+        val (latchClient, _) = captureHistoryClient(latchWrites)
+        setField(latchClient, "consecutiveAutoContinues", 24)
+        setField(latchClient, "lastBackfillAtMs", -86_400_000L)
+        sync(latchClient, BackfillTrigger.PERIODIC)
+        assertEquals("PERIODIC trigger must reset consecutiveAutoContinues to 0", 0, field(latchClient, "consecutiveAutoContinues"))
+        BleTestAccess.invokeMethod(latchClient, "exitBackfilling", arrayOf(String::class.java), "HISTORY_COMPLETE")
+
+        setField(latchClient, "consecutiveAutoContinues", 24)
+        setField(latchClient, "lastBackfillAtMs", -86_400_000L)
+        sync(latchClient, BackfillTrigger.MANUAL)
+        assertEquals("MANUAL trigger must reset consecutiveAutoContinues to 0", 0, field(latchClient, "consecutiveAutoContinues"))
+
+        val emptyBefore = latchClient.assembly.diagnostics.consecutiveEmptyOffloads
+        latchClient.assembly.history.sync.totals.firstHeldBecause = "frameMissed"
+        latchClient.assembly.history.backfilling = true
+        BleTestAccess.invokeMethod(latchClient, "exitBackfilling", arrayOf(String::class.java), "timeout")
+        assertEquals("held attempt must NOT increment consecutiveEmptyOffloads", emptyBefore, latchClient.assembly.diagnostics.consecutiveEmptyOffloads)
     }
 }

@@ -1,10 +1,14 @@
 package com.noop.ui.goose
 
+import com.noop.ui.presenter.TodayCachedState
+import com.noop.ui.presenter.putToday
 
-import com.noop.ui.GooseScreenSnapshotCache
-import com.noop.ui.TodayCachedState
+import com.noop.data.GooseScreenSnapshotCache
+
+import com.noop.domain.DatasetKey
+
+
 import com.noop.ui.biohack.GoosePkActivityRowModel
-import com.noop.ui.putToday
 import com.noop.ui.today.GooseTodaySnapshot
 import com.noop.ui.today.TodayHeroCommitToken
 import com.noop.biohack.PkPendingScheduleItem
@@ -27,8 +31,9 @@ class TodayHoldSnapshotTest {
     private val due = PkPendingScheduleItem(
         "s", "slot", "tirzepatide", "Tirzepatide",
         com.noop.biohack.pk.DoseQuantity(5.0, com.noop.biohack.pk.DoseUnit.entries.first { it.symbol == "mg" }),
-        300, 0, "", true, com.noop.biohack.pk.Route.SUBCUTANEOUS,
+        300, 0, "", com.noop.biohack.pk.Route.SUBCUTANEOUS,
         com.noop.biohack.pk.Formulation.IMMEDIATE_RELEASE, 120.0,
+        phase = com.noop.core.CoreBiohack.DueSlotPhase.DUE,
     )
     private fun dose(id: String) = GoosePkActivityRowModel(id, "caffeine", 900, "Coffee", "", "")
     private fun entries(s: GooseTodaySnapshot) = s.todayPkActivities.size + s.pendingSchedules.size

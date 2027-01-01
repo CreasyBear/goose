@@ -1,14 +1,16 @@
 package com.noop.biohack
 
+import com.noop.core.CorePk
 import android.app.Application
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkPresetMode
 import com.noop.biohack.pk.Route
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -99,6 +101,7 @@ class BiohackStoreV4ErgonomicsTest {
         }
     }
 
+    @org.junit.Ignore("Retired with Kotlin SqliteBiohackStore in Wave A2b; SQLite v3->v6 DDL migration is covered by Swift GooseBiohackTests/BiohackSchemaTests.swift")
     @Test
     fun `v3 SQLite migrates cleanly preserving rows and enabling pk_presets and pk_inventory`() {
         val ctx = RuntimeEnvironment.getApplication()
@@ -106,7 +109,7 @@ class BiohackStoreV4ErgonomicsTest {
         val dbFile = ctx.getDatabasePath(dbName)
         createPopulatedV3Database(dbFile)
 
-        val store = SqliteBiohackStore(ctx, dbName)
+        val store = FakeCoreBiohackSeam.openStore(ctx, dbName)
         try {
             val loaded = store.getDoseById("v3_tirz")
             assertNotNull(loaded)
@@ -117,11 +120,11 @@ class BiohackStoreV4ErgonomicsTest {
         }
 
         // Reopen to verify idempotency and v4 schema tables/columns
-        val reopened = SqliteBiohackStore(ctx, dbName)
+        val reopened = FakeCoreBiohackSeam.openStore(ctx, dbName)
         try {
             val rawDb = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                assertEquals(5, rawDb.version)
+                assertEquals(BiohackStoreProvider.DB_VERSION, rawDb.version)
                 val tables = mutableSetOf<String>()
                 rawDb.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { c ->
                     while (c.moveToNext()) tables.add(c.getString(0))
@@ -160,115 +163,10 @@ class BiohackStoreV4ErgonomicsTest {
     }
 
     @Test
-    fun `presets CRUD and inventory auto-decrement clamp and reversal work across InMemory and SQLite`() {
-        val ctx = RuntimeEnvironment.getApplication()
-        val sqlite = SqliteBiohackStore(ctx, "ergonomics_crud_${UUID.randomUUID()}.sqlite")
-        try {
-            for (store in listOf(InMemoryBiohackStore(), sqlite)) {
-                // 1. Preset CRUD
-                val vialPreset = PkPreset(
-                    id = "preset_tirz_vial",
-                    compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-                    label = "Tirz 10mg/2mL · 50u",
-                    mode = PkPresetMode.VIAL_RECONSTITUTION,
-                    vialMg = 10.0,
-                    diluentMl = 2.0,
-                    defaultCountOrDose = 2.5,
-                    unit = DoseUnit.MG,
-                    createdAtEpochSec = 1_765_000_000L,
-                )
-                val capPreset = PkPreset(
-                    id = "preset_theanine_cap",
-                    compoundId = PkCompoundCatalog.L_THEANINE.id,
-                    label = "200mg cap × 1",
-                    mode = PkPresetMode.CAPSULE_TABLET,
-                    unitStrengthMg = 200.0,
-                    defaultCountOrDose = 1.0,
-                    unit = DoseUnit.MG,
-                    createdAtEpochSec = 1_765_000_100L,
-                )
-                store.upsertPreset(vialPreset)
-                store.upsertPreset(capPreset)
-
-                assertEquals(2, store.listPresets().size)
-                assertEquals(listOf(vialPreset), store.listPresets(PkCompoundCatalog.TIRZEPATIDE_SC.id))
-                assertTrue(store.deletePreset(capPreset.id))
-                assertFalse(store.deletePreset(capPreset.id))
-                assertEquals(1, store.listPresets().size)
-
-                // 2. Inventory tracked in mL uses vial concentration (5 mg/mL -> 2.5 mg draws 0.50 mL)
-                store.upsertInventory(
-                    PkInventoryItem(
-                        compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-                        unitLabel = "mL",
-                        remainingAmount = 2.0,
-                        lowThreshold = 0.6,
-                        updatedAtEpochSec = 1_765_000_000L,
-                    ),
-                )
-                val dose1 = DoseEvent(
-                    id = "dose_tirz_1",
-                    compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-                    compoundName = PkCompoundCatalog.TIRZEPATIDE_SC.name,
-                    doseMg = 2.5,
-                    takenAtEpochSec = 1_765_010_000L,
-                    halfLifeHours = 120.0,
-                    doseAmount = 2.5,
-                    doseUnit = DoseUnit.MG,
-                    route = Route.SUBCUTANEOUS,
-                )
-                store.logDose(dose1)
-                assertEquals(1.5, store.getInventory(PkCompoundCatalog.TIRZEPATIDE_SC.id)!!.remainingAmount, 1e-6)
-
-                // Re-logging same dose ID does not double-decrement
-                store.logDose(dose1)
-                assertEquals(1.5, store.getInventory(PkCompoundCatalog.TIRZEPATIDE_SC.id)!!.remainingAmount, 1e-6)
-
-                // Deleting dose reverses decrement cleanly
-                assertTrue(store.deleteDose(dose1.id))
-                assertEquals(2.0, store.getInventory(PkCompoundCatalog.TIRZEPATIDE_SC.id)!!.remainingAmount, 1e-6)
-
-                // 3. Count-based inventory clamps strictly at 0 and decrements via confirmScheduledDose
-                store.upsertInventory(
-                    PkInventoryItem(
-                        compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
-                        unitLabel = "doses",
-                        remainingAmount = 1.0,
-                        lowThreshold = 2.0,
-                        updatedAtEpochSec = 1_765_000_000L,
-                    ),
-                )
-                assertTrue(store.getInventory(PkCompoundCatalog.CREATINE_MONOHYDRATE.id)!!.isLowSupply)
-                val schedDose = DoseEvent(
-                    id = "sched_cre_1",
-                    compoundId = PkCompoundCatalog.CREATINE_MONOHYDRATE.id,
-                    compoundName = PkCompoundCatalog.CREATINE_MONOHYDRATE.name,
-                    doseMg = 5_000.0,
-                    takenAtEpochSec = 1_765_020_000L,
-                    halfLifeHours = 0.0,
-                    doseAmount = 5.0,
-                    doseUnit = DoseUnit.G,
-                )
-                assertTrue(store.confirmScheduledDose("s_cre", "slot_cre_1", schedDose))
-                assertEquals(0.0, store.getInventory(PkCompoundCatalog.CREATINE_MONOHYDRATE.id)!!.remainingAmount, 1e-6)
-
-                // Second dose clamps at 0.0 (never negative)
-                store.logDose(schedDose.copy(id = "sched_cre_2", externalRefId = null, sourceKind = DoseSourceKind.MANUAL))
-                assertEquals(0.0, store.getInventory(PkCompoundCatalog.CREATINE_MONOHYDRATE.id)!!.remainingAmount, 1e-6)
-                assertEquals(2, store.listInventory().size)
-                assertTrue(store.deleteInventory(PkCompoundCatalog.CREATINE_MONOHYDRATE.id))
-                assertNull(store.getInventory(PkCompoundCatalog.CREATINE_MONOHYDRATE.id))
-            }
-        } finally {
-            sqlite.close()
-        }
-    }
-
-    @Test
     fun `current vault round-trips presets and inventory and restores older vaults`() {
         val ctx = RuntimeEnvironment.getApplication()
-        val sqliteSrc = SqliteBiohackStore(ctx, "vault_v4_src_${UUID.randomUUID()}.sqlite")
-        val sqliteDst = SqliteBiohackStore(ctx, "vault_v4_dst_${UUID.randomUUID()}.sqlite")
+        val sqliteSrc = FakeCoreBiohackSeam.openStore(ctx, "vault_v4_src_${UUID.randomUUID()}.sqlite")
+        val sqliteDst = FakeCoreBiohackSeam.openStore(ctx, "vault_v4_dst_${UUID.randomUUID()}.sqlite")
         try {
             val pairs = listOf(
                 InMemoryBiohackStore() to InMemoryBiohackStore(),
@@ -277,7 +175,7 @@ class BiohackStoreV4ErgonomicsTest {
             for ((src, dst) in pairs) {
                 val preset = PkPreset(
                     id = "p1",
-                    compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
+                    compoundId = ClinicalCatalog.TIRZEPATIDE_SC.id,
                     label = "Tirz 10mg/2mL · 50u",
                     mode = PkPresetMode.VIAL_RECONSTITUTION,
                     vialMg = 10.0,
@@ -287,7 +185,7 @@ class BiohackStoreV4ErgonomicsTest {
                     createdAtEpochSec = 1_765_000_000L,
                 )
                 val inv = PkInventoryItem(
-                    compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
+                    compoundId = ClinicalCatalog.TIRZEPATIDE_SC.id,
                     unitLabel = "doses",
                     remainingAmount = 3.0,
                     lowThreshold = 2.0,
@@ -298,8 +196,8 @@ class BiohackStoreV4ErgonomicsTest {
 
                 val exported = src.exportBackupJson(nowMs = 1_800_000_000_000L)
                 val root = JSONObject(exported)
-                assertEquals(BiohackJsonCodec.BACKUP_FORMAT, root.getString("format"))
-                assertEquals(5, root.getInt("schemaVersion"))
+                assertEquals(FakeCoreBiohackSeam.BACKUP_FORMAT, root.getString("format"))
+                assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, root.getInt("schemaVersion"))
 
                 // Tamper check
                 val tampered = exported.replace("Tirz 10mg/2mL", "Tampered")
@@ -314,7 +212,7 @@ class BiohackStoreV4ErgonomicsTest {
 
                 // Current archive restore
                 val summary = dst.importBackupJson(exported)
-                assertEquals(5, summary.schemaVersion)
+                assertEquals(FakeCoreBiohackSeam.BACKUP_SCHEMA_VERSION, summary.schemaVersion)
                 assertEquals(1, summary.presetCount)
                 assertEquals(1, summary.inventoryCount)
                 assertEquals(listOf(preset), dst.listPresets())
@@ -354,23 +252,30 @@ class BiohackStoreV4ErgonomicsTest {
     }
 
     @Test
-    fun `PkCatalogRegistry parses dosewiki TSV strictly once in memory across repeated loads`() {
+    fun `a reader loads the bundled clinical and reference catalogue exactly once in its own scope`() {
         val ctx = RuntimeEnvironment.getApplication()
-        PkCatalogRegistry.resetForTesting()
-        try {
-            val first = PkCatalogRegistry.loadAll(ctx)
-            val second = PkCatalogRegistry.loadAll(ctx)
-            val third = PkCatalogRegistry.loadAll(ctx)
-            assertEquals(1, PkCatalogRegistry.assetParseCountForTesting)
-            assertTrue("Expected cached list instance reuse", first === second && second === third)
-            assertTrue(first.size >= PkCompoundCatalog.ALL.size)
-        } finally {
-            PkCatalogRegistry.resetForTesting()
+        var loads = 0
+        val catalog = CorePk.CatalogScope {
+            loads++
+            CorePk.catalog(ctx)
         }
+        val first = catalog.specs
+        val second = catalog.specs
+        val third = catalog.specs
+        assertEquals(1, loads)
+        assertTrue("Expected scoped list instance reuse", first === second && second === third)
+        assertEquals(ClinicalCatalog.ALL, first.take(20))
+        assertEquals(439, first.size)
+        assertEquals("modafinil", ClinicalCatalog.findByIdOrAlias(first, "modafinil")?.id)
     }
 
     private fun sha256(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
     }
 }

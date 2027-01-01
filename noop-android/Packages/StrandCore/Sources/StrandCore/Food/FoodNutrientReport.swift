@@ -1,29 +1,30 @@
 import Foundation
+import StrandAnalytics
 import WhoopStore
 
 /// Reference intakes for adults, from the EFSA Dietary Reference Values (population reference intakes where EFSA
 /// set one, adequate intakes otherwise), plus WHO's limits for salt and saturated fat. The values describe
 /// HABITUAL intake, so every screen compares a seven-day average with them, never a single day.
-public enum FoodReference {
-    public enum Kind: String, Sendable, Codable {
+package enum FoodReference {
+    package enum Kind: String, Sendable, Codable {
         /// Reach at least this much on average.
         case atLeast
         /// Stay below this on average.
         case atMost
     }
 
-    public struct Value: Equatable, Sendable, Codable {
-        public var amount: Double
-        public var kind: Kind
+    package struct Value: Equatable, Sendable, Codable {
+        package var amount: Double
+        package var kind: Kind
         /// Where the number comes from, for the info line.
-        public var source: String
+        package var source: String
     }
 
-    public enum Sex: String, Sendable { case female, male }
+    package enum Sex: String, Sendable { case female, male }
 
     /// From the profile's sex ("male", "female", anything else). Without one, each reference takes the stricter
     /// of the two: the higher intake to reach, the lower limit to stay under.
-    public static func values(profileSex: String, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?)
+    package static func values(profileSex: String, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?)
         -> [FoodNutrient: Value] {
         if let sex = Sex(rawValue: profileSex.lowercased()) {
             return values(sex: sex, age: age, weightKg: weightKg, heightCm: heightCm, energyKcal: energyKcal)
@@ -36,7 +37,7 @@ public enum FoodReference {
     /// The references for one person. Energy-scaled vitamins (thiamin, niacin) use the day's calorie goal; protein
     /// uses the weight at a BMI of 25 when the person weighs more, since protein need follows lean mass rather than
     /// total weight (EFSA's 0.83 g/kg was set for normal-weight adults).
-    public static func values(sex: Sex, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?)
+    package static func values(sex: Sex, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?)
         -> [FoodNutrient: Value] {
         let female = sex == .female
         let efsa = "EFSA"
@@ -85,32 +86,36 @@ public enum FoodReference {
 
 /// The nutrients of the last days against the references: what the Food page's nutrient card and the nutrient page
 /// show on both platforms, computed once here.
-public enum FoodNutrientReport {
-    public struct Row: Equatable, Sendable, Codable {
-        public var nutrient: FoodNutrient
+package enum FoodNutrientReport {
+    package struct Row: Equatable, Sendable, Codable {
+        package var nutrient: FoodNutrient
         /// Average per logged day over the window.
-        public var average: Double
-        public var today: Double
-        public var reference: FoodReference.Value?
+        package var average: Double
+        package var today: Double
+        package var reference: FoodReference.Value?
         /// Share of the window's logged energy that came from entries knowing this nutrient (0 to 1).
-        public var coverage: Double
+        package var coverage: Double
+        /// Separate from energy coverage, since a known amount can come from a zero-energy entry.
+        package var known: Bool
+        package var partial: Bool
         /// Share of this nutrient's amount that was estimated from a similar BLS food (0 to 1).
-        public var estimatedShare: Double
+        package var estimatedShare: Double
         /// Share that the coach's model estimated freely (0 to 1), counted apart from BLS values.
-        public var modelShare: Double
+        package var modelShare: Double
         /// The foods that gave the most of it, largest first, with their amount over the window.
-        public var topFoods: [Source]
-        public var status: Status
+        package var topFoods: [Source]
+        package var status: Status
 
-        public struct Source: Equatable, Sendable, Codable { public var name: String; public var amount: Double }
+        package struct Source: Equatable, Sendable, Codable { package var name: String; package var amount: Double }
     }
 
-    public enum Status: String, Sendable, Codable {
+    package enum Status: String, Sendable, Codable {
         /// Within the reference (at least reached, or below a limit).
         case fine
         /// Below an intake reference, or above a limit.
         case attention
-        /// Too little of the logged food states this nutrient to judge.
+        /// Too little of the logged food states this nutrient to judge, or too few days of the week have a log
+        /// (`MeanStretch.week`).
         case incomplete
         /// Mostly the model's free estimates: shown, not judged.
         case mostlyModel
@@ -118,23 +123,23 @@ public enum FoodNutrientReport {
         case none
     }
 
-    public struct Report: Equatable, Sendable, Codable {
-        public var from: String
-        public var to: String
-        public var loggedDays: Int
-        public var rows: [Row]
+    package struct Report: Equatable, Sendable, Codable {
+        package var from: String
+        package var to: String
+        package var loggedDays: Int
+        package var rows: [Row]
 
-        public var fineCount: Int { rows.filter { $0.status == .fine }.count }
-        public var judgedCount: Int { rows.filter { $0.status == .fine || $0.status == .attention }.count }
+        package var fineCount: Int { rows.filter { $0.status == .fine }.count }
+        package var judgedCount: Int { rows.filter { $0.status == .fine || $0.status == .attention }.count }
     }
 
     /// Below this share of logged energy, a nutrient's average is not judged.
-    public static let minimumCoverage = 0.7
-    public static let windowDays = 7
+    package static let minimumCoverage = 0.7
+    package static let windowDays = 7
 
     /// The report for the `windowDays` up to `to`, from the stored entries; days without entries are not
     /// counted as days of eating nothing.
-    public static func report(store: WhoopStore, catalog: FoodCatalog = .shared, to day: String,
+    package static func report(store: WhoopStore, catalog: FoodCatalog = .shared, to day: String,
                               references: [FoodNutrient: FoodReference.Value]) async -> Report {
         let end = HostTimeZone.noon(forDayKey: day) ?? Date()
         let start = HostTimeZone.calendar.date(byAdding: .day, value: -(windowDays - 1), to: end) ?? end
@@ -144,21 +149,33 @@ public enum FoodNutrientReport {
         return report(entries: entries, from: from, to: day, references: references)
     }
 
-    public static func report(entries: [FoodLogEntry], from: String, to: String,
+    /// A known zero still has an entry, even when it contributes no energy to coverage.
+    package static func amount(_ nutrient: FoodNutrient, in entry: FoodLogEntry) -> Double? {
+        guard nutrient == .epaG else { return entry.totals[nutrient.rawValue] }
+        // EPA's reference covers EPA and DHA together.
+        let epa = entry.totals["epa_g"], dha = entry.totals["dha_g"]
+        return epa == nil && dha == nil ? nil : (epa ?? 0) + (dha ?? 0)
+    }
+
+    package static func report(entries: [FoodLogEntry], from: String, to: String,
                               references: [FoodNutrient: FoodReference.Value]) -> Report {
         let days = Set(entries.map(\.day))
+        // One day is its own label and no mean.
+        let neededDays = from == to ? 1 : MeanStretch.week.daysNeeded
         let loggedDays = max(1, days.count)
         let energy = entries.reduce(0) { $0 + ($1.totals["energy_kcal"] ?? 0) }
         let shown = FoodNutrient.allCases.filter { ![.energyKcal, .waterG, .alcoholG, .dhaG].contains($0) }
         let rows: [Row] = shown.map { nutrient in
             var total = 0.0, today = 0.0, knownEnergy = 0.0, estimated = 0.0, modelled = 0.0
             var byFood: [String: Double] = [:]
+            var recorded = 0
+            var incompletePair = false
             for entry in entries {
-                // EPA's row is EPA plus DHA together: that sum is what the reference is about.
-                let raw = nutrient == .epaG
-                    ? (entry.totals["epa_g"] ?? entry.totals["dha_g"]).map { _ in (entry.totals["epa_g"] ?? 0) + (entry.totals["dha_g"] ?? 0) }
-                    : entry.totals[nutrient.rawValue]
-                guard let value = raw else { continue }
+                guard let value = amount(nutrient, in: entry) else { continue }
+                recorded += 1
+                if nutrient == .epaG, entry.totals["epa_g"] == nil || entry.totals["dha_g"] == nil {
+                    incompletePair = true
+                }
                 total += value
                 if entry.estimatedKeys.contains(nutrient.rawValue) { estimated += value }
                 if entry.estimatedKeys.contains(FoodEstimate.aiPrefix + nutrient.rawValue) { modelled += value }
@@ -170,10 +187,10 @@ public enum FoodNutrientReport {
             let average = total / Double(loggedDays)
             let reference = references[nutrient]
             let status: Status
-            if let reference, total > 0, modelled / total >= 0.5 {
+            if reference != nil, total > 0, modelled / total >= 0.5 {
                 status = .mostlyModel
             } else if let reference {
-                if coverage < minimumCoverage || days.isEmpty {
+                if coverage < minimumCoverage || days.count < neededDays {
                     status = .incomplete
                 } else {
                     switch reference.kind {
@@ -187,6 +204,7 @@ public enum FoodNutrientReport {
             let top = byFood.sorted { $0.value > $1.value }.prefix(5).filter { $0.value > 0 }
                 .map { Row.Source(name: $0.key, amount: $0.value) }
             return Row(nutrient: nutrient, average: average, today: today, reference: reference, coverage: coverage,
+                       known: recorded > 0, partial: recorded > 0 && (recorded < entries.count || incompletePair),
                        estimatedShare: total > 0 ? estimated / total : 0, modelShare: total > 0 ? modelled / total : 0,
                        topFoods: top, status: status)
         }
@@ -194,7 +212,7 @@ public enum FoodNutrientReport {
     }
 
     /// The groups the nutrient page shows, in this order.
-    public static let groups: [(name: String, nutrients: [FoodNutrient])] = [
+    package static let groups: [(name: String, nutrients: [FoodNutrient])] = [
         ("macros", [.proteinG, .fiberG, .sugarG, .satFatG, .monoFatG, .polyFatG, .omega3G, .epaG, .cholesterolMg]),
         ("minerals", [.saltG, .sodiumMg, .potassiumMg, .calciumMg, .magnesiumMg, .phosphorusMg, .ironMg, .zincMg,
                       .iodineUg, .copperMg, .manganeseMg]),

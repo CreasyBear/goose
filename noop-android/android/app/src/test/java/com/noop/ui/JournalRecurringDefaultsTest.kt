@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.domain.JournalCatalog
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -8,6 +9,7 @@ import com.noop.core.CoreDeviceData
 import com.noop.core.CoreImport
 import com.noop.core.CoreRead
 import com.noop.core.CoreRuntime
+import com.noop.domain.JournalKind
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -20,7 +22,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import com.noop.data.DataBackup
+import com.noop.data.JournalAnswer
+import com.noop.data.JournalCheckInDay
+import com.noop.data.JournalCheckInState
 import com.noop.data.JournalEntry
+import com.noop.data.JournalRecurringDefaults
+import com.noop.data.resolveJournalSpellings
 import java.io.IOException
 import com.noop.core.CoreUserInputs
 import org.json.JSONObject
@@ -41,6 +48,15 @@ class SyntheticJournalCore {
             entered.countDown()
             """{"done":true}"""
         }
+        // The restore reads the live core store only through the core (`CoreStoreFile`): this stand-in core answers
+        // from the file the way the core's own SQLite would.
+        "storeFile.snapshot" -> {
+            val a = org.json.JSONObject(args)
+            java.io.File(a.getString("path")).copyTo(java.io.File(a.getString("dest")))
+            """{"ok":true}"""
+        }
+        "storeFile.verify" -> """{"ok":true,"integrity":"ok"}"""
+        "storeFile.foodRows" -> """{"rows":[]}"""
         else -> error("Unexpected test RPC: $op")
     }
 
@@ -66,6 +82,18 @@ class SyntheticOpenCore {
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class JournalRecurringDefaultsTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
+
+    @org.junit.Before
+    @org.junit.After
+    fun resetSyntheticProcessRestoreState() {
+        CoreUserInputs::class.java.getDeclaredField("restartRequired").apply {
+            isAccessible = true
+            setBoolean(null, false)
+        }
+        // A rollback with the scope marked started sets the process's store latch, which would refuse the next test's writes.
+        com.noop.core.CoreStoreLatch.process.resetForTest()
+    }
+
 
     private fun assertWaitsForApply(rpc: () -> Unit) = runBlocking {
         val start = CountDownLatch(1)
@@ -129,23 +157,30 @@ class JournalRecurringDefaultsTest {
     fun restoredStoreRejectsFurtherJournalMutations() = assertRetiredStore("imported")
 
     @Test @Config(shadows = [SyntheticJournalCore::class, SyntheticOpenCore::class])
-    fun copyFailureAfterUnlinkRetiresStore() = assertRetiredStore("failed:copyFailedKept")
+    fun copyFailureAfterUnlinkRollsBack() = assertRetiredStore("failed:copyFailedKept")
 
     @Test @Config(shadows = [SyntheticJournalCore::class, SyntheticOpenCore::class])
-    fun failedVerificationAfterRollbackRetiresStore() = assertRetiredStore("failed:postRestoreRolledBack")
+    fun failedVerificationAfterRollbackRestoresOldStore() = assertRetiredStore("failed:postRestoreRolledBack")
 
     @Test @Config(shadows = [SyntheticJournalCore::class, SyntheticOpenCore::class])
-    fun failedVerificationAfterRemovalRetiresStore() = assertRetiredStore("failed:postRestoreRemoved")
+    fun failedVerificationAfterRemovalRestoresOldStore() = assertRetiredStore("failed:postRestoreRemoved")
 
     private fun assertRetiredStore(reply: String) = runTest {
         SyntheticJournalCore.restoreResult = reply
         SyntheticJournalCore.entered = CountDownLatch(1)
         SyntheticJournalCore.releaseRestore = CountDownLatch(1)
+        val committed = reply == "imported"
+        val liveCore = com.noop.core.DoseArchive.coreFile(context)
+        liveCore.parentFile?.mkdirs()
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(liveCore, null).use {
+            it.execSQL("CREATE TABLE IF NOT EXISTS journal_restore_probe(id INTEGER PRIMARY KEY)")
+        }
         var writes = 0
         val store = CoreUserInputs(context) { _, _ -> writes++; """{"ok":true}""" }
         val entry = JournalEntry(JOURNAL_DEVICE_ID, "2040-01-01", "Q", false)
         val day = JournalCheckInDay(entry.day, { emptyMap() }, { _, _, _ -> writes++ })
         try {
+            com.noop.biohack.FakeCoreBiohackSeam.install()
             val restore = async(Dispatchers.IO) { CoreBackup.import(context, byteArrayOf(1).inputStream()) }
             assertTrue(SyntheticJournalCore.entered.await(5, TimeUnit.SECONDS))
             val queuedWrite = async(start = CoroutineStart.UNDISPATCHED) {
@@ -160,17 +195,22 @@ class JournalRecurringDefaultsTest {
             SyntheticJournalCore.releaseRestore.countDown()
             val result = restore.await()
             val rejected = queuedWrite.await()
-            assertEquals("Transport writes after $reply", 0, writes)
-            assertTrue(rejected)
-            if (reply == "imported") {
+            assertEquals("Transport writes after $reply", if (committed) 0 else 1, writes)
+            assertEquals(committed, rejected)
+            if (committed) {
                 assertEquals(CoreBackup.Result.Imported, result)
             } else {
                 val message = (result as CoreBackup.Result.Failed).why
                 assertTrue(message.contains(reply.substringAfter(':')))
-                assertTrue(message.contains("restart", ignoreCase = true))
-                val mapped = DataBackup.mapImportResult(result) as DataBackup.ImportResult.Failed
-                assertEquals("Import failed: $message", mapped.message)
-                assertFalse(mapped.message.contains("your data is unchanged", ignoreCase = true))
+                assertTrue(message.contains("Both stores were rolled back"))
+                // The rollback replaced the core's store under its open session: a restart is owed, as after a restore.
+                assertTrue(message.contains("Restart Goose"))
+                android.database.sqlite.SQLiteDatabase.openDatabase(liveCore.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+                    db.rawQuery("SELECT count(*) FROM journal_restore_probe", null).use { assertTrue(it.moveToFirst()) }
+                }
+                store.writeJournal(listOf(entry))
+                assertEquals(2, writes)
+                return@runTest
             }
             for (mutation: suspend () -> Unit in listOf<suspend () -> Unit>(
                 { CoreUserInputs.withJournalWriteLock { writes++ } },
@@ -187,12 +227,8 @@ class JournalRecurringDefaultsTest {
                 }
             }
         } finally {
+            com.noop.biohack.FakeCoreBiohackSeam.uninstall()
             SyntheticJournalCore.releaseRestore.countDown()
-            // Only the test process continues after restore.
-            CoreUserInputs::class.java.getDeclaredField("restartRequired").apply {
-                isAccessible = true
-                setBoolean(null, false)
-            }
         }
     }
 
@@ -206,24 +242,23 @@ class JournalRecurringDefaultsTest {
         replies.forEachIndexed { index, reply ->
             SyntheticJournalCore.restoreResult = reply
             val result = CoreBackup.import(context, byteArrayOf(1).inputStream())
-            assertEquals(CoreBackup.parse(reply), result)
-            val expected = when (reply) {
-                "failed:archiveUnreadable" -> "Could not read the chosen file: archiveUnreadable"
-                "failed:noDatabaseEntry" -> "The backup archive doesn't contain a database file."
-                "failed:notSQLite", "failed:foreignBackup" ->
-                    "That file is not a NOOP backup - it doesn't look like a .noopbak archive or a SQLite database."
-                "failed:damaged" -> "This backup file is damaged, so nothing was restored. " +
-                    "Your current data is untouched. Try an earlier backup file."
-                else -> null
+            if (reply.startsWith("tooLarge:")) {
+                assertEquals(CoreBackup.parse(reply), result)
+            } else {
+                val failure = result as CoreBackup.Result.Failed
+                assertTrue(failure.why.contains(reply.substringAfter(':')))
+                // The core refused before touching its store: nothing is rolled back, and no restart is owed.
+                assertTrue(failure.why.contains("Your current data is untouched"))
+                assertFalse(failure.why.contains("rolled back"))
+                assertFalse(failure.why.contains("Restart"))
             }
-            if (expected != null) assertEquals(DataBackup.ImportResult.Failed(expected), DataBackup.mapImportResult(result))
             store.writeJournal(listOf(entry))
             assertEquals(index + 1, writes)
         }
     }
 
     private fun starterCatalog(fields: String = """"hidden":false"""): String {
-        val starter = STARTER_JOURNAL_QUESTIONS.first()
+        val starter = JournalCatalog.starterQuestions.first()
         return """[{"canonical":"$starter","kind":"bool",$fields,"custom":false}]"""
     }
 
@@ -234,7 +269,7 @@ class JournalRecurringDefaultsTest {
             """"hidden":false,"extra":{"key":1,"key":2}""",
         )
         val row = starterCatalog().removeSurrounding("[", "]")
-        val sameKey = row.replace(STARTER_JOURNAL_QUESTIONS.first(), "  ${STARTER_JOURNAL_QUESTIONS.first().uppercase()} ")
+        val sameKey = row.replace(JournalCatalog.starterQuestions.first(), "  ${JournalCatalog.starterQuestions.first().uppercase()} ")
         assertInvalidCatalogs(conflicts.map(::starterCatalog) + "[$row,$sameKey]")
     }
 
@@ -269,13 +304,13 @@ class JournalRecurringDefaultsTest {
     }
 
     private fun assertInvalidCatalogs(fixtures: List<String>) = runTest {
-        val starter = STARTER_JOURNAL_QUESTIONS.first()
+        val starter = JournalCatalog.starterQuestions.first()
         val defaults = JournalRecurringDefaults.set(context, starter, true)
         val prefs = context.getSharedPreferences("noop_prefs", 0)
         var writes = 0
         val day = JournalCheckInDay("2040-01-01", { emptyMap() }, { _, _, _ -> writes++ })
         suspend fun load(apply: Boolean) = JournalCheckInState.load {
-            fun catalog() = resolveJournalItems(emptyList(), loadStrictJournalCatalogItems(context))
+            fun catalog() = JournalCatalog.resolve(emptyList(), loadStrictJournalCatalogItems(context))
             val snapshot = day.update {
                 if (apply) applyDefaults(mapOf(starter to true), defaults, catalog())
             }
@@ -401,8 +436,8 @@ class JournalRecurringDefaultsTest {
         val context: Context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("noop_prefs", 0)
         val key = "noop.journalCatalogV2"
-        val starter = STARTER_JOURNAL_QUESTIONS.first()
-        fun catalog() = resolveJournalItems(emptyList(), loadStrictJournalCatalogItems(context))
+        val starter = JournalCatalog.starterQuestions.first()
+        fun catalog() = JournalCatalog.resolve(emptyList(), loadStrictJournalCatalogItems(context))
         assertTrue(catalog().any { it.canonical == starter })
         val defaults = JournalRecurringDefaults.set(context, starter, true)
         var writes = 0
@@ -450,7 +485,7 @@ class JournalRecurringDefaultsTest {
         val dayKey = "2040-01-01"
         val item = JournalCatalogItem("Duration logged", aliases = listOf("Synthetic duration"))
         saveJournalCatalogItems(context, listOf(item))
-        val catalog = resolveJournalItems(listOf("Synthetic duration"), loadStrictJournalCatalogItems(context), starter = emptyList())
+        val catalog = JournalCatalog.resolve(listOf("Synthetic duration"), loadStrictJournalCatalogItems(context), starter = emptyList())
         assertEquals(listOf(item), catalog)
         val imported = JournalEntry("my-whoop", dayKey, "Synthetic duration", true, numericValue = 3.5)
         var importVisible = false
@@ -472,7 +507,7 @@ class JournalRecurringDefaultsTest {
         }
         val day = JournalCheckInDay(dayKey, {
             val rows = if (importVisible) listOf(imported) else emptyList()
-            com.noop.ui.biohack.resolveJournalSpellings(rows, catalog).associate { it.question to JournalAnswer(it.answeredYes, it.numericValue) }
+            resolveJournalSpellings(rows, catalog).associate { it.question to JournalAnswer(it.answeredYes, it.numericValue) }
         }, { _, _, _ -> error("Explicit write would clobber the import") },
             { d, question, answer -> store.insertDefaultIfAbsent(JOURNAL_DEVICE_ID, d, question, answer, expectedOwner = "fixture") })
         val defaults = mapOf("duration logged" to false)
@@ -589,5 +624,67 @@ class JournalRecurringDefaultsTest {
             "hidden" to true, "deleted" to false)
         val pending = JournalRecurringDefaults.pending(defaults, visible, listOf("Imported\u00a0 Name ", "NATIVE"))
         assertEquals(mapOf("Custom" to false), pending)
+    }
+
+    /** DC-P3FBW-548 & DC-P3FBW-549 (DC-OWN-1359..1365): missing vs malformed catalogue + imported numeric winner under conditional insert. */
+    @Test fun missingVsMalformedCatalogueGatesDefaultWritesAndPreservesImportedNumericWinner() = runTest {
+        val prefs = context.getSharedPreferences("noop_prefs", 0)
+        val starter = JournalCatalog.starterQuestions.first()
+        prefs.edit().remove("noop.journalCatalogV2").commit()
+        val configuredDefaults = JournalRecurringDefaults.set(context, starter, true)
+
+        // 1. Missing catalogue falls back cleanly to starterQuestions and applies only unanswered bool defaults.
+        val writtenWhenMissing = mutableListOf<String>()
+        val missingDay = JournalCheckInDay(
+            day = "2040-02-01",
+            read = { emptyMap() },
+            write = { _, q, _ -> writtenWhenMissing += q },
+        )
+        val missingLoaded = JournalCheckInState.load {
+            val cat = JournalCatalog.resolve(emptyList(), loadStrictJournalCatalogItems(context))
+            val snap = missingDay.update { applyDefaults(mapOf(starter to true), configuredDefaults, cat) }
+            JournalCheckInState.Ready(snap, cat)
+        }
+        assertTrue(missingLoaded is JournalCheckInState.Ready)
+        assertEquals(listOf(starter), writtenWhenMissing)
+
+        // 2. Malformed catalogue fails closed and prohibits 100% of default writes (0 writes).
+        var malformedWrites = 0
+        val malformedDay = JournalCheckInDay(
+            day = "2040-02-02",
+            read = { emptyMap() },
+            write = { _, _, _ -> malformedWrites++ },
+        )
+        for (corruptJson in listOf("[{corrupt", "null", """[{"canonical":"$starter","kind":"unknown"}]""")) {
+            prefs.edit().putString("noop.journalCatalogV2", corruptJson).commit()
+            val failedLoad = JournalCheckInState.load {
+                val cat = JournalCatalog.resolve(emptyList(), loadStrictJournalCatalogItems(context))
+                val snap = malformedDay.update { applyDefaults(mapOf(starter to true), configuredDefaults, cat) }
+                JournalCheckInState.Ready(snap, cat)
+            }
+            assertEquals(JournalCheckInState.Failed("Saved journal catalog is unreadable."), failedLoad)
+        }
+        assertEquals(0, malformedWrites)
+
+        // 3. Conditional insert against an imported numeric winner preserves the numeric value without overwrite.
+        val numericAliasItem = JournalCatalogItem("Magnesium intake", aliases = listOf("Imported Mag mg"))
+        saveJournalCatalogItems(context, listOf(numericAliasItem))
+        val resolvedCatalog = JournalCatalog.resolve(listOf("Imported Mag mg"), loadStrictJournalCatalogItems(context), starter = emptyList())
+        val importedNumeric = JournalEntry("my-whoop", "2040-02-03", "Imported Mag mg", true, numericValue = 400.0)
+        var unconditionalWrites = 0
+        val numericWinnerDay = JournalCheckInDay(
+            day = "2040-02-03",
+            read = {
+                resolveJournalSpellings(listOf(importedNumeric), resolvedCatalog)
+                    .associate { it.question to JournalAnswer(it.answeredYes, it.numericValue) }
+            },
+            write = { _, _, _ -> unconditionalWrites++ },
+        )
+        val winnerSnap = numericWinnerDay.update {
+            applyDefaults(mapOf("Magnesium intake" to false), mapOf("magnesium intake" to false), resolvedCatalog)
+        }
+        assertFalse(winnerSnap.writeFailed)
+        assertEquals(0, unconditionalWrites)
+        assertEquals(400.0, winnerSnap.answers.getValue("Imported Mag mg").numericValue!!, 0.0)
     }
 }

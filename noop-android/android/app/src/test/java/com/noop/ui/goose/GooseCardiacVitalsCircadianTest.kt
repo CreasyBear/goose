@@ -1,9 +1,12 @@
 package com.noop.ui.goose
 
+import com.noop.domain.logicalDayNow
+import com.noop.ui.recovery.VitalBandsBridge
+import com.noop.domain.RecoveryTier
+
 
 import com.noop.ui.ChargeConfidenceLevel
 import com.noop.ui.HealthMonitorReducer
-import com.noop.ui.RecoveryTier
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.Vital
 import com.noop.ui.spo2BandForDisplay
@@ -11,12 +14,9 @@ import com.noop.ui.trends.GooseMetricSeriesLoader
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
 import com.noop.prefs.TemperatureUnit
-import com.noop.analytics.CircadianEngine
 import com.noop.analytics.IllnessSignalEngine
-import com.noop.analytics.SleepRegularity
 import com.noop.core.CoreEcg
 import com.noop.core.CoreRead
-import com.noop.core.CoreSleepDebt
 import com.noop.data.DailyMetric
 import com.noop.data.JournalEntry
 import com.noop.data.WorkoutRow
@@ -28,7 +28,7 @@ import com.noop.mgcore.EcgHonestyContract
 import com.noop.mgcore.EcgSignalAnalysis
 import com.noop.ui.HealthVitalsLogic
 import com.noop.ui.JOURNAL_DEVICE_ID
-import com.noop.ui.logicalDay
+import com.noop.domain.logicalDay
 import com.noop.ui.mergeJournalEntries
 import com.noop.ui.device.buildEcgDualLensUiModel
 import com.noop.ui.device.deriveEcgStripContextChips
@@ -47,17 +47,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneOffset
-import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
-import com.noop.ui.sleep.GooseSleepCircadianMath
 
 /**
  * Pure-JVM verification suite for RC-H13 Lane B:
  * - Workstream A: `CoreEcgAnalysisParser`, `EcgDualLensUiModel`, and passive ECG context chips.
  * - Workstream B: `Spo2HonestyGuard` (`IMPORTED_HEALTH_CONNECT`), `GooseSpo2Data`, `HealthVitalsLogic`,
  *   `GooseMetricSeriesLoader` provenance tags, and `HealthMonitorReducer` (`SM-19`).
- * - Workstream C: `GooseDeviationRadarMath`, `resolveTodayAnomalyBanner`, and `GooseSleepCircadianMath`.
+ * - Workstream C: `GooseDeviationRadarMath` and `resolveTodayAnomalyBanner`.
  */
 class GooseCardiacVitalsCircadianTest {
 
@@ -202,7 +200,7 @@ class GooseCardiacVitalsCircadianTest {
         assertEquals(Spo2HonestyGuard.Spo2Provenance.HEALTH_CONNECT, hcNight.provenance)
         assertEquals(97.4, hcNight.spo2Pct ?: -1.0, 0.01)
         assertTrue(
-            VitalRangeMath.allowSpo2Plot(
+            VitalBandsBridge.allowSpo2Plot(
                 isEstimate = false,
                 isNoData = false,
                 state = Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT,
@@ -378,87 +376,6 @@ class GooseCardiacVitalsCircadianTest {
     }
 
     @Test
-    fun sleepCircadianMathComputesMidpointLockStreakSocialJetlagAndOptimalBedtime() {
-        val zone = ZoneOffset.UTC
-        val anchor = LocalDate.of(2026, 11, 20)
-
-        // 7 nights locked at 23:00 -> 07:00 UTC (midpoint 03:00 = 180 min)
-        val lockedNights = (6 downTo 0).map { daysAgo ->
-            val wakeDate = anchor.minusDays(daysAgo.toLong())
-            val startSec = wakeDate.minusDays(1).atTime(23, 0).toEpochSecond(zone)
-            val endSec = wakeDate.atTime(7, 0).toEpochSecond(zone)
-            GooseSleepCircadianMath.NightWindowInput(wakeDate, startSec, endSec)
-        }
-        val reg = SleepRegularity(
-            sri = 88.4,
-            matchedPairs = 1400,
-            dayPairs = 6,
-            midsleepMin = 180,
-            midsleepMeanMin = 180,
-            midsleepSdMin = 12.0,
-            nightsUsed = 7,
-        )
-        val debt = CoreSleepDebt.Ledger(
-            nightCount = 7,
-            onTarget = false,
-            isDebt = true,
-            deltas = listOf(-30.0, -30.0, -30.0),
-            headline = "≈1h 30m",
-            tag = "sleep debt",
-            read = "",
-            balanceText = "-1h 30m",
-            needText = "8h 00m",
-            tone = "warning",
-            balanceMin = -90.0,
-            needMin = 480.0,
-        )
-        // Synthetic circadian HR profile with acrophase at 16:30 -> nadir at 04:30 (2.5h before 07:00 wake)
-        val alignedBins = (0 until 24).map { h ->
-            val hour = h + 0.5
-            val bpm = 60.0 + 10.0 * cos(2.0 * PI * (hour - 16.5) / 24.0)
-            CircadianEngine.ActivityBin(hour, bpm)
-        }
-
-        val lockedModel = GooseSleepCircadianMath.evaluate(
-            selectedDate = anchor,
-            nights = lockedNights,
-            zone = zone,
-            regularity = reg,
-            sleepDebt = debt,
-            hrBins = alignedBins,
-            hrDaysObserved = 10,
-        )
-        assertEquals(7, lockedModel.streakNights)
-        assertEquals("7 nights in a row on time", lockedModel.streakBadgeText)
-        assertEquals("Regularity 88 · High", lockedModel.sriPillText)
-        assertEquals("03:00", lockedModel.targetMidpointText)
-        assertTrue(lockedModel.nights.all { it.withinTargetBand && !it.shiftedWarning })
-        assertTrue(lockedModel.phaseAligned)
-        assertNotNull(lockedModel.phaseAlignmentText)
-        // 07:00 wake minus (480m base + 30m debt repay = 510m) = 22:30 center -> 22:15–22:45 window
-        assertEquals(510, lockedModel.tonightNeedMinutes)
-        assertEquals("22:15–22:45", lockedModel.targetBedtimeWindowText)
-        // The 30m is tonight's repayment; the debt is the ledger's own 1h 30m.
-        assertTrue(lockedModel.targetBedtimeReasonText, lockedModel.targetBedtimeReasonText.contains("+30m toward 1h 30m debt"))
-
-        // Weekend social jetlag (+3h delayed sleep on anchor night: 02:00 -> 10:00, midpoint 06:00)
-        val jetlagNights = lockedNights.dropLast(1) + GooseSleepCircadianMath.NightWindowInput(
-            wakeDate = anchor,
-            startEpochSec = anchor.atTime(2, 0).toEpochSecond(zone),
-            endEpochSec = anchor.atTime(10, 0).toEpochSecond(zone),
-        )
-        val jetlagModel = GooseSleepCircadianMath.evaluate(
-            selectedDate = anchor,
-            nights = jetlagNights,
-            zone = zone,
-            regularity = reg.copy(midsleepMin = 360),
-        )
-        assertEquals(0, jetlagModel.streakNights)
-        assertNull(jetlagModel.streakBadgeText)
-        assertTrue(jetlagModel.nights.last().shiftedWarning)
-    }
-
-    @Test
     fun ecgPassiveContextChipsJoinRecentWorkoutSkinTempJournalAndBaselinePin() {
         val zone = ZoneOffset.UTC
         val startTs = LocalDate.of(2026, 11, 20).atTime(18, 0).toEpochSecond(zone)
@@ -630,41 +547,36 @@ class GooseCardiacVitalsCircadianTest {
     }
 
     @Test
-    fun m2_sameDayWhoopCsvAndHealthConnectSpo2NeverMisattributesCsvNumberToHc() {
+    fun m2_calibratedImportWinsAndStaleComputedNeverMasksHealthConnect() {
         val dayIso = "2026-11-27"
         val day = LocalDate.parse(dayIso)
         // Same day has BOTH WHOOP CSV (95.0%) and Health Connect (98.2%)
         val csvRow = DailyMetric(deviceId = "my-whoop", day = dayIso, spo2Pct = 95.0)
-        val calibratedNoopRow = DailyMetric(deviceId = "whoop-mg-noop", day = "2026-11-28", spo2Pct = 96.4)
+        val staleNoopRow = DailyMetric(deviceId = "whoop-mg-noop", day = "2026-11-28", spo2Pct = 96.4)
         val hcMap = mapOf(dayIso to 98.2, "2026-11-28" to 99.0)
 
-        // 1. HealthVitalsLogic merges 98.2% (HC) over non-noop CSV 95.0%, while preserving calibrated -noop 96.4%
-        val merged = HealthVitalsLogic.mergeHealthConnectSpo2(listOf(csvRow, calibratedNoopRow), hcMap)
-        assertEquals(98.2, merged.first { it.day == dayIso }.spo2Pct ?: -1.0, 0.01)
-        assertEquals(96.4, merged.first { it.day == "2026-11-28" }.spo2Pct ?: -1.0, 0.01)
-        assertEquals(98.2, HealthVitalsLogic.resolveEffectiveDailyRow(csvRow, hcMap)?.spo2Pct ?: -1.0, 0.01)
-        assertEquals(96.4, HealthVitalsLogic.resolveEffectiveDailyRow(calibratedNoopRow, hcMap)?.spo2Pct ?: -1.0, 0.01)
+        val merged = HealthVitalsLogic.mergeHealthConnectSpo2(listOf(csvRow, staleNoopRow), hcMap)
+        assertEquals(95.0, merged.first { it.day == dayIso }.spo2Pct ?: -1.0, 0.01)
+        assertEquals(99.0, merged.first { it.day == "2026-11-28" }.spo2Pct ?: -1.0, 0.01)
+        assertEquals(95.0, HealthVitalsLogic.resolveEffectiveDailyRow(csvRow, hcMap)?.spo2Pct ?: -1.0, 0.01)
+        assertEquals(99.0, HealthVitalsLogic.resolveEffectiveDailyRow(staleNoopRow, hcMap)?.spo2Pct ?: -1.0, 0.01)
 
-        // 2. Metric Drilldown series points + provenance tags both resolve to 98.2% / HEALTH CONNECT on Nov 27,
-        //    and 96.4% / CALIBRATED on Nov 28
-        val basePoints = listOf(
-            CoreRead.Point(dayIso, 95.0),
-            CoreRead.Point("2026-11-28", 96.4),
-        )
+        // Drilldown keeps the calibrated core point and fills the other day from Android's local Health Connect.
+        val basePoints = listOf(CoreRead.Point(dayIso, 95.0))
         val mergedPoints = GooseMetricSeriesLoader.mergeHealthConnectSpo2Points(
             basePoints = basePoints,
             hcSpo2ByDay = hcMap,
-            recentDays = listOf(csvRow, calibratedNoopRow),
+            recentDays = listOf(csvRow, staleNoopRow),
         )
         val pointsByDay = mergedPoints.associate { it.day to it.value }
-        assertEquals(98.2, pointsByDay[dayIso] ?: -1.0, 0.01)
-        assertEquals(96.4, pointsByDay["2026-11-28"] ?: -1.0, 0.01)
+        assertEquals(95.0, pointsByDay[dayIso] ?: -1.0, 0.01)
+        assertEquals(99.0, pointsByDay["2026-11-28"] ?: -1.0, 0.01)
 
-        val tags = GooseMetricSeriesLoader.resolveSpo2TagsByDay(listOf(csvRow, calibratedNoopRow), hcMap)
-        assertEquals("HEALTH CONNECT", tags[day])
-        assertEquals("CALIBRATED", tags[LocalDate.of(2026, 11, 28)])
+        val tags = GooseMetricSeriesLoader.resolveSpo2TagsByDay(listOf(csvRow, staleNoopRow), hcMap)
+        assertEquals("IMPORTED", tags[day])
+        assertEquals("HEALTH CONNECT", tags[LocalDate.of(2026, 11, 28)])
 
-        // 3. HealthMonitorReducer + Invalid HC fallback: invalid HC (NaN) falls back cleanly to CSV 95.0% ("WHOOP CSV import")
+        // The health monitor selects the same import whether the Health Connect sample is valid or not.
         val hmValidHc = HealthMonitorReducer.evaluate(
             selectedDate = day,
             days = listOf(csvRow),
@@ -673,8 +585,8 @@ class GooseCardiacVitalsCircadianTest {
             hcSpo2ByDay = mapOf(dayIso to 98.2),
             temp = TemperatureUnit.CELSIUS,
         )
-        assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT, hmValidHc.spo2HonestyState.state)
-        assertEquals(98.2, hmValidHc.spo2HonestyState.spo2Pct ?: -1.0, 0.01)
+        assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_CSV_ONLY, hmValidHc.spo2HonestyState.state)
+        assertEquals(95.0, hmValidHc.spo2HonestyState.spo2Pct ?: -1.0, 0.01)
 
         val hmInvalidHc = HealthMonitorReducer.evaluate(
             selectedDate = day,
@@ -687,7 +599,7 @@ class GooseCardiacVitalsCircadianTest {
         assertEquals(Spo2HonestyGuard.Spo2NightState.IMPORTED_CSV_ONLY, hmInvalidHc.spo2HonestyState.state)
         assertEquals(95.0, hmInvalidHc.spo2HonestyState.spo2Pct ?: -1.0, 0.01)
 
-        // 4. buildHealthMonitorBulletMap resolves HC 98.5% over CSV 91.0% across trailing bullet history
+        // The selected WHOOP reading plots on the lower edge of the population band, not at the HC value.
         val baselineDualDays = (1..16).map { idx ->
             DailyMetric(
                 deviceId = "my-whoop",
@@ -702,27 +614,24 @@ class GooseCardiacVitalsCircadianTest {
             key = "spo2",
             label = "Blood O2",
             unit = "%",
-            value = 98.2,
+            value = hmValidHc.spo2HonestyState.spo2Pct,
             format = { String.format(java.util.Locale.US, "%.0f", it) },
             readingDay = dayIso,
             missingCaption = "No SpO2",
-            banding = com.noop.ui.spo2BandForDisplay(98.2),
+            banding = com.noop.ui.spo2BandForDisplay(hmValidHc.spo2HonestyState.spo2Pct),
             metricColor = androidx.compose.ui.graphics.Color.Cyan,
         )
         val bulletMap = buildHealthMonitorBulletMap(
             days = baselineDualDays + csvRow,
             selectedDate = day,
             vitals = listOf(spo2Vital),
-            spo2State = Spo2HonestyGuard.Spo2NightState.IMPORTED_HEALTH_CONNECT,
+            spo2State = Spo2HonestyGuard.Spo2NightState.IMPORTED_CSV_ONLY,
             hcSpo2ByDay = hcHistoryMap,
         )
-        val spo2Bullet = bulletMap["spo2"]
-        assertNotNull(spo2Bullet)
-        assertNotNull(spo2Bullet?.valueFraction)
-        assertTrue(
-            "Bullet personal band center must reflect HC 98.5% rather than CSV 91.0%, got: ${spo2Bullet?.center}",
-            (spo2Bullet?.center ?: 0.0) > 97.0,
-        )
+        val spo2Bullet = requireNotNull(bulletMap["spo2"])
+        assertFalse(spo2Bullet.isPersonalBand)
+        assertEquals(95.0, spo2Bullet.lowerEdge, 0.01)
+        assertEquals(spo2Bullet.bandStartFraction, requireNotNull(spo2Bullet.valueFraction), 1e-6f)
     }
 
     @Test
@@ -768,13 +677,18 @@ class GooseCardiacVitalsCircadianTest {
         assertTrue(initialFlags.sick)
         assertEquals(listOf("Did you experience a fever?"), initialFlags.matchedSickQuestions)
 
-        val clearTargets = unwellToggleWriteTargets(nextSick = false, matchedSickQuestions = initialFlags.matchedSickQuestions)
-        val nativeAfterOff = clearTargets.map { q ->
-            JournalEntry(JOURNAL_DEVICE_ID, dayIso, q, false)
+        // RECOVERY-034: off takes back this phone's own answer and never writes a No over an imported one.
+        val native = mutableListOf(JournalEntry(JOURNAL_DEVICE_ID, dayIso, SICK_JOURNAL_QUESTION, true))
+        val off = kotlinx.coroutines.runBlocking {
+            pressSickTag(
+                before = computeRadarJournalFlags(mergeJournalEntries(imported, native)),
+                write = { sick -> assertFalse(sick); native.removeAll { it.question == SICK_JOURNAL_QUESTION }; true },
+                read = { computeRadarJournalFlags(mergeJournalEntries(imported, native)) },
+            )
         }
-        val afterOffFlags = computeRadarJournalFlags(mergeJournalEntries(imported, nativeAfterOff))
-        assertFalse("Toggling off Tagged Unwell must clear imported fever/sick flags without snapping back ON", afterOffFlags.sick)
-        assertTrue(afterOffFlags.matchedSickQuestions.isEmpty())
+        assertTrue("nothing is stored in its place", native.isEmpty())
+        assertTrue("the imported fever still tags the day", off.flags.sick)
+        assertEquals(SICK_TAG_HELD_BY_ANOTHER_ANSWER, off.note)
 
         // PDF cache pruning (L-3) retains newest maxFiles and keepFile
         val tmpDir = Files.createTempDirectory("ecg-pdf-prune").toFile()

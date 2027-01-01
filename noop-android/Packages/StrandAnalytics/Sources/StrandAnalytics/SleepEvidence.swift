@@ -1,21 +1,8 @@
 import WhoopProtocol
 
-/// Historical optical contact is known only for a concordant pair of baseline channels.
-public enum OpticalContact {
-    case absent, present, unknown
-
-    public init(_ sample: V18AuxSample) {
-        switch (sample.opticalBaselineA, sample.opticalBaselineB) {
-        case (0, 0): self = .absent
-        case let (a?, b?) where a > 0 && b > 0: self = .present
-        default: self = .unknown
-        }
-    }
-}
-
-public struct SleepEvidence {
-    public private(set) var rejectedHR = Set<Int>()
-    public private(set) var rejectedRR = Set<Int>()
+package struct SleepEvidence {
+    package private(set) var rejectedHR = Set<Int>()
+    private(set) var rejectedRR = Set<Int>()
     private var badFlag = Set<Int>()
     private var badCount = Set<Int>()
     private var noContact = Set<Int>()
@@ -24,12 +11,11 @@ public struct SleepEvidence {
     private static let chunkFrameLimit = 8
     private static let chunkWordLimit = 32
 
-    public init(_ aux: [V18AuxSample] = []) {
+    package init(_ aux: [V18AuxSample] = []) {
         for row in aux {
             auxSeconds.insert(row.ts)
             rrCounts[row.ts] = row.rrCount
-            let absent = OpticalContact(row) == .absent
-            if absent { noContact.insert(row.ts) }
+            if !SkinContact(row).hasHeart { noContact.insert(row.ts) }
             if let flags = row.hrQualityFlags, flags & 128 == 0 { badFlag.insert(row.ts) }
             if let count = row.rrCount, !(0...4).contains(count) { badCount.insert(row.ts) }
         }
@@ -37,7 +23,7 @@ public struct SleepEvidence {
         rejectedRR = rejectedHR.union(badCount)
     }
 
-    public func admitHR(_ hr: [HRSample]) -> [HRSample] {
+    package func admitHR(_ hr: [HRSample]) -> [HRSample] {
         rejectedHR.isEmpty ? hr : hr.filter { !rejectedHR.contains($0.ts) }
     }
 
@@ -469,18 +455,18 @@ public struct SleepEvidence {
         return rejected
     }
 
-    public func admitRR(_ rr: [RRInterval]) -> [RRInterval] {
+    package func admitRR(_ rr: [RRInterval]) -> [RRInterval] {
         guard !rejectedRR.isEmpty else { return rr }
         let rejected = rejectedBeats(rr, from: rejectedRR)
         return rr.filter { !rejected.contains(BeatKey($0)) }
     }
 
-    public func offWristIntervals(events: [WhoopEvent], windowEnd: Int, hr: [HRSample]) -> [(start: Int, end: Int)] {
+    package func offWristIntervals(events: [WhoopEvent], windowEnd: Int, hr: [HRSample]) -> [(start: Int, end: Int)] {
         AnalyticsEngine.offWristIntervals(events: events, windowEnd: windowEnd, hr: admitHR(hr))
     }
 
     /// HR and RR inputs are already admitted at second resolution. Gravity is independent.
-    public func cells(start: Int, end: Int, hr: [HRSample], gravity: [GravitySample], rr: [RRInterval],
+    package func cells(start: Int, end: Int, hr: [HRSample], gravity: [GravitySample], rr: [RRInterval],
                       wristOff: [(start: Int, end: Int)]) -> SleepCells {
         let n = max(0, (end - start + 29) / 30)
         let duration = (0..<n).map { min(30, end - start - 30 * $0) }
@@ -548,7 +534,7 @@ public struct SleepCells {
     }
 
     /// A UTC-aligned lattice epoch can straddle two session-relative cells.
-    public func invalidLatticeEpochs(_ starts: [Int], start: Int, end: Int, unscored: [Bool]) -> Set<Int> {
+    package func invalidLatticeEpochs(_ starts: [Int], start: Int, end: Int, unscored: [Bool]) -> Set<Int> {
         Set(starts.filter { t in
             let lo = max(t, start), hi = min(t + 30, end)
             guard hi > lo else { return true }

@@ -1,6 +1,6 @@
 import Foundation
 
-public extension OuraApiParser {
+extension OuraApiParser {
 
     /// Parse `workout` documents → `OuraWorkout`. Rows without a valid time span are skipped.
     static func parseWorkouts(_ docs: [[String: Any]]) -> [OuraWorkout] {

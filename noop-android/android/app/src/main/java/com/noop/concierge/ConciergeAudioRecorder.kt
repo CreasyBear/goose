@@ -276,6 +276,16 @@ class ConciergeAudioRecorder internal constructor(
         cancel()
     }
 
+    /** Purges any abandoned or sub-second partial `.m4a` clips when the local capture host closes (`DC-P3FBW-075`). */
+    fun dropAbandoned() {
+        cleanupScope.launch {
+            ioMutex.withLock {
+                cancelLocked()
+                sweepCacheDir(context, maxAgeMs = 0L)
+            }
+        }
+    }
+
     private fun stopLocked(cancelPollJob: Boolean = true): RecordedAudioClip? {
         val currentRecorder = recorder
         val file = activeFile

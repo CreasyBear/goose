@@ -1,5 +1,8 @@
 package com.noop.ble
 
+import com.noop.core.StoreUnavailable
+import com.noop.core.CoreLiveStore
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import android.util.Log
 import com.noop.data.DeviceRegistry
@@ -7,18 +10,21 @@ import com.noop.data.PairedDeviceRow
 import com.noop.data.SourceKind
 import com.noop.data.StreamBatch
 import com.noop.data.WhoopRepository
-import com.noop.oura.OuraRingGen
-import com.noop.oura.OuraWearState
-import com.noop.prefs.NoopPrefs
+import com.noop.protocol.StandardHrContact
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs exactly ONE device's live BLE at a time, driven by [DeviceRegistry]'s active device id.
@@ -60,7 +66,7 @@ class SourceCoordinator(
      *  paths. */
     private val repository: WhoopRepository?,
     /** Push a strap's live HR/R-R into whatever the UI observes (e.g. `ble::publishExternalLiveHr`). */
-    private val liveSink: (hr: Int, rr: List<Int>) -> Unit,
+    private val liveSink: (hr: Int, rr: List<Int>, contact: StandardHrContact?) -> Unit,
     /** Re-trigger WHOOP's EXISTING scan/connect entry point (e.g. `AppViewModel.connect`). */
     private val startWhoop: () -> Unit,
     /** Pause WHOOP via its EXISTING teardown (e.g. `AppViewModel.disconnect` → `ble.disconnect`). */
@@ -84,7 +90,10 @@ class SourceCoordinator(
     /** Push a strap's battery percent into the live state (e.g. `ble::publishExternalBattery`), so a
      *  generic strap / FTMS machine surfaces its charge where the WHOOP strap battery does. Default no-op
      *  keeps existing call sites + JVM tests compiling unchanged. */
-    private val batterySink: (Int) -> Unit = {},
+    /** The battery of a strap that is no WHOOP. Null: another device is active, and it has not said its level yet. */
+    private val batterySink: (Int?) -> Unit = {},
+    /** The link of the active device that is no WHOOP has ended (`ble::publishExternalLinkEnded`). */
+    private val linkEndedSink: () -> Unit = {},
     /** Push the latest instantaneous speed/cadence/power from a connected standard fitness sensor
      *  (RSC/CSC/CPS), read ADDITIVELY alongside HR by [StandardHrSource], into the live state the in-workout
      *  UI observes (wired at the composition root to `ble::publishExternalSensorMetrics`). PURE ADDITIVE — it
@@ -95,22 +104,11 @@ class SourceCoordinator(
     /** Initial registry id for process composition. Nullable keeps plain JVM harnesses honest until their
      * first successful reconcile; production injects its already-resolved startup id. */
     initialActiveDeviceId: String? = null,
-    /** Move Oura's install key alongside serial-identity adoption. Plain JVM tests inject a no-op;
-     * production retains the encrypted-store behavior through this default. */
-    private val migrateOuraInstallKey: (fromId: String, toId: String) -> Unit = { fromId, toId ->
-        context?.let { ctx ->
-            OuraInstallKeyStore.load(ctx, fromId)?.let { key ->
-                OuraInstallKeyStore.save(ctx, toId, key)
-                OuraInstallKeyStore.clear(ctx, fromId)
-            }
-        }
-    },
     /** Capture / validate process startup-identity generation for launch-time [start] reconciliation (W6.2 N2). */
     private val captureIdentityGeneration: () -> Long = { 0L },
     private val isIdentityGenerationCurrent: (Long) -> Boolean = { true },
     /**
-     * Authoritative serial-adoption transition seam invoked when [adoptOuraSerial] re-keys the
-     * active ring onto its stable `oura-<serial>` id (#771, W6.2 N2). Production wires this to
+     * Authoritative serial-adoption transition seam. Production wires this to
      * [com.noop.NoopApplication]'s startup identity coordinator so the active-device check,
      * `adoptSerialIdentity`, `registry.setActive`, metadata read, persisted startup snapshot, and
      * live reconciliation execute atomically inside the shared `transitionMutex`.
@@ -143,46 +141,48 @@ class SourceCoordinator(
     private val _sensorMetrics = MutableStateFlow(StandardHrSource.SensorMetrics())
     val sensorMetrics: StateFlow<StandardHrSource.SensorMetrics> = _sensorMetrics.asStateFlow()
 
-    /** The active Oura source's live adopt outcome, mirrored so the Add-Oura wizard can leave its Adopting
-     *  step (success -> close, failed -> the honest Failed step). [AdoptPhase.Idle] whenever no Oura source
-     *  is live, so a stale outcome never drives a wizard transition. Mirrors Swift `AppModel.ouraAdoptPhase`. */
-    private val _ouraAdoptPhase = MutableStateFlow(OuraLiveSource.AdoptPhase.Idle)
-    val ouraAdoptPhase: StateFlow<OuraLiveSource.AdoptPhase> = _ouraAdoptPhase.asStateFlow()
-
-    /** The active Oura source's honest needs-pairing message (null when none). The wizard treats a non-null
-     *  value during Adopting as an honest failure too (covers no-ack / ack!=OK paths). null whenever no Oura
-     *  source is live. Mirrors Swift `AppModel.ouraNeedsPairing`. */
-    private val _ouraNeedsPairing = MutableStateFlow<String?>(null)
-    val ouraNeedsPairing: StateFlow<String?> = _ouraNeedsPairing.asStateFlow()
-
-    /** The active Oura source's live wear/charge state (worn / charging / off), or null when no Oura source
-     *  is live. Drives the Live screen's On-wrist / Off-wrist read (#628). Mirrors iOS `LiveState.ouraWearState`. */
-    private val _ouraWearState = MutableStateFlow<OuraWearState?>(null)
-    val ouraWearState: StateFlow<OuraWearState?> = _ouraWearState.asStateFlow()
-
-    /** The RING's own charge while a live Oura source is up, for the Live Console's battery read (#2075).
-     *  Separate from `LiveState.batteryPct`, which is the WHOOP's: one shared LiveState means a bonded
-     *  strap leaves its charge sitting there, and a console that read it while a ring was active
-     *  reported the wrong band's battery under the right band's name. Mirrors [ouraWearState]. */
-    private val _ouraBatteryPct = MutableStateFlow<Int?>(null)
-    val ouraBatteryPct: StateFlow<Int?> = _ouraBatteryPct.asStateFlow()
-
-    /** The live ring's link phase for the Live console's ring status + reconnect affordance (#2305).
-     *  [OuraLiveSource.LinkPhase.DISCONNECTED] when no ring source is live. Mirrors [ouraBatteryPct]. */
-    private val _ouraLinkPhase = MutableStateFlow(OuraLiveSource.LinkPhase.DISCONNECTED)
-    val ouraLinkPhase: StateFlow<OuraLiveSource.LinkPhase> = _ouraLinkPhase.asStateFlow()
-
-    /** Collects the active Oura source's adoptPhase / needsPairing into the mirrors above; cancelled and
-     *  nulled on teardown so a forgotten ring never leaks a stale outcome. */
-    private var ouraStateJob: kotlinx.coroutines.Job? = null
-
-    /** The single non-WHOOP source currently live — a generic HR strap, FTMS machine, Huami band, or Oura
-     *  ring — held behind the [LiveHrSource] interface. null while WHOOP is active or nothing else is
-     *  paired. Exactly one non-WHOOP source is ever live at a time, and the coordinator only ever connects /
+    /** The single non-WHOOP source currently live — a generic HR strap, FTMS machine, or Huami band — held
+     *  behind the [LiveHrSource] interface. null while WHOOP is active or nothing else is paired.
+     *  Exactly one non-WHOOP source is ever live at a time, and the coordinator only ever connects /
      *  scans / stops it. Built by [makeSource]; each source owns its OWN scanner/GATT and never touches the
-     *  WHOOP BLE client, so the WHOOP path cannot regress. (An Oura ring additionally surfaces only its OWN
-     *  raw signals + open event tags — NOOP computes its own Charge/Rest — never Oura's encrypted scores.) */
+     *  WHOOP BLE client, so the WHOOP path cannot regress. */
     private var activeSource: LiveHrSource? = null
+    private var activeWrites: CompletableJob? = null
+    private val writeJobs = mutableMapOf<String, MutableSet<Job>>()
+    /** Keeps what a source handed over until the store has it, also after the source was stopped. */
+    private val readings = SourceReadings(
+        insert = { batch ->
+            CoreLiveStore.store(batch, context?.let { com.noop.NoopApplication.writerAdmissionOrNull(it) }).also { rows ->
+                repository?.storedByCore(StreamBatch(), batch.deviceId, rows.new)
+            }
+        },
+        log = straplog,
+        waiting = context?.let { app ->
+            com.noop.core.LiveWaiting(java.io.File(app.filesDir, "live-waiting-plain"), scope, straplog,
+                heldFiles = { com.noop.testcentre.ImuSessionFileStore(app).heldFiles("live-waiting-plain") })
+        },
+    )
+
+    internal suspend fun deletingReadings(ids: Set<String>, erasure: com.noop.core.LiveWaiting.Erasure, delete: suspend () -> Unit) =
+        readings.deleting(ids, erasure, delete)
+
+    /** Offers what an earlier start of the app left of a strap that is no WHOOP, until the core has all of it. */
+    private suspend fun offerLeftReadings() {
+        var again = LEFT_AGAIN_MS
+        while (!readings.offerLeft { op, args -> storeLeft(op, args) }) {
+            delay(again)
+            again = (again * 2).coerceAtMost(LEFT_AGAIN_MAX_MS)
+        }
+    }
+
+    private suspend fun storeLeft(op: String, args: org.json.JSONObject): Boolean = runCatchingCancellable {
+        val rows = CoreLiveStore.storeLeft(op, args, context?.let { com.noop.NoopApplication.writerAdmissionOrNull(it) })
+        repository?.storedByCore(StreamBatch(), args.getString("deviceId"), rows.new)
+    }.onFailure { straplog("Readings of an earlier start: the store refused them, ${it.javaClass.simpleName}; they are offered again") }
+        .isSuccess
+
+    init { scope.launch { offerLeftReadings() } }
+
     /** The deviceId the active non-WHOOP source ([activeSource]) runs for. */
     private var activeStrapId: String? = null
     /** The WHOOP registry id we last pointed the connection at, so a WHOOP→WHOOP switch is detected and a
@@ -194,11 +194,15 @@ class SourceCoordinator(
     /** The last active id we reconciled, so a repeated [onActiveDeviceChanged] for the same id is a no-op
      *  (mirrors Swift's `removeDuplicates()` on the published active id). */
     private var lastSeenId: String? = null
+    private var idle = false
     /** The address of the strap the WHOOP link is CURRENTLY connected to, learned from
      *  [connectedPeripheralChanged]. Lets a WHOOP→WHOOP make-active adopt IN PLACE when the newly-activated
      *  row is the same physical strap (#74 keep): a stop/start churn there would drop the live link and
      *  reconnect through the scan path. Cleared on disconnect (null address). */
     private var connectedWhoopAddress: String? = null
+
+    /** The strap whose connect bookkeeping found no store: adopted after the next reconcile that succeeds. */
+    @Volatile private var missedAdoption: String? = null
 
     /** Serializes [reconcile] so two device switches — or [start] racing [onActiveDeviceChanged] — can't
      *  interleave on the multi-threaded [scope] (Dispatchers.IO is a pool) and leak a half-torn-down live
@@ -207,13 +211,24 @@ class SourceCoordinator(
     private val reconcileLock = Mutex()
 
     /**
-     * Reconcile once against the CURRENT active id (launch). For a single-WHOOP install this resolves to
-     * the WHOOP and is a pure no-op, so the existing WHOOP startup is untouched.
+     * Reconcile against the registry at launch. No active row means no live source.
+     *
+     * A read that fails (the core's store did not open) is logged and the launch reconcile is skipped: [scope]
+     * has no handler, so a throw here would end the process at every launch while the store stays shut. Nothing
+     * is lost by skipping: the start-up identity's warm read retries until the store answers and then reconciles
+     * this coordinator under the same generation guard (`StartupIdentityHost.warmStartupDeviceCacheOnce`).
      */
     fun start() {
         scope.launch {
             val capturedGen = captureIdentityGeneration()
-            val id = registry.activeDeviceId() ?: WhoopBleClient.DEFAULT_DEVICE_ID
+            val id = runCatchingCancellable { registry.activeDeviceId() }.getOrElse { failure ->
+                logSkipped(
+                    "SourceCoordinator: launch read failed (${failure.javaClass.simpleName}); " +
+                        "the start-up identity reconciles once the store answers",
+                    failure,
+                )
+                return@launch
+            }
             reconcileActiveDeviceIfCurrent(id) { isIdentityGenerationCurrent(capturedGen) }
         }
     }
@@ -230,9 +245,9 @@ class SourceCoordinator(
     /**
      * Await the serialized source switch and report its completed outcome. Callers which publish active
      * source state must use this API so they never advertise an id whose activation later failed.
-     * Re-selecting the already reconciled id is a successful, idempotent completion.
+     * Null stops streaming; selecting the same source twice is idempotent.
      */
-    suspend fun reconcileActiveDevice(id: String): Boolean =
+    suspend fun reconcileActiveDevice(id: String?): Boolean =
         reconcileActiveDeviceIfCurrent(id) { true }
 
     /**
@@ -241,13 +256,63 @@ class SourceCoordinator(
      * authoritative `setActiveDevice` or serial adoption.
      */
     suspend fun reconcileActiveDeviceIfCurrent(
-        id: String,
+        id: String?,
         isCurrent: () -> Boolean,
     ): Boolean = reconcileLock.withLock {
         if (!isCurrent()) return@withLock false
         reconcile(id).also { success ->
-            if (success) _activeDeviceId.value = id
+            if (success) {
+                _activeDeviceId.value = id
+                adoptMissedConnect(isCurrent)
+            }
         }
+    }
+
+    /**
+     * A strap that connected while the store could not open was not adopted ([connectedPeripheralChanged] found no
+     * store), and its link may stay up long after the store opens. The reconcile that follows the open (the start-up
+     * identity's, once its read succeeds) adopts it now instead of at the next connect. Launched, not run here: the
+     * caller may hold the identity's transition lock, which the pin write takes. Under the same guard: a newer
+     * authoritative change skips it, and its own reconcile adopts the strap. Nothing happens when no connect was missed,
+     * so an ordinary reconcile does exactly what it did.
+     */
+    private fun adoptMissedConnect(isCurrent: () -> Boolean) {
+        val address = missedAdoption ?: return
+        scope.launch {
+            if (!isCurrent() || missedAdoption != address || connectedWhoopAddress != address) return@launch
+            runCatchingCancellable { adoptConnectedStrap(address) }
+                .onSuccess { if (missedAdoption == address) missedAdoption = null }
+                .onFailure { failure ->
+                    logSkipped(
+                        "SourceCoordinator: adopting the connected strap failed (${failure.javaClass.simpleName}); " +
+                            "the next connect adopts it",
+                        failure,
+                    )
+                }
+        }
+    }
+
+    /** Retired sources flush on stop; wait before deleting history they could otherwise write back. A store that
+     *  refuses those readings refuses the change of the device as well, so this fails rather than waits for ever. */
+    internal suspend fun awaitStoppedWrites(id: String) {
+        val writes = synchronized(writeJobs) { writeJobs[id]?.toList().orEmpty() }
+        checkNotNull(withTimeoutOrNull(STOPPED_WRITES_WAIT_MS) { writes.joinAll() }) {
+            "The last readings of this device are not stored yet"
+        }
+    }
+
+    private fun persistenceScope(id: String): CoroutineScope {
+        val job = SupervisorJob(scope.coroutineContext[Job])
+        synchronized(writeJobs) { writeJobs.getOrPut(id) { mutableSetOf() }.add(job) }
+        job.invokeOnCompletion {
+            synchronized(writeJobs) {
+                val jobs = writeJobs.getValue(id)
+                jobs.remove(job)
+                if (jobs.isEmpty()) writeJobs.remove(id)
+            }
+        }
+        activeWrites = job
+        return CoroutineScope(scope.coroutineContext + job)
     }
 
     /**
@@ -318,47 +383,88 @@ class SourceCoordinator(
         // link, then fall through to the existing ignore.
         val previouslyConnectedTo = connectedWhoopAddress
         connectedWhoopAddress = address
+        // Each edge replaces a connect that was missed: a disconnect ends it, a connect runs its own bookkeeping.
+        missedAdoption = null
         if (address == null) {
             // Disconnect edge. The strap was in hand right up to this instant, so stamp it NOW rather than
             // leaving the connect-time value: after a ten-hour overnight session that would have the card
             // reading "Last seen 10 h ago" the moment the link dropped. Only when we were actually
             // connected — a null republish with no prior link is not a sighting. (#1527)
             if (previouslyConnectedTo != null) {
-                scope.launch { runCatching { touchLastSeenForStrap(previouslyConnectedTo) } }
+                scope.launch {
+                    runCatchingCancellable { touchLastSeenForStrap(previouslyConnectedTo) }
+                        .onFailure { logSkipped("SourceCoordinator: last seen failed", it) }
+                }
             }
             return
         }
+        // Contained like the disconnect branch above: [scope] has no handler, and this runs in any process where the
+        // strap links (the background service included). With no store the registry reads throw; nothing is adopted
+        // or stamped now, and the reconcile that follows the store's open adopts the strap ([adoptMissedConnect]).
         scope.launch {
-            val activeId = registry.activeDeviceId() ?: return@launch
-            val devices = registry.all()
-            val row = devices.firstOrNull { it.id == activeId }
-            if (!isWhoop(activeId, devices) || row == null) return@launch
-
-            val existing = row.peripheralId
-            when {
-                existing == null -> {
-                    // First connect for this WHOOP row → adopt the strap's stable identity (its address).
-                    registry.setPeripheralId(activeId, address)
-                    registry.touchLastSeen(activeId)
-                }
-                existing.equals(address, ignoreCase = true) -> {
-                    // Already adopted this exact strap → only the sighting is new. (#1527)
-                    registry.touchLastSeen(activeId)
-                }
-                else ->
-                    // A DIFFERENT strap connected under this WHOOP row. Never silently overwrite — that would
-                    // mis-map another physical strap's samples onto this device. Log and leave the stored id.
-                    log(
-                        "Multi-WHOOP: active device $activeId is registered to strap $existing but " +
-                            "$address connected — not overwriting.",
-                    )
+            runCatchingCancellable { adoptConnectedStrap(address) }.onFailure { failure ->
+                if (failure.storeError() == com.noop.core.CoreStoreError.Unavailable && connectedWhoopAddress == address) missedAdoption = address
+                logSkipped(
+                    "SourceCoordinator: connect bookkeeping failed (${failure.javaClass.simpleName}); " +
+                        "the strap is adopted once the store answers, or at the next connect",
+                    failure,
+                )
             }
         }
     }
 
-    private suspend fun reconcile(id: String): Boolean {
-        if (id == lastSeenId) return true
-        lastSeenId = id
+    /**
+     * A launch read or connect that was skipped. "No store" ([StoreUnavailable]) is expected while the core's store
+     * opens and goes to [log] only. Anything else is a real error: these two catches stay (a lasting error must not end
+     * the process at every launch), but it is said louder, at warning level in logcat and in the strap log the person
+     * can share, as [reconcile] does.
+     */
+    private fun logSkipped(line: String, failure: Throwable) {
+        log(line)
+        if (failure.storeError() == com.noop.core.CoreStoreError.Unavailable) return
+        val detail = "${failure.javaClass.simpleName}: ${failure.message}"
+        // On the plain JVM `Log` is a stub that throws: the strap log below still carries the line.
+        runCatching { Log.w("SourceCoordinator", "$line ($detail)", failure) }
+        straplog("HR-strap: $line ($detail). Please share this log so we can fix it.")
+    }
+
+    // This edge binds a peripheral only. Serial adoption is a separate startup identity transaction.
+    private fun Throwable.storeError(): com.noop.core.CoreStoreError? = when (this) {
+        is StoreUnavailable -> com.noop.core.CoreStoreError.Unavailable
+        is com.noop.core.StoreFailure -> reason
+        else -> null
+    }
+
+    /** The connect edge's registry work for [connectedPeripheralChanged]: adopt, stamp, or refuse a different strap. */
+    private suspend fun adoptConnectedStrap(address: String) {
+        val activeId = registry.activeDeviceId() ?: return
+        val devices = registry.all()
+        val row = devices.firstOrNull { it.id == activeId }
+        if (!isWhoop(activeId, devices) || row == null) return
+
+        val existing = row.peripheralId
+        when {
+            existing == null -> {
+                // First connect for this WHOOP row → adopt the strap's stable identity (its address).
+                registry.setPeripheralId(activeId, address)
+                registry.touchLastSeen(activeId)
+            }
+            existing.equals(address, ignoreCase = true) -> {
+                // Already adopted this exact strap → only the sighting is new. (#1527)
+                registry.touchLastSeen(activeId)
+            }
+            else ->
+                // A DIFFERENT strap connected under this WHOOP row. Never silently overwrite — that would
+                // mis-map another physical strap's samples onto this device. Log and leave the stored id.
+                log(
+                    "Multi-WHOOP: active device $activeId is registered to strap $existing but " +
+                        "$address connected — not overwriting.",
+                )
+        }
+    }
+
+    private suspend fun reconcile(id: String?): Boolean {
+        if (id == lastSeenId && (id != null || idle)) return true
         // CONTAIN every device-switch failure here. reconcile is the single entry point for both
         // start() (launch, against the PERSISTED active id) and onActiveDeviceChanged(), and it runs
         // inside a bare `scope.launch {}` — a SupervisorJob does NOT stop an uncaught throw from
@@ -368,10 +474,26 @@ class SourceCoordinator(
         // app. We log the exception into the EXPORTABLE strap log too, so the next shared log reveals
         // the exact underlying throw, and reset lastSeenId so the user can retry after switching away.
         return try {
-            val devices = registry.all()
-            if (isWhoop(id, devices)) switchToWhoop(id, devices) else switchToStrap(id, devices)
+            if (id == null) {
+                if (onStrap) tearDownNonWhoopSource() else stopWhoop()
+                activeStrapId = null
+                activeWhoopId = null
+                connectedWhoopAddress = null
+                onStrap = false
+            } else {
+                val devices = registry.all()
+                if (isWhoop(id, devices)) switchToWhoop(id, devices) else switchToStrap(id, devices)
+            }
+            idle = id == null
+            lastSeenId = id
             true
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
+            if (activeSource == null) {
+                activeWrites?.complete()
+                activeWrites = null
+            }
             lastSeenId = null
             log("SourceCoordinator: device switch to '$id' failed: ${t.javaClass.simpleName}: ${t.message}")
             straplog("HR-strap: activating this device failed (${t.javaClass.simpleName}: ${t.message}) - " +
@@ -395,6 +517,10 @@ class SourceCoordinator(
         val peripheralId = devices.firstOrNull { it.id == id }?.peripheralId
 
         when {
+            idle -> {
+                pointWhoop(id, peripheralId, repointSamples = true)
+                startWhoop()
+            }
             onStrap -> {
                 // Coming back from a generic strap / FTMS machine: tear that source down first, then resume.
                 tearDownNonWhoopSource()
@@ -445,8 +571,9 @@ class SourceCoordinator(
      */
     private fun switchToStrap(id: String, devices: List<PairedDeviceRow>) {
         if (activeStrapId == id) return   // already streaming this source → no churn
-        if (!onStrap) stopWhoop()         // leaving WHOOP for the first non-WHOOP source → pause its BLE
+        if (!onStrap && !idle) stopWhoop()
         tearDownNonWhoopSource()          // source→source: stop the previous source first
+        batterySink(null)                 // its level is not the next one's, whether that one says a level or not
 
         val row = devices.firstOrNull { it.id == id }
         val address = row?.peripheralId
@@ -454,7 +581,7 @@ class SourceCoordinator(
         // Build the isolated source for this device's registered kind (the ONE place that maps a kind to a
         // concrete driver), then bring it up. Adding a brand adds ONE arm in [makeSource] plus a conforming
         // source; nothing else in the coordinator changes.
-        val source = sourceFactory?.invoke(id, row) ?: makeSource(id, row)
+        val source = sourceFactory?.invoke(id, row) ?: makeSource(id, row, persistenceScope(id))
         // CONNECT to the active strap's known BLE address, don't just scan. A bare scan discovers + lists
         // the strap but never connects — so a Polar H10 etc. showed up as "found" yet never streamed
         // (#421). connect(address) connects directly via getRemoteDevice; a bare scan is the fallback only
@@ -474,280 +601,69 @@ class SourceCoordinator(
      * connecting — the caller ([switchToStrap]) does the connect-by-address-else-scan bring-up. Mirrors
      * macOS `SourceCoordinator.makeSource(for:)`.
      */
-    private fun makeSource(id: String, row: PairedDeviceRow?): LiveHrSource {
+    private fun makeSource(id: String, row: PairedDeviceRow?, writes: CoroutineScope): LiveHrSource {
         // Non-null in production (set at the composition root); only the JVM-test paths that never reach a
         // strap switch leave it null. Fail loudly rather than silently no-op if that invariant breaks.
         val ctx = requireNotNull(context) { "SourceCoordinator.context is required to run a strap source" }
         return when (row?.sourceKind) {
             SourceKind.ftms.name -> FtmsSource(
                 context = ctx,
-                liveSink = { hr -> liveSink(hr, emptyList()) },  // machine HR → the existing live recorder
+                liveSink = { hr -> liveSink(hr, emptyList(), null) },  // machine HR → the existing live recorder
                 onBattery = batterySink,                          // machine battery → the same live state
+                onLinkEnded = linkEndedSink,
                 log = straplog,
             )
-            SourceKind.huami.name -> {
-                val repo = requireNotNull(repository) { "SourceCoordinator.repository is required to persist Huami samples" }
-                HuamiHrSource(
-                    context = ctx,
-                    deviceId = id,
-                    liveSink = { hr -> liveSink(hr, emptyList()) },   // Huami HR → the existing live recorder
-                    persist = { batch: StreamBatch, deviceId: String ->
-                        scope.launch { runCatching { repo.insert(batch, deviceId, clock = com.noop.data.WriteClock.PHONE_RECEIPT) } }
-                    },
-                    log = straplog,
-                    onBattery = batterySink,
-                )
-            }
-            SourceKind.oura.name -> makeOuraSource(id, ctx, row)
-            else -> {
-                val repo = requireNotNull(repository) { "SourceCoordinator.repository is required to persist strap samples" }
-                StandardHrSource(
-                    context = ctx,
-                    deviceId = id,
-                    liveSink = liveSink,
-                    // Hand the OUTCOME back. This was `runCatching { ... }` with no onFailure while the
-                    // source had already cleared its buffer, so a rejected batch vanished with the
-                    // surrounding log still reading like a healthy stream.
-                    persist = { batch: StreamBatch, deviceId: String, done ->
-                        scope.launch { done(runCatching { repo.insert(batch, deviceId, clock = com.noop.data.WriteClock.PHONE_RECEIPT) }) }
-                    },
-                    log = straplog,   // generic-HR lifecycle → the SAME exported strap log (issue #421)
-                    onBattery = batterySink,  // strap battery → the same live state the WHOOP strap battery uses
-                    sensorSink = { metrics ->
-                        // Additive speed/cadence/power → the coordinator's own flow the in-workout UI observes,
-                        // AND the optionally-injected sink (default no-op). Never HR / R-R / scoring.
-                        _sensorMetrics.value = metrics
-                        sensorSink(metrics)
-                    },
-                    // #polar-debug: read the toggle live at connect so a Polar strap logs its identified
-                    // model (default off; the Test Centre only exposes the toggle when a Polar strap is paired).
-                    polarDebug = { NoopPrefs.polarDebugLogging(ctx) },
-                    // The per-sample host-received readout belongs to the modes that exist for it; without one,
-                    // the log carries the summary instead (twin of BLEManager's wiring).
-                    hostReceivedDetail = {
-                        val tc = com.noop.testcentre.TestCentre.from(ctx)
-                        tc.active(com.noop.testcentre.TestDomain.HRV) ||
-                            tc.active(com.noop.testcentre.TestDomain.CONNECTION)
-                    },
-                )
-            }
+            SourceKind.huami.name -> HuamiHrSource(
+                context = ctx,
+                deviceId = id,
+                liveSink = { hr, contact -> liveSink(hr, emptyList(), contact) },   // Huami HR → the existing live recorder
+                persist = { batch -> writes.launch { readings.store(batch) } },
+                log = straplog,
+                onBattery = batterySink,
+                keep = readings::keep,
+                onLinkEnded = linkEndedSink,
+            )
+            else -> StandardHrSource(
+                context = ctx,
+                deviceId = id,
+                liveSink = liveSink,
+                persist = { batch, done -> writes.launch { done(readings.store(batch)) } },
+                log = straplog,   // generic-HR lifecycle → the SAME exported strap log (issue #421)
+                onBattery = batterySink,  // strap battery → the same live state the WHOOP strap battery uses
+                sensorSink = { metrics ->
+                    // Additive speed/cadence/power → the coordinator's own flow the in-workout UI observes,
+                    // AND the optionally-injected sink (default no-op). Never HR / R-R / scoring.
+                    _sensorMetrics.value = metrics
+                    sensorSink(metrics)
+                },
+                // The per-sample host-received readout belongs to the modes that exist for it; without one,
+                // the log carries the summary instead (twin of BLEManager's wiring).
+                hostReceivedDetail = {
+                    val tc = com.noop.testcentre.TestCentre.from(ctx)
+                    tc.active(com.noop.testcentre.TestDomain.HRV) ||
+                        tc.active(com.noop.testcentre.TestDomain.CONNECTION)
+                },
+                keep = readings::keep,
+                onLinkEnded = linkEndedSink,
+            )
         }
     }
 
-    /**
-     * One duplicate-candidate's shape for the `dup-gen(#1284)` line: the window, its duration, and the two
-     * measures that actually decide WHICH row is fuller — the stage-segment count and the decoded JSON
-     * length. Duration cannot decide it on its own: the mode-1 re-anchor mints rows of IDENTICAL length at
-     * two `0x49` onsets (measured 2026-08-14/15: three 390 min / 1333 B rows, and four 26 min / 266 B
-     * fragments), so a duration-derived "code count" prints the same value for both members of the pair and
-     * the corpus cannot adjudicate. Segments + JSON length are also the fields the issue's own analysis is
-     * written in, so the log lines drop straight into it.
-     *
-     * Both terms are plain substring/length counts over the ASCII segments JSON — no parser, no locale, and
-     * identical arithmetic in the Swift twin (`SourceCoordinator.dupGenShape`), so the two platforms' lines
-     * compare directly.
-     */
-    private fun dupGenShape(startTs: Long, endTs: Long, stagesJSON: String?): String {
-        val json = stagesJSON ?: ""
-        val segments = json.split("\"stage\"").size - 1
-        return "[$startTs -> $endTs] min=${(endTs - startTs) / 60} segs=$segments json=${json.length}"
-    }
-
-    /**
-     * Build the EXPERIMENTAL Oura ring source (gen3 / gen4 / gen5) for [id]. Also wires the adopt-outcome
-     * mirror ([ouraStateJob]) and consumes the one-shot adopt consent — side effects the coordinator owns,
-     * so they live here rather than in the plain FTMS / Huami / Standard arms of [makeSource]. Mirrors the
-     * Oura branch of macOS `makeOuraSource`.
-     */
-    private fun makeOuraSource(id: String, ctx: Context, row: PairedDeviceRow?): OuraLiveSource {
-        val repo = requireNotNull(repository) { "SourceCoordinator.repository is required to persist Oura samples" }
-        // The ring generation is carried on the row's model ("Oura Ring 3/4/5"); recover it so the transport
-        // clamps the MTU + picks the gen-appropriate live-HR enable command set. Defaults to gen3 if the
-        // model is missing/unrecognised (OuraRingGen.from).
-        val ringGen = OuraRingGen.from(row?.model ?: "")
-        val source = OuraLiveSource(
-            context = ctx,
-            deviceId = id,
-            ringGen = ringGen,
-            liveSink = { hr, rr -> liveSink(hr, rr) },   // ring HR + R-R → the existing live recorder
-            // The 16-byte application install key, read from the at-rest-encrypted key store keyed by this
-            // ring's device id. INJECTED, never hardcoded; null drives OuraLiveSource's honest needs-pairing
-            // path (no faked data). Read fresh on each connect so a key provisioned mid-session (the adopt
-            // install) is picked up on the post-install re-auth.
-            authKey = { OuraInstallKeyStore.load(ctx, id) },
-            persist = { batch, deviceId, clock ->
-                scope.launch { runCatching { repo.insert(batch, deviceId, clock = clock) } }
-            },
-            persistSleepSession = { s: com.noop.oura.OuraSleepSession, deviceId: String ->
-                // The ring-PROVIDED hypnogram night, upserted under the ring's OWN id (imported/measured
-                // side, NOT the "-noop" computed sibling) so mergeSleepRichness surfaces Oura's SleepNet
-                // staging over NOOP's sparse-motion computed night (#325).
-                scope.launch {
-                    runCatching {
-                        val session = com.noop.data.SleepSession(
-                            deviceId = deviceId, startTs = s.startTs, endTs = s.endTs,
-                            efficiency = s.efficiency, stagesJSON = s.stagesJson)
-                        // #1284 duplicate-generation diagnostic (LOG-ONLY). The in-source
-                        // duplicate-gen(#1284) line compares a PER-CONNECTION memory list, so it is blind to
-                        // the common case: an overnight with link drops mints the duplicate across DIFFERENT
-                        // connections. Read the day's stored sessions here (cross-connection, survives an app
-                        // restart) and log — using the SAME SleepSessionDedup.isDuplicate rule the heal uses —
-                        // when this persist duplicates one. startDelta is END-ANCHOR DRIFT, NOT 0x49 onset
-                        // jitter: startTs is `end - laidCodes*30 s`, and the 0x49 onset is applied only as a
-                        // one-way PRE-onset clip (OuraLiveSource sleepStart), which does not bind when the
-                        // backward lay never reaches it — so every row can be tagged [0x49-onset] yet none
-                        // start AT the onset (08-16: 4,206 s startDelta over 21 s of real onset jitter). The
-                        // two shapes say WHICH row is fuller. One compact line per duplicate, to survive the
-                        // log head-clip; this is the corpus the generation-side 0x49-onset keying targets.
-                        //
-                        // ISOLATED in its own runCatching: log-only means log-only. The read below is a DB
-                        // round-trip on the BLE persist path and CAN throw (locked DB, disk I/O, a store
-                        // closed under a background teardown); sharing the outer runCatching would let a
-                        // failed DIAGNOSTIC skip the upsert underneath it and silently lose the night. The
-                        // Swift twin contains its read the same way (`(try? ...) ?? []`).
-                        runCatching {
-                            val from = s.startTs - 16 * 3600 - 3600
-                            val to = s.endTs + 3600
-                            repo.sleepSessionsForDevice(deviceId, from, to, 64)
-                                .filter { it.startTs != s.startTs && com.noop.analytics.SleepSessionDedup.isDuplicate(session, it) }
-                                .forEach { e ->
-                                    straplog("Oura: dup-gen(#1284) persist ${dupGenShape(s.startTs, s.endTs, s.stagesJson)} duplicates stored ${dupGenShape(e.startTs, e.endTs, e.stagesJSON)} startDelta=${s.startTs - e.startTs}s (end-anchor drift) - cross-connection DB read")
-                                }
-                        }
-                        if (NoopPrefs.ouraOnsetKeying(ctx)) {
-                            // #1284 residual 3 (EXPERIMENTAL): completeness-guarded onset keying — suppress or
-                            // replace a duplicate re-serve BEFORE banking. UNFILTERED read so a fuller row at the
-                            // candidate's keyed PK suppresses it; a read failure falls back to empty → bank the
-                            // candidate (safe default). Mirrors the Swift twin's structure + FAILED log.
-                            val from = s.startTs - 16 * 3600 - 3600
-                            val to = s.endTs + 3600
-                            val nearby = runCatching { repo.sleepSessionsForDevice(deviceId, from, to, 64) }.getOrDefault(emptyList())
-                            val plan = com.noop.analytics.SleepSessionDedup.planBank(session, nearby)
-                            if (plan.bank) {
-                                // Bank the survivor FIRST, retire what it supersedes only after it lands — so a
-                                // failed upsert never leaves the night with neither the candidate nor its deleted
-                                // duplicates; on failure the stored rows are kept and the heal reconciles next pass.
-                                runCatching {
-                                    repo.upsertSleepSessions(listOf(session))
-                                    nearby.filter { it.startTs in plan.supersededStarts }.forEach { row -> runCatching { repo.deleteSleepSessionRowOnly(row) } }
-                                    straplog("Oura: onset-key(#1284) banked ${dupGenShape(s.startTs, s.endTs, s.stagesJson)} superseded ${plan.supersededStarts.size} stored row(s) - generation keying")
-                                }.onFailure { straplog("Oura: onset-key(#1284) bank FAILED (${it.message}) - kept ${nearby.size} stored row(s); heal will reconcile") }
-                            } else {
-                                straplog("Oura: onset-key(#1284) suppressed ${dupGenShape(s.startTs, s.endTs, s.stagesJson)} - a stored same-night row is at least as complete")
-                            }
-                        } else {
-                            repo.upsertSleepSessions(listOf(session))
-                        }
-                    }
-                }
-            },
-            onsetKeying = { NoopPrefs.ouraOnsetKeying(ctx) },  // #1284 residual 3
-            notifyMaskFull = { NoopPrefs.ouraNotifyMaskFull(ctx) },  // packed-notification A/B
-            log = straplog,           // Oura connect/auth/stream lifecycle → the SAME exported strap log (#421)
-            onBattery = batterySink,  // ring battery → the same live state the WHOOP strap battery uses
-            onModel = { model -> scope.launch { runCatching { registry.setModel(id, model) } } },  // #772: correct a name-guessed gen
-            onSerial = { serial -> adoptOuraSerial(currentId = id, serial = serial) },  // #771
-        )
-        // CONSUME the one-shot adopt-intent the wizard armed after its irreversible-consent gate AND its
-        // second "Take over" confirm (and ONLY then). True permits the DANGEROUS post-factory-reset key
-        // install for THIS session; the Advanced-key path and every later read-only reconnect read false, so
-        // they NEVER provision a key (OURA_PROTOCOL.md s3.2). One-shot by design: a single consent provisions
-        // ONE install. setAdoptIntent must run BEFORE connect (the driver is built per connect with
-        // allowKeyInstall wired from it) — the caller connects only after this returns, so the order holds.
-        if (OuraInstallKeyStore.consumePendingAdopt(ctx, id)) {
-            source.setAdoptIntent(true)
-            straplog("Oura: adopt consent granted - this session may install NOOP's key")
-        }
-        // Mirror this source's live adopt outcome + honest needs-pairing message so the wizard can leave its
-        // Adopting step on a confirmed streaming (success) or an honest Failed. Reset on teardown.
-        ouraStateJob?.cancel()
-        ouraStateJob = scope.launch {
-            launch { source.adoptPhase.collect { _ouraAdoptPhase.value = it } }
-            launch { source.needsPairing.collect { _ouraNeedsPairing.value = it } }
-            launch { source.ouraWearState.collect { _ouraWearState.value = it } }
-            launch { source.batteryPct.collect { _ouraBatteryPct.value = it } }   // #2075
-            launch { source.linkPhase.collect { _ouraLinkPhase.value = it } }     // #2305
-        }
-        return source
-    }
-
-    /**
-     * The user asked the Live console to reconnect the active ring (#2305). Forwarded to the live Oura
-     * source's own [OuraLiveSource.reconnect]; a no-op when no ring is the live source, so the console can
-     * only ever reconnect the device it is showing — never a WHOOP, never a ring that is not active.
-     * Twin of the Swift `reconnectActiveRing`.
-     */
-    fun reconnectActiveRing() {
-        (activeSource as? OuraLiveSource)?.reconnect()
-    }
-
-    /**
-     * #771 (twin of Swift's `SourceCoordinator.adoptOuraSerial`): the live Oura source read the ring's stable
-     * SERIAL on connect. Re-point this device from its transient address-based id ([currentId]) onto its
-     * `oura-<serial>` id (prefix from the brand catalog, never a literal), so a re-pair never orphans history.
-     * Folds ONLY the active row (other past `oura-*` rows are left untouched — the store method enforces that),
-     * migrates the install key (else the re-pointed session can't authenticate), then `setActive` +
-     * `onActiveDeviceChanged` re-point the running source onto the serial id. Runs on [scope] so it's already
-     * off the BLE callback thread; re-checks it is still the active device before acting.
-     */
-    private fun adoptOuraSerial(currentId: String, serial: String) {
-        val serialId = "${ExperimentalBrand.OURA.idPrefix}-$serial"
-        if (currentId == serialId) return
-        scope.launch {
-            adoptOuraSerialSuspending(currentId, serialId)
-        }
-    }
-
-    internal suspend fun adoptOuraSerialSuspending(currentId: String, serialId: String): Boolean {
-        if (currentId == serialId) return false
-        val performAdoption: suspend () -> AdoptedSerialIdentity? = {
-            if (registry.activeDeviceId() != currentId) {
-                null
-            } else if (!registry.adoptSerialIdentity(currentId, serialId)) {
-                null
-            } else {
-                migrateOuraInstallKey(currentId, serialId)
-                straplog("Oura: adopted stable serial id $serialId (was $currentId) - re-pointing onto the ring's serial (#771)")
-                registry.setActive(serialId)
-                val row = runCatching { registry.all() }.getOrNull()?.firstOrNull { it.id == serialId }
-                AdoptedSerialIdentity(
-                    activeDeviceId = serialId,
-                    isWhoop = row?.let { isWhoop(it) } ?: false,
-                    peripheralId = row?.peripheralId,
-                )
-            }
-        }
-        val hook = onSerialIdentityAdopted
-        return if (hook != null) {
-            hook(performAdoption) { targetId, isCurrent ->
-                reconcileActiveDeviceIfCurrent(targetId, isCurrent)
-            }
-        } else {
-            val adopted = performAdoption() ?: return false
-            reconcileActiveDevice(adopted.activeDeviceId)
-        }
-    }
-
-    /** Stop the live non-WHOOP source (standard strap, FTMS machine, Huami device, or Oura ring) and drop
+    /** Stop the live non-WHOOP source (standard strap, FTMS machine, or Huami device) and drop
      *  the reference. Idempotent — exactly one source is ever live. */
     private fun tearDownNonWhoopSource() {
-        activeSource?.stop()
+        val ended = activeSource
+        ended?.stop()
         activeSource = null
-        // Stop mirroring the (now torn-down) Oura source and clear the mirrors so a stale adopt outcome /
-        // needs-pairing message never outlives the source or drives a later wizard transition.
-        ouraStateJob?.cancel(); ouraStateJob = null
-        _ouraAdoptPhase.value = OuraLiveSource.AdoptPhase.Idle
-        _ouraNeedsPairing.value = null
-        _ouraWearState.value = null   // #628: no live Oura source -> no wear badge
-        _ouraBatteryPct.value = null  // #2075: nor a stale ring charge
-        _ouraLinkPhase.value = OuraLiveSource.LinkPhase.DISCONNECTED   // #2305
-        // A stale speed/cadence/power readout must not outlive the strap session (the source's own stop()
-        // already pushes an empty SensorMetrics, but reset here too so leaving for WHOOP / FTMS / Huami —
-        // none of which feed this flow — is clean and immediate).
+        if (ended != null) linkEndedSink()
+        activeWrites?.complete()
+        activeWrites = null
         _sensorMetrics.value = StandardHrSource.SensorMetrics()
     }
 
     companion object {
+        private const val STOPPED_WRITES_WAIT_MS = 15_000L
+
         /**
          * Classify a device id as WHOOP vs a generic strap. WHOOP if the id is the canonical "my-whoop",
          * the registry row's `brand` is "WHOOP" (case-insensitive), OR the id is unknown — unknown ids

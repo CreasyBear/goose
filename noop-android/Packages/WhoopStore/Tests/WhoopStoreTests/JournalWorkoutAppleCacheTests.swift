@@ -42,14 +42,68 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows[0], e)
 
-        // Re-upsert same natural key with changed values → no duplicate, value updated.
+        // The same question again: one row, the new answer, and the words that were there.
         let e2 = JournalEntry(day: "2026-05-23", question: "Did you drink alcohol?",
                               answeredYes: false, notes: nil)
         try await store.upsertJournal([e2], deviceId: "devA")
         rows = try await store.journalEntries(deviceId: "devA", from: "2026-05-01", to: "2026-05-31")
         XCTAssertEqual(rows.count, 1, "same (deviceId,day,question) must not duplicate")
         XCTAssertEqual(rows[0].answeredYes, false)
-        XCTAssertNil(rows[0].notes)
+        XCTAssertEqual(rows[0].notes, "two beers")
+    }
+
+    /// A day has one row for its note, so a second note used to take the first one's place.
+    func testWordsOfADayAreJoinedAndTheSameWordsOnlyOnce() async throws {
+        let store = try await WhoopStore.inMemory()
+        func write(_ words: String) async throws -> String? {
+            try await store.upsertJournal([JournalEntry(day: "2026-05-23", question: "Daily note", answeredYes: true, notes: words)],
+                                          deviceId: "noop-journal")
+            return try await store.journalEntries(deviceId: "noop-journal", from: "2026-05-23", to: "2026-05-23").first?.notes
+        }
+        let one = try await write("Slept badly")
+        XCTAssertEqual(one, "Slept badly")
+        let two = try await write("Long walk")
+        XCTAssertEqual(two, "Slept badly\nLong walk")
+        let again = try await write("Slept badly")
+        XCTAssertEqual(again, "Slept badly\nLong walk")
+        let part = try await write("walk")
+        XCTAssertEqual(part, "Slept badly\nLong walk\nwalk", "a word inside a line is not that line")
+        let none = try await write("  ")
+        XCTAssertEqual(none, "Slept badly\nLong walk\nwalk")
+    }
+
+    func testANumberOfADayStaysAndTheCallerHearsIt() async throws {
+        let store = try await WhoopStore.inMemory()
+        func answer(_ yes: Bool, _ number: Double?, _ words: String? = nil) -> JournalEntry {
+            JournalEntry(day: "2026-06-20", question: "Alcohol (drinks)", answeredYes: yes, notes: words, numericValue: number)
+        }
+        func row() async throws -> JournalEntry? {
+            try await store.journalEntries(deviceId: "noop-journal", from: "2026-06-20", to: "2026-06-20").first
+        }
+        var kept = try await store.upsertJournal([answer(true, 2, "wine")], deviceId: "noop-journal")
+        XCTAssertEqual(kept, [])
+        kept = try await store.upsertJournal([answer(true, 3, "and a beer")], deviceId: "noop-journal")
+        XCTAssertEqual(kept, [answer(true, 2, "wine\nand a beer")], "another number is not written, the words are")
+        kept = try await store.upsertJournal([answer(false, nil)], deviceId: "noop-journal")
+        XCTAssertEqual(kept, [answer(true, 2, "wine\nand a beer")], "a no does not take the number away")
+        kept = try await store.upsertJournal([answer(true, nil)], deviceId: "noop-journal")
+        XCTAssertEqual(kept, [], "a yes agrees with the number")
+        kept = try await store.upsertJournal([answer(true, 3)], deviceId: "noop-journal", replacesNumber: true)
+        XCTAssertEqual(kept, [])
+        let now = try await row()
+        XCTAssertEqual(now, answer(true, 3, "wine\nand a beer"))
+    }
+
+    func testTwoRowsOfOneImportForOneQuestionAreJoined() async throws {
+        let store = try await WhoopStore.inMemory()
+        let rows = ["late", "with food"].map {
+            JournalEntry(day: "2026-06-20", question: "Any caffeine?", answeredYes: true, notes: $0)
+        }
+        for _ in 1...2 {
+            try await store.replaceJournalRange(rows, deviceId: "my-whoop", from: "2026-06-20", to: "2026-06-20")
+            let read = try await store.journalEntries(deviceId: "my-whoop", from: "2026-06-20", to: "2026-06-20")
+            XCTAssertEqual(read.map(\.notes), ["late\nwith food"])
+        }
     }
 
     func testDeleteJournalTouchesOnlyTheNamedSource() async throws {
@@ -60,9 +114,12 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         try await store.upsertJournal([e], deviceId: "my-whoop")
         try await store.upsertJournal([e], deviceId: "noop-journal")
 
-        let n = try await store.deleteJournal(deviceId: "noop-journal", day: "2026-06-09",
-                                              question: "Any alcohol?")
-        XCTAssertEqual(n, 1)
+        let tap = try await store.deleteJournal(deviceId: "noop-journal", day: "2026-06-09",
+                                                question: "Any alcohol?")
+        XCTAssertEqual(tap?.kind, "answer.deleted")
+        let again = try await store.deleteJournal(deviceId: "noop-journal", day: "2026-06-09",
+                                                  question: "Any alcohol?")
+        XCTAssertNil(again, "there is nothing left to delete, so nothing to undo either")
         let imported = try await store.journalEntries(deviceId: "my-whoop",
                                                       from: "2026-06-01", to: "2026-06-30")
         XCTAssertEqual(imported.count, 1, "imported row must be untouched")
@@ -93,15 +150,6 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         let rows = try await store.journalEntries(deviceId: "devA", from: "2026-05-10", to: "2026-05-31")
         XCTAssertEqual(rows.map { $0.day }, ["2026-05-20"])
         XCTAssertEqual(rows[0].answeredYes, true, "must not bleed devB's row")
-    }
-
-    func testUpsertJournalReturnsChangeCount() async throws {
-        let store = try await WhoopStore.inMemory()
-        let n = try await store.upsertJournal([
-            JournalEntry(day: "2026-05-01", question: "A", answeredYes: true, notes: nil),
-            JournalEntry(day: "2026-05-01", question: "B", answeredYes: false, notes: nil),
-        ], deviceId: "devA")
-        XCTAssertEqual(n, 2)
     }
 
     // MARK: - journal numeric value (#322 / v20)
@@ -141,28 +189,6 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         XCTAssertNil(rows[0].numericValue, "a plain answer carries no numeric reading")
     }
 
-    func testJournalNumericValueUpdatesOnConflict() async throws {
-        // Re-logging the same (day, question) with a new value updates in place (no duplicate),
-        // and clearing the value (nil) round-trips as nil.
-        let store = try await WhoopStore.inMemory()
-        let day = "2026-06-21", q = "Water (L)"
-        try await store.upsertJournal(
-            [JournalEntry(day: day, question: q, answeredYes: true, notes: nil, numericValue: 2)],
-            deviceId: "noop-journal")
-        try await store.upsertJournal(
-            [JournalEntry(day: day, question: q, answeredYes: true, notes: nil, numericValue: 3.5)],
-            deviceId: "noop-journal")
-        var rows = try await store.journalEntries(deviceId: "noop-journal", from: day, to: day)
-        XCTAssertEqual(rows.count, 1, "same natural key must not duplicate")
-        XCTAssertEqual(rows[0].numericValue, 3.5)
-        // Overwrite with a plain answer → numericValue clears to nil.
-        try await store.upsertJournal(
-            [JournalEntry(day: day, question: q, answeredYes: false, notes: nil)],
-            deviceId: "noop-journal")
-        rows = try await store.journalEntries(deviceId: "noop-journal", from: day, to: day)
-        XCTAssertNil(rows[0].numericValue)
-    }
-
     // MARK: - workout
 
     func testWorkoutUpsertReadAndIdempotency() async throws {
@@ -189,70 +215,73 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         XCTAssertNil(rows[0].notes)
     }
 
-    func testLegacyEnergyCorrectionIsConditionalAndMarksOnlyUneditedRows() async throws {
+    /// What a pass worked out goes only on a workout that is still as the pass read it. One that the user changed or deleted
+    /// in the meantime stays as they left it, and none of the row but the figures is written.
+    func testAPassNeverWritesBackWhatTheUserChangedSinceItRead() async throws {
         let store = try await WhoopStore.inMemory()
-        let row = WorkoutRow(startTs: 1_000, endTs: 4_600, sport: "Walking", source: "manual",
-                             durationS: 3_600, energyKcal: 2_000, avgHr: 140, maxHr: 160,
-                             strain: nil, distanceM: 4_000, zonesJSON: nil, notes: "preserve",
-                             steps: nil)
-        try await store.upsertWorkouts([row], deviceId: "my-whoop")
-        let key = WorkoutKey(deviceId: "my-whoop", startTs: row.startTs, sport: row.sport)
-        let wrongValue = try await store.correctLegacyWorkoutEnergy(for: key, matching: 1_999, to: 800)
-        XCTAssertFalse(wrongValue)
-        let corrected = try await store.correctLegacyWorkoutEnergy(for: key, matching: 2_000, to: 800)
-        XCTAssertTrue(corrected)
-        let repeated = try await store.correctLegacyWorkoutEnergy(for: key, matching: 800, to: 700)
-        XCTAssertFalse(repeated)
-        let saved = try await store.workouts(deviceId: "my-whoop", from: 1_000, to: 1_000, limit: 1)
-        XCTAssertEqual(saved.first?.energyKcal, 800)
-        XCTAssertEqual(saved.first?.notes, "preserve")
-        let sources = try await store.workoutEnergySources(deviceId: "my-whoop", from: 1_000, to: 1_000)
-        XCTAssertEqual(sources[key], .computed)
+        func ride(_ start: Int, end: Int, notes: String?) -> WorkoutRow {
+            WorkoutRow(startTs: start, endTs: end, sport: "Cycling", source: "manual", durationS: 3_600, energyKcal: 1, avgHr: nil,
+                       maxHr: nil, strain: nil, distanceM: nil, zonesJSON: nil, notes: notes, steps: nil)
+        }
+        let read = [ride(1_000, end: 4_600, notes: "a"), ride(10_000, end: 13_600, notes: "b"), ride(20_000, end: 23_600, notes: "c")]
+        try await store.upsertWorkouts(read, deviceId: "my-whoop")
+        // The user sets another end on the second and deletes the third while the pass works.
+        try await store.upsertWorkouts([ride(10_000, end: 12_000, notes: "b, shorter")], deviceId: "my-whoop")
+        try await store.syncWrite { db in
+            _ = try WhoopStore.deleteWorkout(db, WorkoutKey(deviceId: "my-whoop", startTs: 20_000, sport: "Cycling"), nil)
+        }
 
-        let entered = WorkoutKey(deviceId: "my-whoop", startTs: 5_000, sport: "Walking")
-        try await store.upsertWorkouts([
-            WorkoutRow(startTs: 5_000, endTs: 8_600, sport: "Walking", source: "manual",
-                       durationS: 3_600, energyKcal: 2_000, avgHr: 140, maxHr: 160,
-                       strain: nil, distanceM: 4_000, zonesJSON: nil, notes: nil, steps: nil)
-        ], deviceId: "my-whoop")
-        try await store.setWorkoutEnergySource(.entered, for: entered)
-        let protected = try await store.correctLegacyWorkoutEnergy(for: entered, matching: 2_000, to: 800)
-        XCTAssertFalse(protected)
+        let figures = read.map { WhoopStore.WorkedOutWorkout(read: $0, energyKcal: 400, energySource: .heartRate, avgHr: 140,
+                                                             maxHr: 160, strain: 30) }
+        let kept = try await store.keepWorkedOut(figures, deviceId: "my-whoop")
+        XCTAssertEqual(kept, [figures[0]])
+        let again = try await store.keepWorkedOut(figures, deviceId: "my-whoop")
+        XCTAssertEqual(again, [], "a second time it is not the workout that was read any more")
+
+        let rows = try await store.workouts(deviceId: "my-whoop", from: 0, to: 50_000, limit: 10)
+        XCTAssertEqual(rows.map(\.startTs), [1_000, 10_000])
+        XCTAssertEqual(rows.map(\.endTs), [4_600, 12_000])
+        XCTAssertEqual(rows.map(\.notes), ["a", "b, shorter"])
+        XCTAssertEqual(rows.map(\.energyKcal), [400, 1])
+        let sources = try await store.workoutEnergySources(deviceId: "my-whoop", from: 0, to: 50_000)
+        XCTAssertEqual(sources, [WorkoutKey(deviceId: "my-whoop", startTs: 1_000, sport: "Cycling"): .heartRate])
     }
 
-    func testComputedEnergyRepriceTouchesOnlyUneditedComputedRows() async throws {
+    /// A stored energy is replaced only while the row holds the figure and the mark it was read with, and its mark goes with
+    /// it. A row the user typed over in the meantime keeps theirs.
+    func testAnOldEnergyIsReplacedOnlyWhileTheRowIsAsItWasRead() async throws {
         let store = try await WhoopStore.inMemory()
-        func walk(_ start: Int) -> WorkoutRow {
-            WorkoutRow(startTs: start, endTs: start + 3_600, sport: "Walking", source: "manual",
-                       durationS: 3_600, energyKcal: 1_500, avgHr: 140, maxHr: 160,
+        func walk(_ start: Int, source: String = "manual", kcal: Double = 1_500, end: Int? = nil) -> WorkoutRow {
+            WorkoutRow(startTs: start, endTs: end ?? start + 3_600, sport: "Walking", source: source,
+                       durationS: 3_600, energyKcal: kcal, avgHr: 140, maxHr: 160,
                        strain: nil, distanceM: 4_000, zonesJSON: nil, notes: "preserve", steps: nil)
         }
-        try await store.upsertWorkouts([walk(1_000), walk(9_000), walk(20_000)], deviceId: "my-whoop")
-        let computed = WorkoutKey(deviceId: "my-whoop", startTs: 1_000, sport: "Walking")
-        let entered = WorkoutKey(deviceId: "my-whoop", startTs: 9_000, sport: "Walking")
-        let unmarked = WorkoutKey(deviceId: "my-whoop", startTs: 20_000, sport: "Walking")
-        try await store.setWorkoutEnergySource(.computed, for: computed, at: 1)
-        try await store.setWorkoutEnergySource(.entered, for: entered, at: 1)
+        func key(_ start: Int) -> WorkoutKey { WorkoutKey(deviceId: "my-whoop", startTs: start, sport: "Walking") }
+        try await store.upsertWorkouts([walk(1_000), walk(9_000), walk(20_000), walk(30_000), walk(40_000, source: "whoop")],
+                                       deviceId: "my-whoop")
+        try await store.setWorkoutEnergySource(.computed, for: key(1_000), at: 1)
+        try await store.setWorkoutEnergySource(.entered, for: key(9_000), at: 1)
+        try await store.setWorkoutEnergySource(.heartRate, for: key(30_000), at: 1)
 
-        let stale = try await store.repriceComputedWorkoutEnergy(for: computed, matching: 1_499, to: 900)
-        XCTAssertFalse(stale)
-        let repriced = try await store.repriceComputedWorkoutEnergy(for: computed, matching: 1_500, to: 900)
-        XCTAssertTrue(repriced)
-        let keptEntered = try await store.repriceComputedWorkoutEnergy(for: entered, matching: 1_500, to: 900)
-        XCTAssertFalse(keptEntered)
-        let keptUnmarked = try await store.repriceComputedWorkoutEnergy(for: unmarked, matching: 1_500, to: 900)
-        XCTAssertFalse(keptUnmarked)
+        let old = try await store.workoutsWithOldEnergy(from: 50_000)
+        XCTAssertEqual(old.map { $0.key.startTs }, [20_000, 1_000], "not the typed one, the finished one or the import")
+        XCTAssertEqual(old.map { $0.mark }, [nil, .computed])
 
-        let rows = try await store.workouts(deviceId: "my-whoop", from: 0, to: 30_000, limit: 10)
+        let stale = try await store.replaceWorkoutEnergy(for: key(1_000), read: walk(1_000, kcal: 1_499), marked: .computed, with: (900, .heartRate))
+        let typedOver = try await store.replaceWorkoutEnergy(for: key(9_000), read: walk(9_000), marked: .computed, with: (900, .heartRate))
+        let replaced = try await store.replaceWorkoutEnergy(for: key(1_000), read: walk(1_000), marked: .computed, with: (900, .heartRate))
+        let twice = try await store.replaceWorkoutEnergy(for: key(1_000), read: walk(1_000), marked: .computed, with: (800, .pace))
+        let removed = try await store.replaceWorkoutEnergy(for: key(20_000), read: walk(20_000), marked: nil, with: nil)
+        XCTAssertEqual([stale, typedOver, replaced, twice, removed], [false, false, true, false, true])
+        let shorter = try await store.replaceWorkoutEnergy(for: key(30_000), read: walk(30_000, end: 31_800), marked: .heartRate, with: (900, .heartRate))
+        XCTAssertFalse(shorter, "a figure of another length is not this workout's")
+
+        let rows = try await store.workouts(deviceId: "my-whoop", from: 0, to: 50_000, limit: 10)
         let kcal = Dictionary(uniqueKeysWithValues: rows.map { ($0.startTs, $0.energyKcal) })
-        XCTAssertEqual(kcal[1_000], 900)
-        XCTAssertEqual(kcal[9_000], 1_500)
-        XCTAssertEqual(kcal[20_000], 1_500)
-        XCTAssertEqual(rows.first { $0.startTs == 1_000 }?.notes, "preserve")
-        let sources = try await store.workoutEnergySources(deviceId: "my-whoop", from: 0, to: 30_000)
-        XCTAssertEqual(sources[computed], .computed)
-        XCTAssertEqual(sources[entered], .entered)
-        XCTAssertNil(sources[unmarked])
+        XCTAssertEqual(kcal, [1_000: 900, 9_000: 1_500, 20_000: nil, 30_000: 1_500, 40_000: 1_500])
+        XCTAssertEqual(Set(rows.map(\.notes)), ["preserve"])
+        let sources = try await store.workoutEnergySources(deviceId: "my-whoop", from: 0, to: 50_000)
+        XCTAssertEqual(sources, [key(1_000): .heartRate, key(9_000): .entered, key(30_000): .heartRate])
     }
 
     func testWorkoutDistinctSportSameStartCoexist() async throws {
@@ -367,10 +396,8 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
         XCTAssertEqual(limited.map { $0.startTs }, [100], "limit honoured, oldest first")
     }
 
-    func testDeleteWorkoutsBySportAndRange() async throws {
-        // Pins deleteWorkouts (detected-workout idempotency, port of WhoopDao.deleteWorkoutsBySport):
-        // deletes only the matching (deviceId, sport, startTs-range) rows, leaving other sports,
-        // other devices and out-of-range rows untouched.
+    /// The one delete there is. A bout that an old build detected leaves a mark, so its hours are not offered as a workout again.
+    func testDeletingAWorkoutTakesThatOneAndNoOther() async throws {
         let store = try await WhoopStore.inMemory()
         func row(_ ts: Int, _ sport: String) -> WorkoutRow {
             WorkoutRow(startTs: ts, endTs: ts + 600, sport: sport, source: "devA-noop",
@@ -378,14 +405,20 @@ final class JournalWorkoutAppleCacheTests: XCTestCase {
                        distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
         }
         try await store.upsertWorkouts([row(1_000, "detected"), row(2_000, "detected"),
-                                        row(1_500, "run")], deviceId: "devA-noop")
-        try await store.upsertWorkouts([row(1_200, "detected")], deviceId: "devA")
+                                        row(1_000, "run")], deviceId: "devA-noop")
+        try await store.upsertWorkouts([row(1_000, "detected")], deviceId: "devA")
 
-        let n = try await store.deleteWorkouts(deviceId: "devA-noop", sport: "detected",
-                                               from: 0, to: 1_800)
-        XCTAssertEqual(n, 1, "only the in-range detected row of the computed source")
+        let key = WorkoutKey(deviceId: "devA-noop", startTs: 1_000, sport: "detected")
+        let (first, second, marks) = try await store.syncWrite { db in
+            (try WhoopStore.deleteWorkout(db, key, nil), try WhoopStore.deleteWorkout(db, key, nil),
+             try Int.fetchAll(db, sql: "SELECT startTs FROM dismissedWorkout WHERE deviceId = 'devA-noop'"))
+        }
+        XCTAssertTrue(first)
+        XCTAssertFalse(second, "it is not there any more")
+        XCTAssertEqual(marks, [1_000])
         let left = try await store.workouts(deviceId: "devA-noop", from: 0, to: 10_000, limit: 100)
-        XCTAssertEqual(left.map { $0.startTs }.sorted(), [1_500, 2_000])
+        XCTAssertEqual(left.map(\.sport).sorted(), ["detected", "run"])
+        XCTAssertEqual(left.map { $0.startTs }.sorted(), [1_000, 2_000])
         let other = try await store.workouts(deviceId: "devA", from: 0, to: 10_000, limit: 100)
         XCTAssertEqual(other.count, 1, "other device untouched")
     }

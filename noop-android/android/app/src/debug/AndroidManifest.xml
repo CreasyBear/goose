@@ -1,7 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds only: lets the demo app write test records into Health Connect (DebugHealthConnectSeed), so the
      full app's import can be checked against data another app wrote. Never merged into a release build. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.health.WRITE_STEPS" />
     <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+
+    <!-- Gate 1 P0-2: the golden-fixture door, debug builds only. It runs in its own process, so a fixture launch never
+         shares a process with a normal one: NoopApplication sees the ":golden_fixture" process name before anything
+         starts and starts nothing (no Bluetooth, no repository, no Room, no WorkManager). Nothing is written to disk to
+         ask for it, so nothing is left behind to turn a later launch into a fixture one.
+         Launch: adb shell am start -n (applicationId)/com.noop.ui.GoldenFixtureActivity with the string extra
+         goose.golden_fixture set to a fixture id, e.g. 05_late_night_0215_log. -->
+    <application>
+        <activity
+            android:name="com.noop.ui.GoldenFixtureActivity"
+            android:exported="true"
+            android:process=":golden_fixture"
+            android:theme="@style/Theme.NOOP" />
+
+        <!-- The gate's door to the sample, debug builds only: SampleActivity under a second name that adb can start. Opened
+             through it, the sample has the clock, the time zone and the dates of spec/sample-person.json. A release build has
+             no such name, and SampleActivity itself is not exported in any build.
+             Launch: adb shell am start -n (applicationId)/com.noop.ui.SampleGateDoor
+             The first line repeats the main manifest's activity and changes nothing in it. Android wants the target of an
+             alias above the alias, and in the merged manifest what stands here comes first. -->
+        <activity android:name="com.noop.ui.SampleActivity" />
+        <activity-alias
+            android:name="com.noop.ui.SampleGateDoor"
+            android:exported="true"
+            android:targetActivity="com.noop.ui.SampleActivity" />
+
+        <!-- The gate's rollback-after-swap check, debug builds only: arms a one-shot fault for the next restore
+             (RestoreFaultReceiver). Exported so adb can reach it, and only adb: the sender must hold DUMP, which the
+             adb shell has and another app does not. The app must be running (launch it first):
+             adb shell am broadcast -n (applicationId)/com.noop.core.RestoreFaultReceiver -a com.noop.debug.FAIL_NEXT_RESTORE_AFTER_SWAP -->
+        <receiver
+            android:name="com.noop.core.RestoreFaultReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.noop.debug.FAIL_NEXT_RESTORE_AFTER_SWAP" />
+            </intent-filter>
+        </receiver>
+    </application>
 </manifest>

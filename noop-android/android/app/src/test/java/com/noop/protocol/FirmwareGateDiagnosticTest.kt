@@ -16,7 +16,7 @@ class FirmwareGateDiagnosticTest {
     fun `reports the length it saw and the shape it expected`() {
         val line = firmwareGateDiagnostic(109, "01520300000080a44b6b00000000")
         assertTrue(line, line.contains("len=109"))
-        assertTrue(line, line.contains("expected 107, revision 1 or 3"))
+        assertTrue(line, line.contains("expected 107 or 111 bytes, revision 1 or 3"))
         assertTrue(line, line.endsWith("hex[0..<14]=01520300000080a44b6b00000000"))
     }
 

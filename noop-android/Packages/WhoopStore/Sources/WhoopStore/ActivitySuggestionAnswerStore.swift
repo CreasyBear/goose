@@ -147,6 +147,8 @@ extension WhoopStore {
                     return true
                 }
                 guard prior == nil else { throw ActivityConfirmationError.workoutKeyConflict }
+                do { try Self.refuseTaken(db, workout, deviceId: key.deviceId, replacing: nil) }
+                catch is SameStart { throw ActivityConfirmationError.workoutKeyConflict }
                 try Self.writeWorkout(workout, deviceId: key.deviceId, in: db)
             }
             try db.execute(sql: """

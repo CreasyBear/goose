@@ -7,8 +7,8 @@ import org.json.JSONObject
 /**
  * Fork (DX23876), Android parity plan 1.3: today's daytime stress from the shared core (`CoreStress` in NoopCore),
  * which reads the core's union store and scores it as Apple's `StressDayCurve` does (`DaytimeStressDay`). The answer
- * maps onto the existing [DaytimeStress.Result], so the Stress screen and the widget draw it unchanged. Null when the
- * core is not available; the caller then keeps its Room path. Blocking; call off the main thread.
+ * maps onto [DaytimeStress.Result], which the Stress screen and the widget draw. Every hour of the day is in it; one
+ * without a level says why. Null when the day could not be read. Blocking; call off the main thread.
  */
 object CoreStress {
     data class Day(
@@ -18,7 +18,19 @@ object CoreStress {
         val windowEndTs: Long? = null,
         val windowSource: String = "fallback",
         val densityMode: String = "1hz",
+        /** Measured minutes in each band; null when nothing was measured, which is not 0. */
+        val minutes: Minutes? = null,
+        /** Why the day has no figure, in the core's word; `StressStateReducer.reasonWords` says it in ours. */
+        val missingReason: String? = null,
+        /** Why there is no mean although hours are scored: "too_few_hours". The hours still show. */
+        val dayMeanMissing: String? = null,
+        /** The hours that were scored, and how many the mean of a day needs. */
+        val hoursScored: Int = 0,
+        val hoursNeeded: Int = 0,
     )
+
+    /** The three add up to [total]. A level from [mediumFrom] on is medium and from [highFrom] on is high, of 0 to 3. */
+    data class Minutes(val low: Int, val medium: Int, val high: Int, val total: Int, val mediumFrom: Double, val highFrom: Double)
 
     fun day(personalBaseline: Boolean): Day? = day(day = null, personalBaseline = personalBaseline)
 
@@ -37,8 +49,9 @@ object CoreStress {
     }
 
     internal fun parse(json: String): Day? {
-        if (json == "null" || json.contains("\"error\"")) return null
+        if (json == "null") return null
         val o = JSONObject(json)
+        if (!o.isNull("error")) return null
         fun hours(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { hour(a.getJSONObject(it)) }
         val hours = hours(o.optJSONArray("hours"))
         return Day(
@@ -54,6 +67,14 @@ object CoreStress {
             windowEndTs = o.lng("windowEndTs"),
             windowSource = o.optString("windowSource", "fallback").ifBlank { "fallback" },
             densityMode = o.optString("densityMode", "1hz").ifBlank { "1hz" },
+            minutes = o.optJSONObject("minutes")?.let {
+                Minutes(it.getInt("low"), it.getInt("medium"), it.getInt("high"), it.getInt("total"),
+                    it.getDouble("mediumFrom"), it.getDouble("highFrom"))
+            },
+            missingReason = o.optString("missingReason").takeIf { !o.isNull("missingReason") && it.isNotEmpty() },
+            dayMeanMissing = o.optString("dayMeanMissing").takeIf { !o.isNull("dayMeanMissing") && it.isNotEmpty() },
+            hoursScored = o.optInt("hoursScored"),
+            hoursNeeded = o.optInt("hoursNeeded"),
         )
     }
 

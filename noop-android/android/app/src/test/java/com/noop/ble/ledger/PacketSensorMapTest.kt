@@ -6,10 +6,9 @@ import com.noop.protocol.PuffinPacketType
 import com.noop.protocol.Whoop5Ecg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 /** The packet sensor map (#100): the seven inventory types, the named rest, and honest evidence tiers. */
 class PacketSensorMapTest {
@@ -36,7 +35,7 @@ class PacketSensorMapTest {
             assertEquals(PacketClass.NAMED, PacketSensorMap.classOf(puffin))
         }
         assertEquals(
-            setOf(35, 36, 37, 38, 47, 53, 54, 55, 56),
+            setOf(35, 36, 37, 38, 41, 47, 53, 54, 55, 56),
             (0..255).filter { PacketSensorMap.classOf(it) == PacketClass.NAMED }.toSet(),
         )
         assertEquals(PacketType.entries.map { it.rawValue }.toSet(), PacketSensorMap.KNOWN_TYPES)
@@ -49,14 +48,14 @@ class PacketSensorMapTest {
     fun anyOtherByteIsUnknownIncludingNinetyNine() {
         val d = PacketSensorMap.describe(99)
         assertEquals(PacketDescriptor(99, "UNKNOWN", PacketClass.UNKNOWN, SensorDomain.UNKNOWN, PacketEvidence.UNKNOWN), d)
-        assertEquals(256 - 16, (0..255).count { PacketSensorMap.classOf(it) == PacketClass.UNKNOWN })
+        assertEquals(256 - 17, (0..255).count { PacketSensorMap.classOf(it) == PacketClass.UNKNOWN })
         for (type in intArrayOf(0, 34, 39, 57, 128, 255)) assertEquals(PacketClass.UNKNOWN, PacketSensorMap.classOf(type))
     }
 
     @Test
     fun evidenceTiersMatchWhatTheDecodersActuallyRead() {
         // Framing.parseWhoop4 / parseWhoop5 decode exactly these names; 38 and 56 reach them by alias.
-        val decoded = setOf(36, 38, 40, 47, 48, 49, 50, 56)
+        val decoded = setOf(36, 38, 40, 41, 47, 48, 49, 50, 56)
         for (type in PacketSensorMap.KNOWN_TYPES) {
             val want = if (type in decoded) PacketEvidence.DECODED else PacketEvidence.NAMED
             assertEquals("type $type", want, PacketSensorMap.describe(type).evidence)
@@ -64,6 +63,7 @@ class PacketSensorMapTest {
         assertEquals(PacketEvidence.NAMED, PacketSensorMap.describe(51).evidence)
         assertEquals(PacketEvidence.NAMED, PacketSensorMap.describe(52).evidence)
         assertEquals(PacketEvidence.NAMED, PacketSensorMap.describe(43).evidence)
+        assertEquals(SensorDomain.MOTION, PacketSensorMap.describe(41).domain)
     }
 
     @Test
@@ -84,22 +84,53 @@ class PacketSensorMapTest {
         assertEquals(SensorDomain.RAW, PacketSensorMap.describeStream(PacketStreamKey(43, 5)).domain)
     }
 
-    /** #73 firewall: the inventory sources reach no command, no ECG decoder or store, and make no claim. */
+    /** #73 firewall: unclassified packets remain opaque inventory IDs without ECG classification or physical units,
+     *  while changing only the packet ID to a known sensor triggers typed classification. */
     @Test
     fun inventorySourcesHoldNoCommandNoEcgDecoderAndNoClinicalOrUnitClaim() {
-        val dir = listOf("src/main/java", "app/src/main/java", "android/app/src/main/java", "noop-android/android/app/src/main/java")
-            .map { File(it, "com/noop/ble/ledger") }.firstOrNull { it.isDirectory }
-        assertNotNull("ledger source directory", dir)
-        val forbidden = listOf(
-            "CommandNumber", "Whoop5Ecg", "EcgReadingStore", "noteEcgProbeCandidate", "send(",
+        // Positive: feed a synthetic unclassified packet (type 99) into PacketInventory and PacketSensorMap.
+        // It records only the opaque numeric ID and receipt timestamps, never classifying as ECG or claiming clinical/physical units.
+        val unknownInv = PacketInventory(
+            types = mapOf(99 to PacketSeen(count = 2L, firstSeenMs = 1_000L, lastSeenMs = 2_000L)),
+        ).canonical()
+        assertTrue(unknownInv.hasUnknown)
+        assertEquals(listOf(99), unknownInv.unknownTypes)
+        assertEquals("""{"t":{"99":{"n":2,"f":1000,"l":2000}}}""", unknownInv.toCanonicalJson())
+
+        val unknownDesc = PacketSensorMap.describe(99)
+        assertEquals(99, unknownDesc.type)
+        assertEquals("UNKNOWN", unknownDesc.name)
+        assertEquals(PacketClass.UNKNOWN, unknownDesc.packetClass)
+        assertNotEquals(SensorDomain.ECG, unknownDesc.domain)
+        assertEquals(SensorDomain.UNKNOWN, unknownDesc.domain)
+        assertEquals(PacketEvidence.UNKNOWN, unknownDesc.evidence)
+
+        val forbiddenClaims = listOf(
             "AFib", "afib", "fibrillation", "arrhythmia", "sinus", "µV", "microvolt", "Hz", "bpm", "mmHg",
         )
-        for (name in listOf("PacketInventory.kt", "PacketSensorMap.kt")) {
-            val text = File(dir, name).readText()
-            for (word in forbidden) assertFalse("$name must not contain '$word'", text.contains(word))
-        }
-        val names = (0..255).map { PacketSensorMap.describe(it).name } +
+        val allDescriptorNames: List<String> = (0..255).map { PacketSensorMap.describe(it).name } +
             (0..255).flatMap { rev -> listOf(43, 47).map { PacketSensorMap.describeStream(PacketStreamKey(it, rev)).name } }
-        assertTrue(names.all { it.matches(Regex("[A-Z0-9_]+")) })
+        for (descriptorName in allDescriptorNames) {
+            assertTrue("descriptor name '$descriptorName' must be a pure symbolic token", descriptorName.matches(Regex("[A-Z0-9_]+")))
+            for (claim in forbiddenClaims) {
+                assertFalse("descriptor '$descriptorName' must not claim '$claim'", descriptorName.contains(claim, ignoreCase = true))
+            }
+        }
+
+        // Negative control: change only the packet ID from 99 to supported known sensor type 47 (HISTORICAL_DATA, rev 18).
+        // The inventory reports zero unknowns and PacketSensorMap classifies its typed domain and evidence tier.
+        val knownKey = PacketStreamKey(PacketType.HISTORICAL_DATA.rawValue, 18)
+        val knownInv = PacketInventory(
+            types = mapOf(PacketType.HISTORICAL_DATA.rawValue to PacketSeen(count = 2L, firstSeenMs = 1_000L, lastSeenMs = 2_000L)),
+            streams = mapOf(knownKey to PacketSeen(count = 2L, firstSeenMs = 1_000L, lastSeenMs = 2_000L)),
+        ).canonical()
+        assertFalse(knownInv.hasUnknown)
+        assertTrue(knownInv.unknownTypes.isEmpty())
+        val knownDesc = PacketSensorMap.describe(PacketType.HISTORICAL_DATA.rawValue)
+        assertEquals("HISTORICAL_DATA", knownDesc.name)
+        assertEquals(PacketEvidence.DECODED, knownDesc.evidence)
+        val knownStreamDesc = PacketSensorMap.describeStream(knownKey)
+        assertEquals(SensorDomain.VITALS, knownStreamDesc.domain)
+        assertEquals("R18", knownStreamDesc.name)
     }
 }

@@ -40,7 +40,7 @@ class EffortScoreFunnelTest {
             trimp = null, strain = null,
         )
         assertEquals(
-            "effort score day=2026-08-31 hr=12 enough=false hrMax=185.0(default) rhr=58.0" +
+            "effort score day=2026-08-31 hr=12 enough=false hrMax=185.0(missing) rhr=58.0" +
                 " reserve=127.0 method=curve2438 trimp=n/a strain=n/a zones=n/a",
             line,
         )

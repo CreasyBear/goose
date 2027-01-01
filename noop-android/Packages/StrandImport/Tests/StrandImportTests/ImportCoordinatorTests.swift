@@ -139,4 +139,34 @@ final class ImportCoordinatorTests: XCTestCase {
         let empty = makeTempDir()
         XCTAssertThrowsError(try ImportCoordinator().detectKind(of: empty))
     }
+
+    func testDetectKindRecognizesLocalizedWhoopFilenamesAndSniffedHeaders() throws {
+        for name in ["schlaf.csv", "sonos.csv", "sonno.csv", "sommeil.csv", "entrenamientos.csv"] {
+            let dir = makeTempDir()
+            try Fixtures.data("sleeps.csv").write(to: dir.appendingPathComponent(name))
+            XCTAssertEqual(try ImportCoordinator().detectKind(of: dir), .whoopExport, "failed for \(name)")
+        }
+        // Renamed CSV in ZIP with WHOOP headers -> detected via header sniffing.
+        let renamedZip = try makeZip(named: "renamed.zip", entries: [
+            ("custom/export_data.csv", "sleeps.csv"),
+        ])
+        XCTAssertEqual(try ImportCoordinator().detectKind(of: renamedZip), .whoopExport)
+    }
+
+    func testWhoopTimeParseIsConcurrentSafe() async {
+        await withTaskGroup(of: Date?.self) { group in
+            for i in 0..<200 {
+                let offset = (i % 5) * 60
+                group.addTask {
+                    WhoopTime.parse("2026-06-01 06:30:00", offsetMinutes: offset)
+                }
+            }
+            var count = 0
+            for await d in group {
+                XCTAssertNotNil(d)
+                count += 1
+            }
+            XCTAssertEqual(count, 200)
+        }
+    }
 }

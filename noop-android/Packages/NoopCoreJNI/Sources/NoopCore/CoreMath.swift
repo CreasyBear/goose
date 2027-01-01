@@ -24,16 +24,38 @@ enum CoreMath {
             }
             let value = StrainScorer.strain(
                 hr, maxHR: (args["maxHR"] as? NSNumber)?.doubleValue,
-                restingHR: (args["restingHR"] as? NSNumber)?.doubleValue ?? StrainScorer.defaultRestingHR,
+                restingHR: (args["restingHR"] as? NSNumber)?.doubleValue,
                 lowIntensity: lowIntensity,
                 strengthLoad: (args["strengthLoad"] as? NSNumber)?.doubleValue ?? 0)
             return CoreRead.json(["value": value])
         case "math.boutCalories":
-            let (active, total) = Calories.estimateBoutCalories(
-                hrSeries(args["hr"]), profile: profile(args["profile"]),
-                hrmax: (args["hrmax"] as? NSNumber)?.doubleValue,
-                restingHR: (args["restingHR"] as? NSNumber)?.doubleValue)
-            return CoreRead.json(["active": active, "total": total])
+            // `assumed` names the details that nobody entered and energy stood in for (`BodyDetails.forEnergy`).
+            let body = energyBody(args["profile"])
+            let hr = hrSeries(args["hr"]), hrmax = (args["hrmax"] as? NSNumber)?.doubleValue
+            let kcal: Double
+            if let resting = (args["restingHR"] as? NSNumber)?.doubleValue, resting > 0 {
+                kcal = Calories.estimateBoutCalories(hr, profile: body.profile, hrmax: hrmax, restingHR: resting).0
+            } else {
+                // No measured resting rate: the session's table cost, never its heart rate against a made-up one.
+                kcal = WorkoutEnergyEstimate.boutKcal(hr, sport: args["sport"] as? String ?? "", profile: body.profile,
+                                                      hrMax: hrmax, restingHR: nil)
+            }
+            // `active` is the kilocalories and `total` the same in kilojoules, the names the Kotlin caller reads.
+            struct Wire: Encodable { let active, total: Double; let assumed: [BodyDetail] }
+            return CoreRead.json(Wire(active: kcal, total: kcal * 4.184, assumed: body.assumed))
+        case "math.rest":
+            guard let minutes = (args["sleepMinutes"] as? NSNumber)?.doubleValue, minutes > 0,
+                  let efficiency = (args["efficiency"] as? NSNumber)?.doubleValue,
+                  let needHours = (args["needHours"] as? NSNumber)?.doubleValue else {
+                return #"{"value":null}"#
+            }
+            let deep = (args["deepMinutes"] as? NSNumber)?.doubleValue ?? 0
+            let rem = (args["remMinutes"] as? NSNumber)?.doubleValue ?? 0
+            let value = AnalyticsEngine.Rest.composite(
+                tstSeconds: minutes * 60, inBedSeconds: 0, efficiency: efficiency,
+                restorativeSeconds: (deep + rem) * 60, needHours: needHours,
+                consistency: (args["consistency"] as? NSNumber)?.doubleValue, deepSeconds: deep * 60)
+            return CoreRead.json(["value": value])
         case "math.readiness":
             let r = ReadinessEngine.evaluate(days: decode([DailyMetric].self, args["days"]) ?? [],
                                              today: args["today"] as? String)
@@ -58,13 +80,14 @@ enum CoreMath {
         return try? JSONDecoder().decode(type, from: data)
     }
 
-    /// The wearer's profile as Android's `UserProfile` carries it.
-    static func profile(_ any: Any?) -> UserProfile {
+    /// The body in Android's `UserProfile`, made whole for the energy formulas. A detail it leaves out, or gives as
+    /// 0 or "", is missing and is named in `assumed`.
+    static func energyBody(_ any: Any?) -> EnergyBody {
         let p = any as? [String: Any] ?? [:]
-        func d(_ k: String, _ fallback: Double) -> Double { (p[k] as? NSNumber)?.doubleValue ?? fallback }
-        return UserProfile(weightKg: d("weightKg", 70), heightCm: d("heightCm", 170), age: d("age", 30),
-                           sex: p["sex"] as? String ?? "nonbinary", stepTicksPerStep: d("stepTicksPerStep", 1),
-                           maxHR: (p["maxHR"] as? NSNumber)?.doubleValue)
+        func number(_ key: String) -> NSNumber? { p[key] as? NSNumber }
+        return BodyDetails(weightKg: number("weightKg")?.doubleValue, heightCm: number("heightCm")?.doubleValue,
+                           ageYears: number("age")?.intValue, sex: p["sex"] as? String)
+            .forEnergy(basalFormula: .revisedHarrisBenedict, maxHR: number("maxHR")?.doubleValue)
     }
 
     static func hrSeries(_ any: Any?) -> [HRSample] {

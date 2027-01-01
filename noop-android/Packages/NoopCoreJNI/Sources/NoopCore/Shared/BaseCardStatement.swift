@@ -1,1 +1,0 @@
-../../../../../Strand/Data/BaseCardStatement.swift

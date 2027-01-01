@@ -29,6 +29,7 @@ internal object UnsupportedCompanionBackend : CompanionDeviceBackend {
     override fun disassociate(address: String) = Unit
 }
 
+/** [ASSOCIATED]: the strap is linked, and the phone does not watch for it, or did not say so. [OBSERVING]: it does. */
 enum class CompanionStatus { OFF, UNSUPPORTED, PENDING, ASSOCIATED, OBSERVING, REFUSED }
 
 internal enum class CompanionEnableStep { UNSUPPORTED, NEEDS_CHOOSER, OBSERVING, ASSOCIATED, REFUSED }
@@ -51,6 +52,8 @@ internal class CompanionPresenceController(
     private val onAppeared: (address: String, generation: Long) -> Unit,
     private val log: (String) -> Unit = {},
     private val isAlreadyConnected: () -> Boolean = { false },
+    /** The address of the strap in use, or null while nobody knows it. */
+    private val strapInUse: () -> String? = { null },
 ) {
     constructor(
         backend: CompanionDeviceBackend,
@@ -58,7 +61,8 @@ internal class CompanionPresenceController(
         onAppeared: (address: String) -> Unit,
         log: (String) -> Unit = {},
         isAlreadyConnected: () -> Boolean = { false },
-    ) : this(backend.supported, { backend }, switch, { address, _ -> onAppeared(address) }, log, isAlreadyConnected)
+        strapInUse: () -> String? = { null },
+    ) : this(backend.supported, { backend }, switch, { address, _ -> onAppeared(address) }, log, isAlreadyConnected, strapInUse)
 
     private val backend by lazy(createBackend)
     private val lock = Any()
@@ -73,6 +77,36 @@ internal class CompanionPresenceController(
         if (platformSupported) CompanionStatus.OFF else CompanionStatus.UNSUPPORTED,
     )
     val status: StateFlow<CompanionStatus> = _status.asStateFlow()
+
+    /** The straps that the phone took on to watch for, by their addresses. A second linked strap can be among them. */
+    private val watched = mutableSetOf<String>()
+
+    /** What the page says while the switch is on. It speaks of the strap in use: that another one is watched is no answer. */
+    private fun statusOfStrapInUse(): CompanionStatus {
+        val inUse = strapInUse()?.normalizedAddress().orEmpty()
+        val isWatched = if (inUse.isEmpty()) watched.isNotEmpty() else inUse in watched
+        return if (isWatched) CompanionStatus.OBSERVING else CompanionStatus.ASSOCIATED
+    }
+
+    /** Another strap is in use, or its address is known only now. */
+    fun strapInUseChanged() = synchronized(lock) {
+        if (hasOwnerConsentLocked()) _status.value = statusOfStrapInUse()
+    }
+
+    private fun watchLocked(osAddr: String, logs: MutableList<String>) {
+        val started = runCatching { backend.startObserving(osAddr) }
+        if (started.isSuccess) {
+            watched += osAddr.normalizedAddress()
+        } else {
+            watched -= osAddr.normalizedAddress()
+            logs += startFailed(started.exceptionOrNull())
+        }
+    }
+
+    /** The chooser brought no new link. What the user had switched on before stands. */
+    private fun refusedLocked() {
+        _status.value = if (switch.enabled) statusOfStrapInUse() else CompanionStatus.REFUSED
+    }
 
     private var pendingTargetAddress: String? = null
     private var pendingToken: Long = 0L
@@ -101,29 +135,22 @@ internal class CompanionPresenceController(
                 _status.value = CompanionStatus.UNSUPPORTED
                 return
             }
-            val associated = runCatching { backend.refreshAssociations() }.getOrNull()
-            if (associated.isNullOrEmpty()) {
+            val associated = runCatching { backend.refreshAssociations() }.getOrElse {
+                // The phone did not answer. That is not "no association", so the user's choice stands until the next start.
+                logs += LOG_ASSOCIATIONS_UNREADABLE
+                _status.value = CompanionStatus.ASSOCIATED
+                return@synchronized
+            }
+            if (associated.isEmpty()) {
                 switch.enabled = false
                 _status.value = CompanionStatus.OFF
                 return
             }
             if (afterForceStop) logs += "Companion: re-arming after force stop"
-            var startedAny = false
-            var failedAny = false
-            for (osAddr in associated) {
-                if (runCatching { backend.startObserving(osAddr) }.isSuccess) {
-                    startedAny = true
-                } else {
-                    failedAny = true
-                }
-            }
-            if (failedAny) logs += LOG_START_FAILED
-            if (startedAny) {
-                _status.value = CompanionStatus.OBSERVING
-                logs += LOG_OBSERVING
-            } else {
-                _status.value = CompanionStatus.ASSOCIATED
-            }
+            watched.clear()
+            for (osAddr in associated) watchLocked(osAddr, logs)
+            _status.value = statusOfStrapInUse()
+            if (_status.value == CompanionStatus.OBSERVING) logs += LOG_OBSERVING
         }
         logs.forEach(log)
     }
@@ -139,8 +166,10 @@ internal class CompanionPresenceController(
                 return@synchronized CompanionEnableStep.UNSUPPORTED
             }
             if (target.isBlank()) return@synchronized CompanionEnableStep.UNSUPPORTED
-            val associated = runCatching { backend.refreshAssociations() }.getOrNull().orEmpty()
-            val osAddr = findAssociatedAddress(associated, target)
+            // A phone that does not say what is linked is asked for the link anew. That takes back no earlier choice.
+            val associated = runCatching { backend.refreshAssociations() }
+            if (associated.isFailure) logs += LOG_ASSOCIATIONS_UNREADABLE
+            val osAddr = findAssociatedAddress(associated.getOrNull().orEmpty(), target)
             if (osAddr != null) {
                 clearPendingLocked()
                 switch.enabled = true
@@ -149,17 +178,16 @@ internal class CompanionPresenceController(
                     logs += LOG_REFUSED
                     return@synchronized CompanionEnableStep.REFUSED
                 }
-                if (runCatching { backend.startObserving(osAddr) }.isSuccess) {
+                watchLocked(osAddr, logs)
+                if (osAddr.normalizedAddress() in watched) {
                     _status.value = CompanionStatus.OBSERVING
                     logs += LOG_OBSERVING
                     CompanionEnableStep.OBSERVING
                 } else {
                     _status.value = CompanionStatus.ASSOCIATED
-                    logs += LOG_START_FAILED
                     CompanionEnableStep.ASSOCIATED
                 }
             } else {
-                switch.enabled = false
                 pendingToken += 1L
                 pendingTargetAddress = target
                 _status.value = CompanionStatus.PENDING
@@ -177,16 +205,16 @@ internal class CompanionPresenceController(
             if (!matchesPendingLocked(target, token)) return
             clearPendingLocked()
             if (!granted) {
-                switch.enabled = false
-                _status.value = CompanionStatus.REFUSED
+                refusedLocked()
                 logs += LOG_REFUSED
                 return@synchronized
             }
-            val associated = runCatching { backend.refreshAssociations() }.getOrNull().orEmpty()
-            val osAddr = findAssociatedAddress(associated, target)
+            // The user has just approved [target], so a read that fails does not take that back.
+            val associated = runCatching { backend.refreshAssociations() }
+            if (associated.isFailure) logs += LOG_ASSOCIATIONS_UNREADABLE
+            val osAddr = associated.fold({ findAssociatedAddress(it, target) }, { target })
             if (osAddr == null) {
-                switch.enabled = false
-                _status.value = CompanionStatus.REFUSED
+                refusedLocked()
                 logs += LOG_REFUSED
                 return@synchronized
             }
@@ -196,12 +224,12 @@ internal class CompanionPresenceController(
                 logs += LOG_REFUSED
                 return@synchronized
             }
-            if (runCatching { backend.startObserving(osAddr) }.isSuccess) {
+            watchLocked(osAddr, logs)
+            if (osAddr.normalizedAddress() in watched) {
                 _status.value = CompanionStatus.OBSERVING
                 logs += LOG_OBSERVING
             } else {
                 _status.value = CompanionStatus.ASSOCIATED
-                logs += LOG_START_FAILED
             }
         }
         logs.forEach(log)
@@ -212,8 +240,7 @@ internal class CompanionPresenceController(
         synchronized(lock) {
             if (!matchesPendingLocked(target, token)) return
             clearPendingLocked()
-            switch.enabled = false
-            _status.value = CompanionStatus.REFUSED
+            refusedLocked()
         }
         log(LOG_CHOOSER_FAILED)
     }
@@ -231,6 +258,7 @@ internal class CompanionPresenceController(
     fun disable() {
         val logs = mutableListOf<String>()
         synchronized(lock) {
+            watched.clear()
             val needsTeardown = switch.enabled || hasOwnerConsentLocked()
             if (needsTeardown) switch.enabled = false
             clearPendingLocked()
@@ -320,8 +348,12 @@ internal class CompanionPresenceController(
         const val LOG_REFUSED = "Companion: refused"
         const val LOG_STOPPED = "Companion: stopped"
         const val LOG_START_FAILED = "Companion: start failed"
+        const val LOG_ASSOCIATIONS_UNREADABLE = "Companion: the phone did not say which straps are linked; the switch stays as it is"
         const val LOG_STOP_FAILED = "Companion: stop failed"
         const val LOG_CHOOSER_FAILED = "Companion: chooser failed"
+
+        /** Only the kind of the error: its message can name the strap's address. */
+        private fun startFailed(error: Throwable?) = "$LOG_START_FAILED (${error?.javaClass?.simpleName})"
 
         private fun String.normalizedAddress(): String = trim().uppercase(Locale.US)
 

@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pins the #364 historical-sync auto-continue decision ([WhoopBleClient.shouldAutoContinue]). The real
+ * Pins the #364 historical-sync auto-continue decision ([shouldAutoContinue]). The real
  * bug: the strap offloads OLDEST-first at ~60s/session with a 15-min floor and NO auto-continue, so on a
  * deep backlog each connection drains only the oldest pass then waits — "last night" can take many
  * connections to reach even while the strap stays connected. The predicate decides whether a session that
@@ -30,7 +30,7 @@ class BackfillContinuationTest {
     @Test
     fun continues_whenConnectedBehindAndAdvancing() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,   // a full day behind
@@ -49,7 +49,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenGapHoldsButSessionWasEmpty() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 400L,   // 400s behind → 2a's 300s gap holds
@@ -65,7 +65,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenDisconnected() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = false,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,
@@ -80,7 +80,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenCaughtUp() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 120L,      // 2 min behind, under the 5-min gap
@@ -95,7 +95,7 @@ class BackfillContinuationTest {
     @Test
     fun gapBoundary_isNotBehind() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 300L,      // exactly the 300s gap
@@ -106,7 +106,7 @@ class BackfillContinuationTest {
             ),
         )
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 301L,
@@ -123,7 +123,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenTrimFrozen() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,
@@ -137,9 +137,9 @@ class BackfillContinuationTest {
     /** Hard per-connection cap: at/above the cap we stop and let the 900s timer take over. */
     @Test
     fun stops_atCap() {
-        val cap = WhoopBleClient.MAX_AUTO_CONTINUES
+        val cap = MAX_AUTO_CONTINUES
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,
@@ -150,7 +150,7 @@ class BackfillContinuationTest {
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,
@@ -166,9 +166,9 @@ class BackfillContinuationTest {
      *  a day ahead of our frontier and the trim advancing, it must still continue (the cap is now higher). */
     @Test
     fun continues_pastOldSixCap_onDeepBacklog() {
-        assertTrue(WhoopBleClient.MAX_AUTO_CONTINUES > 6)   // pins the #533 raise
+        assertTrue(MAX_AUTO_CONTINUES > 6)   // pins the #533 raise
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 86_400L,   // a full day behind
@@ -184,7 +184,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenRangeUnknown() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = null,
                 ourFrontierTs = 1_700_000_000L,
@@ -194,7 +194,7 @@ class BackfillContinuationTest {
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = null,
@@ -211,7 +211,7 @@ class BackfillContinuationTest {
     @Test
     fun continues_whenNewestStaleButRowsFlowing() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_700_000_000L,             // stale range answer…
                 ourFrontierTs = 1_800_000_000L,             // …reads as behind our real frontier
@@ -228,7 +228,7 @@ class BackfillContinuationTest {
     @Test
     fun stops_whenNewestStaleAndNoRows() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_700_000_000L,
                 ourFrontierTs = 1_800_000_000L,
@@ -244,7 +244,7 @@ class BackfillContinuationTest {
     @Test
     fun continues_whenRangeUnknownButRowsFlowing() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = null,
                 ourFrontierTs = 1_800_000_000L,
@@ -261,7 +261,7 @@ class BackfillContinuationTest {
     @Test
     fun rowsFallback_stillRespectsHardGuards() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_700_000_000L,
                 ourFrontierTs = 1_800_000_000L,
@@ -272,18 +272,18 @@ class BackfillContinuationTest {
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_700_000_000L,
                 ourFrontierTs = 1_800_000_000L,
                 wallNowUnix = wallNow,
                 lastTrimAdvanced = true,
-                consecutiveCount = WhoopBleClient.MAX_AUTO_CONTINUES,   // cap wins
+                consecutiveCount = MAX_AUTO_CONTINUES,   // cap wins
                 persistedSensorRows = true,
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = false,                     // dropped link wins
                 strapNewestTs = 1_700_000_000L,
                 ourFrontierTs = 1_800_000_000L,
@@ -301,10 +301,10 @@ class BackfillContinuationTest {
         val strapNewest = 1_800_000_000L
         // Backlog DEEPER than the cap (each pass advances the frontier one day) so the drain is bounded by
         // the cap, not by catching up — that is the invariant this test pins, independent of the cap value.
-        var frontier = strapNewest - (WhoopBleClient.MAX_AUTO_CONTINUES + 5).toLong() * 86_400L
+        var frontier = strapNewest - (MAX_AUTO_CONTINUES + 5).toLong() * 86_400L
         var count = 0
         var passes = 0
-        while (WhoopBleClient.shouldAutoContinue(
+        while (shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = strapNewest,
                 ourFrontierTs = frontier,
@@ -317,9 +317,9 @@ class BackfillContinuationTest {
             frontier += 86_400L
             count += 1
             passes += 1
-            assertTrue("auto-continue must be bounded", passes <= WhoopBleClient.MAX_AUTO_CONTINUES + 1)
+            assertTrue("auto-continue must be bounded", passes <= MAX_AUTO_CONTINUES + 1)
         }
-        assertEquals(WhoopBleClient.MAX_AUTO_CONTINUES, count)
+        assertEquals(MAX_AUTO_CONTINUES, count)
     }
 
     // #25 — HISTORY_COMPLETE-sliced offloads
@@ -333,7 +333,7 @@ class BackfillContinuationTest {
     @Test
     fun smallHistoryComplete_stillBehind_continues() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 6L * 3600L,   // still 6 h behind after this slice
@@ -351,7 +351,7 @@ class BackfillContinuationTest {
     @Test
     fun finalHistoryComplete_caughtUp_stops() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 60L,          // within the 5-min gap ⇒ caught up
@@ -373,7 +373,7 @@ class BackfillContinuationTest {
     fun historyCompleteSlices_areCapped_notRunaway() {
         var count = 0
         var continued = 0
-        while (WhoopBleClient.shouldAutoContinue(
+        while (shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_800_000_000L,
                 ourFrontierTs = 1_800_000_000L - 7L * 86_400L, // never catches up — frontier stays far behind
@@ -385,9 +385,9 @@ class BackfillContinuationTest {
         ) {
             count += 1
             continued += 1
-            assertTrue("HISTORY_COMPLETE slices must be capped, not spin forever", continued <= WhoopBleClient.MAX_AUTO_CONTINUES + 1)
+            assertTrue("HISTORY_COMPLETE slices must be capped, not spin forever", continued <= MAX_AUTO_CONTINUES + 1)
         }
-        assertEquals(WhoopBleClient.MAX_AUTO_CONTINUES, count)
+        assertEquals(MAX_AUTO_CONTINUES, count)
     }
 
     // #928: strap clock set in the FUTURE
@@ -400,7 +400,7 @@ class BackfillContinuationTest {
     @Test
     fun futureClockNewest_excluded_stopsEmptySpin() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow + 30L * 86_400L,   // strap clock a month ahead of the wall
                 ourFrontierTs = wallNow - 600L,            // we're genuinely caught up to 10 min ago
@@ -422,7 +422,7 @@ class BackfillContinuationTest {
     @Test
     fun futureClockNewest_stopsEvenOnRealRows() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow + 30L * 86_400L,   // future-dated answer (strap clock a month ahead)
                 ourFrontierTs = wallNow - 600L,
@@ -443,7 +443,7 @@ class BackfillContinuationTest {
         for (rows in listOf(18_497, 850, 13_212, 1_729, 92_676)) {
             assertFalse(
                 "a future-dated range must never re-kick, even with $rows rows persisted",
-                WhoopBleClient.shouldAutoContinue(
+                shouldAutoContinue(
                     stillConnected = true,
                     strapNewestTs = wallNow + 158L * 86_400L,   // ~158 days ahead, the reporter's strap
                     ourFrontierTs = wallNow - 600L,
@@ -461,9 +461,9 @@ class BackfillContinuationTest {
      *  ahead is plausible skew (strictly-greater trips it); one second past is future-dated. */
     @Test
     fun isFutureDatedNewest_boundary() {
-        assertFalse(WhoopBleClient.isFutureDatedNewest(null, wallNow))
-        assertFalse(WhoopBleClient.isFutureDatedNewest(wallNow + 48L * 3600L, wallNow))
-        assertTrue(WhoopBleClient.isFutureDatedNewest(wallNow + 48L * 3600L + 1L, wallNow))
+        assertFalse(isFutureDatedNewest(null, wallNow))
+        assertFalse(isFutureDatedNewest(wallNow + 48L * 3600L, wallNow))
+        assertTrue(isFutureDatedNewest(wallNow + 48L * 3600L + 1L, wallNow))
     }
 
     /** #928 boundary: exactly 48 h ahead is still plausible (the guard is strictly-greater, absorbing
@@ -472,7 +472,7 @@ class BackfillContinuationTest {
     fun futureSkewBoundary() {
         // Exactly at the skew cap: still trusted, and far ahead of the frontier ⇒ continue.
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow + 48L * 3600L,
                 ourFrontierTs = wallNow - 86_400L,
@@ -484,7 +484,7 @@ class BackfillContinuationTest {
         )
         // One second past the cap: excluded, and an empty session must not continue.
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow + 48L * 3600L + 1L,
                 ourFrontierTs = wallNow - 86_400L,
@@ -501,7 +501,7 @@ class BackfillContinuationTest {
     @Test
     fun mildFutureSkew_stillTrusted() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow + 3600L,           // an hour ahead: plausible skew, not a broken clock
                 ourFrontierTs = wallNow - 86_400L,         // a real day of backlog
@@ -513,20 +513,6 @@ class BackfillContinuationTest {
         )
     }
 
-    // ---- #1598 clock-correlation family gate ----
-
-    /**
-     * A 5/MG must never have a GET_CLOCK correlation DERIVED for it: its records already carry real-unix
-     * seconds, so `wall - strapNewestTs` is how long the strap went unrecorded, NOT an RTC skew. Seeding
-     * it as one shifted that offload's history forward by the gap. WHOOP 4.0 keeps the #700 behaviour.
-     * Twin of the Swift `testOnlyWhoop4DerivesClockCorrelation`.
-     */
-    @Test
-    fun onlyWhoop4DerivesClockCorrelation() {
-        assertTrue(WhoopBleClient.derivesClockCorrelation(com.noop.protocol.DeviceFamily.WHOOP4))
-        assertFalse(WhoopBleClient.derivesClockCorrelation(com.noop.protocol.DeviceFamily.WHOOP5))
-    }
-
     // ---- T1-1: kill empty AUTO_CONTINUE tails after productive HISTORY_COMPLETE ----
 
     /** T1-1: after a clean HISTORY_COMPLETE where the strap is caught up (newest - frontier <= 300s),
@@ -535,7 +521,7 @@ class BackfillContinuationTest {
     @Test
     fun historyComplete_caughtUpWithPersistedRows_stopsNoEmptyTail() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow,
                 ourFrontierTs = wallNow - 60L,              // caught up (60s <= 300s)
@@ -547,7 +533,7 @@ class BackfillContinuationTest {
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow,
                 ourFrontierTs = wallNow - 300L,             // exact 300s boundary is caught up
@@ -565,7 +551,7 @@ class BackfillContinuationTest {
     @Test
     fun historyComplete_unknownOrStaleRange_stopsNoEmptyTail() {
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = null,
                 ourFrontierTs = wallNow,
@@ -577,7 +563,7 @@ class BackfillContinuationTest {
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = 1_700_000_000L,             // stale past epoch
                 ourFrontierTs = wallNow,
@@ -595,7 +581,7 @@ class BackfillContinuationTest {
     @Test
     fun historyComplete_positivelyBehindContinues_andTimeoutPreservesGuard2b() {
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = wallNow,
                 ourFrontierTs = wallNow - 301L,             // positively behind (> 300s)
@@ -607,7 +593,7 @@ class BackfillContinuationTest {
             ),
         )
         assertTrue(
-            WhoopBleClient.shouldAutoContinue(
+            shouldAutoContinue(
                 stillConnected = true,
                 strapNewestTs = null,
                 ourFrontierTs = wallNow,

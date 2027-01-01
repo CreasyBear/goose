@@ -23,7 +23,7 @@ import WhoopProtocol
 public enum HRVAnalyzer {
 
     /// Why an SDNN candidate must not leave NOOP under HealthKit's SDNN identifier.
-    public enum SdnnExportRejection: String, Equatable, Sendable {
+    enum SdnnExportRejection: String, Equatable, Sendable {
         case insufficientCleanBeats
         case duplicateBeatCoverage
         case inaccurateBeatTiming
@@ -31,15 +31,15 @@ public enum HRVAnalyzer {
 
     /// Auditable result for Apple Health's SDNN-only HRV type. NOOP's own recovery metric remains RMSSD;
     /// this result exists specifically so the bridge never relabels that RMSSD as SDNN.
-    public struct TrustedSdnnResult: Equatable, Sendable {
-        public let sdnn: Double?
-        public let rejection: SdnnExportRejection?
-        public let nInput: Int
-        public let nClean: Int
-        public let coverage: Double
-        public let collapsedCoverage: Double
-        public let beatAccurateFraction: Double
-        public init(sdnn: Double?, rejection: SdnnExportRejection?, nInput: Int, nClean: Int,
+    struct TrustedSdnnResult: Equatable, Sendable {
+        let sdnn: Double?
+        let rejection: SdnnExportRejection?
+        let nInput: Int
+        let nClean: Int
+        let coverage: Double
+        let collapsedCoverage: Double
+        let beatAccurateFraction: Double
+        init(sdnn: Double?, rejection: SdnnExportRejection?, nInput: Int, nClean: Int,
                     coverage: Double, collapsedCoverage: Double, beatAccurateFraction: Double) {
             self.sdnn = sdnn
             self.rejection = rejection
@@ -54,7 +54,7 @@ public enum HRVAnalyzer {
     /// Compute SDNN with the same cleaning and two independent trust gates used by the nightly
     /// diagnostics. The timestamps are part of the contract: duplicate coverage and banked/coarse record
     /// timing can both make the spread physiologically meaningless even when the arithmetic succeeds.
-    public static func trustedSdnnForExport(_ rr: [RRInterval]) -> TrustedSdnnResult {
+    static func trustedSdnnForExport(_ rr: [RRInterval]) -> TrustedSdnnResult {
         let ts = rr.map(\.ts)
         let values = rr.map { Double($0.rrMs) }
         let analysis = analyze(rawRR: values)
@@ -87,36 +87,36 @@ public enum HRVAnalyzer {
     }
 
     /// Minimum plausible RR interval (ms) — 300 ms ≈ 200 bpm.
-    public static let rrMinMs: Double = 300
+    static let rrMinMs: Double = 300
     /// Maximum plausible RR interval (ms) — 2000 ms ≈ 30 bpm.
-    public static let rrMaxMs: Double = 2000
+    static let rrMaxMs: Double = 2000
     /// Minimum valid intervals required for a trustworthy RMSSD/SDNN.
-    public static let minBeats: Int = 20
+    static let minBeats: Int = 20
     /// Malik-style ectopic threshold: a beat deviating more than this fraction
     /// from the local median is rejected. 0.20 == 20%.
-    public static let ectopicThreshold: Double = 0.20
+    static let ectopicThreshold: Double = 0.20
     /// Half-width (in beats) of the local-median window used for ectopic rejection.
     /// A window of 2*radius+1 beats (5 beats at radius 2) matches the common
     /// Malik moving-window implementations.
-    public static let ectopicWindowRadius: Int = 2
+    static let ectopicWindowRadius: Int = 2
 
     /// Default ceiling on the fraction of input beats the cleaning pipeline may reject before a SPOT
     /// reading is refused as too noisy (#585). Spot-only: passed by the on-demand callers, never by the
     /// nightly windowed path. 0.35 == refuse once more than 35% of beats were dropped as out-of-range or
     /// ectopic, even if `minBeats` clean intervals survive — a quiet honesty gate on a short, live capture.
-    public static let defaultSpotMaxRejectedFraction: Double = 0.35
+    static let defaultSpotMaxRejectedFraction: Double = 0.35
 
     /// Frozen per-window ceiling on L-T + Malik + range + relative-jitter affected beat fraction
     /// for nightly 5-minute windows (`affectedCount * 20 <= nInput`).
-    public static let maxNightlyWindowArtefactFraction: Double = 0.05
+    static let maxNightlyWindowArtefactFraction: Double = 0.05
 
     /// Relative local-midpoint deviation floor (`|rr[i] - mid| / mid`) for sub-20% R-R jitter
     /// detection when high-density jitter (5-10%) inflates L-T's adaptive `QD` threshold.
-    public static let nightlyWindowJitterSpikeThreshold: Double = 0.075
+    static let nightlyWindowJitterSpikeThreshold: Double = 0.075
 
     /// Local step-median multiplier (`|rr[i] - mid| / max(median(|d|), 15.0)`) that rejects
     /// sharp jitter spikes while leaving smooth high-amplitude sinus arrhythmia intact.
-    public static let nightlyWindowJitterStepMultiplier: Double = 2.2
+    static let nightlyWindowJitterStepMultiplier: Double = 2.2
 
     /// Result of an HRV computation over a window.
     public struct HRVResult: Equatable, Sendable {
@@ -162,7 +162,7 @@ public enum HRVAnalyzer {
 
     /// Task Force (1996) RMSSD over already-clean NN intervals (ms). Returns nil
     /// when fewer than 2 values (no successive differences). No filtering applied.
-    public static func rmssdRaw(_ nn: [Double]) -> Double? {
+    package static func rmssdRaw(_ nn: [Double]) -> Double? {
         guard nn.count >= 2 else { return nil }
         var sumSq = 0.0
         for i in 1..<nn.count {
@@ -174,7 +174,7 @@ public enum HRVAnalyzer {
 
     /// Sample standard deviation (ddof = 1) of NN intervals (ms). Returns nil for
     /// fewer than 2 values. Matches neurokit2 HRV_SDNN. No filtering applied.
-    public static func sdnnRaw(_ nn: [Double]) -> Double? {
+    package static func sdnnRaw(_ nn: [Double]) -> Double? {
         guard nn.count >= 2 else { return nil }
         let mean = nn.reduce(0, +) / Double(nn.count)
         var ss = 0.0
@@ -185,7 +185,7 @@ public enum HRVAnalyzer {
     // MARK: - Cleaning
 
     /// Range filter: keep only intervals in [rrMinMs, rrMaxMs], preserving order.
-    public static func rangeFilter(_ rr: [Double]) -> [Double] {
+    static func rangeFilter(_ rr: [Double]) -> [Double] {
         rr.filter { $0 >= rrMinMs && $0 <= rrMaxMs }
     }
 
@@ -195,7 +195,7 @@ public enum HRVAnalyzer {
     /// beat under test). Beats with too small a neighbourhood are kept.
     ///
     /// NOTE: this replaces neurokit2's Kubios classifier (see file header).
-    public static func rejectEctopic(_ nn: [Double]) -> [Double] {
+    static func rejectEctopic(_ nn: [Double]) -> [Double] {
         guard nn.count > ectopicWindowRadius else { return nn }
         var kept: [Double] = []
         kept.reserveCapacity(nn.count)
@@ -219,7 +219,7 @@ public enum HRVAnalyzer {
     }
 
     /// Full clean: range filter → ectopic rejection. Returns the clean NN series.
-    public static func cleanRR(_ rr: [Double]) -> [Double] {
+    static func cleanRR(_ rr: [Double]) -> [Double] {
         rejectEctopic(rangeFilter(rr))
     }
 
@@ -229,18 +229,18 @@ public enum HRVAnalyzer {
     /// over the same input. `contiguous` has the same length: `contiguous[i]` is true when `nn[i]` and
     /// `nn[i-1]` were adjacent beats in the ORIGINAL series (no beat removed between them by the range or
     /// ectopic filter) and false when a beat was dropped in between (a splice). Index 0 is always false.
-    public struct CleanSeries: Equatable, Sendable {
-        public let nn: [Double]
-        public let contiguous: [Bool]
+    package struct CleanSeries: Equatable, Sendable {
+        package let nn: [Double]
+        package let contiguous: [Bool]
         /// Indices into the unfiltered input, including distinct occurrences of equal RR values.
-        public let originalIndices: [Int]
+        let originalIndices: [Int]
     }
 
     /// Clean the RR series (range filter then Malik ectopic rejection, exactly like `cleanRR`) while
     /// tracking which original beats were dropped, so a downstream successive-difference metric can skip
     /// the difference across a removed beat. `CleanSeries.nn` equals `cleanRR` value for value. Kotlin twin
     /// of `HrvAnalyzer.cleanRRGapAware`.
-    public static func cleanRRGapAware(_ rr: [Double]) -> CleanSeries {
+    package static func cleanRRGapAware(_ rr: [Double]) -> CleanSeries {
         // Pass 1: range filter, keeping each survivor's index in the ORIGINAL series.
         var rangedIdx: [Int] = []; rangedIdx.reserveCapacity(rr.count)
         var rangedVal: [Double] = []; rangedVal.reserveCapacity(rr.count)
@@ -284,7 +284,7 @@ public enum HRVAnalyzer {
     /// source (`CleanSeries.contiguous`). A difference spanning a dropped beat is skipped, so removing an
     /// out-of-range/ectopic beat cannot splice its neighbours into a spurious delta. Identical to
     /// `rmssdRaw` when there are no gaps. nil when no valid successive difference exists. Kotlin twin.
-    public static func rmssdGapAware(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
+    package static func rmssdGapAware(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
         precondition(nn.count == contiguous.count, "nn and contiguous must be the same length")
         var sumSq = 0.0
         var count = 0
@@ -302,11 +302,11 @@ public enum HRVAnalyzer {
 
     /// Outcome of nightly 5-minute window cleaning and artefact-fraction gating. Kotlin twin:
     /// `HrvAnalyzer.NightlyWindowResult`.
-    public struct NightlyWindowResult: Equatable, Sendable {
-        public let series: CleanSeries
-        public let rmssd: Double?
-        public let affectedBeats: Int
-        public let rejectedForArtefacts: Bool
+    package struct NightlyWindowResult: Equatable, Sendable {
+        package let series: CleanSeries
+        package let rmssd: Double?
+        package let affectedBeats: Int
+        package let rejectedForArtefacts: Bool
     }
 
     /// Clean and score a single nightly 5-minute RR window using `[300, 2000]` ms bounds,
@@ -314,7 +314,7 @@ public enum HRVAnalyzer {
     /// and a deterministic relative-curvature + local-step spike check for sub-20% R-R jitter.
     /// Rejects the window (`rmssd = nil`, `rejectedForArtefacts = true`) if more than 5% of input
     /// beats are affected (`affectedBeats * 20 > n`). Kotlin twin: `HrvAnalyzer.analyzeNightlyWindow`.
-    public static func analyzeNightlyWindow(_ rr: [Double]) -> NightlyWindowResult {
+    package static func analyzeNightlyWindow(_ rr: [Double]) -> NightlyWindowResult {
         let n = rr.count
         if n == 0 {
             return NightlyWindowResult(
@@ -489,7 +489,7 @@ public enum HRVAnalyzer {
     /// pNN50 that counts a successive pair only when the two beats were adjacent in the source, skipping
     /// any pair straddling a dropped beat. Identical to the plain pNN50 when there are no gaps. nil when
     /// no valid successive pair exists. Kotlin twin of `HrvAnalyzer.pnn50GapAware`.
-    public static func pnn50GapAware(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
+    package static func pnn50GapAware(_ nn: [Double], _ contiguous: [Bool]) -> Double? {
         precondition(nn.count == contiguous.count, "nn and contiguous must be the same length")
         var nn50 = 0
         var pairs = 0
@@ -568,9 +568,17 @@ public enum HRVAnalyzer {
     /// existing beat-spread or beat-value quality gates. A banked or over-counted segment must not supply
     /// a daily SDNN merely because its values survived cleaning. nil when no segment qualifies.
     /// Pure, deterministic. Kotlin twin: `HrvAnalyzer.sdnnIndex`.
-    public static func sdnnIndex(_ rr: [RRInterval], segmentSec: Int = 300) -> Double? {
+    ///
+    /// The mean of however few segments there are. A night's SDNN needs enough of them (`MeasuredEnough.ofNight` over
+    /// `sdnnSegments`).
+    static func sdnnIndex(_ rr: [RRInterval], segmentSec: Int = 300) -> Double? {
+        MeasuredEnough.mean(sdnnSegments(rr, segmentSec: segmentSec))
+    }
+
+    /// The SDNN of each segment that qualifies.
+    static func sdnnSegments(_ rr: [RRInterval], segmentSec: Int = 300) -> [Double] {
         guard segmentSec > 0, let first = rr.map(\.ts).min(), let last = rr.map(\.ts).max(),
-              last >= first else { return nil }
+              last >= first else { return [] }
         var segStart = first
         var segmentSDNNs: [Double] = []
         while segStart <= last {
@@ -588,8 +596,7 @@ public enum HRVAnalyzer {
             }
             segStart += segmentSec
         }
-        guard !segmentSDNNs.isEmpty else { return nil }
-        return segmentSDNNs.reduce(0, +) / Double(segmentSDNNs.count)
+        return segmentSDNNs
     }
 
     /// The beats of a night that may be handed to another app as beat-to-beat data (Apple Health's heartbeat
@@ -599,7 +606,7 @@ public enum HRVAnalyzer {
     /// individually accurate values rather than a record period decomposed across one timestamp
     /// (`beatValuesAreTrustworthy`). A refused segment drops out on its own and the rest of the night is kept.
     /// Segments come back in time order, each sorted stably by `ts`. Pure.
-    public static func exportableBeatSegments(_ rr: [RRInterval], segmentSec: Int = 300) -> [[RRInterval]] {
+    static func exportableBeatSegments(_ rr: [RRInterval], segmentSec: Int = 300) -> [[RRInterval]] {
         guard segmentSec > 0, let first = rr.map(\.ts).min(), let last = rr.map(\.ts).max() else { return [] }
         let sorted = rr.sortedByTsStable()
         var out: [[RRInterval]] = []
@@ -626,12 +633,12 @@ public enum HRVAnalyzer {
     /// `ts` (wall-clock unix seconds). This is an HONEST windowed rMSSD, NOT a single "HRV" number for the
     /// night - the .hrv timeline plots a point per emitted window so an autonomic-tone report (#803) shows
     /// rMSSD MOVING across the session instead of one opaque figure.
-    public struct RollingRmssdPoint: Equatable, Sendable {
+    struct RollingRmssdPoint: Equatable, Sendable {
         /// Wall-clock unix seconds of the last R-R interval folded into this window (the window's right edge).
-        public let ts: Int
+        let ts: Int
         /// rMSSD (ms) over the cleaned R-R intervals inside the trailing window.
-        public let rmssd: Double
-        public init(ts: Int, rmssd: Double) { self.ts = ts; self.rmssd = rmssd }
+        let rmssd: Double
+        init(ts: Int, rmssd: Double) { self.ts = ts; self.rmssd = rmssd }
     }
 
     /// Pure rolling/windowed rMSSD over an R-R series (#803). For each input interval at `ts`, the window is
@@ -648,7 +655,7 @@ public enum HRVAnalyzer {
     ///     stream does not emit a point per beat). 0 (the default) emits a point at every interval.
     ///   - minBeatsPerWindow: minimum clean intervals a window needs to emit a point. Defaults to a small
     ///     floor (8) because a short window legitimately holds far fewer beats than the nightly `minBeats`.
-    public static func rollingRmssd(rr: [RRInterval],
+    static func rollingRmssd(rr: [RRInterval],
                                     windowSec: Int,
                                     stepSec: Int = 0,
                                     minBeatsPerWindow: Int = 8) -> [RollingRmssdPoint] {
@@ -692,7 +699,7 @@ public enum HRVAnalyzer {
     /// same-second de-dup would leave. Reading the two together is what tells you WHICH over-count you
     /// have — a rule that until now lived only in a comment, so anyone triaging an "HRV reads ~2× high"
     /// report had to know it. Encoding it means the log states the conclusion instead of the evidence.
-    public enum RrCoverageVerdict: String, Equatable, Sendable {
+    package enum RrCoverageVerdict: String, Equatable, Sendable {
         /// At or near 1.0 — the beat-time fits the wall clock. Nothing to explain.
         case plausible
         /// Materially BELOW 1.0: beat-time is missing from the window. Not a clean night, and not an
@@ -732,7 +739,7 @@ public enum HRVAnalyzer {
     /// a post-fix capture to answer; that capture arrived and answered it yes. Note it answered THIS
     /// question only. The sibling deferral on `beatValuesAreTrustworthy`, about beat-to-beat accuracy, is
     /// still open and still waiting on a capture of its own.
-    public static func beatSpreadIsTrustworthy(_ verdict: RrCoverageVerdict) -> Bool {
+    package static func beatSpreadIsTrustworthy(_ verdict: RrCoverageVerdict) -> Bool {
         switch verdict {
         case .sameSecondOverCount, .crossSecondOverCount:
             return false
@@ -777,7 +784,7 @@ public enum HRVAnalyzer {
     /// `underCovered` and `unmeasurable` stay trusted for the same reason they do above: neither duplicates
     /// a beat, and `unmeasurable` is what an honest live spot reading looks like. Pure. Byte-parity twin of
     /// Kotlin `successiveDiffIsTrustworthy`.
-    public static func successiveDiffIsTrustworthy(_ verdict: RrCoverageVerdict) -> Bool {
+    static func successiveDiffIsTrustworthy(_ verdict: RrCoverageVerdict) -> Bool {
         switch verdict {
         case .sameSecondOverCount, .crossSecondOverCount:
             return false
@@ -790,7 +797,7 @@ public enum HRVAnalyzer {
     /// timestamps for `rrCoverage`, but the capture knows how long it ran). Only over-count rejects;
     /// sparse windows stay with the `minBeats` gate. Pure. Byte-parity twin of Kotlin
     /// `spotCaptureOverCounted`.
-    public static func spotCaptureOverCounted(beatTimeMs: Double, captureMs: Double) -> Bool {
+    static func spotCaptureOverCounted(beatTimeMs: Double, captureMs: Double) -> Bool {
         captureMs > 0 && beatTimeMs > captureMs * coveragePlausibleCeiling
     }
 
@@ -803,7 +810,7 @@ public enum HRVAnalyzer {
     /// fraction is ~1.0 (WHOOP R-R, live spot readings, the synthetic fixtures). A BANKED stream stamps
     /// a whole record of intervals on one coarse timestamp, so nearly every gap is 0 s against a ~1 s
     /// value and the fraction collapses toward 0.
-    public static func beatAccurateFraction(tsSec: [Int], rrMs: [Double]) -> Double {
+    package static func beatAccurateFraction(tsSec: [Int], rrMs: [Double]) -> Double {
         guard tsSec.count == rrMs.count, tsSec.count >= 2 else { return 1.0 }
         var accurate = 0
         for i in 1..<tsSec.count {
@@ -821,7 +828,7 @@ public enum HRVAnalyzer {
     /// and calls `beatAccurateFraction` / `beatValuesAreTrustworthy` directly rather than keeping its own
     /// copy. One boundary, drawn once, in one place, for both — which is what makes a threshold change
     /// here move respiration and SDNN together instead of letting them drift apart.
-    public static let beatAccuracyToleranceS: Double = 0.5
+    static let beatAccuracyToleranceS: Double = 0.5
 
     /// Fraction of beats that must be time-accurate before BEAT-VALUE statistics are trusted.
     ///
@@ -829,7 +836,7 @@ public enum HRVAnalyzer {
     /// stream measures ~100%; every banked Oura overnight measured to date sits at **2.6-6.6%**
     /// (five nights, 2026-07-29 → 08-06). Anything in the middle is a stream we have never seen and
     /// should not be guessing about, which is what a mid-range boundary expresses.
-    public static let beatAccuracyMinFraction: Double = 0.5
+    package static let beatAccuracyMinFraction: Double = 0.5
 
     /// Whether a window's BEAT-VALUE statistics — SDNN above all — can be trusted, given how
     /// time-accurate its beats are. Pure. Byte-parity twin of Kotlin `beatValuesAreTrustworthy`.
@@ -854,7 +861,7 @@ public enum HRVAnalyzer {
     /// would sweep in the very night described above: coverage 1.03, verdict plausible, and untrustworthy
     /// only in its decomposition. Refusing those needs its own capture, and inventing one from a WHOOP 4.0
     /// over-count would be exactly the assumption the paragraph above refused to bake in.
-    public static func beatValuesAreTrustworthy(beatAccurateFraction: Double) -> Bool {
+    package static func beatValuesAreTrustworthy(beatAccurateFraction: Double) -> Bool {
         // Negated `<` so a NaN input lands on `true` — NaN means "not measured", and an unmeasured
         // window must not be silently refused. Matches the NaN convention in `classifyCoverage`.
         !(beatAccurateFraction < beatAccuracyMinFraction)
@@ -875,19 +882,19 @@ public enum HRVAnalyzer {
     /// (a night at exactly 0.90 is still above it) and identical on both platforms, since both fold the
     /// same double arithmetic. Symmetry with the ceiling is the property worth keeping; the last bit is
     /// not.
-    public static let coveragePlausibleFloor: Double = 1.0 - (coveragePlausibleCeiling - 1.0)
+    static let coveragePlausibleFloor: Double = 1.0 - (coveragePlausibleCeiling - 1.0)
 
     /// Tolerance above 1.0 treated as "fits". R-R timestamps are whole seconds while beats are not, so a
     /// clean night can round fractionally over. This is a ROUNDING allowance, deliberately not a tuned
     /// threshold — where the real boundary sits needs coverage figures from several wearers, which is the
     /// point of logging the verdict in the first place.
-    public static let coveragePlausibleCeiling: Double = 1.10
+    static let coveragePlausibleCeiling: Double = 1.10
 
     /// Classify a night from its coverage pair. Pure. Byte-parity twin of Kotlin `classifyCoverage`.
     /// Both platforms use the NEGATED `>` form rather than `<=` so a non-finite input lands identically:
     /// every IEEE-754 comparison with NaN is false, so `<=` and `>` are not each other's inverse there and
     /// the twins would otherwise disagree. NaN falls to `.unmeasurable` on both.
-    public static func classifyCoverage(coverage: Double, collapsed: Double) -> RrCoverageVerdict {
+    package static func classifyCoverage(coverage: Double, collapsed: Double) -> RrCoverageVerdict {
         guard coverage > 0 else { return .unmeasurable }
         // #977: the floor is tested BEFORE the ceiling so the negated-`>` NaN convention above still
         // holds — a non-finite coverage has already left via `unmeasurable` and cannot reach here.
@@ -901,17 +908,30 @@ public enum HRVAnalyzer {
     /// directly flags DOUBLE-COUNTED / overlapping R-R (e.g. a live + historical merge storing the same
     /// beat under two timestamps, which inflates HRV and drags resting HR down, #257). Returns 0 for
     /// < 2 beats or a zero span. Byte-parity twin of Kotlin `HrvAnalyzer.rrCoverage`.
-    public static func rrCoverage(tsSec: [Int], rrMs: [Double]) -> Double {
+    package static func rrCoverage(tsSec: [Int], rrMs: [Double]) -> Double {
         guard tsSec.count >= 2, !rrMs.isEmpty, let lo = tsSec.min(), let hi = tsSec.max() else { return 0 }
         let spanMs = Double(hi - lo) * 1000
         guard spanMs > 0 else { return 0 }
         return rrMs.reduce(0, +) / spanMs
     }
 
+    /// The same over the time in which beats came: a stretch of a minute or more without one is left out. Over the whole night an
+    /// hour without beats makes room for beats that were counted twice. `tsSec` ascending.
+    static func rrCoverageWhereRead(tsSec: [Int], rrMs: [Double]) -> Double {
+        guard tsSec.count >= 2, tsSec.count == rrMs.count else { return 0 }
+        // Each stretch begins with a beat whose interval lies before its time.
+        var time = rrMs[0]
+        for i in 1..<tsSec.count {
+            let step = tsSec[i] - tsSec[i - 1]
+            time += step < 60 ? Double(step) * 1000 : rrMs[i]
+        }
+        return time > 0 ? rrMs.reduce(0, +) / time : 0
+    }
+
     /// How many R-R rows are EXACT duplicates of another — same (ts, rrMs). Extra copies of one beat;
     /// `total − distinct(ts, rrMs)`. Points at the double-insert mechanism when `rrCoverage` > 1.
     /// Byte-parity twin of Kotlin `HrvAnalyzer.duplicateBeatCount`.
-    public static func duplicateBeatCount(tsSec: [Int], rrMs: [Double]) -> Int {
+    package static func duplicateBeatCount(tsSec: [Int], rrMs: [Double]) -> Int {
         struct Key: Hashable { let ts: Int; let rr: Double }
         let n = min(tsSec.count, rrMs.count)
         var seen = Set<Key>()
@@ -949,7 +969,7 @@ public enum HRVAnalyzer {
     /// night's over-count is cross-second (does coverage fall to ~1.0, does beat-accuracy clear #1127's
     /// gate?), NOT as a shippable de-dup. The real fix is density/timeline-based and must be validated
     /// against ground truth (@artemc's H10) before it becomes the read path. (#1118/#1331)
-    public static func collapseOverCount(tsSec: [Int], rrMs: [Double], rrTolMs: Double = 40, windowSec: Int = 0)
+    package static func collapseOverCount(tsSec: [Int], rrMs: [Double], rrTolMs: Double = 40, windowSec: Int = 0)
         -> (tsSec: [Int], rrMs: [Double]) {
         let n = min(tsSec.count, rrMs.count)
         guard n >= 2 else { return (tsSec, rrMs) }
@@ -970,7 +990,7 @@ public enum HRVAnalyzer {
         return (keptTs, keptRr)
     }
 
-    public static func collapsedCoverage(tsSec: [Int], rrMs: [Double], rrTolMs: Double = 30) -> Double {
+    package static func collapsedCoverage(tsSec: [Int], rrMs: [Double], rrTolMs: Double = 30) -> Double {
         let n = min(tsSec.count, rrMs.count)
         guard n >= 2 else { return 0 }
         let order = (0..<n).sorted { a, b in
@@ -1027,7 +1047,7 @@ public enum HRVAnalyzer {
     ///
     /// Percentages are integer half-up on both platforms — no float formatting, so the two logs cannot
     /// disagree on a tie (the #1473 lesson). Byte-parity twin of Kotlin `HrvAnalyzer.deliveryHistogram`.
-    public static func deliveryHistogram(tsSec: [Int], rrMs: [Double], ords: [Int?]) -> String {
+    package static func deliveryHistogram(tsSec: [Int], rrMs: [Double], ords: [Int?]) -> String {
         let n = min(tsSec.count, rrMs.count)
         guard n > 0 else { return "" }
         // ONE dictionary keyed by the second, not four. An earlier revision kept `secsSeen`,
@@ -1123,7 +1143,7 @@ public enum HRVAnalyzer {
     /// mismatch, a broad spread is normal variability. This reports the distribution and takes no view.
     ///
     /// Parts-per-thousand in integer arithmetic so Swift and Kotlin cannot round a tie differently.
-    public static func duplicatePairRatios(tsSec: [Int], rrMs: [Double], ords: [Int?]) -> String {
+    package static func duplicatePairRatios(tsSec: [Int], rrMs: [Double], ords: [Int?]) -> String {
         let n = min(tsSec.count, rrMs.count, ords.count)
         guard n > 0 else { return "" }
         // A tally per second rather than an array per second, matching `SecondTally` above: this runs over
@@ -1203,7 +1223,7 @@ public enum HRVAnalyzer {
     ///   - srcCodes: per-beat `srcChannel` code or nil, index-aligned with the other two.
     ///   - halfWindowSec: seconds of context to show either side of the densest second.
     ///   - maxRowsPerSecond: cap on beats listed per second (a runaway second is truncated with `+K`).
-    public static func densestSecondWindowSample(
+    package static func densestSecondWindowSample(
         tsSec: [Int],
         rrMs: [Double],
         srcCodes: [Int?],
@@ -1264,7 +1284,7 @@ public enum HRVAnalyzer {
     // MARK: - Helpers
 
     /// Median of a non-empty array. (Caller guarantees non-empty.)
-    public static func median(_ values: [Double]) -> Double {
+    static func median(_ values: [Double]) -> Double {
         let s = values.sorted()
         let n = s.count
         if n == 0 { return 0 }

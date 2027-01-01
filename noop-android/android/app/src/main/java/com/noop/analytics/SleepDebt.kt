@@ -23,7 +23,7 @@ import kotlin.math.floor
  *     history — only the recent fortnight is in scope.
  *   - Nights with no usable sleep total are SKIPPED (no zero-fill), so a gap in wear
  *     never reads as a full night of debt.
- *   - The need value is supplied by the caller ([RestScorer.defaultSleepNeedHours] =
+ *   - The need value is supplied by the caller ([RestTraitLookup.COLD_START_NEED_HOURS] =
  *     8.0 by default; the caller passes any per-user override). Computation here stays
  *     a pure function of (series, need, window).
  */
@@ -101,7 +101,7 @@ object SleepDebt {
      */
     fun debtSeries(
         series: List<Pair<String, Double?>>,
-        needHours: Double = RestScorer.defaultSleepNeedHours,
+        needHours: Double = RestTraitLookup.COLD_START_NEED_HOURS,
         importedDebtMin: Map<String, Double> = emptyMap(),
         window: Int = DEFAULT_WINDOW_NIGHTS,
     ): List<Pair<String, Double>> {
@@ -130,7 +130,7 @@ object SleepDebt {
      *   (oldest → newest), exactly the order `days` carries. A null or non-positive
      *   `totalSleepMin` marks a night with no usable data and is SKIPPED (never zero-filled).
      * @param needHours personal sleep need (hours) each night is measured against. Defaults
-     *   to [RestScorer.defaultSleepNeedHours] (8 h); the caller passes any per-user override.
+     *   to [RestTraitLookup.COLD_START_NEED_HOURS] (8 h); the caller passes any per-user override.
      * @param window how many of the most-recent COUNTED nights to include. Defaults to
      *   [DEFAULT_WINDOW_NIGHTS] (14). Clamped to ≥ 1.
      *
@@ -139,7 +139,7 @@ object SleepDebt {
      */
     fun ledger(
         series: List<Pair<String, Double?>>,
-        needHours: Double = RestScorer.defaultSleepNeedHours,
+        needHours: Double = RestTraitLookup.COLD_START_NEED_HOURS,
         window: Int = DEFAULT_WINDOW_NIGHTS,
     ): SleepDebtLedger {
         val needMin = needHours.coerceAtLeast(0.0) * 60.0

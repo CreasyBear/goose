@@ -6,7 +6,7 @@ import com.noop.data.WhoopDatabase
 /**
  * The input lanes Android used to write to Room first and mirror into the core (parity plan 1.3). Fork (DX23876),
  * Android without Room (`docs/fork/android/CORE-ONLY-PLAN.md`): Android's data access now writes the core's own
- * tables ([CoreDb]), so there is nothing to mirror and the lanes are always the core's. The calls stay so their
+ * tables ([StorePort]), so there is nothing to mirror and the lanes are always the core's. The calls stay so their
  * callers keep their shape; each does nothing.
  */
 @Suppress("UNUSED_PARAMETER")

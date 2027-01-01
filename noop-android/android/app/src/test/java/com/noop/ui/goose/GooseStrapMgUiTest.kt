@@ -1,12 +1,32 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.GooseLogic
-import com.noop.ui.strain.matches
+import android.app.Application
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import com.noop.ble.BackfillTrigger
+import com.noop.ble.CapturePriorityReconnect
+import com.noop.ble.CaptureScreen
 import com.noop.ble.ledger.ClockOffsetReason
 import com.noop.ble.ledger.LinkLedgerRecord
 import com.noop.ble.ledger.RrUnitVerdict
+import com.noop.core.StrapNativeSession
 import com.noop.data.mg.ReconSummary
+import com.noop.domain.GooseLogic
 import com.noop.mgcore.CapturePhase
 import com.noop.mgcore.ConfigRead
 import com.noop.mgcore.EcgBuffer
@@ -14,26 +34,26 @@ import com.noop.mgcore.EcgHonestyContract
 import com.noop.mgcore.EcgSignalAnalysis
 import com.noop.mgcore.ImuSafety
 import com.noop.mgcore.MgCapabilityLadder
+import com.noop.protocol.DeviceFamily
+import com.noop.ui.designsystem.GooseLiveWaveform
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.LIVE_WAVEFORM_TAG
+import com.noop.ui.designsystem.liveWaveformPlotSpec
+import com.noop.ui.device.EcgCaptureLifetime
 import com.noop.ui.device.LadderStageState
-import com.noop.ui.device.MoreStrapStatusSlice
 import com.noop.ui.device.ReconSnapshotState
-import com.noop.ui.device.StrapConnectionUiSlice
-import com.noop.ui.device.StrapHubLinkSlice
+import com.noop.ui.device.StrapLinkFacts
 import com.noop.ui.device.TimeBaseTone
 import com.noop.ui.device.clampImuRateFraction
 import com.noop.ui.device.classifyReconSummary
-import com.noop.ui.device.computeTimelineWindowSpanPx
 import com.noop.ui.device.ecgCaptureProgressFraction
-import com.noop.ui.device.ecgInstantaneousBpm
+import com.noop.ui.device.ecgNoTraceLine
 import com.noop.ui.device.ecgRemainingSeconds
 import com.noop.ui.device.ecgViewportWindow
-import com.noop.ui.device.ecgVisiblePeakFractions
-import com.noop.ui.device.ecgWindowStartFromFraction
 import com.noop.ui.device.evaluateTimeBaseTones
 import com.noop.ui.device.extractSnapshotShaPrefix
 import com.noop.ui.device.formatImuAutoStopLabel
 import com.noop.ui.device.formatImuElapsed
-import com.noop.ui.device.formatMoreStrapSubtitle
 import com.noop.ui.device.formatReconCapturedAt
 import com.noop.ui.device.formatRrCellSubLabel
 import com.noop.ui.device.groupReconRows
@@ -46,8 +66,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
-import java.io.File
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.ZoneId
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -56,7 +80,15 @@ import kotlin.math.roundToInt
  * Unit tests for Stream 4 (Strap Hub telemetry grid & MG Stages 0–2 UI helpers and #92 invariants).
  * Tests call production helpers directly with zero duplicated logic.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GooseStrapMgUiTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
+
+    @get:Rule val compose = createComposeRule()
 
     private val nov26 = 1_795_680_000_000L
 
@@ -327,9 +359,6 @@ class GooseStrapMgUiTest {
     fun stage0TimestampAndLadderStatesFormatCleanly() {
         assertEquals("—", formatReconCapturedAt(null, ZoneId.of("UTC")))
         assertEquals("—", formatReconCapturedAt(0L, ZoneId.of("UTC")))
-        // 2025-10-09T08:53:20Z
-        assertEquals("Oct 9 · 08:53", formatReconCapturedAt(1_760_000_000_000L, ZoneId.of("UTC"), GooseDateFormats(is24Hour = true, locale = java.util.Locale.US)))
-        assertEquals("9 Oct · 08:53", formatReconCapturedAt(1_760_000_000_000L, ZoneId.of("UTC"), GooseDateFormats(is24Hour = true, locale = java.util.Locale.UK)))
 
         assertEquals(LadderStageState.IDLE, resolveLadderStageState(0, ReconSnapshotState.NONE, false, false, false, false))
         assertEquals(LadderStageState.PARTIAL, resolveLadderStageState(0, ReconSnapshotState.PARTIAL, false, false, false, false))
@@ -347,6 +376,11 @@ class GooseStrapMgUiTest {
     @Test
     fun ecgCaptureProgressAndRemainingSecondsAreGuarded() {
         assertNull(ecgCaptureProgressFraction(CapturePhase.Idle, 0))
+        // Only a strap that is away is called away (EMPTY-1).
+        assertEquals("The strap is not connected.", ecgNoTraceLine(isLive = false, connected = false, canRecord = false))
+        for ((isLive, canRecord) in listOf(true to true, false to true, false to false)) {
+            assertFalse(ecgNoTraceLine(isLive, connected = true, canRecord).contains("connected"))
+        }
         assertNull(ecgCaptureProgressFraction(CapturePhase.Persisting, 45))
         assertNull(ecgCaptureProgressFraction(CapturePhase.Completed, 45))
         assertNull(ecgCaptureProgressFraction(CapturePhase.Recording, 10, durationSeconds = 0))
@@ -361,15 +395,6 @@ class GooseStrapMgUiTest {
 
     @Test
     fun ecgViewerBpmViewportAndPeakFractionMathGuardAllEdgeCases() {
-        assertNull(ecgInstantaneousBpm(null))
-        assertNull(ecgInstantaneousBpm(0.0))
-        assertNull(ecgInstantaneousBpm(-800.0))
-        assertNull(ecgInstantaneousBpm(Double.NaN))
-        assertNull(ecgInstantaneousBpm(Double.POSITIVE_INFINITY))
-        assertEquals(60, ecgInstantaneousBpm(1000.0))
-        assertEquals(75, ecgInstantaneousBpm(800.0))
-        assertEquals(120, ecgInstantaneousBpm(500.0))
-
         val emptyVp = ecgViewportWindow(sampleCount = 0, hz = 100, windowSeconds = 4, requestedStart = 10, requestedSelected = 5)
         assertEquals(0, emptyVp.windowSize)
         assertEquals(0, emptyVp.maxWindowStart)
@@ -388,37 +413,7 @@ class GooseStrapMgUiTest {
         assertEquals(500, fullVp.clampedStart)
         assertEquals(650, fullVp.clampedSelected)
 
-        assertEquals(0, ecgWindowStartFromFraction(Float.NaN, 3000, 400))
-        assertEquals(0, ecgWindowStartFromFraction(-0.5f, 3000, 400))
-        assertEquals(1300, ecgWindowStartFromFraction(0.5f, 3000, 400))
-        assertEquals(2600, ecgWindowStartFromFraction(1.5f, 3000, 400))
-        assertEquals(0, ecgWindowStartFromFraction(0.5f, 200, 400))
-
-        // Timeline viewport highlight span in both LTR and RTL (M-RTL)
-        val (ltrStart0, ltrEnd0) = computeTimelineWindowSpanPx(0f, 0.2f, 300f, isRtl = false)
-        assertEquals(0f, ltrStart0, 1e-4f)
-        assertEquals(60f, ltrEnd0, 1e-4f)
-
-        val (rtlStart0, rtlEnd0) = computeTimelineWindowSpanPx(0f, 0.2f, 300f, isRtl = true)
-        assertEquals(240f, rtlStart0, 1e-4f)
-        assertEquals(300f, rtlEnd0, 1e-4f)
-
-        val (ltrStartEnd, ltrEndEnd) = computeTimelineWindowSpanPx(0.8f, 1.0f, 300f, isRtl = false)
-        assertEquals(240f, ltrStartEnd, 1e-4f)
-        assertEquals(300f, ltrEndEnd, 1e-4f)
-
-        val (rtlStartEnd, rtlEndEnd) = computeTimelineWindowSpanPx(0.8f, 1.0f, 300f, isRtl = true)
-        assertEquals(0f, rtlStartEnd, 1e-4f)
-        assertEquals(60f, rtlEndEnd, 1e-4f)
-
-        // Swapped / out-of-range / zero-width guards keep startX <= endX inside 0f..width
-        val (clampedLo, clampedHi) = computeTimelineWindowSpanPx(1.2f, -0.3f, 200f, isRtl = true)
-        assertEquals(0f, clampedLo, 1e-4f)
-        assertEquals(200f, clampedHi, 1e-4f)
-        assertEquals(0f to 0f, computeTimelineWindowSpanPx(0.1f, 0.5f, 0f, isRtl = true))
-        assertEquals(0f to 0f, computeTimelineWindowSpanPx(Float.NaN, 0.5f, -10f, isRtl = false))
-
-        // Synthetic 100 Hz ECG strip through production EcgSignalAnalysis -> ecgVisiblePeakFractions
+        // Synthetic 100 Hz ECG strip through production EcgSignalAnalysis
         val hz = 100
         val total = 1000 // 10 s
         val synth = List<Int?>(total) { i ->
@@ -431,12 +426,6 @@ class GooseStrapMgUiTest {
         }
         val analysis = EcgSignalAnalysis.analyze(EcgBuffer(hz, EcgHonestyContract.R17_RATE, synth))
         assertTrue("Synthetic strip should detect R-peaks", analysis.peaks.size >= 7)
-
-        val visibleFracs = ecgVisiblePeakFractions(analysis.peaks, windowStartSample = 200, windowSizeSamples = 400, hz = hz)
-        assertTrue("4s window [2s..6s] should contain R-peaks", visibleFracs.size >= 3)
-        assertTrue(visibleFracs.all { it in 0f..1f })
-        assertTrue(ecgVisiblePeakFractions(analysis.peaks, 0, 1, hz).isEmpty())
-        assertTrue(ecgVisiblePeakFractions(analysis.peaks, 0, 400, 0).isEmpty())
     }
 
     // =========================================================================
@@ -462,195 +451,124 @@ class GooseStrapMgUiTest {
     }
 
     // =========================================================================
-    // 5. Item #92 & structural drawWithCache memoization verification (L1)
+    // 5. Item #92 active capture priority, stop lifecycle & live waveform behavior (L1)
     // =========================================================================
-
-    private fun stripComments(source: String): String {
-        val out = StringBuilder(source.length)
-        var i = 0
-        val n = source.length
-        while (i < n) {
-            val c = source[i]
-            val next = if (i + 1 < n) source[i + 1] else '\u0000'
-            when {
-                c == '/' && next == '/' -> {
-                    i += 2
-                    while (i < n && source[i] != '\n') i++
-                }
-                c == '/' && next == '*' -> {
-                    i += 2
-                    var depth = 1
-                    while (i < n && depth > 0) {
-                        if (source[i] == '\n') out.append('\n')
-                        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
-                            depth++; i += 2
-                        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
-                            depth--; i += 2
-                        } else {
-                            i++
-                        }
-                    }
-                }
-                else -> {
-                    out.append(c)
-                    i++
-                }
-            }
-        }
-        return out.toString()
-    }
-
-    /**
-     * Verifies every `.drawWithCache` call in [source] is directly wrapped in `remember(...) { ... }`
-     * and that none of [forbiddenKeys] appear in that `remember(...)` key list.
-     */
-    private fun findDrawWithCacheMemoizationViolations(
-        fileName: String,
-        source: String,
-        forbiddenKeys: Set<String>,
-    ): List<String> {
-        val code = stripComments(source)
-        val violations = mutableListOf<String>()
-
-        // Index all `remember(<keys>) { <body...> }` spans in the file.
-        data class RememberSpan(val keys: String, val bodyStart: Int, val bodyEnd: Int)
-        val rememberSpans = mutableListOf<RememberSpan>()
-        val rememberRegex = Regex("""\bremember\s*\(""")
-        for (m in rememberRegex.findAll(code)) {
-            val parenStart = m.range.last
-            var pDepth = 0
-            var idx = parenStart
-            while (idx < code.length) {
-                when (code[idx]) {
-                    '(' -> pDepth++
-                    ')' -> {
-                        pDepth--
-                        if (pDepth == 0) break
-                    }
-                }
-                idx++
-            }
-            if (idx >= code.length || pDepth != 0) continue
-            val keys = code.substring(parenStart + 1, idx)
-            var braceStart = idx + 1
-            while (braceStart < code.length && code[braceStart].isWhitespace()) braceStart++
-            if (braceStart >= code.length || code[braceStart] != '{') continue
-            var bDepth = 0
-            var bIdx = braceStart
-            while (bIdx < code.length) {
-                when (code[bIdx]) {
-                    '{' -> bDepth++
-                    '}' -> {
-                        bDepth--
-                        if (bDepth == 0) break
-                    }
-                }
-                bIdx++
-            }
-            if (bIdx < code.length && bDepth == 0) {
-                rememberSpans += RememberSpan(keys = keys, bodyStart = braceStart, bodyEnd = bIdx)
-            }
-        }
-
-        val drawWithCacheRegex = Regex("""\.drawWithCache\s*\{""")
-        val matches = drawWithCacheRegex.findAll(code).toList()
-        if (matches.isEmpty()) {
-            violations += "$fileName: expected at least one .drawWithCache block"
-            return violations
-        }
-        val identRegex = Regex("""\b[A-Za-z_][A-Za-z0-9_]*\b""")
-        for (m in matches) {
-            val pos = m.range.first
-            val enclosing = rememberSpans
-                .filter { pos in it.bodyStart..it.bodyEnd }
-                .minByOrNull { it.bodyEnd - it.bodyStart }
-            if (enclosing == null) {
-                violations += "$fileName: .drawWithCache at offset $pos is NOT wrapped in remember(...) { ... }"
-            } else {
-                val keyIdents = identRegex.findAll(enclosing.keys).map { it.value }.toSet()
-                val bad = keyIdents.intersect(forbiddenKeys)
-                if (bad.isNotEmpty()) {
-                    violations += "$fileName: remember(${enclosing.keys.trim()}) wrapping .drawWithCache captures dynamic key(s) $bad"
-                }
-            }
-        }
-        return violations
-    }
 
     @Test
     fun l1_item92CapturePriorityAndDrawWithCacheMemoizationContractsHold() {
-        val candidateDirs = listOf(
-            File("src/main/java/com/noop/ui/goose"),
-            File("app/src/main/java/com/noop/ui/goose"),
-            File("android/app/src/main/java/com/noop/ui/goose"),
-            File("noop-android/android/app/src/main/java/com/noop/ui/goose"),
+        val arbiter = CapturePriorityReconnect()
+        val oldGatt = Any()
+        assertFalse(arbiter.reserved.value)
+        assertFalse(arbiter.backgroundRecovery.value)
+
+        // Background recovery reserves reconnect slot, then owner-initiated ECG capture preempts it cleanly.
+        StrapNativeSession.followActive("strap-mg")
+        val recoveryPurpose = CapturePriorityReconnect.Purpose.Recovery(
+            trigger = BackfillTrigger.CONNECT,
+            owner = "bg-sync",
+            selection = StrapNativeSession.activeSelection,
+            generation = 7,
+            family = DeviceFamily.WHOOP5,
+            requireMg = true,
+            peek = false,
+            continues = 0,
         )
-        val gooseDir = candidateDirs.firstOrNull { it.isDirectory }
-        assertNotNull("Unable to locate com/noop/ui/goose directory", gooseDir)
+        assertTrue(arbiter.reserveRecovery(recoveryPurpose, "AA:BB:CC:DD:EE:FF", oldGatt))
+        assertTrue(arbiter.reserved.value)
+        assertTrue(arbiter.backgroundRecovery.value)
 
-        val uiDir = gooseDir!!.parentFile
-        val deviceDir = File(uiDir, "device")
+        assertTrue("Active ECG capture must preempt background recovery reservation", arbiter.transferToCapture(CaptureScreen.ECG, generation = 7))
+        assertTrue(arbiter.reserved.value)
+        assertFalse("Preempted reservation is no longer background recovery", arbiter.backgroundRecovery.value)
 
-        val ecgSrc = File(deviceDir, "EcgCaptureSheet.kt").readText(Charsets.UTF_8)
-        assertTrue(ecgSrc.contains("ble.capturePriority.reserved.collectAsStateWithLifecycle()"))
-        assertTrue(ecgSrc.contains("ble.cancelCaptureReplacement(CaptureScreen.ECG)"))
-        assertTrue(ecgSrc.contains("controller.recoverOnOpen()"))
-        assertTrue(ecgSrc.contains("ble.reconnectForCapture(CaptureScreen.ECG)"))
-        assertTrue(ecgSrc.contains("reconnectAction == CaptureReconnect.AVAILABLE"))
+        val streamSamples = listOf(-120f, 40f, 680f, -210f, 15f, 720f)
+        val cachedHistoricalSeries = listOf(72f, 74f, 73f, 75f)
+        val cachedSnapshotCopy = cachedHistoricalSeries.toList()
 
-        val imuSrc = File(deviceDir, "ImuSessionScreen.kt").readText(Charsets.UTF_8)
-        assertTrue(imuSrc.contains("ble.capturePriority.reserved.collectAsStateWithLifecycle()"))
-        assertTrue(imuSrc.contains("ble.cancelCaptureReplacement(CaptureScreen.IMU)"))
-        assertTrue(imuSrc.contains("ble.reconnectForCapture(CaptureScreen.IMU)"))
-        assertTrue(imuSrc.contains("reconnectAction == CaptureReconnect.AVAILABLE"))
+        var mgCapable by mutableStateOf(true)
+        var captureActive by mutableStateOf(false)
+        var stopInvocations = 0
+        val lifetime = EcgCaptureLifetime(stop = {
+            stopInvocations++
+            captureActive = false
+            arbiter.dismiss(CaptureScreen.ECG)
+        })
 
-        val viewerSrc = File(deviceDir, "EcgViewerScreen.kt").readText(Charsets.UTF_8)
-        assertFalse("Blind Material3 Slider replaced by scrubbable R-R chart", viewerSrc.contains("Slider("))
-        assertTrue(viewerSrc.contains("GooseScrubbableChart("))
-        assertTrue(viewerSrc.contains("GooseLiveWaveform("))
+        lifetime.start {
+            if (mgCapable) captureActive = true
+        }
+        lifetime.observed(CapturePhase.Recording)
 
-        val ladderSrc = File(deviceDir, "MgCapabilityLadder.kt").readText(Charsets.UTF_8)
-        assertTrue(ladderSrc.contains("encryptedBond && variant.isMG"))
-        assertFalse("MgCapabilityLadder must not collect raw 1 Hz vm.live directly", ladderSrc.contains("vm.live.collectAsState()"))
-        assertTrue(ladderSrc.contains("ble.mgRecon.start()"))
-
-        // Production drawWithCache memoization lives in designsystem/Telemetry.kt (feature files have zero raw drawWithCache)
-        assertFalse("EcgViewerScreen delegates drawing to designsystem", viewerSrc.contains(".drawWithCache"))
-        assertFalse("ImuSessionScreen delegates drawing to designsystem", imuSrc.contains(".drawWithCache"))
-        val telemetrySrc = File(uiDir, "designsystem/Telemetry.kt").readText(Charsets.UTF_8)
-        val telemetryViolations = findDrawWithCacheMemoizationViolations(
-            fileName = "Telemetry.kt",
-            source = telemetrySrc,
-            forbiddenKeys = setOf("cursor", "selected", "windowStart", "sliderState", "rates", "state", "elapsed"),
-        )
-        assertTrue("Telemetry.kt drawWithCache violations: $telemetryViolations", telemetryViolations.isEmpty())
-
-        // Negative fixtures prove the validator fails if remember(...) is removed or dynamic keys leak in
-        val bareDrawWithCache = """
-            @Composable fun Bad() {
-                Spacer(Modifier.fillMaxSize().drawWithCache { onDrawBehind {} })
-            }
-        """.trimIndent()
-        assertFalse(
-            "Bare drawWithCache without remember(...) must fail",
-            findDrawWithCacheMemoizationViolations("Bad.kt", bareDrawWithCache, setOf("cursor")).isEmpty(),
-        )
-
-        val cursorKeyLeak = """
-            @Composable fun Bad(samples: List<Int?>, cursor: Int?) {
-                val m = remember(samples, cursor) {
-                    Modifier.fillMaxSize().drawWithCache { onDrawBehind {} }
+        compose.setContent {
+            GooseTheme {
+                Column {
+                    if (mgCapable && captureActive) {
+                        Text("Recording Clasp ECG · 30 s", modifier = Modifier.testTag("active_capture_banner"))
+                        GooseLiveWaveform(
+                            samples = { streamSamples },
+                            color = GooseTheme.tokens.signalRecoveryHigh,
+                            spoken = "Live Lead I ECG trace",
+                            capacity = 8,
+                        )
+                        Text(
+                            "Stop capture",
+                            modifier = Modifier
+                                .testTag("stop_capture_btn")
+                                .clickable { lifetime.requestStop() },
+                        )
+                    }
+                    Text("Archived strip · Nov 26 · 74 bpm", modifier = Modifier.testTag("archived_history_row"))
                 }
             }
-        """.trimIndent()
-        assertFalse(
-            "drawWithCache remember(...) capturing cursor must fail",
-            findDrawWithCacheMemoizationViolations("Bad.kt", cursorKeyLeak, setOf("cursor")).isEmpty(),
+        }
+        compose.waitForIdle()
+
+        // Positive: active capture renders above history, plots the exact rolling right-aligned signal, and stops cleanly without mutating cached history.
+        val bannerTop = compose.onNodeWithTag("active_capture_banner").fetchSemanticsNode().boundsInRoot.top
+        val historyTop = compose.onNodeWithTag("archived_history_row").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Active capture must appear above archived history", bannerTop < historyTop)
+        compose.onNodeWithTag(LIVE_WAVEFORM_TAG).assertIsDisplayed()
+
+        val spec = liveWaveformPlotSpec(
+            samples = streamSamples,
+            capacity = 8,
+            range = null,
+            color = androidx.compose.ui.graphics.Color.Green,
+            height = 96.dp,
+            spoken = "Live Lead I ECG trace",
         )
+        assertEquals(0L..7L, spec.domain)
+        assertEquals(streamSamples.map { it.toDouble() }, spec.lanes.single().samples.map { it.value })
+        assertEquals(2L, spec.lanes.single().samples.first().epochMs)
+        assertEquals(7L, spec.lanes.single().samples.last().epochMs)
+
+        compose.onNodeWithTag("stop_capture_btn").performClick()
+        compose.waitForIdle()
+        assertEquals(1, stopInvocations)
+        assertFalse(arbiter.reserved.value)
+        assertEquals("Stopping live capture must never alter cached historical series values", cachedSnapshotCopy, cachedHistoricalSeries)
+        compose.onNodeWithText("Archived strip · Nov 26 · 74 bpm").assertIsDisplayed()
+
+        // Negative control: remove MG capability using the same samples -> no active capture launches and archived history remains viewable.
+        compose.runOnIdle {
+            mgCapable = false
+            lifetime.start {
+                if (mgCapable) {
+                    captureActive = true
+                    arbiter.reserve(CaptureScreen.IMU, "AA:BB:CC:DD:EE:FF", oldGatt, generation = 8)
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertFalse(captureActive)
+        assertFalse(arbiter.reserved.value)
+        assertEquals(0, compose.onAllNodesWithTag(LIVE_WAVEFORM_TAG).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Recording Clasp ECG · 30 s").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Archived strip · Nov 26 · 74 bpm").assertIsDisplayed()
     }
 
     @Test
-    fun h8_strapSlicesIgnore1HzHeartRateAndRrTicksForDistinctUntilChanged() {
+    fun h8_strapSlicesIgnoreTheBeatsForDistinctUntilChanged() {
         val base = com.noop.ble.LiveState(
             connected = true,
             scanning = false,
@@ -660,41 +578,15 @@ class GooseStrapMgUiTest {
             advertisingName = "WHOOP 5.0",
             batteryPct = 82.4,
             batteryMv = 4120,
-            heartRate = 62,
-            rrRecent = listOf(960, 975),
+            rr = listOf(960, 975),
             rrSeq = 10L,
         )
         val nextHrTick = base.copy(
-            heartRate = 68,
-            rrRecent = listOf(960, 975, 890),
+            rr = listOf(890),
             rrSeq = 11L,
             batteryPct = 82.1, // rounds to same 82%
         )
 
-        assertEquals(StrapHubLinkSlice.from(base), StrapHubLinkSlice.from(nextHrTick))
-        assertEquals(StrapConnectionUiSlice.from(base), StrapConnectionUiSlice.from(nextHrTick))
-
-        val moreSliceA = MoreStrapStatusSlice(
-            connected = base.connected,
-            scanning = base.scanning,
-            batteryPctRounded = base.batteryPct?.roundToInt(),
-            linkState = base.linkState,
-        )
-        val moreSliceB = MoreStrapStatusSlice(
-            connected = nextHrTick.connected,
-            scanning = nextHrTick.scanning,
-            batteryPctRounded = nextHrTick.batteryPct?.roundToInt(),
-            linkState = nextHrTick.linkState,
-        )
-        assertEquals(moreSliceA, moreSliceB)
-        assertEquals("Connected · 82% · READY", formatMoreStrapSubtitle(moreSliceA))
-        assertEquals(
-            "Scanning · Connect or sync strap",
-            formatMoreStrapSubtitle(MoreStrapStatusSlice(false, true, null, "SCANNING")),
-        )
-        assertEquals(
-            "Offline · Connect or sync strap",
-            formatMoreStrapSubtitle(MoreStrapStatusSlice(false, false, null, "IDLE")),
-        )
+        assertEquals(StrapLinkFacts.from(base), StrapLinkFacts.from(nextHrTick))
     }
 }

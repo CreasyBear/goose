@@ -29,5 +29,5 @@ public enum TestDomain: String, CaseIterable, Sendable, Codable {
     public var id: String { self == .dataImport ? "import" : rawValue }
 
     /// GitHub label the deep-link self-applies, e.g. "test:sleep". `master` becomes "test:all".
-    public var githubLabel: String { self == .master ? "test:all" : "test:\(id)" }
+    var githubLabel: String { self == .master ? "test:all" : "test:\(id)" }
 }

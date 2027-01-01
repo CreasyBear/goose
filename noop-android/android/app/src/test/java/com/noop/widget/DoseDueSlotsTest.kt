@@ -8,14 +8,9 @@ import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSchedule
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
-import com.noop.core.CoreFood
-import com.noop.ui.biohack.IntakeCommitExecutor
-import com.noop.ui.biohack.IntakeFoodBackend
-import com.noop.ui.biohack.IntakeUndoResult
-import com.noop.ui.biohack.StagedIntakeItem
-import com.noop.ui.biohack.formatPkChipLabel
-import com.noop.ui.biohack.resolveNextScheduledDose
+import com.noop.biohack.pk.ClinicalCatalog
+import com.noop.data.CannedDue
+import com.noop.data.DueSource
 import com.noop.biohack.pk.TitrationStep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -34,7 +29,6 @@ import org.robolectric.annotation.Config
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.random.Random
 
 /**
  * The one-tap Taken: a widget or notification tap logs a due scheduled dose exactly once, stores what the
@@ -47,16 +41,9 @@ class DoseDueSlotsTest {
     private val zone = ZoneId.of("America/New_York")
     private val day = LocalDate.of(2026, 12, 8)
     private val now = day.atTime(9, 0).atZone(zone).toEpochSecond()
-    private val spec = PkCompoundCatalog.MAGNESIUM_GLYCINATE
-    private val specs = PkCompoundCatalog.ALL
+    private val spec = ClinicalCatalog.MAGNESIUM_GLYCINATE
+    private val specs = ClinicalCatalog.ALL
     private val slot = "sched:sched_mg:$day"
-
-    private object NoFood : IntakeFoodBackend {
-        override fun logCart(lines: List<CoreFood.CartLine>, atEpochSec: Long, mealSlot: String?, origin: String) = emptyList<CoreFood.Entry>()
-        override fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String) = emptyList<CoreFood.Entry>()
-        override fun deleteEntries(ids: List<String>) = emptyList<CoreFood.Entry>()
-        override fun entriesForDay(dayKey: String) = emptyList<CoreFood.Entry>()
-    }
 
     private fun schedule(id: String = "sched_mg", compoundId: String = spec.id) = DoseSchedule(
         id = id,
@@ -71,17 +58,38 @@ class DoseDueSlotsTest {
 
     private fun liveSlotDoses(store: InMemoryBiohackStore): List<DoseEvent> = store.listAllDoses().filter { it.externalRefId == slot }
 
-    private val clock = DoseClock(is24 = true, java.util.Locale.US, zone)
+    private val clock = DoseClock(java.util.Locale.US, zone)
 
     private fun model(state: DoseDueState, hideNames: Boolean, logged: DoseLoggedReceipt? = null, nowMs: Long = now * 1_000L) =
         dosesWidgetModel(RuntimeEnvironment.getApplication().resources, state, hideNames, logged, nowMs, clock)
 
-    private suspend fun take(store: InMemoryBiohackStore, dayKey: String = day.toString(), at: Long = now) =
-        DoseDueSlots.take(store, NoFood, specs, "sched_mg", dayKey, at, zone)
+    /** The card of the one due dose, as it is drawn today. */
+    private val card by lazy { runBlocking { resolve(storeWith(schedule())).due.single().drawn } }
+
+    private suspend fun take(store: InMemoryBiohackStore, drawn: String = card, at: Long = now) =
+        DoseDueSlots.take(CannedDue.source(store, zone), store, specs, drawn, at, zone)
+
+    private suspend fun resolve(store: InMemoryBiohackStore) = DoseDueSlots.resolve(CannedDue.source(store, zone), store, specs, now, zone)
+
+    /** DOSES-107: skipped in the app, a dose is not offered by the widget or a notification, and a tap logs nothing. */
+    @Test
+    fun `a skipped slot is not offered until the skip is undone`() = runBlocking {
+        val store = storeWith(schedule())
+        store.suppressExternalRef(slot, com.noop.ui.today.SLOT_SKIPPED)
+        val state = resolve(store)
+        assertTrue(state.due.isEmpty())
+        assertNull(state.takeable)
+        assertEquals("the next one is tomorrow's", day.plusDays(1).atTime(8, 0).atZone(zone).toEpochSecond(), state.nextAtSec)
+        assertEquals(DoseTakeResult.NotTakeable, take(store))
+        assertTrue(store.listAllDoses().isEmpty())
+
+        store.unsuppressExternalRef(slot)
+        assertEquals(slot, resolve(store).takeable?.slotKey)
+    }
 
     @Test
-    fun `a due dose resolves to one takeable slot`() {
-        val state = DoseDueSlots.resolve(storeWith(schedule()), specs, now, zone)
+    fun `a due dose resolves to one takeable slot`() = runBlocking {
+        val state = resolve(storeWith(schedule()))
         assertEquals(day.toString(), state.dayKey)
         assertEquals(slot, state.takeable?.slotKey)
         assertEquals(day.atTime(8, 0).atZone(zone).toEpochSecond(), state.takeable?.dueAtSec)
@@ -92,65 +100,91 @@ class DoseDueSlotsTest {
         val store = storeWith(schedule())
         val results = (1..24).map { async(Dispatchers.Default) { take(store) } }.awaitAll() + (1..10).map { take(store) }
         assertEquals(1, results.count { it is DoseTakeResult.Logged })
+        assertTrue("the others say that it is logged", results.all { it is DoseTakeResult.Logged || it == DoseTakeResult.AlreadyLogged })
         assertEquals(1, liveSlotDoses(store).size)
         assertEquals(1, store.listAllDoses().size)
     }
 
-    /** Replays SubstancesScreen.commitScheduled for the same slot and compares the stored rows. */
+    /** SUPPLY-049: the widget and the reminder name no vial, so a tap draws from none, even when only one could be used. */
     @Test
-    fun `the stored dose matches the in-app scheduled row`() = runBlocking {
-        val widgetStore = storeWith(schedule())
-        assertTrue(take(widgetStore) is DoseTakeResult.Logged)
+    fun `the stored dose is the schedule's own, and draws from no vial`() = runBlocking {
+        val store = storeWith(schedule())
+        val source = CannedDue.source(store, zone, mapOf("sched_mg" to listOf(CannedDue.vial("lot_a", "Vial A"))))
+        val result = DoseDueSlots.take(source, store, specs, card, now, zone)
+        assertTrue(result is DoseTakeResult.Logged)
 
-        val appStore = storeWith(schedule())
-        val sug = checkNotNull(resolveNextScheduledDose(schedule(), spec.name, emptyList(), now, zone))
-        val appSlot = "sched:${sug.scheduleId}:$day"
-        val staged = StagedIntakeItem.Dose(
-            key = "dose:$appSlot", compoundSpec = spec, label = formatPkChipLabel(spec), quantity = sug.quantity,
-            route = sug.route, formulation = sug.formulation, note = sug.stepLabel, scheduleId = sug.scheduleId,
-            scheduleSlotKey = appSlot, sourceKind = DoseSourceKind.SCHEDULE,
-        )
-        IntakeCommitExecutor.commit(listOf(staged), now, day.toString(), null, appStore, NoFood, zone)
+        val dose = store.listAllDoses().single()
+        assertNull(dose.lotId)
+        assertNull(dose.presetId)
+        assertEquals(zone.rules.getOffset(Instant.ofEpochSecond(now)).totalSeconds, dose.utcOffsetSeconds)
+        assertEquals(DoseUnit.MG, dose.doseUnit)
+        assertEquals(200.0, dose.doseMg, 0.0)
+        assertEquals(DoseSourceKind.SCHEDULE, dose.sourceKind)
+        assertEquals(slot, dose.externalRefId)
+        assertEquals("200 mg daily", dose.note)
+        assertEquals(day, Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone).toLocalDate())
 
-        val fromWidget = widgetStore.listAllDoses().single()
-        val fromApp = appStore.listAllDoses().single()
-        assertEquals(fromApp.copy(id = "id"), fromWidget.copy(id = "id"))
-        assertEquals(
-            appStore.doseExportPayloads().single().replace(fromApp.id, "id"),
-            widgetStore.doseExportPayloads().single().replace(fromWidget.id, "id"),
-        )
-        assertEquals(zone.rules.getOffset(Instant.ofEpochSecond(now)).totalSeconds, fromWidget.utcOffsetSeconds)
-        assertEquals(DoseUnit.MG, fromWidget.doseUnit)
-        assertEquals(200.0, fromWidget.doseMg, 0.0)
-        assertEquals(DoseSourceKind.SCHEDULE, fromWidget.sourceKind)
-        assertEquals(slot, fromWidget.externalRefId)
-        assertEquals(day, Instant.ofEpochSecond(fromWidget.takenAtEpochSec).atZone(zone).toLocalDate())
+        // With two vials the app waits for a choice. Outside it there is none to make, so the tap still takes, from no vial.
+        val other = storeWith(schedule())
+        val two = CannedDue.source(other, zone, mapOf("sched_mg" to listOf(CannedDue.vial("lot_a", "Vial A"), CannedDue.vial("lot_b", "Vial B"))))
+        assertTrue(DoseDueSlots.take(two, other, specs, card, now, zone) is DoseTakeResult.Logged)
+        assertNull(other.listAllDoses().single().lotId)
     }
 
+    /** PROGRAMS-009: with the core unable to say which step it is, the widget shows no dose at all rather than a guess. */
     @Test
-    fun `undo removes the dose and frees the slot`() = runBlocking {
+    fun `an unreadable due list offers nothing and logs nothing`() = runBlocking {
         val store = storeWith(schedule())
-        val logged = take(store) as DoseTakeResult.Logged
-        val undo = DoseDueSlots.undo(store, NoFood, DoseDueSlots.encodeReceipt(logged.receipt), zone)
-        assertTrue("undo: $undo", undo is IntakeUndoResult.Undone)
-        assertTrue(liveSlotDoses(store).isEmpty())
-        assertNotNull(DoseDueSlots.resolve(store, specs, now, zone).takeable)
-        assertTrue(take(store) is DoseTakeResult.Logged)
-        assertEquals(1, liveSlotDoses(store).size)
+        val broken = DueSource { error("no answer") }
+        assertTrue(runCatching { DoseDueSlots.resolve(broken, store, specs, now, zone) }.isFailure)
+        assertTrue(runCatching { DoseDueSlots.take(broken, store, specs, card, now, zone) }.isFailure)
+        assertTrue(store.listAllDoses().isEmpty())
+    }
+
+    /** The core answers one day at a time. A schedule with nothing in the next two weeks is looked for again, never dropped. */
+    @Test
+    fun `with no dose in the days asked the loop wakes to look again`() = runBlocking {
+        val store = storeWith(schedule())
+        val asked = mutableListOf<Long>()
+        val quiet = DueSource { at -> asked += at; CannedDue.daily(InMemoryBiohackStore(), zone, at) }
+        val state = DoseDueSlots.resolve(quiet, store, specs, now, zone)
+        assertNull(state.nextAtSec)
+        assertEquals(15, asked.size)
+        assertEquals(day.plusDays(14).atTime(12, 0).atZone(zone).toEpochSecond(), state.wakeAtSec)
     }
 
     @Test
     fun `a redelivered tap from yesterday writes nothing`() = runBlocking {
         val store = storeWith(schedule())
-        assertEquals(DoseTakeResult.NotTakeable, take(store, dayKey = day.minusDays(1).toString()))
+        val yesterday = DoseDueSlots.resolve(CannedDue.source(store, zone), store, specs, now - 86_400L, zone).due.single().drawn
+        assertEquals(DoseTakeResult.NotTakeable, take(store, yesterday))
         assertTrue(store.listAllDoses().isEmpty())
+    }
+
+    /** The card says 200 mg and the plan says 400 mg by now. Neither is stored: the card is drawn anew. */
+    @Test
+    fun `a card from before the plan was changed stores nothing`() = runBlocking {
+        val changed = schedule().let { it.copy(steps = listOf(it.steps.single().copy(doseQuantity = DoseQuantity(400.0, DoseUnit.MG)))) }
+        val store = storeWith(changed)
+        assertEquals(DoseTakeResult.NotTakeable, take(store))
+        assertTrue(store.listAllDoses().isEmpty())
+        assertTrue(take(store, resolve(store).due.single().drawn) is DoseTakeResult.Logged)
+    }
+
+    @Test
+    fun `an injection is opened in the app and never taken outside it`() = runBlocking {
+        val store = storeWith(schedule().copy(route = com.noop.biohack.pk.Route.SUBCUTANEOUS))
+        val state = resolve(store)
+        assertNull(state.takeable)
+        assertEquals(DoseTakeResult.NotTakeable, take(store, state.due.single().drawn))
+        assertTrue(model(state, hideNames = false).wideAction is DosesWidgetAction.Open)
     }
 
     /** Honest floor: two doses due at once is a choice, so the tap opens the logger and writes nothing. */
     @Test
     fun `an ambiguous schedule writes nothing and opens the logger`() = runBlocking {
-        val store = storeWith(schedule(), schedule(id = "sched_other", compoundId = PkCompoundCatalog.MELATONIN_IR.id))
-        val state = DoseDueSlots.resolve(store, specs, now, zone)
+        val store = storeWith(schedule(), schedule(id = "sched_other", compoundId = ClinicalCatalog.MELATONIN_IR.id))
+        val state = resolve(store)
         assertEquals(2, state.due.size)
         assertNull(state.takeable)
         assertEquals(DoseTakeResult.NotTakeable, take(store))
@@ -162,7 +196,7 @@ class DoseDueSlotsTest {
     @Test
     fun `an unknown compound opens its dose-due shortcut instead of logging`() = runBlocking {
         val store = storeWith(schedule(compoundId = "not_in_catalog"))
-        val state = DoseDueSlots.resolve(store, specs, now, zone)
+        val state = resolve(store)
         assertNull(state.takeable)
         val model = model(state, hideNames = false)
         assertEquals(DosesWidgetAction.Open(GooseWidgetDeepLinks.doseDue("not_in_catalog")), model.wideAction)
@@ -172,41 +206,31 @@ class DoseDueSlotsTest {
     fun `a slot logged in the app is not offered again`() = runBlocking {
         val store = storeWith(schedule())
         assertTrue(take(store) is DoseTakeResult.Logged)
-        val state = DoseDueSlots.resolve(store, specs, now, zone)
+        val state = resolve(store)
         assertNull(state.takeable)
-        assertEquals(day.plusDays(1).atTime(9, 0).atZone(zone).toEpochSecond(), state.wakeAtSec)
-    }
-
-    /** Random interleavings of taps, redeliveries and undos never leave two live doses in one slot. */
-    @Test
-    fun `random tap, redelivery and undo sequences never duplicate`() = runBlocking {
-        val random = Random(20261208)
-        repeat(200) {
-            val store = storeWith(schedule())
-            var receipt: String? = null
-            repeat(12) {
-                when (random.nextInt(4)) {
-                    0, 1 -> (take(store) as? DoseTakeResult.Logged)?.let { receipt = DoseDueSlots.encodeReceipt(it.receipt) }
-                    2 -> take(store, dayKey = day.minusDays(1).toString())
-                    else -> receipt?.let { DoseDueSlots.undo(store, NoFood, it, zone); receipt = null }
-                }
-                assertTrue(liveSlotDoses(store).size <= 1)
-                assertEquals(receipt != null, liveSlotDoses(store).isNotEmpty())
-            }
-        }
+        assertEquals(day.plusDays(1).atTime(8, 0).atZone(zone).toEpochSecond(), state.wakeAtSec)
     }
 
     @Test
-    fun `hidden names keep compounds and amounts off the widget`() {
+    fun `hidden names keep compounds and amounts off the widget`() = runBlocking {
         val store = storeWith(schedule())
         store.upsertInventory(PkInventoryItem(spec.id, "mg", 100.0, lowThreshold = 500.0))
-        val state = DoseDueSlots.resolve(store, specs, now, zone)
+        val state = resolve(store)
         val hidden = model(state, hideNames = true)
         val shown = model(state, hideNames = false)
         val name = state.due.single().name
-        for (text in listOfNotNull(hidden.tight, hidden.line1, hidden.line2, hidden.lineA, hidden.lineB, hidden.detail, hidden.lowNamed, hidden.lowCount)) {
-            assertFalse("'$text' names the compound", text.contains(name, ignoreCase = true))
-            assertFalse("'$text' shows the amount", text.contains("200"))
+        assertEquals("the name a wearer reads, not the id", "Magnesium Bisglycinate", name)
+        fun names(m: DosesWidgetModel) = listOfNotNull(m.tight, m.line1, m.line2, m.lineA, m.lineB, m.detail, m.lowNamed, m.lowCount)
+            .filter { it.contains("magnesium", ignoreCase = true) || it.contains(spec.id, ignoreCase = true) || it.contains("200") }
+        assertEquals(emptyList<String>(), names(hidden))
+        // Nor in the other states a name could show in: just logged, coming next, and two due at once.
+        val nowMs = now * 1_000L
+        val logged = DoseLoggedReceipt(nowMs - 60_000L, name)
+        val quiet = state.copy(due = emptyList(), next = state.due.single().suggestion, nextAtSec = now + 86_400L)
+        val two = state.copy(due = state.due + state.due)
+        for ((what, s, receipt) in listOf(Triple("logged", quiet, logged), Triple("next", quiet, null), Triple("two due", two, null))) {
+            assertTrue("$what shows the name when names are shown", names(model(s, false, receipt, nowMs)).any { it.contains(name) })
+            assertEquals(what, emptyList<String>(), names(model(s, true, receipt, nowMs)))
         }
         assertEquals("Running low · 1 item", hidden.lowCount)
         assertNull(hidden.lowNamed)
@@ -214,9 +238,10 @@ class DoseDueSlotsTest {
         assertTrue(shown.lowNamed!!.contains(name))
         // The 2×1 never names, even with names shown.
         for (text in listOfNotNull(shown.tight, shown.line1, shown.line2)) assertFalse(text, text.contains(name, ignoreCase = true))
-        // Hiding names never takes the one-tap action away.
-        assertEquals(shown.wideAction, hidden.wideAction)
-        assertEquals(shown.smallAction, hidden.smallAction)
+        // A card that hides its dose offers no Taken: nobody could see what the tap stores.
+        val open = DosesWidgetAction.Open(GooseWidgetDeepLinks.LOG_DOSE)
+        assertEquals(listOf(DosesWidgetAction.Take(card), DosesWidgetAction.Take(card)), listOf(shown.wideAction, shown.smallAction))
+        assertEquals(listOf(open, open), listOf(hidden.wideAction, hidden.smallAction))
     }
 
     /** A3: the quiet state names a clock time, which stays true however long the widget goes undrawn. */
@@ -224,22 +249,22 @@ class DoseDueSlotsTest {
     fun `the quiet state shows when the next dose is due, not a countdown`() = runBlocking {
         val store = storeWith(schedule())
         assertTrue(take(store) is DoseTakeResult.Logged)
-        val state = DoseDueSlots.resolve(store, specs, now, zone)
-        val nextAt = day.plusDays(1).atTime(9, 0).atZone(zone).toEpochSecond()
+        val state = resolve(store)
+        val nextAt = day.plusDays(1).atTime(8, 0).atZone(zone).toEpochSecond()
         assertEquals(nextAt, state.nextAtSec)
         val model = model(state, hideNames = false, logged = null, nowMs = (now + 1_000L) * 1_000L)
-        assertEquals("Next Wed 09:00", model.lineA)
+        assertEquals("Next Wed 08:00", model.lineA)
         assertEquals("Next · Wed", model.line1)
-        assertEquals("09:00", model.line2)
+        assertEquals("08:00", model.line2)
         for (text in listOf(model.tight, model.line1, model.line2, model.lineA)) assertFalse(text, text.contains(" in "))
     }
 
     /** B7: a dose that has come due is never hidden behind the last dose's Undo. */
     @Test
-    fun `a due dose outranks a live undo`() {
+    fun `a due dose outranks a live undo`() = runBlocking {
         val nowMs = now * 1_000L
         val logged = DoseLoggedReceipt(nowMs - 60_000L, null)
-        val due = model(DoseDueSlots.resolve(storeWith(schedule()), specs, now, zone), false, logged, nowMs)
+        val due = model(resolve(storeWith(schedule())), false, logged, nowMs)
         assertEquals(DoseWidgetState.OVERDUE, due.state)
         assertTrue(due.smallAction is DosesWidgetAction.Take)
         assertTrue(due.wideAction is DosesWidgetAction.Take)
@@ -248,16 +273,5 @@ class DoseDueSlotsTest {
         assertEquals("Logged 08:59", quiet.lineA)
         assertEquals("until 09:14", quiet.detail)
         assertEquals(DosesWidgetAction.Undo, quiet.wideAction)
-    }
-
-    /** The dose was deleted in the app first: undoing the widget's receipt finds it gone and still succeeds. */
-    @Test
-    fun `undo after an in-app delete succeeds and leaves the slot empty`() = runBlocking {
-        val store = storeWith(schedule())
-        val logged = take(store) as DoseTakeResult.Logged
-        assertTrue(store.deleteDoseForUndo(logged.receipt.insertedDoseIds.single(), "in_app_delete"))
-        val undo = DoseDueSlots.undo(store, NoFood, DoseDueSlots.encodeReceipt(logged.receipt), zone)
-        assertTrue("undo: $undo", undo is IntakeUndoResult.Undone)
-        assertTrue(liveSlotDoses(store).isEmpty())
     }
 }

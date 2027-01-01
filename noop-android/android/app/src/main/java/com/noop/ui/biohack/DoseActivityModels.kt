@@ -1,34 +1,35 @@
 package com.noop.ui.biohack
 
+import com.noop.biohack.pk.PkClearanceHorizon
+
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import com.noop.biohack.Bedtime
+import com.noop.biohack.BiologicalDayWindow
 import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.DoseEvent
 import com.noop.biohack.DoseStack
 import com.noop.biohack.Pk24hSnapshot
 import com.noop.biohack.PkDayContextTag
+import com.noop.ui.journal.JournalDoses
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.KineticModel
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkSimilarDayMatcher
-import com.noop.ui.designsystem.GooseChartColorRole
-import com.noop.ui.designsystem.GooseChartSeries
+import com.noop.domain.GooseChartColorRole
+import com.noop.ui.designsystem.CoreText
 import com.noop.ui.designsystem.GooseCompoundColors
-import com.noop.ui.designsystem.GooseProportionShare
-import com.noop.ui.designsystem.GooseProportionTrack
-import com.noop.ui.designsystem.GooseRecordRow
+import com.noop.ui.designsystem.GooseCoreNavRow
+import com.noop.ui.designsystem.GooseCoreStatusRow
+import com.noop.ui.designsystem.GooseMeter
 import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStatusStrip
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.PointQuality
-import com.noop.ui.goose.ScrubReadout
+import com.noop.ui.designsystem.MeterSpec
+import com.noop.ui.designsystem.Signal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -36,8 +37,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal const val PK_HORIZON_START_HOUR: Int = 6
-internal const val PK_HORIZON_SPAN_HOURS: Int = 20
 
 data class PkHorizonBarSpan(
     val startFraction: Float,
@@ -58,20 +57,22 @@ internal fun computeSharedClockHorizonSpan(
     zone: ZoneId = ZoneId.systemDefault(),
     isWeeklyDepot: Boolean = false,
 ): PkHorizonBarSpan {
-    val horizonStartSec = day.atTime(PK_HORIZON_START_HOUR, 0).atZone(zone).toEpochSecond()
-    val spanSec = (PK_HORIZON_SPAN_HOURS * 3_600L).toDouble()
+    // The bar's window is the engine's, DST included.
+    val horizon = PkClearanceHorizon.barWindow(day, zone)
+    val horizonStartSec = horizon.first
+    val spanSec = (horizon.last - horizon.first).toDouble()
     fun frac(ts: Long): Float = ((ts - horizonStartSec).toDouble() / spanSec).toFloat().coerceIn(0f, 1f)
 
-    val defaultBedSec = day.atTime(23, 0).atZone(zone).toEpochSecond()
-    val bedFrac = frac(bedtimeEpochSec ?: defaultBedSec)
+    val bedFrac = frac(bedtimeEpochSec ?: BiologicalDayWindow.assumedBedtime(day, zone))
     if (isWeeklyDepot) return PkHorizonBarSpan(0f, 1f, 1f, 1f, bedFrac, isWeeklyDepot = true)
 
     val startF = frac(takenAtEpochSec)
     val peakEndF = maxOf(startF, frac(maxOf(peakEndEpochSec, takenAtEpochSec + 1_800L)))
-    val resolvedSlow = clearSlowEpochSec ?: clearFastEpochSec ?: (takenAtEpochSec + 6L * 3_600L)
+    // A dose whose clearance the engine could not place draws no clearance tail, rather than a made-up six hours.
+    val resolvedSlow = clearSlowEpochSec ?: clearFastEpochSec
     val resolvedFast = clearFastEpochSec ?: resolvedSlow
-    val fastF = maxOf(peakEndF, frac(minOf(resolvedFast, resolvedSlow)))
-    val slowF = maxOf(fastF, frac(maxOf(resolvedFast, resolvedSlow)))
+    val fastF = if (resolvedFast == null || resolvedSlow == null) peakEndF else maxOf(peakEndF, frac(minOf(resolvedFast, resolvedSlow)))
+    val slowF = if (resolvedFast == null || resolvedSlow == null) fastF else maxOf(fastF, frac(maxOf(resolvedFast, resolvedSlow)))
     return PkHorizonBarSpan(startF, peakEndF, fastF, slowF, bedFrac, isWeeklyDepot = false)
 }
 
@@ -127,7 +128,7 @@ internal fun buildPkActivityRowModel(
         return GoosePkActivityRowModel(
             doseId = dose.id, compoundId = cid, takenAtEpochSec = dose.takenAtEpochSec,
             title = title, subtitle = "$timeHm · $sourceBadge · Excluded from summed mass",
-            anchoredTrailingValue = "Unrecorded", overlapBadge = overlapBadge, visualKind = PkActivityRowVisualKind.NONE,
+            anchoredTrailingValue = if (dose.unreadable != null) "Cannot be read" else "Unrecorded", overlapBadge = overlapBadge, visualKind = PkActivityRowVisualKind.NONE,
         )
     }
 
@@ -179,7 +180,7 @@ internal fun buildPkActivityRowModel(
                 is KineticModel.HomeostaticIntake -> m.absorptionWindowHours?.let { "${formatCompactHours(it.start)}–${formatCompactHours(it.endInclusive)} GI window" } ?: "Homeostatic intake"
                 else -> "Logged at $timeHm"
             }
-            val qtyStr = DoseQuantity(dose.doseAmount, dose.doseUnit).formatCompact()
+            val qtyStr = JournalDoses.amount(dose).text
             GoosePkActivityRowModel(
                 doseId = dose.id, compoundId = cid, takenAtEpochSec = dose.takenAtEpochSec,
                 title = title, subtitle = "$timeHm · $sourceBadge · $detail", anchoredTrailingValue = "$qtyStr at $timeHm",
@@ -201,7 +202,7 @@ private fun buildSystemicActivityRowModel(
     val doseHour = Instant.ofEpochSecond(dose.takenAtEpochSec).atZone(zone).hour
     val (anchorEpoch, anchorSuffix) = when {
         isWeeklyLongActing -> (if (isTodayWindow) nowEpochSec else windowEndEpochSec) to "active"
-        bedtimeEpochSec != null && doseHour >= 12 && bedtimeEpochSec >= dose.takenAtEpochSec -> bedtimeEpochSec to "at bed"
+        bedtimeEpochSec != null && doseHour >= 12 && bedtimeEpochSec >= dose.takenAtEpochSec && curve.reaches(bedtimeEpochSec) -> bedtimeEpochSec to "at bed"
         isTodayWindow && nowEpochSec >= dose.takenAtEpochSec -> nowEpochSec to "now"
         else -> (curve.points.maxByOrNull { it.centralCanonical }?.epochSec ?: dose.takenAtEpochSec) to "peak"
     }
@@ -211,7 +212,7 @@ private fun buildSystemicActivityRowModel(
 
     if (isWeeklyLongActing) {
         val postDays = ((anchorEpoch - dose.takenAtEpochSec).coerceAtLeast(0L) / 86_400L).toInt()
-        val qty = DoseQuantity(dose.doseAmount, dose.doseUnit).formatCompact()
+        val qty = JournalDoses.amount(dose).text
         val horizon = computeSharedClockHorizonSpan(day, dose.takenAtEpochSec, windowEndEpochSec, null, null, bedtimeEpochSec, zone, isWeeklyDepot = true)
         return GoosePkActivityRowModel(
             doseId = dose.id, compoundId = cid, takenAtEpochSec = dose.takenAtEpochSec,
@@ -230,7 +231,9 @@ private fun buildSystemicActivityRowModel(
         is KineticModel.BimodalRelease -> ((m.erLagHours + m.erDurationHours) * 3_600.0).toLong().coerceAtLeast(1_800L)
         else -> 3_600L
     }
-    val defaultClearSec = dose.takenAtEpochSec + ((spec?.halfLifeHours ?: 4.0) * 2.5 * 3_600.0).toLong()
+    // Where the engine drew no clearance, the engine's own horizon for this compound's half-life stands in; a
+    // compound with no half-life has no horizon at all, rather than a made-up four hours (Gate 1 P0-1).
+    val defaultClearSec = PkClearanceHorizon.clearedByEpochSec(spec?.halfLifeHours, dose.takenAtEpochSec)
     val horizon = computeSharedClockHorizonSpan(
         day, dose.takenAtEpochSec, dose.takenAtEpochSec + peakSec,
         curve.clearBelowLowEpochSec ?: curve.clearBelowThresholdEpochSec ?: defaultClearSec,
@@ -253,7 +256,7 @@ private fun buildEthanolActivityRowModel(
     title: String, timeHm: String, sourceBadge: String, overlapBadge: String?, superposedBedtimeSummary: String?,
 ): GoosePkActivityRowModel {
     val anchorEpoch = when {
-        bedtimeEpochSec != null && bedtimeEpochSec >= dose.takenAtEpochSec -> bedtimeEpochSec
+        bedtimeEpochSec != null && bedtimeEpochSec >= dose.takenAtEpochSec && curve.reaches(bedtimeEpochSec) -> bedtimeEpochSec
         isTodayWindow && nowEpochSec >= dose.takenAtEpochSec -> nowEpochSec
         else -> curve.points.maxByOrNull { it.michaelisMentenGdL }?.epochSec ?: dose.takenAtEpochSec
     }
@@ -276,7 +279,9 @@ private fun buildEthanolActivityRowModel(
     return GoosePkActivityRowModel(
         doseId = dose.id, compoundId = cid, takenAtEpochSec = dose.takenAtEpochSec,
         title = title, subtitle = "$timeHm · $sourceBadge · $clearSpan",
-        anchoredTrailingValue = if (hi >= 0.005) "${formatBacRange2Dec(pt?.mmLowGdL ?: nom, nom, hi)} $anchorSuffix" else clearSpan,
+        // The level, by the one rule, at every level: under the clear threshold it used to read the clear time
+        // (`Cleared ~22:55`) instead of the level. The clear time stays in the subtitle.
+        anchoredTrailingValue = "${formatBacRange2Dec(pt?.mmLowGdL ?: nom, nom, hi)} $anchorSuffix",
         trailingAccentRole = GooseChartColorRole.WARNING, overlapBadge = overlapBadge,
         visualKind = PkActivityRowVisualKind.KINETIC_RIBBON, bedtimeTickFraction = horizon.bedtimeTickFraction,
         horizonSpan = horizon, superposedBedtimeSummary = superposedBedtimeSummary,
@@ -291,7 +296,8 @@ internal fun buildPkActivityRowModelsFromSnapshot(
     overlapBadgesByDoseId: Map<String, String> = emptyMap(),
 ): List<GoosePkActivityRowModel> {
     val specsById = snapshot.allCompounds.associateBy { it.id }
-    val bedtime = snapshot.nocturnalNadir.sleepStartEpochSec ?: snapshot.day.atTime(23, 0).atZone(zone).toEpochSecond()
+    val givenBedtime = snapshot.nocturnalNadir.sleepStartEpochSec ?: snapshot.plannedBedtimeEpochSec
+    val bedtime = givenBedtime ?: BiologicalDayWindow.assumedBedtime(snapshot.day, zone)
     val sortedToday = snapshot.todayDoses.sortedByDescending { it.takenAtEpochSec }
     val countByCompound = mutableMapOf<String, Int>()
     for (d in sortedToday) {
@@ -310,11 +316,29 @@ internal fun buildPkActivityRowModelsFromSnapshot(
         buildPkActivityRowModel(
             dose, specsById[resolvedId], curve, snapshot.windowStartEpochSec, snapshot.windowEndEpochSec,
             nowEpochSec, bedtime, zone, linkedBiomarkers[resolvedId], overlapBadgesByDoseId[dose.id], idx, superposedSummary,
-        ).copy(stack = dose.stack)
+        ).copy(stack = dose.stack).let { row ->
+            val isAtBed = row.anchoredTrailingValue.endsWith("at bed") || superposedSummary != null
+            if (givenBedtime == null && isAtBed) row.copy(subtitle = "${row.subtitle} · Bedtime ${Bedtime.withoutNights(snapshot.day, zone, null).words}") else row
+        }
     }
 }
 
+/**
+ * Whether the curve still has a level at [epochSec]. It ends with the day, at 04:00, and its last point is no level of a later hour. One
+ * step of the curve past that point still counts.
+ */
+private fun PkCurveResult.reaches(epochSec: Long): Boolean {
+    val times = when (this) {
+        is PkCurveResult.SystemicMassCurve -> points.map { it.epochSec }
+        is PkCurveResult.EthanolBacCurve -> points.map { it.epochSec }
+        else -> return false
+    }
+    val last = times.lastOrNull() ?: return false
+    return epochSec <= last + (if (times.size > 1) last - times[times.size - 2] else 0L)
+}
+
 private fun formatSuperposedBedtimeSummary(curve: PkCurveResult?, bedtimeEpochSec: Long): String? {
+    if (curve?.reaches(bedtimeEpochSec) != true) return null
     return when (curve) {
         is PkCurveResult.SystemicMassCurve -> {
             val pt = curve.points.minByOrNull { abs(it.epochSec - bedtimeEpochSec) } ?: return null
@@ -360,11 +384,8 @@ internal fun DoseActivityItem(
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = GooseTheme.tokens
-    val dotColor = GooseCompoundColors.forCompound(model.compoundId, tokens)
-    val trailingColor = model.trailingAccentRole?.let { role ->
-        if (role == GooseChartColorRole.WARNING) tokens.signalWarning else dotColor
-    } ?: if (model.anchoredTrailingValue == "Unrecorded") tokens.contentTertiary else tokens.contentPrimary
+    val colors = GooseTheme.colors
+    val dotColor = GooseCompoundColors.forCompound(model.compoundId)
     val sub = buildList {
         add(model.subtitle)
         if (model.isPersonalOverride) add("Custom half-life")
@@ -372,36 +393,42 @@ internal fun DoseActivityItem(
         if (!compact && !model.superposedBedtimeSummary.isNullOrBlank()) add(model.superposedBedtimeSummary)
     }.joinToString(" · ")
 
-    GooseRecordRow(
+    GooseCoreNavRow(
         title = model.title,
         subtitle = sub,
-        subtitleMaxLines = 2,
         leadingDotColor = dotColor,
-        trailingText = model.anchoredTrailingValue,
-        trailingColor = trailingColor,
-        showChevron = onClick != null,
+        valueText = model.anchoredTrailingValue,
+        chevron = onClick != null,
         onClick = onClick,
         modifier = modifier,
         belowContent = if (!compact && model.visualKind != PkActivityRowVisualKind.NONE) {
             {
                 when (model.visualKind) {
-                    PkActivityRowVisualKind.CREATINE_SATURATION -> GooseProportionTrack(
-                        shares = listOf(GooseProportionShare(model.saturationFraction ?: 0f, tokens.signalLabActive)),
+                    PkActivityRowVisualKind.CREATINE_SATURATION -> GooseMeter(
+                        MeterSpec(
+                            mode = MeterSpec.Mode.Track,
+                            samples = listOf((model.saturationFraction ?: 0f).toDouble().coerceIn(0.0, 1.0)),
+                            domain = 0.0..1.0,
+                            signal = Signal.Neutral,
+                            spoken = "Saturation",
+                            colorOverride = dotColor,
+                        ),
                     )
                     PkActivityRowVisualKind.KINETIC_RIBBON,
                     PkActivityRowVisualKind.PHASE_ENVELOPE,
                     PkActivityRowVisualKind.WEEKLY_DEPOT_BAND,
                     -> model.horizonSpan?.let { span ->
-                        val shares = if (span.isWeeklyDepot) listOf(GooseProportionShare(1f, dotColor.copy(alpha = 0.4f)))
-                        else {
-                            val fadeEnd = if (model.isRibbonCollapsed) span.clearFastFraction else span.clearSlowFraction
-                            listOf(
-                                GooseProportionShare(span.startFraction, Color.Transparent),
-                                GooseProportionShare((span.peakEndFraction - span.startFraction).coerceAtLeast(0.02f), dotColor),
-                                GooseProportionShare((fadeEnd - span.peakEndFraction).coerceAtLeast(0f), dotColor.copy(alpha = 0.35f)),
-                            )
-                        }
-                        GooseProportionTrack(shares = shares, marker = span.bedtimeTickFraction, markerColor = tokens.signalSleep)
+                        val frac = if (span.isWeeklyDepot) 1.0 else (if (model.isRibbonCollapsed) span.clearFastFraction else span.clearSlowFraction).toDouble().coerceIn(0.0, 1.0)
+                        GooseMeter(
+                            MeterSpec(
+                                mode = MeterSpec.Mode.Track,
+                                samples = listOf(frac),
+                                domain = 0.0..1.0,
+                                signal = Signal.Warning,
+                                spoken = model.title,
+                                colorOverride = dotColor.takeUnless { model.trailingAccentRole == GooseChartColorRole.WARNING },
+                            ),
+                        )
                     }
                     PkActivityRowVisualKind.NONE -> Unit
                 }
@@ -417,55 +444,14 @@ internal fun DayContextTagsLine(
     showEmptyNote: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = GooseTheme.tokens
+    val colors = GooseTheme.colors
     if (tags.isEmpty()) {
-        if (showEmptyNote) Text("No other day factors noted", style = GooseType.Caption.copy(color = tokens.contentTertiary), modifier = modifier)
+        if (showEmptyNote) CoreText("No other day factors noted", size = 12, color = colors.coreMeta, modifier = modifier)
         return
     }
     val text = buildString {
         if (!prefixLabel.isNullOrBlank()) append("$prefixLabel: ")
         append(tags.sorted().joinToString(" · ") { PkDayContextTag.displayLabel(it) })
     }
-    GooseStatusStrip(title = text, dotColor = tokens.signalWarning, modifier = modifier.padding(vertical = GooseSpacing.S4))
-}
-
-internal fun defaultScrubReadout(series: GooseChartSeries, pt: ChartPoint): ScrubReadout {
-    val dates = ModelClock.formats
-    val primaryLabel = when {
-        series.isBucketedAggregate && pt.day != null && pt.endDay != null ->
-            "${dates.dayMonth(pt.day).uppercase(Locale.US)} – ${dates.dayMonth(pt.endDay).uppercase(Locale.US)} · ${pt.observedDays} OF ${pt.expectedDays} ${series.coverageUnit}"
-        pt.day != null -> dates.weekdayDayMonth(pt.day).uppercase(Locale.US)
-        else -> pt.xKey.uppercase(Locale.US)
-    }
-    val contextLabel = buildString {
-        append(series.kicker)
-        if (pt.secondaryValue != null && series.secondaryLabel != null) {
-            append(" · ${series.secondaryLabel} ${pt.secondaryValue.roundToInt()} ${series.secondaryUnit.orEmpty()}".trimEnd())
-        }
-    }
-    val isGap = !pt.isMeasured || pt.value == null
-    val valueText = if (isGap) "—" else series.valueFormatter(pt.value!!)
-    val deltaOrTag = when {
-        isGap -> pt.qualityTag ?: "No data"
-        pt.qualityTag != null && pt.quality != PointQuality.SCORED -> pt.qualityTag
-        series.isBucketedAggregate && pt.min != null && pt.max != null -> "${series.valueFormatter(pt.min)}–${series.valueFormatter(pt.max)}"
-        else -> pt.deltaText ?: pt.qualityTag
-    }
-    val actionLabel = when {
-        !series.supportsDayJump -> null
-        series.isBucketedAggregate && pt.endDay != null -> "Zoom ›"
-        pt.day != null -> "Open day ›"
-        else -> null
-    }
-    return ScrubReadout(
-        primaryLabel = primaryLabel,
-        contextLabel = contextLabel,
-        valueText = valueText,
-        deltaOrTag = deltaOrTag,
-        isGapOrMissing = isGap,
-        isWarning = pt.isOutOfRange,
-        valueColorRole = if (series.colorRole == GooseChartColorRole.RECOVERY && !isGap) GooseChartColorRole.RECOVERY else null,
-        actionLabel = actionLabel,
-        actionDay = pt.endDay ?: pt.day,
-    )
+    GooseCoreStatusRow(title = text, dotColor = colors.signalWarning, modifier = modifier.padding(vertical = GooseSpacing.S4))
 }

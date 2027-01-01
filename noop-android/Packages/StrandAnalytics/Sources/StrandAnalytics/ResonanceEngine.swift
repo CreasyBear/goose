@@ -22,70 +22,70 @@ import Foundation
 // guessed; if fewer than `minScoredPaces` score, we report "no lock" and fall back to the 5.5 br/min
 // coherence pace. We never claim the pace is permanent — the caller dates it; it drifts.
 
-public enum ResonanceEngine {
+enum ResonanceEngine {
 
     // MARK: - Candidate paces
 
     /// The full sweep candidate paces (br/min), 4.5–7.0 in 0.5 steps — the resonance band.
-    public static let fullSweepPaces: [Double] = [4.5, 5.0, 5.5, 6.0, 6.5, 7.0]
+    static let fullSweepPaces: [Double] = [4.5, 5.0, 5.5, 6.0, 6.5, 7.0]
     /// The quick sweep (≈7 min) — the band's ends + centre.
-    public static let quickSweepPaces: [Double] = [4.5, 5.5, 6.5]
+    static let quickSweepPaces: [Double] = [4.5, 5.5, 6.5]
     /// The coherence fallback pace used when no resonance pace can be locked.
-    public static let fallbackBpm: Double = 5.5
+    static let fallbackBpm: Double = 5.5
 
     // MARK: - Tunables
 
     /// Drop this many leading seconds of each pace as a settling transient before scoring (spec ~30 s).
-    public static let transientDropSeconds: Int = 30
+    static let transientDropSeconds: Int = 30
     /// Minimum clean beats over a pace's steady window before its RSA/RMSSD are trusted (mirrors
     /// `HRVAnalyzer.minBeats`).
-    public static let minBeatsPerPace: Int = HRVAnalyzer.minBeats
+    static let minBeatsPerPace: Int = HRVAnalyzer.minBeats
     /// Minimum breath cycles with a measurable swing before a pace is scorable.
-    public static let minCyclesPerPace: Int = 3
+    static let minCyclesPerPace: Int = 3
     /// Fewer than this many SCORED paces → no confident lock; fall back to `fallbackBpm`.
-    public static let minScoredPaces: Int = 3
+    static let minScoredPaces: Int = 3
 
     // MARK: - Inputs / outputs
 
     /// One beat — a plain (ts, rrMs) pair, decoupled from the storage entities so the engine takes pure
     /// inputs (the parity twin carries the identical shape). ts is wall-clock unix SECONDS; rrMs the R-R
     /// interval in ms. The caller maps its `RRInterval` / `RrInterval` rows onto these.
-    public struct RrBeat: Equatable, Sendable {
-        public let ts: Int
-        public let rrMs: Int
-        public init(ts: Int, rrMs: Int) { self.ts = ts; self.rrMs = rrMs }
+    struct RrBeat: Equatable, Sendable {
+        let ts: Int
+        let rrMs: Int
+        init(ts: Int, rrMs: Int) { self.ts = ts; self.rrMs = rrMs }
     }
 
     /// The clean R-R a single paced candidate produced, with the pace it was paced at. `rr` are the R-R
     /// beats ingested while pacing at `bpm`; `startTs` / `endTs` bound the paced window (the transient
     /// drop is applied relative to `startTs`).
-    public struct PaceSample: Equatable, Sendable {
-        public let bpm: Double
-        public let rr: [RrBeat]
-        public let startTs: Int
-        public let endTs: Int
-        public init(bpm: Double, rr: [RrBeat], startTs: Int, endTs: Int) {
+    struct PaceSample: Equatable, Sendable {
+        let bpm: Double
+        let rr: [RrBeat]
+        let startTs: Int
+        let endTs: Int
+        init(bpm: Double, rr: [RrBeat], startTs: Int, endTs: Int) {
             self.bpm = bpm; self.rr = rr; self.startTs = startTs; self.endTs = endTs
         }
     }
 
     /// The RSA / RMSSD response measured at one swept pace. `rsaAmplitude` is nil (the pace is UNSCORED)
     /// when the steady window had too few clean beats / cycles to measure honestly.
-    public struct PaceScore: Equatable, Sendable {
+    struct PaceScore: Equatable, Sendable {
         /// The paced breaths/min this score is for.
-        public let bpm: Double
+        let bpm: Double
         /// Mean peak-to-trough instantaneous-HR swing per breath cycle (bpm), or nil if unscored.
-        public let rsaAmplitude: Double?
+        let rsaAmplitude: Double?
         /// RMSSD over the pace's steady-window clean beats (ms), or nil.
-        public let rmssd: Double?
+        let rmssd: Double?
         /// Clean beats used in the steady window.
-        public let cleanBeats: Int
+        let cleanBeats: Int
         /// Breath cycles that yielded a measurable swing.
-        public let scoredCycles: Int
+        let scoredCycles: Int
         /// Convenience: was this pace scored (RSA present)?
-        public var scored: Bool { rsaAmplitude != nil }
+        var scored: Bool { rsaAmplitude != nil }
 
-        public init(bpm: Double, rsaAmplitude: Double?, rmssd: Double?, cleanBeats: Int, scoredCycles: Int) {
+        init(bpm: Double, rsaAmplitude: Double?, rmssd: Double?, cleanBeats: Int, scoredCycles: Int) {
             self.bpm = bpm; self.rsaAmplitude = rsaAmplitude; self.rmssd = rmssd
             self.cleanBeats = cleanBeats; self.scoredCycles = scoredCycles
         }
@@ -94,15 +94,15 @@ public enum ResonanceEngine {
     /// The whole sweep result: every pace's score plus the locked pace (and whether it's a real lock or
     /// the honest fallback). `lockedBpm` is always finite (the fallback when not locked) so the UI can use
     /// it directly; `didLock` tells the copy whether to say "your pace" vs "couldn't lock today".
-    public struct SweepResult: Equatable, Sendable {
+    struct SweepResult: Equatable, Sendable {
         /// Per-pace scores in the order the candidates were swept.
-        public let scores: [PaceScore]
+        let scores: [PaceScore]
         /// The selected pace (the RSA-max scored pace, or `fallbackBpm` when no confident lock).
-        public let lockedBpm: Double
+        let lockedBpm: Double
         /// True when a resonance pace was confidently locked; false when we fell back to coherence.
-        public let didLock: Bool
+        let didLock: Bool
 
-        public init(scores: [PaceScore], lockedBpm: Double, didLock: Bool) {
+        init(scores: [PaceScore], lockedBpm: Double, didLock: Bool) {
             self.scores = scores; self.lockedBpm = lockedBpm; self.didLock = didLock
         }
     }
@@ -113,7 +113,7 @@ public enum ResonanceEngine {
     /// the paced breath cycles, and measure the mean per-cycle peak-to-trough instantaneous-HR swing
     /// (RSA amplitude). RMSSD (shared `HRVAnalyzer`) corroborates. Unscorable (too few beats/cycles) →
     /// `rsaAmplitude == nil`.
-    public static func scorePace(_ sample: PaceSample) -> PaceScore {
+    static func scorePace(_ sample: PaceSample) -> PaceScore {
         let cycleMs = 60_000.0 / max(sample.bpm, BreathPacer.minBpm)
         let cycleSec = cycleMs / 1000.0
 
@@ -182,7 +182,7 @@ public enum ResonanceEngine {
     /// Score every swept candidate and pick the resonance pace = the SCORED pace with the largest RSA
     /// amplitude (RMSSD breaks ties — higher RMSSD wins, a sanity corroboration). When fewer than
     /// `minScoredPaces` candidates scored, no confident lock: fall back to `fallbackBpm` (coherence).
-    public static func sweep(_ samples: [PaceSample]) -> SweepResult {
+    static func sweep(_ samples: [PaceSample]) -> SweepResult {
         let scores = samples.map { scorePace($0) }
         let scored = scores.filter { $0.scored }
 

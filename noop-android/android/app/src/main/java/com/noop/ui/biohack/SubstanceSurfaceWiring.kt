@@ -1,78 +1,43 @@
 package com.noop.ui.biohack
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import com.noop.domain.GooseSessionClocks
+import com.noop.domain.ChartMarker
+import com.noop.domain.ChartPoint
+
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.noop.BuildConfig
 import com.noop.biohack.BiohackMutationSignal
-import com.noop.biohack.BiohackStoreProvider
-import com.noop.biohack.DemoPkScenario
-import com.noop.biohack.DemoPkScenarios
 import com.noop.biohack.Pk24hSnapshot
 import com.noop.biohack.PkActiveWindowSnapshot
-import com.noop.biohack.PkDayContextTag
 import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
-import com.noop.biohack.PkPreSleepContextSnapshot
-import com.noop.biohack.PkSnapshotLoader
 import com.noop.biohack.PkStepMarker
 import com.noop.biohack.pk.PkCurveResult
-import com.noop.core.CoreRead
-import com.noop.core.CoreReaderState
 import com.noop.core.runCatchingCancellable
+import com.noop.data.JournalStore
 import com.noop.data.WorkoutRow
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.designsystem.GooseRecordRow
+import com.noop.ui.designsystem.GooseCoreNavRow
 import com.noop.ui.designsystem.GooseSpacing
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.goose.ChartMarker
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.GooseTelemetryMath
-import com.noop.ui.goose.ScrubReadout
-import com.noop.ui.logicalDayNow
-import java.time.Instant
+import com.noop.ui.presenter.JournalPresenter
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
-internal sealed interface TodayChronologicalActivity {
-    val sortEpochSec: Long
-    val stableKey: String
-    val contentType: String
-
-    data class Workout(val workout: WorkoutRow) : TodayChronologicalActivity {
-        override val sortEpochSec: Long get() = workout.startTs
-        override val stableKey: String get() = "workout_${workout.deviceId}_${workout.source}_${workout.sport}_${workout.startTs}_${workout.endTs}"
-        override val contentType: String get() = "activity_row"
-    }
-
-    data class Dose(val dose: GoosePkActivityRowModel) : TodayChronologicalActivity {
-        override val sortEpochSec: Long get() = dose.takenAtEpochSec
-        override val stableKey: String get() = "pk_dose_${dose.doseId}"
-        override val contentType: String get() = "pk_activity_row"
-    }
-}
-
-internal fun interleaveTodayActivities(workouts: List<WorkoutRow>, doses: List<GoosePkActivityRowModel>): List<TodayChronologicalActivity> =
-    buildList(workouts.size + doses.size) {
-        workouts.forEach { add(TodayChronologicalActivity.Workout(it)) }
-        doses.forEach { add(TodayChronologicalActivity.Dose(it)) }
-    }.sortedByDescending { it.sortEpochSec }
-
-internal fun formatActiveCarryoverSummary(snapshot: Pk24hSnapshot, nowEpochSec: Long): String? {
+/** What earlier doses still leave on board: now on the present day, at the day's end when [nowEpochSec] is null. */
+internal fun formatActiveCarryoverSummary(snapshot: Pk24hSnapshot, nowEpochSec: Long?): String? {
     if (snapshot.todayDoses.isNotEmpty()) return null
+    val atEpochSec = nowEpochSec ?: snapshot.windowEndEpochSec
+    val word = if (nowEpochSec != null) "now" else "est."
     val specsById = snapshot.allCompounds.associateBy { it.id }
     val parts = mutableListOf<String>()
     for ((cid, curve) in snapshot.curvesByCompoundId) {
@@ -80,23 +45,23 @@ internal fun formatActiveCarryoverSummary(snapshot: Pk24hSnapshot, nowEpochSec: 
         val name = formatConsumerCompoundName(cid, spec?.name ?: cid)
         when (curve) {
             is PkCurveResult.SystemicMassCurve -> {
-                val pt = curve.points.minByOrNull { abs(it.epochSec - nowEpochSec) } ?: continue
+                val pt = curve.points.minByOrNull { abs(it.epochSec - atEpochSec) } ?: continue
                 val hi = pt.centralHighCanonical ?: pt.centralCanonical
                 val thresh = (spec?.clearanceThresholdCanonical ?: 1.0).coerceAtLeast(0.05)
                 if (hi >= thresh) {
                     val range = formatRangeForUnit(pt.centralLowCanonical ?: pt.centralCanonical, pt.centralCanonical, hi, curve.displayUnit, curve.isRibbonCollapsed)
                     if ((spec?.halfLifeHours ?: 0.0) > 24.0) {
                         val lastDose = snapshot.lookbackDoses.filter { resolveCanonicalPkCompoundId(it.compoundId, snapshot.allCompounds) == cid }.maxByOrNull { it.takenAtEpochSec }
-                        val dayNum = lastDose?.let { ((nowEpochSec - it.takenAtEpochSec).coerceAtLeast(0L) / 86_400L).toInt() }
+                        val dayNum = lastDose?.let { ((atEpochSec - it.takenAtEpochSec).coerceAtLeast(0L) / 86_400L).toInt() }
                         val dayTag = dayNum?.let { " Day $it ·" }.orEmpty()
                         parts.add("$name$dayTag $range est.")
-                    } else parts.add("$name $range now")
+                    } else parts.add("$name $range $word")
                 }
             }
             is PkCurveResult.EthanolBacCurve -> {
-                val pt = curve.points.minByOrNull { abs(it.epochSec - nowEpochSec) } ?: continue
+                val pt = curve.points.minByOrNull { abs(it.epochSec - atEpochSec) } ?: continue
                 val hi = pt.mmHighGdL ?: pt.michaelisMentenGdL
-                if (hi >= 0.005) parts.add("$name ${formatBacRange2Dec(pt.mmLowGdL ?: pt.michaelisMentenGdL, pt.michaelisMentenGdL, hi)} now")
+                if (hi >= 0.005) parts.add("$name ${formatBacRange2Dec(pt.mmLowGdL ?: pt.michaelisMentenGdL, pt.michaelisMentenGdL, hi)} $word")
             }
             else -> Unit
         }
@@ -160,17 +125,8 @@ internal fun formatActivePkSummaryAtEpoch(snapshot: Pk24hSnapshot?, epochSec: Lo
     return if (parts.isEmpty()) null else parts.joinToString(" · ")
 }
 
-private val PK_MARKER_ELIGIBLE_METRICS: Set<GooseMetricKey> = setOf(
-    GooseMetricKey.RestingHr, GooseMetricKey.Hrv, GooseMetricKey.Charge,
-    GooseMetricKey.SleepMinutes, GooseMetricKey.DeepMinutes, GooseMetricKey.RemMinutes, GooseMetricKey.RespRate,
-)
-private val PK_MARKER_ELIGIBLE_RANGES: Set<GooseChartRange> = setOf(GooseChartRange.D14, GooseChartRange.D30, GooseChartRange.D90)
-
-internal fun isMetricPkMarkerEligible(metric: GooseMetricKey, range: GooseChartRange): Boolean =
-    metric in PK_MARKER_ELIGIBLE_METRICS && range in PK_MARKER_ELIGIBLE_RANGES
-
 internal fun mapPkStepMarkersToChartMarkers(stepMarkers: List<PkStepMarker>, points: List<ChartPoint>): List<ChartMarker> =
-    com.noop.ui.designsystem.mapStepMarkersToChartMarkers(stepMarkers, points)
+    com.noop.domain.mapPkStepMarkersToChartMarkers(stepMarkers, points)
 
 internal fun formatHealthMonitorPkSubtitle(snapshot: PkMultiWeekStepMarkersSnapshot?): String {
     val fallback = "30–90 days · resting HR and HRV"
@@ -185,42 +141,6 @@ internal fun formatHealthMonitorPkSubtitle(snapshot: PkMultiWeekStepMarkersSnaps
     }
 }
 
-internal fun enrichMetricReadoutWithPkContext(base: ScrubReadout, dayIso: String?, pkSnapshot: PkMultiWeekStepMarkersSnapshot?): ScrubReadout {
-    if (dayIso == null || pkSnapshot == null) return base
-    val regimen = pkSnapshot.activeRegimenSummaryByDayIso[dayIso]?.takeIf { it.isNotBlank() }
-    val tags = pkSnapshot.dayContextTagsByIso[dayIso].orEmpty()
-    if (regimen == null && tags.isEmpty()) return base
-    val suffix = buildList {
-        if (regimen != null) add(regimen)
-        tags.sorted().take(2).forEach { add(PkDayContextTag.displayLabel(it)) }
-    }.joinToString(" · ")
-    return base.copy(contextLabel = if (base.contextLabel.isBlank()) suffix else "${base.contextLabel} · $suffix")
-}
-
-internal fun parseDemoPkScenarioCode(code: String?): DemoPkScenario? = when (code?.trim()?.uppercase()) {
-    "A", "CAFFEINE", "CAFFEINE_DEEP_SLEEP" -> DemoPkScenario.CAFFEINE_DEEP_SLEEP
-    "B", "ALCOHOL", "ALCOHOL_LATE_DINNER" -> DemoPkScenario.ALCOHOL_LATE_DINNER
-    "C", "TIRZEPATIDE", "TIRZEPATIDE_TITRATION" -> DemoPkScenario.TIRZEPATIDE_TITRATION
-    "D", "THEANINE", "NULL", "NULL_L_THEANINE" -> DemoPkScenario.NULL_L_THEANINE
-    "ALL" -> DemoPkScenario.ALL
-    else -> null
-}
-
-internal suspend fun seedDemoPkScenarioOffMain(context: Context, rawCode: String?) {
-    if (!BuildConfig.ENABLE_DEMO) return
-    val scenario = parseDemoPkScenarioCode(rawCode) ?: return
-    withContext(Dispatchers.IO) {
-        try {
-            DemoPkScenarios.seedIntoStore(BiohackStoreProvider.get(context.applicationContext), logicalDayNow(), scenario, clearExisting = true)
-            CoreReaderState.noteDataChanged()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            Unit
-        }
-    }
-}
-
 internal data class WorkoutPkLoadResult(
     val snapshot: PkActiveWindowSnapshot? = null,
     val doseTickEpochs: List<Long> = emptyList(),
@@ -228,10 +148,9 @@ internal data class WorkoutPkLoadResult(
 
 internal suspend fun loadWorkoutPkContextOffMain(
     context: Context, workoutStartTs: Long, workoutEndTs: Long, workoutDate: LocalDate, zone: ZoneId,
-): WorkoutPkLoadResult = withContext(Dispatchers.IO) {
-    val activeSnap = runCatchingCancellable { PkSnapshotLoader.create(context).loadActiveAtWindow(workoutStartTs, workoutEndTs, workoutDate, zone) }.getOrNull()
-    val ticks = runCatchingCancellable { BiohackStoreProvider.get(context).dosesForWindow(workoutStartTs - 3_600L, workoutEndTs).map { it.takenAtEpochSec }.distinct().sorted() }.getOrDefault(emptyList())
-    WorkoutPkLoadResult(snapshot = activeSnap, doseTickEpochs = ticks)
+): WorkoutPkLoadResult {
+    val (activeSnap, ticks) = JournalStore.loadStrainPkActivities(context, workoutStartTs, workoutEndTs, workoutDate, zone)
+    return WorkoutPkLoadResult(snapshot = activeSnap, doseTickEpochs = ticks)
 }
 
 @Composable
@@ -249,49 +168,22 @@ internal fun StrainPkActivitiesHost(
     var carryover by remember(selectedDate, zone) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(selectedDate, dayWorkouts, coreRevision, doseRevision, zone) {
-        val loaded = withContext(Dispatchers.IO) {
-            runCatchingCancellable {
-                val snap = PkSnapshotLoader.create(context).load24hSnapshot(selectedDate, zone)
-                val overlaps = computeWorkoutOverlapBadges(snap, dayWorkouts)
-                buildPkActivityRowModelsFromSnapshot(snap, zone = zone, overlapBadgesByDoseId = overlaps) to
-                    formatActiveCarryoverSummary(snap, nowEpochSec = minOf(Instant.now().epochSecond, snap.windowEndEpochSec))
-            }.getOrDefault(emptyList<GoosePkActivityRowModel>() to null)
-        }
+        val loaded = runCatchingCancellable {
+            val snap = JournalStore.loadDosesDay(
+                context = context,
+                day = selectedDate,
+                zone = zone,
+                sample = JournalPresenter.sampleSourceOrNull(context, selectedDate, zone),
+            ).snapshot24h
+            val overlaps = computeWorkoutOverlapBadges(snap, dayWorkouts)
+            buildPkActivityRowModelsFromSnapshot(snap, zone = zone, overlapBadgesByDoseId = overlaps) to
+                formatActiveCarryoverSummary(snap, nowEpochSec = minOf(GooseSessionClocks.current().nowSec(), snap.windowEndEpochSec))
+        }.getOrDefault(emptyList<GoosePkActivityRowModel>() to null)
         rows = loaded.first
         carryover = loaded.second
     }
 
     StrainSubstancesBlock(rows, selectedDate.toEpochDay(), onOpenDoseDetail, { onOpenBodyLoadPk(selectedDate.toEpochDay()) }, carryover = carryover)
-}
-
-@Composable
-internal fun RecoveryLastNightPkHost(
-    selectedDate: LocalDate,
-    coreRevision: Long,
-    onOpenDoseDetail: (doseId: String, epochDay: Long) -> Unit,
-    onOpenBodyLoadPk: (epochDay: Long) -> Unit,
-) {
-    val context = LocalContext.current
-    val zone = remember { ZoneId.systemDefault() }
-    val doseRevision by BiohackMutationSignal.generation.collectAsStateWithLifecycle()
-    var pkSnapshot by remember(selectedDate) { mutableStateOf<PkPreSleepContextSnapshot?>(null) }
-
-    LaunchedEffect(selectedDate, coreRevision, doseRevision) {
-        pkSnapshot = withContext(Dispatchers.IO) {
-            runCatchingCancellable {
-                CoreRead.open(context)
-                val (_, dayEndSec) = GooseTelemetryMath.localDayBoundsEpoch(selectedDate, zone)
-                val nightFrom = selectedDate.minusDays(1).atTime(15, 0).atZone(zone).toEpochSecond()
-                val mainNight = CoreRead.nights(nightFrom, dayEndSec).maxByOrNull { it.endTs - it.startTs }
-                val startTs = mainNight?.startTs ?: selectedDate.minusDays(1).atTime(23, 0).atZone(zone).toEpochSecond()
-                val endTs = mainNight?.endTs ?: selectedDate.atTime(7, 0).atZone(zone).toEpochSecond()
-                PkSnapshotLoader.create(context).loadPreSleepContext(startTs, endTs, selectedDate, zone)
-            }.getOrNull()
-        }
-    }
-
-    val pk = pkSnapshot ?: return
-    RecoveryLastNightBlock(pk, zone, onOpenDoseDetail, { onOpenBodyLoadPk(pk.priorEveningDay.toEpochDay()) })
 }
 
 @Composable
@@ -301,28 +193,23 @@ internal fun HealthMonitorSubstancesHost(
     onOpenBodyLoadPkOverlay: () -> Unit,
 ) {
     val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val zone = remember { ZoneId.systemDefault() }
+    val colors = GooseTheme.colors
+    val zone = GooseSessionClocks.current().zone
     val doseRevision by BiohackMutationSignal.generation.collectAsStateWithLifecycle()
     var subtitle by remember(selectedDate) { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedDate, coreRevision, doseRevision) {
-        subtitle = withContext(Dispatchers.IO) {
-            runCatchingCancellable {
-                val store = BiohackStoreProvider.get(context)
-                val end = selectedDate.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1
-                if (store.dosesForWindow(0L, end).isEmpty()) return@runCatchingCancellable null
-                formatHealthMonitorPkSubtitle(PkSnapshotLoader.create(context).loadMultiWeekStepMarkers(windowDays = 30, endDay = selectedDate, zone = zone))
-            }.getOrElse { "30d–90d stack accumulation" }
-        }
+        subtitle = runCatchingCancellable {
+            JournalStore.loadHealthMonitorStepMarkers(context, selectedDate, zone)?.let(::formatHealthMonitorPkSubtitle)
+        }.getOrElse { "30d–90d stack accumulation" }
     }
     val rowSubtitle = subtitle ?: return
     Column(modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge)) {
-        GooseRecordRow(
+        GooseCoreNavRow(
             title = "Doses & 30–90d overlay",
             subtitle = rowSubtitle,
-            leadingDotColor = tokens.signalLabActive,
-            trailingText = "Overlay",
-            trailingColor = tokens.contentTertiary,
+            leadingDotColor = colors.coreMark,
+            valueText = "Overlay",
+            chevron = true,
             onClick = onOpenBodyLoadPkOverlay,
         )
     }

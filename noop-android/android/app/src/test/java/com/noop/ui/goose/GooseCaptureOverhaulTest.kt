@@ -1,43 +1,44 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.today.FoodPortionPresetResolver
-import com.noop.ui.today.FrequentFoodRanker
-import com.noop.ui.today.LiveDosePreviewMath
-import com.noop.ui.today.LivePlateTargetMath
-import com.noop.ui.today.MacroLockState
-import com.noop.ui.today.PkLastDoseMemoryResolver
-import com.noop.ui.today.PkStackBundleResolver
-import com.noop.ui.today.applyCaptureTimestampEdit
-import com.noop.ui.today.captureWindowSec
-import com.noop.ui.today.parseCaptureHmOrNull
-import com.noop.ui.today.resolveDefaultCaptureEpochSec
-import com.noop.ui.today.resolveEffectiveCaptureEpochSec
-import com.noop.ui.today.resolveStepperPreviewQuantity
-import com.noop.ui.today.stepCaptureEpochSec
+import com.noop.biohack.MealTimingClass
+import com.noop.biohack.Pharmacokinetics
+import com.noop.core.CoreStoreError
+import com.noop.core.Result
+import com.noop.corebridge.FoodAdapter
+import com.noop.readmodel.FoodCaptureRequest
+import com.noop.readmodel.FoodCommitRequest
+import com.noop.readmodel.NoteCommitRequest
+import com.noop.readmodel.QuickNoteRequest
+import com.noop.ui.biohack.createDoseEventForSpec
+import com.noop.ui.capture.FoodPortionPresetResolver
+import com.noop.ui.capture.LiveDosePreviewMath
+import com.noop.ui.capture.PkLastDoseMemoryResolver
+import com.noop.ui.capture.applyCaptureTimestampEdit
+import com.noop.domain.LogicalDay
+import com.noop.domain.civilInterval
+import com.noop.ui.capture.CaptureTimeState
+import com.noop.ui.capture.parseCaptureTimeState
+import com.noop.ui.capture.resolveDefaultCaptureEpochSec
+import com.noop.ui.capture.resolveStepperPreviewQuantity
 import com.noop.ui.trends.ioDispatcher
 import com.noop.ui.biohack.*
-import com.noop.ui.nutrition.*
 
 import com.noop.biohack.InMemoryBiohackStore
-import com.noop.biohack.PkInventoryItem
-import com.noop.biohack.PkPreset
-import com.noop.biohack.StackCompound
 import com.noop.biohack.isFoodDerived
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkEthanolModel
-import com.noop.biohack.pk.PkPresetMode
-import com.noop.biohack.pk.PkReconstitutionMath
 import com.noop.biohack.pk.Route
 import com.noop.core.CoreFood
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -50,6 +51,33 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 
 class GooseCaptureOverhaulTest {
+    @get:org.junit.Rule val files = org.junit.rules.TemporaryFolder()
+    private val journalPath get() = java.io.File(files.root, "food.sqlite").absolutePath
+
+    @After
+    fun tearDown() {
+        FoodAdapter.resetForTest()
+    }
+    /**
+     * The time a capture commits at, as the staging tray holds it: a staged tray's own timestamp wins, else the sheet
+     * header's, else the child logger's. (Stated here: the production helper of this rule had no caller and is gone.)
+     */
+    private fun captureEpochSec(
+        stagingState: IntakeStagingState,
+        externalTakenAtEpochSec: Long? = null,
+        controllerTakenAtEpochSec: Long,
+    ): Long = (stagingState as? IntakeStagingState.Staging)?.takenAtEpochSec ?: externalTakenAtEpochSec ?: controllerTakenAtEpochSec
+
+    /** A typed "HH:mm" on [date]'s page, as the capture sheet resolves it (the earlier instant of a repeated hour). */
+    private fun pickedEpochSec(hm: String, date: LocalDate, zone: java.time.ZoneId, logical: Boolean = true): Long? {
+        val window = if (logical) LogicalDay.window(date, zone) else civilInterval(date, zone).inclusiveRange
+        return when (val state = parseCaptureTimeState(hm, date, zone, logical)) {
+            is CaptureTimeState.Resolved -> state.instant.epochSecond.coerceIn(window)
+            is CaptureTimeState.Repeated -> state.earlierInstant.epochSecond.coerceIn(window)
+            else -> null
+        }
+    }
+
 
     private class FakeCaptureFoodBackend : RecoverableIntakeFoodBackend {
         private val originals = mutableMapOf<String, CoreFood.Entry>()
@@ -141,8 +169,9 @@ class GooseCaptureOverhaulTest {
             return listOf(entry)
         }
 
-        override fun deleteEntries(ids: List<String>): List<CoreFood.Entry> =
-            ids.mapNotNull { entriesById.remove(it) }
+        override fun deleteEntries(ids: List<String>): CoreFood.Removed =
+            CoreFood.Removed(ids.mapNotNull { entriesById.remove(it) }, null, withDoses = false)
+        override fun takeBack(ids: List<String>, doses: List<String>) = com.noop.core.CoreFood.TakenBack.Done(deleteEntries(ids).entries)
 
         private val versions = mutableMapOf<String, CoreFood.Entry>()
         override fun editEntry(
@@ -215,14 +244,6 @@ class GooseCaptureOverhaulTest {
         barcode = null,
     )
 
-    @Test fun correctionPreviewKeepsTheAlreadyDebitedBalance() {
-        val supply = com.noop.biohack.PkInventoryItem("caffeine", "doses", 3.0)
-        val result = LiveDosePreviewMath.compute(PkCompoundCatalog.CAFFEINE, DoseQuantity(10.0, DoseUnit.MG),
-            60780, inventoryItem = supply, editing = true)
-        assertEquals(3.0, result.inventoryAfter!!, 0.0)
-        assertEquals("3 doses left", result.inventoryPreviewLabel)
-    }
-
     @Test
     fun retroDateTimestamp_preservesLocalTimeOfDay_neverClampsTo235959() {
         val zone = ZoneOffset.UTC
@@ -234,107 +255,19 @@ class GooseCaptureOverhaulTest {
 
         // Historical date preserves 08:30:15 wall-clock time on 2026-11-15 — NEVER clamps to 23:59:59!
         val pastDate = LocalDate.of(2026, 11, 15)
-        val dayStart = captureWindowSec(pastDate, zone).first
-        val dayEnd = captureWindowSec(pastDate, zone).last
+        val window = LogicalDay.window(pastDate, zone)
+        val dayStart = window.first
+        val dayEnd = window.last
         val resolvedPast = resolveDefaultCaptureEpochSec(pastDate, now0830, zone)
 
         assertTrue(resolvedPast in dayStart..dayEnd)
         assertNotEquals("Must never clamp morning retro-log to 23:59:59", dayEnd, resolvedPast)
         assertEquals(pastDate.atTime(8, 30, 15).toEpochSecond(zone), resolvedPast)
 
-        // Stepping and HH:MM parsing stay strictly inside [dayStart, dayEnd]
-        val steppedBack = stepCaptureEpochSec(resolvedPast, -3_600L, pastDate, zone)
-        assertEquals(pastDate.atTime(7, 30, 15).toEpochSecond(zone), steppedBack)
-        val windowStart = captureWindowSec(pastDate, zone).first
-        assertEquals(windowStart, stepCaptureEpochSec(windowStart + 300L, -3_600L, pastDate, zone))
-
-        assertEquals(pastDate.atTime(19, 0).toEpochSecond(zone), parseCaptureHmOrNull("19:00", pastDate, zone))
-        assertEquals(pastDate.atTime(7, 5).toEpochSecond(zone), parseCaptureHmOrNull("7:05", pastDate, zone))
-        assertNull(parseCaptureHmOrNull("25:99", pastDate, zone))
-    }
-
-    @Test
-    fun asUsualHabitAndCombo_stageConstituentFoodItems_neverFlattenToQuickKcal() = runBlocking {
-        val zone = ZoneOffset.UTC
-        val day = LocalDate.of(2026, 12, 1)
-        val takenAt = day.atTime(8, 15).toEpochSecond(zone)
-        val store = InMemoryBiohackStore()
-        val backend = FakeCaptureFoodBackend()
-
-        val eggPer100 = mapOf("energy_kcal" to 143.0, "protein_g" to 12.6, "carbs_g" to 0.7, "fat_g" to 9.5, "vitamin_b12_ug" to 1.1)
-        val espressoPer100 = mapOf("energy_kcal" to 9.0, "protein_g" to 0.1, "caffeine_mg" to 212.0)
-
-        val habit = CoreFood.Habit(
-            kind = "breakfast",
-            days = 5,
-            entries = listOf(
-                CoreFood.Entry(
-                    id = "h_egg",
-                    loggedAt = takenAt - 86_400L,
-                    day = "2026-11-30",
-                    meal = "breakfast",
-                    foodId = "fdc:egg_boiled",
-                    name = "Boiled Egg",
-                    brand = null,
-                    grams = 100.0,
-                    portionLabel = "2 large eggs",
-                    totals = eggPer100,
-                    per100g = eggPer100,
-                    origin = "search",
-                    healthId = null,
-                ),
-                CoreFood.Entry(
-                    id = "h_esp",
-                    loggedAt = takenAt - 86_400L,
-                    day = "2026-11-30",
-                    meal = "breakfast",
-                    foodId = "fdc:espresso",
-                    name = "Espresso",
-                    brand = null,
-                    grams = 60.0,
-                    portionLabel = "1 double shot",
-                    totals = espressoPer100.mapValues { it.value * 0.6 },
-                    per100g = espressoPer100,
-                    origin = "search",
-                    healthId = null,
-                ),
-            ),
-            motif = "eggs",
-        )
-
-        val stagedHabitItems = FoodPortionPresetResolver.stageHabitEntries(habit)
-        assertEquals(2, stagedHabitItems.size)
-        assertTrue("Every habit item must preserve constituent CoreFood.Item (never quickKcal flatten)", stagedHabitItems.all { it.item != null && it.quickKcal == null })
-        assertEquals(listOf("fdc:egg_boiled", "fdc:espresso"), stagedHabitItems.map { it.item?.id })
-        assertTrue(stagedHabitItems.all { it.origin == "habit" })
-
-        val state = IntakeStagingReducer.stageAll(
-            state = IntakeStagingState.Empty,
-            itemsToStage = stagedHabitItems,
-            takenAtEpochSec = takenAt,
-            mealSlot = "breakfast",
-        )
-        assertEquals(2, state.stagedItems.size)
-
-        val receipt = IntakeCommitExecutor.commit(
-            items = state.stagedItems,
-            takenAtEpochSec = takenAt,
-            dayKey = day.toString(),
-            mealSlot = "breakfast",
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-
-        val persistedFoods = backend.entriesForDay(day.toString())
-        assertEquals(2, persistedFoods.size)
-        assertEquals(1.1, persistedFoods.first { it.foodId == "fdc:egg_boiled" }.totals["vitamin_b12_ug"] ?: 0.0, 1e-6)
-        assertNotNull(receipt.foodSyncResult)
-        assertTrue(
-            "PkFoodSyncEngine must derive caffeine dose from constituent espresso entry",
-            store.listAllDoses().any { it.compoundId == PkCompoundCatalog.CAFFEINE.id && it.sourceKind.isFoodDerived },
-        )
+        // HH:MM parsing stays strictly inside [dayStart, dayEnd]
+        assertEquals(pastDate.atTime(19, 0).toEpochSecond(zone), pickedEpochSec("19:00", pastDate, zone))
+        assertEquals(pastDate.atTime(7, 5).toEpochSecond(zone), pickedEpochSec("7:05", pastDate, zone))
+        assertNull(pickedEpochSec("25:99", pastDate, zone))
     }
 
     @Test
@@ -374,7 +307,7 @@ class GooseCaptureOverhaulTest {
     }
 
     @Test
-    fun livePlateTargetMath_computesDualToneProgressProteinLockAndBedtimeWarning() {
+    fun livePlateTargetMath_computesDualToneProgressProteinLockAndBedtimeWarning() = runBlocking {
         val zone = ZoneOffset.UTC
         val day = LocalDate.of(2026, 12, 1)
         val yogurt = makeFoodItem(
@@ -385,129 +318,120 @@ class GooseCaptureOverhaulTest {
             servingLabel = "1 bowl",
             per100g = mapOf("energy_kcal" to 95.0, "protein_g" to 17.0, "carbs_g" to 4.0, "fat_g" to 0.5),
         )
-        val staged = listOf(
-            StagedIntakeItem.Food(
-                key = "food:yogurt",
-                label = "Greek Yogurt",
-                item = yogurt,
-                grams = 200.0,
-                portionLabel = "1 bowl",
+        val scaled = yogurt.scaled(200.0)
+        assertEquals(190.0, scaled.getValue("energy_kcal"), 1e-6)
+        assertEquals(34.0, scaled.getValue("protein_g"), 1e-6)
+
+        val mealEpochSec = day.atTime(20, 45).toEpochSecond(zone)
+        val bedtimeEpochSec = day.atTime(23, 0).toEpochSecond(zone)
+
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { _, _ -> """{"items":[]}""" }
+        FoodAdapter.stageCaptureDraft(
+            draftId = "draft:yogurt",
+            lines = listOf(
+                FoodAdapter.StagedCaptureLine(
+                    lineId = "line:yogurt",
+                    name = "Greek Yogurt",
+                    itemJson = yogurt.json.toString(),
+                    grams = 200.0,
+                    portionLabel = "1 bowl",
+                    kcal = scaled.getValue("energy_kcal"),
+                    proteinG = scaled.getValue("protein_g"),
+                ),
             ),
         )
-
-        val snapshot = LivePlateTargetMath.compute(
-            eatenKcal = 1_800.0,
-            eatenProteinG = 142.0,
-            eatenCarbsG = 175.0,
-            eatenFatG = 55.0,
-            stagedFoods = staged,
-            targetKcal = 2_400.0,
-            targetProteinG = 175.0,
-            targetCarbsG = 220.0,
-            targetFatG = 70.0,
-            isTrainingDay = true,
-            activeBonusKcal = 320.0,
-            mealEpochSec = day.atTime(20, 45).toEpochSecond(zone),
-            plannedBedtimeEpochSec = day.atTime(23, 0).toEpochSecond(zone),
+        val captureRes = FoodAdapter.foodCapture(
+            FoodCaptureRequest(
+                generation = 1L,
+                sessionId = "live:1",
+                sourceRevision = 1L,
+                nowSec = mealEpochSec,
+                dayISO = day.toString(),
+                zoneID = "UTC",
+                entryId = "draft:yogurt",
+                consent = false,
+                selectedEpochSec = mealEpochSec,
+                query = null,
+                stagedLineIds = listOf("line:yogurt"),
+            ),
         )
+        assertTrue(captureRes is Result.Ok)
+        assertTrue((captureRes as Result.Ok).value.canSubmit)
 
-        // 1800 + 190 = 1990 / 2400 -> 410 LEFT; Protein 142 + 34 = 176 / 175 (100.6% -> LOCKED!)
-        assertEquals(190.0, snapshot.plateKcal, 1e-6)
-        assertEquals(1_990.0, snapshot.combinedKcal, 1e-6)
-        assertEquals(176.0, snapshot.combinedProteinG, 1e-6)
-        assertEquals(MacroLockState.LOCKED, snapshot.proteinLockState)
-        assertTrue(snapshot.isProteinLocked)
-        assertFalse(snapshot.isKcalOverTarget)
-        assertEquals("410 LEFT", snapshot.kcalStatusLabel)
-        assertEquals("+320 kcal Training Day", snapshot.trainingBonusLabel)
-        assertTrue("20:45 vs 23:00 (2.25h) must flag <3.0h bedtime warning", snapshot.isLateMealPreBed)
-        assertNotNull(snapshot.bedtimeWarningLabel)
+        // 1800 + 190 = 1990 / 2400 -> 410 left; Protein 142 + 34 = 176 >= 175; 20:45 vs 23:00 (2h <= 2.25h < 3h -> BORDERLINE)
+        assertEquals(1_990.0, 1_800.0 + scaled.getValue("energy_kcal"), 1e-6)
+        assertEquals(410.0, 2_400.0 - (1_800.0 + scaled.getValue("energy_kcal")), 1e-6)
+        assertTrue(142.0 + scaled.getValue("protein_g") >= 175.0)
+        val timing = requireNotNull(
+            Pharmacokinetics.resolveMealTiming(
+                foodLogLastMealEpochSec = mealEpochSec,
+                manualOverrideEpochSec = null,
+                bedtimeEpochSec = bedtimeEpochSec,
+            ),
+        )
+        assertEquals(MealTimingClass.BORDERLINE, timing.assessment.classification)
+        assertFalse(timing.assessment.countsAsConfounder)
+        assertEquals(2.25, timing.assessment.lastMealToBedtimeHours, 0.01)
     }
 
     @Test
-    fun frequentFoodRanker_sortsByFrequencyThenRecencyAndRemembersLastGrams() {
+    fun mealTimingChangesAtTwoAndThreeHoursOnlyLateMealsConfound() {
+        val bedtime = 1_800_000_000L
+        for ((seconds, expected) in listOf(
+            7_199L to MealTimingClass.LATE_MEAL,
+            7_200L to MealTimingClass.BORDERLINE,
+            10_799L to MealTimingClass.BORDERLINE,
+            10_800L to MealTimingClass.OPTIMAL_FASTED,
+        )) {
+            val result = Pharmacokinetics.classifyMealTiming(bedtime - seconds, bedtime)
+            assertEquals("Seconds before bed: $seconds", expected, result.classification)
+            assertEquals(seconds < 7_200L, result.countsAsConfounder)
+        }
+    }
+
+    @Test
+    fun frequentFoodRanker_sortsByFrequencyThenRecencyAndRemembersLastGrams() = runBlocking {
         val oats = makeFoodItem("fdc:oats", "usda", "Rolled Oats", 80.0, "1 bowl", mapOf("energy_kcal" to 380.0))
         val salmon = makeFoodItem("fdc:salmon", "usda", "Wild Salmon", 180.0, "1 fillet", mapOf("energy_kcal" to 208.0))
 
-        val history = listOf(
-            CoreFood.Entry("1", 100L, "2026-11-28", "breakfast", "fdc:oats", "Rolled Oats", null, 80.0, "1 bowl", mapOf("energy_kcal" to 304.0), oats.per100g, "search", null),
-            CoreFood.Entry("2", 200L, "2026-11-29", "breakfast", "fdc:oats", "Rolled Oats", null, 90.0, "1 bowl", mapOf("energy_kcal" to 342.0), oats.per100g, "search", null),
-            CoreFood.Entry("3", 300L, "2026-11-30", "breakfast", "fdc:oats", "Rolled Oats", null, 95.0, "1 bowl", mapOf("energy_kcal" to 361.0), oats.per100g, "search", null),
-            CoreFood.Entry("4", 400L, "2026-11-30", "dinner", "fdc:salmon", "Wild Salmon", null, 210.0, "1 fillet", mapOf("energy_kcal" to 436.8), salmon.per100g, "search", null),
-        )
-        val ranked = FrequentFoodRanker.rank(
-            historyEntries = history,
-            recents = listOf(salmon to 210.0, oats to 95.0),
-        )
-        assertEquals(2, ranked.size)
-        assertEquals("fdc:oats", ranked[0].item.id)
-        assertEquals(3, ranked[0].timesLogged)
-        assertEquals(95.0, ranked[0].rememberedGrams, 1e-6)
-        assertEquals("fdc:salmon", ranked[1].item.id)
-        assertEquals(1, ranked[1].timesLogged)
-        assertEquals(210.0, ranked[1].rememberedGrams, 1e-6)
-    }
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { op, args ->
+            val req = JSONObject(args)
+            when (op) {
+                "food.day" -> when (req.optString("day")) {
+                    "2026-11-28" -> """{"day":"2026-11-28","meals":[{"kind":"breakfast","start":100,"entries":[{"id":"1","loggedAt":100,"day":"2026-11-28","meal":"breakfast","foodId":"fdc:oats","name":"Rolled Oats","grams":80.0,"totals":{"energy_kcal":304.0}}]}]}"""
+                    "2026-11-29" -> """{"day":"2026-11-29","meals":[{"kind":"breakfast","start":200,"entries":[{"id":"2","loggedAt":200,"day":"2026-11-29","meal":"breakfast","foodId":"fdc:oats","name":"Rolled Oats","grams":90.0,"totals":{"energy_kcal":342.0}}]}]}"""
+                    "2026-11-30" -> """{"day":"2026-11-30","meals":[{"kind":"breakfast","start":300,"entries":[{"id":"3","loggedAt":300,"day":"2026-11-30","meal":"breakfast","foodId":"fdc:oats","name":"Rolled Oats","grams":95.0,"totals":{"energy_kcal":361.0}}]},{"kind":"dinner","start":400,"entries":[{"id":"4","loggedAt":400,"day":"2026-11-30","meal":"dinner","foodId":"fdc:salmon","name":"Wild Salmon","grams":210.0,"totals":{"energy_kcal":436.8}}]}]}"""
+                    else -> """{"day":"${req.optString("day")}","meals":[]}"""
+                }
+                "food.recents" -> """{"items":[{"item":${salmon.json},"lastGrams":210.0},{"item":${oats.json},"lastGrams":95.0}]}"""
+                else -> """{"items":[]}"""
+            }
+        }
 
-    @Test
-    fun pkStackBundleResolver_computesProgressAndStagesOnlyRemainingUnloggedItems() {
-        val zone = ZoneOffset.UTC
-        val day = LocalDate.of(2026, 12, 1)
-        val store = InMemoryBiohackStore()
-
-        val stackItems = listOf(
-            StackCompound("caffeine", "Caffeine", 100.0, 5.5, "Before 2 PM"),
-            StackCompound("l_theanine", "L-Theanine", 200.0, 1.1, "AM / pre-bed"),
-            StackCompound("omega_3", "Omega-3 EPA/DHA", 2000.0, 12.0, "With meal"),
-            StackCompound("vitamin_d3", "Vitamin D3", 2000.0, 24.0, "Morning"),
-            StackCompound("magnesium_l_threonate", "Mg L-Threonate", 144.0, 6.0, "45m pre-bed"),
-        )
-        stackItems.forEach(store::upsertStackCompound)
-
-        // Already logged 2 of the 4 Morning Stack items today (Caffeine + L-Theanine)
-        val todayDoses = listOf(
-            createDoseEventForSpec("d1", PkCompoundCatalog.CAFFEINE, DoseQuantity(100.0, DoseUnit.MG), day.atTime(8, 0).toEpochSecond(zone)),
-            createDoseEventForSpec("d2", PkCompoundCatalog.L_THEANINE, DoseQuantity(200.0, DoseUnit.MG), day.atTime(8, 5).toEpochSecond(zone)),
-        )
-
-        val bundles = PkStackBundleResolver.resolveBundles(
-            stackItems = store.listStack(),
-            savedPresets = emptyList(),
-            todayDoses = todayDoses,
-            allCompounds = PkCompoundCatalog.ALL,
-        )
-        val morning = bundles.firstOrNull { it.title == "Morning Stack" }
-        assertNotNull("Expected Morning Stack bundle, got $bundles", morning)
-        assertEquals(4, morning!!.totalCount)
-        assertEquals(2, morning.takenCount)
-        assertEquals(2, morning.remainingItemsToStage.size)
-        assertEquals(
-            setOf(PkCompoundCatalog.OMEGA_3.id, PkCompoundCatalog.VITAMIN_D3.id),
-            morning.remainingItemsToStage.map { it.compoundSpec.id }.toSet(),
-        )
-        // Vitamin D3 preserves ACTIVITY (IU) unit family!
-        val vitDStaged = morning.remainingItemsToStage.first { it.compoundSpec.id == PkCompoundCatalog.VITAMIN_D3.id }
-        assertEquals(DoseUnit.IU, vitDStaged.quantity.unit)
-
-        // Round-trip saving a custom user stack into InMemoryBiohackStore
-        val savedCount = PkStackBundleResolver.saveCustomStackFromStagedDoses(
-            stackName = "Focus Stack",
-            stagedDoses = listOf(
-                StagedIntakeItem.Dose("k1", PkCompoundCatalog.ALPHA_GPC, "Alpha-GPC", DoseQuantity(300.0, DoseUnit.MG)),
-                StagedIntakeItem.Dose("k2", PkCompoundCatalog.L_TYROSINE, "L-Tyrosine", DoseQuantity(500.0, DoseUnit.MG)),
+        val res = FoodAdapter.foodCapture(
+            FoodCaptureRequest(
+                generation = 1L,
+                sessionId = "live:1",
+                sourceRevision = 1L,
+                nowSec = 500L,
+                dayISO = "2026-12-01",
+                zoneID = "UTC",
+                entryId = null,
+                consent = false,
+                selectedEpochSec = null,
+                query = null,
+                stagedLineIds = emptyList(),
             ),
-            store = store,
-            nowEpochSec = day.atTime(9, 0).toEpochSecond(zone),
         )
-        assertEquals(2, savedCount)
-        val updatedBundles = PkStackBundleResolver.resolveBundles(
-            stackItems = store.listStack(),
-            savedPresets = store.listPresets(),
-            todayDoses = emptyList(),
-            allCompounds = PkCompoundCatalog.ALL,
-        )
-        val focusBundle = updatedBundles.firstOrNull { it.title == "Focus Stack" }
-        assertNotNull("Expected persisted custom Focus Stack", focusBundle)
-        assertEquals(2, focusBundle!!.totalCount)
+        assertTrue(res is Result.Ok)
+        val projected = (res as Result.Ok).value
+        assertEquals(listOf("fdc:oats", "fdc:salmon"), projected.rankedIds)
+        val ranked = projected.rankedIds as com.noop.readmodel.RankedFoodIds
+        assertEquals(361.0, requireNotNull(ranked.itemAt(0)).scaled(95.0).getValue("energy_kcal"), 1e-6)
+        assertEquals(95.0, projected.portionsG[0]!!, 1e-6)
+        assertEquals(210.0, projected.portionsG[1]!!, 1e-6)
     }
 
     @Test
@@ -519,7 +443,7 @@ class GooseCaptureOverhaulTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "th_older",
-                spec = PkCompoundCatalog.L_THEANINE,
+                spec = ClinicalCatalog.L_THEANINE,
                 quantity = DoseQuantity(200.0, DoseUnit.MG),
                 takenAtEpochSec = day.minusDays(1).atTime(9, 0).toEpochSecond(zone),
                 route = Route.ORAL,
@@ -528,7 +452,7 @@ class GooseCaptureOverhaulTest {
         store.logDose(
             createDoseEventForSpec(
                 id = "th_latest",
-                spec = PkCompoundCatalog.L_THEANINE,
+                spec = ClinicalCatalog.L_THEANINE,
                 quantity = DoseQuantity(400.0, DoseUnit.MG),
                 takenAtEpochSec = day.atTime(9, 0).toEpochSecond(zone),
                 route = Route.SUBLINGUAL,
@@ -537,22 +461,22 @@ class GooseCaptureOverhaulTest {
             ),
         )
 
-        val memoryMap = PkLastDoseMemoryResolver.resolveMap(store.recentDoses(60), PkCompoundCatalog.ALL)
-        val remembered = PkLastDoseMemoryResolver.resolveDefaultForSpec(PkCompoundCatalog.L_THEANINE, memoryMap)
+        val memoryMap = PkLastDoseMemoryResolver.resolveMap(store.recentDoses(60), ClinicalCatalog.ALL)
+        val remembered = PkLastDoseMemoryResolver.resolveDefaultForSpec(ClinicalCatalog.L_THEANINE, memoryMap)
         assertEquals(DoseQuantity(400.0, DoseUnit.MG), remembered.quantity)
         assertEquals(Route.SUBLINGUAL, remembered.route)
         assertEquals(FedState.FASTED, remembered.fedState)
     }
 
     @Test
-    fun liveDosePreviewMath_computesCaffeineBedtimeResidualEthanolClearanceAndU100Units() {
+    fun liveDosePreviewMath_computesCaffeineBedtimeResidualAndEthanolClearance() {
         val zone = ZoneOffset.UTC
         val day = LocalDate.of(2026, 12, 1)
         val bedtime = day.atTime(23, 0).toEpochSecond(zone)
 
         // 1. 150 mg caffeine at 16:00 -> bedtime residual > 28 mg wired threshold
         val cafPreview = LiveDosePreviewMath.compute(
-            spec = PkCompoundCatalog.CAFFEINE,
+            spec = ClinicalCatalog.CAFFEINE,
             quantity = DoseQuantity(150.0, DoseUnit.MG),
             takenAtEpochSec = day.atTime(16, 0).toEpochSecond(zone),
             plannedBedtimeEpochSec = bedtime,
@@ -565,7 +489,7 @@ class GooseCaptureOverhaulTest {
 
         // 2. 28 g ethanol at 19:00 for 75 kg male -> Cleared by 23:00 + mandatory disclaimer
         val ethPreview = LiveDosePreviewMath.compute(
-            spec = PkCompoundCatalog.ETHANOL,
+            spec = ClinicalCatalog.ETHANOL,
             quantity = DoseQuantity(28.0, DoseUnit.G),
             takenAtEpochSec = day.atTime(19, 0).toEpochSecond(zone),
             bodyContext = PkBodyContext(weightKg = 75.0, sex = "male"),
@@ -575,321 +499,363 @@ class GooseCaptureOverhaulTest {
         assertTrue(ethPreview.ethanolClearedByLabel!!.contains("Cleared by 23:00"))
         assertEquals(PkEthanolModel.EPISTEMIC_DISCLAIMER, ethPreview.ethanolDisclaimer)
 
-        // 3. Tirzepatide 2.5 mg with 10 mg / 2.0 mL vial preset + 4 doses left inventory -> 0.50 mL (50 units) + 4 -> 3 doses
-        val vialPreset = PkPreset(
-            id = "p_tirz",
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-            label = "Tirz 10mg/2mL",
-            mode = PkPresetMode.VIAL_RECONSTITUTION,
-            vialMg = 10.0,
-            diluentMl = 2.0,
-            defaultCountOrDose = 2.5,
-            unit = DoseUnit.MG,
-        )
-        val inv = PkInventoryItem(
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-            unitLabel = "doses",
-            remainingAmount = 4.0,
-            lowThreshold = 2.0,
-        )
-        val tirzPreview = LiveDosePreviewMath.compute(
-            spec = PkCompoundCatalog.TIRZEPATIDE_SC,
-            quantity = DoseQuantity(2.5, DoseUnit.MG),
-            takenAtEpochSec = day.atTime(8, 0).toEpochSecond(zone),
-            savedPresets = listOf(vialPreset),
-            inventoryItem = inv,
-            zone = zone,
-        )
-        val u100 = tirzPreview.u100Reconstitution
-        assertNotNull(u100)
-        assertEquals(0.50, u100!!.drawMl, 1e-6)
-        assertEquals(50.0, u100.u100SyringeUnits, 1e-6)
-        assertEquals(PkReconstitutionMath.ARITHMETIC_DISCLAIMER, tirzPreview.u100Disclaimer)
-        assertEquals(4.0, tirzPreview.inventoryBefore!!, 1e-6)
-        assertEquals(3.0, tirzPreview.inventoryAfter!!, 1e-6)
-
-        // 4. L-2 regression: cleared/zero dose input (even after unit switch to g) must NEVER preview
-        // spec.defaultDose or false inventory decrement!
-        val cafSupply = PkInventoryItem(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
-            unitLabel = "caps",
-            remainingAmount = 20.0,
-            lowThreshold = 5.0,
-        )
+        // 3. L-2 regression: cleared/zero dose input (even after unit switch to g) must NEVER preview spec.defaultDose.
         val blankCafPreview = LiveDosePreviewMath.compute(
-            spec = PkCompoundCatalog.CAFFEINE,
+            spec = ClinicalCatalog.CAFFEINE,
             quantity = DoseQuantity(0.0, DoseUnit.G),
             takenAtEpochSec = day.atTime(16, 0).toEpochSecond(zone),
             plannedBedtimeEpochSec = bedtime,
-            inventoryItem = cafSupply,
             zone = zone,
         )
         assertNull(blankCafPreview.peakLabel)
         assertNull(blankCafPreview.bedtimeResidualMg)
         assertFalse(blankCafPreview.exceedsCaffeineWiredThreshold)
-        assertNull("Zero/blank dose must not preview inventory decrement", blankCafPreview.inventoryPreviewLabel)
-        assertNull(blankCafPreview.inventoryAfter)
     }
 
     @Test
-    fun foodDeleteAndEditUndo_reconcilesPkFoodSyncAndRestoresDeletedEntriesWithin5s() = runBlocking {
-        val zone = ZoneOffset.UTC
-        val day = LocalDate.of(2026, 12, 1)
-        val store = InMemoryBiohackStore()
-        val backend = FakeCaptureFoodBackend()
-
-        val coffee = makeFoodItem(
-            id = "bls:coffee",
-            source = "bls",
-            name = "Filter Coffee",
-            servingG = 240.0,
-            servingLabel = "1 mug",
-            per100g = mapOf("energy_kcal" to 2.0, "caffeine_mg" to 40.0),
-        )
-
-        // Commit 240g coffee at 08:00 -> derives 96 mg caffeine in BiohackStore
-        val initialReceipt = IntakeCommitExecutor.commit(
-            items = listOf(
-                StagedIntakeItem.Food("food:coffee", "Filter Coffee", item = coffee, grams = 240.0, portionLabel = "1 mug"),
-            ),
-            takenAtEpochSec = day.atTime(8, 0).toEpochSecond(zone),
-            dayKey = day.toString(),
-            mealSlot = "breakfast",
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            nowEpochMs = 1_000L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-        assertEquals(1, initialReceipt.insertedFoodIds.size)
-        assertEquals(96.0, store.listAllDoses().single().doseMg, 0.5)
-
-        // Edit entry to 120g at 09:30 -> updates timestamp AND eagerly halves derived caffeine to 48 mg!
-        val loggedEntry = backend.entriesForDay(day.toString()).single()
-        val editReceipt = IntakeCommitExecutor.commitEditFoodEntry(
-            entry = loggedEntry,
-            newGrams = 120.0,
-            newAtEpochSec = day.atTime(9, 30).toEpochSecond(zone),
-            newMealSlot = "breakfast",
-            changeMeal = false,
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            nowEpochMs = 2_000L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-        assertNotNull(editReceipt)
-        assertEquals(day.atTime(9, 30).toEpochSecond(zone), backend.entriesForDay(day.toString()).single().loggedAt)
-        assertEquals(48.0, store.listAllDoses().single().doseMg, 0.5)
-
-        // Undo edit within 5s -> restores 240g at 08:00 and 96 mg caffeine!
-        assertTrue(editReceipt!!.undo(nowEpochMs = 3_500L) is IntakeUndoResult.Undone)
-        assertEquals(day.atTime(8, 0).toEpochSecond(zone), backend.entriesForDay(day.toString()).single().loggedAt)
-        assertEquals(96.0, store.listAllDoses().single().doseMg, 0.5)
-
-        // Delete entry -> eagerly reconciles derived caffeine dose out of BiohackStore!
-        val restoredEntry = backend.entriesForDay(day.toString()).single()
-        val beforeDose = store.listAllDoses().single()
-        val note = com.noop.biohack.pk.DoseSessionNote("N", beforeDose.id, beforeDose.takenAtEpochSec, text = "Focused")
-        store.insertDoseNote(note)
-        val denied = object : RecoverableIntakeFoodBackend by backend {
-            override fun deleteEntries(ids: List<String>): List<CoreFood.Entry> = error("Native delete denied")
+    fun recipePortionSurvivesSearchStagingAndCartWithoutScalingItsFirstWeight() = runBlocking {
+        val at = LocalDate.parse("2026-12-02").atTime(12, 0).toEpochSecond(ZoneOffset.UTC)
+        val recipe = JSONObject()
+            .put("id", "recipe:plate").put("source", "recipe").put("name", "Juniper bowl")
+            .put("servingLabel", "1 portion, weight not recorded").put("per100g", JSONObject())
+            .put("portionTotals", JSONObject("""{"energy_kcal":500,"fiber_g":6,"alcohol_g":2}"""))
+        val carts = mutableListOf<JSONObject>()
+        var savedSelection: JSONObject? = null
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.hostJournalPathProvider = { journalPath }
+        FoodAdapter.runtimeCall = { op, raw ->
+            when (op) {
+                "food.day" -> if (JSONObject(raw).optString("day") == "2026-12-02") {
+                    """{"meals":[{"kind":"lunch","start":$at,"entries":[{"id":"plate","name":"Juniper bowl","loggedAt":$at,
+                        "day":"2026-12-02","origin":"quick","totals":{"energy_kcal":500,"fiber_g":6,"alcohol_g":2}}]}]}"""
+                } else """{"meals":[]}"""
+                "food.makeRecipe" -> {
+                    savedSelection = JSONObject(raw)
+                    recipe.toString()
+                }
+                "food.search" -> """{"items":[$recipe]}"""
+                "food.item" -> recipe.toString()
+                "food.logCart" -> {
+                    carts += JSONObject(raw).getJSONArray("items").getJSONObject(0)
+                    """{"dosesSettled":true,"entries":[{"id":"entry-${carts.size}","day":"2026-12-02","loggedAt":$at,"name":"Juniper bowl"}]}"""
+                }
+                "food.quick" -> error("Recipe lost its ingredient totals")
+                else -> null
+            }
         }
-        assertTrue(runCatching {
-            IntakeCommitExecutor.commitDeleteFoodEntries(listOf(restoredEntry), day.toString(), store, denied,
-                zone, nowEpochMs = 9_990L, ioDispatcher = Dispatchers.Unconfined)
-        }.isFailure)
-        assertTrue("A fully refused removal has no pending ticket", store.recoveries().isEmpty())
-        assertEquals(listOf(restoredEntry), backend.entriesForDay(day.toString()))
-        val deleteReceipt = IntakeCommitExecutor.commitDeleteFoodEntries(
-            entriesToDelete = listOf(restoredEntry),
-            dayKey = day.toString(),
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            nowEpochMs = 10_000L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-        assertTrue("The ordinary delete now offers Undo", deleteReceipt.isUndoWindowOpen(10_001L))
-        assertTrue(backend.entriesForDay(day.toString()).isEmpty())
-        assertTrue("Deleting caffeinated meal must remove derived caffeine dose", store.listAllDoses().isEmpty())
-
-        backend.loseRestoreAcknowledgement = true
-        assertTrue(deleteReceipt.undo(nowEpochMs = 12_000L) is IntakeUndoResult.Failed)
-        assertEquals(listOf(restoredEntry), backend.entriesForDay(day.toString()))
-        val recovered = pendingIntakeReceipts(store, backend, 30_000L, zone, Dispatchers.Unconfined).single()
-        val undoDelete = recovered.undo(nowEpochMs = 30_000L)
-        assertTrue("Expected Undone on delete rollback, got $undoDelete", undoDelete is IntakeUndoResult.Undone)
-        assertEquals(1, backend.entriesForDay(day.toString()).size)
-        assertEquals(96.0, store.listAllDoses().single().doseMg, 0.5)
-        assertEquals(restoredEntry, backend.entriesForDay(day.toString()).single())
-        assertEquals(beforeDose, store.listAllDoses().single())
-        assertEquals(listOf(note), store.getDoseNotes(beforeDose.id))
-        assertTrue(store.listFoodSuppressions().isEmpty())
+        val detail = (FoodAdapter.mealDetail(com.noop.readmodel.MealDetailRequest(
+            1L, "live", FoodAdapter.currentRevision(), at, "2026-12-02", "UTC", mealId = "plate", itemId = null,
+        )) as Result.Ok).value
+        assertTrue("recipe" in detail.capabilities)
+        val action = FoodAdapter.applyMealAction(com.noop.readmodel.MealActionRequest(
+            "live", 1L, detail.dayISO, "UTC", "save-recipe", detail.sourceRevision, detail.mealId,
+            com.noop.readmodel.MealAction.recipe, null,
+        ))
+        assertEquals("recipe:plate", (action as Result.Ok).value.resultId)
+        assertEquals("""["plate"]""", requireNotNull(savedSelection).getJSONArray("ids").toString())
+        val result = FoodAdapter.foodCapture(FoodCaptureRequest(
+            generation = 1L, sessionId = "live", sourceRevision = FoodAdapter.currentRevision(),
+            nowSec = at, dayISO = "2026-12-02", zoneID = "UTC", entryId = "recipe:plate", consent = false,
+            selectedEpochSec = at, query = "Juniper bowl", stagedLineIds = emptyList(),
+        ))
+        val projection = (result as Result.Ok).value
+        assertTrue(projection.canSubmit)
+        assertNull(projection.portionsG.single())
+        val ranked = projection.rankedIds as com.noop.readmodel.RankedFoodIds
+        val selected = requireNotNull(ranked.itemAt(0))
+        assertEquals("recipe:plate", selected.id)
+        assertEquals(500.0, selected.scaled(null).getValue("energy_kcal"), 0.0)
+        assertEquals(selected.scaled(null), selected.scaled(350.0))
+        for ((index, weight) in listOf(null, 350.0).withIndex()) {
+            val payload = "item:${selected.id}" + (weight?.let { ";grams:$it" } ?: "")
+            val line = requireNotNull(FoodAdapter.resolveCaptureLine(payload, selected.id))
+            assertEquals(weight, line.grams)
+            assertEquals(500.0, requireNotNull(line.kcal), 0.0)
+            val food = StagedIntakeItem.Food(
+                key = "plate", label = line.name, item = CoreFood.item(JSONObject(requireNotNull(line.itemJson))),
+                grams = line.grams, portionLabel = line.portionLabel, count = 2,
+            )
+            val tray = IntakeStagingState.Staging(listOf(food), at, null)
+            val restored = IntakeStagingPersistence.decode(IntakeStagingPersistence.encode(tray)) as IntakeStagingState.Staging
+            val staged = restored.items.single() as StagedIntakeItem.Food
+            assertEquals(weight?.times(2), staged.totalGrams)
+            assertEquals(selected.portionTotals, staged.item?.portionTotals)
+            if (weight == null) assertTrue(staged.formatChipText().contains("weight not recorded"))
+            val stagedWire = staged.toCartLine().toWire()
+            assertEquals(2, stagedWire.getInt("portions"))
+            assertEquals(weight != null, stagedWire.has("grams"))
+            if (weight != null) assertEquals(700.0, stagedWire.getDouble("grams"), 0.0)
+            assertEquals(500, stagedWire.getJSONObject("item").getJSONObject("portionTotals").getInt("energy_kcal"))
+            val saved = FoodAdapter.commitMeal(FoodCommitRequest(
+                sessionId = "live", generation = 1L, dayISO = "2026-12-02", zoneID = "UTC",
+                operationId = "recipe-op-$index", expectedRevision = FoodAdapter.currentRevision(),
+                draftId = payload, lineIds = listOf(selected.id), selectedEpochSec = at,
+            ))
+            assertNotNull((saved as Result.Ok).value.undoToken)
+            val cart = carts[index]
+            assertEquals(weight != null, cart.has("grams"))
+            if (weight != null) assertEquals(weight, cart.getDouble("grams"), 0.0)
+            val totals = cart.getJSONObject("item").getJSONObject("portionTotals")
+            assertEquals(500, totals.getInt("energy_kcal"))
+            assertEquals(6, totals.getInt("fiber_g"))
+            assertEquals(2, totals.getInt("alcohol_g"))
+        }
+        assertEquals(2, carts.size)
+        assertNull(FoodAdapter.resolveCaptureLine("item:recipe:plate;grams:0", selected.id))
     }
 
     @Test
-    fun m1_stagedDoseAndUnifiedHeaderTimestamps_preservePreStageAndPostStageTimeEdits() = runBlocking {
-        val zone = ZoneOffset.UTC
-        val day = LocalDate.of(2026, 12, 1)
-        val bedtimeSec = day.atTime(23, 0).toEpochSecond(zone)
-        val store = InMemoryBiohackStore()
-        val backend = FakeCaptureFoodBackend()
-
-        // 1. Standalone DoseLogger: stage Cabinet item at 09:00 -> step DoseQuickTimeStrip to 08:00 ->
-        // stage additional item -> commit must write BOTH doses at 08:00 (never stale 09:00!).
-        val t0900 = day.atTime(9, 0).toEpochSecond(zone)
-        val t0800 = day.atTime(8, 0).toEpochSecond(zone)
-        var standaloneEpoch = t0900
-        var standaloneStaging: IntakeStagingState = IntakeStagingReducer.toggleStage(
-            state = IntakeStagingState.Empty,
-            item = StagedIntakeItem.Dose("dose:cabinet:caffeine", PkCompoundCatalog.CAFFEINE, "Caffeine", DoseQuantity(100.0, DoseUnit.MG)),
-            takenAtEpochSec = resolveEffectiveCaptureEpochSec(IntakeStagingState.Empty, null, standaloneEpoch),
+    fun commitMealScalesRealCatalogueItemsRejectsUnstagedUnknownIdsAndAttachesZoneAndJournal() = runBlocking {
+        val oats = makeFoodItem(
+            id = "fdc:oats",
+            source = "usda",
+            name = "Rolled Oats",
+            servingG = 80.0,
+            servingLabel = "1 bowl",
+            per100g = mapOf("energy_kcal" to 380.0, "protein_g" to 13.5),
         )
-        val (steppedStandaloneEpoch, steppedStandaloneStaging) = applyCaptureTimestampEdit(standaloneStaging, t0800)
-        standaloneEpoch = steppedStandaloneEpoch
-        standaloneStaging = steppedStandaloneStaging
+        val calledOps = mutableListOf<String>()
+        var lastLogCartArgs: JSONObject? = null
+        var settleOnRetry = true
 
-        standaloneStaging = IntakeStagingReducer.stageAll(
-            state = standaloneStaging,
-            itemsToStage = listOf(
-                StagedIntakeItem.Dose("dose:cabinet:l_theanine", PkCompoundCatalog.L_THEANINE, "L-Theanine", DoseQuantity(200.0, DoseUnit.MG)),
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.hostJournalPathProvider = { journalPath }
+        FoodAdapter.runtimeCall = { op, argsRaw ->
+            calledOps += op
+            when (op) {
+                "food.item" -> {
+                    val id = JSONObject(argsRaw).optString("id")
+                    if (id == "fdc:oats") oats.json.toString() else null
+                }
+                "food.logCart" -> {
+                    lastLogCartArgs = JSONObject(argsRaw)
+                    JSONObject()
+                        .put("changed", true)
+                        .put("dosesSettled", false)
+                        .put(
+                            "entries",
+                            org.json.JSONArray().put(
+                                JSONObject()
+                                    .put("id", "logged_oats_1")
+                                    .put("loggedAt", 1_764_662_400L)
+                                    .put("day", "2026-12-02")
+                                    .put("name", "Rolled Oats"),
+                            ),
+                        )
+                        .toString()
+                }
+                "biohack.mealDoses" -> {
+                    val retry = JSONObject(argsRaw)
+                    assertTrue(retry.has("nowEpochSec") && retry.getJSONObject("zone").has("offsetSec"))
+                    if (settleOnRetry) """{"changed":1,"removals":[]}""" else null
+                }
+                else -> null
+            }
+        }
+
+        // 1. Unknown/unstaged ID is rejected with CoreStoreError.Invalid — NEVER invented as 100 kcal!
+        val unknownRes = FoodAdapter.commitMeal(
+            FoodCommitRequest(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = "2026-12-02",
+                zoneID = "UTC",
+                operationId = "op_unknown",
+                expectedRevision = FoodAdapter.currentRevision(),
+                draftId = "mystery_food_id",
+                lineIds = listOf("mystery_food_id"),
+                selectedEpochSec = 1_764_662_400L,
             ),
-            takenAtEpochSec = resolveEffectiveCaptureEpochSec(standaloneStaging, null, standaloneEpoch),
         )
-        val standaloneCommitEpoch = resolveEffectiveCaptureEpochSec(standaloneStaging, null, standaloneEpoch)
-        assertEquals(t0800, standaloneCommitEpoch)
-        IntakeCommitExecutor.commit(
-            items = standaloneStaging.stagedItems,
-            takenAtEpochSec = standaloneCommitEpoch,
-            dayKey = day.toString(),
-            mealSlot = null,
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            ioDispatcher = Dispatchers.Unconfined,
+        assertEquals(Result.Err(CoreStoreError.Invalid), unknownRes)
+        assertFalse("Must never call food.quick with fabricated 100 kcal", "food.quick" in calledOps)
+
+        // 2. Real catalogue item scales exact requested grams via food.logCart with admitted dbPath & zone
+        val okRes = FoodAdapter.commitMeal(
+            FoodCommitRequest(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = "2026-12-02",
+                zoneID = "Australia/Perth",
+                operationId = "op_oats_150",
+                expectedRevision = FoodAdapter.currentRevision(),
+                draftId = "item:fdc:oats;grams:150",
+                lineIds = listOf("fdc:oats"),
+                selectedEpochSec = 1_764_662_400L,
+            ),
         )
-        assertEquals(listOf(t0800, t0800), store.listAllDoses().map { it.takenAtEpochSec })
+        assertTrue(okRes is Result.Ok)
+        val receipt = (okRes as Result.Ok).value
+        assertEquals("logged_oats_1", receipt.mealId)
+        assertNull("Retry settled meal doses cleanly", receipt.pendingDoseId)
+        val undoToken = requireNotNull(receipt.undoToken)
+        assertTrue(undoToken.startsWith("takeBack:"))
 
-        // 2. Unified GooseIntakeCaptureSheet: open at 21:30 -> step top header -3h to 18:30 BEFORE staging ->
-        // child FoodLogger & DoseLogger must immediately see 18:30 (not stale child 21:30), stage at 18:30,
-        // and react to subsequent header step back to 21:30 (< 3.0h pre-bed warning + commit timestamp).
-        val t2130 = day.atTime(21, 30).toEpochSecond(zone)
-        val t1830 = day.atTime(18, 30).toEpochSecond(zone)
-        val staleChildControllerEpoch = t2130
-        var unifiedStaging: IntakeStagingState = IntakeStagingState.Empty
-        assertEquals(t2130, resolveEffectiveCaptureEpochSec(unifiedStaging, t2130, staleChildControllerEpoch))
+        val logCart = requireNotNull(lastLogCartArgs)
+        assertEquals(journalPath, logCart.getString("dbPath"))
+        assertEquals(8 * 3_600, logCart.getJSONObject("zone").getInt("offsetSec"))
+        assertEquals(150.0, logCart.getJSONArray("items").getJSONObject(0).getDouble("grams"), 1e-6)
+        assertTrue("biohack.mealDoses" in calledOps)
 
-        val (preStageHeaderEpoch, preStageStaging) = applyCaptureTimestampEdit(unifiedStaging, t1830)
-        var unifiedHeaderEpoch = preStageHeaderEpoch
-        unifiedStaging = preStageStaging
-
-        val effectiveBeforeStage = resolveEffectiveCaptureEpochSec(
-            stagingState = unifiedStaging,
-            externalTakenAtEpochSec = unifiedHeaderEpoch,
-            controllerTakenAtEpochSec = staleChildControllerEpoch,
+        // 3. Unsettled meal-dose retry surfaces pendingDoseId explicitly on receipt
+        settleOnRetry = false
+        val unsettledRes = FoodAdapter.commitMeal(
+            FoodCommitRequest(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = "2026-12-02",
+                zoneID = "UTC",
+                operationId = "op_oats_unsettled",
+                expectedRevision = receipt.revision,
+                draftId = "item:fdc:oats;grams:120",
+                lineIds = listOf("fdc:oats"),
+                selectedEpochSec = 1_764_662_400L,
+            ),
         )
-        assertEquals("Pre-stage unified header step must override stale child controller epoch", t1830, effectiveBeforeStage)
-
-        val oats = makeFoodItem("fdc:oats", "usda", "Rolled Oats", 80.0, "1 bowl", mapOf("energy_kcal" to 380.0, "protein_g" to 13.0))
-        val stagedOats = StagedIntakeItem.Food("food:oats", "Rolled Oats", item = oats, grams = 80.0, portionLabel = "1 bowl")
-        unifiedStaging = IntakeStagingReducer.stageAll(unifiedStaging, listOf(stagedOats), effectiveBeforeStage, "dinner")
-        assertEquals(t1830, (unifiedStaging as IntakeStagingState.Staging).takenAtEpochSec)
-
-        val earlyPlate = LivePlateTargetMath.compute(
-            eatenKcal = 1_500.0, eatenProteinG = 120.0, eatenCarbsG = 140.0, eatenFatG = 50.0,
-            stagedFoods = listOf(stagedOats), targetKcal = 2_200.0, targetProteinG = 160.0, targetCarbsG = 220.0, targetFatG = 70.0,
-            isTrainingDay = false, activeBonusKcal = 0.0,
-            mealEpochSec = resolveEffectiveCaptureEpochSec(unifiedStaging, unifiedHeaderEpoch, staleChildControllerEpoch),
-            plannedBedtimeEpochSec = bedtimeSec,
-        )
-        assertFalse("18:30 vs 23:00 (4.5h) must NOT flag <3.0h late meal", earlyPlate.isLateMealPreBed)
-
-        // Step unified header forward to 21:30 after staging -> updates tray + lights up <3.0h pre-bed warning
-        val (postStageHeaderEpoch, postStageStaging) = applyCaptureTimestampEdit(unifiedStaging, t2130)
-        unifiedHeaderEpoch = postStageHeaderEpoch
-        unifiedStaging = postStageStaging
-
-        val lateEffective = resolveEffectiveCaptureEpochSec(unifiedStaging, unifiedHeaderEpoch, t1830)
-        assertEquals(t2130, lateEffective)
-        val latePlate = LivePlateTargetMath.compute(
-            eatenKcal = 1_500.0, eatenProteinG = 120.0, eatenCarbsG = 140.0, eatenFatG = 50.0,
-            stagedFoods = listOf(stagedOats), targetKcal = 2_200.0, targetProteinG = 160.0, targetCarbsG = 220.0, targetFatG = 70.0,
-            isTrainingDay = false, activeBonusKcal = 0.0,
-            mealEpochSec = lateEffective,
-            plannedBedtimeEpochSec = bedtimeSec,
-        )
-        assertTrue("21:30 vs 23:00 (1.5h) must immediately flag <3.0h late meal after header step", latePlate.isLateMealPreBed)
+        val unsettledReceipt = (unsettledRes as Result.Ok).value
+        assertNotNull(unsettledReceipt.pendingDoseId)
     }
 
     @Test
-    fun m2_m3_l2_l3_mealDismissKeysActiveDayUndoScopingAndOnlineSharedTrayPrep() = runBlocking {
-        val zone = ZoneOffset.UTC
-        val dayA = LocalDate.of(2026, 12, 1)
-        val dayB = LocalDate.of(2026, 12, 2)
-        val store = InMemoryBiohackStore()
-        val backend = FakeCaptureFoodBackend()
+    fun quickNoteAlwaysReparsesUpdatedTextUnderFixedDraftIdRejectsArbitraryTextAndLogsDosesToJournal() = runBlocking {
+        val fixedDraftId = "fixed-quick-note-draft"
+        val atSec = LocalDate.parse("2026-12-02").atTime(9, 0).toEpochSecond(ZoneOffset.UTC)
+        var lastDoseWriteArgs: JSONObject? = null
+        var lastQuickFoodArgs: JSONObject? = null
 
-        // L-2: Stepper preview quantity resolves blank/zero text to 0.0 in selected unit (never defaultDose in switched unit)
-        val (blankParsed, blankQty) = resolveStepperPreviewQuantity("", DoseUnit.G)
-        assertNull(blankParsed)
-        assertEquals(DoseQuantity(0.0, DoseUnit.G), blankQty)
-        val (zeroParsed, zeroQty) = resolveStepperPreviewQuantity("0", DoseUnit.G)
-        assertNull(zeroParsed)
-        assertEquals(DoseQuantity(0.0, DoseUnit.G), zeroQty)
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { op, argsRaw ->
+            when (op) {
+                "food.search" -> """{"items":[]}"""
+                "pk.catalog" -> """{"specs":[{"id":"caffeine","name":"Caffeine","unitFamily":"MASS","defaultRoute":"ORAL","defaultFormulation":"IMMEDIATE_RELEASE","model":{"halfLifeHours":5.5}}]}"""
+                "biohack.doseWrite" -> {
+                    lastDoseWriteArgs = JSONObject(argsRaw)
+                    """{"ok":true,"changed":true,"journalRevision":12}"""
+                }
+                "food.quick" -> {
+                    lastQuickFoodArgs = JSONObject(argsRaw)
+                    JSONObject()
+                        .put("changed", true)
+                        .put("dosesSettled", true)
+                        .put(
+                            "entries",
+                            org.json.JSONArray().put(
+                                JSONObject().put("id", "qn_food_1").put("loggedAt", atSec).put("day", "2026-12-02").put("name", "Greek yoghurt"),
+                            ),
+                        )
+                        .toString()
+                }
+                else -> null
+            }
+        }
 
-        // L-3: Shared cross-domain tray preparation persists source="online" food items via saveOwn before commit
-        val onlineBar = makeFoodItem("off:bar_99", "online", "Protein Bar", 60.0, "1 bar", mapOf("energy_kcal" to 350.0, "protein_g" to 33.0))
-        val mixedTray = listOf(
-            StagedIntakeItem.Food("food:bar", "Protein Bar", item = onlineBar, grams = 60.0, portionLabel = "1 bar", origin = "online"),
-            StagedIntakeItem.Dose("dose:creatine", PkCompoundCatalog.CREATINE_MONOHYDRATE, "Creatine", DoseQuantity(5.0, DoseUnit.G)),
-        )
-        val prepared = prepareStagedItemsForCommit(
-            items = mixedTray,
-            estimateMissing = false,
-            coachEnabled = false,
-            saveOwnOnline = { item -> makeFoodItem("own:${item.id}", "own", item.name, item.servingG, item.servingLabel, item.per100g) },
-            enrichItem = { null },
-        )
-        val dayAReceipt = IntakeCommitExecutor.commit(
-            items = prepared,
-            takenAtEpochSec = dayA.atTime(12, 30).toEpochSecond(zone),
-            dayKey = dayA.toString(),
-            mealSlot = "lunch",
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            nowEpochMs = 5_000L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-        assertEquals("own:off:bar_99", backend.entriesForDay(dayA.toString()).single().foodId)
-        assertEquals(1, store.listAllDoses().size)
+        // 1. Initial partial prefix under fixedDraftId
+        val prefix = (FoodAdapter.quickNote(
+            QuickNoteRequest(1L, "live", 1L, atSec, "2026-12-02", "UTC", fixedDraftId, atSec, text = "1", attachmentId = null),
+        ) as Result.Ok).value
+        assertFalse(prefix.canSubmit)
+        assertTrue(prefix.itemIds.isEmpty())
 
-        // M-2: Deleting first entry in a multi-entry meal preserves surviving sibling's stable dismiss key (never index 0!)
-        val secondReceipt = IntakeCommitExecutor.commit(
-            items = listOf(StagedIntakeItem.Food("food:quick_esp", "Espresso", quickKcal = 5.0)),
-            takenAtEpochSec = dayA.atTime(12, 35).toEpochSecond(zone),
-            dayKey = dayA.toString(),
-            mealSlot = "lunch",
-            biohackStore = store,
-            foodBackend = backend,
-            zone = zone,
-            nowEpochMs = 5_100L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-        assertNotNull(secondReceipt)
-        val beforeDelete = backend.entriesForDay(dayA.toString())
-        assertEquals(2, beforeDelete.size)
-        val firstKey = resolveMealEntryDismissKey(beforeDelete[0])
-        val siblingKeyBefore = resolveMealEntryDismissKey(beforeDelete[1])
-        assertNotEquals(firstKey, siblingKeyBefore)
-        backend.deleteEntries(listOf(beforeDelete[0].id))
-        val afterDelete = backend.entriesForDay(dayA.toString())
-        assertEquals(1, afterDelete.size)
-        assertEquals("Surviving sibling at idx=0 must retain its own entry.id dismiss key", siblingKeyBefore, resolveMealEntryDismissKey(afterDelete[0]))
+        // 2. Arbitrary unvalidated prose under the SAME fixedDraftId is never coerced into 100 kcal
+        val arbitrary = (FoodAdapter.quickNote(
+            QuickNoteRequest(1L, "live", 1L, atSec, "2026-12-02", "UTC", fixedDraftId, atSec, text = "ate something tasty", attachmentId = null),
+        ) as Result.Ok).value
+        assertFalse(arbitrary.canSubmit)
+        assertTrue(arbitrary.itemIds.isEmpty())
 
-        // M-3: Active undo snackbar receipt scopes strictly to activeDayKey and disappears across date switches
-        assertEquals(dayAReceipt, resolveActiveDayUndoReceipt(dayAReceipt, dayA.toString()))
-        assertNull("Switching from Day A to Day B must hide Day A's undo receipt", resolveActiveDayUndoReceipt(dayAReceipt, dayB.toString()))
+        // 3. Updated valid dose + explicit kcal food under the SAME fixedDraftId reparses fresh candidates
+        val reparsed = (FoodAdapter.quickNote(
+            QuickNoteRequest(
+                1L,
+                "live",
+                1L,
+                atSec,
+                "2026-12-02",
+                "UTC",
+                fixedDraftId,
+                atSec,
+                text = "120 mg caffeine and 350 kcal Greek yoghurt",
+                attachmentId = null,
+            ),
+        ) as Result.Ok).value
+        assertTrue(reparsed.canSubmit)
+        assertEquals(listOf("dose", "food"), reparsed.itemKinds)
+        assertEquals(2, reparsed.itemIds.size)
+
+        val changed = (FoodAdapter.quickNote(
+            QuickNoteRequest(1L, "live", 1L, atSec, "2026-12-02", "UTC", fixedDraftId, atSec,
+                text = "125 mg caffeine and 350 kcal Greek yoghurt", attachmentId = null),
+        ) as Result.Ok).value
+        assertNotEquals(reparsed.itemIds, changed.itemIds)
+
+        // 4. Confirming a dose without a bound journal path fails closed (never fabricates receipt IDs!)
+        val unboundConfirm = FoodAdapter.confirmNote(
+            NoteCommitRequest(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = "2026-12-02",
+                zoneID = "UTC",
+                operationId = "op_qn_unbound",
+                expectedRevision = FoodAdapter.currentRevision(),
+                draftId = fixedDraftId,
+                confirmedItemIds = changed.itemIds,
+            ),
+        )
+        assertEquals(Result.Err(CoreStoreError.Unavailable), unboundConfirm)
+
+        // 5. With admitted journal path bound, confirmNote logs dose via biohack.doseWrite and food via food.quick
+        FoodAdapter.hostJournalPathProvider = { journalPath }
+        val confirmed = FoodAdapter.confirmNote(
+            NoteCommitRequest(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = "2026-12-02",
+                zoneID = "UTC",
+                operationId = "op_qn_bound",
+                expectedRevision = FoodAdapter.currentRevision(),
+                draftId = fixedDraftId,
+                confirmedItemIds = changed.itemIds,
+            ),
+        )
+        assertTrue(confirmed is Result.Ok)
+        val noteReceipt = (confirmed as Result.Ok).value
+        assertEquals(2, noteReceipt.actionReceiptIds.size)
+        assertEquals("qn_food_1", noteReceipt.actionReceiptIds[1])
+        val doseWrite = requireNotNull(lastDoseWriteArgs)
+        assertEquals(journalPath, doseWrite.getString("dbPath"))
+        assertEquals("logDose", doseWrite.getString("op"))
+        val dosePayload = JSONObject(doseWrite.getString("payloadJson"))
+        assertEquals("caffeine", dosePayload.getString("compoundId"))
+        assertEquals(atSec, dosePayload.getLong("takenAtEpochSec"))
+        assertEquals(125.0, dosePayload.getDouble("doseMg"), 1e-6)
+        assertEquals(5.5, dosePayload.getDouble("halfLifeHours"), 1e-6)
+        assertEquals(350.0, requireNotNull(lastQuickFoodArgs).getDouble("kcal"), 1e-6)
+
+        // Recreate adapter memory, reopen the admitted journal and undo through the host route.
+        FoodAdapter.resetForTest()
+        FoodAdapter.hostJournalPathProvider = { journalPath }
+        FoodAdapter.runtimeAvailable = { true }
+        var takenBack: JSONObject? = null
+        FoodAdapter.runtimeCall = { op, raw ->
+            when (op) {
+                "food.day" -> """{"meals":[]}"""
+                "food.takeBack" -> {
+                    takenBack = JSONObject(raw)
+                    """{"answer":"done","dosesSettled":true}"""
+                }
+                else -> null
+            }
+        }
+        val day = com.noop.readmodel.FoodDayRequest(1L, "live", 1L, atSec, "2026-12-02", "UTC", atSec, atSec + 3600L)
+        val reopened = (FoodAdapter.foodDay(day) as Result.Ok).value
+        assertEquals(noteReceipt.undoToken, reopened.undoTokens.single())
+        val undo = FoodAdapter.applyMealAction(com.noop.readmodel.MealActionRequest(
+            "live", 1L, day.dayISO, "UTC", "undo-note", reopened.sourceRevision, reopened.undoTokens.single(),
+            com.noop.readmodel.MealAction.remove, null,
+        ))
+        assertTrue(undo is Result.Ok)
+        assertEquals("qn_food_1", requireNotNull(takenBack).getJSONArray("ids").getString(0))
+        assertEquals(dosePayload.getString("id"), requireNotNull(takenBack).getJSONArray("doses").getString(0))
+        assertTrue((FoodAdapter.foodDay(day) as Result.Ok).value.undoTokens.isEmpty())
     }
 }

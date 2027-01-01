@@ -1,8 +1,8 @@
 package com.noop.stability
 
 /**
- * Pure crash-loop breaker and explicit `SM-15` Stability & Maintenance lifecycle state machine
- * (Item #24, Part 4).
+ * Pure crash-loop breaker: the crash-window predicate and timestamp codec of `SM-15` Stability & Maintenance
+ * (Item #24, Part 4). Daily maintenance runs in `GooseMaintenanceEngine` and `GooseSchedulerPolicy`.
  *
  * Used directly by [com.noop.CrashCapture] (no duplicate uncaught exception handler!) to detect
  * rapid crash loops (`>= 3` crashes within `60 s`) and drop Goose into calm Safe Mode until the
@@ -64,108 +64,5 @@ object CrashLoopGuard {
             .mapNotNull { it.trim().toLongOrNull() }
             .sorted()
             .takeLast(MAX_RETAINED_TIMESTAMPS)
-    }
-}
-
-/**
- * Explicit typed `SM-15` state machine governing Crash-Loop Safe Mode and Daily Maintenance.
- */
-sealed interface StabilityLifecycleState {
-    data class Normal(
-        val recentCrashTimestampsMs: List<Long> = emptyList(),
-        val lastMaintenanceAtMs: Long? = null,
-        val maintenanceRunning: Boolean = false,
-        val lastSnapshotHealthy: Boolean = true,
-    ) : StabilityLifecycleState
-
-    data class SafeMode(
-        val recentCrashTimestampsMs: List<Long>,
-        val enteredAtMs: Long,
-    ) : StabilityLifecycleState
-}
-
-sealed interface StabilityEvent {
-    data class CrashObserved(val atMs: Long) : StabilityEvent
-    data object ExitSafeMode : StabilityEvent
-    data class MaintenanceRequested(val atMs: Long) : StabilityEvent
-    data class MaintenanceCompleted(val atMs: Long, val allHealthy: Boolean) : StabilityEvent
-}
-
-data class StabilityTransition(
-    val nextState: StabilityLifecycleState,
-    val shouldRunMaintenance: Boolean = false,
-    val refusedReason: String? = null,
-)
-
-object StabilityLifecycleReducer {
-    fun step(
-        state: StabilityLifecycleState,
-        event: StabilityEvent,
-        windowMs: Long = CrashLoopGuard.DEFAULT_WINDOW_MS,
-        threshold: Int = CrashLoopGuard.DEFAULT_THRESHOLD,
-    ): StabilityTransition = when (event) {
-        is StabilityEvent.CrashObserved -> {
-            val prior = when (state) {
-                is StabilityLifecycleState.Normal -> state.recentCrashTimestampsMs
-                is StabilityLifecycleState.SafeMode -> state.recentCrashTimestampsMs
-            }
-            val eval = CrashLoopGuard.evaluateCrash(prior, event.atMs, windowMs, threshold)
-            if (eval.enterSafeMode || state is StabilityLifecycleState.SafeMode) {
-                val enteredAt = (state as? StabilityLifecycleState.SafeMode)?.enteredAtMs ?: event.atMs
-                StabilityTransition(
-                    nextState = StabilityLifecycleState.SafeMode(
-                        recentCrashTimestampsMs = eval.retainedTimestampsMs,
-                        enteredAtMs = enteredAt,
-                    ),
-                )
-            } else {
-                StabilityTransition(
-                    nextState = (state as StabilityLifecycleState.Normal).copy(
-                        recentCrashTimestampsMs = eval.retainedTimestampsMs,
-                        maintenanceRunning = false,
-                    ),
-                )
-            }
-        }
-
-        StabilityEvent.ExitSafeMode -> StabilityTransition(
-            nextState = StabilityLifecycleState.Normal(
-                recentCrashTimestampsMs = emptyList(),
-                lastMaintenanceAtMs = (state as? StabilityLifecycleState.Normal)?.lastMaintenanceAtMs,
-                maintenanceRunning = false,
-                lastSnapshotHealthy = (state as? StabilityLifecycleState.Normal)?.lastSnapshotHealthy ?: true,
-            ),
-        )
-
-        is StabilityEvent.MaintenanceRequested -> when (state) {
-            is StabilityLifecycleState.SafeMode -> StabilityTransition(
-                nextState = state,
-                shouldRunMaintenance = false,
-                refusedReason = "maintenance suppressed in safe mode",
-            )
-            is StabilityLifecycleState.Normal -> if (state.maintenanceRunning) {
-                StabilityTransition(
-                    nextState = state,
-                    shouldRunMaintenance = false,
-                    refusedReason = "maintenance already running",
-                )
-            } else {
-                StabilityTransition(
-                    nextState = state.copy(maintenanceRunning = true),
-                    shouldRunMaintenance = true,
-                )
-            }
-        }
-
-        is StabilityEvent.MaintenanceCompleted -> when (state) {
-            is StabilityLifecycleState.SafeMode -> StabilityTransition(nextState = state)
-            is StabilityLifecycleState.Normal -> StabilityTransition(
-                nextState = state.copy(
-                    lastMaintenanceAtMs = event.atMs,
-                    maintenanceRunning = false,
-                    lastSnapshotHealthy = event.allHealthy,
-                ),
-            )
-        }
     }
 }

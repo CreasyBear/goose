@@ -25,14 +25,6 @@ final class SleepStagerCacheFingerprintTests: XCTestCase {
         return (0..<duration).map { RRInterval(ts: start + $0, rrMs: 1_000 + wave[$0 % wave.count]) }
     }
 
-    private func shifted(_ samples: [GravitySample], by delta: Int) -> [GravitySample] {
-        samples.map { GravitySample(ts: $0.ts + delta, x: $0.x, y: $0.y, z: $0.z) }
-    }
-
-    private func shifted(_ samples: [HRSample], by delta: Int) -> [HRSample] {
-        samples.map { HRSample(ts: $0.ts + delta, bpm: $0.bpm) }
-    }
-
     private func shape(_ segments: [StageSegment], relativeTo start: Int) -> [String] {
         segments.map { "\($0.start - start):\($0.end - start):\($0.stage)" }
     }
@@ -56,37 +48,6 @@ final class SleepStagerCacheFingerprintTests: XCTestCase {
         XCTAssertEqual(cachedA, controlA)
         XCTAssertEqual(cachedB, controlB, "same-sum axis changes must invalidate the detect memo")
         XCTAssertEqual(cachedAAgain, controlA, "A→B→A must not poison the original cache entry")
-    }
-
-    func testV1StageSameSumAxesDoNotAliasMemo() {
-        let start = base + 100_000
-        let duration = 20 * 60
-        let still = gravity(start: start, duration: duration, flippingAxes: false)
-        let moving = gravity(start: start, duration: duration, flippingAxes: true)
-        let hr = heartRate(start: start, duration: duration)
-        let controlShift = 200_000
-
-        // Shifted windows create uncached controls without adding a production reset hook.
-        let controlA = SleepStager.stageSession(
-            start: start + controlShift, end: start + controlShift + duration,
-            grav: shifted(still, by: controlShift), hr: shifted(hr, by: controlShift), rr: [], resp: [])
-        let controlB = SleepStager.stageSession(
-            start: start + 2 * controlShift, end: start + 2 * controlShift + duration,
-            grav: shifted(moving, by: 2 * controlShift), hr: shifted(hr, by: 2 * controlShift), rr: [], resp: [])
-        XCTAssertNotEqual(shape(controlA, relativeTo: start + controlShift),
-                          shape(controlB, relativeTo: start + 2 * controlShift),
-                          "controls must exercise observably different staging")
-
-        let a = SleepStager.stageSession(start: start, end: start + duration,
-                                         grav: still, hr: hr, rr: [], resp: [])
-        let b = SleepStager.stageSession(start: start, end: start + duration,
-                                         grav: moving, hr: hr, rr: [], resp: [])
-        let aAgain = SleepStager.stageSession(start: start, end: start + duration,
-                                              grav: still, hr: hr, rr: [], resp: [])
-        XCTAssertEqual(shape(a, relativeTo: start), shape(controlA, relativeTo: start + controlShift))
-        XCTAssertEqual(shape(b, relativeTo: start), shape(controlB, relativeTo: start + 2 * controlShift),
-                       "same-sum axis changes must invalidate the V1 stage memo")
-        XCTAssertEqual(shape(aAgain, relativeTo: start), shape(controlA, relativeTo: start + controlShift))
     }
 
     func testV2StageSameSumAxesDoNotAliasMemo() {

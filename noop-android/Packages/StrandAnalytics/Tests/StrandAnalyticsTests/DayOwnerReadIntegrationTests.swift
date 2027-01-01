@@ -50,7 +50,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
 
     func testActiveStrapOwnsDayAndReadReturnsOnlyItsSamples() async throws {
         let store = try await WhoopStore.inMemory()    // migration v15 seeds active 'my-whoop'
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
 
         // A second source: an Oura CLOUD IMPORT (priority 2), paired but not active.
         try registry.add(PairedDevice(id: "oura-import", brand: "Oura", model: "Oura (import)",
@@ -83,7 +83,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
     /// the import makes the import own the day, and the read returns only the import's samples.
     func testLockedOwnerOverridesAndReadFollowsIt() async throws {
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: "oura-import", brand: "Oura", model: "Oura (import)",
                                       sourceKind: .cloudImport, capabilities: [.hr],
                                       status: .paired, addedAt: 1, lastSeenAt: 1))
@@ -111,7 +111,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
     /// test above — so imported HR only ever surfaces where there's no strap data to override it.
     func testActivityFileOwnsStrapLessDayAndReadReturnsItsHR() async throws {
         let store = try await WhoopStore.inMemory()    // migration v15 seeds active 'my-whoop' (no data yet)
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
 
         // The activity-file import device, exactly as DataSourcesView registers it (#137 B1).
         try registry.add(PairedDevice(id: "activity-file", brand: "Workout files", model: "",
@@ -140,7 +140,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
     /// tie would let array order decide.
     func testWholeDayImportBeatsActivityFileRideOnStrapLessDay() async throws {
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
 
         // A whole-day WHOOP CSV import (priority 2) and the ride (priority 3), both paired, neither active.
         try registry.add(PairedDevice(id: "whoop-import", brand: "WHOOP", model: "WHOOP (import)",
@@ -170,7 +170,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
     /// MUST resolve to 'my-whoop' so behaviour is byte-identical to the pre-I2 code.
     func testSingleDeviceResolvesToWhoopUnchanged() async throws {
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
 
         let base = dayStart + 3 * 3_600
         _ = try await store.insert(Streams(hr: (0..<300).map { HRSample(ts: base + $0, bpm: 55) }), deviceId: "my-whoop")
@@ -188,7 +188,7 @@ final class DayOwnerReadIntegrationTests: XCTestCase {
     /// higher-priority source lacks HR, and the read must stay scoped to that owner.
     func testArchivedDeviceOwnsOnlyUncoveredHistoricalDay() async throws {
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: "old-whoop", brand: "WHOOP", model: "WHOOP 4.0",
                                       sourceKind: .liveBLE, capabilities: [.hr],
                                       status: .archived, addedAt: 1, lastSeenAt: 1))

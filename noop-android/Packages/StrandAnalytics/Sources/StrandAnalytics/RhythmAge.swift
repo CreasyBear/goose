@@ -29,9 +29,9 @@ public enum RhythmAge {
     ]
 
     /// A minute counts only with at least this many seconds of `@41`, as in the calibration.
-    public static let minSecondsPerMinute = 50
+    static let minSecondsPerMinute = 50
 
-    public static func enmo(fromDyn41Mg x: Double) -> Double {
+    static func enmo(fromDyn41Mg x: Double) -> Double {
         let k = dyn41ToEnmoKnots
         guard let first = k.first, let last = k.last else { return x }
         if x <= first.dyn41 { return first.enmo }
@@ -45,7 +45,7 @@ public enum RhythmAge {
     /// Per-second `@41` (in g) → local-day minute series of converted ENMO in mg. A minute is the mean of its
     /// seconds, converted after averaging (the table was fitted on minute means), and left empty below
     /// `minSecondsPerMinute`. Days without a single usable minute are dropped.
-    public static func daySeries(dyn41 samples: [CosinorAgeEngine.ActivitySample],
+    static func daySeries(dyn41 samples: [CosinorAgeEngine.ActivitySample],
                                  tzOffsetSeconds: Int) -> [CosinorAgeEngine.DaySeries] {
         let raw = CosinorAgeEngine.dailyMinuteSeriesWithCounts(samples, tzOffsetSeconds: tzOffsetSeconds)
         return raw.compactMap { day in
@@ -67,27 +67,27 @@ public enum RhythmAge {
     public enum Level: String, Equatable, Sendable { case below, typical, above }
 
     /// The cohort's median and interquartile range of one cosinor parameter.
-    public struct CohortRange: Equatable, Sendable {
-        public let low: Double
-        public let median: Double
-        public let high: Double
+    struct CohortRange: Equatable, Sendable {
+        let low: Double
+        let median: Double
+        let high: Double
     }
 
     /// MESOR 27.62 mg [23.02, 33.00].
-    public static let mesorQuartiles = CohortRange(low: 23.02, median: 27.62, high: 33.00)
+    static let mesorQuartiles = CohortRange(low: 23.02, median: 27.62, high: 33.00)
     /// Amplitude 23.53 mg [18.74, 29.43].
-    public static let amplitudeQuartiles = CohortRange(low: 18.74, median: 23.53, high: 29.43)
+    static let amplitudeQuartiles = CohortRange(low: 18.74, median: 23.53, high: 29.43)
     /// Acrophase 13:57 [13:15, 14:35], as clock hours.
-    public static let peakQuartiles = CohortRange(low: 13.25, median: 13.0 + 57.0 / 60.0, high: 14.0 + 35.0 / 60.0)
+    static let peakQuartiles = CohortRange(low: 13.25, median: 13.0 + 57.0 / 60.0, high: 14.0 + 35.0 / 60.0)
 
     static func level(_ v: Double, _ q: CohortRange) -> Level {
         v < q.low ? .below : (v > q.high ? .above : .typical)
     }
 
-    public static func movementLevel(mesorMg: Double) -> Level { level(mesorMg, mesorQuartiles) }
-    public static func contrastLevel(amplitudeMg: Double) -> Level { level(amplitudeMg, amplitudeQuartiles) }
+    package static func movementLevel(mesorMg: Double) -> Level { level(mesorMg, mesorQuartiles) }
+    package static func contrastLevel(amplitudeMg: Double) -> Level { level(amplitudeMg, amplitudeQuartiles) }
     /// `.below` = an earlier peak than most of the cohort, `.above` = a later one.
-    public static func peakLevel(hour: Double) -> Level { level(hour, peakQuartiles) }
+    static func peakLevel(hour: Double) -> Level { level(hour, peakQuartiles) }
 
     // MARK: - Weekly outcome
 
@@ -95,11 +95,11 @@ public enum RhythmAge {
         public let result: CosinorAgeEngine.Result
         /// Clock hour of the fitted activity peak, 0..<24. The model's figure; on screen the wearer's real
         /// busiest hours (`busiestWindowStart`) say when they move most, which a single cosine can miss.
-        public let peakHour: Double
+        package let peakHour: Double
         /// Converted activity per local clock hour over the window (`hourlyProfile`).
         public let hourly: [Double?]
-        public var movement: Level { movementLevel(mesorMg: result.mesor) }
-        public var contrast: Level { contrastLevel(amplitudeMg: result.amplitude) }
+        package var movement: Level { movementLevel(mesorMg: result.mesor) }
+        var contrast: Level { contrastLevel(amplitudeMg: result.amplitude) }
         public var peak: Level { peakLevel(hour: peakHour) }
     }
 
@@ -113,13 +113,13 @@ public enum RhythmAge {
 
     /// The fitted activity in mg at a clock hour, for a curve with this MESOR, amplitude and peak. The same
     /// single-component cosine the model fits; never below zero, which ENMO cannot be.
-    public static func fittedActivity(hour: Double, mesor: Double, amplitude: Double, peakHour: Double) -> Double {
+    static func fittedActivity(hour: Double, mesor: Double, amplitude: Double, peakHour: Double) -> Double {
         max(0, mesor + amplitude * cos(2 * Double.pi * (hour - peakHour) / 24))
     }
 
     /// One readout for a window of per-second `@41`. A reading needs the engine's reportable coverage; anything
     /// short of it is `collecting`, so a forecast is never shown as a weekly value.
-    public static func evaluate(dyn41 samples: [CosinorAgeEngine.ActivitySample], age: Double,
+    package static func evaluate(dyn41 samples: [CosinorAgeEngine.ActivitySample], age: Double,
                                 sex: CosinorAgeEngine.Sex, tzOffsetSeconds: Int) -> Outcome {
         let days = daySeries(dyn41: samples, tzOffsetSeconds: tzOffsetSeconds)
         guard !days.isEmpty else { return .noData }
@@ -135,9 +135,9 @@ public enum RhythmAge {
 
     // MARK: - Hour of day
 
-    /// Mean converted activity per local clock hour over every minute of every day; nil for an hour no day
-    /// observed. What the wearer's day actually looked like, hour by hour.
-    public static func hourlyProfile(_ days: [CosinorAgeEngine.DaySeries]) -> [Double?] {
+    /// Mean converted activity per local clock hour over every minute of every day; nil for an hour that the days
+    /// together observed too little of (`MeasuredEnough.ofHour`). What the wearer's day actually looked like, hour by hour.
+    static func hourlyProfile(_ days: [CosinorAgeEngine.DaySeries]) -> [Double?] {
         var sum = [Double](repeating: 0, count: 24), count = [Int](repeating: 0, count: 24)
         for day in days {
             for (slot, value) in day.minutes.enumerated() {
@@ -146,21 +146,21 @@ public enum RhythmAge {
                 count[slot / 60] += 1
             }
         }
-        return (0..<24).map { count[$0] > 0 ? sum[$0] / Double(count[$0]) : nil }
+        return (0..<24).map { MeasuredEnough.ofHour(minutes: count[$0]) ? sum[$0] / Double(count[$0]) : nil }
     }
 
     /// The study's typical day: the cohort's median MESOR, amplitude and acrophase through the model's own
     /// cosine, at the middle of each clock hour. A smooth curve, not the cohort's measured hourly averages.
-    public static let typicalDay: [Double] = (0..<24).map {
+    package static let typicalDay: [Double] = (0..<24).map {
         fittedActivity(hour: Double($0) + 0.5, mesor: mesorQuartiles.median,
                        amplitude: amplitudeQuartiles.median, peakHour: peakQuartiles.median)
     }
 
-    public enum PartOfDay: String, CaseIterable, Sendable {
+    package enum PartOfDay: String, CaseIterable, Sendable {
         case morning, afternoon, evening
 
         /// Local clock hours: 06–12, 12–18, 18–22.
-        public var hours: Range<Int> {
+        package var hours: Range<Int> {
             switch self {
             case .morning: return 6..<12
             case .afternoon: return 12..<18
@@ -175,7 +175,7 @@ public enum RhythmAge {
 
     /// Each part of the day against the typical day over the same hours. A part with any unobserved hour has no
     /// level, so a charging gap never reads as sitting still.
-    public static func partLevels(_ profile: [Double?]) -> [PartOfDay: Level] {
+    package static func partLevels(_ profile: [Double?]) -> [PartOfDay: Level] {
         var out: [PartOfDay: Level] = [:]
         for part in PartOfDay.allCases {
             let mine = part.hours.compactMap { profile.indices.contains($0) ? profile[$0] : nil }
@@ -190,7 +190,7 @@ public enum RhythmAge {
 
     /// Start hour of the three consecutive waking hours (06 to 22) with the most movement; nil without a fully
     /// observed window. The earliest wins a tie.
-    public static func busiestWindowStart(_ profile: [Double?], length: Int = 3) -> Int? {
+    package static func busiestWindowStart(_ profile: [Double?], length: Int = 3) -> Int? {
         var best: (start: Int, total: Double)?
         for start in 6...(22 - length) {
             let values = (start..<start + length).compactMap { profile.indices.contains($0) ? profile[$0] : nil }
@@ -202,7 +202,7 @@ public enum RhythmAge {
     }
 
     /// The profile's sex string to the model variant; anything else uses the sex-neutral weights.
-    public static func sex(profileValue: String) -> CosinorAgeEngine.Sex {
+    package static func sex(profileValue: String) -> CosinorAgeEngine.Sex {
         switch profileValue.lowercased() {
         case "male": return .male
         case "female": return .female

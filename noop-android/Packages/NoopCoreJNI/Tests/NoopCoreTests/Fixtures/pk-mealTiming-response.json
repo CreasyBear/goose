@@ -1,0 +1,12 @@
+{
+  "lastMealEpochSec": 1772881200,
+  "source": "MANUAL_OVERRIDE",
+  "assessment": {
+    "lastMealToBedtimeHours": 4.0,
+    "classification": "OPTIMAL_FASTED",
+    "countsAsConfounder": false,
+    "rhrNadirOffsetHours": 3.5,
+    "nadirDelayed": false,
+    "summary": "Last meal 4.0 h before bed"
+  }
+}

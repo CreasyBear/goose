@@ -1,8 +1,11 @@
 package com.noop.ui.glossary
 
+import com.noop.domain.GooseSessionClocks
 import com.noop.analytics.ChargeProvenance
 import com.noop.analytics.ChargeProvenanceState
 import com.noop.analytics.FusionSource
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseMissing
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.PkProvenanceTier
 import java.util.Locale
@@ -21,64 +24,69 @@ object GooseSourceLabel {
         GooseDataSourceKind.USER_EDITED -> "Edited"
     }
 
+    /**
+     * What a page says about whose score it shows, the same on both phones: the source when it is not the strap, or when
+     * the day holds a second score ([alsoFrom]). The strap's score alone says nothing, and so does a measurement.
+     * [device] names an "otherDevice". A score shown while Goose's own are [beingWorkedOut] says so beside it; a trend's
+     * point does not carry that word.
+     */
+    fun scoreSource(source: String?, alsoFrom: String?, device: String?, beingWorkedOut: Boolean): String? {
+        val named = when (source) {
+            "strap" -> "From your strap".takeIf { alsoFrom != null }
+            "imported" -> "Imported from WHOOP"
+            "otherDevice" -> device?.let { "From $it" }
+            else -> null
+        }
+        if (source == null || !beingWorkedOut) return named
+        val waiting = GooseMissing.BeingWorkedOut.text
+        return named?.let { "$it \u00B7 ${waiting.lowercase(Locale.US)}" } ?: waiting
+    }
+
     /** Suffix for an inline value or chart call-out. Only a modelled value carries one. */
     fun inlineSuffix(kind: GooseDataSourceKind): String? =
         if (kind == GooseDataSourceKind.MODEL_ESTIMATE) "est." else null
 
-    /** Top-bar / Strap Hub recency, the one place sync state is printed: "Synced 2m ago · 84%". */
+    /** When data was last saved: `Synced 20:40`, `Synced Mon 21 Dec`, `Not synced yet`. */
     fun formatSyncRecency(lastSyncEpochSec: Long?, nowEpochSec: Long, batteryPct: Int?): String {
-        val synced = if (lastSyncEpochSec == null || lastSyncEpochSec <= 0L) {
-            "Not synced yet"
-        } else {
-            val delta = (nowEpochSec - lastSyncEpochSec).coerceAtLeast(0L)
-            when {
-                delta < 60L -> "Synced just now"
-                delta < 3600L -> "Synced ${delta / 60L}m ago"
-                delta < 86400L -> "Synced ${delta / 3600L}h ago"
-                else -> "Synced ${delta / 86400L}d ago"
-            }
-        }
-        return if (batteryPct == null) synced else "$synced · ${batteryPct.coerceIn(0, 100)}%"
+        val synced = GooseFormatter.synced(lastSyncEpochSec?.takeIf { it > 0L }, nowEpochSec, GooseSessionClocks.current().zone)
+        return if (batteryPct == null) synced else "$synced, ${GooseFormatter.percent(batteryPct.coerceIn(0, 100).toDouble()).text}"
     }
 
     /**
-     * Unified sync or import status: prefers live sync recency when synced, otherwise honest imported
-     * or updated timestamp provenance without claiming a live strap sync.
+     * When the strap's history was last read. A look that cleared nothing on the strap ([peekEpochSec], the newer one) is
+     * `Peeked 20:40` and never a sync. While nobody has read the two yet ([isRead] false), it says that and not "Not synced yet".
      */
+    fun formatHistoryRecency(syncEpochSec: Long?, peekEpochSec: Long?, nowEpochSec: Long, isRead: Boolean = true): String {
+        if (!isRead && syncEpochSec == null && peekEpochSec == null) return "Reading the last sync"
+        val peek = peekEpochSec?.takeIf { it > 0L && it >= (syncEpochSec ?: 0L) } ?: return formatSyncRecency(syncEpochSec, nowEpochSec, null)
+        return "Peeked" + GooseFormatter.synced(peek, nowEpochSec, GooseSessionClocks.current().zone).removePrefix("Synced")
+    }
+
+    /** The same as [formatSyncRecency]. An import is not a sync, so with no sync it says `Not synced yet`. */
+    @Suppress("UNUSED_PARAMETER")
     fun formatSyncOrImportStatus(
         lastSyncEpochSec: Long?,
         nowEpochSec: Long,
         isImported: Boolean = false,
         fallbackTimeLabel: String? = null,
         batteryPct: Int? = null,
-    ): String = when {
-        lastSyncEpochSec != null && lastSyncEpochSec > 0L ->
-            formatSyncRecency(lastSyncEpochSec, nowEpochSec, batteryPct)
-        isImported && !fallbackTimeLabel.isNullOrBlank() ->
-            "Imported · $fallbackTimeLabel"
-        isImported ->
-            "Imported"
-        !fallbackTimeLabel.isNullOrBlank() ->
-            "Updated $fallbackTimeLabel"
-        else ->
-            formatSyncRecency(null, nowEpochSec, batteryPct)
-    }
+    ): String = formatSyncRecency(lastSyncEpochSec, nowEpochSec, batteryPct)
 
-    /** Top-bar offline badge when disconnected: carries recency or provenance, never bare "OFFLINE". */
-    fun formatTopBarOfflineBadge(
+    /**
+     * What stands in for a sync when there never was one. It still has its old words: `GooseFormatter.source` needs to know
+     * which import it was, and [isImported] does not say.
+     */
+    fun formatLocalHistoryOfflineNote(
         lastSyncEpochSec: Long?,
-        nowEpochSec: Long,
-        provenanceNote: String? = null,
-    ): String {
-        if (lastSyncEpochSec != null && lastSyncEpochSec > 0L) {
-            val recency = formatSyncRecency(lastSyncEpochSec, nowEpochSec, null).lowercase(Locale.US)
-            return "Offline · $recency"
-        }
-        return if (!provenanceNote.isNullOrBlank()) {
-            provenanceNote
-        } else {
-            "Offline · not synced"
-        }
+        hasLocalHistory: Boolean,
+        isImported: Boolean,
+        latestDayLabel: String? = null,
+    ): String? = when {
+        lastSyncEpochSec != null && lastSyncEpochSec > 0L -> null
+        !hasLocalHistory -> null
+        isImported -> "Offline · imported"
+        !latestDayLabel.isNullOrBlank() -> "Offline · $latestDayLabel"
+        else -> "Offline · local"
     }
 
     /** A workout with no heart rate and no strain was typed in by hand. NaN strain counts as none. */

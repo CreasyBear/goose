@@ -1,4 +1,7 @@
 package com.noop.widget
+
+import androidx.compose.ui.unit.DpSize
+import androidx.glance.LocalSize
 import com.noop.ui.uiString
 
 import androidx.compose.ui.res.stringResource
@@ -30,10 +33,6 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.noop.R
-import java.text.DateFormat
-import java.util.Date
-import com.noop.analytics.ClockFormat
-import com.noop.ui.ClockPrefs
 
 /**
  * Home-screen widget: today's three top scores (Rest · Charge · Effort, Charge centred), with live HR
@@ -51,12 +50,8 @@ class NoopGlanceWidget : GlanceAppWidget() {
         // Follow the app's Light/Dark/System theme (read straight from noop_prefs; the widget runs in a
         // separate process so it can't see the in-app snapshot state). System resolves off the device's
         // night-mode config. Any failure degrades to dark (the historical default).
-        val dark = WidgetTheme.isDark(context)
         provideContent {
-            // Read in the composition so a push redraws a running session ([WidgetRevision]). A corrupt pref
-            // must degrade to the empty-state widget, not throw mid-compose.
-            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
-            WidgetContent(snap, dark)
+            SummaryWidgetBody(WidgetRevision.read { WidgetState.read(context) }, LocalSize.current)
         }
     }
 
@@ -90,7 +85,9 @@ private fun effortColor(dark: Boolean): ColorProvider =
     ColorProvider(WidgetTheme.strainColor(dark))
 
 @Composable
-private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
+internal fun SummaryWidgetBody(state: WidgetState, size: DpSize) {
+    val snap = state.snapshot
+    val dark = state.dark
     val surface = widgetSurface(dark)
     val textPrimary = widgetTextPrimary(dark)
     val textSecondary = widgetTextSecondary(dark)
@@ -99,8 +96,8 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .fillMaxSize()
             .background(surface)
             .cornerRadius(16.dp)
-            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.recovery))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.recovery, state.generation))
+            .padding(horizontal = if (size.width < 140.dp) 6.dp else 14.dp, vertical = if (size.height < 80.dp) 4.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -112,8 +109,8 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             verticalAlignment = Alignment.Bottom,
         ) {
             ScoreCell(
-                label = uiString(R.string.l10n_noop_glance_widget_rest_cbaaa181),
-                pct = snap.restPct,
+                label = snap.restReason ?: uiString(R.string.l10n_noop_glance_widget_rest_cbaaa181),
+                text = snap.restPct?.let { "$it%" },
                 color = snap.restPct?.let { bandColor(it, dark) } ?: textSecondary,
                 valueSize = 22.sp,
                 textSecondary = textSecondary,
@@ -121,16 +118,16 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             )
             ScoreCell(
                 label = uiString(R.string.l10n_noop_glance_widget_charge_49a8cb83),
-                pct = snap.recoveryPct,
+                text = snap.recoveryPct?.let { "$it%" },
                 color = snap.recoveryPct?.let { bandColor(it, dark) } ?: textSecondary,
                 valueSize = 30.sp,
                 textSecondary = textSecondary,
                 modifier = GlanceModifier.defaultWeight(),
             )
             ScoreCell(
-                label = uiString(R.string.l10n_noop_glance_widget_effort_660752e7),
-                pct = snap.effortPct,
-                color = snap.effortPct?.let { effortColor(dark) } ?: textSecondary,
+                label = uiString(R.string.l10n_noop_glance_widget_effort_660752e7) + " " + uiString(R.string.l10n_today_screen_now_e3b82040),
+                text = snap.strainTenths?.let(::widgetStrainText),
+                color = snap.strainTenths?.let { effortColor(dark) } ?: textSecondary,
                 valueSize = 22.sp,
                 textSecondary = textSecondary,
                 modifier = GlanceModifier.defaultWeight(),
@@ -182,10 +179,7 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             text = when {
                 snap.connected -> "Connected"
                 snap.updatedAtMs > 0L ->
-                    java.text.SimpleDateFormat(   // #1821: the reader's chosen clock
-                        ClockFormat.hourMinutePattern(ClockPrefs.uses24Hour(androidx.glance.LocalContext.current)),
-                        java.util.Locale.getDefault(),
-                    ).format(Date(snap.updatedAtMs))
+                    com.noop.domain.GooseClockText.of(snap.updatedAtMs / 1_000L, com.noop.domain.GooseSessionClocks.current().zone)
                 else -> "Open goose to connect"
             },
             style = TextStyle(color = textSecondary, fontSize = 11.sp),
@@ -199,7 +193,7 @@ private fun WidgetContent(snap: WidgetSnapshot, dark: Boolean) {
 @Composable
 private fun ScoreCell(
     label: String,
-    pct: Int?,
+    text: String?,
     color: ColorProvider,
     valueSize: androidx.compose.ui.unit.TextUnit,
     textSecondary: ColorProvider,
@@ -214,7 +208,7 @@ private fun ScoreCell(
             style = TextStyle(color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium),
         )
         Text(
-            text = pct?.let { "$it%" } ?: "—",
+            text = text ?: "—",
             style = TextStyle(color = color, fontSize = valueSize, fontWeight = FontWeight.Bold),
         )
     }

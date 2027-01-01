@@ -1,0 +1,112 @@
+{
+  "byAdjustedP" : [
+    0.5385053719219399,
+    1,
+    0.1164465467181075,
+    1,
+    0.06076722364103181
+  ],
+  "compoundId" : "caffeine",
+  "impact" : [
+    {
+      "adjustedP" : 1,
+      "byRejected" : false,
+      "canonical" : "late_meal",
+      "ciHigh" : -0.07375000000000112,
+      "ciLow" : -1.77625,
+      "effectDelta" : -0.8500000000000001,
+      "lagDays" : 2,
+      "nNo" : 20,
+      "nYes" : 10,
+      "outcome" : "RHR",
+      "pValue" : 0.14150506123496231,
+      "ranked" : true
+    },
+    {
+      "adjustedP" : 1,
+      "byRejected" : false,
+      "canonical" : "late_meal",
+      "ciHigh" : 1.8660416666666608,
+      "ciLow" : -4.001736111111111,
+      "effectDelta" : -0.16666666666666663,
+      "lagDays" : 2,
+      "nNo" : 18,
+      "nYes" : 10,
+      "outcome" : "HRV",
+      "pValue" : 0.913490935393484,
+      "ranked" : true
+    },
+    {
+      "byRejected" : false,
+      "canonical" : "alcohol",
+      "lagDays" : 0,
+      "nNo" : 24,
+      "nYes" : 7,
+      "outcome" : "HRV",
+      "ranked" : false
+    },
+    {
+      "byRejected" : false,
+      "canonical" : "alcohol",
+      "lagDays" : 0,
+      "nNo" : 25,
+      "nYes" : 7,
+      "outcome" : "RHR",
+      "ranked" : false
+    }
+  ],
+  "kdeBandwidthWith" : 1.6006749,
+  "kdeGrid" : "usoeQkJCIELLuSFCUzEjQtuoJEJkICZC7JcnQnQPKUL9hipChf4rQg12LUKW7S5CHmUwQqbcMUIuVDNCt8s0Qj9DNkLIujdCUDI5QtipOkJgITxC6Zg9QnEQP0L5h0BCgv9BQgp3Q0KS7kRCG2ZGQqPdR0IrVUlCtMxKQjxETELEu01CTDNPQtWqUEJdIlJC5plTQm4RVUL2iFZCfgBYQgd4WUKP71pCGGdcQqDeXUIoVl9CsM1gQjhFYkLBvGNCSjRlQtKrZkJaI2hC4pppQmoSa0LziWxCfAFuQgR5b0KM8HBCFGhyQpzfc0IlV3VCrc52QjZGeEK+vXlCRjV7Qg==",
+  "kdeWith" : "IZyPORnvDTrHioU6/1rvOiBzTDtqk6Y7KpIBPFimQDwJDYk8kt+6PGae9Dx5Axo9ov46Pc1/Wz1G2Xk9B1mKPd2YlT1th549dT+lPV4Jqj0+Ra09E1evPaCYsD0oUrE9/bixPe/xsT19FbI9MjSyPe5Zsj1fj7I97diyPZ4ysz3yiLM9y6+zPQFasz3WFbI9z1KvPSt0qj0m76I9fG+YPeb3ij0X53U9dl9SPe97LT3biAk9SCzRPKtKmDzp/VM8yd8MPPSTsju6ulc7CC/4OgLghzqAiA06rjGMOREDBDkoRmw4AubIN0dFIjce+ng2zWS1NT75+jTo2CQ08JZNMw==",
+  "kdeWithout" : "FVJEMtBsMTN0bxc0uCj0NOfuuTUux4U2Uek1N0XO6TdoDo44G0EjOaKAsTlhrDY6SgiyOh9rJDsi/487wmXvOywUPTxNEY486mTLPHfzCj19jDU91FpjPa3NiD3/q549jfCxPVWawT0PH809GXPUPa/91z3Pf9g9qvLWPZ9g1D1XutE9DazPPcN6zj2A880943TNPSAVzD253cg9hA7DPV5Vuj3G6a49E4KhPWokkz1O4IQ9HBBvPecBVz0xdEE99pUtPZBXGj2S4QY9Nc3lPOhuvTxtOJY8fSpkPD9lJTy6U+Q7Gs6VOxKbOjvlcNw6csZ2OkfQAjqGR4M55FD5OA==",
+  "tabs" : [
+    {
+      "adjustedCiHigh" : -0.08820437,
+      "adjustedCiLow" : -4.829954,
+      "ar1Vif" : 1,
+      "holmP" : 0.040798790091015766,
+      "lag1Rho" : 0,
+      "meanDiff" : -2.4590793,
+      "meanWith" : 49.717392,
+      "meanWithout" : 52.17647,
+      "metricKey" : "HRV",
+      "nWith" : 23,
+      "nWithout" : 17,
+      "powered" : true,
+      "rawP" : 0.020399395045507883,
+      "tone" : "UNFAVORABLE_AMBER"
+    },
+    {
+      "adjustedCiHigh" : 0.9410814,
+      "adjustedCiLow" : -0.45798963,
+      "ar1Vif" : 1.0420071,
+      "holmP" : 0.4888577285959895,
+      "lag1Rho" : 0.020571481,
+      "meanDiff" : 0.2415459,
+      "meanWith" : 57.130436,
+      "meanWithout" : 56.88889,
+      "metricKey" : "RHR",
+      "nWith" : 23,
+      "nWithout" : 18,
+      "powered" : true,
+      "rawP" : 0.4888577285959895,
+      "tone" : "NEUTRAL_SILVER"
+    },
+    {
+      "adjustedCiHigh" : -0.7826458,
+      "adjustedCiLow" : -9.406612,
+      "ar1Vif" : 1,
+      "holmP" : 0.015968029569906173,
+      "lag1Rho" : 0,
+      "meanDiff" : -5.0946293,
+      "meanWith" : 72.434784,
+      "meanWithout" : 77.52941,
+      "metricKey" : "DEEP_SLEEP",
+      "nWith" : 23,
+      "nWithout" : 17,
+      "powered" : true,
+      "rawP" : 0.005322676523302057,
+      "tone" : "UNFAVORABLE_AMBER"
+    }
+  ]
+}

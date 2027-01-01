@@ -19,14 +19,33 @@ object CoreChargeProvenance {
     /** Maximum inclusive days accepted per `read.chargeProvenanceRange` call (matches Swift cap). */
     const val MAX_RANGE_DAYS: Int = 400
 
-    fun forDay(day: String): ChargeProvenance? {
-        if (!CoreRuntime.available) return null
-        return forDayCached(day) {
-            val json = CoreRuntime.call("read.chargeProvenance", JSONObject().put("day", day).toString())
-                ?: return@forDayCached null
-            parseOne(json)
+    fun forDayResult(day: String, cache: CoreReadCache = CoreReadCache.shared): ReadResult<ChargeProvenance> {
+        if (!CoreRuntime.available) {
+            return CoreJniReply.fail(CoreStoreError.Unavailable, op = "read.chargeProvenance", wireCode = "unavailable")
+        }
+        return CoreJniReply.cachedRead(
+            key = CoreReadCache.key("read.chargeProvenance", day),
+            cache = cache,
+            estimateBytes = { 1024L },
+            ttlMs = { prov ->
+                if (prov.reason == "sleep_unsettled" || day == CoreReadCache.dayBoundaryProvider()) {
+                    CoreRead.TIME_SENSITIVE_DAY_TTL_MS
+                } else {
+                    null
+                }
+            },
+        ) {
+            val payload = JSONObject().put("day", day).toString()
+            CoreJniReply.decodeObject(
+                op = "read.chargeProvenance",
+                call = { CoreRuntime.call("read.chargeProvenance", payload) },
+            ) { o ->
+                ReadResult.Ready(parseObject(o))
+            }
         }
     }
+
+    fun forDay(day: String): ChargeProvenance? = forDayResult(day).valueOrNull()
 
     internal fun forDayCached(
         day: String,
@@ -45,14 +64,39 @@ object CoreChargeProvenance {
         loader = loader,
     )
 
-    fun forRange(from: String, to: String): List<ChargeProvenance>? {
-        if (!CoreRuntime.available) return null
-        return forRangeCached(from, to) {
+    fun forRangeResult(
+        from: String,
+        to: String,
+        cache: CoreReadCache = CoreReadCache.shared,
+    ): ReadResult<List<ChargeProvenance>> {
+        if (!CoreRuntime.available) {
+            return CoreJniReply.fail(CoreStoreError.Unavailable, op = "read.chargeProvenanceRange", wireCode = "unavailable")
+        }
+        return CoreJniReply.cachedRead(
+            key = CoreReadCache.key("read.chargeProvenanceRange", "$from..$to"),
+            cache = cache,
+            estimateBytes = { list -> 256L + list.size * 768L },
+            ttlMs = { list ->
+                val today = CoreReadCache.dayBoundaryProvider()
+                val includesToday = today >= from && today <= to
+                if (includesToday || list.any { it.reason == "sleep_unsettled" }) {
+                    CoreRead.TIME_SENSITIVE_DAY_TTL_MS
+                } else {
+                    null
+                }
+            },
+        ) {
             val payload = JSONObject().put("from", from).put("to", to).toString()
-            val json = CoreRuntime.call("read.chargeProvenanceRange", payload) ?: return@forRangeCached null
-            parseList(json)
+            CoreJniReply.decodeArray(
+                op = "read.chargeProvenanceRange",
+                call = { CoreRuntime.call("read.chargeProvenanceRange", payload) },
+            ) { arr ->
+                ReadResult.Ready((0 until arr.length()).map { idx -> parseObject(arr.getJSONObject(idx)) })
+            }
         }
     }
+
+    fun forRange(from: String, to: String): List<ChargeProvenance>? = forRangeResult(from, to).valueOrNull()
 
     internal fun forRangeCached(
         from: String,

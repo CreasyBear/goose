@@ -19,11 +19,11 @@ class ConnectionDownReasonTest {
     @Test fun aLocalTeardownNamesThePathThatCausedIt() {
         assertEquals(
             "localTerminate via=bondWatchdog",
-            WhoopBleClient.connectionDownReason(22, "bondWatchdog"),
+            connectionDownReason(22, "bondWatchdog"),
         )
         assertEquals(
             "localTerminate via=keepAliveStall",
-            WhoopBleClient.connectionDownReason(22, "keepAliveStall"),
+            connectionDownReason(22, "keepAliveStall"),
         )
     }
 
@@ -34,7 +34,7 @@ class ConnectionDownReasonTest {
     @Test fun aGattThrowCarriesTheOperationThatFailed() {
         assertEquals(
             "localTerminate via=gattThrow:requestMtu",
-            WhoopBleClient.connectionDownReason(22, "gattThrow:requestMtu"),
+            connectionDownReason(22, "gattThrow:requestMtu"),
         )
     }
 
@@ -43,18 +43,18 @@ class ConnectionDownReasonTest {
      * claimed it, which means a teardown route exists that this change missed.
      */
     @Test fun anUntaggedLocalTeardownReadsAsUnknown() {
-        assertEquals("localTerminate via=unknown", WhoopBleClient.connectionDownReason(22, null))
+        assertEquals("localTerminate via=unknown", connectionDownReason(22, null))
     }
 
     /** A remote timeout is not ours, so no origin is attached — the strap or the radio dropped it. */
     @Test fun aRemoteTimeoutIsNotAttributedToUs() {
-        assertEquals("connectionTimeout", WhoopBleClient.connectionDownReason(8, "bondWatchdog"))
+        assertEquals("connectionTimeout", connectionDownReason(8, "bondWatchdog"))
     }
 
     /** Any other status passes through verbatim, as before. */
     @Test fun otherStatusesPassThrough() {
-        assertEquals("status19", WhoopBleClient.connectionDownReason(19, null))
-        assertEquals("status133", WhoopBleClient.connectionDownReason(133, "userDisconnect"))
+        assertEquals("status19", connectionDownReason(19, null))
+        assertEquals("status133", connectionDownReason(133, "userDisconnect"))
     }
 
     /** The session length is what separates a 7-second bond watchdog from a 120-second stall bounce. */

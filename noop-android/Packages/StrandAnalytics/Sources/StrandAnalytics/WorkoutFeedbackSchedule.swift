@@ -1,17 +1,17 @@
 import Foundation
 
 /// Scheduling only: no invented split pace, and no catch-up speech on configuration changes/relaunch.
-public struct WorkoutFeedbackSchedule: Sendable {
-    public enum Event: Equatable, Sendable { case distance(Double), time }
+package struct WorkoutFeedbackSchedule: Sendable {
+    package enum Event: Equatable, Sendable { case distance(Double), time }
     private var distanceMark = 0
     private var timeMark = 0
     private var lastCueSeconds = 0.0
     private var distanceInterval = 0.0
     private var timeInterval = 0.0
 
-    public init() {}
+    package init() {}
 
-    public mutating func prime(distance: Double, seconds: Double, everyMeters: Double, everySeconds: Double) {
+    package mutating func prime(distance: Double, seconds: Double, everyMeters: Double, everySeconds: Double) {
         distanceInterval = everyMeters
         timeInterval = everySeconds
         distanceMark = Self.mark(distance, interval: everyMeters)
@@ -19,7 +19,7 @@ public struct WorkoutFeedbackSchedule: Sendable {
         lastCueSeconds = seconds
     }
 
-    public mutating func update(distance: Double, seconds: Double, distanceFresh: Bool,
+    package mutating func update(distance: Double, seconds: Double, distanceFresh: Bool,
                                 everyMeters: Double, everySeconds: Double, paused: Bool) -> Event? {
         guard seconds.isFinite, seconds >= 0, distance.isFinite, distance >= 0 else { return nil }
         if everyMeters != distanceInterval || everySeconds != timeInterval {

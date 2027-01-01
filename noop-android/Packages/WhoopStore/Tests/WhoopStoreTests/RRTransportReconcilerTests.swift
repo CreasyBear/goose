@@ -281,9 +281,7 @@ final class RRTransportReconcilerTests: XCTestCase {
     func testWhoop5ReadRestoresUnitsWithoutRewritingStorage() async throws {
         let store = try await WhoopStore.inMemory()
         // The registry seeds the canonical "my-whoop" row; confirm it as a WHOOP 5.
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE pairedDevice SET model = '5.0 MG', brand = 'WHOOP' WHERE id = 'my-whoop'")
-        }
+        try store.deviceRegistry.setModel("my-whoop", model: "5.0 MG")
         _ = try await store.insert(Streams(rr: [w5(100, 977, .standardHeartRate)]), deviceId: "my-whoop")
         let read = try await store.rrIntervals(deviceId: "my-whoop", from: 0, to: 200, limit: 10)
         XCTAssertEqual(read.map(\.rrMs), [1000])

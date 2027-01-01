@@ -1,93 +1,157 @@
 package com.noop.ui.device
 
-import android.bluetooth.BluetoothManager
-import android.content.Context
-import android.content.Intent
-import android.provider.Settings
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.noop.analytics.BatteryEstimator
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseMissing
+import com.noop.biohack.format.GooseReadout
+import com.noop.biohack.format.GooseReadoutPart
+import com.noop.biohack.format.GooseStrapState
+import com.noop.biohack.format.batteryCharged
+import com.noop.biohack.format.batteryRate
+import com.noop.biohack.format.batteryUnit
+import com.noop.biohack.format.clockSet
+import com.noop.biohack.format.count
+import com.noop.biohack.format.forgetStrapQuestion
+import com.noop.biohack.format.rawRecordingGoesOn
+import com.noop.biohack.format.since
+import com.noop.biohack.format.tellStrap
+import com.noop.biohack.format.tellStrapButton
+import com.noop.biohack.format.tellStrapCost
+import com.noop.biohack.format.tellStrapNotOffered
+import com.noop.biohack.format.tellStrapNow
+import com.noop.biohack.format.tellStrapQuestion
+import com.noop.ble.StrapClockSet
+import com.noop.ble.StrapResume
+import com.noop.ble.WhoopBleClient
 import com.noop.ble.WhoopConnectionService
-import com.noop.ble.offload.OffloadMode
-import com.noop.ui.AppViewModel
-import com.noop.ui.WhoopMergeRunner
-import com.noop.ui.designsystem.GooseEmptyState
-import com.noop.ui.designsystem.GooseGhostButton
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GooseKeyValueRow
-import com.noop.ui.designsystem.GooseMajorInstrument
-import com.noop.ui.designsystem.GooseModalSheet
-import com.noop.ui.designsystem.GoosePageShell
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseProportionShare
-import com.noop.ui.designsystem.GooseProportionTrack
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStatusStrip
-import com.noop.ui.designsystem.GooseTextDoor
-import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
-import com.noop.ui.designsystem.rememberGooseDateFormats
-import com.noop.ui.glossary.GooseSourceLabel
-import com.noop.ui.GooseLogic
-import android.content.SharedPreferences
-import androidx.compose.runtime.produceState
+import com.noop.ble.lastStrapClockSet
+import com.noop.ble.ledger.ClockOffsetReason
+import com.noop.ble.ledger.LinkLedgerRecord
+import com.noop.core.CoreReaderState
+import com.noop.data.PairedDeviceRow
+import com.noop.domain.CompanionTone
+import com.noop.domain.GooseSessionClocks
+import com.noop.domain.GooseLogic
+import com.noop.domain.StrapCompanionReadout
+import com.noop.domain.displayName
+import com.noop.domain.logicalDay
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.designsystem.GooseSwitchRow
+import com.noop.prefs.StrapMemoryChoice
+import com.noop.sample.NOT_IN_SAMPLE
+import com.noop.sample.inSample
+import com.noop.ui.AppViewModel
+import com.noop.ui.LocalGooseStrapNow
+import com.noop.ui.blePermissions
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseButton
+import com.noop.ui.designsystem.components.GooseButtonKind
+import com.noop.ui.designsystem.components.GooseCard
+import com.noop.ui.designsystem.components.GooseDayLine
+import com.noop.ui.designsystem.components.GooseDayLineHeight
+import com.noop.ui.designsystem.components.GooseDetailPage
+import com.noop.ui.designsystem.components.GooseFigure
+import com.noop.ui.designsystem.components.GooseFigureSize
+import com.noop.ui.designsystem.components.GooseHeader
+import com.noop.ui.designsystem.components.GooseHeaderTrailing
+import com.noop.ui.designsystem.components.GooseIcon
+import com.noop.ui.designsystem.components.GooseListRow
+import com.noop.ui.designsystem.components.GooseProblemLine
+import com.noop.ui.designsystem.components.GooseRowKind
+import com.noop.ui.designsystem.components.GooseSection
+import com.noop.ui.designsystem.components.GooseSheetButton
+import com.noop.ui.designsystem.components.GooseSheetQuestion
+import com.noop.ui.designsystem.components.GooseShown
+import com.noop.ui.designsystem.components.GooseSupporting
+import com.noop.ui.designsystem.components.GooseText
+import com.noop.ui.designsystem.components.edgeToEdge
+import com.noop.ui.presenter.ToolsAndMorePresenter
+import com.noop.ui.rememberRequestScan
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
-internal fun strapHubSubtitle(advertisingName: String?): String = advertisingName ?: "WHOOP strap"
+/** What this phone has of the strap in use. In the sample it is the sample person's. */
+@Immutable
+internal data class StrapReads(
+    val device: PairedDeviceRow?,
+    /** How many devices are paired, this one too. */
+    val paired: Int,
+    val charges: List<StrapCharge>,
+    /** The newest heart rate of it on this phone. */
+    val newestHere: Long?,
+    /** Null when the recordings could not be counted. */
+    val ecg: Int?,
+    /** What it said of itself at its last connection. */
+    val lastLink: LinkLedgerRecord?,
+    /** What Goose kept about its syncs and connections, and had to put aside. */
+    val damaged: List<DamagedRecord> = emptyList(),
+) {
+    /** What a full charge of this kind of strap usually lasts, for as long as its own use says nothing. */
+    val ratedHours: Double
+        get() = if (device?.model?.contains("4.0") == true) BatteryEstimator.ratedLifeHoursWhoop4 else BatteryEstimator.ratedLifeHoursWhoop5
 
-internal fun strapHubStatusRight(truthBadge: String?, linkLabel: String): String =
-    truthBadge?.takeIf { it.isNotBlank() } ?: linkLabel
-
-internal fun strapHubPrimaryCtaLabel(
-    truthActionLabel: String?,
-    connected: Boolean,
-    ackEnabled: Boolean,
-    btExplicitlyOff: Boolean,
-): String = when {
-    btExplicitlyOff -> "Turn on Bluetooth"
-    truthActionLabel != null -> truthActionLabel
-    connected && ackEnabled -> "Sync now"
-    connected -> "Peek sync"
-    else -> "Connect"
+    /** From when to when the strap has something that is not here. Null when it holds nothing newer, or did not say so. */
+    fun waits(newestOnStrap: Long?): LongRange? =
+        if (newestOnStrap == null || newestHere == null || newestOnStrap <= newestHere) null else newestHere..newestOnStrap
 }
 
-internal fun strapHubShowsLinkRow(statusRight: String, linkLabel: String): Boolean =
-    !statusRight.equals(linkLabel, ignoreCase = true)
+/** Where the rows of the Strap page lead. */
+internal class StrapPageActions(
+    val back: () -> Unit,
+    val openDevices: () -> Unit,
+    val openWristAlerts: (() -> Unit)?,
+    val openDiagnostics: (() -> Unit)?,
+    val openDataSources: () -> Unit,
+    val openEcg: () -> Unit,
+)
+
+/** What waits for the user's answer, over the page. */
+private enum class StrapAsks { Forget, Settings, Clock, HistoryAck }
+
+internal const val STRAP_MEMORY_CARD_TAG = "strap.memory.card"
+internal const val STRAP_HISTORY_ACK_ROW_TAG = "strap.historyAck"
+internal const val FORGET_STRAP_ALARM_WARNING =
+    "Forgetting the strap does not clear an alarm already on it. It may still buzz."
 
 /**
- * The Strap Hub: the strap's battery and how recently it synced, how much history is still on the strap, then its
- * battery alerts (the forecast lives here, under them), the doors to Wrist alerts and the other devices, the
- * connection and its switches, what the strap has proved it can do, its identity and clock, the history download,
- * the packets seen and the connection log. Nothing here changes what is sent to the strap.
+ * Strap: its charge and how long that lasts, what was read from it, what it is, and the way to disconnect or forget it. The twin of
+ * `StrapHubAndDevicesScreen.swift`. Straps are paired and changed on [GooseDevicesScreen], which the iPhone does not have yet.
+ *
+ * The state is the one of every header. In the sample the page shows the sample person's strap, which has no link: what would reach the
+ * real one is there and does nothing.
+ *
+ * While [NoopPrefs.historyAckOffered] is true, the page asks whether Goose may tell the strap what is saved (default No) and lets the
+ * wearer change that answer under Strap settings.
  */
-@OptIn(kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun GooseStrapHubScreen(
     viewModel: AppViewModel,
@@ -95,377 +159,651 @@ fun GooseStrapHubScreen(
     onOpenDevices: () -> Unit,
     onOpenWristAlerts: (() -> Unit)? = null,
     onOpenDiagnostics: (() -> Unit)? = null,
+    onOpenDataSources: () -> Unit = {},
+    onOpenEcg: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val hub = rememberStrapHubState(viewModel)
-    val initialConn = remember(viewModel) { StrapConnectionUiSlice.from(viewModel.live.value) }
-    val conn by remember(viewModel) {
-        viewModel.live.map(StrapConnectionUiSlice::from).distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = initialConn)
-    val initialSync = remember(viewModel) { StrapSafetySyncSlice.from(viewModel.live.value) }
-    val sync by remember(viewModel) {
-        viewModel.live.map(StrapSafetySyncSlice::from).distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = initialSync)
-    val truth by viewModel.strapOperationalTruth.collectAsStateWithLifecycle()
-    val bgServiceActive by WhoopConnectionService.serviceActive.collectAsStateWithLifecycle()
-    var showMergeSheet by remember { mutableStateOf(false) }
-    var showAllLog by rememberSaveable { mutableStateOf(false) }
-    val btExplicitlyOff = remember(conn.connected, conn.scanning, conn.statusNote, bgServiceActive) {
-        val adapter = runCatching { (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter }.getOrNull()
-        adapter != null && !adapter.isEnabled
-    }
-    val linkLabel = when {
-        conn.connected -> conn.linkState
-        conn.scanning -> "Scanning"
-        btExplicitlyOff -> "Bluetooth off"
-        else -> "Disconnected"
-    }
-    val canDisconnect = GooseLogic.canDisconnectStrap(conn.connected, conn.scanning, conn.bonded, bgServiceActive)
-    val primaryEnabled = truth.action != null || conn.connected || btExplicitlyOff
-    val ackMode = hub.lastOffloadAttempt?.mode == OffloadMode.ACK
-    val shownLedger = hub.ledger.take(visibleConnectionLogCount(hub.ledger.size, showAllLog))
-    val statusRight = strapHubStatusRight(truthBadge = truth.badge, linkLabel = linkLabel)
-    val dates = rememberGooseDateFormats()
-    val syncEpoch = sync.lastSyncAt ?: sync.lastPeekAt
-    val fallbackTimeLabel = remember(hub.localProvenance, dates) {
-        hub.localProvenance.formatFallbackTimeLabel(dates)
-    }
-    val syncOrImportStatus = remember(syncEpoch, hub.localProvenance, fallbackTimeLabel) {
-        GooseSourceLabel.formatSyncOrImportStatus(
-            lastSyncEpochSec = syncEpoch,
-            nowEpochSec = System.currentTimeMillis() / 1000L,
-            isImported = hub.localProvenance.isImported,
-            fallbackTimeLabel = fallbackTimeLabel,
-        )
+    val scope = rememberCoroutineScope()
+    val isSample = inSample()
+    val actions = StrapPageActions(
+        onBack, onOpenDevices, onOpenWristAlerts, onOpenDiagnostics, onOpenDataSources, onOpenEcg,
+    )
+    val now = rememberPageClock()
+    var resumes by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumes++ }
+    val zone = remember(resumes) { GooseSessionClocks.current().zone }
+    val today = remember(now, zone) { logicalDay(Instant.ofEpochSecond(now), zone) }
+
+    val chrome by viewModel.strapStatusChrome.collectAsStateWithLifecycle()
+    val state = if (isSample) GooseStrapState.NotConnected else chrome.state(sample = false)
+    val link = rememberStrapLink(viewModel)
+    val clock by viewModel.clockQuestion.collectAsStateWithLifecycle()
+    val connect = rememberRequestScan { viewModel.connect() }
+
+    val devicesChanged by viewModel.devicesChanged.collectAsStateWithLifecycle()
+    val stored by CoreReaderState.dataRevision.collectAsStateWithLifecycle()
+    val identity by viewModel.ble.linkIdentityRevision.collectAsStateWithLifecycle()
+    var reads by remember(isSample, identity, devicesChanged) { mutableStateOf<StrapReads?>(null) }
+    var notRead by remember { mutableStateOf(false) }
+    var tries by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isSample, devicesChanged, stored, identity, link.connected, link.isBehind, resumes, tries) {
+        val next = ToolsAndMorePresenter.loadStrap(context.applicationContext, viewModel, isSample, now)
+        notRead = next == null
+        reads = next
     }
 
-    val batteryAlerts by viewModel.batteryAlertsEnabled.collectAsStateWithLifecycle()
-    // B5: one derived flow over the stored pref, never a copy seeded at start.
-    val forecast by remember(viewModel, context) { batteryForecastFlow(context, viewModel.batteryAlertsEnabled) }
-        .collectAsStateWithLifecycle(initialValue = BatteryForecastState(batteryAlerts, false))
-    val ecgReport by viewModel.ble.ecgRawDataGate.collectAsStateWithLifecycle()
-    val variant by viewModel.ble.whoop5VariantFlow.collectAsStateWithLifecycle()
-    // B8: when the 119 write is refused, the report clears with no word; the refusal is in the strap log.
-    val ecgNotSent by produceState<String?>(null, ecgReport, variant.isMG) {
-        if (ecgReport != null || !variant.isMG) { value = null; return@produceState }
-        viewModel.ble.logRevision.debounce(500).collect {
-            value = withContext(Dispatchers.Default) { ecgNotSentReason(viewModel.ble.exportLogLines()) }
+    var asks by rememberSaveable { mutableStateOf<StrapAsks?>(null) }
+    var notForgotten by remember { mutableStateOf(false) }
+    val strapMemory = rememberStrapMemoryChoice()
+    // The list first and then the link, in one go: a strap that is still in the list would be connected again. Its days stay.
+    fun forget() {
+        val device = reads?.device ?: return
+        if (isSample) return
+        notForgotten = false
+        scope.launch {
+            notForgotten = !wentThrough { viewModel.archivePairedDevice(device.id) }
+            tries++
         }
     }
 
-    GoosePageShell(
-        title = "Strap Hub",
-        subtitle = strapHubSubtitle(conn.advertisingName),
-        onBack = onBack,
-        major = {
-            GooseMajorInstrument(
-                kicker = "Battery",
-                statusRight = statusRight,
-                value = conn.batteryPctRounded?.toString() ?: "—",
-                unit = if (conn.batteryPctRounded != null) "%" else null,
-                comparison = syncOrImportStatus,
-                contextLine = if (conn.charging == true) "Charging" else conn.packSocPctRounded?.let { "Battery pack $it%" },
-                allowIntrinsicPlotHeight = true,
-                plot = { slot ->
-                    Column(slot) {
-                        val backlogVal = hub.historyReadout.backlog.value
-                        val backlogSub = hub.historyReadout.backlog.sub.takeUnless {
-                            it == "—" || (backlogVal == "—" && it.equals("Unavailable", ignoreCase = true))
-                        }
-                        GooseKeyValueRow(key = "History still on strap", value = backlogVal, delta = backlogSub)
-                        hub.backlogFraction?.let { left ->
-                            GooseProportionTrack(shares = listOf(GooseProportionShare(left, if (ackMode) tokens.signalStrain else tokens.signalWarning)))
-                        }
-                        val useLocalProvenance = hub.historyReadout.mode.value == "—" &&
-                            syncEpoch == null &&
-                            hub.localProvenance.hasLocalHistory
-                        GooseKeyValueRow(
-                            key = "Last download",
-                            value = if (useLocalProvenance) syncOrImportStatus else hub.historyReadout.mode.value,
-                            delta = if (useLocalProvenance) null else hub.historyReadout.decoded.value.takeUnless { it == "—" },
-                        )
-                        conn.batteryMv?.let { mv ->
-                            GooseKeyValueRow(key = "Voltage", value = GooseLogic.formatVoltageMv(mv))
-                        }
-                        GooseKeyValueRow(
-                            key = "Wrist",
-                            value = when (conn.wristThisLink) {
-                                true -> "On wrist"
-                                false -> "Off wrist"
-                                null -> if (conn.connected && conn.worn) "On wrist" else "—"
-                            },
-                            showRule = false,
-                        )
-                    }
-                },
-                readout = {
-                    GoosePrimaryButton(
-                        text = strapHubPrimaryCtaLabel(
-                            truthActionLabel = truth.action?.label,
-                            connected = conn.connected,
-                            ackEnabled = hub.ackEnabled,
-                            btExplicitlyOff = btExplicitlyOff,
-                        ),
-                        enabled = primaryEnabled,
-                        onClick = {
-                            when {
-                                truth.action != null -> truth.action?.let(viewModel::performOperationalAction)
-                                btExplicitlyOff -> runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                                else -> viewModel.syncNow()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                source = conn.statusNote,
-            )
-        },
-    ) {
-        // The strap keeps history it was only shown, not told to release: say so before its memory fills.
-        hub.historyReadout.peekFooter?.let { footer ->
-            item(key = "backlog_warning") {
-                GooseStatusStrip(title = "History is read without clearing the strap", detail = footer, dotColor = tokens.signalWarning, detailMaxLines = 3)
-            }
+    val header = GooseHeader(title = "Strap", back = GooseAction("Back", run = onBack), trailing = GooseHeaderTrailing.Strap(state))
+    val card: (@Composable () -> Unit)? = when {
+        isSample -> null
+        strapNeedsUser(state, link, clock) -> ({ StrapCard(state, link, clock, now, zone, today, viewModel, connect) })
+        state != GooseStrapState.NonePaired && NoopPrefs.historyAckOffered && strapMemory == StrapMemoryChoice.NOT_ASKED ->
+            ({ StrapMemoryPromptCard() })
+        else -> null
+    }
+    val question = when (asks) {
+        null -> null
+        StrapAsks.Forget -> forgetQuestion(reads?.device?.let(::displayName), forget = ::forget) { asks = null }
+        StrapAsks.Settings -> settingsQuestion(turnOn = { NoopPrefs.setStrapSettingWritesEnabled(context, true) }) { asks = null }
+        StrapAsks.Clock -> clock?.let { clockQuestionAgain(it, now, zone, today, viewModel::answerClockQuestion) { asks = null } }
+        StrapAsks.HistoryAck -> historyAckQuestion(
+            answer = { if (!isSample && !NoopPrefs.isSampleContext(context)) NoopPrefs.setHistoryAckEnabled(context, it) },
+        ) { asks = null }
+    }
+
+    if (state == GooseStrapState.NonePaired) {
+        val allowed = remember(resumes) {
+            blePermissions().all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
         }
-        item(key = "battery") {
-            GooseSection(title = "Battery", trailingDoor = conn.batteryPctRounded?.let { "$it%" }) {
-                GooseSwitchRow(
-                    title = "Battery alerts",
-                    subtitle = "Low and full strap battery",
-                    checked = batteryAlerts,
-                    onCheckedChange = viewModel::setBatteryAlertsEnabled,
-                )
-                GooseSwitchRow(
-                    title = "Battery forecast",
-                    subtitle = if (forecast.enabled) "Warn when the strap has about a day left" else "Needs battery alerts on",
-                    checked = forecast.checked,
-                    enabled = forecast.enabled,
-                    onCheckedChange = viewModel::setPredictiveBatteryAlertsEnabled,
-                )
-            }
-        }
-        if (onOpenWristAlerts != null) item(key = "alerts") {
-            GooseSection(title = "Alerts") {
-                GooseRecordRow(title = "Wrist alerts", subtitle = "What buzzes the strap", onClick = onOpenWristAlerts)
-            }
-        }
-        item(key = "devices") {
-            GooseSection(title = "Devices") {
-                GooseRecordRow(title = "Other wearables", onClick = onOpenDevices)
-                if (onOpenDiagnostics != null) GooseRecordRow(title = "Diagnostics", onClick = onOpenDiagnostics)
-            }
-        }
-        item(key = "connection") {
-            GooseSection(title = "Connection") {
-                val hasExtraConn = hub.drainReadout.source.value != "—" ||
-                    hub.drainReadout.live.value != "—" ||
-                    hub.drainReadout.passive.value != "—" ||
-                    conn.historyLayoutVersion != null
-                if (strapHubShowsLinkRow(statusRight = statusRight, linkLabel = linkLabel)) {
-                    GooseKeyValueRow(key = "Link", value = linkLabel, showRule = hasExtraConn)
-                }
-                if (hub.drainReadout.source.value != "—") {
-                    GooseKeyValueRow(key = "Battery reading", value = hub.drainReadout.source.value, delta = hub.drainReadout.source.sub.takeUnless { it == "—" })
-                }
-                if (hub.drainReadout.live.value != "—") {
-                    GooseKeyValueRow(key = "Drain while live", value = hub.drainReadout.live.value, delta = hub.drainReadout.live.sub.takeUnless { it == "—" })
-                }
-                if (hub.drainReadout.passive.value != "—") {
-                    GooseKeyValueRow(key = "Drain while idle", value = hub.drainReadout.passive.value, delta = hub.drainReadout.passive.sub.takeUnless { it == "—" }, showRule = conn.historyLayoutVersion != null)
-                }
-                conn.historyLayoutVersion?.let { ver ->
-                    GooseKeyValueRow(key = "Memory format", value = "v$ver", showRule = false)
-                }
-                GooseGhostButton(
-                    text = if (canDisconnect) "Disconnect" else "Pair / devices",
-                    onClick = { if (canDisconnect) viewModel.disconnect() else onOpenDevices() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-        val offer = hub.mergeOffer
-        val merge = hub.mergeState
-        if (offer?.needed == true || merge !is WhoopMergeRunner.State.Idle) item(key = "merge") {
-            GooseSection(title = "One WHOOP entry") {
-                val failed = merge as? WhoopMergeRunner.State.Failed
-                val backupFailed = failed?.why == WhoopMergeRunner.Failure.BACKUP
-                GooseStatusStrip(
-                    title = when {
-                        merge is WhoopMergeRunner.State.Working -> "Combining WHOOP history (${merge.moved} rows)"
-                        backupFailed -> "Safety backup failed"
-                        failed != null -> "Merge interrupted"
-                        else -> "Duplicate WHOOP entries detected"
-                    },
-                    detail = when {
-                        merge is WhoopMergeRunner.State.Working -> "Safety backup verified · safe to leave this screen"
-                        backupFailed -> "Nothing was changed · retry to write the backup first"
-                        failed != null -> "Completed parts are kept · retry to continue"
-                        else -> "${offer?.keeperName ?: "Active WHOOP"} stays connected · a verified backup is written first"
-                    },
-                    dotColor = if (failed != null) tokens.signalWarning else tokens.signalStrain,
-                    detailMaxLines = 2,
-                    actionLabel = when {
-                        merge is WhoopMergeRunner.State.Working -> null
-                        failed != null -> "Retry"
-                        else -> "Merge"
-                    },
-                    onAction = { showMergeSheet = true },
-                )
-            }
-        }
-        item(key = "mg_capability_ladder") { GooseMgCapabilityLadder(viewModel) }
-        item(key = "safety") { StrapSafetyStatus(viewModel, hub, sync, bgServiceActive) }
-        item(key = "ecg_raw_data") {
-            Column {
-                StrapEcgRawDataGate(viewModel, hub)
-                // A "connect first" refusal is stale once the strap is connected and bonded.
-                ecgNotSent?.takeUnless { conn.connected && conn.bonded && "connect and bond" in it }?.let {
-                    Text(it, Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8),
-                        style = GooseType.Caption.copy(color = tokens.signalWarning))
-                }
-            }
-        }
-        item(key = "utilities") { StrapUtilities(viewModel, hub, onOpenDevices) }
-        item(key = "identity") { StrapIdentityAndClock(hub) }
-        item(key = "history") { StrapHistoryDetails(hub, ackMode) }
-        item(key = "packets") {
-            GooseSection(title = "Packets", trailingDoor = hub.packetReadout.trailing) {
-                hub.packetReadout.rows.forEach { row ->
-                    GooseKeyValueRow(
-                        key = "${if (row.child) "└ " else ""}${row.type} ${row.name}".trim(),
-                        value = row.count,
-                        delta = row.last,
-                        valueColor = strapPacketColor(row.tone),
-                    )
-                }
-            }
-        }
-        item(key = "connection_log_label") {
-            GooseSection(title = "Connection log", trailingDoor = "${hub.ledger.size} events", showBottomRule = false) {
-                if (hub.ledger.isEmpty()) GooseEmptyState(
-                    title = "No link transitions yet",
-                    reason = "Connect or pair your strap to log link events",
-                    actionLabel = if (hub.link.connected) "Sync" else "Connect",
-                    onAction = { if (hub.link.connected) viewModel.syncNow() else hub.requestConnect() },
-                )
-            }
-        }
-        itemsIndexed(items = shownLedger, key = { _, entry -> "ledger_${entry.seq}" }, contentType = { _, _ -> "ledger" }) { _, entry ->
-            Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) {
-                GooseRecordRow(
-                    title = entry.event,
-                    subtitle = listOfNotNull("${entry.from} → ${entry.to}", entry.refused).joinToString(" · "),
-                    subtitleMaxLines = 3,
-                    subtitleColor = tokens.signalWarning.takeIf { entry.refused != null },
-                    timeText = String.format(Locale.ROOT, "#%02d", entry.seq),
-                    trailingText = "Refused".takeIf { entry.refused != null },
-                    trailingColor = tokens.signalWarning,
-                    showChevron = false,
-                )
-                GooseHairlineDivider()
-            }
-        }
-        if (hub.ledger.size > CONNECTION_LOG_COLLAPSED_COUNT) item(key = "connection_log_toggle") {
-            GooseTextDoor(
-                text = if (showAllLog) "Latest $CONNECTION_LOG_COLLAPSED_COUNT" else "Show all (${hub.ledger.size})",
-                onClick = { showAllLog = !showAllLog },
-                modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge),
+        GooseQuestionOver(question) {
+            NoStrapPage(
+                header = header,
+                card = card,
+                actions = actions,
+                isBluetoothAllowed = allowed,
+                switches = if (NoopPrefs.historyAckOffered) {
+                    listOf(GooseSection("Strap settings") { TellStrapSettingRow { asks = StrapAsks.HistoryAck } })
+                } else emptyList(),
             )
         }
+        return
     }
 
-    if (showMergeSheet) {
-        WhoopMergeConfirm(
-            keeperName = hub.mergeOffer?.keeperName ?: hub.link.advertisingName ?: "WHOOP strap",
-            onConfirmMerge = {
-                showMergeSheet = false
-                hub.startMergeBackup()
+    var showsMotion by remember(isSample) { mutableStateOf(false) }
+    val isLive = link.connected && !isSample
+    val charging = isLive && link.charging
+    val source = reads
+    var timeline by remember(isSample, identity, source, charging) { mutableStateOf<StrapBattery?>(null) }
+    LaunchedEffect(isSample, identity, source, charging, now) {
+        timeline = source?.let {
+            withContext(Dispatchers.Default) { StrapBattery.of(it.charges, it.ratedHours, now, charging) }
+        }
+    }
+    GooseQuestionOver(question) {
+        val battery = timeline
+        // The link's own word comes before the last one that was stored.
+        val level = link.battery.takeIf { link.connected && !isSample } ?: battery?.level
+        GooseDetailPage(
+            header = header,
+            modifier = Modifier.testTag("screen.strapHubAndDevices"),
+            card = card,
+            figure = {
+                GooseFigure(
+                    shown = when {
+                        level != null -> GooseShown.Value(GooseFormatter.percent(level))
+                        reads != null -> GooseShown.Missing(GooseMissing.NotKnown)
+                        notRead -> GooseShown.Missing(GooseMissing.NotLoaded)
+                        else -> GooseShown.Loading
+                    },
+                    size = GooseFigureSize.Large,
+                    supporting = battery?.let { beside(it, isLive, link.charging, zone, today) },
+                )
             },
-            onDismiss = { showMergeSheet = false },
+            stateLine = when {
+                notRead -> ({ GooseProblemLine("Goose could not read what it has of the strap.", retry = GooseAction("Try again") { tries++ }) })
+                isLive && link.charging -> ({ GooseText("Charging", GooseType.Detail) })
+                else -> null
+            },
+            history = if (battery == null) null else ({ BatteryPlot(battery, zone, today) }),
+            parts = listOf(
+                syncSection(viewModel, link, reads, chrome.syncAtForStatus, chrome.isSyncRead, chrome.backfilling || chrome.analyzingHistory, isSample, now, zone, today),
+                thisStrap(
+                    viewModel, link, reads, clock, isSample, now, zone, today, resumes, actions, connect,
+                    askClock = { asks = StrapAsks.Clock }, openMotion = { showsMotion = true },
+                ),
+            ),
+            switches = listOf(
+                strapSettings(
+                    viewModel = viewModel,
+                    isConnected = link.connected,
+                    isSample = isSample,
+                    askSettings = { asks = StrapAsks.Settings },
+                    askHistoryAck = { asks = StrapAsks.HistoryAck },
+                ),
+            ),
+            related = listOf(related(reads, isSample, actions)),
+            last = {
+                if (isSample) {
+                    Off("Forget strap")
+                } else {
+                    Column {
+                        GooseButton("Forget strap", GooseButtonKind.Destructive, Modifier.testTag("strap.forget")) { asks = StrapAsks.Forget }
+                        if (notForgotten) {
+                            GooseProblemLine("Not forgotten. The strap is still paired.", retry = GooseAction("Try again") { forget() })
+                        }
+                    }
+                }
+            },
+        )
+    }
+    if (showsMotion && !isSample) MotionRoute(viewModel.ble) { showsMotion = false }
+}
+
+// The charge
+
+/** How long the charge lasts while the strap is there, and when it was read while it is not. */
+private fun beside(
+    battery: StrapBattery, isLive: Boolean, isCharging: Boolean, zone: ZoneId, today: LocalDate,
+): GooseSupporting? {
+    if (isLive) {
+        val estimate = battery.estimate?.takeUnless { isCharging } ?: return null
+        return GooseSupporting.Reading(
+            label = "Lasts about", shown = GooseShown.Value(GooseFormatter.batteryLasts(estimate.remainingHours)),
+            line = GooseFormatter.batteryRate(isMeasured = estimate.measured),
+        )
+    }
+    return GooseSupporting.Reading(
+        label = "Read at", shown = GooseShown.Value(GooseReadout(listOf(GooseReadoutPart(GooseFormatter.time(battery.readAt, zone))))),
+        line = GooseFormatter.shortDate(Instant.ofEpochSecond(battery.readAt).atZone(zone).toLocalDate(), today),
+    )
+}
+
+@Composable
+private fun BatteryPlot(battery: StrapBattery, zone: ZoneId, today: LocalDate) {
+    val line = battery.line
+    Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S12)) {
+        edgeToEdge {
+            GooseDayLine(
+                lines = listOf(line.series), unit = GooseFormatter.batteryUnit, start = line.start, end = line.end, zone = zone,
+                guide = { GooseFormatter.percent(it).parts.firstOrNull()?.number ?: GooseFormatter.noValue },
+                read = { moment -> line.value(moment)?.let { listOf("" to GooseShown.Value(GooseFormatter.percent(it))) }.orEmpty() },
+                emptyReason = GooseMissing.NotKnown, scale = 0.0..100.0, longestSilence = line.longestSilence, now = line.now,
+                height = GooseDayLineHeight.Large,
+            )
+        }
+        battery.charged?.let { GooseText(GooseFormatter.batteryCharged(it.at, it.from, zone, today), GooseType.Detail) }
+    }
+}
+
+// Sync
+
+private fun syncSection(
+    viewModel: AppViewModel, link: StrapLinkFacts, reads: StrapReads?, lastSync: Long?, isSyncRead: Boolean, isWorking: Boolean, isSample: Boolean,
+    now: Long, zone: ZoneId, today: LocalDate,
+): GooseSection {
+    val isSyncing = !isSample && link.connected && isWorking
+    // Reading what the strap holds changes nothing on it.
+    val ask = if (!isSample && link.connected && !isSyncing) GooseAction("Sync now") { viewModel.syncNow() } else null
+    return GooseSection(
+        title = if (isSyncing) "Syncing" else "Sync", action = ask, icon = GooseIcon.Again.takeIf { ask != null },
+        note = if (isSample) null else ({ SyncLines(viewModel, link, reads?.damaged.orEmpty().map { it.line(GooseFormatter.dateTime(it.atMs / 1_000, zone, today = today)) }) }),
+    ) {
+        // Only one that came to its end counts, so there is none while the strap is not told what is saved.
+        val at = if (isSample) LocalGooseStrapNow.current?.syncedAt else lastSync
+        if (at != null && at > 0) {
+            GooseListRow(
+                title = "Last full sync", kind = GooseRowKind.Fact(GooseFormatter.ago(at, now = now)),
+                detail = GooseFormatter.dateTime(at, zone, today = today),
+            )
+        } else {
+            GooseListRow(title = "Last full sync", kind = GooseRowKind.Fact(if (isSyncRead || isSample) "None" else GooseMissing.NotKnown.text))
+        }
+        if (isSample) {
+            NotInSample("Sync now")
+        } else {
+            reads?.waits(link.newestOnStrap.takeIf { link.isBehind })?.let { waits ->
+                GooseListRow(
+                    title = "Still on the strap", kind = GooseRowKind.Fact(readout = GooseFormatter.duration((waits.last - waits.first) / 60.0)),
+                    detail = GooseFormatter.since(waits.first, zone, today),
+                )
+            }
+        }
+    }
+}
+
+/** What held the last sync back, what became of old records, and what the strap keeps to itself. */
+@Composable
+private fun SyncLines(viewModel: AppViewModel, link: StrapLinkFacts, damaged: List<String>) {
+    val rawGoesOn by viewModel.ble.imuSession.unasked.goesOn.collectAsStateWithLifecycle()
+    val ackEnabled = rememberStrapMemoryChoice() == StrapMemoryChoice.ON && NoopPrefs.historyAckOffered
+    val syncHoldLine = when {
+        link.newestOnStrap != null && !link.isBehind -> null
+        !NoopPrefs.historyAckOffered -> GooseFormatter.tellStrapNotOffered()
+        !ackEnabled -> GooseFormatter.tellStrapNow(on = false)
+        else -> null
+    }
+    val lines = listOfNotNull(
+        link.syncProblem,
+        link.historyNote,
+        GooseFormatter.rawRecordingGoesOn().takeIf { rawGoesOn },
+        syncHoldLine,
+    ) + damaged
+    Column(Modifier.testTag("strap.syncLines"), verticalArrangement = Arrangement.spacedBy(GooseSpacing.S4)) {
+        for (line in lines) GooseText(line, GooseType.Detail)
+    }
+}
+
+// This strap
+
+private fun thisStrap(
+    viewModel: AppViewModel, link: StrapLinkFacts, reads: StrapReads?, clock: WhoopBleClient.ClockQuestion?, isSample: Boolean,
+    now: Long, zone: ZoneId, today: LocalDate, resumes: Int, actions: StrapPageActions, connect: () -> Unit, askClock: () -> Unit, openMotion: () -> Unit,
+) = GooseSection(
+    title = "This strap",
+    below = { if (isSample) Off("Connect strap") else LinkButton(viewModel, link, resumes, connect) },
+) {
+    if (isSample) {
+        NotInSample("Wrist alerts")
+        NotInSample("ECG recordings")
+        NotInSample("Motion recordings")
+    } else {
+        actions.openWristAlerts?.let { open ->
+            WristAlerts(resumes, open)
+            StrapAlarmRow(viewModel, open)
+        }
+        GooseListRow(
+            title = "ECG recordings", modifier = Modifier.testTag("strap.ecg"), open = actions.openEcg,
+            kind = GooseRowKind.Link(reads?.ecg?.let { if (it == 0) "None" else GooseFormatter.count(it) }),
+        )
+        GooseListRow(
+            title = "Motion recordings", kind = GooseRowKind.Link("Recorded readings"), modifier = Modifier.testTag("strap.motion"), open = openMotion,
+        )
+    }
+    GooseListRow(
+        title = "Model",
+        kind = when {
+            reads == null -> GooseRowKind.Reading(GooseShown.Loading)
+            reads.device == null -> GooseRowKind.Fact(GooseMissing.NotKnown.text)
+            else -> GooseRowKind.Fact(modelOf(reads.device))
+        },
+    )
+    if (isSample) {
+        NotInSample("Firmware")
+        NotInSample("Clock")
+        NotInSample("Connection")
+    } else {
+        val firmware = link.firmware.takeIf { link.connected } ?: reads?.lastLink?.firmwareVersion
+        if (firmware.isNullOrBlank()) {
+            GooseListRow(
+                title = "Firmware", kind = GooseRowKind.Fact(GooseMissing.NotKnown.text), detail = "Known once the strap is connected".takeUnless { link.connected },
+            )
+        } else {
+            GooseListRow(title = "Firmware", kind = GooseRowKind.Fact(firmware))
+        }
+        if (link.connected) {
+            ClockRow(reads, clock, zone, today, askClock)
+            GooseListRow(title = "Connection", kind = GooseRowKind.Fact(if (link.isSecure) "Secure" else "Not confirmed"))
+        }
+    }
+}
+
+/** `WHOOP 4.0`, also where only the number is stored. */
+internal fun modelOf(device: PairedDeviceRow): String =
+    if (device.model.contains(device.brand, ignoreCase = true)) device.model else "${device.brand} ${device.model}"
+
+@Composable
+private fun WristAlerts(resumes: Int, open: () -> Unit) {
+    val context = LocalContext.current
+    val status = remember(resumes) { wristAlertStatus(context) }
+    GooseListRow(title = "Wrist alerts", kind = GooseRowKind.Link(status), modifier = Modifier.testTag("strap.wristAlerts"), open = open)
+}
+
+/** What the core says of the alarm on the strap. It is turned on, and its questions are answered, on Wrist alerts. */
+@Composable
+private fun StrapAlarmRow(viewModel: AppViewModel, open: () -> Unit) {
+    val alarm = rememberStrapAlarm(viewModel)
+    if (!alarm.isOff) {
+        GooseListRow(
+            title = "Wake alarm", kind = GooseRowKind.Link(alarm.value), detail = alarm.text.line, modifier = Modifier.testTag("strap.alarm"), open = open,
         )
     }
 }
 
-/** The Battery forecast row: usable only under Battery alerts, and on only when both are. */
-internal data class BatteryForecastState(val enabled: Boolean, val checked: Boolean)
-
-/** B5: the forecast row from the live Battery alerts flow and the stored forecast pref, both read as they change. */
-internal fun batteryForecastFlow(context: Context, batteryAlerts: Flow<Boolean>): Flow<BatteryForecastState> =
-    combine(batteryAlerts, predictiveBatteryPref(context)) { alerts, pref -> BatteryForecastState(alerts, alerts && pref) }
-
-private fun predictiveBatteryPref(context: Context): Flow<Boolean> = callbackFlow {
-    val prefs = NoopPrefs.of(context)
-    fun read() = prefs.getBoolean(NoopPrefs.KEY_BATTERY_PREDICTIVE_ALERTS, true)
-    val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == NoopPrefs.KEY_BATTERY_PREDICTIVE_ALERTS) trySend(read())
-    }
-    prefs.registerOnSharedPreferenceChangeListener(listener)
-    trySend(read())
-    awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-}.distinctUntilChanged()
-
-/**
- * B8: why the last ECG raw-data write in this app session was not sent, in plain words, or null when the last attempt
- * went out (or there was none). Only ECG lines count: a command-gate refusal belongs to the ECG write only when the
- * ECG gate's own `writing` line is the newest config write before it, never to a Broadcast HR (#1061) write.
- */
-internal fun ecgNotSentReason(lines: List<String>): String? {
-    var refusal: String? = null
-    for (line in lines.asReversed()) {
-        if ("===== current app session" in line) return null
-        if ("Broadcast HR" in line) { refusal = null; continue }
-        val gate = line.substringAfter("ECG gate (#891): ", "")
-        if (gate.isNotEmpty()) {
-            return when {
-                "ignored" in gate || gate.startsWith("the experiment is off") -> "Not sent: ${ecgRefusalWords(gate.substringBefore(" — "))}"
-                gate.startsWith("writing") -> refusal?.let { "Not sent: ${ecgRefusalWords(it)}" }
-                else -> null
-            }
-        }
-        if (refusal == null) {
-            for (marker in listOf("send(SET_DEVICE_CONFIG) refused by MgCommandGate at enqueue — ", "dropped SET_DEVICE_CONFIG at dispatch — ")) {
-                line.substringAfter(marker, "").takeIf { it.isNotEmpty() }?.let { refusal = it.trim() }
-            }
-        }
-    }
-    return null
-}
-
-/** §9 A14: the gate's codes and log phrases as words a person reads; never the code itself. */
-internal fun ecgRefusalWords(reason: String): String = when {
-    "connect and bond" in reason || "encrypted-bond" in reason -> "connect and bond the strap first"
-    "experiment is off" in reason -> "ECG raw data is off in Experimental settings"
-    "WHOOP 5/MG strap" in reason || "wrong-family" in reason -> "this needs a WHOOP 5/MG strap"
-    "attested" in reason || "mg-attestation" in reason -> "the strap has not identified itself as an MG"
-    "already being verified" in reason -> "another strap setting is still being checked"
-    "baseline-snapshot" in reason -> "the strap's current settings have not been saved yet, so nothing could be undone"
-    "consent-not-armed" in reason -> "turn on Strap setting writes in Diagnostics"
-    "device-swapped" in reason || "family-changed" in reason || "stale-link" in reason -> "the strap connection changed before it went out"
-    else -> "the strap's safety checks refused it"
-}
-
-/** Combining duplicate strap entries writes a verified backup first; cancelling the backup changes nothing. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WhoopMergeConfirm(keeperName: String, onConfirmMerge: () -> Unit, onDismiss: () -> Unit) {
-    GooseModalSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        title = "Combine duplicate WHOOP entries",
-        subtitle = "Keep $keeperName connected",
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S16)) {
-            Text(
-                "A verified safety backup is written before any row moves. If the backup fails or is cancelled, nothing is changed.",
-                style = GooseType.Body,
-            )
-            GoosePrimaryButton(text = "Back up & merge", onClick = onConfirmMerge, modifier = Modifier.fillMaxWidth().padding(top = GooseSpacing.S16))
-            GooseGhostButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.fillMaxWidth().padding(top = GooseSpacing.S8))
+private fun ClockRow(reads: StrapReads?, question: WhoopBleClient.ClockQuestion?, zone: ZoneId, today: LocalDate, ask: () -> Unit) {
+    val context = LocalContext.current
+    val link = reads?.lastLink
+    val set = remember(reads, question) { lastStrapClockSet(context, reads?.device?.peripheralId) }
+    val detail = set?.let { GooseFormatter.clockSet(it.atSec, it.differenceSec, zone, today) }
+    // Once the user said to leave it nothing asks any more, and the answer can still be changed here.
+    if (question?.leftSo == true) {
+        GooseListRow(title = "Clock", kind = GooseRowKind.Link("Not in step"), detail = detail, open = ask)
+    } else {
+        GooseListRow(title = "Clock", kind = GooseRowKind.Fact(clockWords(question != null, set, link)), detail = detail)
+    }
+}
+
+/** The strap's clock is set only as far as an hour without a question. Further off, its history comes first. */
+private const val ASKS_FIRST_MS = 3_600_000L
+
+internal fun clockWords(asks: Boolean, set: StrapClockSet?, link: LinkLedgerRecord?): String {
+    val off = link?.let { if (it.clockStatus == null || it.clockStatus == ClockOffsetReason.VALID) it.clockOffsetMs else null }
+    return when {
+        asks -> "Not in step"
+        set != null && link != null && set.atSec * 1_000 >= link.startedAtMs -> if (set.isConfirmed) IN_STEP else "New time not confirmed"
+        off == null -> GooseMissing.NotKnown.text
+        abs(off) > ASKS_FIRST_MS -> "Set after the history"
+        else -> IN_STEP
+    }
+}
+
+private const val IN_STEP = "In step with this phone"
+
+@Composable
+private fun LinkButton(viewModel: AppViewModel, link: StrapLinkFacts, resumes: Int, connect: () -> Unit) {
+    val context = LocalContext.current
+    val holdsOn by WhoopConnectionService.serviceActive.collectAsStateWithLifecycle()
+    val wasStopped = remember(link, holdsOn, resumes) { StrapResume.ownerStopped(context) }
+    val stop = @Composable { label: String ->
+        GooseButton(label, GooseButtonKind.Secondary, Modifier.testTag("strap.disconnect")) { viewModel.disconnect() }
+    }
+    if (link.connected) {
+        stop("Disconnect strap")
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S12)) {
+        if (wasStopped) GooseText("Disconnected by you. Goose does not look for it until you connect.", GooseType.Body)
+        GooseButton("Connect strap", GooseButtonKind.Secondary, Modifier.testTag("strap.connect"), press = connect)
+        // Goose still looks for it, or keeps itself awake for it.
+        if (!wasStopped && GooseLogic.canDisconnectStrap(link.connected, link.scanning, link.bonded, holdsOn)) stop("Stop looking for it")
+    }
+}
+
+// Settings and related
+
+/** Turning the first off works at once, also while the strap is away. */
+private fun strapSettings(
+    viewModel: AppViewModel,
+    isConnected: Boolean,
+    isSample: Boolean,
+    askSettings: () -> Unit,
+    askHistoryAck: () -> Unit,
+) = GooseSection("Strap settings") {
+    if (isSample) {
+        if (NoopPrefs.historyAckOffered) NotInSample(GooseFormatter.tellStrap())
+        NotInSample("Change strap settings")
+        NotInSample("Notice the strap when it is near")
+    } else {
+        if (NoopPrefs.historyAckOffered) TellStrapSettingRow(askTurnOn = askHistoryAck)
+        ChangeSettings(isConnected, askSettings)
+        NoticeStrap(viewModel)
+        if (SamsungBackgroundSettings.visible()) {
+            val context = LocalContext.current
+            GooseListRow(title = "Never sleeping apps", kind = GooseRowKind.Link(), detail = "This phone may stop Goose in the background") {
+                SamsungBackgroundSettings.open(context)
+            }
         }
     }
+}
+
+/** The one stored strap-memory choice, read again whenever it changes on any screen; fenced off in Sample mode. */
+@Composable
+internal fun rememberStrapMemoryChoice(): StrapMemoryChoice {
+    val context = LocalContext.current
+    if (inSample() || NoopPrefs.isSampleContext(context)) return StrapMemoryChoice.OFF
+    var choice by remember(context) { mutableStateOf(NoopPrefs.strapMemoryChoice(context)) }
+    DisposableEffect(context) {
+        val prefs = NoopPrefs.of(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            choice = NoopPrefs.strapMemoryChoice(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        choice = NoopPrefs.strapMemoryChoice(context)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return choice
+}
+
+/** Unanswered opt-in prompt card shown during strap setup/pairing and on Strap Hub (default No / Leave off). */
+@Composable
+internal fun StrapMemoryPromptCard(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val sample = inSample() || NoopPrefs.isSampleContext(context)
+    fun choose(on: Boolean) = GooseAction(GooseFormatter.tellStrapButton(on)) {
+        if (!sample) NoopPrefs.setHistoryAckEnabled(context, on)
+    }
+    GooseCard(
+        title = GooseFormatter.tellStrapQuestion(),
+        lines = listOf(GooseFormatter.tellStrapCost(on = true), GooseFormatter.tellStrapCost(on = false)),
+        buttons = listOf(
+            GooseSheetButton(choose(on = true), GooseButtonKind.Destructive),
+            GooseSheetButton(choose(on = false), GooseButtonKind.Main),
+        ),
+        modifier = modifier.testTag(STRAP_MEMORY_CARD_TAG),
+    )
+}
+
+/** Actionable Strap settings toggle row showing current state and allowing immediate opt-out or confirmed opt-in. */
+@Composable
+internal fun TellStrapSettingRow(askTurnOn: () -> Unit) {
+    val context = LocalContext.current
+    if (inSample() || NoopPrefs.isSampleContext(context)) {
+        NotInSample(GooseFormatter.tellStrap())
+        return
+    }
+    val isOn = rememberStrapMemoryChoice() == StrapMemoryChoice.ON && NoopPrefs.historyAckOffered
+    GooseListRow(
+        title = GooseFormatter.tellStrap(),
+        detail = GooseFormatter.tellStrapNow(on = isOn),
+        modifier = Modifier.testTag(STRAP_HISTORY_ACK_ROW_TAG),
+        kind = GooseRowKind.Toggle(isOn) { on ->
+            if (on) askTurnOn() else NoopPrefs.setHistoryAckEnabled(context, false)
+        },
+    )
+}
+
+@Composable
+private fun ChangeSettings(isConnected: Boolean, ask: () -> Unit) {
+    val context = LocalContext.current
+    val isOn = rememberStrapSettingWrites()
+    if (isConnected || isOn) {
+        GooseListRow(
+            title = "Change strap settings", detail = "Lets Goose write its name and options", modifier = Modifier.testTag("strap.settings"),
+            kind = GooseRowKind.Toggle(isOn) { on -> if (on) ask() else NoopPrefs.setStrapSettingWritesEnabled(context, false) },
+        )
+    } else {
+        GooseListRow(title = "Change strap settings", kind = GooseRowKind.NotYet("Needs the strap connected"))
+    }
+}
+
+/** The one stored choice, read again whenever it changes, on whichever page that happened. */
+@Composable
+private fun rememberStrapSettingWrites(): Boolean {
+    val context = LocalContext.current
+    var isOn by remember(context) { mutableStateOf(NoopPrefs.strapSettingWritesEnabled(context)) }
+    DisposableEffect(context) {
+        val prefs = NoopPrefs.of(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> isOn = NoopPrefs.strapSettingWritesEnabled(context) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return isOn
+}
+
+/** The phone itself can watch for the strap, and then wakes Goose. */
+@Composable
+private fun NoticeStrap(viewModel: AppViewModel) {
+    val context = LocalContext.current
+    val status by viewModel.companionStatus.collectAsStateWithLifecycle()
+    val says: StrapCompanionReadout = remember(status) { GooseLogic.strapCompanionReadout(status, hasStrap = viewModel.hasCompanionTarget()) }
+    val title = "Notice the strap when it is near"
+    if (says.tone == CompanionTone.DIM) {
+        GooseListRow(title = title, kind = GooseRowKind.NotYet(says.label))
+        return
+    }
+    GooseListRow(
+        title = title, detail = says.label, enabled = says.switchEnabled,
+        kind = GooseRowKind.Toggle(says.checked) { on ->
+            if (on) context.findComponentActivity()?.let(viewModel::requestCompanionEnable) else viewModel.disableCompanion()
+        },
+    )
+}
+
+private fun related(reads: StrapReads?, isSample: Boolean, actions: StrapPageActions) = GooseSection("Related") {
+    if (isSample) {
+        NotInSample("Paired devices")
+        NotInSample("Data sources")
+        NotInSample("Diagnostics")
+    } else {
+        GooseListRow(
+            title = "Paired devices", kind = GooseRowKind.Link(reads?.paired?.let { GooseFormatter.count(it) }), modifier = Modifier.testTag("strap.devices"),
+            open = actions.openDevices,
+        )
+        GooseListRow(title = "Data sources", kind = GooseRowKind.Link(), open = actions.openDataSources)
+        actions.openDiagnostics?.let { open -> GooseListRow(title = "Diagnostics", kind = GooseRowKind.Link(), open = open) }
+    }
+}
+
+// No strap
+
+@Composable
+private fun NoStrapPage(
+    header: GooseHeader,
+    card: (@Composable () -> Unit)?,
+    actions: StrapPageActions,
+    isBluetoothAllowed: Boolean,
+    switches: List<GooseSection> = emptyList(),
+) = GooseDetailPage(
+    header = header,
+    modifier = Modifier.testTag("screen.strapHubAndDevices"),
+    card = card ?: {
+        GooseCard(
+            title = "Pair your strap",
+            lines = listOf("Heart rate, sleep, strain and recovery come from your WHOOP strap. Doses work without one."),
+            buttons = listOf(
+                GooseSheetButton(GooseAction("Import data", run = actions.openDataSources), GooseButtonKind.Secondary),
+                GooseSheetButton(GooseAction("Pair strap", run = actions.openDevices), GooseButtonKind.Main),
+            ),
+            modifier = Modifier.testTag("strap.pair"),
+        )
+    },
+    figure = {},
+    stateLine = { GooseText("Put the strap in pairing mode and keep it close. Goose looks for it only after you tap", GooseType.Detail) },
+    parts = listOf(
+        GooseSection("With a strap") {
+            GooseListRow(title = "Battery and sync", kind = GooseRowKind.NotYet(NEEDS_STRAP))
+            GooseListRow(title = "ECG and motion recordings", kind = GooseRowKind.NotYet(NEEDS_STRAP))
+            GooseListRow(title = "Wrist alerts", kind = GooseRowKind.NotYet(NEEDS_STRAP))
+        },
+        GooseSection("Without a strap") {
+            GooseListRow(title = "Data sources", kind = GooseRowKind.Link(), open = actions.openDataSources)
+            // Nothing asks for it here: the phone does, when a strap is looked for.
+            GooseListRow(title = "Bluetooth access", kind = GooseRowKind.Fact(if (isBluetoothAllowed) "Allowed" else "Not allowed yet"))
+        },
+    ),
+    switches = switches,
+)
+
+private const val NEEDS_STRAP = "Needs a strap"
+
+// The questions
+
+internal fun forgetQuestion(name: String?, forget: () -> Unit, close: () -> Unit) = GooseSheetQuestion(
+    title = GooseFormatter.forgetStrapQuestion(name ?: "the strap"),
+    sentences = listOf(
+        "Goose stops connecting to it. All its days stay on this phone. This cannot be undone, but the strap can be paired again.",
+        FORGET_STRAP_ALARM_WARNING,
+    ),
+    buttons = listOf(
+        GooseSheetButton(
+            GooseAction("Forget strap") {
+                close()
+                forget()
+            },
+            GooseButtonKind.Destructive,
+        ),
+        GooseSheetButton(GooseAction("Keep strap", run = close), GooseButtonKind.Main),
+    ),
+)
+
+internal fun historyAckQuestion(answer: (Boolean) -> Unit, close: () -> Unit) = GooseSheetQuestion(
+    title = GooseFormatter.tellStrapQuestion(),
+    sentences = listOf(
+        GooseFormatter.tellStrapCost(on = true),
+        GooseFormatter.tellStrapCost(on = false),
+    ),
+    buttons = listOf(
+        GooseSheetButton(
+            GooseAction(GooseFormatter.tellStrapButton(on = true)) {
+                close()
+                answer(true)
+            },
+            GooseButtonKind.Destructive,
+        ),
+        GooseSheetButton(
+            GooseAction(GooseFormatter.tellStrapButton(on = false)) {
+                close()
+                answer(false)
+            },
+            GooseButtonKind.Main,
+        ),
+    ),
+)
+
+private fun settingsQuestion(turnOn: () -> Unit, close: () -> Unit) = GooseSheetQuestion(
+    title = "Change strap settings?",
+    sentences = listOf(
+        "Goose can then write the strap's name and options. They are stored on the strap, and stay there also when this is off again.",
+    ),
+    buttons = listOf(
+        GooseSheetButton(
+            GooseAction("Turn on") {
+                close()
+                turnOn()
+            },
+            GooseButtonKind.Destructive,
+        ),
+        GooseSheetButton(GooseAction("Keep off", run = close), GooseButtonKind.Main),
+    ),
+)
+
+private fun clockQuestionAgain(
+    clock: WhoopBleClient.ClockQuestion, now: Long, zone: ZoneId, today: LocalDate, answer: (Boolean) -> Unit, close: () -> Unit,
+) = GooseSheetQuestion(
+    title = clock.words.title, sentences = clockLines(clock, now, zone, today),
+    buttons = listOf(
+        GooseSheetButton(
+            GooseAction(clock.words.setLabel) {
+                close()
+                answer(true)
+            },
+            GooseButtonKind.Secondary,
+        ),
+        GooseSheetButton(GooseAction(clock.words.keepLabel, run = close), GooseButtonKind.Main),
+    ),
+)
+
+// Small parts
+
+@Composable
+private fun NotInSample(title: String) = GooseListRow(title = title, kind = GooseRowKind.NotYet(NOT_IN_SAMPLE))
+
+/** A button that would reach the real strap. */
+@Composable
+private fun Off(label: String) = Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8)) {
+    GooseButton(label, GooseButtonKind.Secondary, enabled = false) {}
+    GooseText(NOT_IN_SAMPLE, GooseType.Detail)
 }

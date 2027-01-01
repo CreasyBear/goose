@@ -32,3 +32,20 @@ internal fun ByteArray.toHexLower(): String {
     }
     return String(out)
 }
+
+/** No frame of a strap is longer than this but for the high-rate ones, which are in no log. */
+private const val MOST_BYTES_IN_A_LOG = 512
+
+/** The bytes that [hex] says. Null when it is empty, has an odd length or another sign in it, or is longer than any frame in a log. */
+internal fun hexToBytes(hex: String): ByteArray? {
+    val s = hex.trim()
+    if (s.isEmpty() || s.length % 2 != 0 || s.length / 2 > MOST_BYTES_IN_A_LOG) return null
+    val out = ByteArray(s.length / 2)
+    for (i in out.indices) {
+        val high = Character.digit(s[2 * i], 16)
+        val low = Character.digit(s[2 * i + 1], 16)
+        if (high < 0 || low < 0) return null
+        out[i] = ((high shl 4) or low).toByte()
+    }
+    return out
+}

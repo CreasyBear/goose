@@ -25,7 +25,7 @@ public enum HealthspanEngine {
     /// zone time). Least-squares fit to the four reference profiles: 0.647 since AI-27 (0.644 before), all four
     /// within ±0.36 y at 0.64. Varying the values this fit had to assume for the US profiles (sleep 6.1–6.6 h,
     /// consistency 60–70, zone 4–5 0–5 min) moves it between about 0.60 and 0.73.
-    public static let overlapFactor = 0.64
+    static let overlapFactor = 0.64
     /// ln(HR) per year of age in the effective-age conversion (≈ 10 % per year).
     static let lnHazardPerYear = 0.1
     /// ASSUMPTION: the reference gives "younger" and "older" adult targets for steps and zone time and says they
@@ -44,15 +44,15 @@ public enum HealthspanEngine {
     public struct Inputs: Equatable, Sendable {
         public var age: Double
         public var sex: Sex
-        public var sleepHours: Double?           // mean hours of sleep per night
-        public var sleepConsistencyPct: Double?  // 0–100, timing regularity (state match over 4 days)
-        public var dailySteps: Double?           // mean steps per day
-        public var zone13MinPerWeek: Double?     // minutes in logged activities at 40–80 % HR reserve
-        public var zone45MinPerWeek: Double?     // minutes in logged activities at 80–100 % HR reserve
-        public var strengthMinPerWeek: Double?   // minutes of strength-type activities
+        package var sleepHours: Double?           // mean hours of sleep per night
+        package var sleepConsistencyPct: Double?  // 0–100, timing regularity (state match over 4 days)
+        package var dailySteps: Double?           // mean steps per day
+        package var zone13MinPerWeek: Double?     // minutes in logged activities at 40–80 % HR reserve
+        package var zone45MinPerWeek: Double?     // minutes in logged activities at 80–100 % HR reserve
+        package var strengthMinPerWeek: Double?   // minutes of strength-type activities
         public var vo2max: Double?               // ml/kg/min
         public var restingHR: Double?            // bpm, the whole-sleep mean heart rate
-        public var leanMassPct: Double?          // % of body mass; nil = no effect
+        package var leanMassPct: Double?          // % of body mass; nil = no effect
         public init(age: Double, sex: Sex, sleepHours: Double? = nil, sleepConsistencyPct: Double? = nil,
                     dailySteps: Double? = nil, zone13MinPerWeek: Double? = nil, zone45MinPerWeek: Double? = nil,
                     strengthMinPerWeek: Double? = nil, vo2max: Double? = nil, restingHR: Double? = nil,
@@ -81,19 +81,19 @@ public enum HealthspanEngine {
 
     /// One component's share: its value (nil = missing), the target it is judged against, and the years it
     /// adds (positive) or removes (negative) after the overlap factor.
-    public struct Contribution: Equatable, Sendable {
-        public let component: Component
-        public let value: Double?
-        public let target: Double
-        public let years: Double
+    package struct Contribution: Equatable, Sendable {
+        package let component: Component
+        package let value: Double?
+        package let target: Double
+        package let years: Double
     }
 
     public struct Result: Equatable, Sendable {
         public let healthspanAge: Double
-        public let chronologicalAge: Double
+        package let chronologicalAge: Double
         /// healthspanAge − chronologicalAge: positive = older than your age, negative = younger.
         public let deltaYears: Double
-        public let contributions: [Contribution]
+        package let contributions: [Contribution]
         public let componentsUsed: Int
         /// Every component except the optional lean mass was present. The method computes nothing without
         /// them, and a missing component reads as "on target", which would flatter the age.
@@ -109,12 +109,12 @@ public enum HealthspanEngine {
     static let vo2maxFemale: [Double] = [40, 40, 38, 36, 34, 32, 30, 29, 27, 26, 25, 23, 22, 21, 20, 19, 18]
     static let vo2maxMale: [Double] = [46, 46, 44, 42, 40, 37, 36, 34, 32, 30, 29, 27, 26, 25, 23, 22, 21]
 
-    public static func vo2maxTarget(age: Double, sex: Sex) -> Double {
+    static func vo2maxTarget(age: Double, sex: Sex) -> Double {
         linear(age, xs: vo2maxTable, ys: sex == .male ? vo2maxMale : vo2maxFemale)
     }
 
     /// The health-optimised referent value of each component (published recommendations).
-    public static func target(_ c: Component, age: Double, sex: Sex) -> Double {
+    static func target(_ c: Component, age: Double, sex: Sex) -> Double {
         let older = clamp((age - targetTaperAges.start) / (targetTaperAges.end - targetTaperAges.start), 0, 1)
         func taper(_ younger: Double, _ olderValue: Double) -> Double { younger + older * (olderValue - younger) }
         switch c {
@@ -204,7 +204,7 @@ public enum HealthspanEngine {
     // MARK: - Age and pace
 
     /// The healthspan age for one window of inputs; nil without an age or without any component.
-    public static func compute(_ inputs: Inputs) -> Result? {
+    package static func compute(_ inputs: Inputs) -> Result? {
         guard inputs.age > 0 else { return nil }
         var contributions: [Contribution] = []
         var used = 0
@@ -226,7 +226,7 @@ public enum HealthspanEngine {
     /// Pace of Aging: the healthspan age half a year from now if the last 30 days' averages held for the
     /// whole window, compared with today's. 1.0 = ageing with the calendar, below 0 = getting younger.
     /// Both are judged at today's age so the pace reflects behaviour, not targets moving with a birthday.
-    public static func paceOfAging(window: Inputs, last30Days: Inputs) -> Double? {
+    package static func paceOfAging(window: Inputs, last30Days: Inputs) -> Double? {
         guard let now = compute(window) else { return nil }
         var recent = last30Days
         recent.age = window.age; recent.sex = window.sex
@@ -237,29 +237,29 @@ public enum HealthspanEngine {
 
     // MARK: - Zone time
 
-    /// Lower edges of zone 1 and zone 4 as fractions of heart-rate reserve (zones 1–5 start at
-    /// 40/60/70/80/90 %). Time below zone 1 does not count.
-    static let zone1LowerPctHRR = 40.0
-    static let zone4LowerPctHRR = 80.0
+    /// The zones of the published method: zone 1 starts at 40 % of the heart-rate reserve, not at the app's 50 %.
+    /// Time below zone 1 does not count.
+    static let zoneScheme = StrainScorer.ZoneScheme.hrr40
 
     /// Minutes at 40–80 % and at ≥ 80 % of heart-rate reserve in one activity's HR samples. Each reading is
     /// credited with the time to the next, capped exactly as strain caps it, so both describe the same time.
     /// Pass the same resting HR the healthspan age uses (the in-sleep mean). nil when the reserve is invalid.
-    public static func zoneMinutes(hr: [HRSample], restingHR: Double,
+    package static func zoneMinutes(hr: [HRSample], restingHR: Double,
                                    maxHR: Double) -> (zone13: Double, zone45: Double)? {
         let reserve = maxHR - restingHR
         guard reserve > 0 else { return nil }
         let durations = StrainScorer.sampleDurationsMinutes(hr)
         var zone13 = 0.0, zone45 = 0.0
         for (sample, minutes) in zip(hr, durations) {
-            let pct = StrainScorer.pctHRR(Double(sample.bpm), restingHR: restingHR, hrReserve: reserve)
-            if pct >= zone4LowerPctHRR { zone45 += minutes } else if pct >= zone1LowerPctHRR { zone13 += minutes }
+            let zone = HRZones.number(forBPM: Double(sample.bpm), restingHR: restingHR, reserve: reserve,
+                                      scheme: zoneScheme)
+            if zone >= 4 { zone45 += minutes } else if zone >= 1 { zone13 += minutes }
         }
         return (zone13, zone45)
     }
 
     /// Weekly rate from a window's total minutes.
-    public static func perWeek(totalMinutes: Double, days: Double) -> Double? {
+    static func perWeek(totalMinutes: Double, days: Double) -> Double? {
         days > 0 ? totalMinutes / days * 7 : nil
     }
 

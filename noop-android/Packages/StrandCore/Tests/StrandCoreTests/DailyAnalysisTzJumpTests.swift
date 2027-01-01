@@ -28,14 +28,13 @@ final class DailyAnalysisTzJumpTests: XCTestCase {
                                                from: from, to: to)
         }
         func refreshWhoopEnergyModel(days: Int, profile: UserProfile) async -> Bool { true }
-        func noteEnergyInputsRederived(dayStartTs: Int) async {}
+        func noteEnergyInputsRederived(midnight: Int) async {}
         func fillRecordedWorkoutHeartRate(from: Int, to: Int) async throws -> Int { 0 }
         func fillAppleWorkoutHeartRate(from: Int, to: Int) async throws -> Int { 0 }
-        func ensureEnergyHistoryCurrent(profile: UserProfile, waitIfRunning: Bool) async {}
         func dismissedSleepWindows() -> [(start: Int, end: Int)] { [] }
         func rawWorkoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow] { [] }
         func dismissedDetectedWorkoutWindows() -> [Range<Int>] { [] }
-        func correctLegacyWorkoutEnergy(profile base: UserProfile) async throws -> Int? { nil }
+        func workOutStoredEnergyAgain(target: Int, until deadline: TimeInterval) async throws -> Bool { true }
         func bodyMetrics(days: Int) async -> BodyMetrics {
             await BodyMetricsReader.read(reader: reader, activeDeviceId: reader.activeDeviceId, days: days)
         }
@@ -73,11 +72,10 @@ final class DailyAnalysisTzJumpTests: XCTestCase {
         var bools: [String: Bool] = [:]
         var strings: [String: String] = [:]
         func analysisSettings() -> AnalysisSettings {
-            AnalysisSettings(spo2CandidateDisplay: false, sleepStagerV2: false,
+            AnalysisSettings(spo2CandidateDisplay: false, sleepStagerMethod: .v2,
                              motionAwareWake: false, deepHrvWindow: false,
-                             dayCycleMode: .persisted(nil), rhythmAge: false, healthspan: false,
-                             hrvBaselineEpoch: 0, recoveryBaselineEpoch: 0, traces: [],
-                             sleepStagerMethod: .v1)
+                             rhythmAge: false, healthspan: false,
+                             hrvBaselineEpoch: 0, recoveryBaselineEpoch: 0, traces: [])
         }
         func diagnostic(_ line: String, domain: TestDomain?) { lines.append(line) }
         func storedBool(_ key: String) -> Bool { bools[key] ?? false }
@@ -103,7 +101,7 @@ final class DailyAnalysisTzJumpTests: XCTestCase {
 
         // Day "2026-11-20" captured at UTC+8 (28800) must retain its original UTC+8 midnight & offset
         // even after the device moves -8 h westward to UTC (0). Unstored day retains local DST rules.
-        let nowUtc = 1_795_143_600   // 2026-11-21 03:00:00 UTC
+        let nowUtc = 1_795_230_000   // 2026-11-21 03:00:00 UTC
         let nowMidUtc = DailyAnalysis.midnightLocal(nowUtc, offsetSec: 0)
         let stored = DailyAnalysis.resolveScanDay(
             daysBefore: 1,
@@ -142,7 +140,7 @@ final class DailyAnalysisTzJumpTests: XCTestCase {
         HostTimeZone.configure(tzId: nil, tzOffsetSec: oldTz, transitions: nil)
         let store = try await WhoopStore.inMemory()
         let owner = "tz-jump-strap", computed = owner + "-noop"
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: owner, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
                                       capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
         try registry.setActive(owner)

@@ -38,7 +38,7 @@ extension RecoveryScorer {
     ///
     /// - Parameters mirror `recovery(...)` exactly, taking BaselineState so the trace can read each
     ///   driver's nValid / status; the `usable` cold-start gate is enforced through `recovery(...)`.
-    public static func recoveryTrace(hrv: Double,
+    package static func recoveryTrace(hrv: Double,
                                      rhr: Double,
                                      resp: Double?,
                                      hrvBaseline: BaselineState,

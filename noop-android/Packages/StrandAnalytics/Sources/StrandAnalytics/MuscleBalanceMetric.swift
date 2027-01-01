@@ -1,38 +1,38 @@
 import Foundation
 
-public enum MuscleBalanceState: String, Equatable, Sendable {
+enum MuscleBalanceState: String, Equatable, Sendable {
     case belowUsual
     case withinUsualVariation
     case aboveUsual
     case baselineGrowing
 }
 
-public struct MuscleBalanceReading: Equatable, Sendable, Identifiable {
-    public let muscleId: String
-    public let effectiveSets: Double
-    public let distributionShare: Double
-    public let usualShare: Double?
-    public let usualMAD: Double?
-    public let state: MuscleBalanceState
-    public let evidence: [MuscleMetricEvidence]
+struct MuscleBalanceReading: Equatable, Sendable, Identifiable {
+    let muscleId: String
+    let effectiveSets: Double
+    let distributionShare: Double
+    let usualShare: Double?
+    let usualMAD: Double?
+    let state: MuscleBalanceState
+    let evidence: [MuscleMetricEvidence]
 
-    public var id: String { muscleId }
+    var id: String { muscleId }
 }
 
-public struct MuscleBalanceResult: Equatable, Sendable {
-    public let readings: [MuscleBalanceReading]
-    public let coverage: MuscleMetricCoverage
-    public let hasPersonalBaseline: Bool
-    public let currentWindowDays: Int
+struct MuscleBalanceResult: Equatable, Sendable {
+    let readings: [MuscleBalanceReading]
+    let coverage: MuscleMetricCoverage
+    let hasPersonalBaseline: Bool
+    let currentWindowDays: Int
 }
 
 /// Distribution of effective working sets. It compares each muscle only with the wearer's own prior
 /// distribution and deliberately defines no universal ideal physique or push/pull ratio.
-public enum MuscleBalanceMetric {
-    public static let currentWindowDays = 28
-    public static let baselineWeeks = 8
+enum MuscleBalanceMetric {
+    static let currentWindowDays = 28
+    static let baselineWeeks = 8
 
-    public static func calculate(sets: [MuscleMetricSet], now: Int,
+    static func calculate(sets: [MuscleMetricSet], now: Int,
                                  historyAvailableFrom: Int? = nil) -> MuscleBalanceResult {
         let currentFrom = now - currentWindowDays * 86_400
         let work = sets.filter { !$0.isWarmup && $0.startTs >= currentFrom && $0.startTs <= now }

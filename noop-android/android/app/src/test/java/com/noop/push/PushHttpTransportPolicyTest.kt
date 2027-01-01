@@ -30,41 +30,6 @@ class PushHttpTransportPolicyTest {
         assertFalse(rejected.reason.contains("receiver.example", ignoreCase = true))
     }
 
-    @Test fun explicitConnectionTestIsGatedByNetworkPolicyBeforeAnyTransportIsCreated() {
-        assertFalse(canStartPushConnectionTest(networkAvailable = false, endpointValid = true, tokenAvailable = true))
-        assertFalse(canStartPushConnectionTest(networkAvailable = true, endpointValid = false, tokenAvailable = true))
-        assertFalse(canStartPushConnectionTest(networkAvailable = true, endpointValid = true, tokenAvailable = false))
-        assertTrue(canStartPushConnectionTest(networkAvailable = true, endpointValid = true, tokenAvailable = true))
-    }
-
-    @Test fun explicitConnectionTestOnlyReadsCapabilitiesAndNeverPostsHealthData() = runBlocking {
-        var capabilityCalls = 0
-        var postCalls = 0
-        val expected = PushCapabilitiesResult.Available(
-            PushCapabilities(setOf(PushAppendTable.HR_SAMPLE), emptySet()),
-        )
-        val endpoint = (PushEndpointPolicy.validate("https://receiver.example/push") as PushEndpointPolicy.Result.Valid).endpoint
-        val tester = PushConnectionTester { capturedEndpoint, capturedToken ->
-            assertEquals(endpoint, capturedEndpoint)
-            assertEquals("secret", capturedToken)
-            object : PushTransport {
-                override suspend fun capabilities(): PushCapabilitiesResult {
-                    capabilityCalls++
-                    return expected
-                }
-
-                override suspend fun post(batch: PushBatch): PushTransportResponse {
-                    postCalls++
-                    error("connection test must not POST")
-                }
-            }
-        }
-
-        assertEquals(expected, tester.test(endpoint, "secret"))
-        assertEquals(1, capabilityCalls)
-        assertEquals(0, postCalls)
-    }
-
     @Test fun authenticatedCapabilitiesStrictlyNarrowTheFixedV1Registry() = runBlocking {
         var method = ""
         var authorization: String? = null

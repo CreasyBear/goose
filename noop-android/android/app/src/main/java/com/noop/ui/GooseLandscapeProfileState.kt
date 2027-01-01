@@ -1,13 +1,16 @@
 package com.noop.ui
 
+import com.noop.ui.presenter.GooseTab
+
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
+import com.noop.ui.presenter.GooseRoute
 import com.noop.ui.sleep.SleepNightSection
-import com.noop.ui.today.UnifiedDayLens
+import com.noop.ui.daytimeline.UnifiedDayLens
 
 /**
  * Active full-screen capture, logger, or modal surfaces that must NEVER have landscape rotation
@@ -59,15 +62,6 @@ internal data class GooseLandscapeDecision(
         hasBackStack || selectedTab != GooseTab.Today
 }
 
-/** Captures portrait shell state to verify zero-loss snap-back across orientation transitions. */
-internal data class GoosePortraitSnapState(
-    val selectedTab: GooseTab,
-    val activeRoute: GooseRoute?,
-    val selectedEpochDay: Long,
-    val scrollIndex: Int = 0,
-    val scrollOffsetPx: Int = 0,
-)
-
 /**
  * Pure-JVM state machine deciding when Goose enters zero-chrome, edge-to-edge landscape
  * Daily Profile mode (`RC-H13.5`).
@@ -92,7 +86,8 @@ internal object GooseLandscapeStateMachine {
                     origin = GooseLandscapeTriggerOrigin.ROOT_TAB,
                     targetEpochDay = selectedEpochDay,
                 )
-                GooseTab.Doses, GooseTab.Food, GooseTab.Trends, GooseTab.More -> SurfaceEligibility(
+                // Journal, with both its segments, stays a portrait page: only Today has a full-screen day profile.
+                GooseTab.Journal, GooseTab.Trends, GooseTab.More -> SurfaceEligibility(
                     eligible = false,
                     origin = GooseLandscapeTriggerOrigin.NONE,
                     targetEpochDay = selectedEpochDay,
@@ -100,28 +95,28 @@ internal object GooseLandscapeStateMachine {
             }
         }
         return when (activeRoute) {
-            is GooseRoute.Drilldown -> when (val target = activeRoute.target) {
-                is GooseDrilldownRoute.DayTimeline -> SurfaceEligibility(
-                    eligible = true,
-                    origin = GooseLandscapeTriggerOrigin.DAY_TIMELINE_ROUTE,
-                    targetEpochDay = target.epochDay,
-                )
-                is GooseDrilldownRoute.SleepNight -> SurfaceEligibility(
-                    eligible = target.section == SleepNightSection.NIGHT,
-                    origin = GooseLandscapeTriggerOrigin.INTRADAY_ROUTE,
-                    targetEpochDay = target.epochDay,
-                )
-                is GooseDrilldownRoute.RecoveryDetail,
-                is GooseDrilldownRoute.Workout,
-                is GooseDrilldownRoute.MetricHistory,
-                is GooseDrilldownRoute.JournalEvidence,
-                is GooseDrilldownRoute.BloodworkVault,
-                -> SurfaceEligibility(
-                    eligible = false,
-                    origin = GooseLandscapeTriggerOrigin.NONE,
-                    targetEpochDay = selectedEpochDay,
-                )
-            }
+            is GooseRoute.DayTimeline -> SurfaceEligibility(
+                eligible = true,
+                origin = GooseLandscapeTriggerOrigin.DAY_TIMELINE_ROUTE,
+                targetEpochDay = activeRoute.epochDay,
+            )
+            is GooseRoute.SleepNight -> SurfaceEligibility(
+                eligible = activeRoute.section == SleepNightSection.NIGHT,
+                origin = GooseLandscapeTriggerOrigin.INTRADAY_ROUTE,
+                targetEpochDay = activeRoute.epochDay,
+            )
+            is GooseRoute.RecoveryDetail,
+            is GooseRoute.Workout,
+            is GooseRoute.MetricHistory,
+            is GooseRoute.JournalEvidence,
+            is GooseRoute.BloodworkVault,
+            is GooseRoute.Timeline36h,
+            is GooseRoute.RrOscilloscope,
+            -> SurfaceEligibility(
+                eligible = false,
+                origin = GooseLandscapeTriggerOrigin.NONE,
+                targetEpochDay = selectedEpochDay,
+            )
             is GooseRoute.StrainDetail -> SurfaceEligibility(
                 eligible = !activeRoute.substances,
                 origin = if (activeRoute.substances) GooseLandscapeTriggerOrigin.NONE else GooseLandscapeTriggerOrigin.INTRADAY_ROUTE,
@@ -150,15 +145,12 @@ internal object GooseLandscapeStateMachine {
             is GooseRoute.DoseDetail,
             is GooseRoute.PreviousDoses,
             is GooseRoute.PreviousSessions,
-            GooseRoute.Coach,
-            GooseRoute.CoachSettings,
             is GooseRoute.FoodEnergy,
-            is GooseRoute.SailingBiomarkers,
             GooseRoute.Devices,
             GooseRoute.DataSources,
             GooseRoute.Diagnostics,
-            GooseRoute.Goals,
             GooseRoute.Healthspan,
+            GooseRoute.DeltasDetail,
             GooseRoute.WristAlerts,
             GooseRoute.Profile,
             GooseRoute.About,

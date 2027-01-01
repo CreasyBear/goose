@@ -17,7 +17,8 @@ import WhoopProtocol
 //   skin-temp deviation from 0   → lower recovery   (W_SKIN_TEMP = 0.05)
 //
 // The Charge/Effort/Rest redesign folds skin temperature in (illness/overreach
-// signal): HRV dropped 0.60 → 0.55 to make room for W_SKIN_TEMP = 0.05. The
+// signal): HRV dropped 0.60 → 0.55 to make room for W_SKIN_TEMP = 0.05, then to 0.50 (Phase B) as
+// sleep rose to 0.20. The
 // skin-temp term is a SYMMETRIC penalty on the ±°C deviation (−|dev|/scale), so any
 // drift away from the personal baseline — hot or cold — lowers Charge. It is added
 // ONLY when a skin-temp deviation is supplied; when nil the term drops and the
@@ -50,38 +51,38 @@ public enum RecoveryScorer {
 
     // MARK: - Constants (Phase B constrained weights + soft cap + discordance guard)
 
-    public static let wHRV: Double = 0.50
-    public static let wRHR: Double = 0.20
-    public static let wResp: Double = 0.05
-    public static let wSleep: Double = 0.20
-    public static let wSkinTemp: Double = 0.05
+    package static let wHRV: Double = 0.50
+    package static let wRHR: Double = 0.20
+    package static let wResp: Double = 0.05
+    package static let wSleep: Double = 0.20
+    package static let wSkinTemp: Double = 0.05
 
     /// Soft z-score saturation scale: `z_sat = c * tanh(z / c)` with `c = 2.5`.
-    public static let zSaturationC: Double = 2.5
+    static let zSaturationC: Double = 2.5
     /// Autonomic discordance guard: when `rhrZ <= -2.0` (RHR >= +2σ elevated) and `hrvZ > 0`,
     /// cap final Recovery score at `<= 66.0` (Yellow ceiling).
-    public static let discordanceRhrZThreshold: Double = -2.0
-    public static let discordanceYellowCeiling: Double = 66.0
+    static let discordanceRhrZThreshold: Double = -2.0
+    static let discordanceYellowCeiling: Double = 66.0
 
     /// Versioned logistic calibration curves (`recovery-v1` shipped default; `recovery-v2` gated candidate).
     public struct Calibration: Equatable, Sendable {
         public let id: String
-        public let k: Double
-        public let z0: Double
+        package let k: Double
+        package let z0: Double
         public init(id: String, k: Double, z0: Double) {
             self.id = id; self.k = k; self.z0 = z0
         }
-        public static let v1 = Calibration(id: "recovery-v1", k: 1.60, z0: -0.20)
-        public static let v2 = Calibration(id: "recovery-v2", k: 1.45, z0: -0.60)
+        package static let v1 = Calibration(id: "recovery-v1", k: 1.60, z0: -0.20)
+        package static let v2 = Calibration(id: "recovery-v2", k: 1.45, z0: -0.60)
     }
 
-    public static func saturateZ(_ z: Double, c: Double = zSaturationC) -> Double {
+    static func saturateZ(_ z: Double, c: Double = zSaturationC) -> Double {
         guard c > 0 else { return z }
         return c * tanh(z / c)
     }
 
     /// Zero-lookahead fever gate: triggers skip-and-hold on baseline EWMA updates while still scoring Recovery.
-    public static func isFever(skinTempDevC: Double?, rhrZ: Double?, hrvZ: Double?,
+    package static func isFever(skinTempDevC: Double?, rhrZ: Double?, hrvZ: Double?,
                                userLoggedFever: Bool = false) -> Bool {
         if userLoggedFever { return true }
         if let dev = skinTempDevC {
@@ -94,12 +95,12 @@ public enum RecoveryScorer {
     /// True when `hrvBaseline` is in `ln(RMSSD)` space rather than linear ms.
     /// Linear HRV baselines have `floorSpread = 5.0` ms, whereas `ln(RMSSD)` baselines have
     /// `mean ∈ [1.5, 5.6]` (~4.5–270 ms) and `spread < 1.5` (`floorSpread = 0.08`).
-    public static func isLogDomainHRVBaseline(_ baseline: DriverBaseline) -> Bool {
+    package static func isLogDomainHRVBaseline(_ baseline: DriverBaseline) -> Bool {
         baseline.mean >= 1.5 && baseline.mean <= 5.6 && baseline.spread < 1.5
     }
 
     /// Compute the HRV z-score, automatically mapping raw ms into `ln(RMSSD)` when `baseline` is in log space.
-    public static func hrvZScore(_ hrvMs: Double, baseline: DriverBaseline, isLogDomain: Bool? = nil) -> Double {
+    package static func hrvZScore(_ hrvMs: Double, baseline: DriverBaseline, isLogDomain: Bool? = nil) -> Double {
         let useLog = isLogDomain ?? isLogDomainHRVBaseline(baseline)
         if useLog {
             let lnHrv = log(max(hrvMs, 1e-6))
@@ -110,40 +111,44 @@ public enum RecoveryScorer {
 
     /// Skin-temp penalty scale (°C): a 1 °C deviation from baseline costs ≈1 z-unit of
     /// penalty before weighting. Symmetric — sign of the deviation does not matter.
-    public static let skinTempScaleC: Double = 1.0
+    static let skinTempScaleC: Double = 1.0
 
     /// Recovery-Index weight (overnight resting-HR DECLINE slope — Oura's "Recovery Index"
     /// contributor). Small and additive like wSkinTemp: folds in only when a slope is supplied.
-    public static let wRecoveryIndex: Double = 0.05
+    static let wRecoveryIndex: Double = 0.05
 
     /// Recovery-Index slope scale (bpm/hour): a slope this many bpm/hour steeper than flat (0)
     /// costs/earns ≈1 z-unit before weighting. Resting HR falling through the night is the
     /// physiologically expected, good pattern; flat or rising (illness, alcohol, a late
     /// stimulant, restlessness) is not. The SIGN carries the meaning (negative = declining =
     /// good), unlike skin-temp's symmetric |deviation| penalty.
-    public static let recoveryIndexScaleBpmPerHr: Double = 2.0
+    static let recoveryIndexScaleBpmPerHr: Double = 2.0
 
     /// Activity-Balance / previous-day-Effort weight (collapses Oura's "Previous Day Activity"
     /// and "Activity Balance" readiness contributors into one term). Small and additive like
     /// wSkinTemp: folds in only when BOTH a previous-day Effort value and its personal EWMA
     /// baseline (`Baselines.strainCfg`) are supplied.
-    public static let wActivityBalance: Double = 0.05
+    static let wActivityBalance: Double = 0.05
 
     /// Logistic spread: ±2 z-units ≈ full Red–Green band (15%–95%).
-    public static let logisticK: Double = 1.6
+    static let logisticK: Double = 1.6
     /// Logistic offset so Z=0 → 58%.
-    public static let logisticZ0: Double = -0.20
+    static let logisticZ0: Double = -0.20
     /// WHOOP-published population-average recovery (%). Cold-start fallback.
-    public static let populationMean: Double = 58.0
+    static let populationMean: Double = 58.0
 
     /// Recovery band thresholds (WHOOP color scheme).
-    public static let bandRedMax: Double = 34.0
-    public static let bandYellowMax: Double = 67.0
+    package static let bandRedMax: Double = 34.0
+    static let bandYellowMax: Double = 67.0
+    /// The lowest scores a page prints as 34 and as 67. A score is judged by the whole number it is shown as, so the
+    /// colour never belongs to another number.
+    public static let bandYellowFrom: Double = bandRedMax - 0.5
+    public static let bandGreenFrom: Double = bandYellowMax - 0.5
 
     /// Sleep-performance center ("good night" at ~85% efficiency).
-    public static let sleepPerfCenter: Double = 0.85
+    package static let sleepPerfCenter: Double = 0.85
     /// Sleep-performance scale (±2 z spans the normal range).
-    public static let sleepPerfScale: Double = 0.12
+    static let sleepPerfScale: Double = 0.12
 
     // MARK: - Parasympathetic-saturation guard (Charge): DETECTED AND LOGGED, NOT APPLIED
     //
@@ -188,19 +193,19 @@ public enum RecoveryScorer {
     /// guard engages. 0.5 sigma keeps it OFF marginal / noise nights: a night must be clearly low on
     /// HRV AND clearly low on resting HR (each at least half a personal standard deviation into its
     /// saturation direction) before any easing applies.
-    public static let satEnterZ: Double = 0.5
+    static let satEnterZ: Double = 0.5
 
     /// Personal-sigma units at which the saturation signal reaches FULL strength. Between satEnterZ
     /// and this the easing ramps linearly from 0 to satMaxDampFraction; at/above it the easing is
     /// capped. 1.5 sigma means "both HRV and resting HR a clear 1.5 SD below baseline" is treated as
     /// unambiguous saturation.
-    public static let satFullZ: Double = 1.5
+    static let satFullZ: Double = 1.5
 
     /// Maximum fraction of the low-HRV penalty the easing would ever credit back. 0.5 = at most HALF
     /// the penalty would be eased, so a genuinely low-HRV night would NEVER be scored as if HRV sat at
     /// baseline: at least half of the low-HRV penalty would always survive. The core conservatism knob
     /// for when the easing is enabled; today it only bounds the reported would-be delta.
-    public static let satMaxDampFraction: Double = 0.5
+    static let satMaxDampFraction: Double = 0.5
 
     /// Outcome of the parasympathetic-saturation check for one night.
     ///
@@ -269,11 +274,19 @@ public enum RecoveryScorer {
 
     // MARK: - Recovery band
 
-    /// WHOOP-style color band for a recovery score [0, 100].
+    public enum RecoveryBand: String, Sendable { case red, yellow, green }
+
+    /// Typed optional recovery band for a finite score; nil or nonfinite yields nil so missing scores never colour green.
+    public static func band(_ score: Double?) -> RecoveryBand? {
+        guard let score, score.isFinite else { return nil }
+        if score < bandYellowFrom { return .red }
+        if score < bandGreenFrom { return .yellow }
+        return .green
+    }
+
+    /// WHOOP-style color band wire adapter for legacy nonoptional callers.
     public static func band(_ score: Double) -> String {
-        if score < bandRedMax { return "red" }
-        if score < bandYellowMax { return "yellow" }
-        return "green"
+        band(Optional(score))?.rawValue ?? ""
     }
 
     // MARK: - Cold-start calibration progress
@@ -294,7 +307,7 @@ public enum RecoveryScorer {
     /// there is some other gap). `baselineEpoch` nil reads the persisted HRV epoch from UserDefaults,
     /// exactly like the engine's fold. Mirrors Android TodayScreen.recoveryCalibrationNights
     /// (RecoveryCalibrationTest is the oracle).
-    public static func calibrationNights(nightlyHrv: [Double?],
+    static func calibrationNights(nightlyHrv: [Double?],
                                          dayKeys: [String],
                                          hasRecovery: Bool,
                                          seed: Int = Baselines.minNightsSeed,
@@ -312,19 +325,19 @@ public enum RecoveryScorer {
     // MARK: - Recovery score
 
     /// A baseline driver: mean + spread (internal abs-dev units, as in BaselineState).
-    public struct DriverBaseline: Equatable, Sendable {
-        public let mean: Double
-        public let spread: Double
-        public init(mean: Double, spread: Double) {
+    package struct DriverBaseline: Equatable, Sendable {
+        package let mean: Double
+        package let spread: Double
+        package init(mean: Double, spread: Double) {
             self.mean = mean; self.spread = spread
         }
-        public init(_ state: BaselineState) {
+        package init(_ state: BaselineState) {
             self.mean = state.baseline; self.spread = state.spread
         }
     }
 
     /// Robust z-score using EWMA spread: (value − mean) / (1.253 × spread).
-    public static func zScore(_ value: Double, mean: Double, spread: Double) -> Double {
+    package static func zScore(_ value: Double, mean: Double, spread: Double) -> Double {
         let sigma = max(1.253 * spread, 1e-9)
         return (value - mean) / sigma
     }
@@ -363,7 +376,7 @@ public enum RecoveryScorer {
     ///     weight wActivityBalance. nil (the default, like effortBaseline) drops the term and
     ///     the weights renormalize, so the no-effort score is IDENTICAL to before either
     ///     parameter existed.
-    public static func recovery(hrv: Double,
+    package static func recovery(hrv: Double,
                                 rhr: Double,
                                 resp: Double?,
                                 hrvBaseline: DriverBaseline?,
@@ -427,7 +440,7 @@ public enum RecoveryScorer {
 
     /// Convenience overload taking BaselineState directly. HRV must be usable for a score;
     /// unusable optional personal baselines are omitted before weight renormalization.
-    public static func recovery(hrv: Double,
+    package static func recovery(hrv: Double,
                                 rhr: Double,
                                 resp: Double?,
                                 hrvBaseline: BaselineState,

@@ -26,7 +26,7 @@ class SleepEditDurabilityTest {
 
     /** Re-encode a single-stage span to the on-device `[{start,end,stage}]` stagesJSON shape. */
     private fun stages(start: Long, end: Long, stage: String): String =
-        AnalyticsEngine.encodeStages(listOf(StageSegment(start = start, end = end, stage = stage)))!!
+        DayTimeCodec.encodeStages(listOf(StageSegment(start = start, end = end, stage = stage)))!!
 
     private fun computedSleep(
         start: Long,

@@ -29,7 +29,7 @@ import ZIPFoundation
 // LICENSE: the file shapes are DOCUMENTED format facts (Oura account export, Fitbit Takeout, Garmin
 // GDPR wellness). No GPL/AGPL code is copied — this is NOOP's own clean implementation.
 
-public struct WearableExportImporter {
+struct WearableExportImporter {
 
     /// Aggregate ceiling on the bytes held in RAM across ALL retained wellness files from one import. This
     /// is the real backstop here: a folder/zip can carry up to `maxFiles` (200k) entries, and the per-entry
@@ -38,11 +38,11 @@ public struct WearableExportImporter {
     /// Injectable so tests can exercise the budget with tiny inputs.
     let maxTotalBytes: Int
 
-    public init(maxTotalBytes: Int = 1 << 30) { self.maxTotalBytes = maxTotalBytes }
+    init(maxTotalBytes: Int = 1 << 30) { self.maxTotalBytes = maxTotalBytes }
 
     /// Hard ceilings (DoS guards, parity with ActivityFileImporter / WhoopExportImporter).
     /// A whole multi-year wellness export is tens of MB of JSON; 256 MB per entry is generous.
-    public static let maxBytes = 256 << 20
+    static let maxBytes = 256 << 20
     /// Per-entry uncompressed ceiling for the ZIP walk (zip-bomb guard).
     static let maxEntryBytes = 256 << 20
     /// Max files we read out of a folder/zip — a real export is a few hundred per-day JSONs.
@@ -54,8 +54,9 @@ public struct WearableExportImporter {
 
     /// Parse a wearable export at `url` (a single `.json`, a folder, or a `.zip`). Auto-detects the
     /// brand by content. Throws `ImportError` on an unreadable / unrecognised input.
-    public func `import`(from url: URL) throws -> WearableImportResult {
-        let files = try collectFiles(from: url)
+    func `import`(from url: URL) throws -> WearableImportResult {
+        let count = ImportCount()
+        let files = try collectFiles(from: url, count)
         guard !files.isEmpty else { throw ImportError.emptyExport("No readable JSON/CSV in \(url.lastPathComponent)") }
 
         guard let brand = Self.detectBrand(files) else {
@@ -64,9 +65,9 @@ public struct WearableExportImporter {
 
         let parsed: (days: [WearableDailyRow], sleeps: [WearableSleepSession])
         switch brand {
-        case .oura:   parsed = OuraExportParser.parse(files)
-        case .fitbit: parsed = FitbitExportParser.parse(files)
-        case .garmin: parsed = GarminExportParser.parse(files)
+        case .oura:   parsed = OuraExportParser.parse(files, count)
+        case .fitbit: parsed = FitbitExportParser.parse(files, count)
+        case .garmin: parsed = GarminExportParser.parse(files, count)
         }
 
         let days = Array(parsed.days.sorted { $0.day < $1.day }.prefix(Self.maxRows))
@@ -82,10 +83,12 @@ public struct WearableExportImporter {
                     + "import. Export your Oura data as JSON (Account → Export Data), or pick the daily/readiness "
                     + "CSV, and import that instead.")
             }
-            throw ImportError.emptyExport("\(brand.displayName) export held no sleep or daily wellness data")
+            let leftOut = Self.summarize(brand: brand, days: days, sleeps: sleeps, count).leftOut
+            throw ImportError.emptyExport("\(brand.displayName) export held no sleep or daily wellness data"
+                                          + (leftOut.map { ". \($0)" } ?? ""))
         }
         return WearableImportResult(brand: brand, days: days, sleeps: sleeps,
-                                    summary: Self.summarize(brand: brand, days: days, sleeps: sleeps))
+                                    summary: Self.summarize(brand: brand, days: days, sleeps: sleeps, count))
     }
 
     /// True when every collected file is a raw heart-rate CSV (no daily-summary CSV/JSON among them): the
@@ -99,17 +102,18 @@ public struct WearableExportImporter {
 
     /// Pure entry point for tests: parse already-loaded files (lowercased filename → bytes) of a known
     /// brand. No filesystem / zip involved.
-    public static func parse(brand: WearableBrand, files: [String: Data]) -> WearableImportResult {
+    static func parse(brand: WearableBrand, files: [String: Data]) -> WearableImportResult {
+        let count = ImportCount()
         let parsed: (days: [WearableDailyRow], sleeps: [WearableSleepSession])
         switch brand {
-        case .oura:   parsed = OuraExportParser.parse(files)
-        case .fitbit: parsed = FitbitExportParser.parse(files)
-        case .garmin: parsed = GarminExportParser.parse(files)
+        case .oura:   parsed = OuraExportParser.parse(files, count)
+        case .fitbit: parsed = FitbitExportParser.parse(files, count)
+        case .garmin: parsed = GarminExportParser.parse(files, count)
         }
         let days = parsed.days.sorted { $0.day < $1.day }
         let sleeps = parsed.sleeps.sorted { $0.start < $1.start }
         return WearableImportResult(brand: brand, days: days, sleeps: sleeps,
-                                    summary: summarize(brand: brand, days: days, sleeps: sleeps))
+                                    summary: summarize(brand: brand, days: days, sleeps: sleeps, count))
     }
 
     // MARK: - Brand detection (by content, not trust)
@@ -176,20 +180,20 @@ public struct WearableExportImporter {
 
     /// Return `[lowercasedRelativePath: rawData]` for every JSON/CSV in the input. A single `.json` is
     /// returned as one entry; a folder is walked; a `.zip` is extracted with the wave-1 zip-bomb guard.
-    func collectFiles(from url: URL) throws -> [String: Data] {
+    func collectFiles(from url: URL, _ count: ImportCount = ImportCount()) throws -> [String: Data] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
             throw ImportError.fileNotFound(url.path)
         }
 
-        if isDir.boolValue { return try loadFromFolder(url) }
+        if isDir.boolValue { return try loadFromFolder(url, count) }
 
         let ext = url.pathExtension.lowercased()
-        if ext == "zip" { return try loadFromZip(url) }
+        if ext == "zip" { return try loadFromZip(url, count) }
         // A bare data file (Oura's single JSON, or a single Garmin/Fitbit JSON). Try zip first in case
         // it's a zip without the extension, else read it whole.
-        if let z = try? loadFromZip(url), !z.isEmpty { return z }
+        if let z = try? loadFromZip(url, count), !z.isEmpty { return z }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         guard size <= Self.maxBytes, let data = try? Data(contentsOf: url) else {
             throw ImportError.notAZipOrFolder(url.path)
@@ -200,7 +204,7 @@ public struct WearableExportImporter {
         return [url.lastPathComponent.lowercased(): data]
     }
 
-    private func loadFromFolder(_ folder: URL) throws -> [String: Data] {
+    private func loadFromFolder(_ folder: URL, _ count: ImportCount) throws -> [String: Data] {
         let fm = FileManager.default
         var result: [String: Data] = [:]
         var total = 0
@@ -214,21 +218,22 @@ public struct WearableExportImporter {
             let name = u.lastPathComponent.lowercased()
             guard name.hasSuffix(".json") || name.hasSuffix(".csv") else { continue }
             let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if size > Self.maxEntryBytes { continue }
-            guard let data = try? Data(contentsOf: u) else { continue }
+            guard size <= Self.maxEntryBytes, let data = try? Data(contentsOf: u) else { count.files += 1; continue }
             guard Self.isWellnessFile(name, data: data) else { continue }
+            guard !data.isEmpty else { count.files += 1; continue }
             // Key on the path RELATIVE to the folder so brand detection can see "di_connect/..." etc.
             let rel = u.path.hasPrefix(base) ? String(u.path.dropFirst(base.count)).lowercased() : name
             let key = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
             guard result[key] == nil else { continue }
-            if total + data.count > maxTotalBytes { break }   // aggregate RAM ceiling across retained files
+            // Aggregate RAM ceiling across retained files.
+            if total + data.count > maxTotalBytes { count.files += 1; continue }
             result[key] = data
             total += data.count
         }
         return result
     }
 
-    private func loadFromZip(_ zipURL: URL) throws -> [String: Data] {
+    private func loadFromZip(_ zipURL: URL, _ count: ImportCount) throws -> [String: Data] {
         let archive: Archive
         do { archive = try Archive(url: zipURL, accessMode: .read) }
         catch { throw ImportError.notAZipOrFolder(zipURL.path) }
@@ -242,19 +247,14 @@ public struct WearableExportImporter {
             let base = (entry.path as NSString).lastPathComponent.lowercased()
             guard base.hasSuffix(".json") || base.hasSuffix(".csv") else { continue }   // skip FIT/GPX/etc.
             let declared = Int(exactly: entry.uncompressedSize) ?? Int.max
-            if declared > Self.maxEntryBytes { continue }
-            var buffer = Data()
-            var written = 0
-            do {
-                _ = try archive.extract(entry) { chunk in
-                    written += chunk.count
-                    if written > Self.maxEntryBytes { throw CancellationError() }
-                    buffer.append(chunk)
-                }
-            } catch { continue }   // corrupt / truncated / oversized → skip, never import partial
-            guard !buffer.isEmpty, Self.isWellnessFile(base, data: buffer) else { continue }
+            if declared > Self.maxEntryBytes { count.files += 1; continue }
+            // Corrupt, cut off or oversized: never imported in part.
+            guard let buffer = try? archive.whole(entry, limit: Self.maxEntryBytes) else { count.files += 1; continue }
+            guard Self.isWellnessFile(base, data: buffer) else { continue }
+            guard !buffer.isEmpty else { count.files += 1; continue }
             if result[path] == nil {
-                if total + buffer.count > maxTotalBytes { break }   // aggregate RAM ceiling across retained files
+                // Aggregate RAM ceiling across retained files.
+                if total + buffer.count > maxTotalBytes { count.files += 1; continue }
                 result[path] = buffer
                 total += buffer.count
             }
@@ -283,20 +283,24 @@ public struct WearableExportImporter {
 
     // MARK: - Summary
 
-    static func summarize(brand: WearableBrand, days: [WearableDailyRow], sleeps: [WearableSleepSession]) -> ImportSummary {
+    static func summarize(brand: WearableBrand, days: [WearableDailyRow], sleeps: [WearableSleepSession],
+                          _ count: ImportCount) -> ImportSummary {
         var dates: [Date] = []
         for d in days { if let dt = dayDate(d.day) { dates.append(dt) } }
         dates += sleeps.map(\.start)
-        return ImportSummary(
+        var summary = ImportSummary(
             sourceKind: brand.dataSourceKind,
             recordCount: days.count + sleeps.count,
             earliest: dates.min(),
             latest: dates.max(),
             countsByCategory: ["days": days.count, "sleepSessions": sleeps.count])
+        summary.leftOutFiles = count.files
+        summary.leftOutRecords = count.records
+        return summary
     }
 
     /// A one-line human status string for the import UI. Honest: only what was imported.
-    public static func summaryText(_ r: WearableImportResult) -> String {
+    static func summaryText(_ r: WearableImportResult) -> String {
         var parts = ["Imported \(r.brand.displayName)"]
         if !r.days.isEmpty { parts.append("\(r.days.count) days") }
         if !r.sleeps.isEmpty { parts.append("\(r.sleeps.count) sleeps") }
@@ -333,6 +337,29 @@ enum WearableJSON {
     }
     static func array(_ data: Data) -> [Any]? {
         (try? JSONSerialization.jsonObject(with: BOM.stripUTF8(data))) as? [Any]
+    }
+
+    /// Counts a file that is no JSON: cut off or damaged. One that is JSON of another shape is another kind of file.
+    static func checkReadable(_ data: Data, _ count: ImportCount) {
+        if object(data) == nil, array(data) == nil { count.files += 1 }
+    }
+
+    /// The records of a file that is a list of them.
+    static func records(_ data: Data, _ count: ImportCount) -> [[String: Any]] {
+        guard let all = array(data) else { checkReadable(data, count); return [] }
+        if let records = records(in: all, count) { return records }
+        count.records += all.count
+        return []
+    }
+
+    /// The records of `value` when it is a list of them, and nil when it is something else. Anything in the list that is no record is counted,
+    /// and takes no other with it.
+    static func records(in value: Any?, _ count: ImportCount) -> [[String: Any]]? {
+        guard let all = value as? [Any] else { return nil }
+        let records = all.compactMap { $0 as? [String: Any] }
+        guard !records.isEmpty || all.isEmpty else { return nil }
+        count.records += all.count - records.count
+        return records
     }
 
     static func dbl(_ v: [String: Any], _ k: String) -> Double? {

@@ -94,6 +94,31 @@ final class HistoricalTimestampGateTests: XCTestCase {
         XCTAssertEqual(st.droppedImplausible, 3)
     }
 
+    /// STRAP-054: the caller keeps the bytes of these, so the reader says which frame and why.
+    func testEveryFrameThatBecameNoRowIsNamedWithItsReason() {
+        func frame(_ type: String, ok: Bool = true, _ parsed: [String: ParsedValue] = [:]) -> ParsedFrame {
+            ParsedFrame(ok: ok, typeName: type, seq: 0, cmdName: nil, crcOK: ok, lenBytes: 0, rawHex: "",
+                        fields: [], parsed: parsed)
+        }
+        let st = extractHistoricalStreams([
+            histFrame(unix: wallNow),
+            histFrame(unix: FAR_FUTURE),
+            frame("HISTORICAL_DATA", ["heart_rate": .int(60)]),
+            eventFrame(kind: "DOUBLE_TAP(14)", unix: FAR_FUTURE),
+            frame("EVENT", ok: false),
+            frame("HISTORICAL_IMU_DATA_STREAM"),
+            frame("CONSOLE_LOGS"), frame("CONSOLE_LOGS", ok: false), frame("COMMAND_RESPONSE"),
+            frame("HISTORICAL_DATA", ["hist_version": .int(16), "unix": .int(wallNow)]),    // ECG that did not decode
+        ], deviceClockRef: wallNow, wallClockRef: wallNow)
+        XCTAssertEqual(st.leftOutFrames, [
+            LeftOutFrame(index: 1, reason: .impossibleDate), LeftOutFrame(index: 2, reason: .noTime),
+            LeftOutFrame(index: 3, reason: .impossibleDate), LeftOutFrame(index: 4, reason: .failedCheck),
+            LeftOutFrame(index: 5, reason: .unknownType),
+            LeftOutFrame(index: 7, reason: .failedCheck),       // the type byte failed the check with the rest
+            LeftOutFrame(index: 9, reason: .unknownType),
+        ])
+    }
+
     func testStaleClockOvershootFallsBackToRawThenGetsGated() {
         // The #471 field case: a grossly-stale strap (offset > 1 day) whose RTC reset to ~epoch carries a
         // tiny near-epoch rawTs. The legacy correction would overshoot wall time, so its guard keeps the
@@ -162,6 +187,35 @@ final class HistoricalTimestampGateTests: XCTestCase {
             sessionOldestUnix: 12_345, sessionNewestUnix: newest)   // oldest < MIN_PLAUSIBLE_UNIX → malformed
         XCTAssertEqual(st.hr.count, 1, "a malformed (below-floor) oldest marker must not reject real data")
         XCTAssertEqual(st.droppedImplausible, 0)
+    }
+
+    /// The strap's range is in the strap's own time. A strap whose clock is a hundred days behind says a range that is
+    /// a hundred days behind, and its corrected records lie outside it.
+    func testARangeIsComparedWithTheTimeTheRecordSays() {
+        let now = Int(Date().timeIntervalSince1970), behind = 100 * 86_400
+        let newest = now - behind, oldest = newest - 14 * 86_400
+        let st = extractHistoricalStreams(
+            [histFrame(unix: newest - 86_400), histFrame(unix: oldest - 60 * 86_400)],
+            deviceClockRef: newest, wallClockRef: now, sessionOldestUnix: oldest, sessionNewestUnix: newest)
+        XCTAssertEqual(st.hr.map(\.ts), [now - 86_400], "moved to its day, and the one from before the range left out")
+        XCTAssertEqual(st.droppedImplausible, 1)
+    }
+
+    /// A WHOOP 4.0 says its range once, at connect. What it records after that is not in it.
+    func testARangeIsGoodForWhatTheStrapRecordedAfterIt() {
+        let now = Int(Date().timeIntervalSince1970), day = 86_400
+        func kept(_ unix: Int, newest: Int, readAt: Int?) -> Bool {
+            !extractHistoricalStreams([histFrame(unix: unix)], deviceClockRef: now, wallClockRef: now,
+                                      sessionOldestUnix: newest - 14 * day, sessionNewestUnix: newest,
+                                      rangeReadUnix: readAt).hr.isEmpty
+        }
+        // A link that has been up for thirty days.
+        XCTAssertTrue(kept(now - day, newest: now - 30 * day, readAt: now - 30 * day))
+        // A strap that lay unused for ninety days and is worn again since this morning.
+        XCTAssertTrue(kept(now - 600, newest: now - 90 * day, readAt: now - 3_600))
+        XCTAssertFalse(kept(now - 60 * day, newest: now - 90 * day, readAt: now - 3_600))
+        XCTAssertFalse(kept(now - 200 * day, newest: now - 30 * day, readAt: now - 30 * day))
+        XCTAssertFalse(kept(now - day, newest: now - 30 * day, readAt: nil), "nobody knows how old that range is")
     }
 
     // MARK: - #324 bad-clock diagnostics capture (epoch span + dropped RTC-state events)

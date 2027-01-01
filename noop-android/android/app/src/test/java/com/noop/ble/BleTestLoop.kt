@@ -80,7 +80,7 @@ internal class BleTestLoop private constructor(
 internal object BleTestAccess {
     private val domainProps = listOf(
         "strapLog", "projection", "target", "diagnostics", "probes", "sharing",
-        "capture", "deviceCommands", "commands", "historyAck", "livePersistence",
+        "capture", "deviceCommands", "commands", "livePersistence",
         "liveEffects", "history", "captureArchive", "link", "decoder",
     )
 
@@ -101,6 +101,10 @@ internal object BleTestAccess {
         "com.noop.ble.WhoopCaptureArchiveKt",
         "com.noop.ble.WhoopStrapLogKt",
         "com.noop.ble.WhoopLinkConnectionKt",
+        "com.noop.ble.BleScanCoordinatorKt",
+        "com.noop.ble.BleGattSessionKt",
+        "com.noop.ble.BleBondAndProbeCoordinatorKt",
+        "com.noop.ble.BleKeepAliveAndReconnectKt",
     )
 
     private fun ownersOf(client: WhoopBleClient): List<Any> {
@@ -115,18 +119,62 @@ internal object BleTestAccess {
         return out
     }
 
-    class FieldHandle(private val target: Any, private val field: java.lang.reflect.Field) {
+    class FieldHandle(
+        private val target: Any,
+        private val field: java.lang.reflect.Field?,
+        private val getter: java.lang.reflect.Method? = null,
+        private val setter: java.lang.reflect.Method? = null,
+    ) {
         fun get(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Any? {
-            val raw = field.get(target)
-            return if (field.name.endsWith("\$delegate") && raw is Lazy<*>) raw.value else raw
+            if (field != null) {
+                val raw = field.get(target)
+                return if (field.name.endsWith("\$delegate") && raw is Lazy<*>) raw.value else raw
+            }
+            return getter!!.invoke(target)
         }
-        fun set(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Any?) = field.set(target, value)
-        fun getBoolean(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Boolean = field.getBoolean(target)
-        fun setBoolean(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Boolean) = field.setBoolean(target, value)
-        fun getInt(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Int = field.getInt(target)
-        fun setInt(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Int) = field.setInt(target, value)
-        fun getLong(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Long = field.getLong(target)
-        fun setLong(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Long) = field.setLong(target, value)
+        fun set(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Any?) {
+            if (field != null) field.set(target, value) else setter!!.invoke(target, value)
+        }
+        fun getBoolean(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Boolean =
+            field?.getBoolean(target) ?: (get(ignored) as Boolean)
+        fun setBoolean(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Boolean) {
+            if (field != null) field.setBoolean(target, value) else set(ignored, value)
+        }
+        fun getInt(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Int =
+            field?.getInt(target) ?: (get(ignored) as Int)
+        fun setInt(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Int) {
+            if (field != null) field.setInt(target, value) else set(ignored, value)
+        }
+        fun getLong(@Suppress("UNUSED_PARAMETER") ignored: Any? = null): Long =
+            field?.getLong(target) ?: (get(ignored) as Long)
+        fun setLong(@Suppress("UNUSED_PARAMETER") ignored: Any?, value: Long) {
+            if (field != null) field.setLong(target, value) else set(ignored, value)
+        }
+    }
+
+    private fun findPropertyHandle(target: Any, name: String): FieldHandle? {
+        val cap = name.replaceFirstChar { it.uppercaseChar() }
+        val getPrefix = "get$cap"
+        val setPrefix = "set$cap"
+        val candidates = if (target is WhoopBleClient) ownersOf(target) else listOf(target)
+        for (owner in candidates) {
+            var c: Class<*>? = owner.javaClass
+            while (c != null) {
+                val getter = c.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 0 && (m.name == getPrefix || m.name.startsWith("$getPrefix\$"))
+                }
+                val setter = c.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 1 && (m.name == setPrefix || m.name.startsWith("$setPrefix\$"))
+                }
+                if (getter != null || setter != null) {
+                    getter?.isAccessible = true
+                    setter?.isAccessible = true
+                    return FieldHandle(owner, field = null, getter = getter, setter = setter)
+                }
+                c = c.superclass
+            }
+        }
+        return null
     }
 
     fun ownerAndField(target: Any, name: String): Pair<Any, java.lang.reflect.Field> {
@@ -155,23 +203,21 @@ internal object BleTestAccess {
     }
 
     fun fieldHandle(target: Any, name: String): FieldHandle {
-        val (owner, f) = ownerAndField(target, name)
-        return FieldHandle(owner, f)
+        return try {
+            val (owner, f) = ownerAndField(target, name)
+            FieldHandle(owner, f)
+        } catch (e: NoSuchFieldException) {
+            findPropertyHandle(target, name) ?: throw e
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
     fun <T> getField(target: Any, name: String): T {
-        val (owner, f) = ownerAndField(target, name)
-        val raw = f.get(owner)
-        if (f.name.endsWith("\$delegate") && raw is Lazy<*>) {
-            return raw.value as T
-        }
-        return raw as T
+        return fieldHandle(target, name).get() as T
     }
 
     fun setField(target: Any, name: String, value: Any?) {
-        val (owner, f) = ownerAndField(target, name)
-        f.set(owner, value)
+        fieldHandle(target, name).set(null, value)
     }
 
     fun invokeMethod(

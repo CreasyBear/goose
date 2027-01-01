@@ -1,17 +1,17 @@
 package com.noop.biohack
 
+import com.noop.core.CorePk
 import android.app.Application
+import com.noop.biohack.pk.DoseDay
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSchedule
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.DoseWikiCatalogParser
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.MultiCompoundYAxisMode
 import com.noop.biohack.pk.PkBodyContext
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCurveResult
-import com.noop.biohack.pk.PkForecast
 import com.noop.biohack.pk.PkProvenanceTier
 import com.noop.biohack.pk.Route
 import com.noop.biohack.pk.TitrationStep
@@ -19,6 +19,7 @@ import com.noop.core.CoreRead
 import com.noop.ui.biohack.formatActiveCarryoverSummary
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -110,6 +111,25 @@ class PkSnapshotLoaderTest {
         }
     }
 
+    /** TODAY-050: a past day's carry-over is its own, at its own end, and is not called now. */
+    @Test fun aPastDaysCarryoverIsReadAtThatDaysEnd() = runBlocking {
+        val day0 = LocalDate.of(2026, 11, 27)
+        val store = InMemoryBiohackStore()
+        fun dose(id: String, compoundId: String, name: String, halfLife: Double, hour: Int, amount: Double) = DoseEvent(
+            id = id, compoundId = compoundId, compoundName = name, doseMg = amount,
+            takenAtEpochSec = day0.atTime(hour, 0).toEpochSecond(ZoneOffset.UTC), halfLifeHours = halfLife,
+            doseAmount = amount, doseUnit = DoseUnit.MG,
+        )
+        store.logDose(dose("weekly", "tirzepatide_sc", "Tirzepatide (SC Weekly)", 120.0, 8, 5.0).copy(route = Route.SUBCUTANEOUS))
+        val dayAfter = PkSnapshotLoader(store, FakeTelemetrySource()).load24hSnapshot(day0.plusDays(1), ZoneOffset.UTC)
+        val atItsEnd = formatActiveCarryoverSummary(dayAfter, dayAfter.windowEndEpochSec)
+        assertEquals(atItsEnd, formatActiveCarryoverSummary(dayAfter, null))
+
+        store.logDose(dose("late", "caffeine", "Caffeine", 5.0, 23, 200.0))
+        val past = PkSnapshotLoader(store, FakeTelemetrySource()).load24hSnapshot(day0.plusDays(1), ZoneOffset.UTC)
+        assertFalse(formatActiveCarryoverSummary(past, null).orEmpty().contains("now"))
+    }
+
     @Test fun unmodelledDoseAppearsOnlyOnItsOwnDayAndOpensById() = runBlocking {
         val day = LocalDate.of(2026, 12, 3)
         val epoch = day.atTime(7, 40).toEpochSecond(ZoneOffset.UTC)
@@ -135,7 +155,7 @@ class PkSnapshotLoaderTest {
             val recent = 1_800_000_000L
             val old = recent - 940L * 86400
             val anchor = DoseEvent("a", "caffeine", "Caffeine", 100.0, recent, 5.0)
-            SqliteBiohackStore(context, db).use { store ->
+            FakeCoreBiohackSeam.openStore(context, db).use { store ->
                 store.logDose(anchor)
                 store.logDose(anchor.copy(id = "tied", doseMg = 450.0, doseAmount = 450.0))
                 store.logDose(anchor.copy(id = "old", takenAtEpochSec = old))
@@ -143,7 +163,7 @@ class PkSnapshotLoaderTest {
                 store.logDose(drink)
                 store.logDose(drink.copy(id = "prior-drink", takenAtEpochSec = old))
             }
-            SqliteBiohackStore(context, db).use { store ->
+            FakeCoreBiohackSeam.openStore(context, db).use { store ->
                 val loader = PkSnapshotLoader(store, FakeTelemetrySource())
                 assertEquals(listOf("tied", "a", "old"), loader.loadDoseHistory("a")!!.second.map { it.id })
                 assertEquals(listOf("drink", "prior-drink"), loader.loadDoseHistory("drink")!!.second.map { it.id })
@@ -157,81 +177,13 @@ class PkSnapshotLoaderTest {
         }
     }
 
-    @Test fun deniedFoodReadKeepsDerivedRowAndNote() = runBlocking {
-        val day = LocalDate.of(2026, 11, 29)
-        val store = InMemoryBiohackStore()
-        val at = day.atTime(16, 53).toEpochSecond(ZoneOffset.UTC)
-        val input = com.noop.biohack.pk.FoodLogEntryInput("F", at, "Black coffee, brewed", grams = 240.0)
-        PkFoodSyncEngine.reconcileDayInputs(day.toString(), listOf(input), store, ZoneOffset.UTC)
-        val original = store.listAllDoses().single()
-        val note = com.noop.biohack.pk.DoseSessionNote("N", original.id, at, text = "Focused")
-        store.insertDoseNote(note)
-        val generation = BiohackMutationSignal.generation.value
-        val reader = object : PkTelemetrySource by FakeTelemetrySource() {
-            override fun readFoodEntriesForDay(dayKey: String): List<com.noop.biohack.pk.FoodLogEntryInput>? = error("read denied")
-        }
-        PkSnapshotLoader(store, reader, kotlinx.coroutines.Dispatchers.Unconfined).load24hSnapshot(day, ZoneOffset.UTC)
-        assertEquals(listOf(original), store.listAllDoses())
-        assertEquals(listOf(note), store.getDoseNotes(original.id))
-        assertEquals(generation, BiohackMutationSignal.generation.value)
-    }
-
-    @Test fun staleFoodPassCannotOverwriteCorrection() {
-        val sunday = LocalDate.of(2026, 11, 29)
-        val monday = sunday.plusDays(1)
-        val at = sunday.atTime(16, 53).toEpochSecond(ZoneOffset.UTC)
-        val input = com.noop.biohack.pk.FoodLogEntryInput("F", at, "Black coffee, brewed", grams = 240.0)
-        val store = InMemoryBiohackStore()
-        val atWrite = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        val revision = java.util.concurrent.atomic.AtomicInteger()
-        val completedEdit = java.util.concurrent.atomic.AtomicBoolean()
-        val firstError = java.util.concurrent.atomic.AtomicReference<Throwable>()
-        val writer = object : BiohackStore by store {
-            override fun upsertFoodDerivedDose(event: DoseEvent): FoodDoseUpsertStatus {
-                atWrite.countDown()
-                check(release.await(6, java.util.concurrent.TimeUnit.SECONDS))
-                return store.upsertFoodDerivedDose(event)
-            }
-        }
-        val source = object : PkTelemetrySource by FakeTelemetrySource() {
-            override fun foodReconcileRevisionToken() = revision.get().toString()
-            override fun readFoodEntriesForDay(dayKey: String) =
-                listOf(input).takeIf { dayKey == sunday.toString() && revision.get() == 0 }
-        }
-        val old = kotlin.concurrent.thread {
-            try { runBlocking { PkSnapshotLoader(writer, source, kotlinx.coroutines.Dispatchers.Unconfined)
-                .load24hSnapshot(sunday, ZoneOffset.UTC) } } catch (t: Throwable) { firstError.set(t) }
-        }
-        assertTrue(atWrite.await(6, java.util.concurrent.TimeUnit.SECONDS))
-        val edit = kotlin.concurrent.thread {
-            synchronized(com.noop.core.CoreFood) {
-                revision.incrementAndGet()
-                PkFoodSyncEngine.reconcileDayInputs(monday.toString(), listOf(input.copy(loggedAtEpochSec = at + 86400)),
-                    store, ZoneOffset.UTC)
-                completedEdit.set(true)
-            }
-        }
-        try {
-            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(60)
-            while (edit.state != Thread.State.BLOCKED && !completedEdit.get() && System.nanoTime() < deadline) Thread.yield()
-        } finally {
-            release.countDown()
-            old.join(6000)
-            edit.join(6000)
-        }
-        assertNull(firstError.get())
-        assertTrue(completedEdit.get())
-        assertEquals(at + 86400, store.listAllDoses().single().takenAtEpochSec)
-    }
-
     @Test
     fun snapshotExposesDoseInputsAndPlannedBedtime() = runBlocking {
         val day = LocalDate.of(2026, 12, 1)
         val zone = ZoneOffset.UTC
         val takenAt = day.atTime(8, 0).toEpochSecond(zone)
         val store = InMemoryBiohackStore()
-        val caffeine = PkCompoundCatalog.CAFFEINE
+        val caffeine = ClinicalCatalog.CAFFEINE
         store.logDose(DoseEvent("caffeine-1", caffeine.id, caffeine.name, 150.0, takenAt, 5.5))
         store.logDose(DoseEvent("caffeine-2", caffeine.id, caffeine.name, 80.0, takenAt + 3600, 5.5))
         val loader = PkSnapshotLoader(store, FakeTelemetrySource(), kotlinx.coroutines.Dispatchers.Unconfined)
@@ -240,7 +192,7 @@ class PkSnapshotLoaderTest {
         assertEquals(listOf("caffeine-1", "caffeine-2"), inputs.map { it.id })
         assertEquals(listOf(takenAt, takenAt + 3600), inputs.map { it.takenAtEpochSec })
         assertEquals(listOf(150.0, 80.0), inputs.map { it.quantity.toCanonical() })
-        assertEquals(day.atTime(23, 0).toEpochSecond(zone), snapshot.plannedBedtimeEpochSec)
+        assertNull("nothing was logged or planned", snapshot.plannedBedtimeEpochSec)
         val override = day.atTime(22, 15).toEpochSecond(zone)
         store.saveMetabolicLog(MetabolicDayLog(day.toString(), bedtimeEpochSec = override))
         assertEquals(override, loader.load24hSnapshot(day, zone).plannedBedtimeEpochSec)
@@ -249,13 +201,13 @@ class PkSnapshotLoaderTest {
     @Test
     fun `PK-F12 6-week prior GLP-1 doses populate exact steady-state trough at windowStart`() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
-        val store = SqliteBiohackStore(ctx, "pk_loader_glp1_${UUID.randomUUID()}.sqlite")
+        val store = FakeCoreBiohackSeam.openStore(ctx, "pk_loader_glp1_${UUID.randomUUID()}.sqlite")
         val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pk-io-test-worker") }
         val ioDispatcher = executor.asCoroutineDispatcher()
         try {
             val windowStartDay = LocalDate.of(2026, 10, 1)
             val windowEndDay = windowStartDay.plusDays(29) // 30-day window
-            val windowStartSec = windowStartDay.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+            val windowStartSec = DoseDay.startSec(windowStartDay, ZoneOffset.UTC)
 
             // Seed 6 weekly 0.5 mg SC Semaglutide doses strictly BEFORE windowStart:
             // weeks -6, -5, -4, -3, -2, -1 (so t = windowStartSec is exact W6 trough: 0.462995 mg per V03!)
@@ -290,8 +242,8 @@ class PkSnapshotLoaderTest {
                     ),
                 )
             }
-            // Add weekly doses during the 30-day window on exact 7-day cadence (00:00 UTC on days 0, 7, 14, 21, 28)
-            // At t = windowStartSec (00:00 UTC), the new Day-0 dose has A_central(0) == 0, so Day-0 trough == exact W6 trough (0.462995 mg)!
+            // Add weekly doses during the 30-day window on exact 7-day cadence (04:00 UTC biological day start on days 0, 7, 14, 21, 28)
+            // At t = windowStartSec (04:00 UTC), the new Day-0 dose has A_central(0) == 0, so Day-0 trough == exact W6 trough (0.470463 mg)!
             for (w in 0..4) {
                 val ts = windowStartSec + w * 7L * 86_400L
                 store.logDose(
@@ -326,8 +278,6 @@ class PkSnapshotLoaderTest {
                 compoundId = "semaglutide_sc",
                 endDay = windowEndDay,
                 windowDays = 30,
-                includeForecast = true,
-                forecastHorizonDays = 14,
                 zone = ZoneOffset.UTC,
             )
 
@@ -337,18 +287,15 @@ class PkSnapshotLoaderTest {
             assertEquals(30, snap.overlay.days.size)
             assertEquals(11, snap.confirmedDoses.size) // 6 prior lookback + 5 in-window
 
-            // Day 0 trough at 00:00 UTC MUST match exact 6-dose analytical steady-state trough:
+            // Day 0 trough at 04:00 UTC biological day start MUST match exact 6-dose analytical steady-state trough:
             // A_ss_trough (0.477931 mg per V03) * (1 - 2^-6) = 0.470463 mg, NOT zeroed left edge!
             val day0 = snap.overlay.days.first()
             assertEquals("2026-10-01", day0.dayIso)
             assertEquals(0.470463, day0.pkTroughCanonical, 1e-4)
             assertTrue("Left-edge trough must not be zeroed", day0.pkTroughCanonical > 0.46)
 
-            // Verify optional 14-day dashed forecast tail is populated and clearly tagged
-            assertNotNull(snap.forecastTail)
-            assertEquals(PkForecast.PROJECTED_ADHERENT_LABEL, snap.forecastTail!!.label)
-            assertTrue(snap.forecastTail!!.points.all { it.isProjected })
-            assertTrue(snap.forecastTail!!.plannedDoseEpochsSec.isNotEmpty())
+            // PROGRAMS-009: what the schedule plans next is the core's to say. This loader draws no tail of its own.
+            assertNull(snap.forecastTail)
         } finally {
             ioDispatcher.close()
             executor.shutdownNow()
@@ -431,14 +378,14 @@ class PkSnapshotLoaderTest {
                     telemetry = FakeTelemetrySource(
                         body = PkBodyContext(weightKg = 75.0, sex = "male"),
                         mealsByDay = mapOf(day.toString() to listOf(mealAt0800)),
-                        nocturnal = PkNocturnalSleepRaw(sleepStart, sleepEnd, hrPoints),
+                        nocturnal = PkNocturnalSleepRaw(sleepStart, sleepEnd, hrPoints, lowestAtEpochSec = sleepStart + 3 * 3_600L),
                         threadLog = observedThreads,
                     ),
                     ioDispatcher = ioDispatcher,
                 )
 
                 val catalog = loader.loadCatalogWithOverrides()
-                val resolvedCaff = catalog.first { it.id == PkCompoundCatalog.CAFFEINE.id }
+                val resolvedCaff = catalog.first { it.id == ClinicalCatalog.CAFFEINE.id }
                 assertEquals(6.5, resolvedCaff.halfLifeHours!!, 1e-6)
                 assertEquals(PkProvenanceTier.USER_OVERRIDE, resolvedCaff.provenance.sourceTier)
 
@@ -612,44 +559,6 @@ class PkSnapshotLoaderTest {
         }
 
     @Test
-    fun `M3 defensive guard loadBiometricOverlay skips forecast tail when persisted schedule UnitFamily mismatches compound`() =
-        runBlocking {
-            val baseStore = InMemoryBiohackStore()
-            val badSchedule = DoseSchedule(
-                id = "legacy_bad_sched",
-                compoundId = "semaglutide_sc",
-                startEpochSec = LocalDate.of(2026, 9, 1).atStartOfDay(ZoneOffset.UTC).toEpochSecond(),
-                active = true,
-                steps = listOf(TitrationStep(0, DoseQuantity(500.0, DoseUnit.IU), 168.0, 28, "Corrupt IU step")),
-                route = Route.SUBCUTANEOUS,
-            )
-            val storeWithLegacyBadSchedule = object : BiohackStore by baseStore {
-                override fun listSchedules(): List<DoseSchedule> = listOf(badSchedule)
-                override fun activeSchedules(): List<DoseSchedule> = listOf(badSchedule)
-            }
-            val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "pk-io-test-worker") }
-            val ioDispatcher = executor.asCoroutineDispatcher()
-            try {
-                val loader = PkSnapshotLoader(
-                    store = storeWithLegacyBadSchedule,
-                    telemetry = FakeTelemetrySource(),
-                    ioDispatcher = ioDispatcher,
-                )
-                val snap = loader.loadBiometricOverlay(
-                    compoundId = "semaglutide_sc",
-                    endDay = LocalDate.of(2026, 10, 25),
-                    windowDays = 30,
-                    includeForecast = true,
-                )
-                assertNotNull(snap)
-                assertNull("Mismatched UnitFamily schedule must not crash and must suppress forecastTail", snap!!.forecastTail)
-            } finally {
-                ioDispatcher.close()
-                executor.shutdownNow()
-            }
-        }
-
-    @Test
     fun `L2 matchesCompound and loadBiometricOverlay resolve dose_wiki aliases and normalized slugs`() =
         runBlocking {
             val fixtureTsv = """
@@ -657,10 +566,7 @@ class PkSnapshotLoaderTest {
                 2c-b	2C-B	Nexus	Psychedelic	ORAL	mg	15	15	45	30	60	120	240	60	120	240	480	60	240
                 modafinil	Modafinil	Provigil|Modalert	Stimulant|Eugeroic	ORAL	mg	100	60	120	0	0	120	240	240	480	600	900	60	720
             """.trimIndent()
-            val merged = DoseWikiCatalogParser.mergeWithClinicalCatalog(
-                PkCompoundCatalog.ALL,
-                DoseWikiCatalogParser.parseTsv(fixtureTsv),
-            )
+            val merged = CorePk.loadCatalog(fixtureTsv)
             val modafinil = merged.first { it.id == "modafinil" }
             val twoCb = merged.first { it.id == "2c-b" }
 
@@ -695,7 +601,6 @@ class PkSnapshotLoaderTest {
                     compoundId = "modafinil",
                     endDay = endDay,
                     windowDays = 7,
-                    includeForecast = false,
                     zone = ZoneOffset.UTC,
                 )
                 assertNotNull(overlaySnap)
@@ -706,4 +611,9 @@ class PkSnapshotLoaderTest {
                 executor.shutdownNow()
             }
         }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
+    }
 }

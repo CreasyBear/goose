@@ -39,7 +39,7 @@ public enum ScoreConfidence: String, Equatable, Sendable, Codable {
     /// - calibrating: no read (insufficient history — the readiness level is `.insufficient`).
     /// - solid:       a read exists AND the full baseline window is present.
     /// - building:    a read exists but the baseline is shorter than the full window (e.g. 7–29 of 30).
-    public static func readiness(hasRead: Bool, baselineNights: Int, fullWindow: Int) -> ScoreConfidence {
+    static func readiness(hasRead: Bool, baselineNights: Int, fullWindow: Int) -> ScoreConfidence {
         guard hasRead else { return .calibrating }
         return baselineNights >= fullWindow ? .solid : .building
     }
@@ -48,7 +48,7 @@ public enum ScoreConfidence: String, Equatable, Sendable, Codable {
     /// - calibrating: no score (no usable HR window) → absent.
     /// - solid:       a score exists AND the HR window is dense (≥ solidReadings samples).
     /// - building:    a score exists but the HR window is thin (PPG-backed / short day).
-    public static let solidEffortReadings: Int = 3600  // ~1 h at 1 Hz of HR coverage
+    static let solidEffortReadings: Int = 3600  // ~1 h at 1 Hz of HR coverage
     public static func effort(strain: Double?, hrSampleCount: Int) -> ScoreConfidence {
         guard strain != nil else { return .calibrating }
         return hrSampleCount >= solidEffortReadings ? .solid : .building
@@ -72,12 +72,12 @@ public enum ScoreConfidence: String, Equatable, Sendable, Codable {
     /// likely a staging miss (the EEG-free classifier's weakest link is light/deep/REM separation) than a
     /// real night with no deep or REM — so we flag the LOW CONFIDENCE rather than fake stages or tank Rest.
     /// ~10% is well below the healthy band yet above true edge cases. (#H9)
-    public static let restorativeLowConfidenceShare: Double = 0.10
+    static let restorativeLowConfidenceShare: Double = 0.10
 
     /// Efficiency above which the restorative-share floor applies. A low-efficiency (fragmented) night
     /// legitimately carries less deep/REM, so the floor would false-positive there; we only flag the
     /// suspicious case — high efficiency (lots of measured sleep) but implausibly little restorative.
-    public static let highEfficiencyThreshold: Double = 0.85
+    static let highEfficiencyThreshold: Double = 0.85
 
     /// Rest confidence WITH the H9 stage-quality check, the sparse-motion guard AND the hypnogram-coverage
     /// guard. Starts from `rest(hasSession:hasStagedSleep:)`, then DOWNGRADES a `.solid` tier to `.building`

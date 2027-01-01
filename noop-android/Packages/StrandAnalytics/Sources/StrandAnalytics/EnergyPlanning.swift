@@ -43,7 +43,7 @@ public enum ActivityLevel: String, Codable, Equatable, Sendable, CaseIterable {
 }
 
 /// How much of a burn average actually rests on measurement.
-public enum MeasuredBurnQuality: String, Equatable, Sendable {
+package enum MeasuredBurnQuality: String, Equatable, Sendable {
     /// Most days carry a measured source. The figure may be called measured.
     case measured
     /// A real mix. The figure is reported with its composition and not labelled measured.
@@ -55,7 +55,7 @@ public enum MeasuredBurnQuality: String, Equatable, Sendable {
 /// One day of burn as `EnergyEngine` produced it.
 public struct BurnDay: Equatable, Sendable {
     public let day: String
-    public let totalKcal: Double
+    package let totalKcal: Double
     public let source: EnergySource
     /// Fraction of the day backed by data, as `EnergyEngine` reports it.
     ///
@@ -76,50 +76,59 @@ public struct BurnDay: Equatable, Sendable {
 
     /// Whether this day's burn rests on a measurement rather than on a model. `mixed` is deliberately
     /// excluded: it means part of the day was modelled, and the point of the label is to be strict.
-    public var isMeasured: Bool {
+    var isMeasured: Bool {
         source == .appleSplit || source == .strapWornTime
+    }
+
+    /// A measured day that says what it cost: its coverage is not KNOWN to be poor. Absence of a coverage figure is not evidence
+    /// of poor coverage.
+    var countsAsMeasured: Bool {
+        isMeasured && totalKcal > 0 && totalKcal.isFinite && (coverage.map { $0 >= EnergyPlanning.minimumDayCoverage } ?? true)
     }
 }
 
 /// A burn average with the provenance needed to say what it is.
-public struct MeasuredBurn: Equatable, Sendable {
-    /// Mean over days that met the criterion. Nil when none did.
-    public let measuredMeanKcal: Double?
-    /// Mean over every day supplied, for comparison. Always present when any day was supplied.
-    public let allDaysMeanKcal: Double?
-    public let measuredDays: Int
-    public let totalDays: Int
-    public let composition: [EnergySource: Int]
-    public let quality: MeasuredBurnQuality
+package struct MeasuredBurn: Equatable, Sendable {
+    /// Mean over days that met the criterion. Nil with fewer than `neededDays` of them.
+    package let measuredMeanKcal: Double?
+    /// Mean over every day supplied, for comparison. Nil with fewer than `neededDays`: a page falls back to it, and one guessed
+    /// day must not stand in for the measured ones.
+    package let allDaysMeanKcal: Double?
+    package let measuredDays: Int
+    package let totalDays: Int
+    /// The fewest days either mean rests on (`MeanStretch`).
+    package let neededDays: Int
+    let composition: [EnergySource: Int]
+    package let quality: MeasuredBurnQuality
 }
 
 /// Three answers to one question, and how far apart they are.
 ///
 /// Nobody can say how accurately a wearable measures, so the honest output is a corridor with named
 /// sources rather than a single figure presented as the truth.
-public struct EnergyCorridor: Equatable, Sendable {
+package struct EnergyCorridor: Equatable, Sendable {
     /// What a published formula predicts.
-    public let formulaKcal: Double?
+    let formulaKcal: Double?
     /// What the wearable measured.
-    public let measuredKcal: Double?
+    package let measuredKcal: Double?
     /// What intake and weight change imply — the only figure that does not inherit the strap's
     /// conversion error, which makes it the check value rather than a third opinion.
-    public let balanceKcal: Double?
+    package let balanceKcal: Double?
 
     /// Every figure that exists, ascending.
-    public var present: [Double] {
+    package var present: [Double] {
         [formulaKcal, measuredKcal, balanceKcal].compactMap { $0 }.sorted()
     }
 
     /// Distance between the highest and lowest available figure. Nil below two figures — a spread of
     /// one number is not a spread.
-    public var spreadKcal: Double? {
+    package var spreadKcal: Double? {
         let values = present
         guard values.count >= 2, let low = values.first, let high = values.last else { return nil }
         return high - low
     }
 
-    public init(formulaKcal: Double?, measuredKcal: Double?, balanceKcal: Double?) {
+    package init(formulaKcal: Double?, measuredKcal: Double?, balanceKcal: Double?) {
         self.formulaKcal = formulaKcal
         self.measuredKcal = measuredKcal
         self.balanceKcal = balanceKcal
@@ -127,12 +136,12 @@ public struct EnergyCorridor: Equatable, Sendable {
 }
 
 /// Turns existing measurements into planning figures. Owns no calorie model.
-public enum EnergyPlanning {
+package enum EnergyPlanning {
 
     /// The Wishnofsky convention: 7 700 kcal per kilogram of body mass. Named as a convention because
     /// that is what it is — a 1958 approximation that is demonstrably optimistic over longer horizons,
     /// since it ignores the metabolic adaptation that accompanies sustained loss.
-    public static let wishnofskyKcalPerKg = 7_700.0
+    package static let wishnofskyKcalPerKg = 7_700.0
 
     /// What a kilogram of body mass can credibly cost.
     ///
@@ -144,39 +153,33 @@ public enum EnergyPlanning {
     ///
     /// The first version of this band ran from 2 000, which let exactly that artefact through and
     /// printed it beside the convention as though it were the wearer's own metabolism.
-    public static let plausibleKcalPerKg: ClosedRange<Double> = 4_000...15_000
+    static let plausibleKcalPerKg: ClosedRange<Double> = 4_000...15_000
 
     /// The share of days that must be measured before an average may be called measured.
-    public static let measuredDayFraction = 0.70
+    static let measuredDayFraction = 0.70
 
     /// The share below which an average is named mostly modelled.
-    public static let modelledDayFraction = 0.30
+    static let modelledDayFraction = 0.30
 
     /// Least coverage a day needs to count toward the measured mean. A day that was barely recorded
     /// is not evidence of what that day cost.
-    public static let minimumDayCoverage = 0.5
+    static let minimumDayCoverage = 0.5
 
     /// What a published formula predicts for a whole day: basal rate times a PAL convention.
-    public static func formulaTdee(basalKcal: Double, activity: ActivityLevel) -> Double? {
+    package static func formulaTdee(basalKcal: Double, activity: ActivityLevel) -> Double? {
         guard basalKcal > 0, basalKcal.isFinite else { return nil }
         return basalKcal * activity.factor
     }
 
-    /// Summarises measured burn over `days`, refusing the "measured" label when it is not earned.
-    public static func measuredBurn(days: [BurnDay]) -> MeasuredBurn {
+    /// Summarises measured burn over `days`, refusing the "measured" label when it is not earned. `windowDays` is the length of
+    /// the window they come from, with the days that have no burn.
+    package static func measuredBurn(days: [BurnDay], windowDays: Int) -> MeasuredBurn {
+        let window = MeanStretch(days: windowDays)
         let usable = days.filter { $0.totalKcal > 0 && $0.totalKcal.isFinite }
         var composition: [EnergySource: Int] = [:]
         for day in usable { composition[day.source, default: 0] += 1 }
 
-        // A day qualifies unless its coverage is KNOWN to be poor. Absence of a coverage figure is not
-        // evidence of poor coverage.
-        let measured = usable.filter { day in
-            day.isMeasured && (day.coverage.map { $0 >= minimumDayCoverage } ?? true)
-        }
-        let measuredMean = measured.isEmpty
-            ? nil : measured.reduce(0) { $0 + $1.totalKcal } / Double(measured.count)
-        let allMean = usable.isEmpty
-            ? nil : usable.reduce(0) { $0 + $1.totalKcal } / Double(usable.count)
+        let measured = usable.filter(\.countsAsMeasured)
 
         let fraction = usable.isEmpty ? 0 : Double(measured.count) / Double(usable.count)
         let quality: MeasuredBurnQuality
@@ -188,21 +191,22 @@ public enum EnergyPlanning {
             quality = .mixed
         }
 
-        return MeasuredBurn(measuredMeanKcal: measuredMean, allDaysMeanKcal: allMean,
-                            measuredDays: measured.count, totalDays: usable.count,
+        return MeasuredBurn(measuredMeanKcal: window.mean(measured.map(\.totalKcal)),
+                            allDaysMeanKcal: window.mean(usable.map(\.totalKcal)),
+                            measuredDays: measured.count, totalDays: usable.count, neededDays: window.daysNeeded,
                             composition: composition, quality: quality)
     }
 
     /// The daily deficit or surplus implied by a target rate of weight change, under the Wishnofsky
     /// convention. Positive means a surplus.
-    public static func dailyEnergyDelta(targetKgPerWeek: Double,
+    package static func dailyEnergyDelta(targetKgPerWeek: Double,
                                         kcalPerKg: Double = wishnofskyKcalPerKg) -> Double? {
         guard targetKgPerWeek.isFinite, kcalPerKg > 0, kcalPerKg.isFinite else { return nil }
         return targetKgPerWeek * kcalPerKg / 7
     }
 
     /// The rate a given daily delta implies, in kg per week — the inverse of `dailyEnergyDelta`.
-    public static func weeklyRate(dailyDeltaKcal: Double,
+    static func weeklyRate(dailyDeltaKcal: Double,
                                   kcalPerKg: Double = wishnofskyKcalPerKg) -> Double? {
         guard dailyDeltaKcal.isFinite, kcalPerKg > 0, kcalPerKg.isFinite else { return nil }
         return dailyDeltaKcal * 7 / kcalPerKg
@@ -223,14 +227,14 @@ public enum EnergyPlanning {
 
     /// Per-gram thermic cost as a fraction of the macronutrient's own energy. The published bands are
     /// wide (protein is quoted anywhere from 20% to 30%); these are their conventional midpoints.
-    public static let thermicFractionProtein = 0.25
-    public static let thermicFractionCarbs = 0.08
-    public static let thermicFractionFat = 0.04
+    static let thermicFractionProtein = 0.25
+    static let thermicFractionCarbs = 0.08
+    static let thermicFractionFat = 0.04
 
     /// The mixed-diet figure, used when the log carries calories but no macronutrients. Roughly what
     /// the per-macro model returns for an ordinary diet, which is the point: switching between them
     /// must not move the number much.
-    public static let thermicFractionMixed = 0.10
+    static let thermicFractionMixed = 0.10
 
     /// Energy spent digesting a day's intake, in kcal.
     ///
@@ -240,7 +244,7 @@ public enum EnergyPlanning {
     /// meal it came from.
     ///
     /// Nil when nothing was logged. A supplied zero is an explicitly confirmed fasting day.
-    public static func thermicEffect(intakeKcal: Double?, proteinG: Double? = nil,
+    package static func thermicEffect(intakeKcal: Double?, proteinG: Double? = nil,
                                      carbsG: Double? = nil, fatG: Double? = nil) -> Double? {
         guard let intakeKcal, intakeKcal.isFinite, intakeKcal >= 0 else { return nil }
         if intakeKcal == 0 { return 0 }
@@ -264,7 +268,7 @@ public enum EnergyPlanning {
     ///
     /// Nil unless the weight moved enough to divide by: near zero change, the quotient explodes and
     /// would report a confident absurdity. `minimumWeightChangeKg` is what the window must show.
-    public static func observedKcalPerKg(intakeKcal: Double, burnKcal: Double, weightChangeKg: Double,
+    package static func observedKcalPerKg(intakeKcal: Double, burnKcal: Double, weightChangeKg: Double,
                                          minimumWeightChangeKg: Double = 0.5) -> Double? {
         guard intakeKcal.isFinite, burnKcal.isFinite, weightChangeKg.isFinite,
               abs(weightChangeKg) >= minimumWeightChangeKg else { return nil }
@@ -281,8 +285,8 @@ public enum EnergyPlanning {
     /// maintenance or gaining". The planning page could already answer it over a fortnight of intake
     /// and weigh-ins; it could not answer it for today, which is when someone who just logged lunch
     /// wants to know.
-    public struct DailyBalance: Equatable, Sendable {
-        public enum Verdict: Equatable, Sendable {
+    package struct DailyBalance: Equatable, Sendable {
+        package enum Verdict: Equatable, Sendable {
             case deficit
             case maintenance
             case surplus
@@ -291,34 +295,34 @@ public enum EnergyPlanning {
             case tooEarly
         }
 
-        public let intakeKcal: Double
+        let intakeKcal: Double
         /// What the day is on course to burn — a FORECAST, not what has been burned so far. Against
         /// burn-so-far, every afternoon reads as a deficit.
-        public let projectedBurnKcal: Double
+        package let projectedBurnKcal: Double
         /// Digesting the food, which is real expenditure even though no wearable measures it. Kept
         /// separate so the card can show it rather than hide it inside a total.
-        public let thermicKcal: Double
-        public var expenditureKcal: Double { projectedBurnKcal + thermicKcal }
+        let thermicKcal: Double
+        var expenditureKcal: Double { projectedBurnKcal + thermicKcal }
         /// Negative is a deficit. Intake minus everything the day costs.
-        public let balanceKcal: Double
+        package let balanceKcal: Double
         /// The same balance across the forecast's own range, when it has one. Wider burn means a
         /// more negative balance, so the bounds are the burn bounds swapped.
-        public let range: ClosedRange<Double>?
+        package let range: ClosedRange<Double>?
         /// Half-width of the band that counts as holding steady.
-        public let maintenanceBandKcal: Double
-        public let verdict: Verdict
+        let maintenanceBandKcal: Double
+        package let verdict: Verdict
     }
 
     /// How far from the day's cost still counts as maintenance. A fraction rather than a fixed
     /// number of calories: ±100 kcal means something different at 2,000 than at 4,000, and this
     /// sits in the same order as the model uncertainty the card already prints.
-    public static let maintenanceBandFraction = 0.05
+    package static let maintenanceBandFraction = 0.05
 
     /// Today's balance, or nil without both an intake figure and a burn forecast.
     ///
     /// Nil rather than a verdict from one half: "you are in a deficit" computed against a burn
     /// nobody projected would be a sentence with no second number in it.
-    public static func dailyBalance(intakeKcal: Double?,
+    package static func dailyBalance(intakeKcal: Double?,
                                     thermicKcal: Double?,
                                     projectedBurnKcal: Double?,
                                     projectedBurnRange: ClosedRange<Double>? = nil,

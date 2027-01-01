@@ -2,4 +2,3 @@
 # Format: <fully qualified class> | <reason>. Blank lines and lines starting with # are ignored.
 # The donor tests are not edited; each excluded class is listed here so none is silently dropped.
 com.noop.ui.StressPersonalBaselineSurfaceTest | reads Strand/Data/StressDayCurve.swift from a repo root with the donor Strand tree, not found from noop-android/android/app
-com.noop.ui.goose.GooseChartDoseLaneUiTest | K-GATE-1: passes alone, hangs Compose idle in the full run; revisit when the charts move onto the shared engine

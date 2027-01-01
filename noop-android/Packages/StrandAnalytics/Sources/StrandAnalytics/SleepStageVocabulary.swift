@@ -19,25 +19,25 @@ import Foundation
 ///
 /// A PREDICATE, deliberately, not a canonicaliser: it fixes the comparisons without rewriting any
 /// stored string, so no persisted hypnogram changes meaning and neither vocabulary above moves.
-public enum SleepStageVocabulary {
+package enum SleepStageVocabulary {
 
     /// True for either spelling of the wake stage, ignoring case and surrounding whitespace.
     ///
     /// Use on a SEGMENT stage string. Minutes dictionaries are keyed `"awake"` by construction and do
     /// not need it.
-    public static func isWake(_ stage: String) -> Bool {
+    package static func isWake(_ stage: String) -> Bool {
         let s = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return s == "wake" || s == "awake"
     }
 
     /// True for `"unscored"` or `"unknown"` segments (neither wake nor sleep).
-    public static func isUnscored(_ stage: String) -> Bool {
+    package static func isUnscored(_ stage: String) -> Bool {
         let s = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return s == "unscored" || s == "unknown" || s == "none"
     }
 
     /// True for binary unstaged sleep segments emitted by two-class nap staging (`"asleep"`).
-    public static func isUnstagedAsleep(_ stage: String) -> Bool {
+    static func isUnstagedAsleep(_ stage: String) -> Bool {
         let s = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return s == "asleep"
     }

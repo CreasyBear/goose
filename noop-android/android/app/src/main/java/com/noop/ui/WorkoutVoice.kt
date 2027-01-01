@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.domain.appLaunchIntent
 import android.content.Context
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
@@ -8,7 +9,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import com.noop.R
-import com.noop.core.CoreWorkoutVoice
+import com.noop.core.CoreWorkoutEffort
+import com.noop.domain.AppLanguagePrefs
 import org.json.JSONObject
 import java.util.Locale
 import com.noop.prefs.NoopPrefs
@@ -95,15 +97,15 @@ class WorkoutVoice(context: Context) {
 
     /** A workout began (or was restored): no backlog is spoken. */
     fun begin(s: Snapshot) {
-        if (!CoreWorkoutVoice.available) return
+        if (!CoreWorkoutEffort.voiceAvailable) return
         if (WorkoutVoicePrefs.enabled(app)) ensureTts()
-        CoreWorkoutVoice.begin(args(s))
+        CoreWorkoutEffort.voiceBegin(args(s))
     }
 
     /** One second of the workout; speaks a warning or an announcement when the core decides one is due. */
     fun tick(s: Snapshot) {
-        if (!CoreWorkoutVoice.available) return
-        val out = CoreWorkoutVoice.tick(args(s)) ?: return
+        if (!CoreWorkoutEffort.voiceAvailable) return
+        val out = CoreWorkoutEffort.voiceTick(args(s)) ?: return
         val enabled = WorkoutVoicePrefs.enabled(app)
         if (enabled) ensureTts()
         val usesSpeed = out.optBoolean("usesSpeed")
@@ -129,13 +131,13 @@ class WorkoutVoice(context: Context) {
      * than five seconds counts as none, which decides nothing.
      */
     fun autoPauseAction(sport: String, gps: Boolean, paused: Boolean, autoPaused: Boolean): String? {
-        if (!CoreWorkoutVoice.available) return null
+        if (!CoreWorkoutEffort.voiceAvailable) return null
         val now = System.currentTimeMillis()
         val m = com.noop.location.GpsSession.motion?.takeIf { now - it.tMs in 0..5_000 }
         val args = JSONObject().put("enabled", WorkoutVoicePrefs.autoPause(app)).put("sport", sport).put("gps", gps)
             .put("paused", paused).put("autoPaused", autoPaused).put("now", now / 1000.0).put("moving", m?.moving ?: false)
             .apply { m?.stationary?.let { put("stationary", it) } }
-        return CoreWorkoutVoice.autoPauseAction(args)
+        return CoreWorkoutEffort.voiceAutoPauseAction(args)
     }
 
     fun paused() { stop(); if (WorkoutVoicePrefs.enabled(app)) say(words().getString(R.string.wv_paused)) }
@@ -147,7 +149,7 @@ class WorkoutVoice(context: Context) {
         ensureTts()
         val r = words()
         val imperial = UnitPrefs.distanceSystem(app) == UnitSystem.IMPERIAL
-        val usesSpeed = CoreWorkoutVoice.sportInfo(sport)?.optBoolean("usesSpeed") ?: false
+        val usesSpeed = CoreWorkoutEffort.voiceSportInfo(sport)?.optBoolean("usesSpeed") ?: false
         val time = duration(elapsedSeconds)
         val parts = mutableListOf(r.getString(R.string.wv_ended))
         val split = if (imperial) 1609.344 else 1000.0

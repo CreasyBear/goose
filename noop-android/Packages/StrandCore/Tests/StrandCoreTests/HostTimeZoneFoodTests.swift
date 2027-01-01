@@ -26,6 +26,29 @@ final class HostTimeZoneFoodTests: XCTestCase {
         return (c.hour ?? -1, c.minute ?? -1)
     }
 
+    func testFoodWeekEndsOnTheChosenDateWhileDayStripKeepsItsHighlight() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Australia/Perth"))
+        let today = "2026-12-22"
+        func window(_ day: String, calendarWeek: Bool = false) -> [String] {
+            FoodLog.weekWindow(shown: day, today: today, calendarWeek: calendarWeek, calendar: calendar)
+        }
+        XCTAssertEqual(window("2026-12-21"), (15...21).map { "2026-12-\($0)" })
+        XCTAssertEqual(window(today), (16...22).map { "2026-12-\($0)" })
+        XCTAssertEqual(window("2026-12-30"), window(today))
+        XCTAssertEqual(window("2026-12-21", calendarWeek: true), (21...27).map { "2026-12-\($0)" })
+        XCTAssertEqual(window("2026-12-30", calendarWeek: true), window(today, calendarWeek: true))
+        XCTAssertEqual(FoodLog.weekDays(shown: "2026-12-21", today: today, calendar: calendar), window(today))
+    }
+
+    func testFoodWeekUsesCalendarDatesAcrossTheAutumnClockChange() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let days = FoodLog.weekWindow(shown: "2026-11-03", today: "2026-11-04", calendarWeek: false, calendar: calendar)
+        XCTAssertEqual(days, ["2026-10-28", "2026-10-29", "2026-10-30", "2026-10-31",
+                              "2026-11-01", "2026-11-02", "2026-11-03"])
+    }
+
     func testSeededBreakfastIsSevenThirtyLocalAndIsBreakfast() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("food-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

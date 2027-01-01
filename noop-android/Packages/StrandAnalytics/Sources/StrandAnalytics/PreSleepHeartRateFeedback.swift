@@ -10,26 +10,26 @@ import WhoopStore
 /// compares that observation with a personal rolling baseline. It neither diagnoses nor recommends an
 /// action. Journal answers are returned only as facts from the same day; one night cannot establish an
 /// association, so they never alter the reading or become an insight.
-public enum PreSleepHeartRateFeedback {
+enum PreSleepHeartRateFeedback {
     /// Baseline configuration deliberately shares the existing HR plausibility range while keeping a
     /// small floor spread for transparent personal comparison. `rollingMeanSD` is the existing auditable
     /// baseline primitive; this is not a new scoring model.
-    public static let baselineCfg = MetricCfg(minVal: SleepHeartRateContrast.validMinBpm,
+    static let baselineCfg = MetricCfg(minVal: SleepHeartRateContrast.validMinBpm,
                                               maxVal: SleepHeartRateContrast.validMaxBpm,
                                               floorSpread: 2,
                                               halfLifeB: 14,
                                               halfLifeS: 21)
-    public static let defaultPreSleepWindowSeconds = 30 * 60
-    public static let defaultMinimumValidSamples = 10
-    public static let minimumBaselineNights = Baselines.minNightsSeed
+    static let defaultPreSleepWindowSeconds = 30 * 60
+    static let defaultMinimumValidSamples = 10
+    static let minimumBaselineNights = Baselines.minNightsSeed
 
     /// A prior eligible pre-sleep observation. Callers persist/assemble history; this pure slice does
     /// not write, schedule a prompt, or penalize a missing night.
-    public struct HistoricalReading: Equatable, Sendable {
-        public let day: String
-        public let meanBpm: Double
+    struct HistoricalReading: Equatable, Sendable {
+        let day: String
+        let meanBpm: Double
 
-        public init(day: String, meanBpm: Double) {
+        init(day: String, meanBpm: Double) {
             self.day = day
             self.meanBpm = meanBpm
         }
@@ -37,7 +37,7 @@ public enum PreSleepHeartRateFeedback {
 
     /// Why a morning reading is or is not available. Every non-eligible state is recoverable on a
     /// later, sufficiently covered night; none creates a streak, goal, or obligation.
-    public enum Eligibility: Equatable, Sendable {
+    enum Eligibility: Equatable, Sendable {
         case disabled
         case invalidDay
         case invalidWindow
@@ -50,16 +50,16 @@ public enum PreSleepHeartRateFeedback {
 
     /// The observed, un-imputed pre-sleep data. Completeness is stated as a sample count because raw
     /// HR cadence can vary; this slice does not pretend a count is a percentage of time covered.
-    public struct Observation: Equatable, Sendable {
-        public let primarySleepStartTs: Int
-        public let primarySleepEndTs: Int
-        public let windowStartTs: Int
-        public let windowEndTs: Int
-        public let meanBpm: Double
-        public let validSamples: Int
-        public let totalTimestampSamples: Int
+    struct Observation: Equatable, Sendable {
+        let primarySleepStartTs: Int
+        let primarySleepEndTs: Int
+        let windowStartTs: Int
+        let windowEndTs: Int
+        let meanBpm: Double
+        let validSamples: Int
+        let totalTimestampSamples: Int
 
-        public init(primarySleepStartTs: Int, primarySleepEndTs: Int,
+        init(primarySleepStartTs: Int, primarySleepEndTs: Int,
                     windowStartTs: Int, windowEndTs: Int, meanBpm: Double,
                     validSamples: Int, totalTimestampSamples: Int) {
             self.primarySleepStartTs = primarySleepStartTs
@@ -73,13 +73,13 @@ public enum PreSleepHeartRateFeedback {
     }
 
     /// A personal comparison only, never a population norm or a health classification.
-    public struct Comparison: Equatable, Sendable {
-        public let baselineBpm: Double
-        public let deltaBpm: Double
-        public let baselineNights: Int
-        public let baselineStatus: BaselineStatus
+    struct Comparison: Equatable, Sendable {
+        let baselineBpm: Double
+        let deltaBpm: Double
+        let baselineNights: Int
+        let baselineStatus: BaselineStatus
 
-        public init(baselineBpm: Double, deltaBpm: Double, baselineNights: Int,
+        init(baselineBpm: Double, deltaBpm: Double, baselineNights: Int,
                     baselineStatus: BaselineStatus) {
             self.baselineBpm = baselineBpm
             self.deltaBpm = deltaBpm
@@ -89,7 +89,7 @@ public enum PreSleepHeartRateFeedback {
     }
 
     /// Explicit limits that a presentation layer must keep visible rather than turning into certainty.
-    public enum Uncertainty: Equatable, Sendable {
+    enum Uncertainty: Equatable, Sendable {
         /// The first eligible personal baseline is usable but not yet trusted by `Baselines`.
         case provisionalBaseline
         /// There are not yet enough valid historical nights to make any personal comparison.
@@ -99,19 +99,19 @@ public enum PreSleepHeartRateFeedback {
     }
 
     /// This slice intentionally makes no causal inference from a single observation or its journal facts.
-    public enum Inference: Equatable, Sendable { case notEstablished }
+    enum Inference: Equatable, Sendable { case notEstablished }
     /// This slice intentionally cannot support a behavior, treatment, or other recommendation.
-    public enum Recommendation: Equatable, Sendable { case unsupported }
+    enum Recommendation: Equatable, Sendable { case unsupported }
 
     /// A projection of a same-day `JournalEntry`. It preserves what was logged without exposing notes or
     /// claiming that the entry explains this reading.
-    public struct JournalFact: Equatable, Sendable {
-        public let day: String
-        public let question: String
-        public let answeredYes: Bool
-        public let numericValue: Double?
+    struct JournalFact: Equatable, Sendable {
+        let day: String
+        let question: String
+        let answeredYes: Bool
+        let numericValue: Double?
 
-        public init(day: String, question: String, answeredYes: Bool, numericValue: Double?) {
+        init(day: String, question: String, answeredYes: Bool, numericValue: Double?) {
             self.day = day
             self.question = question
             self.answeredYes = answeredYes
@@ -119,17 +119,17 @@ public enum PreSleepHeartRateFeedback {
         }
     }
 
-    public struct Feedback: Equatable, Sendable {
-        public let eligibility: Eligibility
-        public let observation: Observation?
-        public let comparison: Comparison?
-        public let uncertainty: [Uncertainty]
-        public let inference: Inference
-        public let recommendation: Recommendation
+    struct Feedback: Equatable, Sendable {
+        let eligibility: Eligibility
+        let observation: Observation?
+        let comparison: Comparison?
+        let uncertainty: [Uncertainty]
+        let inference: Inference
+        let recommendation: Recommendation
         /// Same-day journal facts only. They are deliberately not treated as a causal insight.
-        public let journalContext: [JournalFact]
+        let journalContext: [JournalFact]
 
-        public init(eligibility: Eligibility, observation: Observation?, comparison: Comparison?,
+        init(eligibility: Eligibility, observation: Observation?, comparison: Comparison?,
                     uncertainty: [Uncertainty], inference: Inference,
                     recommendation: Recommendation, journalContext: [JournalFact]) {
             self.eligibility = eligibility
@@ -147,7 +147,7 @@ public enum PreSleepHeartRateFeedback {
     /// `hr` is expected to be the repository's measured/PPG-coalesced timeline. To remain safe for other
     /// callers, duplicate timestamps are also ignored after the first element, preserving the caller's
     /// precedence order. Both window bounds are transparent and half-open: `[sleep.start - window, sleep.start)`.
-    public static func evaluate(enabled: Bool, sessions: [SleepSession], hr: [HRSample],
+    static func evaluate(enabled: Bool, sessions: [SleepSession], hr: [HRSample],
                                 history: [HistoricalReading], journalEntries: [JournalEntry], day: String,
                                 minimumValidSamples: Int = defaultMinimumValidSamples,
                                 preSleepWindowSeconds: Int = defaultPreSleepWindowSeconds) -> Feedback {

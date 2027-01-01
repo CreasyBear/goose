@@ -31,17 +31,17 @@ final class RestNeedTests: XCTestCase {
     }
 
     func testCapsLongSleeper() {
-        let nights = Array(repeating: 11.0, count: 10)
+        let nights = Array(repeating: 11.0, count: 14)
         XCTAssertLessThanOrEqual(Rest.personalizedNeedHours(nightlyHours: nights, age: 40), 9.5)
     }
 
     func testMinorHasHigherFloor() {
-        let nights = Array(repeating: 6.0, count: 10)   // an under-sleeping teen
+        let nights = Array(repeating: 6.0, count: 14)   // an under-sleeping teen
         XCTAssertGreaterThanOrEqual(Rest.personalizedNeedHours(nightlyHours: nights, age: 15), 8.0)
     }
 
     func testNilAgeUsesAdultFloor() {
-        let nights = Array(repeating: 5.0, count: 10)
+        let nights = Array(repeating: 5.0, count: 14)
         XCTAssertGreaterThanOrEqual(Rest.personalizedNeedHours(nightlyHours: nights, age: nil), 7.0)
     }
 

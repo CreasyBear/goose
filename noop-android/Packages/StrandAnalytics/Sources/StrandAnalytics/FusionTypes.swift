@@ -14,7 +14,7 @@ import Foundation
 /// noopComputed / appleHealth / localCache), extended to every source the importers already write.
 /// The rawValue is the canonical source id (`Repository.whoopSource` etc.) so a `FusionSource` round-
 /// trips to/from the stored `deviceId` / source string without a lookup table.
-public enum FusionSource: String, Equatable, Sendable, CaseIterable, Codable {
+package enum FusionSource: String, Equatable, Sendable, CaseIterable, Codable {
     /// Imported WHOOP record (CSV/zip export under the strap's `deviceId`, e.g. "my-whoop").
     case whoopImport = "my-whoop"
     /// NOOP-computed score derived on-device from the raw strap streams (the "$deviceId-noop" sibling).
@@ -31,7 +31,7 @@ public enum FusionSource: String, Equatable, Sendable, CaseIterable, Codable {
     case localCache = "local-cache"
 
     /// Human-facing source name for a provenance pill ("from WHOOP"). Never a clinical claim.
-    public var displayName: String {
+    package var displayName: String {
         switch self {
         case .whoopImport:   return "WHOOP"
         case .noopComputed:  return "NOOP"
@@ -48,7 +48,7 @@ public enum FusionSource: String, Equatable, Sendable, CaseIterable, Codable {
 /// `agree` → quiet parenthetical; `minorDelta` → show both, neutral; `conflict` → flag, never merge.
 /// Deterministic threshold output (no statistics beyond a clamp + a percentage); see
 /// `MetricArbitrationPolicy.tolerance(metric:)`.
-public enum AgreementState: String, Equatable, Sendable, CaseIterable, Codable {
+enum AgreementState: String, Equatable, Sendable, CaseIterable, Codable {
     /// Only one source reported the metric — nothing to cross-check, no chip shown.
     case single
     /// Within the metric's tolerance — sources agree.
@@ -62,17 +62,17 @@ public enum AgreementState: String, Equatable, Sendable, CaseIterable, Codable {
 /// One source's value for a `(metric, day)`, with the trust tier the policy assigned it. The winner
 /// is the lowest `tier` (most trusted), ties broken by `sourcePriority` (stable). `reason` is the
 /// published, plain-English justification ("counts directly", "best stager") — the honesty contract.
-public struct ContributingSource: Equatable, Sendable {
-    public let source: FusionSource
-    public let value: Double
+struct ContributingSource: Equatable, Sendable {
+    let source: FusionSource
+    let value: Double
     /// Trust tier (lower = more trusted); from `MetricArbitrationPolicy.tier(metric:source:)`.
-    public let tier: Int
+    let tier: Int
     /// Stable tiebreak within a tier (lower wins); from the policy's source ordering.
-    public let sourcePriority: Int
+    let sourcePriority: Int
     /// The visible "best signal" reason for this source on this metric. Never "accurate"/"correct".
-    public let reason: String
+    let reason: String
 
-    public init(source: FusionSource, value: Double, tier: Int, sourcePriority: Int, reason: String) {
+    init(source: FusionSource, value: Double, tier: Int, sourcePriority: Int, reason: String) {
         self.source = source
         self.value = value
         self.tier = tier
@@ -84,19 +84,19 @@ public struct ContributingSource: Equatable, Sendable {
 /// The fused result for one `(metric, day)`: the winning value, the source that supplied it, every
 /// contributor (for the compare sheet), and the agreement classification. Pure data — existing
 /// consumers that ignore `agreement` are unaffected.
-public struct FusedMetricPoint: Equatable, Sendable {
+struct FusedMetricPoint: Equatable, Sendable {
     /// The metric key this point resolves (matches the resolver's series keys, e.g. "rhr", "steps").
-    public let metric: String
+    let metric: String
     /// The chosen value (verbatim from `winningSource`'s row — never an average).
-    public let value: Double
+    let value: Double
     /// The source that supplied `value` (highest trust, stable tiebreak).
-    public let winningSource: FusionSource
+    let winningSource: FusionSource
     /// Every source that reported this metric for the day, winner first, then by tier/priority.
-    public let contributors: [ContributingSource]
+    let contributors: [ContributingSource]
     /// Cross-validation outcome across `contributors`.
-    public let agreement: AgreementState
+    let agreement: AgreementState
 
-    public init(metric: String, value: Double, winningSource: FusionSource,
+    init(metric: String, value: Double, winningSource: FusionSource,
                 contributors: [ContributingSource], agreement: AgreementState) {
         self.metric = metric
         self.value = value
@@ -108,10 +108,10 @@ public struct FusedMetricPoint: Equatable, Sendable {
 
 /// A single source's raw input to the fusion engine: a value for a metric on a day. The Repository
 /// builds these from rows it already reads (it does the I/O); the engine stays pure.
-public struct FusionInput: Equatable, Sendable {
-    public let source: FusionSource
-    public let value: Double
-    public init(source: FusionSource, value: Double) {
+struct FusionInput: Equatable, Sendable {
+    let source: FusionSource
+    let value: Double
+    init(source: FusionSource, value: Double) {
         self.source = source
         self.value = value
     }

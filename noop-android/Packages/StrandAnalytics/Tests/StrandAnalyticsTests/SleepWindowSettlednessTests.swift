@@ -96,6 +96,40 @@ final class SleepWindowSettlednessTests: XCTestCase {
             sessionEndTs: 22 * 3600 + 30 * 60 - 7200, habitualWakeSec: 30 * 60, offsetSec: 7200))
     }
 
+    // MARK: - What holds a score back
+
+    /// The strap stays on for six hours after waking. The verdict still says the data ran on, but that is an
+    /// ordinary day, so the night is settled and there is nothing to note about the wake.
+    func testWearingTheStrapAllDayLeavesTheNightSettled() {
+        let verdict = SleepWindowSettledness.verdict(sessionEndTs: wake, lastHrSampleTs: wake + 6 * 3600,
+                                                     nowTs: wake + 6 * 3600, habitualWakeSec: habitualWake,
+                                                     offsetSec: offset)
+        XCTAssertEqual(verdict, .wakeLooksEarly)
+        XCTAssertTrue(verdict.isSettled)
+        XCTAssertFalse(SleepWindowSettledness.wakeMayBeEarly(sessionEndTs: wake, habitualWakeSec: habitualWake,
+                                                             offsetSec: offset))
+    }
+
+    /// Only a night that is provably cut short is still settling.
+    func testOnlyAwaitingSyncIsNotSettled() {
+        XCTAssertFalse(SleepWindowSettledness.Verdict.awaitingSync.isSettled)
+        XCTAssertTrue(SleepWindowSettledness.Verdict.wakeLooksEarly.isSettled)
+        XCTAssertTrue(SleepWindowSettledness.Verdict.settled.isSettled)
+    }
+
+    /// The note about an early wake comes from the habit alone, and goes away once the wearer confirms it.
+    func testTheEarlyWakeNoteAsksOnlyTheHabit() {
+        let early = wake - 2 * 3600
+        func note(_ end: Int, habit: Int?, confirmed: Bool = false) -> Bool {
+            SleepWindowSettledness.wakeMayBeEarly(sessionEndTs: end, habitualWakeSec: habit, offsetSec: offset,
+                                                  wakeConfirmed: confirmed)
+        }
+        XCTAssertTrue(note(early, habit: habitualWake))
+        XCTAssertFalse(note(early, habit: habitualWake, confirmed: true))
+        XCTAssertFalse(note(early, habit: nil))
+        XCTAssertFalse(note(wake - 1800, habit: habitualWake))
+    }
+
     // MARK: - Missing inputs
 
     /// Cold start: no learned habit and no coverage edge means nothing is known, and "unknown" must

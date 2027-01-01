@@ -36,6 +36,7 @@ object PendingSyncDiagnostic {
         futureDated: Boolean,
         persistedRows: Boolean?,
         thresholdSec: Long,
+        attemptHeld: Boolean = false,
     ): String {
         // NULLABLE deliberately. The flag flips to false when either input is missing, so requiring them
         // here would have left that flip silent, which is the exact hole this whole line exists to close.
@@ -48,6 +49,9 @@ object PendingSyncDiagnostic {
         val gap = newestUnix - frontierUnix
         val why = when {
             futureDated -> "strap clock reads ahead of now, so the gap could never close (#928/#1012)"
+            persistedRows == false && attemptHeld ->
+                if (gap > thresholdSec) "block held — strap is ${gap}s ahead of our frontier, over the ${thresholdSec}s threshold"
+                else "caught up — ${gap}s gap, within the ${thresholdSec}s threshold"
             persistedRows == false -> "strap advertises newer records but banked no rows — phantom gap (#1144)"
             gap > thresholdSec -> "strap is ${gap}s ahead of our frontier, over the ${thresholdSec}s threshold"
             else -> "caught up — ${gap}s gap, within the ${thresholdSec}s threshold"

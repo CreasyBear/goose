@@ -11,17 +11,17 @@ import Foundation
 // Kotlin agree bit-for-bit - the twin is `com.noop.analytics.StreakCalculator`, held aligned by mirrored
 // fixtures. Pure and side-effect-free: no clock, no I/O, no PII. No em-dashes.
 
-public enum StreakCalculator {
+enum StreakCalculator {
 
     /// The current and longest consecutive-day runs.
-    public struct Streaks: Equatable, Sendable {
+    struct Streaks: Equatable, Sendable {
         /// The unbroken run of qualifying days ending at `today`, or at `today - 1` when today has not
         /// been scored yet (a day's score only lands after that night's sleep, so the streak must not
         /// read 0 all day). A gap of one or more missed civil days ends the current run.
-        public let current: Int
+        let current: Int
         /// The longest unbroken run anywhere in the supplied history.
-        public let longest: Int
-        public init(current: Int, longest: Int) {
+        let longest: Int
+        init(current: Int, longest: Int) {
             self.current = current
             self.longest = longest
         }
@@ -31,7 +31,7 @@ public enum StreakCalculator {
     /// qualify flags) and an ISO `today`. Duplicate or unparseable day keys are ignored; if the arrays
     /// differ in length the excess is ignored (mirrors `Baselines.nightsSinceNewestValidNight`). Returns
     /// `(0, 0)` when nothing qualifies. Pure: no clock, no I/O.
-    public static func streaks(dayKeys: [String], qualified: [Bool], today: String) -> Streaks {
+    static func streaks(dayKeys: [String], qualified: [Bool], today: String) -> Streaks {
         // Distinct civil-epoch days that carry a qualifying record.
         var days = Set<Int>()
         for i in 0..<Swift.min(dayKeys.count, qualified.count) where qualified[i] {

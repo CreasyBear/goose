@@ -30,12 +30,38 @@ internal class WhoopClientAssembly(
     internal val context: Context,
     internal val repository: WhoopRepository,
     @Volatile internal var deviceId: String,
-    internal val cursorStore: TrimCursorStore,
     internal val puffinExperiment: PuffinExperiment,
     internal val gattOpsFactory: (BluetoothGatt) -> GattOps,
     internal val successfulOffloadSink: () -> Unit,
     bleLooper: Looper,
+    internal val writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
 ) {
+    internal val isSampleMode: Boolean get() = writerAdmission?.isSampleMode == true
+
+    /** The sync stops while a page shows the sample person. What the strap sends live is the user's own and goes on. */
+    internal fun pauseForSampleMode() {
+        history.sync.linkEnded()
+        if (history.backfilling) {
+            bumpOffloadGeneration()
+            if (handler.looper.thread.isAlive) {
+                handler.post { exitBackfilling("sample-mode") }
+            } else {
+                history.backfilling = false
+                projection.transferLease.endHistory()
+            }
+        }
+    }
+
+    internal fun resumeFromSampleMode() {
+        log("Sample mode exited: strap live & backfill intake resumed")
+        if (handler.looper.thread.isAlive) {
+            handler.post {
+                if (!isSampleMode && projection._state.value.connected && link.connectHandshakeDone && !history.backfilling) {
+                    beginBackfill(BackfillTrigger.FOREGROUND)
+                }
+            }
+        }
+    }
     @Volatile internal var disposed: Boolean = false
     internal val clock: LinkClock = LinkClock(SystemClock::elapsedRealtime)
     internal val handler: Handler = Handler(bleLooper)
@@ -62,7 +88,6 @@ internal class WhoopClientAssembly(
     internal val sharing = WhoopSharingControllerState(this)
     internal val deviceCommands = WhoopDeviceCommandsState(this)
     internal val commands = WhoopCommandSenderState(this)
-    internal val historyAck = WhoopHistoryAckSenderState(this)
     internal val livePersistence = WhoopLivePersistenceState(this)
     internal val liveEffects = WhoopLiveEffectsState(this)
     internal val history = WhoopHistoryStoreState(this)
@@ -75,14 +100,7 @@ internal class WhoopClientAssembly(
         // The shared core's daily pass writes into the same strap log as this client (Apple: `AppModel` wires
         // `AppAnalysisHost.diagnosticSink` to `live.append(log:)`).
         com.noop.core.CoreRuntime.passLogSink = { line -> log(line) }
-        ioScope.launch {
-            val rows = history.rawHistoryArchive.replayIfNeeded(
-                repository, deviceId, com.noop.ui.AppChangelog.CURRENT_VERSION,
-            )
-            if (rows > 0) {
-                log("Backfill: retro-decoded $rows record(s) from the reject archive after an update.")
-            }
-        }
+        ioScope.launch { offerLeftLiveReadings() }
         PuffinExperiment.registerDeepDataOptOutListener(commands.deepDataOptOutListener)
         com.noop.prefs.NoopPrefs.registerSettingWritesOptOutListener(commands.settingWritesOptOutListener)
         runCatching {

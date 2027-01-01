@@ -17,6 +17,17 @@ class JournalSentenceParserTest {
     private val zone: ZoneId = ZoneId.of("UTC")
     private val bedtime2300: Long = date.atTime(23, 0).atZone(zone).toEpochSecond()
 
+    /** Explicit fixed-answer stub for clause/parsing tests (late-caffeine PK decay math lives in Swift `CorePkTests`). */
+    private val clearTestAssessor: (List<DoseEvent>, Long) -> CaffeineBedtimeAssessment = { doses, _ ->
+        CaffeineBedtimeAssessment(
+            residualMgAtBedtime = 0.0,
+            totalDailyMg = doses.filter { !it.doseUnknown }.sumOf { it.doseMg },
+            riskTier = CaffeineRiskTier.LOW,
+            hoursSinceLastDose = null,
+            summary = "stub clear",
+        )
+    }
+
     private fun starterCatalog(magnesiumNumeric: Boolean = false): List<JournalCatalogDescriptor> =
         JournalSentenceParser.STARTER_CANONICALS.map { canonical ->
             if (magnesiumNumeric && canonical == JournalSentenceParser.CANONICAL_MAGNESIUM) {
@@ -40,12 +51,12 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
 
         assertEquals(sentence, draft.rawSentence)
         assertTrue("Expected zero unmatched clauses, got ${draft.unmatchedClauses}", draft.unmatchedClauses.isEmpty())
 
-        // Caffeine: 2 x 100mg at 11:00 -> 44 mg @ 23:00 (CLEAR) -> late caffeine NO
         assertEquals(1, draft.caffeineDoses.size)
         val caf = draft.caffeineDoses.single()
         assertEquals(2, caf.count)
@@ -54,7 +65,7 @@ class JournalSentenceParserTest {
         assertEquals(LocalTime.of(11, 0), Instant.ofEpochSecond(caf.inferredEpochSec).atZone(zone).toLocalTime())
 
         val lateCaf = draft.journalProposals.single { it.canonical == JournalSentenceParser.CANONICAL_LATE_CAFFEINE }
-        assertFalse("200mg at 11:00 (~44mg @ 23:00) must mark late caffeine NO", lateCaf.answeredYes)
+        assertFalse("Pre-cutoff morning caffeine with clear bedtime assessment must mark late caffeine NO", lateCaf.answeredYes)
 
         // Late meal: 21:30 -> 1.5h before 23:00 -> LATE_MEAL confounder -> YES
         assertNotNull(draft.mealTiming)
@@ -82,6 +93,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(magnesiumNumeric = true),
+            caffeineAssessor = clearTestAssessor,
         )
         val magNum = numericDraft.journalProposals.single { it.canonical == JournalSentenceParser.CANONICAL_MAGNESIUM }
         assertTrue(magNum.answeredYes)
@@ -96,6 +108,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
 
         val alcohol = draft.journalProposals.single { it.canonical == JournalSentenceParser.CANONICAL_ALCOHOL }
@@ -119,6 +132,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
 
         assertEquals(1, draft.caffeineDoses.size)
@@ -138,19 +152,34 @@ class JournalSentenceParserTest {
     }
 
     @Test
-    fun highMorningCaffeineExceeding50MgAtBedtimeStillFlagsLateCaffeineYes() {
-        // 300mg caffeine at 11:00 -> 300 * 0.5^(12/5.5) = 66.1 mg >= 50 mg at 23:00 bedtime -> YES
+    fun highMorningCaffeineExceeding50MgFromAssessorStillFlagsLateCaffeineYes() {
+        var capturedDoses: List<DoseEvent>? = null
+        var capturedBedtime: Long? = null
+        val highResidualAssessor: (List<DoseEvent>, Long) -> CaffeineBedtimeAssessment = { doses, bedtime ->
+            capturedDoses = doses
+            capturedBedtime = bedtime
+            CaffeineBedtimeAssessment(
+                residualMgAtBedtime = 66.1,
+                totalDailyMg = doses.sumOf { it.doseMg },
+                riskTier = CaffeineRiskTier.MODERATE,
+                hoursSinceLastDose = 12.0,
+                summary = "66 mg residual at bedtime",
+            )
+        }
         val draft = JournalSentenceParser.parse(
             sentence = "300mg caffeine before noon",
             date = date,
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = highResidualAssessor,
         )
+        assertEquals(bedtime2300, capturedBedtime)
+        assertEquals(300.0, capturedDoses?.single()?.doseMg ?: 0.0, 1e-6)
         assertEquals(1, draft.caffeineDoses.size)
         assertEquals(300.0, draft.caffeineDoses.single().totalMg, 1e-6)
         val lateCaf = draft.journalProposals.single { it.canonical == JournalSentenceParser.CANONICAL_LATE_CAFFEINE }
-        assertTrue("Residual ~66mg @ bed (>= 50mg) must flag late caffeine YES", lateCaf.answeredYes)
+        assertTrue("Assessor residual >= 50 mg must flag late caffeine YES", lateCaf.answeredYes)
     }
 
     @Test
@@ -161,6 +190,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
 
         assertTrue(draft.caffeineDoses.isEmpty())
@@ -201,6 +231,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = catalog,
+            caffeineAssessor = clearTestAssessor,
         )
 
         val creatine = draft.journalProposals.single { it.canonical == "Did you take creatine?" }
@@ -222,6 +253,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
 
         assertEquals(2, draft.caffeineDoses.size)
@@ -247,6 +279,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertTrue(emptyDraft.journalProposals.isEmpty())
         assertTrue(emptyDraft.caffeineDoses.isEmpty())
@@ -259,6 +292,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertEquals(1, partialDraft.journalProposals.size)
         assertEquals(JournalSentenceParser.CANONICAL_MAGNESIUM, partialDraft.journalProposals.single().canonical)
@@ -276,6 +310,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertTrue("Expected zero unmatched clauses, got ${lateCoffee.unmatchedClauses}", lateCoffee.unmatchedClauses.isEmpty())
         assertEquals(1, lateCoffee.caffeineDoses.size)
@@ -294,6 +329,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertTrue("Expected zero unmatched clauses, got ${lateDinner.unmatchedClauses}", lateDinner.unmatchedClauses.isEmpty())
         assertNotNull(lateDinner.mealTiming)
@@ -312,6 +348,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertTrue("Expected zero unmatched clauses, got ${morningMeal.unmatchedClauses}", morningMeal.unmatchedClauses.isEmpty())
         assertNotNull(morningMeal.mealTiming)
@@ -334,6 +371,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertNull(timelessMeal.mealTiming)
         assertTrue(timelessMeal.journalProposals.none { it.canonical == JournalSentenceParser.CANONICAL_LATE_MEAL })
@@ -345,6 +383,7 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertTrue("0mg caffeine must not emit a 0.0 mg dose", zeroCaf.caffeineDoses.isEmpty())
         assertFalse(
@@ -357,10 +396,27 @@ class JournalSentenceParserTest {
             zone = zone,
             plannedBedtimeEpochSec = bedtime2300,
             catalog = starterCatalog(),
+            caffeineAssessor = clearTestAssessor,
         )
         assertEquals(2, multiModifier.caffeineDoses.single().count)
         val alc = multiModifier.journalProposals.single { it.canonical == JournalSentenceParser.CANONICAL_ALCOHOL }
         assertTrue(alc.answeredYes)
         assertTrue(alc.noteSnippet!!.contains("2 drinks"))
+    }
+
+    /** With no bedtime logged or planned, only the words say that a meal or a coffee was late, and an hour nobody said is marked as a guess. */
+    @Test
+    fun withoutABedtimeNothingIsWorkedOutFromOne() {
+        fun parse(sentence: String, bedtime: Long? = null) =
+            JournalSentenceParser.parse(sentence, date, zone, bedtime, starterCatalog(), clearTestAssessor)
+        val dinner = parse("dinner at 9:30pm").mealTiming!!
+        assertNull(dinner.classification)
+        assertFalse(dinner.countsAsConfounder)
+        assertTrue(parse("dinner before bed").mealTiming!!.countsAsConfounder)
+
+        assertTrue(parse("coffee before bed").caffeineDoses.single().timeIsGuess)
+        val planned = parse("coffee before bed", date.atTime(22, 0).atZone(zone).toEpochSecond()).caffeineDoses.single()
+        assertFalse(planned.timeIsGuess)
+        assertEquals(LocalTime.of(21, 15), Instant.ofEpochSecond(planned.inferredEpochSec).atZone(zone).toLocalTime())
     }
 }

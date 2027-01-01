@@ -15,6 +15,53 @@ import XCTest
 /// offsets — so the real serial and session token never enter a committed fixture.
 final class Whoop5CommandResponseTests: XCTestCase {
 
+    func testRev3HelloAndPendingOnTheSame128ByteEnvelope() {
+        var body = [UInt8](repeating: 0, count: 111)
+        body[0] = 3
+        body[1] = 0x39
+        body[2] = 0x02
+        body[5] = 7
+        body.replaceSubrange(91..<98, with: [50, 44, 1, 0x78, 0x56, 0x34, 0xF2])
+        body[102] = 1
+        body.replaceSubrange(107..<111, with: [0xAB, 0xCD, 0xEF, 0x91])
+
+        for (flag, state) in [(0x80, "NOT_INITIALISED"), (0x40, "LOCKED"), (0x00, "UNLOCKED")] {
+            body[103] = UInt8(flag)
+            let frame = puffinCommandFrame(cmd: 145, seq: 7, payload: [6, 1] + body, type: 38)
+            XCTAssertEqual(frame.count, 128)
+            let parsed = parseFrame(frame, family: .whoop5)
+            XCTAssertTrue(parsed.ok)
+            XCTAssertEqual(parsed.parsed["fw_version"], .string("50.44.1.4063516280"))
+            XCTAssertEqual(parsed.parsed["hello_battery_pct"], .double(56.9))
+            XCTAssertEqual(parsed.parsed["hello_charging"], .bool(true))
+            XCTAssertEqual(parsed.parsed["hello_on_wrist"], .bool(true))
+            XCTAssertEqual(parsed.parsed["hello_lock_state"], .string(state))
+            XCTAssertEqual(parsed.parsed["hello_lock_counter"], .int(0x91EFCDAB))
+        }
+
+        let pending = puffinCommandFrame(cmd: 145, seq: 7, payload: [6, 2] + body, type: 38)
+        XCTAssertEqual(pending.count, 128)
+        let parsed = parseFrame(pending, family: .whoop5).parsed
+        XCTAssertEqual(parsed["hello_state"], .string("pending"))
+        XCTAssertNil(parsed["fw_version"])
+        XCTAssertNil(parsed["hello_lock_counter"])
+    }
+
+    func testRev1HelloHasTelemetryWithoutRev3LockFields() {
+        var body = [UInt8](repeating: 0, count: 107)
+        body[0] = 1
+        body[1] = 83
+        body.replaceSubrange(91..<98, with: [50, 41, 1, 2, 1, 0, 0])
+        let frame = puffinCommandFrame(cmd: 145, seq: 7, payload: [6, 1] + body, type: 36)
+        let parsed = parseFrame(frame, family: .whoop5).parsed
+        XCTAssertEqual(parsed["fw_version"], .string("50.41.1.258"))
+        XCTAssertEqual(parsed["hello_battery_pct"], .double(8.3))
+        XCTAssertEqual(parsed["hello_charging"], .bool(false))
+        XCTAssertEqual(parsed["hello_on_wrist"], .bool(false))
+        XCTAssertNil(parsed["hello_lock_state"])
+        XCTAssertNil(parsed["hello_lock_counter"])
+    }
+
     private func bytes(_ s: String) -> [UInt8] {
         var out = [UInt8](); var i = s.startIndex
         while i < s.endIndex {

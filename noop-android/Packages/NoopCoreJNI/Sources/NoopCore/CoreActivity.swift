@@ -27,6 +27,8 @@ enum CoreActivity {
         /// The words the Apple app shows, from the same catalog, so both platforms say the same thing. The
         /// span lines are formats with two `%@` times and one `%lld` minute count (`%1$@`… in some languages).
         var labels: [String: String]
+        /// The suggestions could not be read. The two lists are then not empty, but unknown.
+        var error: String?
     }
 
     static let words: [String: String] = [
@@ -47,40 +49,46 @@ enum CoreActivity {
               walks: args["walks"] as? Bool ?? true)
     }
 
-    static func list(reader: StoreReader, args: [String: Any], now: Int = Int(Date().timeIntervalSince1970)) async -> Output {
+    static func list(reader: StoreReader, args: [String: Any], snapshot: GooseClock.Snapshot) async -> Output {
+        let now = Int(clamping: snapshot.epochSeconds)
         let id = reader.activeDeviceId
-        if let hrMax = (args["maxHR"] as? NSNumber)?.intValue {
-            _ = try? await ActivitySuggestions.refresh(store: reader.store, deviceId: id, computedId: id + "-noop",
-                                                       hrMax: hrMax, now: now)
-        }
-        let all = await resolved(reader: reader, settings: settings(args),
-                                 legacy: WorkoutSource.dismissedWindows(args["dismissed"] as? [String] ?? []), now: now)
+        var all: [ActivitySuggestions.Suggestion] = [], failure: String?
+        do {
+            if let hrMax = (args["maxHR"] as? NSNumber)?.intValue {
+                _ = try await ActivitySuggestions.refresh(store: reader.store, deviceId: id, computedId: DeviceOrigin.computedId(for: id),
+                                                          hrMax: hrMax, now: now)
+            }
+            all = try await resolved(reader: reader, settings: settings(args),
+                                     legacy: WorkoutSource.dismissedWindows(args["dismissed"] as? [String] ?? []), now: now)
+        } catch { failure = "storeFailed" }
         let snoozed = Set(args["snoozed"] as? [String] ?? [])
         var labels = words.mapValues { $0.localizedCatalogValue }
         if labels["kind.run"] == "sport.running" { labels["kind.run"] = "Running" }
         return Output(toAsk: ActivitySuggestions.toAsk(all, now: now, snoozed: snoozed).map(item),
-                      inbox: ActivitySuggestions.inbox(all, now: now).map(item), labels: labels)
+                      inbox: ActivitySuggestions.inbox(all, now: now).map(item), labels: labels, error: failure)
     }
 
     static func resolved(reader: StoreReader, settings: ActivitySuggestions.Settings, legacy: [Range<Int>],
-                         now: Int) async -> [ActivitySuggestions.Suggestion] {
+                         now: Int) async throws -> [ActivitySuggestions.Suggestion] {
         let from = now - (ActivitySuggestions.listDays + 1) * 86_400
-        let candidates = (try? await reader.store.activityCandidates(deviceId: reader.activeDeviceId, from: from,
-                                                                     to: now + 1)) ?? []
-        let answers = (try? await reader.store.activitySuggestionAnswers(from: from, to: now + 1)) ?? []
-        let workouts = await reader.rawWorkoutRows(from: from - 86_400, to: now + 86_400, dismissedDetectedSpans: [])
-        let dataThrough = await ActivitySuggestions.dataThrough(store: reader.store, deviceId: reader.activeDeviceId)
+        let candidates = try await reader.store.activityCandidates(deviceId: reader.activeDeviceId, from: from, to: now + 1)
+        // Without the answers a suggestion that was turned down would be asked again.
+        let answers = try await reader.store.activitySuggestionAnswers(from: from, to: now + 1)
+        // Without the workouts one that is logged would be asked about, and without the mark one that is still going on.
+        let workouts = try await reader.rawWorkoutRowsChecked(from: from - 86_400, to: now + 86_400, dismissedDetectedSpans: [])
+        let dataThrough = try await ActivitySuggestions.dataThrough(store: reader.store, deviceId: reader.activeDeviceId)
         return ActivitySuggestions.resolve(candidates: candidates, answers: answers, workouts: workouts,
                                            legacyDismissed: legacy, settings: settings, dataThrough: dataThrough)
     }
 
     /// "answer" is everyday or housework (an answer row only), or sport/walk with `sport`, `start` and `end`
     /// (the session as the wearer saved it), which writes the confirmed workout row first.
-    static func answer(reader: StoreReader, args: [String: Any], now: Int = Int(Date().timeIntervalSince1970)) async throws -> Bool {
+    static func answer(reader: StoreReader, args: [String: Any], snapshot: GooseClock.Snapshot) async throws -> Bool {
+        let now = Int(clamping: snapshot.epochSeconds)
         guard let id = args["id"] as? String,
               let raw = args["answer"] as? String, let answer = ActivitySuggestionAnswer.Answer(rawValue: raw),
               let origin = (args["origin"] as? String).flatMap(ActivitySuggestionAnswer.Origin.init(rawValue:)),
-              let s = await resolved(reader: reader, settings: .init(level: .more, walks: true), legacy: [], now: now)
+              let s = try await resolved(reader: reader, settings: .init(level: .more, walks: true), legacy: [], now: now)
                 .first(where: { $0.id == id }) else { return false }
         var workout: ActivitySuggestionAnswer.WorkoutKey?
         var confirmedRow: WorkoutRow?
@@ -89,11 +97,19 @@ enum CoreActivity {
             let start = (args["start"] as? NSNumber)?.intValue ?? s.start
             let end = (args["end"] as? NSNumber)?.intValue ?? s.end
             let name = (args["sport"] as? String) ?? (answer == .walk ? "Walking" : "Workout")
-            guard end > start else { return false }
-            let row = WorkoutRow(startTs: start, endTs: end, sport: name, source: WorkoutSource.confirmedSuggestionSource,
-                                 durationS: Double(end - start), energyKcal: nil, avgHr: s.avgBpm, maxHr: nil,
-                                 strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
-            confirmedRow = row
+            // Another workout in those hours is no obstacle: the suggestion was made for them.
+            switch try await CoreSleepActions.checkWindow(.workout, start: start, end: end, strapId: reader.activeDeviceId,
+                                                          store: reader.store, now: now) {
+            case .ok, .askOverlap: break
+            case let refused: throw WorkoutWriteRefusal.window(refused)
+            }
+            func confirmed(_ heart: (averageBpm: Int, peakBpm: Int)?) -> WorkoutRow {
+                WorkoutRow(startTs: start, endTs: end, sport: name, source: WorkoutSource.confirmedSuggestionSource,
+                           durationS: Double(end - start), energyKcal: nil, avgHr: heart?.averageBpm, maxHr: heart?.peakBpm,
+                           strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+            }
+            // Of the hours that the wearer gave, which need not be those of the suggestion.
+            confirmedRow = confirmed(try await WorkoutHeartRateFills.heartRate(of: confirmed(nil), reader: reader))
             workout = .init(deviceId: reader.activeDeviceId, startTs: start, sport: name)
             sport = answer == .sport ? name : nil
         }

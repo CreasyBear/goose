@@ -1,0 +1,1196 @@
+{
+  "adherenceSummary" : {
+    "adherence28dPct" : 100,
+    "adherence7dPct" : 100,
+    "completeDays" : 3,
+    "cycleOffDays" : 0,
+    "days" : [
+      {
+        "dayIso" : "2026-03-05",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : 0,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "COMPLETE",
+        "takenCount" : 2,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-06",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : 0,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "COMPLETE",
+        "takenCount" : 2,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-07",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : 0,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "COMPLETE",
+        "takenCount" : 2,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-08",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : 0,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "FUTURE_PLANNED",
+        "takenCount" : 1,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-09",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : null,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "FUTURE_PLANNED",
+        "takenCount" : 0,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-10",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : null,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "FUTURE_PLANNED",
+        "takenCount" : 0,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      },
+      {
+        "dayIso" : "2026-03-11",
+        "dueCount" : 2,
+        "meanTimingDeltaMinutes" : null,
+        "sitesUsed" : [
+
+        ],
+        "stateCode" : "FUTURE_PLANNED",
+        "takenCount" : 0,
+        "titrationStepUpLabel" : null,
+        "unscheduledCount" : 0
+      }
+    ],
+    "fromDayIso" : "2026-03-05",
+    "meanAbsTimingDeltaMinutes" : 0,
+    "missedDays" : 0,
+    "partialDays" : 0,
+    "programAdherencePct" : 100,
+    "toDayIso" : "2026-03-11",
+    "totalDueItems" : 7,
+    "totalTakenItems" : 7,
+    "washoutDays" : 0
+  },
+  "alignedNights" : [
+    {
+      "compoundId" : "caffeine",
+      "eventCount" : 4,
+      "hrvDeltaMs" : 1,
+      "isAbstained" : false,
+      "leftOut" : 0,
+      "nights" : [
+        {
+          "hrvMs" : 54.5,
+          "hrvNights" : 4,
+          "offset" : -2,
+          "recoveryNights" : 4,
+          "recoveryPct" : 57.5,
+          "restingHrBpm" : 55.5,
+          "restingHrNights" : 4,
+          "scoredEvents" : 4,
+          "sleepMinutes" : 436.5,
+          "sleepNights" : 4
+        },
+        {
+          "hrvMs" : 55.5,
+          "hrvNights" : 4,
+          "offset" : -1,
+          "recoveryNights" : 4,
+          "recoveryPct" : 58.5,
+          "restingHrBpm" : 56.5,
+          "restingHrNights" : 4,
+          "scoredEvents" : 4,
+          "sleepMinutes" : 437.5,
+          "sleepNights" : 4
+        },
+        {
+          "hrvMs" : 56,
+          "hrvNights" : 3,
+          "offset" : 0,
+          "recoveryNights" : 3,
+          "recoveryPct" : 59,
+          "restingHrBpm" : 57,
+          "restingHrNights" : 3,
+          "scoredEvents" : 3,
+          "sleepMinutes" : 438,
+          "sleepNights" : 3
+        },
+        {
+          "hrvMs" : 56.5,
+          "hrvNights" : 2,
+          "offset" : 1,
+          "recoveryNights" : 2,
+          "recoveryPct" : 59.5,
+          "restingHrBpm" : 57.5,
+          "restingHrNights" : 2,
+          "scoredEvents" : 2,
+          "sleepMinutes" : 438.5,
+          "sleepNights" : 2
+        },
+        {
+          "hrvMs" : null,
+          "hrvNights" : 1,
+          "offset" : 2,
+          "recoveryNights" : 1,
+          "recoveryPct" : null,
+          "restingHrBpm" : null,
+          "restingHrNights" : 1,
+          "scoredEvents" : 1,
+          "sleepMinutes" : null,
+          "sleepNights" : 1
+        }
+      ],
+      "requiredEvents" : 3,
+      "rhrDeltaBpm" : 1,
+      "sleepDeltaMinutes" : 1
+    },
+    {
+      "compoundId" : "melatonin_er",
+      "eventCount" : 3,
+      "hrvDeltaMs" : 1.5,
+      "isAbstained" : false,
+      "leftOut" : 0,
+      "nights" : [
+        {
+          "hrvMs" : 54,
+          "hrvNights" : 3,
+          "offset" : -2,
+          "recoveryNights" : 3,
+          "recoveryPct" : 57,
+          "restingHrBpm" : 55,
+          "restingHrNights" : 3,
+          "scoredEvents" : 3,
+          "sleepMinutes" : 436,
+          "sleepNights" : 3
+        },
+        {
+          "hrvMs" : 55,
+          "hrvNights" : 3,
+          "offset" : -1,
+          "recoveryNights" : 3,
+          "recoveryPct" : 58,
+          "restingHrBpm" : 56,
+          "restingHrNights" : 3,
+          "scoredEvents" : 3,
+          "sleepMinutes" : 437,
+          "sleepNights" : 3
+        },
+        {
+          "hrvMs" : 56,
+          "hrvNights" : 3,
+          "offset" : 0,
+          "recoveryNights" : 3,
+          "recoveryPct" : 59,
+          "restingHrBpm" : 57,
+          "restingHrNights" : 3,
+          "scoredEvents" : 3,
+          "sleepMinutes" : 438,
+          "sleepNights" : 3
+        },
+        {
+          "hrvMs" : 56.5,
+          "hrvNights" : 2,
+          "offset" : 1,
+          "recoveryNights" : 2,
+          "recoveryPct" : 59.5,
+          "restingHrBpm" : 57.5,
+          "restingHrNights" : 2,
+          "scoredEvents" : 2,
+          "sleepMinutes" : 438.5,
+          "sleepNights" : 2
+        },
+        {
+          "hrvMs" : null,
+          "hrvNights" : 1,
+          "offset" : 2,
+          "recoveryNights" : 1,
+          "recoveryPct" : null,
+          "restingHrBpm" : null,
+          "restingHrNights" : 1,
+          "scoredEvents" : 1,
+          "sleepMinutes" : null,
+          "sleepNights" : 1
+        }
+      ],
+      "requiredEvents" : 3,
+      "rhrDeltaBpm" : 1.5,
+      "sleepDeltaMinutes" : 1.5
+    }
+  ],
+  "baselineComparisons" : [
+    {
+      "bandHigh" : 80.26216023637258,
+      "bandLow" : 55.27117309696075,
+      "baseline" : {
+        "count" : 90,
+        "max" : 82,
+        "mean" : 67.76666666666667,
+        "median" : 67.5,
+        "min" : 55,
+        "p25" : 60,
+        "p75" : 75,
+        "sd" : 8.330329046470608
+      },
+      "deltaFromBaseline" : -7.766666666666666,
+      "isCalibrated" : true,
+      "key" : "RECOVERY",
+      "latest" : 60,
+      "zScore" : -0.9323361206190584
+    },
+    {
+      "bandHigh" : 442.5762874369134,
+      "bandLow" : 401.97926811864215,
+      "baseline" : {
+        "count" : 90,
+        "max" : 449,
+        "mean" : 422.27777777777777,
+        "median" : 422,
+        "min" : 400,
+        "p25" : 411,
+        "p75" : 433,
+        "sd" : 13.532339772757087
+      },
+      "deltaFromBaseline" : 16.72222222222223,
+      "isCalibrated" : true,
+      "key" : "SLEEP",
+      "latest" : 439,
+      "zScore" : 1.2357229055013028
+    },
+    {
+      "bandHigh" : 56.832558991604195,
+      "bandLow" : 48.167441008395805,
+      "baseline" : {
+        "count" : 90,
+        "max" : 57,
+        "mean" : 52.5,
+        "median" : 52.5,
+        "min" : 48,
+        "p25" : 50,
+        "p75" : 55,
+        "sd" : 2.8883726610694618
+      },
+      "deltaFromBaseline" : 4.5,
+      "isCalibrated" : true,
+      "key" : "HRV",
+      "latest" : 57,
+      "zScore" : 1.5579707080920127
+    },
+    {
+      "bandHigh" : 58.1332045841299,
+      "bandLow" : 53.8667954158701,
+      "baseline" : {
+        "count" : 90,
+        "max" : 58,
+        "mean" : 56,
+        "median" : 56,
+        "min" : 54,
+        "p25" : 55,
+        "p75" : 57,
+        "sd" : 1.4221363894199317
+      },
+      "deltaFromBaseline" : 2,
+      "isCalibrated" : true,
+      "key" : "RESTING_HR",
+      "latest" : 58,
+      "zScore" : 1.4063348739819324
+    },
+    {
+      "bandHigh" : null,
+      "bandLow" : null,
+      "baseline" : {
+        "count" : 0,
+        "max" : null,
+        "mean" : null,
+        "median" : null,
+        "min" : null,
+        "p25" : null,
+        "p75" : null,
+        "sd" : null
+      },
+      "deltaFromBaseline" : null,
+      "isCalibrated" : false,
+      "key" : "SPO2",
+      "latest" : null,
+      "zScore" : null
+    }
+  ],
+  "biologicalDay" : "2026-03-08",
+  "calibration" : {
+    "currentNights" : 90,
+    "isCalibrated" : true,
+    "progressDescriptor" : "Baseline calibrated · 90 nights",
+    "requiredNights" : 4,
+    "stage" : "CALIBRATED",
+    "trustedNights" : 14
+  },
+  "capturedAtUtcIso" : "2026-03-08T20:00:00.000Z",
+  "doseDetails" : [
+
+  ],
+  "fixtureId" : "03_dst_transition_week",
+  "metricAvailability" : [
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : -17,
+      "key" : "RECOVERY",
+      "last7Mean" : 61,
+      "mean" : 70,
+      "prior7Mean" : 78,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 7,
+      "key" : "SLEEP",
+      "last7Mean" : 436,
+      "mean" : 429,
+      "prior7Mean" : 429,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 1.2857142857142847,
+      "key" : "HRV",
+      "last7Mean" : 54,
+      "mean" : 52.714285714285715,
+      "prior7Mean" : 52.714285714285715,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 0.5714285714285765,
+      "key" : "RESTING_HR",
+      "last7Mean" : 56.42857142857143,
+      "mean" : 56.095238095238095,
+      "prior7Mean" : 55.857142857142854,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MISSING",
+      "days" : 21,
+      "delta" : null,
+      "key" : "SPO2",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : -17,
+      "key" : "RECOVERY",
+      "last7Mean" : 61,
+      "mean" : 67.76666666666667,
+      "prior7Mean" : 78,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 7,
+      "key" : "SLEEP",
+      "last7Mean" : 436,
+      "mean" : 422.27777777777777,
+      "prior7Mean" : 429,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 1.2857142857142847,
+      "key" : "HRV",
+      "last7Mean" : 54,
+      "mean" : 52.5,
+      "prior7Mean" : 52.714285714285715,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 0.5714285714285765,
+      "key" : "RESTING_HR",
+      "last7Mean" : 56.42857142857143,
+      "mean" : 56,
+      "prior7Mean" : 55.857142857142854,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MISSING",
+      "days" : 90,
+      "delta" : null,
+      "key" : "SPO2",
+      "last7Mean" : null,
+      "mean" : null,
+      "prior7Mean" : null,
+      "scoredDays" : 0
+    }
+  ],
+  "pkOverlay" : {
+    "endEpochSec" : 1773028800,
+    "epochsSec" : [
+      1772427600,
+      1772435950,
+      1772444300,
+      1772452650,
+      1772461000,
+      1772469350,
+      1772477700,
+      1772486050,
+      1772494400,
+      1772502750,
+      1772511100,
+      1772519450,
+      1772527800,
+      1772536150,
+      1772544500,
+      1772552850,
+      1772561200,
+      1772569550,
+      1772577900,
+      1772586250,
+      1772594600,
+      1772602950,
+      1772611300,
+      1772619650,
+      1772628000,
+      1772636350,
+      1772644700,
+      1772653050,
+      1772661400,
+      1772669750,
+      1772678100,
+      1772686450,
+      1772694800,
+      1772703150,
+      1772711500,
+      1772719850,
+      1772728200,
+      1772736550,
+      1772744900,
+      1772753250,
+      1772761600,
+      1772769950,
+      1772778300,
+      1772786650,
+      1772795000,
+      1772803350,
+      1772811700,
+      1772820050,
+      1772828400,
+      1772836750,
+      1772845100,
+      1772853450,
+      1772861800,
+      1772870150,
+      1772878500,
+      1772886850,
+      1772895200,
+      1772903550,
+      1772911900,
+      1772920250,
+      1772928600,
+      1772936950,
+      1772945300,
+      1772953650,
+      1772962000,
+      1772970350,
+      1772978700,
+      1772987050,
+      1772995400,
+      1773003750,
+      1773012100,
+      1773020450,
+      1773028800
+    ],
+    "lanes" : [
+      {
+        "compoundId" : "caffeine",
+        "displayUnitLabel" : "mg",
+        "peakCanonical" : 130.85494543767896,
+        "percentOfPeak" : [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          100,
+          74.87843400897106,
+          55.89941322809473,
+          41.730898044243396,
+          31.153598061439837,
+          23.257267819752343,
+          17.3623767429029,
+          12.96163111242469,
+          9.676318143669443,
+          7.223715287480603,
+          98.86613720641434,
+          86.90522235530088,
+          64.87794443866115,
+          48.433690595130464,
+          36.15747084649614,
+          26.992836638112,
+          20.151111588116187,
+          15.043520756294718,
+          11.230522730990755,
+          8.383984231784652,
+          6.258942106483106,
+          96.39954170237061,
+          71.97198875525903,
+          53.72964677543559,
+          40.11109029694075,
+          29.944354027372516,
+          22.3545241846744,
+          16.68844654542849,
+          12.45851827571255,
+          9.300726535795024,
+          6.943322807679089,
+          94.69506040973158,
+          70.69559105221448,
+          52.77677050795824,
+          39.39973430820041,
+          29.413301507766555,
+          21.95807461084115,
+          16.39248285296887
+        ],
+        "slot" : 0
+      },
+      {
+        "compoundId" : "melatonin_er",
+        "displayUnitLabel" : "mg",
+        "peakCanonical" : 0.06137549335792235,
+        "percentOfPeak" : [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          98.34557760272419,
+          99.40011662961058,
+          31.666388051190147,
+          3.712234444638623,
+          0.4351833403302539,
+          0.05101631982687648,
+          0.005980617012367722,
+          0.0007011046655266378,
+          8.219014041640083e-05,
+          9.635108014284107e-06,
+          69.00475241418758,
+          99.64942002737621,
+          66.66947449529184,
+          7.815628538681764,
+          0.9162221258145633,
+          0.10740824997470637,
+          0.012591414066072268,
+          0.0014760850141457298,
+          0.00017304068927861545,
+          2.028547126965286e-05,
+          2.3780553946439076e-06,
+          100,
+          99.28795091332329,
+          16.45479301743562,
+          1.9289869483495587,
+          0.22613415077943846,
+          0.02650959053530856,
+          0.003107705704456646,
+          0.00036431474611608766,
+          4.2708430868242464e-05,
+          5.006687449994767e-06,
+          5.869314023563107e-07
+        ],
+        "slot" : 1
+      }
+    ],
+    "startEpochSec" : 1772427600,
+    "weightAssumed" : null
+  },
+  "programRollups" : [
+
+  ],
+  "schemaVersion" : 3,
+  "substances" : {
+    "dueCheckIns" : [
+      {
+        "compoundId" : "melatonin_er",
+        "doseAmount" : 2,
+        "doseUnit" : "MG",
+        "isWeeklyOrMultiDay" : false,
+        "sameCompoundTakenTodayMg" : null,
+        "scheduleId" : "sched-melatonin_er",
+        "scheduledEpochSec" : 1773021600,
+        "slotKey" : "sched:sched-melatonin_er:2026-03-08",
+        "stepIndex" : 0
+      }
+    ],
+    "forecasts" : [
+      {
+        "centralSamples" : "BihrQtBPT0KlwzZClB8hQoELDkJ/c/pBqcvcQcSmwkFemqtBoUiXQdJehUEGKGtB0E9PQaXDNkGUHyFBgQsOQX9z+kCCMAxDPeX4QmNv20LAc8FCtIuqQgNalkJ2jIRCHrVpQtQITkJhozVCciEgQncrDUJ46PhBaW/bQcBzwUG0i6pBA1qWQXaMhEEetWlB1AhOQWGjNUFyISBBdysNQXjo+EBpb9tAw1ULQ4xj90JeG9pC/UfAQnCDqUIKcZVCEr+DQvtKaEKSyUxC7Yk0QlEpH0K3UAxCx2b3QWMb2kH9R8BBcIOpQQpxlUESv4NB+0poQZLJTEHtiTRBUSkfQbdQDEHHZvdAABsMQ1G/+EL1TdtCRlbBQrhxqkIbQ5ZCRHiEQoORaUJw6U1CtIc1QgwJIEL0FQ1CjML4QfpN20FGVsFBuHGqQRtDlkFEeIRBg5FpQXDpTUG0hzVBDAkgQfQVDUGMwvhAlCQMQzXQ+ELZXNtCZ2PBQkt9qkJPTZZCQ4GEQl+haUJr901CCJQ1QusTIEKJHw1CcNP4Qd5c20FnY8FBS32qQU9NlkFDgYRBX6FpQWv3TUEIlDVB6xMgQYkfDUFw0/hACyUMQwjR+EKSXdtCC2TBQtt9qkLOTZZCsoGEQiWiaUIZ+E1CopQ1QnIUIEIAIA1CQ9T4QZhd20ELZMFB232qQc5NlkGygYRBJaJpQRn4TUGilDVBchQgQQAgDUFD1PhAESUMQxLR+EKbXdtCE2TBQuJ9qkLUTZZCuIGEQi6iaUIi+E1CqZQ1QngUIEIGIA1CTdT4QaFd20ETZMFB4n2qQdRNlkG4gYRBLqJpQSL4TUGplDVBeBQgQQYgDUFN1PhAEiUMQxLR+EKcXdtCE2TBQuN9qkLVTZZCuIGEQg==",
+        "compoundId" : "caffeine",
+        "plannedDoseEpochsSec" : [
+          1773057600,
+          1773147600,
+          1773234000,
+          1773320400,
+          1773406800,
+          1773493200,
+          1773579600
+        ],
+        "scheduleId" : "sched-caffeine",
+        "startEpochSec" : 1773000000,
+        "stepSec" : 3600
+      },
+      {
+        "centralSamples" : "Jy8dNayDeTQnCsYzJy8dM6yDeTInCsYxJy8dMfijdD2wOns9cih6PTWkeT0mLx09rIN5PCcKxjsnLx07rIN5OicKxjknLx05rIN5OCcKxjcnLx03rIN5NicKxjUnLx01rIN5NCcKxjMnLx0zrIN5MicKxjEnLx0xrIN5MPejdD2wOns9cih6PTWkeT0mLx09rIN5PCcKxjsnLx07rIN5OicKxjknLx05rIN5OCcKxjcnLx03rIN5NicKxjUnLx01rIN5NCcKxjMnLx0zrIN5MicKxjEnLx0xrIN5MCcKxi/3o3Q9sDp7PXIoej01pHk9Ji8dPayDeTwnCsY7Jy8dO6yDeTonCsY5Jy8dOayDeTgnCsY3Jy8dN6yDeTYnCsY1Jy8dNayDeTQnCsYzJy8dM6yDeTInCsYxJy8dMayDeTD3o3Q9sDp7PXIoej01pHk9Ji8dPayDeTwnCsY7Jy8dO6yDeTonCsY5Jy8dOayDeTgnCsY3Jy8dN6yDeTYnCsY1Jy8dNayDeTQnCsYzJy8dM6yDeTInCsYxJy8dMayDeTD3o3Q9sDp7PXIoej01pHk9Ji8dPayDeTwnCsY7Jy8dO6yDeTonCsY5Jy8dOayDeTgnCsY3Jy8dN6yDeTYnCsY1Jy8dNayDeTQnCsYzJy8dM6yDeTInCsYxJy8dMayDeTD3o3Q9sDp7PXIoej01pHk9Ji8dPayDeTwnCsY7Jy8dO6yDeTonCsY5Jy8dOayDeTgnCsY3Jy8dN6yDeTYnCsY1Jy8dNayDeTQnCsYzJy8dM6yDeTInCsYxJy8dMayDeTD3o3Q9sDp7PXIoej01pHk9Ji8dPayDeTwnCsY7Jy8dO6yDeTonCsY5Jy8dOayDeTgnCsY3Jy8dN6yDeTYnCsY1Jy8dNQ==",
+        "compoundId" : "melatonin_er",
+        "plannedDoseEpochsSec" : [
+          1773021600,
+          1773108000,
+          1773198000,
+          1773284400,
+          1773370800,
+          1773457200,
+          1773543600
+        ],
+        "scheduleId" : "sched-melatonin_er",
+        "startEpochSec" : 1773000000,
+        "stepSec" : 3600
+      }
+    ],
+    "inventoryLots" : [
+
+    ],
+    "nowEpochSec" : 1773000000,
+    "onBoard" : [
+      {
+        "activeNowCanonical" : 58.789083618561286,
+        "clearBelowEpochSec" : 1773004626,
+        "compoundId" : "caffeine",
+        "displayUnitLabel" : "mg",
+        "dosesLeftOut" : null,
+        "fractionRemainingInOneHour" : 0.8815912549960215,
+        "halfLifeHours" : 5.5
+      }
+    ],
+    "onBoardMassTotalMg" : 58.789083618561286,
+    "overlaps" : [
+
+    ],
+    "programs" : [
+
+    ],
+    "riverEndEpochSec" : 1773028800,
+    "riverStartEpochSec" : 1772427600,
+    "rivers" : [
+      {
+        "centralSamples" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADDcSxCdlr4QjoSB0PfrQRDytT/Qv269ULl3OtCrFniQvk42UJRdNBC/wvIQsL4v0KcOrhC08qwQmmpqUIo0KJCFD+cQnbwlUJO5I9CWxWKQp6DhEJ8VH5CehJ0Qkk4akLrxWBCKLNXQij+TkLqpEZCKqA+QurvNkJ7jS9C3XgoQuirIUKdJhtCUeMUQgXiDkJ/HQlCwZUDQvWL/EFdXPJB25PoQXIy30H4L9ZBcYzNQVhAxUGvS71Biqe1QexTrkF0SqdBJIugQR4QmkFi2ZNBiuGNQZcoiEGOqYJB4ch6QVKpcEFf8mZBzaFdQYCvVEF6G0xBRt5DQeX3O0F3YTRBABstQSkeJkH2ah9BkvsYQf7PEkHc4gxBLzQHQQO/AUG3BvlAVPnuQEEY4EIERAxDd+UMQz5rCEMvJgNDucz7Qj2p8ULO6OdCdY7eQqKS1UJ19cxCda/EQvO+vEIcIrVCUNKtQpLPpkLIE6BC856ZQndrk0JTeY1CXMOHQpRJgkJuDnpCjPhvQrxIZkIB/1xCRhNUQo6FS0JnTkNC0207QvncM0LZmyxCJKQlQt31HkIzixhCJ2QSQmB7DELf0AZCtl8BQsxP+EHLSe5Ba63kQVBy20GYltJBOxjKQdPvwUFjHbpBHZqyQQNmq0HQeqRBh9idQWF5l0FhXZFBNX+LQeDehUF7d4BBE5J2QRCebEHwEmNBZ+hZQXYeUUF3rUhBbpVAQU7POEEcWzFBWTIqQQhVI0ExvRxB1GoWQXJYEEENhgpBk+4EQcMh/0DrYoxCL6cGQ1clDkMc5QpDRMUFQ3B2AEMbmfZCjKbsQmsb40Ka8NlCVybRQgi1yEKxnMBCRta4QsxhsULEOKpCMVujQhrDnEKAcJZC412QQkaLikKW84RCqy1/QrXgdEJLAGtC14NhQlprWELqrk9Ci05HQvJCP0J9ijdCZCMwQjcHKUL3NSJCtakbQnViFUK/Wg9ClZIJQu8EBEKeY/1BJSnzQXZa6UEJ799B4ObWQR86zkHJ6MVBoeu9QapCtkE4565BT9mnQcsSoUGtk5pBT1aUQbNajkGjm4hBIhmDQcice0HVdnFBl7dnQRJdXkEfZVVB8MdMQYmFREG4ljxBgPs0QUStLUEErCZBqfEfQTV+GUELTBNBK1sNQagD90ILmw5DqnsNQ6aqCEM0UgNDah38Qlnz8ULIMehCc9LeQsvV1UIRNM1CTe3EQkz6vEIQW7VC+AiuQgYEp0IdRqBCQc+ZQtGZk0KKpI1CDe6HQmBxgkIOXXpC2UFwQiWRZkKDQl1C9VVUQrnDS0LQi0NCFKc7QocVNEKT0CxCOtglQmwmH0IquxhC35ASQoynDEIN+gZCZIgBQqab+EG4lO5BRvPkQVC320HQ2NJBxlfKQc4swkHoV7pBRtKyQV6aq0E=",
+        "compoundId" : "caffeine",
+        "displayUnitLabel" : "mg",
+        "peakCanonical" : 142.60564364094597,
+        "slot" : 0,
+        "totalSamples" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACsTRRDmWIQQ3r1CkMSbQVDLQ8AQx/J9UKd3+tCMlriQhI52UJWdNBCAAzIQsL4v0KcOrhC08qwQmmpqUIo0KJCFD+cQnbwlUJO5I9CWxWKQp6DhEJ8VH5CehJ0Qkk4akLrxWBCKLNXQij+TkLqpEZCKqA+QurvNkJ7jS9C3XgoQuirIUKdJhtCUeMUQgXiDkJ/HQlCwZUDQvWL/EFdXPJB25PoQXIy30H4L9ZBcYzNQVhAxUGvS71Biqe1QexTrkF0SqdBJIugQR4QmkFi2ZNBiuGNQZcoiEGOqYJB4ch6QVKpcEFf8mZBzaFdQYCvVEF6G0xBRt5DQeX3O0F3YTRBABstQSkeJkH2ah9BkvsYQf7PEkHc4gxBLzQHQQO/AUG3BvlAVPnuQOSjGUOOQRRD/G4OQ9i2CEO6NANDUNL7QlCq8UID6edCf47eQqSS1UJ29cxCda/EQvO+vEIcIrVCUNKtQpLPpkLIE6BC856ZQndrk0JTeY1CXMOHQpRJgkJuDnpCjPhvQrxIZkIB/1xCRhNUQo6FS0JnTkNC0207QvncM0LZmyxCJKQlQt31HkIzixhCJ2QSQmB7DELf0AZCtl8BQsxP+EHLSe5Ba63kQVBy20GYltJBOxjKQdPvwUFjHbpBHZqyQQNmq0HQeqRBh9idQWF5l0FhXZFBNX+LQeDehUF7d4BBE5J2QRCebEHwEmNBZ+hZQXYeUUF3rUhBbpVAQU7POEEcWzFBWTIqQQhVI0ExvRxB1GoWQXJYEEENhgpBk+4EQcMh/0DgrRtDZRMXQyROEUN9gAtDKOMFQy58AENQm/ZC+absQoAb40Ke8NlCWCbRQgi1yEKxnMBCRta4QsxhsULEOKpCMVujQhrDnEKAcJZC412QQkaLikKW84RCqy1/QrXgdEJLAGtC14NhQlprWELqrk9Ci05HQvJCP0J9ijdCZCMwQjcHKUL3NSJCtakbQnViFUK/Wg9ClZIJQu8EBEKeY/1BJSnzQXZa6UEJ799B4ObWQR86zkHJ6MVBoeu9QapCtkE4565BT9mnQcsSoUGtk5pBT1aUQbNajkGjm4hBIhmDQcice0HVdnFBl7dnQRJdXkEfZVVB8MdMQYmFREG4ljxBgPs0QUStLUEErCZBqfEfQTV+GUELTBNBK1sNQT4bGkMIfhRDK50OQ1jiCEPnXANDiCH8QiT08ULvMehCe9LeQszV1UIRNM1CTe3EQkz6vEIQW7VC+AiuQgYEp0IdRqBCQc+ZQtGZk0KKpI1CDe6HQmBxgkIOXXpC2UFwQiWRZkKDQl1C9VVUQrnDS0LQi0NCFKc7QocVNEKT0CxCOtglQmwmH0IquxhC35ASQoynDEIN+gZCZIgBQqab+EG4lO5BRvPkQVC320HQ2NJBxlfKQc4swkHoV7pBRtKyQV6aq0E="
+      },
+      {
+        "centralSamples" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAZ+rQPIeOQD2WtWg9clR3PXTqej2naXs9xyJ7PQ+9ej01Y3o9Uxx6PafmeT2Lvnk9zaB5PcKKeT2yC1A9s9QZPfBt4zzSKag8gp54PMzUNzw+5Ac8e/XIO3yNlDuvrls7tmQiO3km8DoRhrE6O0ODOk0QQjoPfg86CyXUOZjcnDkM6Wc5AnorOX+E/TgCdLs4qJGKOBTrTDjCehc4uALgN8uXpTe/4XQ3dgU1N3/QBTcf48U2MkiSNhBTWDZD6R82wnrsNWnPrjWYQYE17Rg/NZJMDTXr5tA0ynaaNJRdZDQE2yg0eqT5M4CWuDNvc4gzOslJMwMqFTMpltwy0w+jMoUjcTIfQTIyis0DMsncwjFCFZAxlARVMeGBHTFp3egwsS6sMKCPfjDCZjA98mtZPaEvcz0K/Xk9r117Pb9Kez006Xo9NIh6Pfo4ej06/Hk9nM55PbeseT2Tk3k97nNtPZuHLz3KyQE9SeK/PHXhjTwJw1E8jBkbPDRO5TvwjKk7hqt6OwBZOTs2Awk72Z3KOjDHlTqXfl06pbsjOrER8jny/LI5uU+EORyqQzmSoxA5CeXVOHMdnjjH0mk4wtgsONub/zdw87w3RraLNzuOTjejuhg37czhNnv1pjal1nY2u4M2NhPrBjYBhcc1Gn2TNeEbWjX0OiE1JG7uNJBAsDSMUoI0eKxANPV2DjQPoNIz+rybM9I/ZjNnNCozp7P7MhEQujKUk4ky+mVLMgJlFjJdWd4xK2ikMcIQczGMuTMxI9sEMUh4xDD5O5EwdWz/PAN8QT06wGs9dCB4PWESez0AZns9LRZ7Pciwej0/WXo9sxR6Pe/geT1Lunk9pp15PW2IeT08V0g9ghgUPU7z2jzX5KE8o1lvPEf6MDxF0wI8fXfBO6sDjzv+fVM7zVYcO28y5zq/56o63rx8Oh/UOjqLJAo6SzzMOXoDlzmnQ185ZxUlOeAQ9DjrdrQ4IWeFOE1HRTgC1RE4uKjXN1hrnzeMwGs3w0UuN9DbADdzgr42T92MNmtCUDYL8xk2wanjNf1KqDXm33g1Dvk3NfwHCDUeHck0jrSUNAPaWzRtjyI011XwM8K0sTMeXYMzWENCM12aDzPXXNQyiPucMgsmaDLUmysyLcf9MfuYuzEatooxfxNNMZmiFzHnLuAwWcOlMAwSdTATNTUwsfMFMCcKxi8=",
+        "compoundId" : "melatonin_er",
+        "displayUnitLabel" : "mg",
+        "peakCanonical" : 0.061380054397589215,
+        "slot" : 1,
+        "totalSamples" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAScyYPveYkj4qkYo+OnGBPkcMcD7hEF0+TxlKPp8kNz5kOyQ+H1QRPkfr/D0jLdc9cnyxPW7Hiz2zC1A9s9QZPfBt4zzSKag8gp54PMzUNzw+5Ac8e/XIO3yNlDuvrls7tmQiO3km8DoRhrE6O0ODOk0QQjoPfg86CyXUOZjcnDkM6Wc5AnorOX+E/TgCdLs4qJGKOBTrTDjCehc4uALgN8uXpTe/4XQ3dgU1N3/QBTcf48U2MkiSNhBTWDZD6R82wnrsNWnPrjWYQYE17Rg/NZJMDTXr5tA0ynaaNJRdZDQE2yg0eqT5M4CWuDNvc4gzOslJMwMqFTMpltwy0w+jMoUjcTIfQTIyis0DMsncwjFCFZAxlARVMeGBHTFp3egwsS6sMKCPfjA2rJU+eUqOPrR9hT7cT3g+A1xlPttiUj7baj8+in4sPsuUGT5ttAY+46fnPRn1wT2HPpw973NtPZyHLz3LyQE9SeK/PHXhjTwJw1E8jBkbPDRO5TvwjKk7hqt6OwBZOTs2Awk72Z3KOjDHlTqXfl06pbsjOrER8jny/LI5uU+EORyqQzmSoxA5CeXVOHMdnjjH0mk4wtgsONub/zdw87w3RraLNzuOTjejuhg37czhNnv1pjal1nY2u4M2NhPrBjYBhcc1Gn2TNeEbWjX0OiE1JG7uNJBAsDSMUoI0eKxANPV2DjQPoNIz+rybM9I/ZjNnNCozp7P7MhEQujKUk4ky+mVLMgJlFjJdWd4xK2ikMcIQczGMuTMxI9sEMUh4xDD5O5Ewoj6YPieukT5UdIk+BESAPvCpbT6LrVo+sbZHPvjCND6V2iE++fMOPvsr+D2XbtI9dL6sPdkJhz09V0g9ghgUPU7z2jzX5KE8o1lvPEf6MDxF0wI8fXfBO6sDjzv+fVM7zVYcO28y5zq/56o63rx8Oh/UOjqLJAo6SzzMOXoDlzmnQ185ZxUlOeAQ9DjrdrQ4IWeFOE1HRTgC1RE4uKjXN1hrnzeMwGs3w0UuN9DbADdzgr42T92MNmtCUDYL8xk2wanjNf1KqDXm33g1Dvk3NfwHCDUeHck0jrSUNAPaWzRtjyI011XwM8K0sTMeXYMzWENCM12aDzPXXNQyiPucMgsmaDLUmysyLcf9MfuYuzEatooxfxNNMZmiFzHnLuAwWcOlMAwSdTATNTUwsfMFMCcKxi8="
+      }
+    ],
+    "sampleCount" : 512,
+    "siteRecommendations" : {
+
+    },
+    "stackRecipes" : [
+
+    ]
+  },
+  "timeZoneId" : "America/New_York",
+  "today" : {
+    "activeLotAlerts" : [
+
+    ],
+    "bedtimeEpochSec" : 1773023400,
+    "caffeine" : {
+      "activeNowMg" : 58.78185881474525,
+      "atBedtimeMg" : 25.910786341745098
+    },
+    "channels" : [
+      {
+        "compoundId" : "caffeine",
+        "displayUnitLabel" : "mg",
+        "dosesLeftOut" : null,
+        "peakInHistoryCanonical" : 143.13059662200456,
+        "rawCanonicalSamples" : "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",
+        "samples" : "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",
+        "slot" : 0,
+        "weight" : 1
+      },
+      {
+        "compoundId" : "melatonin_er",
+        "displayUnitLabel" : "mg",
+        "dosesLeftOut" : null,
+        "peakInHistoryCanonical" : 0.06138032746524676,
+        "rawCanonicalSamples" : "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",
+        "samples" : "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",
+        "slot" : 1,
+        "weight" : 1
+      }
+    ],
+    "dayIso" : "2026-03-08",
+    "doseMarks" : [
+      {
+        "compoundId" : "caffeine",
+        "takenAtEpochSec" : 1772971200
+      }
+    ],
+    "dueCheckIns" : [
+      {
+        "compoundId" : "melatonin_er",
+        "doseAmount" : 2,
+        "doseUnit" : "MG",
+        "isWeeklyOrMultiDay" : false,
+        "sameCompoundTakenTodayMg" : null,
+        "scheduleId" : "sched-melatonin_er",
+        "scheduledEpochSec" : 1773021600,
+        "slotKey" : "sched:sched-melatonin_er:2026-03-08",
+        "stepIndex" : 0
+      }
+    ],
+    "dueGroups" : [
+      {
+        "dayIso" : "2026-03-08",
+        "dueAtEpochSec" : 1773000000,
+        "id" : "due:2026-03-08",
+        "items" : [
+          {
+            "amount" : 2,
+            "compoundId" : "melatonin_er",
+            "compoundName" : "Melatonin (ER / Bimodal)",
+            "formulation" : "EXTENDED_BIMODAL",
+            "recommendedSite" : null,
+            "route" : "ORAL",
+            "scheduleId" : "sched-melatonin_er",
+            "slotKey" : "sched:sched-melatonin_er:2026-03-08",
+            "stepLabel" : "2 mg",
+            "unit" : "MG"
+          }
+        ],
+        "programId" : null,
+        "stackRecipeId" : null,
+        "title" : "Melatonin (ER / Bimodal)"
+      }
+    ],
+    "empiricalResponseCues" : [
+
+    ],
+    "metrics" : {
+      "dayStrain" : 10.2,
+      "hrvMs" : 51,
+      "provenance" : null,
+      "recoveryPct" : 66,
+      "respRateBpm" : null,
+      "restingHrBpm" : 55,
+      "skinTempDevC" : null,
+      "sleepMinutes" : 420,
+      "sleepNeedMinutes" : null,
+      "source" : "PRIMARY_STRAP",
+      "spo2Pct" : null
+    },
+    "milestones" : [
+      {
+        "epochSec" : 1773000000,
+        "kind" : "NOW"
+      },
+      {
+        "epochSec" : 1773023400,
+        "kind" : "BED"
+      },
+      {
+        "epochSec" : 1772953200,
+        "kind" : "NADIR"
+      },
+      {
+        "epochSec" : 1772967600,
+        "kind" : "WAKE"
+      }
+    ],
+    "momentum" : {
+      "dayIso" : "2026-03-08",
+      "metLast7" : 0,
+      "metToday" : false,
+      "streakDays" : 0
+    },
+    "nowEpochSec" : 1773000000,
+    "sampleCount" : 512,
+    "sleepArc" : {
+      "endEpochSec" : 1772967600,
+      "startEpochSec" : 1772942400
+    },
+    "streamWindowEndEpochSec" : 1773043200,
+    "streamWindowStartEpochSec" : 1772956800,
+    "twin" : {
+      "landmarks" : [
+        {
+          "id" : "MOON_SHRINE",
+          "slot" : "NORTH_RIDGE",
+          "tier" : 0
+        },
+        {
+          "id" : "ESPRESSO_SHACK",
+          "slot" : "NORTHEAST_TERRACE",
+          "tier" : 0
+        },
+        {
+          "id" : "SAILING_PIER",
+          "slot" : "SOUTH_PIER",
+          "tier" : 0
+        },
+        {
+          "id" : "COZY_CAMPFIRE",
+          "slot" : "WEST_BANK",
+          "tier" : 0
+        },
+        {
+          "id" : "CEDAR_TRACK",
+          "slot" : "EAST_CLEARING",
+          "tier" : 0
+        },
+        {
+          "id" : "LAB_GREENHOUSE",
+          "slot" : "SOUTHWEST_SPIT",
+          "tier" : 0
+        }
+      ],
+      "level" : 1,
+      "lifetimeXp" : 0,
+      "unlockedGearMask" : 262144,
+      "unlockedProps" : [
+
+      ],
+      "wornDays" : 0
+    }
+  },
+  "trends" : {
+    "biomarkerDeltas" : [
+
+    ],
+    "daysLeftOut" : [
+
+    ],
+    "endDayIso" : "2026-03-08",
+    "overlays" : [
+      {
+        "compoundId" : "caffeine",
+        "days" : 21,
+        "deltaHrvMs" : 1.298319327731086,
+        "deltaRhrBpm" : 0.1428571428571459,
+        "doseDays" : [
+          17,
+          18,
+          19,
+          20
+        ],
+        "pkMeanCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACxWwpC+xcaQtsRH0LEHR1C",
+        "pkPeakCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA2/7dCQu/AQmZewULEpsJC",
+        "pkTroughCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADL7sQP89+EDiGw1B",
+        "preStartBaselineHrvMs" : 52.05882352941177,
+        "preStartBaselineRhrBpm" : 56,
+        "programPhaseBands" : null,
+        "recent14dMeanHrvMs" : 53.357142857142854,
+        "recent14dMeanRhrBpm" : 56.142857142857146,
+        "slot" : 0
+      },
+      {
+        "compoundId" : "caffeine",
+        "days" : 90,
+        "deltaHrvMs" : 0.996677740863781,
+        "deltaRhrBpm" : 0.1661129568106361,
+        "doseDays" : [
+          86,
+          87,
+          88,
+          89
+        ],
+        "pkMeanCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACxWwpC+xcaQtsRH0LEHR1C",
+        "pkPeakCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA2/7dCQu/AQmZewULEpsJC",
+        "pkTroughCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADL7sQP89+EDiGw1B",
+        "preStartBaselineHrvMs" : 52.36046511627907,
+        "preStartBaselineRhrBpm" : 55.97674418604651,
+        "programPhaseBands" : null,
+        "recent14dMeanHrvMs" : 53.357142857142854,
+        "recent14dMeanRhrBpm" : 56.142857142857146,
+        "slot" : 0
+      },
+      {
+        "compoundId" : "melatonin_er",
+        "days" : 21,
+        "deltaHrvMs" : 1.298319327731086,
+        "deltaRhrBpm" : 0.1428571428571459,
+        "doseDays" : [
+          17,
+          18,
+          19
+        ],
+        "pkMeanCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABuRzw8LCFSPDC6WDxhPVw7",
+        "pkPeakCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACwOns9sDp7PbA6ez0mLx09",
+        "pkTroughCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJwrGMScKxjEnLx0t",
+        "preStartBaselineHrvMs" : 52.05882352941177,
+        "preStartBaselineRhrBpm" : 56,
+        "programPhaseBands" : null,
+        "recent14dMeanHrvMs" : 53.357142857142854,
+        "recent14dMeanRhrBpm" : 56.142857142857146,
+        "slot" : 1
+      },
+      {
+        "compoundId" : "melatonin_er",
+        "days" : 90,
+        "deltaHrvMs" : 0.996677740863781,
+        "deltaRhrBpm" : 0.1661129568106361,
+        "doseDays" : [
+          86,
+          87,
+          88
+        ],
+        "pkMeanCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABuRzw8LCFSPDC6WDxhPVw7",
+        "pkPeakCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACwOns9sDp7PbA6ez0mLx09",
+        "pkTroughCanonical" : "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJwrGMScKxjEnLx0t",
+        "preStartBaselineHrvMs" : 52.36046511627907,
+        "preStartBaselineRhrBpm" : 55.97674418604651,
+        "programPhaseBands" : null,
+        "recent14dMeanHrvMs" : 53.357142857142854,
+        "recent14dMeanRhrBpm" : 56.142857142857146,
+        "slot" : 1
+      }
+    ],
+    "series" : [
+      {
+        "days" : 21,
+        "metric" : "HRV",
+        "rolling7" : "AABYQiVJVkJJklRCbttSQpIkUUK3bU9C27ZNQgAATEIAAFBCAABUQgAAWEIlSVZCSZJUQm7bUkKSJFFCt21PQtu2TUIAAExCAABQQgAAVEIAAFhC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AABkQgAAQEIAAERCAABIQgAATEIAAFBCAABUQgAAWEIAAFxCAABgQgAAZEIAAEBCAABEQgAASEIAAExCAABQQgAAVEIAAFhCAABcQgAAYEIAAGRC"
+      },
+      {
+        "days" : 90,
+        "metric" : "HRV",
+        "rolling7" : "AADAfwAAwH8AAMB/AABGQgAASEIAAEpCAABMQgAAUEIAAFRCAABYQiVJVkJJklRCbttSQpIkUUK3bU9C27ZNQgAATEIAAFBCAABUQgAAWEIlSVZCSZJUQm7bUkKSJFFCt21PQtu2TUIAAExCAABQQgAAVEIAAFhCJUlWQkmSVEJu21JCkiRRQrdtT0Lbtk1CAABMQgAAUEIAAFRCAABYQiVJVkJJklRCbttSQpIkUUK3bU9C27ZNQgAATEIAAFBCAABUQgAAWEIlSVZCSZJUQm7bUkKSJFFCt21PQtu2TUIAAExCAABQQgAAVEIAAFhCJUlWQkmSVEJu21JCkiRRQrdtT0Lbtk1CAABMQgAAUEIAAFRCAABYQiVJVkJJklRCbttSQpIkUUK3bU9C27ZNQgAATEIAAFBCAABUQgAAWEIlSVZCSZJUQm7bUkKSJFFCt21PQtu2TUIAAExCAABQQgAAVEIAAFhC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABAQgAAREIAAEhCAABMQgAAUEIAAFRCAABYQgAAXEIAAGBCAABkQgAAQEIAAERCAABIQgAATEIAAFBCAABUQgAAWEIAAFxCAABgQgAAZEIAAEBCAABEQgAASEIAAExCAABQQgAAVEIAAFhCAABcQgAAYEIAAGRCAABAQgAAREIAAEhCAABMQgAAUEIAAFRCAABYQgAAXEIAAGBCAABkQgAAQEIAAERCAABIQgAATEIAAFBCAABUQgAAWEIAAFxCAABgQgAAZEIAAEBCAABEQgAASEIAAExCAABQQgAAVEIAAFhCAABcQgAAYEIAAGRCAABAQgAAREIAAEhCAABMQgAAUEIAAFRCAABYQgAAXEIAAGBCAABkQgAAQEIAAERCAABIQgAATEIAAFBCAABUQgAAWEIAAFxCAABgQgAAZEIAAEBCAABEQgAASEIAAExCAABQQgAAVEIAAFhCAABcQgAAYEIAAGRC"
+      },
+      {
+        "days" : 21,
+        "metric" : "RESTING_HR",
+        "rolling7" : "27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhC"
+      },
+      {
+        "days" : 90,
+        "metric" : "RESTING_HR",
+        "rolling7" : "AADAfwAAwH8AAMB/AABeQgAAYEKrql5CJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFCAABgQiVJXkK3bV9CSZJgQtu2YUIAAGBCJUleQrdtX0JJkmBC27ZhQgAAYEIlSV5Ct21fQkmSYELbtmFC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhCAABYQgAAXEIAAGBCAABkQgAAaEIAAFhCAABcQgAAYEIAAGRCAABoQgAAWEIAAFxCAABgQgAAZEIAAGhC"
+      },
+      {
+        "days" : 21,
+        "metric" : "SLEEP",
+        "rolling7" : "AADQQwCA0EMAANFDAIDRQwAA0kMAgNJDAADTQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpD",
+        "startDayIso" : "2026-02-16",
+        "values" : "AIDRQwAA0kMAgNJDAADTQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpDAIDaQwAA20MAgNtD"
+      },
+      {
+        "days" : 90,
+        "metric" : "SLEEP",
+        "rolling7" : "AADAfwAAwH8AAMB/AMDIQwAAyUMAQMlDAIDJQwAAykMAgMpDAADLQwCAy0MAAMxDAIDMQwAAzUMAgM1DAADOQwCAzkMAAM9DAIDPQwAA0EMAgNBDAADRQwCA0UMAANJDAIDSQwAA00MAgNNDAADUQwCA1EMAANVDAIDVQwAA1kMAgNZDAADXQwCA10MAANhDAIDYQwAA2UMAgNlDAADaQwCA2kMAANtDAIDbQwAA3EMAgNxDAADdQwCA3UMAAN5DAIDeQwAA30O37dtDbtvYQyXJ1UPbttJDkqTPQ0mSzEMAgMlDAADKQwCAykMAAMtDAIDLQwAAzEMAgMxDAADNQwCAzUMAAM5DAIDOQwAAz0MAgM9DAADQQwCA0EMAANFDAIDRQwAA0kMAgNJDAADTQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpD",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADIQwCAyEMAAMlDAIDJQwAAykMAgMpDAADLQwCAy0MAAMxDAIDMQwAAzUMAgM1DAADOQwCAzkMAAM9DAIDPQwAA0EMAgNBDAADRQwCA0UMAANJDAIDSQwAA00MAgNNDAADUQwCA1EMAANVDAIDVQwAA1kMAgNZDAADXQwCA10MAANhDAIDYQwAA2UMAgNlDAADaQwCA2kMAANtDAIDbQwAA3EMAgNxDAADdQwCA3UMAAN5DAIDeQwAA30MAgN9DAADgQwCA4EMAAMhDAIDIQwAAyUMAgMlDAADKQwCAykMAAMtDAIDLQwAAzEMAgMxDAADNQwCAzUMAAM5DAIDOQwAAz0MAgM9DAADQQwCA0EMAANFDAIDRQwAA0kMAgNJDAADTQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpDAIDaQwAA20MAgNtD"
+      },
+      {
+        "days" : 21,
+        "metric" : "RECOVERY",
+        "rolling7" : "AACCQgAAhEIAAIZCAACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACYQgAAkkIAAIxCAACGQgAAgEIAAHRC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACgQgAAokIAAKRCAABcQgAAYEIAAGRCAABoQgAAbEIAAHBC"
+      },
+      {
+        "days" : 90,
+        "metric" : "RECOVERY",
+        "rolling7" : "AADAfwAAwH8AAMB/AABiQgAAZEIAAGZCAABoQgAAbEIAAHBCAAB0QgAAeEIAAHxCAACAQgAAgkIAAIRCAACGQgAAiEIAAIpCAACMQgAAjkIAAJBCAACSQgAAlEIAAJZCAACYQgAAmkIAAJxCAACeQgAAmEIAAJJCAACMQgAAhkIAAIBCAAB0QgAAaEIAAGxCAABwQgAAdEIAAHhCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRCAACWQgAAmEIAAJpCAACcQgAAnkIAAJhCAACSQgAAjEIAAIZCAACAQgAAdEIAAGhCAABsQgAAcEIAAHRCAAB4QgAAfEIAAIBCAACCQgAAhEIAAIZCAACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACYQgAAkkIAAIxCAACGQgAAgEIAAHRC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABcQgAAYEIAAGRCAABoQgAAbEIAAHBCAAB0QgAAeEIAAHxCAACAQgAAgkIAAIRCAACGQgAAiEIAAIpCAACMQgAAjkIAAJBCAACSQgAAlEIAAJZCAACYQgAAmkIAAJxCAACeQgAAoEIAAKJCAACkQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRCAACWQgAAmEIAAJpCAACcQgAAnkIAAKBCAACiQgAApEIAAFxCAABgQgAAZEIAAGhCAABsQgAAcEIAAHRCAAB4QgAAfEIAAIBCAACCQgAAhEIAAIZCAACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACgQgAAokIAAKRCAABcQgAAYEIAAGRCAABoQgAAbEIAAHBC"
+      },
+      {
+        "days" : 21,
+        "metric" : "STRAIN",
+        "rolling7" : "JUkyQQAAMEEAAEBB27Y9QbdtO0GSJDlBbts2QUmSNEElSTJBAAAwQQAAQEHbtj1Bt207QZIkOUFu2zZBSZI0QSVJMkEAADBBAABAQdu2PUG3bTtB",
+        "startDayIso" : "2026-02-16",
+        "values" : "AABQQQAAYEEAAHBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAABgQQAAcEEAAABBAAAQQQAAIEEAADBBAABAQQAAUEEAAGBBAABwQQAAAEEAABBB"
+      },
+      {
+        "days" : 90,
+        "metric" : "STRAIN",
+        "rolling7" : "AADAfwAAwH8AAMB/AAAYQQAAIEEAAChBAAAwQQAAQEHbtj1Bt207QZIkOUFu2zZBSZI0QSVJMkEAADBBAABAQdu2PUG3bTtBkiQ5QW7bNkFJkjRBJUkyQQAAMEEAAEBB27Y9QbdtO0GSJDlBbts2QUmSNEElSTJBAAAwQQAAQEHbtj1Bt207QZIkOUFu2zZBSZI0QSVJMkEAADBBAABAQdu2PUG3bTtBkiQ5QW7bNkFJkjRBJUkyQQAAMEEAAEBB27Y9QbdtO0GSJDlBbts2QUmSNEElSTJBAAAwQQAAQEHbtj1Bt207QZIkOUFu2zZBSZI0QSVJMkEAADBBAABAQdu2PUG3bTtBkiQ5QW7bNkFJkjRBJUkyQQAAMEEAAEBB27Y9QbdtO0GSJDlBbts2QUmSNEElSTJBAAAwQQAAQEHbtj1Bt207QZIkOUFu2zZBSZI0QSVJMkEAADBBAABAQdu2PUG3bTtB",
+        "startDayIso" : "2025-12-09",
+        "values" : "AAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAABgQQAAcEEAAABBAAAQQQAAIEEAADBBAABAQQAAUEEAAGBBAABwQQAAAEEAABBBAAAgQQAAMEEAAEBBAABQQQAAYEEAAHBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAABgQQAAcEEAAABBAAAQQQAAIEEAADBBAABAQQAAUEEAAGBBAABwQQAAAEEAABBBAAAgQQAAMEEAAEBBAABQQQAAYEEAAHBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAABgQQAAcEEAAABBAAAQQQAAIEEAADBBAABAQQAAUEEAAGBBAABwQQAAAEEAABBBAAAgQQAAMEEAAEBBAABQQQAAYEEAAHBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAABgQQAAcEEAAABBAAAQQQAAIEEAADBBAABAQQAAUEEAAGBBAABwQQAAAEEAABBB"
+      }
+    ],
+    "similarDayMatches" : [
+
+    ],
+    "spo2Lanes" : null,
+    "spo2Summary" : null,
+    "summaries" : [
+      {
+        "delta" : 1.2857142857142847,
+        "last7Count" : 7,
+        "last7Mean" : 54,
+        "metric" : "HRV",
+        "prior7Count" : 7,
+        "prior7Mean" : 52.714285714285715
+      },
+      {
+        "delta" : 0.5714285714285765,
+        "last7Count" : 7,
+        "last7Mean" : 56.42857142857143,
+        "metric" : "RESTING_HR",
+        "prior7Count" : 7,
+        "prior7Mean" : 55.857142857142854
+      },
+      {
+        "delta" : 7,
+        "last7Count" : 7,
+        "last7Mean" : 436,
+        "metric" : "SLEEP",
+        "prior7Count" : 7,
+        "prior7Mean" : 429
+      },
+      {
+        "delta" : -17,
+        "last7Count" : 7,
+        "last7Mean" : 61,
+        "metric" : "RECOVERY",
+        "prior7Count" : 7,
+        "prior7Mean" : 78
+      },
+      {
+        "delta" : 0.14285714285714235,
+        "last7Count" : 7,
+        "last7Mean" : 11.714285714285714,
+        "metric" : "STRAIN",
+        "prior7Count" : 7,
+        "prior7Mean" : 11.571428571428571
+      }
+    ]
+  },
+  "zoneTimeline" : [
+    {
+      "startsAtUtcIso" : null,
+      "timeZoneId" : "America/New_York"
+    },
+    {
+      "startsAtUtcIso" : "2026-03-10T12:00:00.000Z",
+      "timeZoneId" : "America/Chicago"
+    }
+  ]
+}

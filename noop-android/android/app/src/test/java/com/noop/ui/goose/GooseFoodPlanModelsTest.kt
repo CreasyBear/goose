@@ -1,17 +1,29 @@
 package com.noop.ui.goose
 
-import com.noop.ui.nutrition.*
-
 import android.app.Application
 import com.noop.core.CoreDietPlan
-import com.noop.core.CoreFood
+import com.noop.core.CoreStoreError
+import com.noop.core.Result
+import com.noop.corebridge.FoodAdapter
+import com.noop.data.JournalStore
 import com.noop.food.FoodDataPrefs
 import com.noop.prefs.NoopPrefs
+import com.noop.readmodel.DietPlanRequest
+import com.noop.readmodel.DietQualityRequest
+import com.noop.readmodel.PlanChange
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -22,394 +34,431 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class GooseFoodPlanModelsTest {
 
-    @Test
-    fun efsaCatalogCoversAll33DistinctNutrientsAcrossThreeGroups() {
-        assertEquals(33, GooseFoodPlanModels.ALL_33_NUTRIENT_KEYS.size)
-        assertEquals(33, GooseFoodPlanModels.ALL_33_NUTRIENT_KEYS.toSet().size)
-        assertEquals(9, EfsaNutrientGroup.MACROS_FATS.keys.size)
-        assertEquals(11, EfsaNutrientGroup.MINERALS.keys.size)
-        assertEquals(13, EfsaNutrientGroup.VITAMINS.keys.size)
+    private val zone = ZoneOffset.UTC
 
-        // Default 4 pinned priority nutrients all belong to the 33-nutrient catalog
-        assertEquals(listOf("fiber_g", "epa_g", "sat_fat_g", "salt_g"), FoodDataPrefs.DEFAULT_PINNED_NUTRIENTS)
-        assertTrue(FoodDataPrefs.DEFAULT_PINNED_NUTRIENTS.all { it in GooseFoodPlanModels.ALL_33_NUTRIENT_KEYS })
+    @Before
+    fun setUp() {
+        FoodAdapter.resetForTest()
+        NoopPrefs.of(RuntimeEnvironment.getApplication()).edit().clear().commit()
+    }
+
+    @After
+    fun tearDown() {
+        FoodAdapter.resetForTest()
+        NoopPrefs.of(RuntimeEnvironment.getApplication()).edit().clear().commit()
     }
 
     @Test
-    fun efsaPinToggleRespectsMax4CapAndDefaults() {
-        val defaults = GooseFoodPlanModels.normalizePinnedNutrients(emptyList())
-        assertEquals(listOf("fiber_g", "epa_g", "sat_fat_g", "salt_g"), defaults)
+    fun foodDataPrefsDefaultsStrictlyToOfflineNoneAndEnforcesMax4PinnedCap() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = FoodDataPrefs(context)
+        assertEquals(FoodDataPrefs.NONE, prefs.mode)
+        assertFalse(prefs.consent)
+        assertFalse(prefs.unknownBarcodesOnline)
+        assertFalse(prefs.estimateMissing)
+        assertEquals(listOf("fiber_g", "epa_g", "sat_fat_g", "salt_g"), FoodDataPrefs.DEFAULT_PINNED_NUTRIENTS)
+        assertEquals(listOf("fiber_g", "epa_g", "sat_fat_g", "salt_g"), prefs.pinnedNutrients)
 
         // Adding a 5th nutrient drops the oldest pinned entry to keep size == 4
-        val afterAdd = GooseFoodPlanModels.togglePinnedNutrient(defaults, "iron_mg")
+        val afterAdd = prefs.togglePinnedNutrient("iron_mg")
         assertEquals(4, afterAdd.size)
         assertEquals(listOf("epa_g", "sat_fat_g", "salt_g", "iron_mg"), afterAdd)
 
         // Toggling an already-pinned nutrient unpins it
-        val afterUnpin = GooseFoodPlanModels.togglePinnedNutrient(afterAdd, "sat_fat_g")
+        val afterUnpin = prefs.togglePinnedNutrient("sat_fat_g")
         assertEquals(listOf("epa_g", "salt_g", "iron_mg"), afterUnpin)
 
-        // Adding back brings it to 4 without exceeding cap
-        val afterReAdd = GooseFoodPlanModels.togglePinnedNutrient(afterUnpin, "vitamin_d_ug")
+        // Adding back brings it to 4 without exceeding cap and persists durably
+        val afterReAdd = prefs.togglePinnedNutrient("vitamin_d_ug")
         assertEquals(listOf("epa_g", "salt_g", "iron_mg", "vitamin_d_ug"), afterReAdd)
-
-        // Blank keys are ignored
-        assertEquals(afterReAdd, GooseFoodPlanModels.togglePinnedNutrient(afterReAdd, "   "))
+        assertEquals(afterReAdd, FoodDataPrefs(context).pinnedNutrients)
     }
 
     @Test
-    fun efsaNutrientFormattingToneAndEstimatedTags() {
-        assertEquals("250 mg", GooseFoodPlanModels.formatNutrientAmount(0.25, "epa_g"))
-        assertEquals("30 g", GooseFoodPlanModels.formatNutrientAmount(30.0, "fiber_g"))
-        assertEquals("4.5 g", GooseFoodPlanModels.formatNutrientAmount(4.5, "salt_g"))
-        assertEquals("0.85 mg", GooseFoodPlanModels.formatNutrientAmount(0.85, "copper_mg"))
-        assertEquals("15 µg", GooseFoodPlanModels.formatNutrientAmount(15.0, "vitamin_d_ug"))
-        assertEquals("0 g", GooseFoodPlanModels.formatNutrientAmount(Double.NaN, "fiber_g"))
-
-        val fineRow = CoreFood.NutrientRow(
-            nutrient = "fiber_g",
-            average = 32.0,
-            today = 34.0,
-            reference = 30.0,
-            atMost = false,
-            source = "EFSA",
-            coverage = 1.0,
-            estimatedShare = 0.1,
-            modelShare = 0.0,
-            status = "fine",
-            topFoods = listOf("Oats" to 12.0),
-        )
-        assertEquals(NutrientBarTone.ON_TARGET, GooseFoodPlanModels.classifyNutrientTone(fineRow))
-        assertNull(GooseFoodPlanModels.formatEstimatedTag(fineRow))
-        assertEquals(1.0f, GooseFoodPlanModels.computeNutrientBarFraction(32.0, 30.0), 1e-4f)
-
-        val attentionEstimated = fineRow.copy(status = "attention", estimatedShare = 0.35, modelShare = 0.05)
-        assertEquals(NutrientBarTone.ATTENTION, GooseFoodPlanModels.classifyNutrientTone(attentionEstimated))
-        assertEquals("40% estimated", GooseFoodPlanModels.formatEstimatedTag(attentionEstimated))
-
-        val incomplete = fineRow.copy(status = "incomplete")
-        assertEquals(NutrientBarTone.MUTED, GooseFoodPlanModels.classifyNutrientTone(incomplete))
-        assertEquals("Too few logged days", GooseFoodPlanModels.formatEstimatedTag(incomplete))
-
-        val mostlyModel = fineRow.copy(status = "mostlyModel", estimatedShare = 0.2, modelShare = 0.6)
-        assertEquals(NutrientBarTone.MUTED, GooseFoodPlanModels.classifyNutrientTone(mostlyModel))
-        assertEquals("Mostly estimated (80%)", GooseFoodPlanModels.formatEstimatedTag(mostlyModel))
+    fun dietQualityUsesTheSelectedEndAndThePerthRolloverForBothSpans() = runBlocking<Unit> {
+        val perth = ZoneId.of("Australia/Perth")
+        val tuesday = LocalDate.of(2026, 12, 22)
+        val rollover = tuesday.atTime(4, 0).atZone(perth).toEpochSecond()
+        val calls = mutableListOf<JSONObject>()
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { op, raw ->
+            if (op != "food.week") null else {
+                val args = JSONObject(raw)
+                calls += args
+                val day = args.getString("day")
+                val count = if (day == tuesday.toString()) 1 else 0
+                """{"loggedDays":$count,"nutrients":{"to":"$day","loggedDays":$count,
+                    "rows":[{"nutrient":"protein_g","today":10,"average":10}]}}"""
+            }
+        }
+        suspend fun read(date: LocalDate, now: Long, days: Int = 7) = (FoodAdapter.dietQuality(
+            DietQualityRequest(1, "sample", 1, now, date.toString(), perth.id, null, "ahei2010", days),
+        ) as Result.Ok).value
+        for (day in listOf(19, 21, 22)) {
+            val date = tuesday.withDayOfMonth(day)
+            val quality = read(date, rollover)
+            assertEquals(date.toString(), quality.dayISO)
+            assertEquals(if (day == 22) 1 else 0, quality.daysMeasured)
+            assertNull(quality.ahei)
+            assertNull(quality.averages.single())
+            assertEquals("week", calls.last().getString("qualitySpan"))
+            assertTrue(calls.last().getBoolean("score"))
+        }
+        val before = read(tuesday.plusDays(1), rollover - 1, 1)
+        assertEquals("2026-12-21", before.dayISO)
+        assertNull(before.averages.single())
+        assertEquals(rollover - 1, calls.last().getLong("cutoffSec"))
+        val at = read(tuesday.plusDays(1), rollover, 1)
+        assertEquals("2026-12-22", at.dayISO)
+        assertEquals(10.0, requireNotNull(at.averages.single()), 0.0)
+        assertEquals("day", calls.last().getString("qualitySpan"))
+        assertEquals(rollover, calls.last().getLong("cutoffSec"))
+        assertEquals(5, calls.size)
     }
 
     @Test
-    fun aheiLedgerClassifiesAddsRightAndCostsLeftAndFormatsNova4() {
-        val score = CoreFood.Score(
-            score = 76.4,
-            loggedDays = 6,
-            processedShare = 0.184,
-            parts = listOf(
-                CoreFood.ScorePart("vegetables", 8.5, 4.2),
-                CoreFood.ScorePart("fruit", 6.0, 2.4),
-                CoreFood.ScorePart("wholeGrains", 9.0, 81.0),
-                CoreFood.ScorePart("nutsLegumes", 10.0, 1.5),
-                CoreFood.ScorePart("fishOmega3", 7.0, 175.0),
-                CoreFood.ScorePart("polyFats", 5.5, 6.2),
-                CoreFood.ScorePart("sugaryDrinks", 10.0, 0.0),
-                CoreFood.ScorePart("redMeat", 7.5, 0.4),
-                CoreFood.ScorePart("sodium", 4.0, 2_800.0),
-                CoreFood.ScorePart("alcohol", 8.0, 0.5),
+    fun dietQualityProjectionEnforcesMinimumFiveDaysForAheiAndWeekAverages() = runBlocking {
+        val dayIso = "2026-12-03"
+        val nowSec = LocalDate.parse(dayIso).atTime(18, 0).toEpochSecond(zone)
+        var loggedDays = 6
+
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { op, _ ->
+            when (op) {
+                "food.week" -> JSONObject()
+                    .put("loggedDays", loggedDays)
+                    .put(
+                        "score",
+                        JSONObject()
+                            .put("score", 76.4)
+                            .put("loggedDays", loggedDays)
+                            .put("processedShare", 0.184)
+                            .put(
+                                "parts",
+                                JSONArray()
+                                    .put(JSONObject().put("component", "vegetables").put("points", 8.5))
+                                    .put(JSONObject().put("component", "fruit").put("points", 6.0))
+                                    .put(JSONObject().put("component", "wholeGrains").put("points", 9.0))
+                                    .put(JSONObject().put("component", "nutsLegumes").put("points", 10.0))
+                                    .put(JSONObject().put("component", "fishOmega3").put("points", 7.0))
+                                    .put(JSONObject().put("component", "polyFats").put("points", 5.5))
+                                    .put(JSONObject().put("component", "sugaryDrinks").put("points", 10.0))
+                                    .put(JSONObject().put("component", "redMeat").put("points", 7.5))
+                                    .put(JSONObject().put("component", "sodium").put("points", 4.0))
+                                    .put(JSONObject().put("component", "alcohol").put("points", 8.0)),
+                            ),
+                    )
+                    .put("nutrients", JSONObject()
+                        .put("loggedDays", loggedDays)
+                        .put(
+                            "rows",
+                            JSONArray()
+                                .put(
+                                    JSONObject()
+                                        .put("nutrient", "fiber_g")
+                                        .put("average", 32.0)
+                                        .put("today", 34.0)
+                                        .put("reference", JSONObject().put("amount", 30.0)),
+                                )
+                                .put(
+                                    JSONObject()
+                                        .put("nutrient", "epa_g")
+                                        .put("average", 0.25)
+                                        .put("today", 0.30)
+                                        .put("reference", JSONObject().put("amount", 0.25)),
+                                ),
+                        )
+                    )
+                    .toString()
+                else -> null
+            }
+        }
+
+        // 1. 6 logged days (>= 5 minimum): AHEI, processed share, 10 components, and week averages are populated
+        val covered = (FoodAdapter.dietQuality(
+            DietQualityRequest(1L, "live", 1L, nowSec, dayIso, "UTC", "male", "ahei", nutrientDays = 7),
+        ) as Result.Ok).value
+        assertEquals(6, covered.daysMeasured)
+        assertEquals(76.4, covered.ahei!!, 1e-6)
+        assertEquals(0.184, covered.processedShare!!, 1e-6)
+        assertEquals(10, covered.components.size)
+        assertEquals(listOf("fiber_g", "epa_g"), covered.nutrientIds)
+        assertEquals(listOf(32.0, 0.25), covered.averages)
+        assertEquals(listOf(30.0, 0.25), covered.references)
+        assertTrue(covered.missingReasons.isEmpty())
+
+        // 2. 3 logged days (< 5 minimum): AHEI and weekly averages are withheld (never fabricated!)
+        loggedDays = 3
+        val underCovered = (FoodAdapter.dietQuality(
+            DietQualityRequest(1L, "live", 2L, nowSec, dayIso, "UTC", "male", "ahei", nutrientDays = 7),
+        ) as Result.Ok).value
+        assertEquals(3, underCovered.daysMeasured)
+        assertNull(underCovered.ahei)
+        assertNull(underCovered.processedShare)
+        assertTrue(underCovered.components.isEmpty())
+        assertEquals(listOf(null, null), underCovered.averages)
+        assertTrue("too_few_days:3/5" in underCovered.missingReasons)
+
+        // Single-day nutrient span (nutrientDays = 1) still reports today's measured intake
+        val singleDay = (FoodAdapter.dietQuality(
+            DietQualityRequest(1L, "live", 3L, nowSec, dayIso, "UTC", "male", "ahei", nutrientDays = 1),
+        ) as Result.Ok).value
+        assertEquals(listOf(34.0, 0.30), singleDay.averages)
+    }
+
+    @Test
+    fun activePlanTargetsPreferPlanDayFallBackToResolvedAndOmitFiguresWhenNumbersHidden() = runBlocking {
+        val dayIso = "2026-12-03"
+        val nowSec = LocalDate.parse(dayIso).atTime(18, 0).toEpochSecond(zone)
+        var currentPlanJson = """{"goal":"lose","mode":"simple","steering":"coached","startDay":"2026-11-01","startWeightKg":80.0,"hideNumbers":false}"""
+        var returnPlanDay = true
+
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.hostPlanReader = { currentPlanJson }
+        FoodAdapter.runtimeCall = { op, _ ->
+            when (op) {
+                "energy.plan" -> """{"measuredMeanKcal":2500.0,"observedKcalPerKg":7700.0}"""
+                "food.planDay" -> if (returnPlanDay) {
+                    """{"dayKcal":2310.0,"dayMacros":{"proteinG":172.0,"carbsG":248.0,"fatG":68.0},"trendKgPerWeek":-0.35}"""
+                } else {
+                    null
+                }
+                "food.planResolve" -> """{"dayKcal":2000.0,"result":{"averageKcal":2000.0,"proteinG":160.0,"carbsG":200.0,"fatG":60.0,"paceKgPerWeek":-0.40}}"""
+                "body.snapshot" -> """{"weighIns":[{"day":"2026-12-03","value":78.5}]}"""
+                else -> null
+            }
+        }
+
+        // planDay wins over planResolve when present
+        val fromPlanDay = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 1L, nowSec, dayIso, "UTC", "wearer", 1L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals(2310.0, fromPlanDay.targetKcal!!, 1e-6)
+        assertEquals(listOf(2310.0, 172.0, 248.0, 68.0), fromPlanDay.trainingGoals)
+        assertEquals(-0.35, fromPlanDay.weeklyChangeKg!!, 1e-6)
+
+        // Falls back cleanly to planResolve when planDay is absent
+        returnPlanDay = false
+        val fromResolved = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 2L, nowSec, dayIso, "UTC", "wearer", 1L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals(2000.0, fromResolved.targetKcal!!, 1e-6)
+        assertEquals(listOf(2000.0, 160.0, 200.0, 60.0), fromResolved.trainingGoals)
+
+        // hideNumbers = true omits all calorie/macro/weigh-in figures
+        currentPlanJson = """{"goal":"lose","mode":"simple","steering":"coached","startDay":"2026-11-01","startWeightKg":80.0,"hideNumbers":true}"""
+        val hidden = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 3L, nowSec, dayIso, "UTC", "wearer", 1L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertTrue("numbers_hidden" in hidden.missingReasons)
+        assertNull(hidden.targetKcal)
+        assertTrue(hidden.trainingGoals.isEmpty())
+        assertTrue(hidden.weighInsKg.isEmpty())
+        assertNull(hidden.weeklyChangeKg)
+    }
+
+    /**
+     * DC-P3FBW-543: Use a synthetic active plan with a pending weekly adjustment.
+     * Force persistence failure. Assert original targets and no acknowledgement until durable success.
+     */
+    @Test
+    fun pendingWeeklyAdjustmentForcedPersistenceFailureKeepsOriginalTargetsAndNoAckUntilDurableSuccess() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val todayIso = "2026-12-03"
+        val priorAdjustedIso = "2026-11-26"
+        val nowSec = LocalDate.parse(todayIso).atTime(18, 0).toEpochSecond(zone)
+
+        var durablePlanJson = JSONObject()
+            .put("goal", "lose")
+            .put("mode", "simple")
+            .put("steering", "coached")
+            .put("startDay", "2026-11-01")
+            .put("startWeightKg", 80.0)
+            .put("adjustmentKcal", 0.0)
+            .put("lastAdjustedDay", priorAdjustedIso)
+            .toString()
+        var allowPersistence = false
+
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.hostPlanReader = { durablePlanJson }
+        FoodAdapter.hostPlanWriter = { _, nextJson ->
+            if (!allowPersistence) {
+                false
+            } else {
+                durablePlanJson = requireNotNull(nextJson)
+                true
+            }
+        }
+        FoodAdapter.runtimeCall = { op, argsRaw ->
+            when (op) {
+                "energy.plan" -> """{"measuredMeanKcal":2550.0,"observedKcalPerKg":7700.0}"""
+                "food.planWeekly" -> """{"changeKcal":-75.0,"trendKgPerWeek":-0.22,"plannedKgPerWeek":-0.40}"""
+                "food.planDay" -> {
+                    val planArg = JSONObject(JSONObject(argsRaw).getString("plan"))
+                    val adj = planArg.optDouble("adjustmentKcal", 0.0)
+                    val target = 2050.0 + adj
+                    JSONObject()
+                        .put("dayKcal", target)
+                        .put("dayMacros", JSONObject().put("proteinG", 165.0).put("carbsG", 210.0).put("fatG", 60.0))
+                        .put("trendKgPerWeek", -0.22)
+                        .toString()
+                }
+                else -> null
+            }
+        }
+
+        // 1. Render-time read surfaces changePending = true while keeping original 2,050 kcal target unmutated
+        val beforeSave = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 1L, nowSec, todayIso, "UTC", "wearer", 1L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals(2050.0, beforeSave.targetKcal!!, 1e-6)
+        assertTrue("Pending weekly adjustment must be flagged without auto-applying on read", beforeSave.changePending)
+        assertEquals(priorAdjustedIso, JSONObject(durablePlanJson).optString("lastAdjustedDay"))
+
+        // 2. Force persistence failure during weekly adjustment save
+        val candidatePlanJson = JSONObject(durablePlanJson)
+            .put("adjustmentKcal", -75.0)
+            .put("lastAdjustedDay", todayIso)
+            .toString()
+        FoodAdapter.stagePlanDraft("weekly_draft_1", candidatePlanJson)
+        val failedSave = FoodAdapter.saveDietPlan(
+            PlanChange(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = todayIso,
+                zoneID = "UTC",
+                operationId = "op_weekly_fail",
+                expectedRevision = beforeSave.sourceRevision,
+                draftId = "weekly_draft_1",
+                burnRevision = 1L,
             ),
         )
+        assertEquals(Result.Err(CoreStoreError.Storage), failedSave)
 
-        val ledger = GooseFoodPlanModels.buildAheiLedger(score, male = true)
-        assertEquals(76, ledger.scoreInt)
-        assertEquals("Very good", ledger.scoreLabel)
-        assertEquals(6, ledger.loggedDays)
-        assertEquals("NOVA-4 18%", ledger.nova4Text)
+        // Original targets and unacknowledged pending status must remain intact after failed save!
+        val afterFailedSave = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 2L, nowSec, todayIso, "UTC", "wearer", 1L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals("Original 2,050 kcal target must survive failed persistence", 2050.0, afterFailedSave.targetKcal!!, 1e-6)
+        assertTrue("Weekly adjustment must stay unacknowledged (changePending = true) after failed persistence", afterFailedSave.changePending)
+        assertEquals(priorAdjustedIso, JSONObject(durablePlanJson).optString("lastAdjustedDay"))
 
-        // 6 positive add components (right-growing) + 4 limit cost components (left-growing)
-        assertEquals(6, ledger.adds.size)
-        assertEquals(4, ledger.costs.size)
-        assertTrue(ledger.adds.all { it.direction == AheiDirection.ADDS && it.effectPoints >= 0.0 })
-        assertTrue(ledger.costs.all { it.direction == AheiDirection.COSTS && it.effectPoints <= 0.0 })
-
-        // Adds sorted descending by points
-        assertEquals("nutsLegumes", ledger.adds.first().component)
-        assertEquals("+10", ledger.adds.first().signedPointsText)
-        assertEquals(1.0f, ledger.adds.first().fraction, 1e-4f)
-        assertEquals("90 g/day", ledger.adds.first { it.component == "wholeGrains" }.goalText)
-
-        // Costs sorted ascending by effect (largest deduction first: sodium points=4 -> -6)
-        assertEquals("sodium", ledger.costs.first().component)
-        assertEquals("≤ 5 g salt/day", ledger.costs.first().goalText)
-        assertEquals(-6.0, ledger.costs.first().effectPoints, 1e-6)
-        assertEquals("-6", ledger.costs.first().signedPointsText)
-        assertEquals(0.6f, ledger.costs.first().fraction, 1e-4f)
-
-        // Zero deduction for sugaryDrinks (points=10 -> effect=0 -> "0")
-        val sugary = ledger.costs.first { it.component == "sugaryDrinks" }
-        assertEquals(0.0, sugary.effectPoints, 1e-6)
-        assertEquals("0", sugary.signedPointsText)
-
-        // NOVA-4 null / non-finite handling
-        assertNull(GooseFoodPlanModels.formatNova4Share(null))
-        assertNull(GooseFoodPlanModels.formatNova4Share(Double.NaN))
-        assertEquals("NOVA-4 100%", GooseFoodPlanModels.formatNova4Share(1.5))
-    }
-
-    @Test
-    fun dietProgressFormattingCoversWayHoldRecompAndForecastRanges() {
-        val baseResolved = CoreDietPlan.Resolved(
+        // Also verify JournalStore.applyWeeklyDietPlanAdjustment fails closed under forced persistence failure
+        val initialHostPlan = CoreDietPlan.Plan(
             goal = "lose",
-            averageKcal = 2_050.0,
-            eatingDayKcal = 2_050.0,
-            fastingDayKcal = null,
-            proteinG = 165.0,
-            carbsG = 210.0,
-            fatG = 62.0,
-            burnKcal = 2_550.0,
-            dailyDeltaKcal = -500.0,
-            pacePercent = 0.5,
-            paceKgPerWeek = -0.4,
-            adjustmentKcal = 0.0,
-            effortScore = 2.0,
-            effort = "doable",
-            goalWeightKg = 75.0,
-            notes = emptyList(),
-            weeks = emptyList(),
-            goalWeeks = 10 to 14,
-            dayKcal = 2_050.0,
-            dayProteinG = 165.0,
-            dayCarbsG = 210.0,
-            dayFatG = 62.0,
-        )
-
-        assertEquals("~10–14 weeks to goal", GooseFoodPlanModels.formatForecastRange(baseResolved))
-        assertEquals("~1 week to goal", GooseFoodPlanModels.formatForecastRange(baseResolved.copy(goalWeeks = 1 to 1)))
-        assertEquals("~8 weeks to goal", GooseFoodPlanModels.formatForecastRange(baseResolved.copy(goalWeeks = 8 to 8)))
-        assertEquals("Goal beyond 52-week window", GooseFoodPlanModels.formatForecastRange(baseResolved.copy(goalWeeks = null)))
-        assertEquals("52-week projected weight band", GooseFoodPlanModels.formatForecastRange(baseResolved.copy(goalWeightKg = null)))
-
-        // way
-        val wayProgress = CoreDietPlan.Progress(
-            kind = "way",
-            startKg = 82.0,
-            trendKg = 78.5,
-            goalKg = 75.0,
-            fraction = 0.5,
-            stage = "half",
-            doneKg = 3.5,
-            leftKg = 3.5,
-            inRange = false,
-            weeksInRange = 0,
-            weightSteady = false,
-            working = false,
-            bodyFatChange = null,
-            waistChangeCm = null,
-            strengthChangePercent = null,
-        )
-        val waySummary = GooseFoodPlanModels.buildDietProgressSummary(wayProgress, baseResolved)
-        assertEquals("Halfway", waySummary.title)
-        assertEquals("3.5 kg done · 3.5 kg left", waySummary.detail)
-        assertEquals("82.0 kg → 78.5 kg → 75.0 kg", waySummary.trajectoryLine)
-        assertEquals("~10–14 weeks to goal", waySummary.forecastLine)
-        assertEquals(0.5f, waySummary.fraction!!, 1e-4f)
-
-        // hold
-        val holdProgress = wayProgress.copy(kind = "hold", startKg = 75.0, trendKg = 75.2, inRange = true, weeksInRange = 4)
-        val holdSummary = GooseFoodPlanModels.buildDietProgressSummary(holdProgress, baseResolved.copy(goal = "maintain"))
-        assertEquals("Holding Weight", holdSummary.title)
-        assertEquals("4 weeks in range around 75.0 kg", holdSummary.detail)
-        assertEquals(1.0f, holdSummary.fraction!!, 1e-4f)
-
-        // recomp
-        val recompProgress = wayProgress.copy(
-            kind = "recomp",
-            startKg = 78.0,
-            trendKg = 78.1,
-            weightSteady = true,
-            working = true,
-            bodyFatChange = -1.2,
-            waistChangeCm = -2.0,
-            strengthChangePercent = 6.0,
-        )
-        val recompSummary = GooseFoodPlanModels.buildDietProgressSummary(recompProgress, baseResolved.copy(goal = "recomp"))
-        assertEquals("Recomposition Active", recompSummary.title)
-        assertEquals(3, recompSummary.metrics.size)
-        assertEquals(RecompSignalState.POSITIVE, recompSummary.metrics[0].state)
-        assertEquals("-1.2 pp", recompSummary.metrics[1].valueText)
-        assertEquals(RecompSignalState.POSITIVE, recompSummary.metrics[1].state)
-        assertEquals("+6%", recompSummary.metrics[2].valueText)
-        assertEquals(RecompSignalState.POSITIVE, recompSummary.metrics[2].state)
-    }
-
-    @Test
-    fun strapVsScaleBurnCalibrationAndSourceSwitchMath() {
-        val plan = CoreDietPlan.Plan(
-            goal = "lose",
+            mode = "simple",
+            steering = "coached",
             startDay = "2026-11-01",
             startWeightKg = 80.0,
-            adjustmentKcal = -75.0,
-            burnSource = "strap",
-        )
-        val planDay = CoreDietPlan.PlanDay(
-            dayKcal = 2_000.0,
-            proteinG = 160.0,
-            carbsG = 210.0,
-            fatG = 60.0,
-            burnKcal = 2_500.0,
-            averageKcal = 2_000.0,
-            phase = "main",
-            activeBonusKcal = 0.0,
-            isTrainingDay = false,
-            planBurnKcal = 2_500.0,
-            dayComplete = true,
-            expenditure = "estimate",
-            realBurnKcal = 2_400.0,
-            realBurnLowKcal = 2_320.0,
-            realBurnHighKcal = 2_480.0,
-            strapKcal = 2_640.0,
-            trendKgPerWeek = -0.35,
-            completeDays = 18,
-            weighIns = 10,
-            showsTrainingLabel = false,
-            showsActiveBonus = false,
-        )
-
-        val cal = GooseFoodPlanModels.buildBurnCalibration(planDay, plan)
-        assertFalse(cal.isOnScale)
-        assertTrue(cal.hasEstimate)
-        assertEquals("Base Plan on Scale Burn", cal.toggleLabel)
-        assertEquals("Strap reads +10% above food+scale", cal.comparisonLine)
-        assertEquals(1.0f, cal.strapFraction, 1e-4f)
-        assertEquals(2_400f / 2_640f, cal.scaleFraction, 1e-4f)
-
-        val switchedToScale = GooseFoodPlanModels.switchBurnSource(plan, useScale = true)
-        assertEquals("scale", switchedToScale.burnSource)
-        assertEquals(0.0, switchedToScale.adjustmentKcal, 1e-6)
-
-        val calOnScale = GooseFoodPlanModels.buildBurnCalibration(planDay, switchedToScale)
-        assertTrue(calOnScale.isOnScale)
-        assertEquals("Base Plan on Strap Burn", calOnScale.toggleLabel)
-
-        val switchedBackToStrap = GooseFoodPlanModels.switchBurnSource(switchedToScale, useScale = false)
-        assertEquals("strap", switchedBackToStrap.burnSource)
-        assertEquals(0.0, switchedBackToStrap.adjustmentKcal, 1e-6)
-
-        // Weekly check-in formatting
-        val weeklyUpdate = CoreDietPlan.Outcome(
-            changeKcal = -75.0,
-            hold = null,
-            trendKgPerWeek = -0.22,
-            plannedKgPerWeek = -0.40,
-        )
-        val summary = GooseFoodPlanModels.formatWeeklyCheckIn(weeklyUpdate, applied = false)
-        assertFalse(summary.isHold)
-        assertEquals("Suggested -75 kcal/d", summary.headline)
-        assertTrue(summary.detail.contains("-75 kcal/d"))
-        assertTrue(summary.detail.contains("-0.22 kg/wk"))
-        assertTrue(summary.detail.contains("-0.40 kg/wk"))
-
-        val holdOutcome = weeklyUpdate.copy(changeKcal = 0.0, hold = "fewWeighIns")
-        val holdSummary = GooseFoodPlanModels.formatWeeklyCheckIn(holdOutcome, applied = false)
-        assertTrue(holdSummary.isHold)
-        assertEquals("Holding Current Target", holdSummary.headline)
-    }
-
-    @Test
-    fun foodDataPrefsDefaultsStrictlyToOfflineNoneAndPersistsPinnedCap() {
-        val context = RuntimeEnvironment.getApplication()
-        NoopPrefs.of(context).edit().clear().commit()
-
-        val prefs = FoodDataPrefs(context)
-        assertEquals(FoodDataPrefs.NONE, prefs.mode)
-        assertFalse(prefs.unknownBarcodesOnline)
-        assertFalse(prefs.estimateMissing)
-        assertEquals(listOf("fiber_g", "epa_g", "sat_fat_g", "salt_g"), prefs.pinnedNutrients)
-
-        val next = prefs.togglePinnedNutrient("magnesium_mg")
-        assertEquals(4, next.size)
-        assertEquals(listOf("epa_g", "sat_fat_g", "salt_g", "magnesium_mg"), next)
-        assertEquals(next, FoodDataPrefs(context).pinnedNutrients)
-        assertNotNull(GooseFoodPlanModels.formatAdviceCopy(CoreDietPlan.Advice("proteinLow", "showProteinFoods")))
-    }
-
-    @Test
-    fun activePlanTargetsPreferPlanDaySanitizeForecastWeeksAndPreserveAdvancedForms() {
-        val resolved = CoreDietPlan.Resolved(
-            goal = "lose",
-            averageKcal = 2_000.0,
-            eatingDayKcal = 2_000.0,
-            fastingDayKcal = null,
-            proteinG = 160.0,
-            carbsG = 200.0,
-            fatG = 60.0,
-            burnKcal = 2_500.0,
-            dailyDeltaKcal = -500.0,
-            pacePercent = 0.5,
-            paceKgPerWeek = -0.4,
             adjustmentKcal = 0.0,
-            effortScore = 2.0,
-            effort = "doable",
-            goalWeightKg = 75.0,
-            notes = emptyList(),
-            weeks = emptyList(),
-            goalWeeks = 10 to 14,
-            dayKcal = 2_000.0,
-            dayProteinG = 160.0,
-            dayCarbsG = 200.0,
-            dayFatG = 60.0,
+            lastAdjustedDay = priorAdjustedIso,
         )
-        val planDay = CoreDietPlan.PlanDay(
-            dayKcal = 2_310.0,
-            proteinG = 172.0,
-            carbsG = 248.0,
-            fatG = 68.0,
-            burnKcal = 2_500.0,
-            averageKcal = 2_100.0,
-            phase = "dietBreak",
-            activeBonusKcal = 210.0,
-            isTrainingDay = true,
-            planBurnKcal = 2_400.0,
-            dayComplete = false,
-            expenditure = "estimate",
-            realBurnKcal = 2_400.0,
-            realBurnLowKcal = 2_320.0,
-            realBurnHighKcal = 2_480.0,
-            strapKcal = 2_500.0,
-            trendKgPerWeek = -0.35,
-            completeDays = 18,
-            weighIns = 10,
-            showsTrainingLabel = true,
-            showsActiveBonus = true,
+        assertTrue(JournalStore.saveDietPlan(context, initialHostPlan))
+        val outcome = CoreDietPlan.Outcome(changeKcal = -75.0, hold = null, trendKgPerWeek = -0.22, plannedKgPerWeek = -0.40)
+
+        val failedHostApply = JournalStore.applyWeeklyDietPlanAdjustment(
+            context = context,
+            todayKey = todayIso,
+            expectedLastAdjustedDay = priorAdjustedIso,
+            outcome = outcome,
+            persistOverride = { false },
+        )
+        assertNull("Forced persistence failure in JournalStore must return null without acknowledging", failedHostApply)
+        val reloadedAfterHostFail = CoreDietPlan.load(context)!!
+        assertEquals(0.0, reloadedAfterHostFail.adjustmentKcal, 1e-6)
+        assertEquals(priorAdjustedIso, reloadedAfterHostFail.lastAdjustedDay)
+
+        // 3. Allow durable persistence to succeed -> targets update to 1,975 kcal and acknowledgement records todayIso
+        allowPersistence = true
+        val succeededSave = FoodAdapter.saveDietPlan(
+            PlanChange(
+                sessionId = "live",
+                generation = 1L,
+                dayISO = todayIso,
+                zoneID = "UTC",
+                operationId = "op_weekly_ok",
+                expectedRevision = afterFailedSave.sourceRevision,
+                draftId = "weekly_draft_1",
+                burnRevision = 1L,
+            ),
+        )
+        assertTrue(succeededSave is Result.Ok)
+
+        val afterDurableSuccess = (FoodAdapter.dietPlan(
+            DietPlanRequest(1L, "live", 3L, nowSec, todayIso, "UTC", "wearer", 2L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals(1975.0, afterDurableSuccess.targetKcal!!, 1e-6)
+        assertFalse("Weekly adjustment is acknowledged once durable save succeeds", afterDurableSuccess.changePending)
+        assertEquals(todayIso, JSONObject(durablePlanJson).optString("lastAdjustedDay"))
+
+        val succeededHostApply = JournalStore.applyWeeklyDietPlanAdjustment(
+            context = context,
+            todayKey = todayIso,
+            expectedLastAdjustedDay = priorAdjustedIso,
+            outcome = outcome,
+        )
+        assertNotNull(succeededHostApply)
+        assertEquals(-75.0, CoreDietPlan.load(context)!!.adjustmentKcal, 1e-6)
+        assertEquals(todayIso, CoreDietPlan.load(context)!!.lastAdjustedDay)
+    }
+
+    @Test
+    fun saveDietPlanRoutesWeighInSeparatelyFailsClosedWithoutWritersAndSeparatesGenerationFromRevision() = runBlocking {
+        val dayIso = "2026-12-03"
+        val nowSec = LocalDate.parse(dayIso).atTime(18, 0).toEpochSecond(zone)
+        var persistedPlan: String? = """{"goal":"lose","mode":"simple","steering":"coached","startDay":"2026-11-01","startWeightKg":80.0}"""
+        val recordedWeights = mutableListOf<Triple<String, String, Double>>()
+
+        FoodAdapter.runtimeAvailable = { true }
+        FoodAdapter.runtimeCall = { _, _ -> null }
+        FoodAdapter.hostPlanReader = { persistedPlan }
+
+        // 1. Fail closed when hostWeightWriter / hostPlanWriter are unbound (no volatile memory-only success!)
+        assertEquals(
+            Result.Err(CoreStoreError.Unavailable),
+            FoodAdapter.saveDietPlan(PlanChange("live", 7L, dayIso, "UTC", "op_w_unbound", FoodAdapter.currentRevision(), "weightKg=78.4", 1L)),
+        )
+        assertEquals(
+            Result.Err(CoreStoreError.Unavailable),
+            FoodAdapter.saveDietPlan(PlanChange("live", 7L, dayIso, "UTC", "op_p_unbound", FoodAdapter.currentRevision(), "__END_PLAN__", 1L)),
         )
 
-        // M1: planDay wins over resolved when present; falls back cleanly to resolved when planDay is null
-        val fromPlanDay = GooseFoodPlanModels.resolveActivePlanDisplayTargets(planDay, resolved)
-        assertNotNull(fromPlanDay)
-        assertEquals(2_310.0, fromPlanDay!!.dayKcal, 1e-6)
-        assertEquals(172.0, fromPlanDay.proteinG, 1e-6)
-        assertEquals(248.0, fromPlanDay.carbsG, 1e-6)
-        assertEquals(68.0, fromPlanDay.fatG, 1e-6)
+        // 2. Bind live admission generation (7L) separately from data revision counter
+        var activeGeneration = 7L
+        FoodAdapter.hostGenerationProvider = { activeGeneration }
+        FoodAdapter.hostPlanWriter = { _, next ->
+            persistedPlan = next
+            true
+        }
+        FoodAdapter.hostWeightWriter = { session, day, kg ->
+            recordedWeights += Triple(session, day, kg)
+            true
+        }
 
-        val fallback = GooseFoodPlanModels.resolveActivePlanDisplayTargets(null, resolved)
-        assertNotNull(fallback)
-        assertEquals(2_000.0, fallback!!.dayKcal, 1e-6)
-        assertEquals(160.0, fallback.proteinG, 1e-6)
+        // Read passes generation = 7L and arbitrary caller sourceRevision = 99L:
+        // FoodAdapter returns its own authoritative data revision (`1L`), NOT max(99L, 1L)!
+        val readProj = (FoodAdapter.dietPlan(
+            DietPlanRequest(7L, "live", 99L, nowSec, dayIso, "UTC", "wearer", 99L, "strap", emptyList()),
+        ) as Result.Ok).value
+        assertEquals(FoodAdapter.currentRevision(), readProj.sourceRevision)
 
-        // L2: ForecastConfidenceBandChart drops NaN / infinite week points before drawing paths
-        val dirtyWeeks = listOf(
-            CoreDietPlan.Week(0, 79.0, 80.0, 81.0, false),
-            CoreDietPlan.Week(1, Double.NaN, 79.5, 80.5, false),
-            CoreDietPlan.Week(2, 78.0, Double.POSITIVE_INFINITY, 80.0, false),
-            CoreDietPlan.Week(3, 77.5, 78.5, 79.5, false),
+        // Stale admission generation (6L != 7L) is rejected with Stale
+        assertEquals(
+            Result.Err(CoreStoreError.Stale),
+            FoodAdapter.saveDietPlan(PlanChange("live", 6L, dayIso, "UTC", "op_stale_gen", readProj.sourceRevision, "weightKg=78.4", 1L)),
         )
-        val cleanWeeks = GooseFoodPlanModels.sanitizeForecastWeeks(dirtyWeeks)
-        assertEquals(2, cleanWeeks.size)
-        assertEquals(listOf(0, 3), cleanWeeks.map { it.week })
-
-        // L3: Advanced existing form (e.g. keto) stays visible in orderedForms
-        val forms = GooseFoodPlanModels.buildOrderedDietForms(
-            suggestions = listOf(CoreDietPlan.Suggestion("highProtein", "strength")),
-            currentForm = "keto",
+        // Live generation (7L) with mismatched expectedRevision (99L != readProj.sourceRevision) is rejected with Stale
+        assertEquals(
+            Result.Err(CoreStoreError.Stale),
+            FoodAdapter.saveDietPlan(PlanChange("live", 7L, dayIso, "UTC", "op_stale_rev", 99L, "weightKg=78.4", 1L)),
         )
-        assertEquals("highProtein", forms.first())
-        assertTrue("keto must be retained in orderedForms when editing an advanced-form plan", "keto" in forms)
-        assertEquals(forms.size, forms.toSet().size)
+
+        // 3. Weigh-in draft ("weightKg=78.4") with live generation + matching readProj.sourceRevision routes ONLY to hostWeightWriter
+        val weighRes = FoodAdapter.saveDietPlan(
+            PlanChange("live", 7L, dayIso, "UTC", "op_weigh_ok", readProj.sourceRevision, "weightKg=78.4", 1L),
+        )
+        assertTrue(weighRes is Result.Ok)
+        assertEquals(listOf(Triple("live", dayIso, 78.4)), recordedWeights)
+        assertNotNull("Weigh-in save must never overwrite or clear persisted plan JSON", persistedPlan)
     }
 }

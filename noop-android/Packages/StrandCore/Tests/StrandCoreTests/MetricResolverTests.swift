@@ -25,9 +25,16 @@ final class MetricResolverTests: XCTestCase {
                                             MetricPoint(day: "2026-10-03", key: "hrv", value: 42),
                                             MetricPoint(day: "2026-10-03", key: "recovery", value: 99)],
                                            deviceId: "apple-health")
+        // Apple's `hrv` is a watch's SDNN, so the day that only it has stays empty.
         let hrv = await resolve(s, "hrv")
-        XCTAssertEqual(hrv, ["2026-10-01": "my-whoop:60.0", "2026-10-02": "my-whoop-noop:57.0",
-                             "2026-10-03": "apple-health:42.0"])
+        XCTAssertEqual(hrv, ["2026-10-01": "my-whoop:60.0", "2026-10-02": "my-whoop-noop:57.0"])
+        _ = try await s.upsertMetricSeries([MetricPoint(day: "2026-10-03", key: "resting_hr", value: 52)], deviceId: "apple-health")
+        let resting = await resolve(s, "rhr")
+        XCTAssertEqual(resting, ["2026-10-03": "apple-health:52.0"])
+        // Asked for by its own source it is there, and Health Connect's RMSSD does not fill it.
+        _ = try await s.upsertMetricSeries([MetricPoint(day: "2026-10-04", key: "hrv", value: 36)], deviceId: "health-connect")
+        let watch = await resolve(s, "hrv", source: MetricResolver.appleHealthSource)
+        XCTAssertEqual(watch, ["2026-10-02": "apple-health:40.0", "2026-10-03": "apple-health:42.0"])
         let recovery = await resolve(s, "recovery")
         XCTAssertTrue(recovery.isEmpty, "Charge has no Apple equivalent, so Apple never fills it")
     }

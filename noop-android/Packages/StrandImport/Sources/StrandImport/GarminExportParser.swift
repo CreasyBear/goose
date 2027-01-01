@@ -19,19 +19,39 @@ import Foundation
 
 enum GarminExportParser {
 
-    static func parse(_ files: [String: Data]) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
+    static func parse(_ files: [String: Data], _ count: ImportCount = ImportCount()) -> (days: [WearableDailyRow], sleeps: [WearableSleepSession]) {
         var byDay: [String: WearableDailyRow] = [:]
         var sleeps: [WearableSleepSession] = []
         func day(_ key: String) -> WearableDailyRow { byDay[key] ?? WearableDailyRow(day: key) }
+        /// A daily summary: RHR / steps / stress / distance per calendarDate.
+        func fold(_ d: [String: Any]) {
+            guard let key = WearableJSON.str(d, "calendarDate") ?? WearableJSON.str(d, "calendar_date") else {
+                if holds(d, dayKeys) { count.records += 1 }
+                return
+            }
+            var row = day(key)
+            row.restingHr = WearableJSON.posInt(d, "restingHeartRate") ?? WearableJSON.posInt(d, "restingHeartRateInBeatsPerMinute") ?? row.restingHr
+            row.steps = WearableJSON.posInt(d, "totalSteps") ?? WearableJSON.posInt(d, "steps") ?? row.steps
+            row.distanceM = WearableJSON.posDbl(d, "totalDistanceMeters") ?? WearableJSON.posDbl(d, "totalDistanceInMeters") ?? row.distanceM
+            row.activeKcal = WearableJSON.posDbl(d, "activeKilocalories") ?? WearableJSON.posDbl(d, "activeCalories") ?? row.activeKcal
+            row.avgStress = WearableJSON.posInt(d, "averageStressLevel") ?? WearableJSON.posInt(d, "avgStressLevel") ?? row.avgStress
+            byDay[key] = row
+        }
 
-        for (name, data) in files {
+        for (name, data) in files where !name.hasSuffix(".csv") {
             let base = (name as NSString).lastPathComponent
             // A Garmin wellness file is usually a top-level array; some are { ... : [ ... ] }.
-            let records = elements(data)
+            let records = elements(data, count)
 
             if base.contains("sleepdata") || records.contains(where: { $0["deepSleepSeconds"] != nil || $0["sleepStartTimestampGMT"] != nil || $0["DeepSleepDurationInSeconds"] != nil }) {
                 for s in records {
-                    guard let session = sleepSession(s), let key = sleepDayKey(s, session) else { continue }
+                    guard let session = sleepSession(s), let key = sleepDayKey(s, session) else {
+                        // A day on which no sleep was recorded has a record too, with nothing in it.
+                        if holds(s, sleepKeys) { count.records += 1 }
+                        // One file can have a list of nights and a list of days.
+                        else if holds(s, dayKeys) { fold(s) }
+                        continue
+                    }
                     sleeps.append(session)
                     var row = day(key)
                     row.totalSleepMin = row.totalSleepMin ?? session.totalSleepMin
@@ -45,17 +65,7 @@ enum GarminExportParser {
                     byDay[key] = row
                 }
             } else {
-                // A daily-summary file: fold RHR / steps / stress / distance per calendarDate.
-                for d in records {
-                    guard let key = WearableJSON.str(d, "calendarDate") ?? WearableJSON.str(d, "calendar_date") else { continue }
-                    var row = day(key)
-                    row.restingHr = WearableJSON.posInt(d, "restingHeartRate") ?? WearableJSON.posInt(d, "restingHeartRateInBeatsPerMinute") ?? row.restingHr
-                    row.steps = WearableJSON.posInt(d, "totalSteps") ?? WearableJSON.posInt(d, "steps") ?? row.steps
-                    row.distanceM = WearableJSON.posDbl(d, "totalDistanceMeters") ?? WearableJSON.posDbl(d, "totalDistanceInMeters") ?? row.distanceM
-                    row.activeKcal = WearableJSON.posDbl(d, "activeKilocalories") ?? WearableJSON.posDbl(d, "activeCalories") ?? row.activeKcal
-                    row.avgStress = WearableJSON.posInt(d, "averageStressLevel") ?? WearableJSON.posInt(d, "avgStressLevel") ?? row.avgStress
-                    byDay[key] = row
-                }
+                records.forEach(fold)
             }
         }
         return (Array(byDay.values), sleeps)
@@ -63,17 +73,23 @@ enum GarminExportParser {
 
     // MARK: - Helpers
 
+    /// What is read here of a night and of a day. A record with one of these and without its time is one that is left out.
+    private static let sleepKeys = ["sleepStartTimestampGMT", "StartTimeInSeconds", "sleepEndTimestampGMT", "EndTimeInSeconds",
+                                    "deepSleepSeconds", "DeepSleepDurationInSeconds", "lightSleepSeconds", "LightSleepDurationInSeconds",
+                                    "remSleepSeconds", "RemSleepInSeconds"]
+    private static let dayKeys = ["restingHeartRate", "restingHeartRateInBeatsPerMinute", "totalSteps", "steps", "totalDistanceMeters",
+                                  "totalDistanceInMeters", "activeKilocalories", "activeCalories", "averageStressLevel", "avgStressLevel"]
+
+    private static func holds(_ record: [String: Any], _ keys: [String]) -> Bool {
+        keys.contains { record[$0].map { !($0 is NSNull) } ?? false }
+    }
+
     /// Flatten a Garmin file into an array of record dicts, accepting a bare array, a single object, or
-    /// a `{ key: [ ... ] }` wrapper (the GDPR files vary by category).
-    private static func elements(_ data: Data) -> [[String: Any]] {
-        if let arr = WearableJSON.array(data) { return arr.compactMap { $0 as? [String: Any] } }
-        guard let obj = WearableJSON.object(data) else { return [] }
-        // Wrapper: take the first array-of-objects value.
-        for v in obj.values {
-            if let arr = v as? [[String: Any]] { return arr }
-        }
-        // A single-record object.
-        return [obj]
+    /// a wrapper with one or more lists, `{ key: [ ... ] }` (the GDPR files vary by category).
+    private static func elements(_ data: Data, _ count: ImportCount) -> [[String: Any]] {
+        guard let obj = WearableJSON.object(data) else { return WearableJSON.records(data, count) }
+        if obj["calendarDate"] != nil || obj["calendar_date"] != nil || holds(obj, sleepKeys + dayKeys) { return [obj] }
+        return obj.keys.sorted().flatMap { WearableJSON.records(in: obj[$0], count) ?? [] }
     }
 
     private static func sleepSession(_ s: [String: Any]) -> WearableSleepSession? {

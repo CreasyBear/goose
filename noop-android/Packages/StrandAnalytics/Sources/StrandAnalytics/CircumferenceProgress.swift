@@ -23,20 +23,20 @@ import Foundation
 /// One site's change between two points in time.
 public struct CircumferenceChange: Equatable, Sendable {
     public let key: String
-    public let fromValue: Double
-    public let fromDay: String
-    public let toValue: Double
-    public let toDay: String
+    package let fromValue: Double
+    package let fromDay: String
+    package let toValue: Double
+    package let toDay: String
     /// The wearer's own typical step between consecutive readings at this site. Nil below two readings.
-    public let typicalStepCm: Double?
+    let typicalStepCm: Double?
 
-    public var deltaCm: Double { toValue - fromValue }
+    package var deltaCm: Double { toValue - fromValue }
 
     /// Whether the change is bigger than this person's own measurement scatter at this site.
     ///
     /// False does NOT mean nothing happened — it means this series cannot tell the difference between
     /// what happened and how the tape was held, which is a different and more useful statement.
-    public var exceedsTypicalStep: Bool {
+    package var exceedsTypicalStep: Bool {
         guard let typicalStepCm, typicalStepCm > 0 else { return abs(deltaCm) > 0 }
         return abs(deltaCm) > typicalStepCm
     }
@@ -53,15 +53,15 @@ public struct CircumferenceChange: Equatable, Sendable {
 }
 
 /// Comparing one measurement site with its own past.
-public enum CircumferenceProgress {
+package enum CircumferenceProgress {
 
     /// How far the reference reading may sit from the requested point before the comparison stops
     /// describing the interval it claims to. Two weeks: wide enough to catch a missed measurement
     /// week, narrow enough that a "six weeks ago" reading is not really three months old.
-    public static let maximumReferenceDriftDays = 14
+    package static let maximumReferenceDriftDays = 14
 
     /// The median absolute step between consecutive readings — this person's own scatter at this site.
-    public static func typicalStep(_ readings: [BodyReading]) -> Double? {
+    static func typicalStep(_ readings: [BodyReading]) -> Double? {
         let sorted = readings.sorted { $0.day < $1.day }
         guard sorted.count >= 2 else { return nil }
         let steps = zip(sorted, sorted.dropFirst()).map { abs($1.value - $0.value) }
@@ -78,7 +78,7 @@ public enum CircumferenceProgress {
     /// `maximumReferenceDriftDays` from the requested point, or when both ends resolve to the same
     /// reading — a site compared with itself has not changed, and saying "0.0 cm" implies it was
     /// measured twice.
-    public static func change(key: String, readings: [BodyReading], from: String, to: String,
+    package static func change(key: String, readings: [BodyReading], from: String, to: String,
                               maximumDrift: Int = maximumReferenceDriftDays) -> CircumferenceChange? {
         let sorted = readings.filter { $0.value.isFinite }.sorted { $0.day < $1.day }
         guard let start = inForce(sorted, on: from), let end = inForce(sorted, on: to),
@@ -116,24 +116,24 @@ public enum CircumferenceProgress {
 // sum as a body measurement — adding a waist to a thigh measures nothing real.
 
 /// What moved, across every site with a usable comparison.
-public struct CircumferenceTotal: Equatable, Sendable {
+package struct CircumferenceTotal: Equatable, Sendable {
     /// Internal magnitude used to establish that one or more sites shrank beyond their scatter.
-    public let lostCm: Double
+    package let lostCm: Double
     /// Internal magnitude used to establish that one or more sites grew beyond their scatter.
-    public let gainedCm: Double
-    public let shrinkingSites: Int
-    public let growingSites: Int
+    package let gainedCm: Double
+    package let shrinkingSites: Int
+    package let growingSites: Int
     /// Sites that had a usable comparison at all, including the ones that did not move enough to count.
-    public let comparedSites: Int
+    package let comparedSites: Int
 
     /// Whether anything is worth saying. Below this the honest report is "too early to tell".
-    public var hasMovement: Bool { shrinkingSites > 0 || growingSites > 0 }
+    var hasMovement: Bool { shrinkingSites > 0 || growingSites > 0 }
 }
 
 extension CircumferenceProgress {
 
     /// Tallies movement directions, counting only changes that beat their own site's scatter.
-    public static func total(_ changes: [CircumferenceChange]) -> CircumferenceTotal {
+    package static func total(_ changes: [CircumferenceChange]) -> CircumferenceTotal {
         var lost = 0.0
         var gained = 0.0
         var shrinking = 0

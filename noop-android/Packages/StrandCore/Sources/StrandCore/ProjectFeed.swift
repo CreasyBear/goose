@@ -19,30 +19,30 @@ import FoundationNetworking
 
 /// Where a roadmap item sits. The file's order inside a phase is the screen's order (there is no rank
 /// and no weight, so re-sorting is a text edit and nothing can contradict the file).
-public enum ProjectPhase: String, Codable, Sendable, CaseIterable {
+package enum ProjectPhase: String, Codable, Sendable, CaseIterable {
     case now, next, later
 }
 
 /// Which measure a roadmap item belongs to. The screens tint a card from this, so the page stays
 /// consistent inside the wearer's chosen colour profile instead of turning into a rainbow.
-public enum ProjectArea: String, Codable, Sendable, CaseIterable {
+package enum ProjectArea: String, Codable, Sendable, CaseIterable {
     case sleep, cardio, strength, body, app
 }
 
 /// One planned piece of work, as the owner wrote it.
-public struct ProjectRoadmapItem: Equatable, Sendable, Identifiable {
-    public let id: String
-    public let phase: ProjectPhase
-    public let title: String
-    public let line: String
+package struct ProjectRoadmapItem: Equatable, Sendable, Identifiable {
+    package let id: String
+    package let phase: ProjectPhase
+    package let title: String
+    package let line: String
     /// An SF Symbol name. The Android screen maps it; `Tools/check_roadmap.py` fails when a name used
     /// here has no counterpart there, because the alternative is a card that silently draws nothing.
-    public let icon: String
-    public let area: ProjectArea
+    package let icon: String
+    package let area: ProjectArea
     /// `yyyy-MM-dd`, only on a `now` item, for "in progress since".
-    public let since: String?
+    package let since: String?
 
-    public init(id: String, phase: ProjectPhase, title: String, line: String, icon: String,
+    package init(id: String, phase: ProjectPhase, title: String, line: String, icon: String,
                 area: ProjectArea, since: String? = nil) {
         self.id = id
         self.phase = phase
@@ -57,21 +57,21 @@ public struct ProjectRoadmapItem: Equatable, Sendable, Identifiable {
 /// One reported problem, reduced to what a screen may show: number, title, state, dates, version.
 /// There is deliberately no body, no handle and no avatar — a bug report carries logs and device
 /// details, and a title is the only part written to be read by other people.
-public struct ProjectIssue: Equatable, Sendable, Identifiable {
-    public enum Status: String, Codable, Sendable {
+package struct ProjectIssue: Equatable, Sendable, Identifiable {
+    package enum Status: String, Codable, Sendable {
         case reported, working, fixed, notPlanned
     }
 
-    public let number: Int
-    public let title: String
-    public let status: Status
-    public let opened: String?
-    public let closed: String?
-    public let fixedIn: String?
+    package let number: Int
+    package let title: String
+    package let status: Status
+    package let opened: String?
+    package let closed: String?
+    package let fixedIn: String?
 
-    public var id: Int { number }
+    package var id: Int { number }
 
-    public init(number: Int, title: String, status: Status, opened: String? = nil,
+    package init(number: Int, title: String, status: Status, opened: String? = nil,
                 closed: String? = nil, fixedIn: String? = nil) {
         self.number = number
         self.title = title
@@ -89,20 +89,20 @@ public struct ProjectIssue: Equatable, Sendable, Identifiable {
 /// takes none without the release label), and the app clamps it again on arrival. `reply` is the owner's
 /// own answer, taken from the issue; `status` is what they decided. `id` is the vote anchor and comes
 /// from the file, never built here: the app must not invent an id the service would reject.
-public struct ProjectSuggestion: Equatable, Sendable, Identifiable {
-    public enum Status: String, Codable, Sendable {
+package struct ProjectSuggestion: Equatable, Sendable, Identifiable {
+    package enum Status: String, Codable, Sendable {
         case open, planned, maybe, notPlanned, done
     }
 
-    public let id: String
-    public let title: String
-    public let detail: String
-    public let status: Status
-    public let reply: String?
+    package let id: String
+    package let title: String
+    package let detail: String
+    package let status: Status
+    package let reply: String?
     /// Set once it became a roadmap item, so the card can say so instead of the suggestion vanishing.
-    public let roadmapID: String?
+    package let roadmapID: String?
 
-    public init(id: String, title: String, detail: String, status: Status,
+    package init(id: String, title: String, detail: String, status: Status,
                 reply: String? = nil, roadmapID: String? = nil) {
         self.id = id
         self.title = title
@@ -115,25 +115,25 @@ public struct ProjectSuggestion: Equatable, Sendable, Identifiable {
 
 /// The whole page in one value: the roadmap, the issue lists, and when this was last read. A screen
 /// renders this and nothing else, so an empty page and a stale page are the same shape.
-public struct ProjectPage: Equatable, Sendable {
-    public var roadmap: [ProjectRoadmapItem]
-    public var suggestions: [ProjectSuggestion]
-    public var reported: [ProjectIssue]
-    public var fixed: [ProjectIssue]
-    public var decided: [ProjectIssue]
+package struct ProjectPage: Equatable, Sendable {
+    package var roadmap: [ProjectRoadmapItem]
+    package var suggestions: [ProjectSuggestion]
+    package var reported: [ProjectIssue]
+    package var fixed: [ProjectIssue]
+    package var decided: [ProjectIssue]
     /// When the generator last wrote the issue file, not when the app read it.
-    public var generated: Date?
+    package var generated: Date?
     /// When this copy was fetched. Nil means it came from nowhere (first run, no network ever).
-    public var fetchedAt: Date?
+    package var fetchedAt: Date?
     /// The base URL of the project's service, once there is one. Absent means the app hides voting and
     /// the suggestion field rather than pointing at a dead endpoint, which is how an installed build
     /// from a year ago is supposed to behave.
-    public var service: URL?
+    package var service: URL?
 
-    public static let empty = ProjectPage(roadmap: [], suggestions: [], reported: [], fixed: [],
+    package static let empty = ProjectPage(roadmap: [], suggestions: [], reported: [], fixed: [],
                                           decided: [], generated: nil, fetchedAt: nil, service: nil)
 
-    public init(roadmap: [ProjectRoadmapItem], suggestions: [ProjectSuggestion] = [],
+    package init(roadmap: [ProjectRoadmapItem], suggestions: [ProjectSuggestion] = [],
                 reported: [ProjectIssue], fixed: [ProjectIssue],
                 decided: [ProjectIssue], generated: Date?, fetchedAt: Date?, service: URL?) {
         self.roadmap = roadmap
@@ -147,29 +147,29 @@ public struct ProjectPage: Equatable, Sendable {
     }
 
     /// The items of one phase, in file order.
-    public func items(_ phase: ProjectPhase) -> [ProjectRoadmapItem] {
+    package func items(_ phase: ProjectPhase) -> [ProjectRoadmapItem] {
         roadmap.filter { $0.phase == phase }
     }
 
     /// True when there is nothing at all to draw, which is the only case a screen has to explain.
-    public var isEmpty: Bool {
+    package var isEmpty: Bool {
         roadmap.isEmpty && suggestions.isEmpty && reported.isEmpty && fixed.isEmpty && decided.isEmpty
     }
 
     /// How many problems are reported and how many are being worked on, for the one quiet summary line.
-    public var reportedCount: Int { reported.filter { $0.status == .reported }.count }
-    public var workingCount: Int { reported.filter { $0.status == .working }.count }
+    package var reportedCount: Int { reported.filter { $0.status == .reported }.count }
+    package var workingCount: Int { reported.filter { $0.status == .working }.count }
 }
 
 /// Parsing both files. Pure and total: it never throws and never returns a partially trusted value, it
 /// drops what it cannot read.
-public enum ProjectFeedParser {
-    public static let maximumTitle = 120
-    public static let maximumLine = 160
-    public static let maximumItems = 60
+package enum ProjectFeedParser {
+    package static let maximumTitle = 120
+    package static let maximumLine = 160
+    package static let maximumItems = 60
 
     /// Plain text a screen can render: one line, no control characters, bounded length.
-    public static func clamp(_ text: String, limit: Int) -> String {
+    package static func clamp(_ text: String, limit: Int) -> String {
         var cleaned = String(text.unicodeScalars.map { scalar -> Character in
             scalar.properties.isDefaultIgnorableCodePoint || scalar.value < 0x20 || scalar.value == 0x7f
                 ? " " : Character(scalar)
@@ -183,7 +183,7 @@ public enum ProjectFeedParser {
 
     /// `docs/roadmap.json`. An item with an unknown phase or area is dropped: a reader from an older
     /// build must show the items it understands rather than an empty page.
-    public static func roadmap(from data: Data) -> [ProjectRoadmapItem] {
+    package static func roadmap(from data: Data) -> [ProjectRoadmapItem] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rows = root["items"] as? [[String: Any]] else { return [] }
         var seen = Set<String>()
@@ -207,7 +207,7 @@ public enum ProjectFeedParser {
 
     /// `docs/app-feed.json`. `fetchedAt` is the caller's clock, never the file's, so a screen that shows
     /// "last checked" cannot be fooled by a wrong timestamp in a file.
-    public static func feed(from data: Data, fetchedAt: Date?) -> ProjectPage {
+    package static func feed(from data: Data, fetchedAt: Date?) -> ProjectPage {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return .empty
         }
@@ -227,7 +227,7 @@ public enum ProjectFeedParser {
 
     /// Only https, and only a host-bearing URL. A file is a thing other people could one day serve, so
     /// an endpoint read out of one is checked before it is kept rather than after it was called.
-    public static func service(from value: Any?) -> URL? {
+    package static func service(from value: Any?) -> URL? {
         guard let string = value as? String, !string.isEmpty, let url = URL(string: string),
               url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty,
               url.user == nil, url.password == nil else { return nil }
@@ -271,16 +271,16 @@ public enum ProjectFeedParser {
 
 /// The two files' canonical addresses. One copy for both platforms: a second copy is how an updater and
 /// a screen end up disagreeing about which branch they read.
-public struct ProjectFeedSources: Sendable {
-    public let roadmap: URL
-    public let feed: URL
+package struct ProjectFeedSources: Sendable {
+    package let roadmap: URL
+    package let feed: URL
 
-    public init(roadmap: URL, feed: URL) {
+    package init(roadmap: URL, feed: URL) {
         self.roadmap = roadmap
         self.feed = feed
     }
 
-    public static let github = ProjectFeedSources(
+    package static let github = ProjectFeedSources(
         roadmap: URL(string: "https://raw.githubusercontent.com/DX23876/noop/main/docs/roadmap.json")!,
         feed: URL(string: "https://raw.githubusercontent.com/DX23876/noop/main/docs/app-feed.json")!)
 }
@@ -289,14 +289,14 @@ public struct ProjectFeedSources: Sendable {
 ///
 /// It never throws. A failed read is not an error state worth a screen of its own: the page shows the
 /// last copy with the date it was fetched, which is also what it does with no network at all.
-public actor ProjectPageStore {
-    public static let maximumResponseBytes = 262_144
+package actor ProjectPageStore {
+    package static let maximumResponseBytes = 262_144
 
     private let sources: ProjectFeedSources
     private let cacheFile: URL
     private let fetch: @Sendable (URL) async throws -> Data
 
-    public init(directory: URL, sources: ProjectFeedSources = .github,
+    package init(directory: URL, sources: ProjectFeedSources = .github,
                 fetch: (@Sendable (URL) async throws -> Data)? = nil) {
         self.sources = sources
         self.cacheFile = directory.appendingPathComponent("project-page.json", isDirectory: false)
@@ -305,7 +305,7 @@ public actor ProjectPageStore {
     }
 
     /// The last copy that was read, or an empty page. Cheap: a screen may call this before it shows.
-    public func cached() -> ProjectPage {
+    package func cached() -> ProjectPage {
         guard let data = try? Data(contentsOf: cacheFile),
               let box = try? JSONDecoder().decode(CachedPage.self, from: data) else { return .empty }
         return box.page
@@ -313,7 +313,7 @@ public actor ProjectPageStore {
 
     /// Fetch both files and keep the result. Returns the cached page when the read fails, so a caller
     /// has one path and never has to decide what to show on an error.
-    public func refresh(now: Date = Date()) async -> ProjectPage {
+    package func refresh(now: Date = Date()) async -> ProjectPage {
         async let roadmapData = try? fetch(sources.roadmap)
         async let feedData = try? fetch(sources.feed)
         guard let feedBytes = await feedData, let roadmapBytes = await roadmapData else {
@@ -342,7 +342,7 @@ public actor ProjectPageStore {
     }
 }
 
-public enum ProjectFeedError: String, Error {
+package enum ProjectFeedError: String, Error {
     case unreadable
 }
 

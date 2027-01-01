@@ -48,25 +48,25 @@ import Foundation
 
 /// One sport's recovery cost: how far below your rest baseline your next-morning Charge
 /// sits after a session of this sport, and how long it takes to bounce back.
-public struct ActivityCost: Equatable, Sendable {
+struct ActivityCost: Equatable, Sendable {
     /// The sport key (raw WHOOP sport / activity name, as tagged on the day).
-    public let sport: String
+    let sport: String
     /// Signed cost in Charge points: baselineMean − meanNextMorning. Positive = the
     /// morning after sits BELOW your rest baseline (it cost you recovery).
-    public let delta: Double
+    let delta: Double
     /// Mean next-morning (D+1) Charge over tagged days that had a D+1 value, 0–100.
-    public let meanNextMorning: Double
+    let meanNextMorning: Double
     /// Mean rest-day Charge this sport is measured against (shared across sports), 0–100.
-    public let baselineMean: Double
+    let baselineMean: Double
     /// Days for the averaged forward trajectory to climb back within `tolerance` of the
     /// baseline; nil when it never recovers inside the lookahead window (or too thin).
-    public let daysToBaseline: Int?
+    let daysToBaseline: Int?
     /// Number of tagged days that contributed a D+1 Charge value.
-    public let n: Int
+    let n: Int
     /// Per-result certainty tier (reuses the Charge/Effort/Rest confidence ladder).
-    public let confidence: ScoreConfidence
+    let confidence: ScoreConfidence
 
-    public init(sport: String, delta: Double, meanNextMorning: Double, baselineMean: Double,
+    init(sport: String, delta: Double, meanNextMorning: Double, baselineMean: Double,
                 daysToBaseline: Int?, n: Int, confidence: ScoreConfidence) {
         self.sport = sport
         self.delta = delta
@@ -80,7 +80,7 @@ public struct ActivityCost: Equatable, Sendable {
     /// Plain-English summary of this sport's recovery cost. Degrades gracefully: drops
     /// the bounce-back clause when `daysToBaseline` is nil, and says "barely move" when
     /// the cost is under a point in either direction.
-    public func sentence() -> String {
+    func sentence() -> String {
         let mag = abs(delta)
         let points = ActivityCostEngine.roundToInt(mag)
         if mag < ActivityCostEngine.barelyMovesPoints {
@@ -98,20 +98,20 @@ public struct ActivityCost: Equatable, Sendable {
 
 // MARK: - Engine
 
-public enum ActivityCostEngine {
+enum ActivityCostEngine {
 
     // MARK: Tunables (documented, deterministic — NOT learned)
 
     /// Tagged next-morning pairs below which a sport is OMITTED (too thin to report).
-    public static let minSessions: Int = 4
+    static let minSessions: Int = 4
     /// Pairs at/above which a sport's confidence is `.solid` (else `.building`).
-    public static let solidSessions: Int = 8
+    static let solidSessions: Int = 8
     /// How many days forward the bounce-back trajectory is probed (D+1 … D+maxLookahead).
-    public static let maxLookahead: Int = 7
+    static let maxLookahead: Int = 7
     /// Charge points within the baseline that count as "recovered" for daysToBaseline.
-    public static let tolerance: Double = 3.0
+    static let tolerance: Double = 3.0
     /// |delta| under this (points) reads as "barely moves" in `sentence()`.
-    public static let barelyMovesPoints: Double = 1.0
+    static let barelyMovesPoints: Double = 1.0
 
     // MARK: - Evaluate
 
@@ -124,7 +124,7 @@ public enum ActivityCostEngine {
     /// - Returns: one `ActivityCost` per sport that cleared `minSessions`, ranked by
     ///   |delta| desc, `.solid` before `.building`, sport name ascending on a tie.
     ///   Empty input (or no sport thick enough) → an empty array.
-    public static func evaluate(activityDaysBySport: [String: Set<String>],
+    static func evaluate(activityDaysBySport: [String: Set<String>],
                                 recoveryByDay: [String: Double]) -> [ActivityCost] {
         guard !activityDaysBySport.isEmpty, !recoveryByDay.isEmpty else { return [] }
 

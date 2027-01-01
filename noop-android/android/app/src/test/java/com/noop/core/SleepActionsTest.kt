@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -267,7 +268,7 @@ class SleepActionsTest {
             wakeSlot.value = false
             click("Merge split sleep")
             assertTrue(calls.isEmpty())
-            assertNotNull(find("Gap · 10m"))
+            assertNotNull(find("Gap · 10 min"))
             click("Confirm merge")
             expectCall("sleep.mergeSplit")
             records.value = SleepActions.Result.Overrides(null, true)
@@ -275,6 +276,9 @@ class SleepActionsTest {
             expectCall("sleep.unmergeSplit")
         } finally {
             host.pause().stop().destroy()
+            // Send pending global snapshot notifications and drain the main looper before Robolectric resets it (D48-2).
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
         }
     }
 

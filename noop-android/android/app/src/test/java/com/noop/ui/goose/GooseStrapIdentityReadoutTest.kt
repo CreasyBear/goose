@@ -1,8 +1,9 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseLogic
+import com.noop.domain.StrapIdentityCell
 
-import com.noop.ui.GooseLogic
-import com.noop.ui.StrapIdentityCell
+
 import com.noop.ble.LiveState
 import com.noop.ble.ledger.FirmwareCapabilityRecord
 import com.noop.ble.ledger.LinkIdentity

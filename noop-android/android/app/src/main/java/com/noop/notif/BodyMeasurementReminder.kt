@@ -14,9 +14,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.noop.R
-import com.noop.ui.AppLanguagePrefs
+import com.noop.domain.AppLanguagePrefs
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.stability.WorkManagerAccess
+import com.noop.domain.appLaunchIntent
 import java.time.DayOfWeek
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -41,11 +42,11 @@ object BodyMeasurementReminder {
     fun dailyEnabled(c: Context) = NoopPrefs.of(c).getBoolean(DAILY_ENABLED, false)
 
     /**
-     * Turns a reminder on or off. Returns false when notifications are off for NOOP, so nothing is armed that would
+     * Turns a reminder on or off. Returns false when no notice may go up ([mayNotify]), so nothing is armed that would
      * never arrive; the page says so instead.
      */
     fun setEnabled(c: Context, on: Boolean, daily: Boolean): Boolean {
-        val allowed = !on || NotificationManagerCompat.from(c).areNotificationsEnabled()
+        val allowed = !on || mayNotify(c)
         NoopPrefs.of(c).edit().putBoolean(if (daily) DAILY_ENABLED else WEEKLY_ENABLED, on && allowed).apply()
         refresh(c)
         return allowed
@@ -53,7 +54,7 @@ object BodyMeasurementReminder {
 
     /** Re-arms whatever is enabled and clears what is not. Safe on launch and after a change. */
     fun refresh(c: Context, now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault())) {
-        val manager = runCatching { WorkManager.getInstance(c.applicationContext) }.getOrNull() ?: return
+        val manager = WorkManagerAccess.orNull(c, "body measurement reminder") ?: return
         val prefs = NoopPrefs.of(c)
         if (weeklyEnabled(c)) {
             val weekday = prefs.getInt(WEEKLY_WEEKDAY, 1).coerceIn(1, 7)
@@ -92,8 +93,8 @@ class BodyReminderWorker(context: Context, parameters: WorkerParameters) : Corou
     @SuppressLint("MissingPermission") // permission revocation and disabled channels are checked at delivery
     private fun post(context: Context, daily: Boolean) {
         runCatching {
+            if (!mayNotify(context)) return
             val notifications = NotificationManagerCompat.from(context)
-            if (!notifications.areNotificationsEnabled()) return
             val localized = AppLanguagePrefs.wrap(context)
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, localized.getString(R.string.forge_body_title), NotificationManager.IMPORTANCE_DEFAULT))

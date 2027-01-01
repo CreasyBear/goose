@@ -142,6 +142,18 @@ public enum AppleHealthAggregator {
         return u == "lb" || u == "lbs" || u.contains("pound")
     }
 
+    /// An energy in kilocalories. The wearer chooses the unit in Health, and the export has it with each record. Nil for a unit that is
+    /// not known: the number alone says nothing.
+    static func kilocalories(_ value: Double, unit: String?) -> Double? {
+        switch unit ?? "" {
+        case "", "kcal", "Cal": return value
+        case "cal": return value / 1_000
+        case "kJ": return value / 4.184
+        case "J": return value / 4_184
+        default: return nil
+        }
+    }
+
     /// Apple exports overlapping cumulative energy from multiple producers. Prefer the Watch source
     /// and otherwise take one source's total; adding sources measures the same activity twice.
     static func preferredEnergyTotal(_ values: [String: Double]) -> Double? {
@@ -173,7 +185,7 @@ public enum AppleHealthAggregator {
     /// single source of truth. The streaming importer feeds samples one-by-one
     /// into the same accumulator so a multi-year export never has to hold the raw
     /// `[HealthSample]` array in RAM.
-    public static func daily(samples: [HealthSample]) -> [AppleDailyAggregate] {
+    static func daily(samples: [HealthSample]) -> [AppleDailyAggregate] {
         var acc = AppleDailySampleAccumulator()
         for s in samples { acc.add(s) }
         return acc.finish()
@@ -182,10 +194,13 @@ public enum AppleHealthAggregator {
     // MARK: - Sleep daily aggregation
 
     /// Collapse sleep-stage intervals into per-night totals keyed by the **wake
-    /// day** — the local civil day of each interval's `end`. Minutes are summed
-    /// per stage; `asleep = core + deep + rem` (+ any legacy "asleep
-    /// unspecified" intervals, which Apple emitted before staged sleep).
-    public static func sleepDaily(
+    /// day** — the local civil day of each interval's `end`. Overlapping sleep
+    /// intervals across duplicate records or multiple sources are unioned
+    /// deterministically (preferring staged sleep over generic `asleepUnspecified`,
+    /// Watch / staged sources over generic sources) so overlapping 8h sources never
+    /// double-count (#P0-5). `inBed` intervals are unioned independently of sleep
+    /// stages.
+    static func sleepDaily(
         _ intervals: [SleepStageInterval]
     ) -> [String: (asleep: Double, deep: Double, rem: Double, core: Double, awake: Double, inBed: Double)] {
         struct Night {
@@ -193,20 +208,47 @@ public enum AppleHealthAggregator {
         }
         var byDay: [String: Night] = [:]
 
+        var sleepOrWake: [SleepStageInterval] = []
+        var inBed: [SleepStageInterval] = []
+        var stagedSources: Set<String> = []
         for iv in intervals {
-            let minutes = max(0, iv.end.timeIntervalSince(iv.start)) / 60.0
-            // Wake day = local day of the interval end.
             let day = localDay(iv.end, tzOffsetMin: iv.tzOffsetMin)
-            var n = byDay[day] ?? Night()
+            if iv.stage == .unknown {
+                if byDay[day] == nil { byDay[day] = Night() }
+                continue
+            }
+            guard iv.end > iv.start else { continue }
             switch iv.stage {
+            case .inBed:
+                inBed.append(iv)
+            case .asleepDeep, .asleepREM, .asleepCore:
+                stagedSources.insert(iv.sourceName ?? "")
+                sleepOrWake.append(iv)
+            case .asleepUnspecified, .awake:
+                sleepOrWake.append(iv)
+            case .unknown:
+                break
+            }
+        }
+
+        resolveIntervals(sleepOrWake, stagedSources: stagedSources) { winner, minutes in
+            let day = localDay(winner.end, tzOffsetMin: winner.tzOffsetMin)
+            var n = byDay[day] ?? Night()
+            switch winner.stage {
             case .asleepDeep:        n.deep += minutes
             case .asleepREM:         n.rem += minutes
             case .asleepCore:        n.core += minutes
             case .asleepUnspecified: n.unspecified += minutes
             case .awake:             n.awake += minutes
-            case .inBed:             n.inBed += minutes
-            case .unknown:           break
+            case .inBed, .unknown:   break
             }
+            byDay[day] = n
+        }
+
+        resolveIntervals(inBed, stagedSources: stagedSources) { winner, minutes in
+            let day = localDay(winner.end, tzOffsetMin: winner.tzOffsetMin)
+            var n = byDay[day] ?? Night()
+            n.inBed += minutes
             byDay[day] = n
         }
 
@@ -216,6 +258,88 @@ public enum AppleHealthAggregator {
             out[day] = (asleep: asleep, deep: n.deep, rem: n.rem, core: n.core, awake: n.awake, inBed: n.inBed)
         }
         return out
+    }
+
+    private static func resolveIntervals(
+        _ intervals: [SleepStageInterval],
+        stagedSources: Set<String>,
+        apply: (SleepStageInterval, Double) -> Void
+    ) {
+        guard !intervals.isEmpty else { return }
+        let sorted = intervals.sorted {
+            if $0.start != $1.start { return $0.start < $1.start }
+            return $0.end < $1.end
+        }
+        var boundariesSet: Set<Date> = []
+        boundariesSet.reserveCapacity(sorted.count * 2)
+        for iv in sorted {
+            boundariesSet.insert(iv.start)
+            boundariesSet.insert(iv.end)
+        }
+        let boundaries = boundariesSet.sorted()
+        var active: [SleepStageInterval] = []
+        var nextIdx = 0
+        for (t0, t1) in zip(boundaries, boundaries.dropFirst()) {
+            active.removeAll { $0.end <= t0 }
+            while nextIdx < sorted.count && sorted[nextIdx].start <= t0 {
+                if sorted[nextIdx].end > t0 { active.append(sorted[nextIdx]) }
+                nextIdx += 1
+            }
+            guard let winner = active.max(by: { isLowerPriority($0, than: $1, stagedSources: stagedSources) }) else {
+                continue
+            }
+            let minutes = t1.timeIntervalSince(t0) / 60.0
+            if minutes > 0 { apply(winner, minutes) }
+        }
+    }
+
+    private static func stagePriority(_ stage: SleepStage) -> Int {
+        switch stage {
+        case .awake:             return 5
+        case .asleepDeep:        return 4
+        case .asleepREM:         return 3
+        case .asleepCore:        return 2
+        case .asleepUnspecified: return 1
+        case .inBed, .unknown:   return 0
+        }
+    }
+
+    private static func isWatchSource(_ sourceName: String?) -> Bool {
+        (sourceName ?? "").lowercased().contains("watch")
+    }
+
+    private static func isLowerPriority(
+        _ a: SleepStageInterval,
+        than b: SleepStageInterval,
+        stagedSources: Set<String>
+    ) -> Bool {
+        let aStaged = a.stage != .asleepUnspecified
+        let bStaged = b.stage != .asleepUnspecified
+        if aStaged != bStaged { return !aStaged }
+
+        let aWatch = isWatchSource(a.sourceName)
+        let bWatch = isWatchSource(b.sourceName)
+        if aWatch != bWatch { return !aWatch }
+
+        let aSrcStaged = stagedSources.contains(a.sourceName ?? "")
+        let bSrcStaged = stagedSources.contains(b.sourceName ?? "")
+        if aSrcStaged != bSrcStaged { return !aSrcStaged }
+
+        let aStageRank = stagePriority(a.stage)
+        let bStageRank = stagePriority(b.stage)
+        if aStageRank != bStageRank { return aStageRank < bStageRank }
+
+        let aHasSrc = a.sourceName != nil
+        let bHasSrc = b.sourceName != nil
+        if aHasSrc != bHasSrc { return !aHasSrc }
+
+        let aName = a.sourceName ?? ""
+        let bName = b.sourceName ?? ""
+        if aName != bName { return aName > bName } // lexicographically earlier source wins
+
+        if a.start != b.start { return a.start > b.start }
+        if a.end != b.end { return a.end < b.end }
+        return a.tzOffsetMin > b.tzOffsetMin
     }
 
     // MARK: - Full merge
@@ -243,7 +367,9 @@ public enum AppleHealthAggregator {
 
         let merged: [AppleDailyAggregate] = days.map { day in
             let base = byDay[day]
-            let s = sleep[day]
+            // Time in bed says nothing of sleep, and sleep without stages nothing of the stages: neither is none.
+            let s = sleep[day], slept = s.flatMap { $0.asleep > 0 ? $0 : nil }
+            let staged = slept.flatMap { $0.deep + $0.rem + $0.core > 0 ? $0 : nil }
             return AppleDailyAggregate(
                 day: day,
                 restingHr: base?.restingHr,
@@ -261,11 +387,11 @@ public enum AppleHealthAggregator {
                 bodyFatPct: base?.bodyFatPct,
                 leanMassKg: base?.leanMassKg,
                 bmi: base?.bmi,
-                asleepMin: s?.asleep,
-                deepMin: s?.deep,
-                remMin: s?.rem,
-                coreMin: s?.core,
-                awakeMin: s?.awake,
+                asleepMin: slept?.asleep,
+                deepMin: staged?.deep,
+                remMin: staged?.rem,
+                coreMin: staged?.core,
+                awakeMin: slept?.awake,
                 inBedMin: s?.inBed
             )
         }
@@ -329,7 +455,7 @@ public enum AppleHealthAggregator {
 /// `sorted { $0.day < $1.day }`. `daily(samples:)` is implemented as a thin loop
 /// over this type, so the existing `AppleHealthAggregatorTests` keep validating
 /// both the batch and incremental paths at once.
-public struct AppleDailySampleAccumulator {
+struct AppleDailySampleAccumulator {
 
     /// Per-day running state. Means are kept as (sum, count) — no per-sample
     /// arrays — and max as a running maximum, so memory is O(days).
@@ -364,11 +490,11 @@ public struct AppleDailySampleAccumulator {
     /// (mirrors `daily(samples:)`'s `order` array).
     private var order: [String] = []
 
-    public init() {}
+    init() {}
 
     /// Fold one sample into the running per-day state. Applies the SAME
     /// reduction rules as `AppleHealthAggregator.daily(samples:)`.
-    public mutating func add(_ s: HealthSample) {
+    mutating func add(_ s: HealthSample) {
         let type = AppleHealthAggregator.normalizedType(s.type)
         let day = AppleHealthAggregator.localDay(s.start, tzOffsetMin: s.tzOffsetMin)
         if byDay[day] == nil {
@@ -403,9 +529,9 @@ public struct AppleDailySampleAccumulator {
             // Sum WITHIN a source, never across sources (iPhone + Watch overlap → double-count). (#589)
             if let v = s.value { byDay[day]!.stepsBySource[s.sourceName ?? "", default: 0] += v }
         case AppleHealthAggregator.activeEnergy:
-            if let v = s.value { byDay[day]!.activeBySource[s.sourceName ?? "", default: 0] += v }
+            if let v = s.value.flatMap({ AppleHealthAggregator.kilocalories($0, unit: s.unit) }) { byDay[day]!.activeBySource[s.sourceName ?? "", default: 0] += v }
         case AppleHealthAggregator.basalEnergy:
-            if let v = s.value { byDay[day]!.basalBySource[s.sourceName ?? "", default: 0] += v }
+            if let v = s.value.flatMap({ AppleHealthAggregator.kilocalories($0, unit: s.unit) }) { byDay[day]!.basalBySource[s.sourceName ?? "", default: 0] += v }
         case AppleHealthAggregator.vo2max:
             if let v = s.value {
                 let acc = byDay[day]!
@@ -428,8 +554,8 @@ public struct AppleDailySampleAccumulator {
         case AppleHealthAggregator.bodyFat:
             if let v = s.value {
                 // HealthKit stores a 0..1 fraction → percent. Defend against
-                // already-percent values the same way SpO2 does.
-                let pct = (v > 0 && v <= 1.0) ? v * 100.0 : v
+                // already-percent values without scaling an exact 1.0% reading to 100%.
+                let pct = (v > 0 && v < 1.0) ? v * 100.0 : v
                 let acc = byDay[day]!
                 if acc.bodyFat == nil || (acc.bodyFatAt ?? .distantPast) <= s.end {
                     byDay[day]!.bodyFat = pct
@@ -461,7 +587,7 @@ public struct AppleDailySampleAccumulator {
     /// Emit the per-day aggregates (mean = sum/count, running max, sums, latest),
     /// in first-seen order then sorted ascending by day — identical to
     /// `daily(samples:)`.
-    public func finish() -> [AppleDailyAggregate] {
+    func finish() -> [AppleDailyAggregate] {
         func mean(_ sum: Double, _ n: Int) -> Double? { n == 0 ? nil : sum / Double(n) }
 
         let result: [AppleDailyAggregate] = order.map { day in

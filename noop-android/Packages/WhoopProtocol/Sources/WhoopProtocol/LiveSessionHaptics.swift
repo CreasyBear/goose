@@ -13,18 +13,18 @@ import Foundation
 /// Kotlin twin: `android/app/src/main/java/com/noop/protocol/LiveSessionHaptics.kt`; the two pulse lists are
 /// pinned identical by matching unit tests on both platforms. Design contract:
 /// docs/superpowers/specs/2026-07-04-live-sessions-design.md.
-public enum LiveSessionHaptics {
+package enum LiveSessionHaptics {
 
     /// The coach's entire signalling vocabulary. Silence (no signal) is the third, most common, state and
     /// carries no pulses at all — it is never sent, only felt as the absence of these two.
-    public enum Signal: Equatable, Sendable {
+    package enum Signal: Equatable, Sendable {
         case push      // too easy for today
         case easeOff   // too hard for today
     }
 
     /// The ordered buzz list for a signal. Reuses `HapticClock`'s pulse timing (module-internal) so the two
     /// features stay in lock-step: `shortMs`/`longMs` durations, `intraGapMs` spacing, final gap trimmed to 0.
-    public static func pulses(for signal: Signal) -> [HapticClock.Pulse] {
+    package static func pulses(for signal: Signal) -> [HapticClock.Pulse] {
         switch signal {
         case .push:
             return trimmed([

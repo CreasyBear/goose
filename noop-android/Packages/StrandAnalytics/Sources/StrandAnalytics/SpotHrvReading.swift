@@ -26,10 +26,10 @@ import Foundation
 ///    strap's electrical R-R. Pure strings, US-neutral, no em-dashes.
 ///
 /// Pure arithmetic + small value types, no I/O — fully unit-testable against a known RR series.
-public enum SpotHrvReading {
+enum SpotHrvReading {
 
     /// Where the live R-R intervals came from — drives the honesty caveat (optical PPG is noisier).
-    public enum Source: Sendable {
+    enum Source: Sendable {
         /// WHOOP 5/MG: R-R is derived from the optical PPG waveform — beat-to-beat, but noisier.
         case opticalPPG
         /// WHOOP 4 or a chest strap (e.g. Polar H10) over the standard 0x2A37 profile — electrical R-R.
@@ -39,7 +39,7 @@ public enum SpotHrvReading {
     }
 
     /// Outcome of an on-demand spot reading.
-    public enum Outcome: Equatable, Sendable {
+    enum Outcome: Equatable, Sendable {
         /// A trustworthy spot value: `rmssdMs` (ms), mean `hrBpm` (or nil), and the clean-beat `beats`
         /// used. Backed by the full `HRVAnalyzer` result for callers that want SDNN / pNN50 too.
         case reading(rmssdMs: Double, hrBpm: Double?, beats: Int, full: HRVAnalyzer.HRVResult)
@@ -60,7 +60,7 @@ public enum SpotHrvReading {
     ///     fraction of beats was dropped as noise (out-of-range / ectopic), even if `minBeats` clean
     ///     beats survive. Defaults to `HRVAnalyzer.defaultSpotMaxRejectedFraction` (0.35). The nightly
     ///     windowed path does NOT use this, so overnight HRV is unchanged.
-    public static func compute(_ rrMs: [Int],
+    static func compute(_ rrMs: [Int],
                                maxRejectedFraction: Double = HRVAnalyzer.defaultSpotMaxRejectedFraction) -> Outcome {
         let result = HRVAnalyzer.analyze(rawRR: rrMs.map(Double.init),
                                          maxRejectedFraction: maxRejectedFraction)
@@ -74,7 +74,7 @@ public enum SpotHrvReading {
     }
 
     /// Mean heart rate (bpm) from the mean NN interval (ms): 60000 / meanNN. nil when missing or <= 0.
-    public static func meanHrFromNN(_ meanNN: Double?) -> Double? {
+    static func meanHrFromNN(_ meanNN: Double?) -> Double? {
         guard let meanNN, meanNN > 0 else { return nil }
         return 60_000.0 / meanNN
     }
@@ -82,7 +82,7 @@ public enum SpotHrvReading {
     /// Honest, source-aware caveat for a spot reading. Plain text, US-neutral, no em-dashes. Always
     /// states the two universal limits (a 60 s spot is not the overnight baseline; it needs enough clean
     /// beats) and adds the source-specific noise note for an optical-PPG strap.
-    public static func caveatFor(_ source: Source) -> String {
+    static func caveatFor(_ source: Source) -> String {
         let base =
             "This is a spot reading over a short, still capture, not your overnight HRV baseline. " +
             "Take it seated, still, and at a consistent time of day for comparable numbers, and " +

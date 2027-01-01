@@ -16,7 +16,7 @@ import WhoopStore
 final class DirtyDayPostLoopParityTests: XCTestCase {
 
     private final class InstrumentedServices: AnalysisDataServices {
-        let reader: StoreReader
+        var reader: StoreReader
         var days: [DailyMetric] = []
         private(set) var bodyMetricsCalls = 0
         private(set) var fillRecordedCalls = 0
@@ -55,7 +55,7 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
                                                from: from, to: to)
         }
         func refreshWhoopEnergyModel(days: Int, profile: UserProfile) async -> Bool { true }
-        func noteEnergyInputsRederived(dayStartTs: Int) async {}
+        func noteEnergyInputsRederived(midnight: Int) async {}
         func fillRecordedWorkoutHeartRate(from: Int, to: Int) async throws -> Int {
             fillRecordedCalls += 1
             fillRecordedRanges.append((from, to))
@@ -64,13 +64,12 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
             ).filled
         }
         func fillAppleWorkoutHeartRate(from: Int, to: Int) async throws -> Int { 0 }
-        func ensureEnergyHistoryCurrent(profile: UserProfile, waitIfRunning: Bool) async {}
         func dismissedSleepWindows() -> [(start: Int, end: Int)] { [] }
         func rawWorkoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow] {
             await reader.rawWorkoutRows(from: lo, to: hi, dismissedDetectedSpans: [])
         }
         func dismissedDetectedWorkoutWindows() -> [Range<Int>] { [] }
-        func correctLegacyWorkoutEnergy(profile base: UserProfile) async throws -> Int? { nil }
+        func workOutStoredEnergyAgain(target: Int, until deadline: TimeInterval) async throws -> Bool { true }
         func bodyMetrics(days: Int) async -> BodyMetrics {
             bodyMetricsCalls += 1
             return await BodyMetricsReader.read(reader: reader, activeDeviceId: reader.activeDeviceId, days: days)
@@ -117,16 +116,14 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         func analysisSettings() -> AnalysisSettings {
             AnalysisSettings(
                 spo2CandidateDisplay: false,
-                sleepStagerV2: false,
+                sleepStagerMethod: .v2,
                 motionAwareWake: false,
                 deepHrvWindow: false,
-                dayCycleMode: .persisted(nil),
                 rhythmAge: rhythmAge,
                 healthspan: healthspan,
                 hrvBaselineEpoch: 0,
                 recoveryBaselineEpoch: 0,
-                traces: traces,
-                sleepStagerMethod: .v1
+                traces: traces
             )
         }
         func diagnostic(_ line: String, domain: TestDomain?) { lines.append(line) }
@@ -148,15 +145,22 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
     /// Seed 7 days of realistic overnight sleep HR/RR/gravity + daytime workouts (including peak HR traces,
     /// under-scored manual workouts, recorded workouts needing HR fill, and body_fat history).
     private func seedMultiDayStore(deviceId: String, nowMidnight: Int, nowTs: Int,
-                                   tzOffset: Int) async throws -> WhoopStore {
-        let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+                                   tzOffset: Int, includeTodaySleep: Bool = true,
+                                   path: String? = nil) async throws -> WhoopStore {
+        let store: WhoopStore
+        if let path {
+            store = try await WhoopStore(path: path)
+        } else {
+            store = try await WhoopStore.inMemory()
+        }
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: deviceId, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
                                       capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
         try registry.setActive(deviceId)
 
         let totalDays = 8
         for offset in (0..<totalDays).reversed() {
+            if offset == 0 && !includeTodaySleep { continue }
             let dayMid = nowMidnight - offset * 86_400
             let sleepStart = dayMid + 3_600 // 01:00 local
             let sleepDuration = 6 * 3_600   // 6 hours
@@ -241,6 +245,10 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
     }
 
     func testWarmIncrementalSingleDirtyDayMatchesColdFullPassWithFewerHrReads() async throws {
+        // Align local midnight with the UTC revision buckets so changing today cannot invalidate yesterday.
+        HostTimeZone.configure(tzId: nil, tzOffsetSec: 0, transitions: nil)
+        defer { HostTimeZone.reset() }
+
         let deviceId = "my-whoop"
         let computedId = deviceId + "-noop"
         let nowTs = Int(Date().timeIntervalSince1970)
@@ -249,11 +257,20 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         let oldestDay = AnalyticsEngine.dayString(nowMidnight - 7 * 86_400, offsetSec: tzOffset)
         let newestDay = AnalyticsEngine.dayString(nowMidnight, offsetSec: tzOffset)
 
-        // Two identical stores seeded from the exact same fixture timestamps.
-        let warmStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
-                                                    nowTs: nowTs, tzOffset: tzOffset)
-        let coldStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
-                                                    nowTs: nowTs, tzOffset: tzOffset)
+        // The dirty workout must not overlap today's sleep and move the global resting-HR workout input.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dirty-early-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let warmPath = dir.appendingPathComponent("warm.sqlite").path
+        let coldPath = dir.appendingPathComponent("cold.sqlite").path
+        var warmStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
+                                                    nowTs: nowTs, tzOffset: tzOffset, includeTodaySleep: false, path: warmPath)
+        var coldStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
+                                                    nowTs: nowTs, tzOffset: tzOffset, includeTodaySleep: false, path: coldPath)
+        defer {
+            try? warmStore.close()
+            try? coldStore.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
 
         let warmServices = InstrumentedServices(reader: StoreReader(store: warmStore, activeDeviceId: deviceId,
                                                                     registeredWhoopIds: [deviceId]))
@@ -428,7 +445,7 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         func runNight(overCount: Bool) async throws -> (stats: DailyAnalysis.PostLoopIncrementalStats,
                                                         lines: [String], overcountFlag: Double?) {
             let store = try await WhoopStore.inMemory()
-            let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+            let registry = store.deviceRegistry
             try registry.add(PairedDevice(id: deviceId, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
                                           capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
             try registry.setActive(deviceId)
@@ -474,6 +491,39 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         XCTAssertEqual(over.overcountFlag, 1.0)
         XCTAssertTrue(over.lines.contains(where: { $0.hasPrefix("hrv diag ") }))
         XCTAssertTrue(over.lines.contains(where: { $0.hasPrefix("hrv dedup ") }))
+    }
+
+    /// RECOVERY-006: the pass stores why a night has no score. It must not store "still open" for a night that ended six hours
+    /// ago just because the strap stayed on.
+    func testAPassDoesNotCallTheNightOpenWhileTheStrapStaysOn() async throws {
+        // 13:00 local whenever the test runs, so the fixture's night, 01:00 to 07:00, ended six hours ago.
+        let nowTs = Int(Date().timeIntervalSince1970)
+        let tzOffset = (13 - (nowTs % 86_400) / 3_600) * 3_600
+        HostTimeZone.configure(tzId: nil, tzOffsetSec: tzOffset, transitions: nil)
+        defer { HostTimeZone.reset() }
+
+        let deviceId = "my-whoop"
+        let nowMidnight = DailyAnalysis.midnightLocal(nowTs, offsetSec: tzOffset)
+        let today = AnalyticsEngine.dayString(nowMidnight, offsetSec: tzOffset)
+        let store = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight, nowTs: nowTs, tzOffset: tzOffset)
+        // Awake and moving, strap on, from the wake to now.
+        let awake = Array(stride(from: nowMidnight + 7 * 3_600, to: nowTs, by: 30))
+        _ = try await store.insert(
+            Streams(hr: awake.map { HRSample(ts: $0, bpm: 84) },
+                    gravity: awake.enumerated().map { GravitySample(ts: $1, x: $0 % 2 == 0 ? 0.6 : -0.6, y: 0.3, z: 0.7) }),
+            deviceId: deviceId, clock: .strapClockRaw)
+        let reader = StoreReader(store: store, activeDeviceId: deviceId, registeredWhoopIds: [deviceId])
+        let engine = DailyAnalysis(services: InstrumentedServices(reader: reader), profile: FixtureProfile(),
+                                   deviceId: deviceId, host: FixtureHost(), messages: { "\($0)" })
+        await engine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+
+        let night = await CoreRead.day(today, reader: reader, now: Date(timeIntervalSince1970: Double(nowTs)))
+        let day = try XCTUnwrap(night, "the pass found last night")
+        XCTAssertEqual(day.sleepVerdict, .wakeLooksEarly, "the strap ran on past the wake")
+        XCTAssertTrue(day.sleepSettled)
+        let stored = try await store.metricSeries(deviceId: deviceId + "-noop", key: "charge_reason", from: today, to: today)
+        let reason = try XCTUnwrap(stored.first?.value, "the pass stored a reason for today")
+        XCTAssertNotEqual(reason, Double(ChargeReason.sleepUnsettled.rawValue))
     }
 
     func testFullNonReusePassResetsPostLoopCachesAndRescoresAllDays() async throws {
@@ -525,13 +575,17 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
             return store
         }
 
+        // What an older build worked out of a sparse live trace, with all its digits. A 2.0 is a number that a person types, and
+        // no pass writes over it (`GivenFigures`).
+        let sparse = 15.0 / 7
+
         // (a) Under-scored manual row that ALREADY has persisted avgHr + strain (`energyKcal <= 5.0`)
         // inserted on an already-settled clean past day (keeping the day's fingerprint unchanged).
         let incStore = try await makeStore()
         let fullStore = try await makeStore()
         let underScoredWithHrAndStrain = WorkoutRow(
             startTs: wStart, endTs: wStart + wDuration, sport: "Running", source: "manual",
-            durationS: Double(wDuration), energyKcal: 2.0, avgHr: 120, maxHr: 135,
+            durationS: Double(wDuration), energyKcal: sparse, avgHr: 120, maxHr: 135,
             strain: 3.0, distanceM: 3_500, zonesJSON: nil, notes: nil, steps: nil
         )
         for store in [incStore, fullStore] {
@@ -547,7 +601,7 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
             // effortWorkoutSignature because [startTs, endTs) is unchanged -> day stays in `reusedDays`).
             let edited = WorkoutRow(
                 startTs: wStart, endTs: wStart + wDuration, sport: "Running", source: "manual",
-                durationS: Double(wDuration), energyKcal: 2.0, avgHr: 120, maxHr: 135,
+                durationS: Double(wDuration), energyKcal: sparse, avgHr: 120, maxHr: 135,
                 strain: 3.0, distanceM: 5_000, zonesJSON: nil, notes: nil, steps: nil
             )
             _ = try await store.upsertWorkouts([edited], deviceId: deviceId)
@@ -577,7 +631,7 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         // (b) Warm engine distanceM edit on a clean past day must miss ManualWorkoutRescoreCacheKey and rescore.
         let editedAgain = WorkoutRow(
             startTs: wStart, endTs: wStart + wDuration, sport: "Running", source: "manual",
-            durationS: Double(wDuration), energyKcal: 2.0, avgHr: 120, maxHr: 135,
+            durationS: Double(wDuration), energyKcal: sparse, avgHr: 120, maxHr: 135,
             strain: 3.0, distanceM: 6_500, zonesJSON: nil, notes: nil, steps: nil
         )
         _ = try await incStore.upsertWorkouts([editedAgain], deviceId: deviceId)
@@ -714,12 +768,13 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
 
         // Edit the INTERIOR body_fat reading's date/takenAt in place (d5 -> d4), preserving COUNT=3,
         // MIN(day)=d10, MAX(day)=d1, MIN(takenAt), MAX(takenAt), SUM(value), and SUM(value^2)!
-        try await store.registryWriter.write { db in
-            try db.execute(
-                sql: "UPDATE labMarker SET day = ?, takenAt = ? WHERE id = 'bf-5'",
-                arguments: [d4, nowMidnight - 4 * 86_400 + 3_600]
-            )
-        }
+        let removedInterior = try await store.deleteLabMarker(id: "bf-5")
+        XCTAssertTrue(removedInterior)
+        _ = try await store.upsertLabMarkers([
+            LabMarkerRow(id: "bf-5", deviceId: deviceId, markerKey: "body_fat", category: "bodyMeasurement",
+                         day: d4, takenAt: nowMidnight - 4 * 86_400 + 3_600, value: 17.0, valueText: nil,
+                         unit: "%", source: "manual", note: nil, referenceText: nil),
+        ])
         await engine.analyzeRecent(maxDays: 5, force: true, allowDayReuse: true)
         XCTAssertEqual(services.bodyMetricsCalls, 2,
                        "M1: interior body_fat date edit must invalidate exact order-sensitive fingerprint")
@@ -738,7 +793,7 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         let yesterdayKey = AnalyticsEngine.dayString(yesterdayMid, offsetSec: tzOffset)
 
         let store = try await WhoopStore.inMemory()
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.add(PairedDevice(id: deviceId, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
                                       capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
         try registry.setActive(deviceId)
@@ -778,5 +833,148 @@ final class DirtyDayPostLoopParityTests: XCTestCase {
         XCTAssertTrue(line.contains("rpm=nil"), "M2: banked RR should yield nil respiration (\(line))")
         XCTAssertTrue(line.contains("beatAccurate="), "M2: fast path must preserve beatAccurate on nil resp (\(line))")
         XCTAssertTrue(line.contains("rrIntegrity=plausible"), "M2: fast path must preserve rrIntegrity (\(line))")
+    }
+
+    /// A same-timestamp BPM update in the 00:00..04:00 early-morning tail of `day + 1` (inside `GooseDay(day)`,
+    /// leaving `hrFingerprint` count and `maxTs` unchanged while `day` stays in `reusedDays`), combined with an
+    /// unrelated dirty workout on today, must invalidate `HealthspanZoneCache` for `day` and match a cold full pass
+    /// while older clean past days still hit the cache.
+    func testEarlyMorningSameTimestampBpmOverwriteInvalidatesPreviousGooseDayWhileCleanDaysHitCache() async throws {
+        // At UTC+2, `d3Key`'s night-scan window ends at `d2Mid` (22:00 UTC on `d3`), while `earlyStart` (02:30 local
+        // on `d2`, 00:30 UTC on `d2`) sits inside `GooseDay(d3Key)` (`[04:00 d3, 04:00 d2)`) and stamps only `d2`'s
+        // UTC revision bucket — so `d3Key` remains in `reusedDays` and only `[dayStart, dayEnd - 1]` revision checks
+        // can invalidate `d3Key`'s cached zone minutes.
+        let tzOffset = 2 * 3_600
+        HostTimeZone.configure(tzId: nil, tzOffsetSec: tzOffset, transitions: nil)
+        defer { HostTimeZone.reset() }
+
+        let deviceId = "my-whoop"
+        let computedId = deviceId + "-noop"
+        let nowTs = Int(Date().timeIntervalSince1970)
+        let nowMidnight = DailyAnalysis.midnightLocal(nowTs, offsetSec: tzOffset)
+        let oldestDay = AnalyticsEngine.dayString(nowMidnight - 7 * 86_400, offsetSec: tzOffset)
+        let newestDay = AnalyticsEngine.dayString(nowMidnight, offsetSec: tzOffset)
+        let d3Mid = nowMidnight - 3 * 86_400
+        let d2Mid = nowMidnight - 2 * 86_400
+        let d3Key = AnalyticsEngine.dayString(d3Mid, offsetSec: tzOffset)
+        let earlyStart = d2Mid + 2 * 3_600 + 1_800
+        let earlyDuration = 15 * 60
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dirty-early-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let warmPath = dir.appendingPathComponent("warm.sqlite").path
+        let coldPath = dir.appendingPathComponent("cold.sqlite").path
+        var warmStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
+                                                    nowTs: nowTs, tzOffset: tzOffset, includeTodaySleep: false, path: warmPath)
+        var coldStore = try await seedMultiDayStore(deviceId: deviceId, nowMidnight: nowMidnight,
+                                                    nowTs: nowTs, tzOffset: tzOffset, includeTodaySleep: false, path: coldPath)
+        defer {
+            try? warmStore.close()
+            try? coldStore.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let d3YogaStart = d3Mid + 15 * 3_600
+        let d3YogaDuration = 10 * 60
+        // Cover d3's seeded 15:00 Yoga span so every workout on GooseDay(d3Key) has usable HR and healthspanPass
+        // stores a real hs_zone45_min row for d3Key, while other days keep their uncovered sparse workouts.
+        let d3YogaHr = (0..<d3YogaDuration).map { HRSample(ts: d3YogaStart + $0, bpm: 95) }
+        let initialEarlyHr = (0..<earlyDuration).map { HRSample(ts: earlyStart + $0, bpm: 130) }
+        let earlyWorkout = WorkoutRow(
+            startTs: earlyStart, endTs: earlyStart + earlyDuration, sport: "Cycling", source: "manual",
+            durationS: Double(earlyDuration), energyKcal: 140, avgHr: 130, maxHr: 130,
+            strain: 6.0, distanceM: 6_000, zonesJSON: nil, notes: nil, steps: nil
+        )
+        for store in [warmStore, coldStore] {
+            _ = try await store.insert(Streams(hr: d3YogaHr + initialEarlyHr), deviceId: deviceId, clock: .strapClockRaw)
+            _ = try await store.upsertWorkouts([earlyWorkout], deviceId: deviceId)
+        }
+
+        let warmServices = InstrumentedServices(reader: StoreReader(store: warmStore, activeDeviceId: deviceId,
+                                                                    registeredWhoopIds: [deviceId]))
+        let warmHost = FixtureHost()
+        let warmEngine = DailyAnalysis(services: warmServices, profile: FixtureProfile(),
+                                       deviceId: deviceId, host: warmHost, messages: { "\($0)" })
+        await warmEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+        await warmEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+
+        let coldWarmupServices = InstrumentedServices(reader: StoreReader(store: coldStore, activeDeviceId: deviceId,
+                                                                          registeredWhoopIds: [deviceId]))
+        let coldWarmupEngine = DailyAnalysis(services: coldWarmupServices, profile: FixtureProfile(),
+                                             deviceId: deviceId, host: FixtureHost(), messages: { "\($0)" })
+        await coldWarmupEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+        await coldWarmupEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+
+        let d3Span = try XCTUnwrap(GooseDay(iso: d3Key)?.span)
+        let fpBefore = try await warmStore.hrFingerprint(deviceId: deviceId,
+                                                         from: d3Span.lowerBound, to: d3Span.upperBound - 1)
+        let zone45BeforeRows = try await warmStore.metricSeries(
+            deviceId: computedId, key: DailyAnalysis.healthspanZone45Key, from: d3Key, to: d3Key
+        )
+        let zone45Before = try XCTUnwrap(zone45BeforeRows.first?.value)
+
+        // Overwrite BPM in place on existing timestamps in 02:30..02:45 local of `d2` (unchanged count and maxTs),
+        // plus an unrelated dirty workout on today.
+        try warmStore.close()
+        try coldStore.close()
+        for path in [warmPath, coldPath] {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: path)
+            defer { try? fixture.close() }
+            try await fixture.write { [deviceId, earlyStart, earlyDuration] db in
+                try db.execute(
+                    sql: "UPDATE hrSample SET bpm = 182 WHERE deviceId = ? AND ts >= ? AND ts < ?",
+                    arguments: [deviceId, earlyStart, earlyStart + earlyDuration]
+                )
+                try WhoopStore.markAnalysisInputsChanged(db, deviceId: deviceId, timestamps: [earlyStart])
+            }
+        }
+        warmStore = try await WhoopStore(path: warmPath, pruneUndoOnOpen: false)
+        coldStore = try await WhoopStore(path: coldPath, pruneUndoOnOpen: false)
+        warmServices.reader = StoreReader(store: warmStore, activeDeviceId: deviceId, registeredWhoopIds: [deviceId])
+        for store in [warmStore, coldStore] {
+            try await addTodayDirtyWorkout(to: store, deviceId: deviceId, nowMidnight: nowMidnight, nowTs: nowTs)
+        }
+
+        let fpAfter = try await warmStore.hrFingerprint(deviceId: deviceId,
+                                                        from: d3Span.lowerBound, to: d3Span.upperBound - 1)
+        XCTAssertEqual(fpAfter.count, fpBefore.count, "same-timestamp BPM update leaves HR count unchanged")
+        XCTAssertEqual(fpAfter.maxTs, fpBefore.maxTs, "same-timestamp BPM update leaves HR maxTs unchanged")
+
+        warmHost.lines.removeAll()
+        warmServices.resetCounters()
+        let coldServices = InstrumentedServices(reader: StoreReader(store: coldStore, activeDeviceId: deviceId,
+                                                                    registeredWhoopIds: [deviceId]))
+        let coldEngine = DailyAnalysis(services: coldServices, profile: FixtureProfile(),
+                                       deviceId: deviceId, host: FixtureHost(), messages: { "\($0)" })
+
+        await warmEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: true)
+        await coldEngine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: false)
+
+        let warmStats = warmEngine.lastPassIncrementalStats
+        let coldStats = coldEngine.lastPassIncrementalStats
+        XCTAssertFalse(warmHost.lines.contains { $0.hasPrefix("reuse day=\(d3Key) reuse=false") },
+                       "d3 night scan stays reused while its 00:00..04:00 tail moved")
+        XCTAssertGreaterThanOrEqual(warmStats.healthspanDayCacheHits, 4,
+                                    "older clean past days still hit Healthspan zone cache (got \(warmStats.healthspanDayCacheHits))")
+        XCTAssertLessThan(warmStats.healthspanHrReads, coldStats.healthspanHrReads)
+
+        let zone45AfterRows = try await warmStore.metricSeries(
+            deviceId: computedId, key: DailyAnalysis.healthspanZone45Key, from: d3Key, to: d3Key
+        )
+        let zone45After = try XCTUnwrap(zone45AfterRows.first?.value)
+        XCTAssertGreaterThan(zone45After, zone45Before + 14.0,
+                             "early-morning Zone 5 BPM overwrite must invalidate d3 HealthspanZoneCache")
+
+        let hsKeys = [DailyAnalysis.healthspanZone13Key, DailyAnalysis.healthspanZone45Key]
+            + DailyAnalysis.healthspanWeeklyKeys
+        for key in hsKeys {
+            let wPts = try await warmStore.metricSeries(deviceId: computedId, key: key,
+                                                        from: HealthspanWindow.dayKey(oldestDay, plus: -14),
+                                                        to: newestDay)
+            let cPts = try await coldStore.metricSeries(deviceId: computedId, key: key,
+                                                        from: HealthspanWindow.dayKey(oldestDay, plus: -14),
+                                                        to: newestDay)
+            XCTAssertEqual(wPts, cPts, "Healthspan metric '\(key)' must match cold pass after early-morning BPM update")
+        }
     }
 }

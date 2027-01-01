@@ -11,6 +11,7 @@ import com.noop.ble.EcgCaptureStopLatch
 import com.noop.core.CoreEcg
 import com.noop.core.CoreRuntime
 import com.noop.core.StrapNativeSession
+import com.noop.data.export.ChosenDocument
 import com.noop.mgcore.*
 import com.noop.protocol.Framing
 import com.noop.protocol.Whoop5Ecg
@@ -146,25 +147,49 @@ class ClaspClosureTest {
         val picker = LocalCreateDocument("text/csv").createIntent(app,stripFilename("csv"))
         assertTrue(picker.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY,false))
         assertTrue(picker.getStringExtra(Intent.EXTRA_TITLE)!!.matches(Regex("goose_clasp_ecg_[0-9]{8}_[0-9]{4}\\.csv")))
-        fun export(uri: Uri?) = exportLocalStrip(uri,temp.root,{ isLocalAcquisitionDocument(app,it) },
-            { error("opened") },{ error("deleted") },{ error("rendered") })
+        fun export(uri: Uri?) = exportLocalStrip(uri,{ isLocalAcquisitionDocument(app,it) },{ error("opened") }) { error("rendered") }
         assertNull(export(null))
         assertEquals("Choose device storage to export",export(Uri.parse("content://cloud.example/document/1")))
         assertTrue(temp.root.list()!!.isEmpty())
     }
 
-    @Test fun stagedPayloadPrecedesDestinationAndFailedCopyAttemptsDeletion() {
+    @Test fun stagedPayloadPrecedesDestinationAndFailedCopyLeavesNothingBehind() {
         val dest = Uri.parse("content://local/document/strip")
         var rendered = false
-        var deleted: Uri? = null
         assertThrows(IOException::class.java) {
-            exportLocalStrip(dest,temp.root,{true},{
+            exportLocalStrip(dest,{true},{ ChosenDocument(temp.root, read = { ByteArrayInputStream(ByteArray(0)) }, open = {
                 assertTrue(rendered)
                 object : OutputStream() { override fun write(b: Int) = throw IOException("disk full") }
-            },{ deleted=it }) { out -> out.write(byteArrayOf(1,2,3)); rendered=true }
+            }) }) { out -> out.write(byteArrayOf(1,2,3)); rendered=true }
         }
-        assertEquals(dest,deleted)
+        assertTrue(rendered)
         assertTrue(temp.root.list()!!.isEmpty())
+    }
+
+    @Test fun failedExportPutsTheFileItWasReplacingBack() {
+        val dest = Uri.parse("content://local/document/strip")
+        val earlier = byteArrayOf(9,8,7)
+        var content = earlier
+        var opens = 0
+        assertThrows(IOException::class.java) {
+            exportLocalStrip(dest,{true},{ ChosenDocument(temp.root, read = { ByteArrayInputStream(content) }, open = {
+                opens++
+                content = ByteArray(0)
+                if (opens == 1) object : OutputStream() { override fun write(b: Int) = throw IOException("disk full") }
+                else object : ByteArrayOutputStream() { override fun close() { content = toByteArray() } }
+            }) }) { out -> out.write(byteArrayOf(1,2,3)) }
+        }
+        assertArrayEquals(earlier,content)
+        assertTrue(temp.root.list()!!.isEmpty())
+
+        // The strip could not even be drawn: the earlier file was never opened.
+        opens = 0
+        assertThrows(IOException::class.java) {
+            exportLocalStrip(dest,{true},{
+                ChosenDocument(temp.root, read = { ByteArrayInputStream(content) }, open = { error("opened") })
+            }) { out -> out.write(1); throw IOException("no room") }
+        }
+        assertArrayEquals(earlier,content)
     }
 
     private fun awaitMain(predicate: () -> Boolean) {
@@ -190,7 +215,7 @@ class ClaspClosureTest {
             StrapNativeSession.followActive("mg")
             controller.start()
             awaitMain { started }
-            val file = File(app.filesDir,"clasp-ecg").listFiles()!!.single()
+            val file = File(app.filesDir,"clasp-ecg").listFiles()!!.single { it.extension == "r17" }
             val raw = frame(1,100,10,listOf(42))
             controller.packet(raw,100)
             awaitMain { file.length()>0 }
@@ -226,6 +251,41 @@ class ClaspClosureTest {
         }
     }
 
+    /** An earlier recording that can no longer be read says nothing about the strip that was just taken. */
+    @Test fun aStripIsSavedAlsoWhenAnEarlierOneCannotBeRead() {
+        val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
+        var latch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())
+        val saved = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val archive = ClaspEcgArchive(app,MgWaveIndexStore(app),openCore={},saveReading={ saved += it.getString("id"); true })
+        val earlier = JournalEntry(UUID.randomUUID().toString(),"mg",0L)
+        runBlocking { archive.prepare(earlier) }
+        File(app.filesDir,"clasp-ecg/${earlier.id}.r17").writeBytes(ByteArray(32) { -1 })
+        var started = false
+        val controller = ClaspEcgController(app,scope,{"mg"},{1},{latch},CaptureTransferLease(),{false},{true},
+            { started=true },{},archive, bleDispatcher = Dispatchers.Main.immediate)
+        try {
+            StrapNativeSession.followActive("mg")
+            controller.start()
+            awaitMain { started }
+            val file = File(app.filesDir,"clasp-ecg").listFiles()!!.single { it.extension == "r17" && it.nameWithoutExtension != earlier.id }
+            val beat = List(100) { if (it == 40) 1200 else 0 }
+            listOf(frame(1,100,90,beat),frame(2,101,100,emptyList())).forEachIndexed { i, raw ->
+                val before = file.length()
+                controller.packet(raw,1000L*i)
+                awaitMain { file.length() > before }
+            }
+            awaitMain { controller.state.value.phase == CapturePhase.StopPending }
+            latch = EcgCaptureStopLatch(EcgCaptureStopLatch.InMemoryBacking())   // the strap has confirmed the stop
+            controller.verified("mg")
+            awaitMain { controller.state.value.phase == CapturePhase.Completed }
+            assertEquals(listOf(file.nameWithoutExtension),saved.toList())
+            assertEquals("An earlier strip could not be saved. Its recording is still on this phone.",controller.status.value)
+        } finally {
+            scope.cancel()
+            CoreRuntime.resetScopeForTest()
+        }
+    }
+
     @Test fun oversizedJournalCannotAppendOrReplayBeyondDiskCap() {
         val file = temp.newFile()
         val journal = ClaspEcgRawJournal(file)
@@ -253,13 +313,13 @@ class ClaspClosureTest {
         assertEquals(1,index.pool("mg",strip).n)
         try { archive.delete(entry.id); fail("simulated crash") } catch (_: IOException) {}
         assertTrue(saved.isEmpty())
-        assertEquals(3,dir.list()!!.size)
+        assertEquals("the raw file, what is known of it, the wave in two, and the mark",5,dir.list()!!.size)
         val reopened = MgWaveIndexStore(app)
         assertEquals(listOf(entry.id),reopened.pendingDeletions())
         var deletes = 0
-        val recovery = ClaspEcgArchive(app,reopened,openCore={},deleteReading={ deletes++; emptyList() })
+        val recovery = ClaspEcgArchive(app,reopened,openCore={},deleteReading={ error("not a tap") },finishDelete={ deletes++; CoreEcg.Files.GONE })
         recovery.recoverDeletions()
-        assertTrue(dir.list()!!.isEmpty())
+        assertEquals(listOf("deleted.json"),dir.list()!!.toList())
         assertTrue(reopened.isDeleted(entry.id))
         assertTrue(reopened.unfinished("mg").isEmpty())
         assertTrue(reopened.pendingDeletions().isEmpty())
@@ -302,7 +362,7 @@ class ClaspClosureTest {
             purging.complete(Unit)
             check(release.await(10, TimeUnit.SECONDS))
             if (failPurge) null else all.drop(1)
-        })
+        }, finishDelete = { CoreEcg.Files.GONE })
         val controller = ClaspEcgController(app, this, {"mg"}, {1}, { error("unexpected latch access") },
             CaptureTransferLease(), {false}, {false}, {}, {}, archive, bleDispatcher = Dispatchers.Main.immediate)
         val displayed = rows.combine(archive.tombstonedIds, archive::visibleReadings).produceIn(this)
@@ -350,6 +410,11 @@ class ClaspClosureTest {
             if (id == "A" && refuseFirst) throw IOException("core row still present")
             rows.removeAll { it.id == id }
             rows.toList()
+        }, finishDelete = { id ->
+            attempts += id
+            if (id == "A" && refuseFirst) throw IOException("core row still present")
+            rows.removeAll { it.id == id }
+            CoreEcg.Files.GONE
         }, readDetail = { id ->
             detailReads += id
             rows.find { it.id == id }?.let { CoreEcg.Detail(it, listOf(42), null) }
@@ -359,13 +424,14 @@ class ClaspClosureTest {
         assertEquals(listOf("A"), index.pendingDeletions())
         refuseFirst = !storageRecovered
         assertEquals(listOf("C"), archive.delete("B").map { it.id })
-        assertEquals(listOf("A", "B", "A"), attempts)
+        // The core is asked once more of both, because it says when their files may go.
+        assertEquals(listOf("A", "B", "A", "B"), attempts)
         assertEquals(if (storageRecovered) listOf("C") else listOf("A", "C"), rows.map { it.id })
         assertEquals(if (storageRecovered) emptyList() else listOf("A"), index.pendingDeletions())
         assertNull(archive.withReading<Unit>("A") { error("rendered tombstoned strip") })
         val destination = Uri.parse("content://local/document/strip")
         assertNull(archive.withReading("A") {
-            exportLocalStrip(destination, temp.root, { true }, { error("opened") }, { error("deleted") }, { error("rendered") })
+            exportLocalStrip(destination, { true }, { error("opened") }) { error("rendered") }
         })
         assertEquals(listOf("A"), detailReads)
         assertTrue(temp.root.list()!!.isEmpty())
@@ -386,9 +452,84 @@ class ClaspClosureTest {
             repeat(10) { db.execSQL("INSERT INTO agreement VALUES(?,'mg',8,16,1.0)",arrayOf(it.toString())) }
             db.version=1
         }
+        File(app.filesDir,"clasp-ecg").apply { mkdirs() }.resolve("kept.r17").createNewFile()
+        assertEquals(JournalEntry("kept","mg",0),MgWaveIndexStore(app).unfinished("mg").single())
+        assertTrue(SQLiteDatabase.deleteDatabase(path))
         val store = MgWaveIndexStore(app)
-        assertEquals("kept",store.unfinished("mg").single().id)
+        assertEquals("it stands in its file now","kept",store.unfinished("mg").single().id)
         assertEquals(0,store.pool("mg",AgreementReading("none",0,0,0,0,null)).n)
+    }
+
+    /** F4b: nothing of a strip is lost while its delete can be undone, and all of it goes after that. */
+    @Test fun aDeletedStripKeepsItsFilesUntilItsUndoIsOver() = runBlocking {
+        val index = MgWaveIndexStore(app)
+        val rows = CoreEcg.parseList("""{"readings":[{"id":"A","startTs":1}]}""")!!
+        val entry = JournalEntry(UUID.randomUUID().toString(), "mg", 1)
+        var files = CoreEcg.Files.HELD
+        val archive = ClaspEcgArchive(app, index, openCore = {}, deleteReading = { rows }, finishDelete = { files })
+        val raw = File(app.filesDir, "clasp-ecg/${entry.id}.r17")
+        archive.prepare(entry)
+        index.journalState(entry.id, "saved")
+
+        archive.delete(entry.id)
+        archive.recoverDeletions()
+        assertTrue(raw.exists())
+        assertTrue("it is hidden at once", index.isDeleted(entry.id))
+
+        files = CoreEcg.Files.BACK
+        archive.recoverDeletions()
+        assertTrue(raw.exists())
+        assertFalse(index.isDeleted(entry.id))
+        assertEquals(emptySet<String>(), archive.deletions.value)
+
+        files = CoreEcg.Files.HELD
+        archive.delete(entry.id)
+        files = CoreEcg.Files.GONE
+        archive.recoverDeletions()
+        assertFalse(raw.exists())
+        assertTrue(index.pendingDeletions().isEmpty())
+        assertTrue("a late save does not bring it back", index.isDeleted(entry.id))
+    }
+
+    /** strap-103: a capture that was not saved yet was in the index alone, and so was the mark of a deleted strip. */
+    @Test fun aLostIndexTakesNoCaptureAndNoDeletionWithIt() = runBlocking {
+        val index = MgWaveIndexStore(app)
+        val waits = JournalEntry(UUID.randomUUID().toString(),"mg",1_000)
+        val saved = JournalEntry(UUID.randomUUID().toString(),"mg",2_000)
+        val archive = ClaspEcgArchive(app,index,openCore={},deleteReading={ null })
+        archive.prepare(waits); archive.prepare(saved)
+        index.journalState(saved.id,"saved")
+        try { archive.delete("A"); fail("the core did not delete it") } catch (_: IOException) {}
+        index.pool("mg",AgreementReading("none",0,0,0,0,null))
+        assertTrue(SQLiteDatabase.deleteDatabase(app.getDatabasePath("noop_wave_index.db")))
+
+        val made = MgWaveIndexStore(app)
+        assertEquals(listOf(waits),made.unfinished("mg"))
+        assertTrue(made.unfinished("another strap").isEmpty())
+        assertEquals(listOf("A"),made.pendingDeletions())
+        assertTrue("and the strips are compared again",made.comparedIds().isEmpty())
+    }
+
+    /** An index that was lost before this version leaves the raw files alone. */
+    @Test fun aRawFileOfWhichNothingIsKnownIsSavedUnlessTheCoreHasIt() = runBlocking {
+        val inCore = JournalEntry(UUID.randomUUID().toString(),"mg",1)
+        val unsaved = JournalEntry(UUID.randomUUID().toString(),"mg",2)
+        val stored = mutableListOf<String>()
+        val reading = CoreEcg.parseList("""{"readings":[{"id":"${inCore.id}","startTs":1}]}""")!!.single()
+        val archive = ClaspEcgArchive(app,MgWaveIndexStore(app),openCore={},saveReading={ stored += it.getString("id"); true },
+            readDetail={ id -> reading.takeIf { it.id == id }?.let { CoreEcg.Detail(it,listOf(42),null) } })
+        for (entry in listOf(inCore,unsaved)) {
+            archive.prepare(entry)
+            for ((i,raw) in listOf(frame(1,100,30,List(100) { 7 }),frame(2,101,100,emptyList())).withIndex())
+                archive.journal(entry).append(1000L*i,raw)
+            assertTrue(File(app.filesDir,"clasp-ecg/${entry.id}.json").delete())
+        }
+        val found = archive.index.unfinished("mg")
+        assertEquals(setOf(inCore.id,unsaved.id),found.map { it.id }.toSet())
+        assertTrue(found.all { it.isFoundAgain && it.device == "mg" })
+        assertEquals(setOf(unsaved.id),found.filter { archive.commit(it) }.map { it.id }.toSet())
+        assertEquals(listOf(unsaved.id),stored)
+        assertTrue("each is settled",archive.index.unfinished("mg").isEmpty())
     }
 
     @Test fun failedReconKeepsLastCompleteDigestAcrossRestart() = runBlocking {

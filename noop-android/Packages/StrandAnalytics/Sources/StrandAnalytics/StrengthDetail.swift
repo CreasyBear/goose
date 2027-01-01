@@ -38,7 +38,7 @@ import WhoopStore
 /// The token is a raw string in the model on purpose (Hevy does not enumerate it), so this is the one
 /// place that interprets it. Everything unrecognised lands on `.other` and is treated as carrying no
 /// bodyweight — the direction that under-reports rather than invents.
-public enum StrengthMovementKind: String, Equatable, Sendable {
+enum StrengthMovementKind: String, Equatable, Sendable {
     /// "weight_reps" — the only shape an e1RM is defined for.
     case weightAndReps
     /// "bodyweight_reps" — a pull-up, a push-up, a dip. The body is the load.
@@ -55,7 +55,7 @@ public enum StrengthMovementKind: String, Equatable, Sendable {
     case repsOnly
     case other
 
-    public static func of(_ template: HevyExerciseTemplate?) -> StrengthMovementKind {
+    static func of(_ template: HevyExerciseTemplate?) -> StrengthMovementKind {
         guard let raw = template?.type.lowercased() else { return .other }
         switch raw {
         case "weight_reps":              return .weightAndReps
@@ -70,7 +70,7 @@ public enum StrengthMovementKind: String, Equatable, Sendable {
     }
 
     /// True when the wearer's own mass is part of what moved.
-    public var carriesBodyweight: Bool {
+    var carriesBodyweight: Bool {
         switch self {
         case .bodyweightReps, .weightedBodyweight, .assistedBodyweight: return true
         default: return false
@@ -79,24 +79,24 @@ public enum StrengthMovementKind: String, Equatable, Sendable {
 }
 
 /// One set, as performed, ready to render.
-public struct StrengthSetLine: Equatable, Sendable {
-    public let index: Int
-    public let type: HevySetType
+struct StrengthSetLine: Equatable, Sendable {
+    let index: Int
+    let type: HevySetType
     /// False for a warmup. Every figure on this screen that says "working" honours this one flag.
-    public let isWorking: Bool
-    public let weightKg: Double?
-    public let reps: Int?
-    public let durationS: Double?
-    public let distanceM: Double?
-    public let rpe: Double?
+    let isWorking: Bool
+    let weightKg: Double?
+    let reps: Int?
+    let durationS: Double?
+    let distanceM: Double?
+    let rpe: Double?
     /// Epley, adjusted by logged RPE/RIR where available. Nil elsewhere — including when completed
     /// reps plus reserve exceed the 12-rep validity boundary.
-    public let e1rmKg: Double?
+    let e1rmKg: Double?
     /// Body weight + added − assisted, for a movement that carries the body. Nil when the movement does
     /// not, or when no measured body weight was available for that day.
-    public let bodyweightLoadKg: Double?
+    let bodyweightLoadKg: Double?
 
-    public init(index: Int, type: HevySetType, isWorking: Bool, weightKg: Double?, reps: Int?,
+    init(index: Int, type: HevySetType, isWorking: Bool, weightKg: Double?, reps: Int?,
                 durationS: Double?, distanceM: Double?, rpe: Double?, e1rmKg: Double?,
                 bodyweightLoadKg: Double?) {
         self.index = index
@@ -112,38 +112,38 @@ public struct StrengthSetLine: Equatable, Sendable {
     }
 
     /// Kilogram-reps this set contributed to bodyweight volume, or nil when it contributed none.
-    public var bodyweightVolumeKg: Double? {
+    var bodyweightVolumeKg: Double? {
         guard isWorking, let load = bodyweightLoadKg, load > 0, let reps, reps > 0 else { return nil }
         return load * Double(reps)
     }
 }
 
 /// One exercise within a session, with its sets in the order they were performed.
-public struct StrengthExerciseBlock: Equatable, Sendable {
-    public let index: Int
-    public let title: String
-    public let templateId: String?
+struct StrengthExerciseBlock: Equatable, Sendable {
+    let index: Int
+    let title: String
+    let templateId: String?
     /// Exercises sharing a value were performed as one superset. Rendered as a group; NOT merged, since
     /// the sets belong to different movements.
-    public let supersetId: Int?
-    public let notes: String?
-    public let kind: StrengthMovementKind
+    let supersetId: Int?
+    let notes: String?
+    let kind: StrengthMovementKind
     /// Nil when the catalogue could not resolve the exercise — the same "unattributed" case the muscle
     /// map counts, surfaced here as an absent muscle rather than a guessed one.
-    public let primaryMuscle: HevyMuscleGroup?
-    public let secondaryMuscles: [HevyMuscleGroup]
-    public let equipment: HevyEquipment?
-    public let sets: [StrengthSetLine]
-    public let workingSetCount: Int
-    public let totalReps: Int
-    public let volumeLoadKg: Double
-    public let bodyweightVolumeKg: Double
+    let primaryMuscle: HevyMuscleGroup?
+    let secondaryMuscles: [HevyMuscleGroup]
+    let equipment: HevyEquipment?
+    let sets: [StrengthSetLine]
+    let workingSetCount: Int
+    let totalReps: Int
+    let volumeLoadKg: Double
+    let bodyweightVolumeKg: Double
     /// The heaviest working set, measured.
-    public let topSetKg: Double?
+    let topSetKg: Double?
     /// The best estimate across the working sets. An estimate, and labelled as one wherever it appears.
-    public let bestE1RMKg: Double?
+    let bestE1RMKg: Double?
 
-    public init(index: Int, title: String, templateId: String?, supersetId: Int?, notes: String?,
+    init(index: Int, title: String, templateId: String?, supersetId: Int?, notes: String?,
                 kind: StrengthMovementKind, primaryMuscle: HevyMuscleGroup?,
                 secondaryMuscles: [HevyMuscleGroup], equipment: HevyEquipment?,
                 sets: [StrengthSetLine], workingSetCount: Int, totalReps: Int,
@@ -169,24 +169,24 @@ public struct StrengthExerciseBlock: Equatable, Sendable {
 }
 
 /// A whole session, as performed.
-public struct StrengthSessionBreakdown: Equatable, Sendable {
-    public let workoutId: String
-    public let title: String
-    public let notes: String?
-    public let startTs: Int
-    public let endTs: Int
-    public let durationS: Double?
-    public let exercises: [StrengthExerciseBlock]
+struct StrengthSessionBreakdown: Equatable, Sendable {
+    let workoutId: String
+    let title: String
+    let notes: String?
+    let startTs: Int
+    let endTs: Int
+    let durationS: Double?
+    let exercises: [StrengthExerciseBlock]
     /// The same summary every other screen shows, so the detail and the list can never disagree.
-    public let summary: StrengthSessionSummary
+    let summary: StrengthSessionSummary
     /// Bodyweight volume across the session, kept beside `summary.volumeLoadKg` and never added to it.
-    public let bodyweightVolumeKg: Double
+    let bodyweightVolumeKg: Double
     /// Working sets that carried the body but had no measured weight to price them with. Surfaced for
     /// the same reason `unattributedSetCount` is: a figure that silently omits work is worse than one
     /// that says how much it omitted.
-    public let unpricedBodyweightSetCount: Int
+    let unpricedBodyweightSetCount: Int
 
-    public init(workoutId: String, title: String, notes: String?, startTs: Int, endTs: Int,
+    init(workoutId: String, title: String, notes: String?, startTs: Int, endTs: Int,
                 durationS: Double?, exercises: [StrengthExerciseBlock],
                 summary: StrengthSessionSummary, bodyweightVolumeKg: Double,
                 unpricedBodyweightSetCount: Int) {
@@ -205,7 +205,7 @@ public struct StrengthSessionBreakdown: Equatable, Sendable {
     /// Work per minute of session, in kilogram-reps. Measured on both sides, so it needs no caveat —
     /// but it says nothing about the sets that carry no weight, which is why the caller shows it only
     /// where volume covers most of the session.
-    public var densityKgPerMinute: Double? {
+    var densityKgPerMinute: Double? {
         guard let durationS, durationS >= 60 else { return nil }
         let total = summary.volumeLoadKg + bodyweightVolumeKg
         return total > 0 ? total / (durationS / 60) : nil
@@ -213,7 +213,7 @@ public struct StrengthSessionBreakdown: Equatable, Sendable {
 
     /// Supersets, in performance order: each entry is one superset's exercises, or a single exercise
     /// performed on its own. The shape the detail view renders straight down.
-    public var groups: [[StrengthExerciseBlock]] {
+    var groups: [[StrengthExerciseBlock]] {
         var out: [[StrengthExerciseBlock]] = []
         var seen: Set<Int> = []
         for block in exercises.sorted(by: { $0.index < $1.index }) {
@@ -226,7 +226,7 @@ public struct StrengthSessionBreakdown: Equatable, Sendable {
     }
 }
 
-public enum StrengthDetail {
+enum StrengthDetail {
 
     /// Open one session up.
     ///
@@ -234,7 +234,7 @@ public enum StrengthDetail {
     /// number: a session from a year ago must be priced at the body that performed it, not at today's.
     /// Returning nil is entirely allowed and means "no measured weight" — the bodyweight figures then
     /// simply do not appear.
-    public static func breakdown(_ workout: HevyWorkout,
+    static func breakdown(_ workout: HevyWorkout,
                                  templates: [String: HevyExerciseTemplate],
                                  bodyweightKgAt: (Int) -> Double? = { _ in nil })
         -> StrengthSessionBreakdown {
@@ -303,7 +303,7 @@ public enum StrengthDetail {
     /// machine's help for an assisted one — floored at zero, because an assistance greater than body
     /// weight is a logging slip, not a negative load. No leverage factor anywhere; see this file's
     /// header for why.
-    public static func bodyweightLoad(for set: HevySet,
+    static func bodyweightLoad(for set: HevySet,
                                       kind: StrengthMovementKind,
                                       bodyweightKg: Double?) -> Double? {
         guard kind.carriesBodyweight, let bodyweightKg, bodyweightKg > 0 else { return nil }
@@ -320,7 +320,7 @@ public enum StrengthDetail {
     /// Separate from `StrengthSession.summarize` on purpose: that function is the app's stable
     /// definition of a session's figures and must keep meaning the same thing it did before body weight
     /// entered the picture.
-    public static func bodyweightVolume(_ workouts: [HevyWorkout],
+    static func bodyweightVolume(_ workouts: [HevyWorkout],
                                         templates: [String: HevyExerciseTemplate],
                                         bodyweightKgAt: (Int) -> Double?) -> (kg: Double, sets: Int) {
         var kg = 0.0

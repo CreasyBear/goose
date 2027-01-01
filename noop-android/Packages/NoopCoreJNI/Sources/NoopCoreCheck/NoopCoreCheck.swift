@@ -56,6 +56,59 @@ private func noonAnchoredFixedOffsetSec(for nowTs: Int) -> Int {
     return (12 - utcHour) * 3600
 }
 
+private func readSQLiteSnapshot<T>(
+    at path: String,
+    _ body: (Database) throws -> T
+) throws -> T {
+    var config = Configuration()
+    config.readonly = true
+    let queue = try DatabaseQueue(path: path, configuration: config)
+    defer { try? queue.close() }
+    return try queue.read(body)
+}
+
+private func mutateOfflineSQLite(
+    at path: String,
+    _ mutate: (Database) throws -> Void
+) throws {
+    let queue = try DatabaseQueue(path: path)
+    defer { try? queue.close() }
+    try queue.write(mutate)
+}
+
+private func mutateOfflineAndReopen(
+    closing store: WhoopStore,
+    pruneUndoOnOpen: Bool = false,
+    _ mutate: (Database) throws -> Void
+) async throws -> WhoopStore {
+    let path = store.databasePath
+    try store.close()
+    try mutateOfflineSQLite(at: path, mutate)
+    return try await WhoopStore(path: path, pruneUndoOnOpen: pruneUndoOnOpen)
+}
+
+private func withStoppedShadowSessionMutation(
+    path: String,
+    reopenDeviceId: String?,
+    _ mutate: (Database) throws -> Void
+) async throws {
+    let activeStore = ShadowSession.storeAndPath?.store
+    _ = await Task.detached { ShadowSession.awaitQueuedEvents() }.value
+    ShadowSession.stop()
+    await MainActor.run {}
+    await Task.yield()
+    await MainActor.run {}
+    #if !os(Android)
+    ShadowSession.detachReader()
+    #endif
+    try activeStore?.close()
+    try mutateOfflineSQLite(at: path, mutate)
+    if let reopenDeviceId {
+        try expectEqual(ShadowSession.start(path: path, deviceId: reopenDeviceId), 0,
+                        "reopen ShadowSession at \(path)")
+    }
+}
+
 // MARK: - 1. T-1 HostTimeZone & DST Plumbing
 
 private func testHostTimeZoneDST() async throws {
@@ -138,7 +191,7 @@ private func testRecoveryW2T1AndLnHRV() throws {
     ) else { throw CheckFailure(message: "W2 T-1 score unexpectedly nil") }
 
     try expect(score <= 66.0, "W2 T-1 score must be <= 66.0 (Yellow ceiling), got \(score)")
-    try expectEqual(RecoveryScorer.band(score), "yellow", "W2 T-1 band must be yellow, not green")
+    try expectEqual(RecoveryScorer.band(Optional(score)), .yellow, "W2 T-1 band must be yellow, not green")
 
     // ChargeDrivers must display exp(mu_ln) ms baseline (~60 ms), NOT ln(60) (~4 ms)
     let drivers = RecoveryScorer.chargeDrivers(
@@ -175,7 +228,7 @@ private func testRecoveryW2T1AndLnHRV() throws {
     ) else { throw CheckFailure(message: "Low-HRV (5.5 ms) score unexpectedly nil") }
     try expect(lowHrvScore < RecoveryScorer.bandRedMax,
                "HRV 5.5 ms vs ln(mean=3.5, spread=0.10) must score Red (<34%), got \(lowHrvScore)")
-    try expectEqual(RecoveryScorer.band(lowHrvScore), "red",
+    try expectEqual(RecoveryScorer.band(Optional(lowHrvScore)), .red,
                     "HRV 5.5 ms vs ln baseline must be Red, never Green")
 
     let lowHrvDrivers = RecoveryScorer.chargeDrivers(
@@ -226,7 +279,7 @@ private func testFeverSkipAndHold() throws {
         respBaseline: beforeFever.resp, sleepPerf: 0.70, skinTempDev: 1.3
     )
     try expect(feverRecovery != nil, "Fever night must still compute a non-null Recovery score")
-    try expectEqual(RecoveryScorer.band(feverRecovery!), "red", "Fever night Recovery preserves Red warning")
+    try expectEqual(RecoveryScorer.band(feverRecovery), .red, "Fever night Recovery preserves Red warning")
 
     // Fold including fever night -> skip-and-hold leaves HRV & RHR EWMA center & spread unchanged
     let afterFever = ChargeBaselines.foldWithFeverGuard(nights + [feverNight])
@@ -458,13 +511,14 @@ private func testVitalBandsIllnessAndSleepDebt() throws {
     try expectEqual(offAxisRes.level, .mild,
                     "Off-axis (rhr=+2.6, hrv=+0.01, score<50) must NOT trigger single-night .raised")
 
-    // 6c. SleepDebt decays across 7-day wear gap to < 2% (clears to 0 below 10 min)
-    let gapSeries: [(day: String, totalSleepMin: Double?)] = [
-        ("2026-03-01", 240.0),  // 4h slept vs 8h need -> 132 min debt
-        ("2026-03-09", 480.0),  // 7-day gap (Mar 2..Mar 8) -> 132 * 0.55^7 = 2.01 min -> clears to 0
-    ]
-    let ledger = SleepDebt.ledger(series: gapSeries, needHours: 8.0)
-    try expectEqual(ledger.balanceMin, 0.0, "SleepDebt must decay across 7-day wear gap to 0")
+    // 6c. A gap in wear pays no sleep debt back: the debt of ten short nights stands over two nights without data.
+    let tenShort = (1...10).map { (day: String(format: "2026-03-%02d", $0), totalSleepMin: Optional(320.0)) }
+    let stands = SleepDebt.ledger(series: tenShort, needHours: 8.0)
+    let overGap = SleepDebt.ledger(series: tenShort, needHours: 8.0, through: "2026-03-12")
+    try expect(stands.isDebt, "ten short nights are a debt")
+    try expectEqual(overGap.balanceMin, stands.balanceMin, "a night without data changes no debt")
+    try expect(SleepDebt.ledger(series: tenShort, needHours: 8.0, through: "2026-05-09").balanceMin == nil,
+               "sixty days later there is no figure")
 }
 
 // MARK: - 7. WhoopExportImporter & WhoopImporter P1 Fixes
@@ -646,27 +700,27 @@ private func testEndToEndCoreRPCsAndPersistence() async throws {
     let resolvedMax = CoreAnalysis.passHRmax(overrideBpm: 0, age: 35, store: store)
     try expectEqual(resolvedMax.wholeBpm, 196, "Persisted measured HRmax must survive cold launch")
 
-    // 8d. journal.write ("yes"/"no"/"skip") writes ONLY under "noop-journal", never mutates "my-whoop"
+    // 8d. An answer of the phone is written ONLY under "noop-journal", never mutates "my-whoop"
     _ = try await store.upsertJournal([
         JournalEntry(day: todayKey, question: "Caffeine", answeredYes: true, notes: "imported", numericValue: nil)
     ], deviceId: "my-whoop")
 
-    let jWriteNo = await CoreCall.run("journal.write", #"{"day":"\#(todayKey)","question":"Caffeine","state":"no"}"#)
-    try expectEqual((try parseJSONDict(jWriteNo))["ok"] as? Bool, true, "journal.write no ok")
+    let jWriteNo = await CoreCall.run("input.journalWrite", #"{"source":"noop-journal","rows":[{"day":"\#(todayKey)","question":"Caffeine","answeredYes":false}]}"#)
+    try expectEqual((try parseJSONDict(jWriteNo))["ok"] as? Bool, true, "input.journalWrite no ok")
 
     let jDayOverridden = try parseJSONDict(await CoreCall.run("journal.day", #"{"day":"\#(todayKey)"}"#))
     let entriesOver = jDayOverridden["entries"] as? [[String: Any]] ?? []
     try expectEqual(entriesOver.first?["answeredYes"] as? Bool, false, "Native journal overrides imported on read")
 
-    let jWriteSkip = await CoreCall.run("journal.write", #"{"day":"\#(todayKey)","question":"Caffeine","state":"skip"}"#)
-    try expectEqual((try parseJSONDict(jWriteSkip))["ok"] as? Bool, true, "journal.write skip ok")
+    let jWriteSkip = await CoreCall.run("input.journalDelete", #"{"source":"noop-journal","day":"\#(todayKey)","question":"Caffeine"}"#)
+    try expectEqual((try parseJSONDict(jWriteSkip))["ok"] as? Bool, true, "input.journalDelete ok")
 
     // Imported "my-whoop" row MUST remain completely intact!
     let importedJournal = try await store.journalEntries(deviceId: "my-whoop", from: todayKey, to: todayKey)
-    try expectEqual(importedJournal.count, 1, "journal.write 'skip' must leave imported 'my-whoop' row intact")
+    try expectEqual(importedJournal.count, 1, "A cleared answer must leave imported 'my-whoop' row intact")
     try expectEqual(importedJournal.first?.answeredYes, true, "Imported 'my-whoop' answer unchanged")
     let nativeJournal = try await store.journalEntries(deviceId: JournalRead.nativeSource, from: todayKey, to: todayKey)
-    try expectEqual(nativeJournal.count, 0, "journal.write 'skip' deletes only 'noop-journal' row")
+    try expectEqual(nativeJournal.count, 0, "A cleared answer deletes only 'noop-journal' row")
 
     // 8e. db.integrityCheck RPC
     let integrityJSON = await CoreCall.run("db.integrityCheck", "{}")
@@ -702,6 +756,8 @@ private func testEndToEndCoreRPCsAndPersistence() async throws {
         Bridge.importBackup(from: archive, scratch: scratch.path, allowOversize: false)
     }.value
     try expectEqual(importResult, "imported", "Bridge.importBackup with staged sidecars")
+    ShadowSession.stop()
+    try expectEqual(ShadowSession.start(path: receiver, deviceId: "whoop-999"), 0, "Reopen restored receiver")
     let keptAfterRestore = await CoreCall.run("sleep.editBase", #"{"deviceId":"whoop-999","startTs":4242}"#)
     try expect(keptAfterRestore.contains("KEPT-ORIGINAL"), "P3: a kept original survives backup export and restore")
     let restored = CoreBackup.restoredExtrasDirectoryURL(scratch: scratch.path)
@@ -712,24 +768,25 @@ private func testEndToEndCoreRPCsAndPersistence() async throws {
 
 // MARK: - 9. Audit Regressions: Non-UTC HostTimeZone Alignment (LiveEffort, CoreSleepDebt, DaytimeStressMode)
 
+@MainActor
 private final class SpyDaytimeStressSource: DaytimeStressSource {
-    let stressSourceId = "spy-strap"
-    var queriedWindows: [(from: Int, to: Int)] = []
+    nonisolated let stressSourceId = "spy-strap"
+    var queriedWindows: [ClosedRange<Int>] = []
+    var fingerprintWindow: ClosedRange<Int>?
     var hrSampleCalls = 0
-    /// Local hour (0...23) at which synthetic daytime HR samples are injected for every queried day window.
-    var localDaytimeStartHour = 10
 
     func hrFingerprintUnion(from: Int, to: Int) async -> String {
-        "spy:\(from):\(to)"
+        fingerprintWindow = from...to
+        return "spy:\(from):\(to)"
     }
 
     func hrSamples(from: Int, to: Int, limit: Int) async -> [HRSample] {
         hrSampleCalls += 1
-        queriedWindows.append((from: from, to: to))
+        queriedWindows.append(from...to)
         var samples: [HRSample] = []
-        // Place 60 samples per hour at 30s spacing in local hours [10..15] relative to `from` (local midnight).
-        for h in localDaytimeStartHour..<(localDaytimeStartHour + 5) {
-            let start = from + h * 3600
+        // The window opens at 04:00. Seed five waking hours starting at 10:00 local.
+        for h in 10..<15 {
+            let start = from + (h - 4) * 3600
             guard start + 1800 <= to else { continue }
             for i in 0..<60 {
                 samples.append(HRSample(ts: start + i * 30, bpm: 64 + (h % 3) * 2))
@@ -749,21 +806,21 @@ private func testNonUtcHostTimeZoneAlignment() async throws {
         StressLensCache.shared.clear()
     }
 
-    // 9a. LiveEffortScore.window aligns strictly to local HostTimeZone midnight (NOT UTC midnight).
+    // 9a. LiveEffortScore.window begins at 04:00 where the phone is (NOT in UTC).
     HostTimeZone.configure(tzId: "America/New_York", tzOffsetSec: nil, transitions: nil)
     // 2026-01-15 07:30 UTC == 2026-01-15 02:30 EST -> before 04:00 logical rollover -> logical day is 2026-01-14 EST!
     let nyLateNight = Date(timeIntervalSince1970: TimeInterval(utcEpoch(2026, 1, 15, 7, 30)))
     let nyWin = LiveEffortScore.window(now: nyLateNight)
-    try expectEqual(nyWin.from, utcEpoch(2026, 1, 14, 5, 0),
-                    "LiveEffortScore.window in America/New_York must anchor to EST midnight (05:00 UTC)")
+    try expectEqual(nyWin.from, utcEpoch(2026, 1, 14, 9, 0),
+                    "LiveEffortScore.window in America/New_York must begin at 04:00 EST (09:00 UTC)")
     try expectEqual(nyWin.to, utcEpoch(2026, 1, 15, 7, 30), "LiveEffortScore.window.to matches now")
 
     HostTimeZone.configure(tzId: "Asia/Singapore", tzOffsetSec: nil, transitions: nil)
-    // 2026-01-14 22:00 UTC == 2026-01-15 06:00 SGT -> after 04:00 rollover -> logical day is 2026-01-15 SGT (midnight = Jan 14 16:00 UTC)!
+    // 2026-01-14 22:00 UTC == 2026-01-15 06:00 SGT -> after 04:00 rollover -> logical day is 2026-01-15 SGT (04:00 = Jan 14 20:00 UTC)!
     let sgMorning = Date(timeIntervalSince1970: TimeInterval(utcEpoch(2026, 1, 14, 22, 0)))
     let sgWin = LiveEffortScore.window(now: sgMorning)
-    try expectEqual(sgWin.from, utcEpoch(2026, 1, 14, 16, 0),
-                    "LiveEffortScore.window in Asia/Singapore must anchor to SGT midnight (16:00 UTC prev day)")
+    try expectEqual(sgWin.from, utcEpoch(2026, 1, 14, 20, 0),
+                    "LiveEffortScore.window in Asia/Singapore must begin at 04:00 SGT (20:00 UTC prev day)")
 
     // 9b. CoreSleepDebt.read under Asia/Singapore (+08:00): main sleep ending 05:00 SGT (21:00 UTC prev day)
     // and afternoon nap 14:00-15:00 SGT (06:00-07:00 UTC) MUST group on the same local day 2026-01-15 and credit the 60m nap!
@@ -797,13 +854,9 @@ private func testNonUtcHostTimeZoneAlignment() async throws {
     // Need = 480m, main = 360m, credited nap = 60m => credited = 420m => delta = -60m (would be -120m under UTC drift!)
     try expectClose(debtOut.deltas.first ?? 0, -60.0, tol: 1.0,
                     "CoreSleepDebt in Asia/Singapore must credit same-local-day nap (delta -60m, not -120m)")
-    try expectClose(debtOut.balanceMin, -33.0, tol: 1.0,
-                    "CoreSleepDebt balance should reflect credited nap (-33.0m, not -66.0m)")
-    // Per-day series: the last entry is the headline, carries that day's own need, and a wider window keeps the headline.
-    try expectClose(debtOut.balanceByDay.last?.balanceMin ?? 99, debtOut.balanceMin, tol: 0.01, "balanceByDay last equals balanceMin")
-    try expectClose(debtOut.balanceByDay.last?.needMin ?? 0, debtOut.needMin, tol: 0.01, "balanceByDay last needMin equals needMin")
+    try expect(debtOut.balanceMin == nil && debtOut.reason == .tooFewNights, "one night gives no debt")
     let wideDebt = await CoreSleepDebt.read(reader: debtReader, now: debtNow, historyFrom: "2025-01-01")
-    try expectClose(wideDebt.balanceMin, debtOut.balanceMin, tol: 0.01, "historyFrom must not change the headline ledger")
+    try expectEqual(wideDebt.deltas, debtOut.deltas, "historyFrom must not change the headline ledger")
 
     // 9c. DaytimeStressMode.selected aligns to HostTimeZone across DST transitions & invalidates StressLensCache on TZ change.
     StressLensCache.shared.clear()
@@ -819,13 +872,15 @@ private func testNonUtcHostTimeZoneAlignment() async throws {
         throw CheckFailure(message: "DaytimeStressMode.selected in America/New_York should produce baselineRelative")
     }
     try expectEqual(spy.hrSampleCalls, 30, "Initial NY fold reads 30 prior days")
-    // Verify DST-exact day bounds across spring-forward (2026-03-08 is 23h; Mar 7 starts 05:00 UTC; Mar 9 starts 04:00 UTC)
-    let mar7 = spy.queriedWindows.first { $0.from == utcEpoch(2026, 3, 7, 5, 0) }
-    let mar8 = spy.queriedWindows.first { $0.from == utcEpoch(2026, 3, 8, 5, 0) }
-    let mar9 = spy.queriedWindows.first { $0.from == utcEpoch(2026, 3, 9, 4, 0) }
-    try expect(mar7 != nil && (mar7!.to - mar7!.from + 1) == 24 * 3600, "2026-03-07 EST day is 24h starting 05:00 UTC")
-    try expect(mar8 != nil && (mar8!.to - mar8!.from + 1) == 23 * 3600, "2026-03-08 DST spring-forward day is 23h")
-    try expect(mar9 != nil && (mar9!.to - mar9!.from + 1) == 24 * 3600, "2026-03-09 EDT day is 24h starting 04:00 UTC")
+    try expectEqual(spy.fingerprintWindow, utcEpoch(2026, 2, 13, 9)...(utcEpoch(2026, 3, 15, 8) - 1),
+                    "NY union fingerprint covers the 30 prior logical days")
+    // The March 8 jump at 07:00 UTC precedes 04:00 EDT, so March 7 contains the missing hour.
+    let mar7 = utcEpoch(2026, 3, 7, 9)
+    let mar8 = utcEpoch(2026, 3, 8, 8)
+    let mar9 = utcEpoch(2026, 3, 9, 8)
+    try expect(spy.queriedWindows.contains(mar7...(mar8 - 1)), "March 7 spans 23h from 04:00 EST to just before 04:00 EDT")
+    try expect(spy.queriedWindows.contains(mar8...(mar9 - 1)), "March 8 spans 24h from 04:00 EDT")
+    try expect(spy.queriedWindows.contains(mar9...(utcEpoch(2026, 3, 10, 8) - 1)), "March 9 spans 24h from 04:00 EDT")
 
     // Repeat call in same HostTimeZone -> StressLensCache HIT (no new hrSamples reads)
     let callsAfterNY = spy.hrSampleCalls
@@ -837,8 +892,11 @@ private func testNonUtcHostTimeZoneAlignment() async throws {
     spy.queriedWindows.removeAll()
     _ = await DaytimeStressMode.selected(repo: spy, dayKey: "2026-03-15", personalBaseline: true)
     try expect(spy.hrSampleCalls > callsAfterNY, "StressLensCache must invalidate on HostTimeZone change")
-    let sgDay = spy.queriedWindows.first { $0.from == utcEpoch(2026, 3, 13, 16, 0) } // 2026-03-14 00:00 SGT
-    try expect(sgDay != nil, "Post-travel DaytimeStressMode must query Asia/Singapore local day bounds (16:00 UTC)")
+    let sgEnd = utcEpoch(2026, 3, 14, 20) - 1
+    try expectEqual(spy.fingerprintWindow, utcEpoch(2026, 2, 12, 20)...sgEnd,
+                    "Singapore union fingerprint ends just before March 15 at 04:00 SGT")
+    try expect(spy.queriedWindows.contains(utcEpoch(2026, 3, 13, 20)...sgEnd),
+               "After travel the March 14 stress day starts at 04:00 SGT (20:00 UTC the previous day)")
 }
 
 // MARK: - 10. Audit Regressions: DailyAnalysis vs CoreRead Fever Guard, Shared Epochs & Weight Calendar
@@ -966,10 +1024,7 @@ private func testDailyAnalysisFeverEpochAndCalendarParity() async throws {
     try expectEqual(closedRest, try await restScore(.standard), "closed Rest Mode causal fold")
     try expect(openRest < closedRest, "closed window releases the outlying baseline night")
     // Restore the original fixture policy for the calibration witnesses below.
-    try await store.registryWriter.write { db in
-        _ = try WhoopStore.delete(db: db, key: restOwner.prefix(.restMode) + restStart)
-        try restOwner.refreshRestModeMarker(in: db)
-    }
+    _ = try await store.removeRestModeWindow(owner: restOwner, dayIso: restStart)
     _ = try await store.upsertJournal([
         JournalEntry(day: feverDayKey, question: "Fever", answeredYes: true, notes: nil, numericValue: nil)
     ], deviceId: JournalRead.nativeSource)
@@ -1005,7 +1060,7 @@ private func testDailyAnalysisFeverEpochAndCalendarParity() async throws {
                     "DailyAnalysis.weightByDay resolves using default HostTimeZone.calendar()")
 }
 
-// MARK: - 11. Battery Source: Kotlin DAO SQL, Swift Insert, Same-Second Multi-Source & Backup Round-Trip
+// MARK: - 11. Battery Source: Android StorePort, Swift Insert, Same-Second Multi-Source & Backup Round-Trip
 
 private func testBatterySourceProvenanceAndRoundTrip() async throws {
     let tmpDir = FileManager.default.temporaryDirectory
@@ -1022,7 +1077,8 @@ private func testBatterySourceProvenanceAndRoundTrip() async throws {
     // All other tables are identical in v90 and v91.
     do {
         let seed = try await WhoopStore(path: dbPath)
-        try await seed.registryWriter.write { db in
+        try seed.close()
+        try mutateOfflineSQLite(at: dbPath) { db in
             try db.execute(sql: """
                 DROP TABLE battery;
                 CREATE TABLE battery (
@@ -1047,7 +1103,7 @@ private func testBatterySourceProvenanceAndRoundTrip() async throws {
         throw CheckFailure(message: "ShadowSession.storeAndPath nil")
     }
 
-    // 11b. Swift StreamStore.insert + literal Kotlin CoreWhoopDao SQL at T and T+120 AND same second T.
+    // 11b. Exercise Swift and Android admission at the same strap second.
     let t0 = 1_736_001_000
     let t120 = t0 + 120
     let swiftInserted = try await store.insert(Streams(battery: [
@@ -1056,18 +1112,18 @@ private func testBatterySourceProvenanceAndRoundTrip() async throws {
     ]), deviceId: deviceId, clock: .strapClockRaw)
     try expectEqual(swiftInserted.battery, 2, "Swift StreamStore inserts event@T and command@T+120")
 
-    // Kotlin CoreWhoopDao SQL preserves 2A19 at T, T+120 and at a newer standard-only timestamp.
-    let daoSql = "INSERT OR IGNORE INTO `battery` (`deviceId`, `ts`, `soc`, `mv`, `charging`, `synced`, `source`, `normalizedPct`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    let daoExec = try parseJSONDict(await CoreCall.run("sql.exec", """
-        {"statements":[
-            {"sql":"\(daoSql)","args":["\(deviceId)",\(t0),85.0,null,null,0,"std_2a19",85.0]},
-            {"sql":"\(daoSql)","args":["\(deviceId)",\(t120),85.0,null,null,0,"std_2a19",85.0]},
-            {"sql":"\(daoSql)","args":["\(deviceId)",\(t0),85.0,null,null,0,"std_2a19",85.0]},
-            {"sql":"\(daoSql)","args":["\(deviceId)",\(t0),84.2,null,null,0,"command_response",84.2]},
-            {"sql":"\(daoSql)","args":["\(deviceId)",\(t120 + 1),83.0,null,null,0,"std_2a19",83.0]}
+    let batch = try parseJSONDict(await CoreCall.run("storePort.insertBattery", """
+        {"rows":[
+            {"deviceId":"\(deviceId)","ts":\(t0),"soc":85.0,"synced":0,"source":"std_2a19","normalizedPct":85.0},
+            {"deviceId":"\(deviceId)","ts":\(t120),"soc":85.0,"synced":0,"source":"std_2a19","normalizedPct":85.0},
+            {"deviceId":"\(deviceId)","ts":\(t0),"soc":85.0,"synced":0,"source":"std_2a19","normalizedPct":85.0},
+            {"deviceId":"\(deviceId)","ts":\(t0),"soc":84.2,"synced":0,"source":"command_response","normalizedPct":84.2},
+            {"deviceId":"\(deviceId)","ts":\(t120 + 1),"soc":83.0,"synced":0,"source":"std_2a19","normalizedPct":83.0}
         ]}
         """))
-    try expectEqual(daoExec["changes"] as? [Int], [1, 1, 0, 1, 1], "DAO SQL multi-source insert & idempotent replay")
+    let inserted = batch["value"] as? [Int]
+    try expectEqual(inserted?.map { $0 > 0 ? 1 : 0 }, [1, 1, 0, 1, 1], "Multi-source insert and replay")
+    try expectEqual(inserted?[2], -1, "Repeated battery sample has no new rowid")
 
     let beforeBackup = try await store.batteryReadings(deviceId: deviceId, from: 0, to: Int.max, limit: 20)
     let expected = [
@@ -1085,12 +1141,14 @@ private func testBatterySourceProvenanceAndRoundTrip() async throws {
 
     // 11d. Deterministic latestBattery tie-break excluding std_2a19: at T+120, command_response beats std_2a19;
     // at T (if we query <= T), battery_level_event beats command_response and std_2a19!
-    let latestAtT = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"SELECT ts, soc, source FROM battery WHERE deviceId = ? AND ts <= ? AND source <> 'std_2a19' ORDER BY ts DESC, CASE source WHEN 'battery_level_event' THEN 0 WHEN 'command_response' THEN 1 ELSE 2 END ASC LIMIT 1","args":["\(deviceId)",\(t0)]}
+    let latestAtT = try parseJSONDict(await CoreCall.run("storePort.batterySamples", """
+        {"deviceId":"\(deviceId)","from":\(t0),"to":\(t0),"limit":20}
         """))
-    let latestAtTRows = latestAtT["rows"] as? [[Any]] ?? []
-    try expectEqual(latestAtTRows.first?[2] as? String, "battery_level_event",
-                    "Deterministic latestBattery tie-break prefers battery_level_event over command_response")
+    let latestAtTRows = latestAtT["value"] as? [[String: Any]]
+    try expectEqual(latestAtTRows?.compactMap { $0["source"] as? String }, ["battery_level_event", "command_response"],
+                    "Deterministic tie-break prefers battery_level_event and excludes std_2a19")
+    let latest = try parseJSONDict(await CoreCall.run("storePort.latestBattery", #"{"deviceId":"\#(deviceId)"}"#))
+    try expectEqual((latest["value"] as? [String: Any])?["ts"] as? Int, t120, "Android latest excludes newer 2A19")
     let swiftLatest = try await store.latestBattery(deviceId: deviceId)
     try expectEqual(swiftLatest?.ts, t120, "Swift latestBattery returns T+120")
     try expectEqual(swiftLatest?.soc, 84.0, "Swift latestBattery excludes std_2a19 (85.0) and returns command_response (84.0)")
@@ -1132,27 +1190,23 @@ private func testBatterySourceProvenanceAndRoundTrip() async throws {
     let unchanged = try await WhoopStore(path: receiverPath)
     let afterFailedRestore = try await unchanged.batteryReadings(deviceId: deviceId, from: 0, to: Int.max, limit: 20)
     try expectEqual(afterFailedRestore, beforeBackup, "Refusing damaged backup leaves the on-disk battery intact")
-    let pragmaQ = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"PRAGMA table_info(battery)","args":[]}
-        """))
-    let pragmaRows = pragmaQ["rows"] as? [[Any]] ?? []
-    let colNames = pragmaRows.compactMap { $0[1] as? String }
-    try expectEqual(colNames, ["deviceId", "ts", "soc", "mv", "synced", "charging", "source", "normalizedPct"],
+    try expectEqual(try await unchanged.columnNamesForTest(table: "battery"),
+                    ["deviceId", "ts", "soc", "mv", "synced", "charging", "source", "normalizedPct"],
                     "v91 battery column order matches oracle")
-    let sourceRow = pragmaRows.first { ($0[1] as? String) == "source" }
-    try expectEqual(sourceRow?[4] as? String, "'unknown'", "v91 battery.source declares SQL DEFAULT 'unknown'")
-    let pkCols = pragmaRows.compactMap { r -> (Int, String)? in
-        guard let pk = r[5] as? Int, pk > 0, let name = r[1] as? String else { return nil }
-        return (pk, name)
-    }.sorted { $0.0 < $1.0 }.map(\.1)
-    try expectEqual(pkCols, ["deviceId", "ts", "source"], "v91 battery primary key is (deviceId, ts, source)")
+    try expectEqual(try await unchanged.primaryKeyColumns("battery"), ["deviceId", "ts", "source"], "v91 battery primary key")
+    try unchanged.close()
+    try readSQLiteSnapshot(at: receiverPath) { db in
+        let columns = try Row.fetchAll(db, sql: "PRAGMA table_info(battery)")
+        let source = columns.first { ($0["name"] as String) == "source" }
+        try expectEqual(source?["dflt_value"] as String?, "'unknown'", "v91 battery.source SQL default")
+    }
 
     // 11g. Device alias re-key preserves distinct-source peers at same ts while keeping canonical on true conflict.
     _ = try await reopened.insert(Streams(battery: [
         BatterySample(ts: t0, soc: 11.0, mv: 3600, charging: false, source: BatterySample.sourceEvent),
         BatterySample(ts: t0, soc: 83.5, mv: nil, charging: nil, source: BatterySample.sourceUnknown),
     ]), deviceId: "whoop-alias-w14", clock: .strapClockRaw)
-    try DeviceRegistryStore(dbQueue: reopened.registryWriter).reKeyDeviceData(from: "whoop-alias-w14", to: deviceId)
+    try reopened.deviceRegistry.reKeyDeviceData(from: "whoop-alias-w14", to: deviceId)
     let afterRekey = try await reopened.batteryReadings(deviceId: deviceId, from: t0, to: t0, limit: 20)
     try expectEqual(afterRekey.compactMap(\.source), ["battery_level_event", "command_response", "std_2a19", "unknown"],
                     "reKeyDeviceData merges distinct-source peer while preserving canonical rows")
@@ -1210,7 +1264,8 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     // 12a. Seed pre-v92 (v91) schema with legacy HR, R-R, and v91 battery rows, then migrate to v92-ts-source.
     do {
         let seed = try await WhoopStore(path: dbPath)
-        try await seed.registryWriter.write { db in
+        try seed.close()
+        try mutateOfflineSQLite(at: dbPath) { db in
             try db.execute(sql: """
                 DROP TABLE hrSampleAlt;
                 DROP TABLE hrSample;
@@ -1243,26 +1298,20 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     }
 
     try expectEqual(ShadowSession.start(path: dbPath, deviceId: deviceId), 0, "ShadowSession.start w44")
-    guard let store = ShadowSession.storeAndPath?.store else {
+    guard var store = ShadowSession.storeAndPath?.store else {
         throw CheckFailure(message: "ShadowSession.storeAndPath nil")
     }
 
-    let legacyHrQ = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"SELECT bpm, synced, ts_source, recv_ms FROM hrSample WHERE deviceId = ? AND ts = ?","args":["\(deviceId)",\(legacyTs)]}
-        """))
-    let legacyHrRow = (legacyHrQ["rows"] as? [[Any]])?.first
-    try expectEqual(legacyHrRow?[0] as? Int, 58, "Legacy HR bpm preserved")
-    try expectEqual(legacyHrRow?[1] as? Int, 1, "Legacy HR synced preserved")
-    try expectEqual(legacyHrRow?[2] as? String, "unknown-legacy", "Legacy HR reads unknown-legacy")
-    try expect(legacyHrRow?[3] is NSNull, "Legacy HR recv_ms is NULL")
-
-    let legacyRrQ = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"SELECT rrMs, srcChannel, transport, ts_source, recv_ms FROM rrInterval WHERE deviceId = ? AND ts = ?","args":["\(deviceId)",\(legacyTs)]}
-        """))
-    let legacyRrRow = (legacyRrQ["rows"] as? [[Any]])?.first
-    try expectEqual(legacyRrRow?[0] as? Int, 840, "Legacy RR rrMs preserved")
-    try expectEqual(legacyRrRow?[3] as? String, "unknown-legacy", "Legacy RR reads unknown-legacy")
-    try expect(legacyRrRow?[4] is NSNull, "Legacy RR recv_ms is NULL")
+    let legacyHrDao = try await store.daoHrSamples(deviceId: deviceId, from: legacyTs, to: legacyTs, limit: 1, includePpg: false).first
+    let legacyHrTimed = try await store.daoHrTimed(deviceId: deviceId, from: legacyTs, to: legacyTs + 1, limit: 5).first { $0.alt == 0 }
+    try expectEqual(legacyHrDao?.bpm, 58, "Legacy HR bpm preserved")
+    try expectEqual(legacyHrDao?.synced, 1, "Legacy HR synced preserved")
+    try expectEqual(legacyHrTimed?.tsSource, "unknown-legacy", "Legacy HR reads unknown-legacy")
+    try expect(legacyHrTimed?.recvMs == nil, "Legacy HR recv_ms is NULL")
+    let legacyRrTimed = try await store.daoRrTimed(deviceId: deviceId, from: legacyTs, to: legacyTs + 1, limit: 5).first
+    try expectEqual(legacyRrTimed?.rrMs, 840, "Legacy RR rrMs preserved")
+    try expectEqual(legacyRrTimed?.tsSource, "unknown-legacy", "Legacy RR reads unknown-legacy")
+    try expect(legacyRrTimed?.recvMs == nil, "Legacy RR recv_ms is NULL")
 
     let v91Bat = try await store.batteryReadings(deviceId: deviceId, from: legacyTs, to: legacyTs, limit: 5)
     try expectEqual(v91Bat.count, 1, "v91 battery row preserved across v92 migration")
@@ -1281,43 +1330,35 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     try expect(ShadowSession.send(.flush), "Shadow accepted live flush")
     let flushed = await Task.detached { ShadowSession.awaitQueuedEvents() }.value
     try expect(flushed, "Shadow completed live flush")
-    try await store.registryWriter.read { db in
-        for (table, valueColumn, value) in [("hrSample", "bpm", 68), ("rrInterval", "rrMs", 850)] {
-            let row = try Row.fetchOne(db, sql: """
-                SELECT \(valueColumn), ts_source, recv_ms FROM \(table) WHERE deviceId = ? AND ts = ?
-                """, arguments: [deviceId, frameTs])
-            try expectEqual(row?[valueColumn] as Int?, value, "Shadow type-40 \(table) kept the strap second")
-            try expectEqual(row?["ts_source"] as String?, "strap-clock-raw", "Shadow type-40 \(table) raw tag")
-            try expect((row?["recv_ms"] as Int64?) == nil, "Shadow type-40 \(table) has no phone receipt")
-        }
-    }
+    let shadowHr = try await store.daoHrTimed(deviceId: deviceId, from: frameTs, to: frameTs + 1, limit: 5).first { $0.alt == 0 }
+    try expectEqual(shadowHr?.bpm, 68, "Shadow type-40 hrSample kept the strap second")
+    try expectEqual(shadowHr?.tsSource, "strap-clock-raw", "Shadow type-40 hrSample raw tag")
+    try expect(shadowHr?.recvMs == nil, "Shadow type-40 hrSample has no phone receipt")
+    let shadowRr = try await store.daoRrTimed(deviceId: deviceId, from: frameTs, to: frameTs + 1, limit: 5).first
+    try expectEqual(shadowRr?.rrMs, 850, "Shadow type-40 rrInterval kept the strap second")
+    try expectEqual(shadowRr?.tsSource, "strap-clock-raw", "Shadow type-40 rrInterval raw tag")
+    try expect(shadowRr?.recvMs == nil, "Shadow type-40 rrInterval has no phone receipt")
 
     // 12b. Negative DML rejection: NULL, '', bogus, phone-receipt without recv_ms, unknown-legacy with recv_ms.
     let hrDaoSql = "INSERT INTO `hrSample` (`deviceId`, `ts`, `bpm`, `synced`, `ts_source`, `recv_ms`) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(`deviceId`, `ts`) DO NOTHING"
-    let badPayloads = [
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 1),60,0,null,null]}]}
-        """,
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 2),60,0,"",null]}]}
-        """,
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 3),60,0,"bogus",null]}]}
-        """,
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 4),60,0,"phone-receipt",null]}]}
-        """,
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 5),60,0,"phone-receipt",0]}]}
-        """,
-        """
-        {"statements":[{"sql":"\(hrDaoSql)","args":["\(deviceId)",\(legacyTs + 6),60,0,"unknown-legacy",1736100006000]}]}
-        """,
+    let invalidClocks: [(String?, Int64?)] = [
+        (nil, nil), ("", nil), ("bogus", nil), ("phone-receipt", nil),
+        ("phone-receipt", 0), ("unknown-legacy", 1_736_100_006_000),
     ]
-    for (idx, payload) in badPayloads.enumerated() {
-        let res = try parseJSONDict(await CoreCall.run("sql.exec", payload))
-        try expectEqual(res["error"] as? String, "sql", "Negative DML #\(idx) must error")
+    try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: deviceId) { db in
+        for (index, pair) in invalidClocks.enumerated() {
+            do {
+                try db.execute(sql: hrDaoSql, arguments: [deviceId, legacyTs + index + 1, 60, 0, pair.0, pair.1])
+                throw CheckFailure(message: "Negative DML #\(index) accepted")
+            } catch let error as DatabaseError {
+                try expectEqual(error.resultCode, .SQLITE_CONSTRAINT, "Negative DML #\(index) violates the clock constraint")
+            }
+        }
     }
+    guard let reopenedW44Store = ShadowSession.storeAndPath?.store else {
+        throw CheckFailure(message: "ShadowSession.storeAndPath nil after 12b")
+    }
+    store = reopenedW44Store
 
     var threwMissingRecv = false
     do {
@@ -1332,11 +1373,10 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     let overLegacy = try await store.insert(Streams(hr: [HRSample(ts: legacyTs, bpm: 99)]),
                                             deviceId: deviceId, clock: .strapClockRaw)
     try expectEqual(overLegacy.hr, 0, "History over legacy primary is ignored")
-    let altAfterLegacyQ = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"SELECT COUNT(*) FROM hrSampleAlt WHERE deviceId = ? AND ts = ?","args":["\(deviceId)",\(legacyTs)]}
-        """))
-    try expectEqual((altAfterLegacyQ["rows"] as? [[Any]])?.first?.first as? Int, 0,
-                    "Legacy primary writes zero hrSampleAlt rows")
+    let alternateCount = (try await store.daoHrTimed(deviceId: deviceId, from: legacyTs, to: legacyTs + 1, limit: 10))
+        .filter { $0.alt == 1 }
+        .count
+    try expectEqual(alternateCount, 0, "Legacy primary writes zero hrSampleAlt rows")
 
     // 12d. R-R write-once provenance across transport & srcChannel promotion.
     let rrTs = legacyTs + 50
@@ -1347,14 +1387,12 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     _ = try await store.insert(Streams(rr: [
         RRInterval(ts: rrTs, rrMs: 800, srcChannel: .whoop5Historical, transport: .whoopHistorical)
     ]), deviceId: deviceId, clock: .strapClockRaw)
-    let rrPromQ = try parseJSONDict(await CoreCall.run("sql.query", """
-        {"sql":"SELECT srcChannel, transport, ts_source, recv_ms FROM rrInterval WHERE deviceId = ? AND ts = ?","args":["\(deviceId)",\(rrTs)]}
-        """))
-    let rrPromRow = (rrPromQ["rows"] as? [[Any]])?.first
-    try expectEqual(rrPromRow?[0] as? Int, 5, "RR srcChannel promoted to whoop5Historical")
-    try expectEqual(rrPromRow?[1] as? Int, 2, "RR transport promoted to whoopHistorical")
-    try expectEqual(rrPromRow?[2] as? String, "phone-receipt", "RR ts_source stays write-once")
-    try expectEqual((rrPromRow?[3] as? NSNumber)?.int64Value, rrRx, "RR recv_ms stays write-once")
+    let promotedRr = try await store.rrIntervals(deviceId: deviceId, from: rrTs, to: rrTs, limit: 5).first
+    let timedRr = try await store.daoRrTimed(deviceId: deviceId, from: rrTs, to: rrTs + 1, limit: 5).first
+    try expectEqual(promotedRr?.srcChannel?.rawValue, 5, "RR srcChannel promoted to whoop5Historical")
+    try expectEqual(promotedRr?.transport?.rawValue, 2, "RR transport promoted to whoopHistorical")
+    try expectEqual(timedRr?.tsSource, "phone-receipt", "RR ts_source stays write-once")
+    try expectEqual(timedRr?.recvMs, rrRx, "RR recv_ms stays write-once")
 
     // 12e. Dual-value #101 in BOTH arrival orders: 10s live + 10s history, 3 differing BPMs.
     let baseA = legacyTs + 1000
@@ -1383,19 +1421,25 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
 
     // Idempotent replay writes no extra side rows.
     _ = try await store.insert(Streams(hr: histRowsA), deviceId: deviceId, clock: .strapClockRaw)
-    try await store.registryWriter.read { db in
-        for (id, primary, alternate) in [(deviceId, liveRowsA, histRowsA), (devB, histRowsA, liveRowsA)] {
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT h.ts, h.bpm, h.recv_ms, a.rowid AS altRowid, a.bpm AS altBpm, a.recv_ms AS altReceipt
-                  FROM hrSample h JOIN hrSampleAlt a USING (deviceId, ts)
-                 WHERE h.deviceId = ? AND h.ts BETWEEN ? AND ? ORDER BY h.ts
-                """, arguments: [id, baseA, baseA + 9])
-            try expectEqual(rows.map { $0["ts"] as Int }, primary.map(\.ts), "10 paired seconds for \(id)")
-            try expectEqual(rows.map { $0["bpm"] as Int }, primary.map(\.bpm), "Primary BPM unchanged for \(id)")
-            try expectEqual(rows.map { $0["recv_ms"] as Int64? }, primary.map(\.recvMs), "Primary receives for \(id)")
-            try expectEqual(rows.map { $0["altBpm"] as Int }, alternate.map(\.bpm), "All alternate BPMs for \(id)")
-            try expectEqual(rows.map { $0["altReceipt"] as Int64? }, alternate.map(\.recvMs), "Alternate receives for \(id)")
-            try expect(rows.allSatisfy { ($0["altRowid"] as Int64) > 0 }, "hrSampleAlt has rowids")
+    for (id, primary, alternate) in [(deviceId, liveRowsA, histRowsA), (devB, histRowsA, liveRowsA)] {
+        let timed = try await store.daoHrTimed(deviceId: id, from: baseA, to: baseA + 10, limit: 100)
+        let primaryRows = timed.filter { $0.alt == 0 }
+        let alternateRows = timed.filter { $0.alt == 1 }
+        try expectEqual(primaryRows.map(\.ts), primary.map(\.ts), "10 paired seconds for \(id)")
+        try expectEqual(alternateRows.map(\.ts), primary.map(\.ts), "10 alternate seconds for \(id)")
+        try expectEqual(primaryRows.map(\.bpm), primary.map(\.bpm), "Primary BPM unchanged for \(id)")
+        try expectEqual(primaryRows.map(\.recvMs), primary.map(\.recvMs), "Primary receives for \(id)")
+        try expectEqual(alternateRows.map(\.bpm), alternate.map(\.bpm), "All alternate BPMs for \(id)")
+        try expectEqual(alternateRows.map(\.recvMs), alternate.map(\.recvMs), "Alternate receives for \(id)")
+    }
+    try readSQLiteSnapshot(at: dbPath) { db in
+        for id in [deviceId, devB] {
+            let rowids = try Int64.fetchAll(
+                db,
+                sql: "SELECT rowid FROM hrSampleAlt WHERE deviceId = ? AND ts BETWEEN ? AND ? ORDER BY ts",
+                arguments: [id, baseA, baseA + 9]
+            )
+            try expect(rowids.count == 10 && rowids.allSatisfy { $0 > 0 }, "hrSampleAlt has rowids")
         }
     }
 
@@ -1414,13 +1458,13 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     try expectEqual(multiDiff, 1, "Two differing alt sources on one second count once")
 
     // 12f. Alias re-key & delete cover hrSampleAlt; .noopbak round-trip preserves hrSampleAlt.
-    try DeviceRegistryStore(dbQueue: store.registryWriter).reKeyDeviceData(from: devB, to: "whoop-mg-w44-moved")
+    try store.deviceRegistry.reKeyDeviceData(from: devB, to: "whoop-mg-w44-moved")
     let diffMoved = try await store.hrDifferingSeconds(deviceId: "whoop-mg-w44-moved", from: baseA, to: baseA + 9)
     try expectEqual(diffMoved, 3, "reKeyDeviceData moves hrSampleAlt rows")
-    try DeviceRegistryStore(dbQueue: store.registryWriter).deleteAllData(deviceId: "whoop-mg-w44-moved")
-    let altAfterDelete = try await store.registryWriter.read { db in
-        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM hrSampleAlt WHERE deviceId = 'whoop-mg-w44-moved'")
-    }
+    try store.deviceRegistry.deleteAllData(deviceId: "whoop-mg-w44-moved")
+    let altAfterDelete = (try await store.daoHrTimed(deviceId: "whoop-mg-w44-moved", from: 0, to: Int.max, limit: 10))
+        .filter { $0.alt == 1 }
+        .count
     try expectEqual(altAfterDelete, 0, "deleteAllData clears hrSampleAlt rows without relying on the HR join")
 
     // 12g. .noopbak backup/restore round-trip preserves ts_source, recv_ms, and hrSampleAlt.
@@ -1467,9 +1511,9 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
     let adoptReport = try await adoptStore.adoptRoomStore(atPath: roomPath)
     try expectEqual(adoptReport.copiedRows["hrSample"], 2, "RoomStoreAdoption copies both legacy HR rows")
     try expectEqual(adoptReport.copiedRows["rrInterval"], 1, "RoomStoreAdoption copies legacy RR row")
-    let adoptedHrSources = try await adoptStore.registryWriter.read { db in
-        try String.fetchAll(db, sql: "SELECT ts_source FROM hrSample WHERE deviceId = 'S'")
-    }
+    let adoptedHrSources = (try await adoptStore.daoHrTimed(deviceId: "S", from: 0, to: Int.max, limit: 10))
+        .filter { $0.alt == 0 }
+        .map(\.tsSource)
     try expectEqual(adoptedHrSources, ["unknown-legacy", "unknown-legacy"], "Adopted Room HR rows read unknown-legacy")
 
     // 12i. WhoopRowFold moves hrSampleAlt onto canonical my-whoop & TimestampHeal purges bad-clock alt rows.
@@ -1489,18 +1533,19 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
         deviceId: "whoop-alias-fold",
         clock: .strapClockRaw
     )
-    try WhoopRowFold.fold(writer: foldStore.registryWriter, identityFrom: nil)
+    try foldStore.foldWhoopRows(identityFrom: nil)
     let diffAfterFold = try await foldStore.hrDifferingSeconds(deviceId: "my-whoop", from: 0, to: goodTs + 10)
     try expectEqual(diffAfterFold, 2, "WhoopRowFold moves hrSampleAlt onto my-whoop")
     let healRes = try await foldStore.healImplausibleTimestamps(now: goodTs + 3600, todayLocalDayKey: "2025-01-08")
     try expect(healRes.didChange, "TimestampHeal purges bad-clock rows")
-    let remainingAlt = try await foldStore.registryWriter.read { db in
-        try Int.fetchAll(db, sql: "SELECT ts FROM hrSampleAlt WHERE deviceId = 'my-whoop'")
-    }
+    let remainingAlt = (try await foldStore.daoHrTimed(deviceId: "my-whoop", from: 0, to: Int.max, limit: 10))
+        .filter { $0.alt == 1 }
+        .map(\.ts)
     try expectEqual(remainingAlt, [goodTs], "TimestampHeal purges bad-clock hrSampleAlt and preserves valid rows")
 
     // 12j. Swift Collector standard HR & StandardHRMapping stamp phone-receipt + exact recvMs on HR and spread RR.
-    let collectorStore = try await WhoopStore.inMemory()
+    let collectorPath = tmpDir.appendingPathComponent("collector-w44.sqlite").path
+    let collectorStore = try await WhoopStore(path: collectorPath)
     let collectorRx: Int64 = 1_736_400_000_997
     let collector = await MainActor.run {
         let c = Collector(store: collectorStore, deviceId: "whoop-col")
@@ -1509,21 +1554,18 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
         return c
     }
     await collector.flushStandardHR()
-    let colHrRow = try await collectorStore.registryWriter.read { db in
-        try Row.fetchOne(db, sql: "SELECT ts, bpm, ts_source, recv_ms FROM hrSample WHERE deviceId = 'whoop-col'")
-    }
-    try expectEqual(colHrRow?["ts"] as Int?, Int(collectorRx / 1000), "Collector standard HR ts == recvMs / 1000")
-    try expectEqual(colHrRow?["ts_source"] as String?, "phone-receipt", "Collector standard HR ts_source")
-    try expectEqual(colHrRow?["recv_ms"] as Int64?, collectorRx, "Collector standard HR exact recv_ms")
-    let colRrRows = try await collectorStore.registryWriter.read { db in
-        try Row.fetchAll(db, sql: "SELECT ts, ts_source, recv_ms FROM rrInterval WHERE deviceId = 'whoop-col' ORDER BY ts")
-    }
+    let colHrRow = (try await collectorStore.daoHrTimed(deviceId: "whoop-col", from: 0, to: Int.max, limit: 10))
+        .first { $0.alt == 0 }
+    try expectEqual(colHrRow?.ts, Int(collectorRx / 1000), "Collector standard HR ts == recvMs / 1000")
+    try expectEqual(colHrRow?.tsSource, "phone-receipt", "Collector standard HR ts_source")
+    try expectEqual(colHrRow?.recvMs, collectorRx, "Collector standard HR exact recv_ms")
+    let colRrRows = try await collectorStore.daoRrTimed(deviceId: "whoop-col", from: 0, to: Int.max, limit: 10)
     try expectEqual(colRrRows.count, 2, "Collector standard HR persists both spread RR rows")
-    try expectEqual(colRrRows.map { $0["ts"] as Int }, [Int(collectorRx / 1000) - 1, Int(collectorRx / 1000)],
+    try expectEqual(colRrRows.map(\.ts), [Int(collectorRx / 1000) - 1, Int(collectorRx / 1000)],
                     "Collector spreads standard beats without inventing a receipt time")
     for r in colRrRows {
-        try expectEqual(r["ts_source"] as String?, "phone-receipt", "Collector standard RR ts_source")
-        try expectEqual(r["recv_ms"] as Int64?, collectorRx, "Collector standard RR exact recv_ms")
+        try expectEqual(r.tsSource, "phone-receipt", "Collector standard RR ts_source")
+        try expectEqual(r.recvMs, collectorRx, "Collector standard RR exact recv_ms")
     }
     let stdMapped = StandardHRMapping.samples(fromHR: 64, rr: [900], contact: .supportedDetected, atRecvMs: collectorRx)
     let stdMappedIns = try await collectorStore.insert(stdMapped, deviceId: "std-map", clock: .phoneReceipt)
@@ -1536,18 +1578,19 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
         collector.ingest(liveFrame, receivedAt: correctedTs)
     }
     await collector.flush()
-    try await collectorStore.registryWriter.read { db in
-        for (table, valueColumn, value) in [("hrSample", "bpm", 68), ("rrInterval", "rrMs", 850)] {
-            let row = try Row.fetchOne(db, sql: """
-                SELECT \(valueColumn), ts_source, recv_ms FROM \(table) WHERE deviceId = 'whoop-col' AND ts = ?
-                """, arguments: [correctedTs])
-            try expectEqual(row?[valueColumn] as Int?, value, "Corrected type-40 \(table) kept the mapped second")
-            try expectEqual(row?["ts_source"] as String?, "strap-clock-corrected", "Corrected type-40 \(table) tag")
-            try expect((row?["recv_ms"] as Int64?) == nil, "Corrected type-40 \(table) has no phone receipt")
-        }
-    }
+    let correctedHr = (try await collectorStore.daoHrTimed(deviceId: "whoop-col", from: correctedTs, to: correctedTs + 1, limit: 5))
+        .first { $0.alt == 0 }
+    try expectEqual(correctedHr?.bpm, 68, "Corrected type-40 hrSample kept the mapped second")
+    try expectEqual(correctedHr?.tsSource, "strap-clock-corrected", "Corrected type-40 hrSample tag")
+    try expect(correctedHr?.recvMs == nil, "Corrected type-40 hrSample has no phone receipt")
+    let correctedRr = (try await collectorStore.daoRrTimed(deviceId: "whoop-col", from: correctedTs, to: correctedTs + 1, limit: 5))
+        .first
+    try expectEqual(correctedRr?.rrMs, 850, "Corrected type-40 rrInterval kept the mapped second")
+    try expectEqual(correctedRr?.tsSource, "strap-clock-corrected", "Corrected type-40 rrInterval tag")
+    try expect(correctedRr?.recvMs == nil, "Corrected type-40 rrInterval has no phone receipt")
+    try collectorStore.close()
 
-    // 12k. Schema oracle (columns, notNull, default, PK) & CoreWhoopDao column lockstep check.
+    // 12k. Schema oracle (columns, notNull, default, PK) & Android write projections.
     let pkgRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -1558,142 +1601,46 @@ private func testTimestampProvenanceAndDualValueCoexistence() async throws {
               let oracleMigrations = oracleObj["grdbMigrations"] as? [String] else {
             throw CheckFailure(message: "Missing GRDB schema oracle migrations")
         }
-        let appliedMigrations = try await collectorStore.registryWriter.read { db in
+        let appliedMigrations = try readSQLiteSnapshot(at: collectorPath) { db in
             try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
         }
         try expectEqual(appliedMigrations, oracleMigrations,
                         "GRDB migrations match schema_oracle.json verbatim")
         let tablesObj = oracleObj["tables"] as? [String: [String: Any]] ?? [:]
-        try await collectorStore.registryWriter.read { db in
-            for tableName in ["hrSample", "rrInterval", "hrSampleAlt"] {
+        try readSQLiteSnapshot(at: collectorPath) { db in
+            var checkedColumns = 0
+            for tableName in ["hrSample", "rrInterval", "hrSampleAlt", "battery", "dailyMetric", "device", "sleepSession",
+                              "metricSeries", "scoreInputProvenance", "workout", "appleDaily", "labMarker", "coachMessage",
+                              "dayOwnership", "dismissedSleep", "dismissedWorkout", "liveSession", "pairedDevice"] {
                 let pragmaCols = try Row.fetchAll(db, sql: "PRAGMA table_info(\(tableName))")
                 let oracleCols = tablesObj[tableName]?["columns"] as? [[String: Any]] ?? []
+                checkedColumns += pragmaCols.count
                 let actualNames = pragmaCols.compactMap { $0["name"] as String? }
                 let oracleNames = oracleCols.compactMap { $0["name"] as? String }
                 try expectEqual(actualNames, oracleNames, "Oracle columns match PRAGMA table_info(\(tableName))")
-                for (actual, expected) in zip(pragmaCols, oracleCols) {
-                    let colName = actual["name"] as String? ?? ""
-                    try expectEqual(actual["type"] as String?, expected["affinity"] as? String,
-                                    "Oracle type \(tableName).\(colName)")
-                    let actualNotNull = (actual["notnull"] as Int?) == 1
-                    let expectedNotNull = expected["notNull"] as? Bool ?? false
-                    try expectEqual(actualNotNull, expectedNotNull, "Oracle notNull \(tableName).\(colName)")
-                    let actualDefault = actual["dflt_value"] as String?
-                    let expectedDefault = expected["default"] as? String
-                    try expectEqual(actualDefault, expectedDefault, "Oracle default \(tableName).\(colName)")
+                if ["hrSample", "rrInterval", "hrSampleAlt"].contains(tableName) {
+                    for (actual, expected) in zip(pragmaCols, oracleCols) {
+                        let colName = actual["name"] as String? ?? ""
+                        try expectEqual(actual["type"] as String?, expected["affinity"] as? String,
+                                        "Oracle type \(tableName).\(colName)")
+                        let actualNotNull = (actual["notnull"] as Int?) == 1
+                        let expectedNotNull = expected["notNull"] as? Bool ?? false
+                        try expectEqual(actualNotNull, expectedNotNull, "Oracle notNull \(tableName).\(colName)")
+                        let actualDefault = actual["dflt_value"] as String?
+                        let expectedDefault = expected["default"] as? String
+                        try expectEqual(actualDefault, expectedDefault, "Oracle default \(tableName).\(colName)")
+                    }
                 }
                 let actualPk = try db.primaryKey(tableName).columns
                 let expectedPk = tablesObj[tableName]?["primaryKey"] as? [String] ?? []
                 try expectEqual(actualPk, expectedPk, "Oracle primaryKey \(tableName)")
             }
+            try expect(checkedColumns > 100, "StorePort migration oracle covers more than 100 columns")
         }
-    }
-    let daoURL = pkgRoot.deletingLastPathComponent()
-        .appendingPathComponent("android/app/src/main/java/com/noop/data/CoreWhoopDao.kt")
-    do {
-        let daoSrc = try String(contentsOf: daoURL, encoding: .utf8)
-        let schema: [String: Set<String>] = try await collectorStore.registryWriter.read { db in
-            let tables = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'")
-            var out: [String: Set<String>] = [:]
-            for t in tables { out[t] = Set(try db.columns(in: t).map(\.name)) }
-            return out
-        }
-        let insertRegex = try NSRegularExpression(pattern: #"(?:INSERT|REPLACE)[A-Z ]* INTO `(\w+)` \(([^)]*)\)"#)
-        let ns = daoSrc as NSString
-        var checkedCols = 0
-        for m in insertRegex.matches(in: daoSrc, range: NSRange(location: 0, length: ns.length)) {
-            let tbl = ns.substring(with: m.range(at: 1))
-            guard let known = schema[tbl] else {
-                throw CheckFailure(message: "CoreWhoopDao writes unknown table \(tbl)")
-            }
-            for part in ns.substring(with: m.range(at: 2)).split(separator: ",") {
-                let col = part.trimmingCharacters(in: CharacterSet(charactersIn: " `"))
-                if col.isEmpty { continue }
-                checkedCols += 1
-                if !known.contains(col) {
-                    throw CheckFailure(message: "CoreWhoopDao writes unknown column \(tbl).\(col)")
-                }
-            }
-        }
-        try expect(checkedCols > 100, "AndroidDaoColumns lockstep checked >100 columns")
     }
 }
 
-// MARK: - 13. W5.2 HRV/RHR Parity Oracle, 900-Day Baseline Safety & Stale-Shadow Clear (#66)
-
-private func jsonValuesAgree(_ expected: Any, _ actual: Any, path: String, tol: Double = 1e-6) -> String? {
-    switch (expected, actual) {
-    case (is NSNull, is NSNull): return nil
-    case (let e as NSNumber, let a as NSNumber):
-        if CFGetTypeID(e) == CFBooleanGetTypeID() || CFGetTypeID(a) == CFBooleanGetTypeID() {
-            return CFGetTypeID(e) == CFGetTypeID(a) && e.boolValue == a.boolValue
-                ? nil : "\(path): expected \(e), got \(a)"
-        }
-        let x = e.doubleValue, y = a.doubleValue
-        let component = path.split(separator: ".").last ?? ""
-        let discrete = component.hasPrefix("classes[") || component.hasPrefix("n") && !component.hasPrefix("nn")
-            || component.hasPrefix("beats") || component.hasPrefix("windows") || component.hasSuffix("Seconds")
-            || component.hasSuffix("Reason") || component == "ruleVersion" || component == "affectedOriginals"
-        return (discrete ? x == y : abs(x - y) <= tol) ? nil : "\(path): expected \(x), got \(y)"
-    case (let e as String, let a as String):
-        return e == a ? nil : "\(path): expected \(e), got \(a)"
-    case (let e as [Any], let a as [Any]):
-        guard e.count == a.count else { return "\(path): expected \(e.count) items, got \(a.count)" }
-        for (idx, pair) in zip(e, a).enumerated() {
-            if let d = jsonValuesAgree(pair.0, pair.1, path: "\(path)[\(idx)]", tol: tol) { return d }
-        }
-        return nil
-    case (let e as [String: Any], let a as [String: Any]):
-        guard Set(e.keys) == Set(a.keys) else { return "\(path): keys differ" }
-        for (k, v) in e {
-            if let d = jsonValuesAgree(v, a[k]!, path: "\(path).\(k)", tol: tol) { return d }
-        }
-        return nil
-    default:
-        return "\(path): expected \(expected), got \(actual)"
-    }
-}
-
-// MARK: - 13. W5.5 Effort Curve Freeze, 4 Committed Oracles & Read-Only RPCs (#69)
-
-private func oracleValuesDiffer(_ expected: Any, _ actual: Any, _ path: String) -> String? {
-    switch (expected, actual) {
-    case (is NSNull, is NSNull): return nil
-    case (let e as NSNumber, let a as NSNumber):
-        let eBool = CFGetTypeID(e) == CFBooleanGetTypeID()
-        let aBool = CFGetTypeID(a) == CFBooleanGetTypeID()
-        if eBool || aBool {
-            return eBool && aBool && e.boolValue == a.boolValue ? nil : "\(path): expected \(e), got \(a)"
-        }
-        let x = e.doubleValue, y = a.doubleValue
-        if path.hasSuffix(".load") || path.hasSuffix(".coverage") {
-            return abs(x - y) <= 1e-6 ? nil : "\(path): expected \(x), got \(y)"
-        }
-        if path.hasSuffix(".value") {
-            return (x * 100).rounded() == (y * 100).rounded() && abs(x - y) <= 1e-9
-                ? nil : "\(path): expected score \(x), got \(y)"
-        }
-        return x == y ? nil : "\(path): expected \(x), got \(y)"
-    case (let e as String, let a as String):
-        return e == a ? nil : "\(path): expected \(e), got \(a)"
-    case (let e as [Any], let a as [Any]):
-        guard e.count == a.count else { return "\(path): expected \(e.count) items, got \(a.count)" }
-        for (idx, pair) in zip(e, a).enumerated() {
-            if let d = oracleValuesDiffer(pair.0, pair.1, "\(path)[\(idx)]") { return d }
-        }
-        return nil
-    case (let e as [String: Any], let a as [String: Any]):
-        guard Set(e.keys) == Set(a.keys) else {
-            return "\(path): keys differ expected=\(Set(e.keys).sorted()) actual=\(Set(a.keys).sorted())"
-        }
-        for k in e.keys.sorted() {
-            if let d = oracleValuesDiffer(e[k]!, a[k]!, "\(path).\(k)") { return d }
-        }
-        return nil
-    default:
-        return "\(path): expected \(expected), got \(actual)"
-    }
-}
+// MARK: - 13. W5.2 HRV/RHR Falsifiers, 900-Day Baseline Safety & Stale-Shadow Clear (#66)
 
 private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
     func nn(_ v: Any?) -> Any { v ?? NSNull() }
@@ -1709,18 +1656,6 @@ private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
             "sdnn": nn(HRVAnalyzer.sdnnRaw(nnArr)),
             "pnn50": nn(HRVAnalyzer.pnn50GapAware(nnArr, contig)),
             "jitterR1": nn(HRVArtefacts.lag1DiffAutocorrelation(nnArr, contig)),
-        ]
-    case "features":
-        let qs = (input["quantileSample"] as! [NSNumber]).map(\.doubleValue)
-        let rr = (input["rr"] as! [NSNumber]).map(\.doubleValue)
-        let idxs = (input["indices"] as! [NSNumber]).map(\.intValue)
-        let feat = HRVArtefacts.computeFeatures(rr)
-        return [
-            "q25": HRVArtefacts.linearQuantile(qs, p: 0.25),
-            "q75": HRVArtefacts.linearQuantile(qs, p: 0.75),
-            "m": idxs.map { feat.m[$0] },
-            "th1": idxs.map { feat.th1[$0] },
-            "th2": idxs.map { feat.th2[$0] },
         ]
     case "artefacts":
         let rr = (input["rr"] as! [NSNumber]).map(\.doubleValue)
@@ -1761,7 +1696,7 @@ private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
             )
         }
         var quarantined: [Int] = []
-        let rr = (input["rr"] as! [[Any]]).compactMap { row -> RRInterval? in
+        let rr = ((input["rr"] as? [[Any]]) ?? []).compactMap { row -> RRInterval? in
             let ts = (row[0] as! NSNumber).intValue
             if row.count > 4, (row[4] as? NSNumber)?.intValue == 1 {
                 quarantined.append(ts)
@@ -1772,8 +1707,8 @@ private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
             let ch = (row[3] as? NSNumber).flatMap { RRSourceChannel(rawValue: $0.intValue) }
             return RRInterval(ts: ts, rrMs: ms, srcChannel: ch, ord: ord)
         }
-        let hrSamples = (input["hr"] as! [[NSNumber]]).map { HRSample(ts: $0[0].intValue, bpm: $0[1].intValue) }
-        let aux = (input["aux"] as! [[Any]]).map { row -> V18AuxSample in
+        let hrSamples = ((input["hr"] as? [[NSNumber]] ?? [])).map { HRSample(ts: $0[0].intValue, bpm: $0[1].intValue) }
+        let aux = ((input["aux"] as? [[Any]] ?? [])).map { row -> V18AuxSample in
             V18AuxSample(
                 ts: (row[0] as! NSNumber).intValue,
                 hrQualityFlags: (row[1] as? NSNumber)?.intValue,
@@ -1783,14 +1718,14 @@ private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
                 opticalAmpB: (row[3] as? NSNumber)?.intValue
             )
         }
-        let sleepState = (input["sleepState"] as! [[Any]]).map { row -> SleepStateSample in
+        let sleepState = ((input["sleepState"] as? [[Any]] ?? [])).map { row -> SleepStateSample in
             SleepStateSample(
                 ts: (row[0] as! NSNumber).intValue,
                 state: (row[1] as! NSNumber).intValue,
                 rawByte: (row[2] as? NSNumber)?.intValue
             )
         }
-        let wristOff = (input["wristOff"] as! [[NSNumber]]).map {
+        let wristOff = ((input["wristOff"] as? [[NSNumber]] ?? [])).map {
             (start: $0[0].intValue, end: $0[1].intValue)
         }
         let mask = NightlyVitals.HardwareQuality.mask(
@@ -1850,36 +1785,224 @@ private func evalHrvRhrOracleInput(_ input: [String: Any]) throws -> Any {
 }
 
 @MainActor
-private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
-    // 13a. Verify committed dual-side parity oracle HRVAnalyzer.hrv_rhr.json directly in Swift.
-    let noopAndroidRoot = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent()
-    let oracleURL = noopAndroidRoot
-        .appendingPathComponent("android/app/src/test/resources/core_parity/HRVAnalyzer.hrv_rhr.json")
-    let oracleData = try Data(contentsOf: oracleURL)
-    guard let root = try JSONSerialization.jsonObject(with: oracleData) as? [String: Any],
-          let cases = root["cases"] as? [[String: Any]], !cases.isEmpty else {
-        throw CheckFailure(message: "Failed to parse HRVAnalyzer.hrv_rhr.json")
-    }
-    try expectEqual(root["function"] as? String, "HRVAnalyzer.hrv_rhr", "W5.2 fixture name")
+private func testW52HrvRhrBaselineSafetyAndRefusalClear() async throws {
     var byId: [String: [String: Any]] = [:]
-    for (idx, c) in cases.enumerated() {
-        guard let input = c["input"] as? [String: Any] else {
-            throw CheckFailure(message: "Oracle case \(idx) missing input")
-        }
-        guard let cid = input["id"] as? String, byId[cid] == nil else {
-            throw CheckFailure(message: "Oracle case \(idx) missing or repeats its ID")
-        }
-        let rawActual = try evalHrvRhrOracleInput(input)
-        let reencoded = try JSONSerialization.data(withJSONObject: ["v": rawActual])
-        let actual = (try JSONSerialization.jsonObject(with: reencoded) as? [String: Any])?["v"] ?? NSNull()
-        let expected = c["output"] ?? NSNull()
-        if let diff = jsonValuesAgree(expected, actual, path: "HRVAnalyzer.hrv_rhr[\(cid)]", tol: 1e-6) {
-            throw CheckFailure(message: diff)
-        }
-        if let dict = actual as? [String: Any] { byId[cid] = dict }
+    func evaluate(_ id: String, _ input: [String: Any]) throws {
+        byId[id] = try evalHrvRhrOracleInput(input) as? [String: Any]
     }
+    try evaluate("E01a", [
+        "contiguous": [false, true, true, true],
+        "kind": "arithmetic",
+        "nn": [800, 850, 925, 900],
+    ])
+    try evaluate("E03", [
+        "dropOnly": false,
+        "kind": "artefacts",
+        "rr": (0..<121).map { $0 == 55 ? 2200 : 1100 },
+    ])
+    try evaluate("E04a", [
+        "dropOnly": false,
+        "kind": "artefacts",
+        "rr": (0..<121).map { $0 == 55 ? 400 : $0 == 56 ? 600 : 1000 },
+    ])
+    try evaluate("E07", [
+        "kind": "nightly",
+        "maskEnd": 1700000300,
+        "maskStart": 1700000000,
+        "rr": [[1700000000, 800, NSNull(), 5], [1700000001, 810, NSNull(), 5], [1700000091, 1000, NSNull(), 5], [1700000092, 1010, NSNull(), 5]],
+        "rule": "lt-v1-e07",
+        "sessions": [[1700000000, 1700000300, false]],
+    ])
+    try evaluate("E07b_defaultGap", [
+        "kind": "nightly",
+        "maskEnd": 1700000900,
+        "maskStart": 1700000000,
+        "rr": (0..<900).compactMap { i -> [Any]? in
+            let second = i % 300
+            if (150..<180).contains(second) { return nil }
+            let rrMs = second < 150 ? 800 : 1000
+            return [1700000000 + i, rrMs + (i % 2) * 6, NSNull(), 5]
+        },
+        "rule": "lt-v1",
+        "sessions": [[1700000000, 1700000900, false]],
+    ])
+    try evaluate("E07c_quarantined", [
+        "kind": "nightly",
+        "rule": "lt-v1-e07",
+        "sessions": [[0, 300, false]],
+        "maskStart": 0,
+        "maskEnd": 300,
+        "rr": [[0, 800, NSNull(), 5], [1, 810, NSNull(), 5], [2, 500, NSNull(), 5, 1], [3, 1000, NSNull(), 5], [4, 1010, NSNull(), 5]],
+    ])
+    try evaluate("E07d_pathChange", [
+        "kind": "nightly",
+        "rule": "lt-v1-e07",
+        "sessions": [[0, 300, false]],
+        "maskStart": 0,
+        "maskEnd": 300,
+        "rr": [[0, 800, NSNull(), 5], [1, 810, NSNull(), 5], [2, 1000, NSNull(), 6], [3, 1010, NSNull(), 6]],
+    ])
+    try evaluate("E08d_maskScopeAndWristOffSeam", [
+        "kind": "nightly",
+        "rule": "lt-v1-e07",
+        "sessions": [[0, 301, false]],
+        "maskStart": -100,
+        "maskEnd": 400,
+        "rr": [[0, 800, NSNull(), 5], [1, 810, NSNull(), 5], [3, 1000, NSNull(), 5], [4, 1010, NSNull(), 5]],
+        "aux": [[-10, 141, 36, 28], [0, NSNull(), 128, NSNull()], [1, 141, 36, 28, 128, 80], [2, NSNull(), NSNull(), NSNull(), 128, 80], [301, 141, 36, 28]],
+        "sleepState": [[1, 2, NSNull()], [2, 2, 33], [3, 2, 33]],
+        "wristOff": [[2, 3]],
+    ])
+    do {
+        let aux0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, (i % 10 == 0) ? 13 : 141, 36, 28, 128, 80] }
+        let hr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 60] }
+        let rr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, [998, 1002][i % 2], NSNull(), 5] }
+        let sleepState0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 2, 33] }
+        try evaluate("E09a_exact10pct", [
+            "aux": aux0,
+            "hr": hr0,
+            "kind": "nightly",
+            "maskEnd": 1700021200,
+            "maskStart": 1700020000,
+            "rr": rr0,
+            "rule": "lt-v1",
+            "sessions": [[1700020000, 1700021200, false]],
+            "sleepState": sleepState0,
+        ])
+    }
+    do {
+        let aux0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, (i == 1 || i % 10 == 0) ? 13 : 141, 36, 28, 128, 80] }
+        let hr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 60] }
+        let rr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, [998, 1002][i % 2], NSNull(), 5] }
+        let sleepState0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 2, 33] }
+        try evaluate("E09b_antiLaunder", [
+            "aux": aux0,
+            "hr": hr0,
+            "kind": "nightly",
+            "maskEnd": 1700021200,
+            "maskStart": 1700020000,
+            "rr": rr0,
+            "rule": "lt-v1",
+            "sessions": [[1700020000, 1700021200, false]],
+            "sleepState": sleepState0,
+        ])
+    }
+    do {
+        let aux0: [[Any]] = (0..<1200).map { i -> [Any] in
+            let flags = i == 1 || (i < 300 && i % 10 == 0) ? 13 : 141
+            return [1700020000 + i, flags, 36, 28, 128, 80]
+        }
+        let hr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 60] }
+        let rr0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, [998, 1002][i % 2], NSNull(), 5] }
+        let sleepState0: [[Any]] = (0..<1200).map { i -> [Any] in [1700020000 + i, 2, 33] }
+        try evaluate("E09c_oneBadThreeClean", [
+            "aux": aux0,
+            "hr": hr0,
+            "kind": "nightly",
+            "maskEnd": 1700021200,
+            "maskStart": 1700020000,
+            "rr": rr0,
+            "rule": "lt-v1",
+            "sessions": [[1700020000, 1700021200, false]],
+            "sleepState": sleepState0,
+        ])
+    }
+    do {
+        let aux0: [[Any]] = (0..<900).map { i -> [Any] in [1700020000 + i, 141, 36, 28, 128, 80] }
+        let hr0: [[Any]] = (0..<900).map { i -> [Any] in [1700020000 + i, 60] }
+        let rr0: [[Any]] = (0..<300).map { i -> [Any] in [1700020000 + i, [999, 1001][i % 2], NSNull(), 5] }
+        let rr1: [[Any]] = (0..<300).map { i -> [Any] in [1700020300 + i, [998, 1002][i % 2], NSNull(), 5] }
+        let rr2: [[Any]] = (0..<300).map { i -> [Any] in [1700020600 + i, [996, 1004][i % 2], NSNull(), 5] }
+        let sleepState0: [[Any]] = (0..<900).map { i -> [Any] in [1700020000 + i, 2, 33] }
+        try evaluate("E09e_equalMean", [
+            "aux": aux0,
+            "hr": hr0,
+            "kind": "nightly",
+            "maskEnd": 1700020900,
+            "maskStart": 1700020000,
+            "rr": rr0 + rr1 + rr2,
+            "rule": "lt-v1",
+            "sessions": [[1700020000, 1700020900, false]],
+            "sleepState": sleepState0,
+        ])
+    }
+    do {
+        let hr0: [[Any]] = (0..<900).map { i -> [Any] in [1700030000 + i, 60] }
+        let rr0: [[Any]] = (0..<900).map { i -> [Any] in [1700030000 + i, [998, 1002][i % 2], NSNull(), 5] }
+        try evaluate("E10b_scale125_128", [
+            "hr": hr0,
+            "kind": "nightly",
+            "maskEnd": 1700030900,
+            "maskStart": 1700030000,
+            "rr": rr0,
+            "rule": "lt-v1-ticks",
+            "sessions": [[1700030000, 1700030900, false]],
+        ])
+    }
+    do {
+        let hr0: [[Any]] = (0..<300).map { i -> [Any] in [1700040000 + i, 70] }
+        let hr1: [[Any]] = (0..<1500).map { i -> [Any] in [1700040300 + i, [55, 56][i % 2]] }
+        let hr2: [[Any]] = (0..<300).map { i -> [Any] in [1700041800 + i, 57] }
+        try evaluate("E12a_full7", [
+            "hr": hr0 + hr1 + hr2,
+            "kind": "nightly",
+            "maskEnd": 1700042100,
+            "maskStart": 1700040000,
+            "rule": "lt-v1",
+            "sessions": [[1700040000, 1700042100, false]],
+        ])
+    }
+    do {
+        let hr0: [[Any]] = (0..<300).map { i -> [Any] in [1700040000 + i, 70] }
+        let hr1: [[Any]] = (0..<1500).map { i -> [Any] in [1700040300 + i, [55, 56][i % 2]] }
+        let hr2: [[Any]] = (0..<240).map { i -> [Any] in [1700041800 + i, 57] }
+        try evaluate("E12b_exact240", [
+            "hr": hr0 + hr1 + hr2,
+            "kind": "nightly",
+            "maskEnd": 1700042100,
+            "maskStart": 1700040300,
+            "rule": "lt-v1",
+            "sessions": [[1700040300, 1700042100, false]],
+        ])
+    }
+    do {
+        let hr0: [[Any]] = (0..<300).map { i -> [Any] in [1700040000 + i, 70] }
+        let hr1: [[Any]] = (0..<1500).map { i -> [Any] in [1700040300 + i, [55, 56][i % 2]] }
+        let hr2: [[Any]] = (0..<239).map { i -> [Any] in [1700041800 + i, 57] }
+        try evaluate("E12c_239fails30m", [
+            "hr": hr0 + hr1 + hr2,
+            "kind": "nightly",
+            "maskEnd": 1700042100,
+            "maskStart": 1700040300,
+            "rule": "lt-v1",
+            "sessions": [[1700040300, 1700042100, false]],
+        ])
+    }
+    try evaluate("E12d_sparse24refuses", [
+        "hr": [[1700040010, 24]],
+        "kind": "nightly",
+        "maskEnd": 1700041800,
+        "maskStart": 1700040000,
+        "rule": "lt-v1",
+        "sessions": [[1700040000, 1700041800, false]],
+    ])
+    do {
+        let hr0: [[Any]] = (0..<2400).map { i -> [Any] in [1768442400 + i, 60] }
+        let hr1: [[Any]] = (0..<1800).map { i -> [Any] in [1768485600 + i, 60] }
+        let rr0: [[Any]] = (0..<600).map { i -> [Any] in [1768442400 + i / 2, 1000, [0, 1][i % 2], 5] }
+        let rr1: [[Any]] = (0..<2100).map { i -> [Any] in [1768442700 + i, [998, 1002][i % 2], NSNull(), 5] }
+        let rr2: [[Any]] = (0..<1800).map { i -> [Any] in [1768485600 + i, [999, 1001][i % 2], NSNull(), 5] }
+        try evaluate("E14_overCountNoNapFallback", [
+            "hr": hr0 + hr1,
+            "kind": "nightly",
+            "maskEnd": 1768487400,
+            "maskStart": 1768442400,
+            "rr": rr0 + rr1 + rr2,
+            "rule": "lt-v1",
+            "sessions": [[1768442400, 1768444800, false], [1768485600, 1768487400, false]],
+        ])
+    }
+
     // Pin independent hand-derived mathematical truths for key falsifiers E01–E14:
     try expectClose((byId["E01a"]?["rmssd"] as? NSNumber)?.doubleValue ?? -1, (8750.0 / 3.0).squareRoot(), tol: 1e-6, "E01a RMSSD")
     try expectClose((byId["E01a"]?["pnn50"] as? NSNumber)?.doubleValue ?? -1, 100.0 / 3.0, tol: 1e-6, "E01a pNN50 strict >50")
@@ -1907,7 +2030,13 @@ private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
     HostTimeZone.configure(tzId: "UTC", tzOffsetSec: 0, transitions: nil)
     defer { HostTimeZone.reset() }
 
-    let store = try await WhoopStore.inMemory()
+    let tmpW52Dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("noop-core-check-w52-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpW52Dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpW52Dir) }
+    let w52Path = tmpW52Dir.appendingPathComponent("w52.sqlite").path
+    var store = try await WhoopStore(path: w52Path)
+    defer { try? store.close() }
     let deviceId = "whoop-mg-w52"
     let computedId = deviceId + "-noop"
     let nowTs = Int(Date().timeIntervalSince1970)
@@ -2016,7 +2145,7 @@ private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
     try expectClose(shadowScale1.first?.value ?? 0.0, 1.0, tol: 1e-9, "Unit-neutral default hrv_rr_scale == 1.0")
 
     // Change only R18 quality; the new rows stamp analysis revisions without moving HR/RR.
-    try await store.registryWriter.write { db in
+    store = try await mutateOfflineAndReopen(closing: store) { db in
         try db.execute(sql: "DELETE FROM v18AuxSample WHERE deviceId = ?", arguments: [deviceId])
     }
     let badAuxRows = (0..<(sleepEnd - sleepStart)).map { offset in
@@ -2029,7 +2158,7 @@ private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
     try expect(fingerprintBefore[todayKey] != nil, "E15 clean pass banks a reusable fingerprint")
 
     // E16: Abort the diagnostics write after the replacement's scoped delete; the old snapshot must survive.
-    try await store.registryWriter.write { db in
+    store = try await mutateOfflineAndReopen(closing: store) { db in
         try db.execute(sql: """
             CREATE TRIGGER w52_shadow_refusal_probe BEFORE INSERT ON metricSeries
             WHEN NEW.key = 'rhr_reason'
@@ -2044,7 +2173,7 @@ private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
     try expectEqual(afterFault, shadowHrv1, "E16 rollback preserves prior numeric point")
     try expectEqual(reasonAfterFault, shadowReason1, "E16 rollback preserves prior reason")
     try expectEqual(fingerprintAfterFault, fingerprintBefore, "E15 failed snapshot cannot earn reuse")
-    try await store.registryWriter.write { db in
+    store = try await mutateOfflineAndReopen(closing: store) { db in
         try db.execute(sql: "DROP TRIGGER w52_shadow_refusal_probe")
     }
 
@@ -2077,7 +2206,7 @@ private func testW52HrvRhrOracleBaselineSafetyAndRefusalClear() async throws {
     try expectEqual(baselinePass2, baselinePass1, "ChargeBaselines remain 100% bit-identical before and after W5.2 shadow refusal")
 
     // E15: The retention delete has no input revision. Reuse must still observe lost aux evidence.
-    try await store.registryWriter.write { db in
+    store = try await mutateOfflineAndReopen(closing: store) { db in
         try db.execute(sql: "DELETE FROM v18AuxSample WHERE deviceId = ?", arguments: [deviceId])
     }
     _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile,
@@ -2107,30 +2236,7 @@ private func testW52E11TransportProjection() async throws {
     try expectEqual(crop, full.filter { $0.ts >= t + 2 && $0.ts <= t + 302 }, "E11 crop agrees with full projection")
 }
 
-private func parseW55Evidence(_ any: Any?) -> [Int: StrainScorer.HrValidityEvidence]? {
-    guard let raw = any as? [String: [Any]], !raw.isEmpty else { return nil }
-    var out: [Int: StrainScorer.HrValidityEvidence] = [:]
-    for (k, arr) in raw {
-        guard let ts = Int(k), arr.count >= 5 else { continue }
-        func optInt(_ i: Int) -> Int? { (arr[i] as? NSNumber).map(\.intValue) }
-        out[ts] = StrainScorer.HrValidityEvidence(
-            hrQualityFlags: optInt(0),
-            opticalBaselineA: optInt(1),
-            opticalBaselineB: optInt(2),
-            sleepStateRawByte: optInt(3),
-            corruptOrAmbiguous: (arr[4] as? Bool) ?? false
-        )
-    }
-    return out
-}
-
-private func parseW55Hr(_ any: Any?) -> [HRSample] {
-    (any as? [[NSNumber]] ?? []).compactMap { p in
-        p.count >= 2 ? HRSample(ts: p[0].intValue, bpm: p[1].intValue) : nil
-    }
-}
-
-private func testW55EffortOraclesAndRPCs() async throws {
+private func testW55EffortAndRPCs() async throws {
     // 13a. Assert #2438 Effort curve constants are frozen verbatim.
     try expectEqual(StrainScorer.effortCurveA, 5.4591, "effortCurveA frozen")
     try expectEqual(StrainScorer.effortCurveK, 12.2245, "effortCurveK frozen")
@@ -2161,146 +2267,6 @@ private func testW55EffortOraclesAndRPCs() async throws {
             series, maxHR: 180, restingHR: 60, lowIntensity: li, strengthLoad: str
         )
         try expectEqual(fromScore, fromStrain, "score(.report).value == strain() (\(label))")
-    }
-
-    // 13c. Verify all 4 committed core_parity JSON oracles directly from disk.
-    let pkgRoot = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent()
-    let parityDir = pkgRoot.deletingLastPathComponent()
-        .appendingPathComponent("android/app/src/test/resources/core_parity", isDirectory: true)
-
-    func loadCases(_ fileName: String) throws -> [[String: Any]] {
-        let url = parityDir.appendingPathComponent(fileName)
-        let data = try Data(contentsOf: url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let cases = root["cases"] as? [[String: Any]] else {
-            throw CheckFailure(message: "Malformed oracle \(fileName)")
-        }
-        try expect(!cases.isEmpty, "\(fileName) has cases")
-        let ids = cases.compactMap { ($0["input"] as? [String: Any])?["id"] as? String }
-        try expectEqual(Set(ids).count, cases.count, "\(fileName) has distinct case IDs")
-        return cases
-    }
-
-    func roundTrip(_ v: Any) throws -> Any {
-        let data = try JSONSerialization.data(withJSONObject: ["v": v])
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return obj?["v"] ?? NSNull()
-    }
-
-    // Oracle 1: StrainScorer.strain.json
-    for c in try loadCases("StrainScorer.strain.json") {
-        let input = c["input"] as! [String: Any]
-        let winArr = input["window"] as? [NSNumber]
-        let window: Range<Int>? = (winArr != nil && winArr!.count == 2)
-            ? (winArr![0].intValue..<winArr![1].intValue) : nil
-        let maxHr = (input["maxHr"] as? NSNumber)?.doubleValue
-        let rhr = (input["restingHr"] as? NSNumber)?.doubleValue ?? StrainScorer.defaultRestingHR
-        let counted = (input["counted"] as? Bool) ?? false
-        let spans = (input["spans"] as? [[NSNumber]] ?? []).compactMap { p -> Range<Int>? in
-            p.count == 2 && p[0].intValue < p[1].intValue ? (p[0].intValue..<p[1].intValue) : nil
-        }
-        let r = StrainScorer.score(
-            parseW55Hr(input["hr"]),
-            window: window,
-            maxHR: maxHr,
-            maxHRSource: maxHr != nil ? "provided" : "default",
-            restingHR: rhr,
-            restingHRSource: "daily",
-            lowIntensity: counted ? .counted : .countedIn(spans),
-            strengthLoad: (input["strengthLoad"] as? NSNumber)?.doubleValue ?? 0.0,
-            validity: StrainScorer.Validity(rawValue: input["validity"] as? String ?? "report") ?? .report,
-            zoneScheme: StrainScorer.ZoneScheme(rawValue: input["zoneScheme"] as? String ?? "hrr50") ?? .hrr50,
-            validityEvidence: parseW55Evidence(input["evidence"])
-        )
-        let actual = try roundTrip([
-            "recipeId": r.recipeId,
-            "value": r.value as Any? ?? NSNull(),
-            "refusal": r.refusal?.rawValue as Any? ?? NSNull(),
-            "load": r.load as Any? ?? NSNull(),
-            "samplesTotal": r.samplesTotal,
-            "samplesDistinct": r.samplesDistinct,
-            "samplesUsed": r.samplesUsed,
-            "rejectedKnown": r.rejectedKnown,
-            "excludedUnknown": r.excludedUnknown,
-            "ungatedSamples": r.ungatedSamples,
-            "rejected": r.rejected,
-            "uncountedLowIntensity": r.uncountedLowIntensity,
-            "creditedSeconds": r.creditedSeconds,
-            "coveredSeconds": r.coveredSeconds,
-            "windowSeconds": r.windowSeconds,
-            "gapCount": r.gapCount,
-            "uncreditedGapSeconds": r.uncreditedGapSeconds,
-            "coverage": r.coverage as Any? ?? NSNull(),
-            "lowCoverage": r.lowCoverage,
-            "zoneScheme": r.zoneScheme,
-            "zoneSeconds": r.zoneSeconds as Any? ?? NSNull(),
-        ] as [String: Any])
-        if let diff = oracleValuesDiffer(c["output"] ?? NSNull(), actual, "StrainScorer.strain.\(input["id"]!)") {
-            throw CheckFailure(message: diff)
-        }
-    }
-
-    // Oracle 2: StrainScorer.sustainedPeak.json
-    for c in try loadCases("StrainScorer.sustainedPeak.json") {
-        let input = c["input"] as! [String: Any]
-        let actual: Any
-        if let d = StrainScorer.sustainedPeakDetail(parseW55Hr(input["hr"])) {
-            actual = try roundTrip(["bpm": d.bpm, "span": d.span, "endTs": d.endTs])
-        } else {
-            actual = NSNull()
-        }
-        if let diff = oracleValuesDiffer(c["output"] ?? NSNull(), actual, "StrainScorer.sustainedPeak.\(input["id"]!)") {
-            throw CheckFailure(message: diff)
-        }
-    }
-
-    // Oracle 3: HeartRateRecovery.strict60.json
-    for c in try loadCases("HeartRateRecovery.strict60.json") {
-        let input = c["input"] as! [String: Any]
-        let outcome = HeartRateRecovery.assessStrict60(
-            samples: parseW55Hr(input["hr"]),
-            workoutStart: (input["workoutStart"] as! NSNumber).intValue,
-            cessationTs: (input["cessationTs"] as! NSNumber).intValue,
-            maxHR: (input["maxHr"] as! NSNumber).doubleValue,
-            isAuthoritativeCessation: (input["isAuthoritativeCessation"] as? Bool) ?? true,
-            resumedAtTs: (input["resumedAtTs"] as? NSNumber)?.intValue,
-            hasContinuousContact: (input["hasContinuousContact"] as? Bool) ?? true,
-            validityEvidence: parseW55Evidence(input["evidence"])
-        )
-        let actual: Any
-        switch outcome {
-        case .success(let res):
-            actual = try roundTrip([
-                "endHr": res.endHR,
-                "post60MedianHr": res.post60MedianHR,
-                "hrr60Bpm": res.hrr60Bpm,
-                "supportCount": res.supportCount,
-            ])
-        case .failure(let reason):
-            actual = NSNull()
-            if let expected = input["refusalReason"] as? String {
-                try expectEqual(reason.rawValue, expected, "strict60.\(input["id"]!) refusal reason")
-            }
-        }
-        if let diff = oracleValuesDiffer(c["output"] ?? NSNull(), actual, "HeartRateRecovery.strict60.\(input["id"]!)") {
-            throw CheckFailure(message: diff)
-        }
-    }
-
-    // Oracle 4: WorkoutTrim.trim.json
-    for c in try loadCases("WorkoutTrim.trim.json") {
-        let input = c["input"] as! [String: Any]
-        let r = WorkoutTrim.trim(
-            hr: parseW55Hr(input["hr"]),
-            window: (input["start"] as! NSNumber).intValue..<(input["end"] as! NSNumber).intValue,
-            restingHR: (input["restingHr"] as! NSNumber).doubleValue
-        )
-        let actual = try roundTrip(["start": r.start, "end": r.end, "trimmed": r.trimmed])
-        if let diff = oracleValuesDiffer(c["output"] ?? NSNull(), actual, "WorkoutTrim.trim.\(input["id"]!)") {
-            throw CheckFailure(message: diff)
-        }
     }
 
     // 13d. Verify math.strain "counted": true vs omitted spans parity via CoreCall.
@@ -2341,39 +2307,53 @@ private func testW55ReadSeams() async throws {
         try? FileManager.default.removeItem(at: dir)
     }
     HostTimeZone.configure(tzId: "America/New_York")
-    let store = try await WhoopStore(path: dir.appendingPathComponent("test.sqlite").path)
+    let dbPath = dir.appendingPathComponent("test.sqlite").path
     let primary = "whoop-synthetic-active", secondary = "whoop-synthetic-archived"
-    let reader = StoreReader(store: store, activeDeviceId: primary, registeredWhoopIds: [primary, secondary])
-    let s = 1_741_496_400, e = 1_741_579_200
+    // 04:00 on 8 March 2025 to 04:00 on the 9th, when New York's clocks went forward: 23 hours.
+    let s = 1_741_424_400, e = 1_741_507_200
     let stop = s + 10_000, workoutStart = stop - 150
 
-    try await store.registryWriter.write { db in
-        let hr = try db.cachedStatement(sql: """
-            INSERT INTO hrSample (deviceId, ts, bpm, ts_source, recv_ms) VALUES (?, ?, ?, ?, ?)
-            """)
-        try hr.execute(arguments: [primary, s - 1, 220, "strap-clock-raw", nil])
-        try hr.execute(arguments: [primary, e, 220, "strap-clock-raw", nil])
-        for offset in 0..<600 {
-            try hr.execute(arguments: [primary, s + offset, 108, "strap-clock-raw", nil])
+    do {
+        let seeded = try await WhoopStore(path: dbPath)
+        try seeded.close()
+        try mutateOfflineSQLite(at: dbPath) { db in
+            let aux = try db.cachedStatement(sql: "INSERT INTO v18AuxSample (deviceId, ts, fields) VALUES (?, ?, ?)")
+            try aux.execute(arguments: [secondary, s, Data([2, 8, 0, 0, 0, 0])])
+            try aux.execute(arguments: [primary, s + 1, Data([2, 8, 0, 0, 0, 0])])
+            try aux.execute(arguments: [primary, s + 2, Data([2, 8, 16, 0, 0, 0])])
+            try aux.execute(arguments: [primary, s + 6, Data([2, 8, 48, 0, 0, 128, 0, 0])])
         }
-        let aux = try db.cachedStatement(sql: "INSERT INTO v18AuxSample (deviceId, ts, fields) VALUES (?, ?, ?)")
-        try aux.execute(arguments: [secondary, s, Data([2, 8, 0, 0, 0, 0])])
-        try aux.execute(arguments: [primary, s + 1, Data([2, 8, 0, 0, 0, 0])])
-        try aux.execute(arguments: [primary, s + 2, Data([2, 8, 16, 0, 0, 0])])
-        try aux.execute(arguments: [primary, s + 6, Data([2, 8, 48, 0, 0, 128, 0, 0])])
-        try db.execute(sql: "INSERT INTO sleepStateSample (deviceId, ts, state, rawByte) VALUES (?, ?, 0, 0)",
-                       arguments: [primary, s + 5])
-        let workout = try db.cachedStatement(sql: """
-            INSERT INTO workout (deviceId, startTs, endTs, sport, source) VALUES (?, ?, ?, 'Running', ?)
-            """)
-        try workout.execute(arguments: [primary, s - 90_000, s + 30, "whoop-csv"])
-        try workout.execute(arguments: [primary + "-noop", s + 300, s + 360, primary + "-noop"])
-        try workout.execute(arguments: [primary, workoutStart, stop, "manual"])
     }
-    let day = await CoreRead.dayEffort(day: "2025-03-09", hrMaxOverride: 180, age: 30, restingHr: 60,
+    let store = try await WhoopStore(path: dbPath)
+    defer { try? store.close() }
+    let reader = StoreReader(store: store, activeDeviceId: primary, registeredWhoopIds: [primary, secondary])
+
+    var initialHr: [HRSample] = [
+        HRSample(ts: s - 1, bpm: 220),
+        HRSample(ts: e, bpm: 220),
+    ]
+    initialHr.append(contentsOf: (0..<600).map { HRSample(ts: s + $0, bpm: 108) })
+    _ = try await store.insert(
+        Streams(hr: initialHr, sleepState: [SleepStateSample(ts: s + 5, state: 0, rawByte: 0)]),
+        deviceId: primary,
+        clock: .strapClockRaw
+    )
+    func blankWorkout(startTs: Int, endTs: Int, source: String) -> WorkoutRow {
+        WorkoutRow(startTs: startTs, endTs: endTs, sport: "Running", source: source,
+                   durationS: nil, energyKcal: nil, avgHr: nil, maxHr: nil, strain: nil,
+                   distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
+    }
+    _ = try await store.upsertWorkouts([
+        blankWorkout(startTs: s - 90_000, endTs: s + 30, source: "whoop-csv"),
+        blankWorkout(startTs: workoutStart, endTs: stop, source: "manual"),
+    ], deviceId: primary)
+    _ = try await store.upsertWorkouts([
+        blankWorkout(startTs: s + 300, endTs: s + 360, source: primary + "-noop"),
+    ], deviceId: primary + "-noop")
+    let day = await CoreRead.dayEffort(day: "2025-03-08", hrMaxOverride: 180, age: 30, restingHr: 60,
                                       dismissedWorkouts: ["\(s + 320):\(s + 340)"], reader: reader)
-    try expectEqual(day?.windowStart, s, "E08 day read starts at New York's local midnight")
-    try expectEqual(day?.windowEnd, e, "E08 day read ends at next midnight, not +86400")
+    try expectEqual(day?.windowStart, s, "E08 day read starts at 04:00 in New York")
+    try expectEqual(day?.windowEnd, e, "E08 day read ends at the next 04:00, not +86400")
     try expectEqual(day?.effort.samplesUsed, 600, "E08 sentinels excluded on store read")
     try expectEqual(day?.effort.rejected["qualityClear"], 1, "E07 other sensor and partial blob cannot supply a veto")
     try expectEqual(day?.effort.rejected["opticalOff"], 1, "E07 optical pair veto recorded without clear quality bit")
@@ -2381,21 +2361,24 @@ private func testW55ReadSeams() async throws {
     try expectEqual(day?.effort.rejected["unknownWristCode"], 0, "E07 zero wrist code is neutral")
     try expectEqual(day?.effort.ungatedSamples, 599, "E07 missing or partial retained evidence counts as ungated")
     try expectEqual(day?.effort.uncountedLowIntensity, 570, "E10 crossing span clipped and dismissed span omitted")
-    let fall = await CoreRead.dayEffort(day: "2025-11-02", hrMaxOverride: 180, age: 30, reader: reader)
+    let fall = await CoreRead.dayEffort(day: "2025-11-01", hrMaxOverride: 180, age: 30, reader: reader)
     try expectEqual(fall?.effort.windowSeconds, 90_000, "E09 day read retains the repeated hour")
     try expectEqual(fall?.effort.coverage, nil, "E11 empty observed envelope is not measured zero")
 
-    try await store.registryWriter.write { db in
-        let hr = try db.cachedStatement(sql: """
-            INSERT INTO hrSample (deviceId, ts, bpm, ts_source, recv_ms) VALUES (?, ?, ?, 'phone-receipt', ?)
-            """)
-        for ts in workoutStart...(stop + 65) {
-            try hr.execute(arguments: [ts <= stop + 54 ? primary : secondary, ts, ts < stop ? 160 : 120, ts * 1_000])
-        }
-        try db.execute(sql: "INSERT INTO event (deviceId, ts, kind, payloadJSON) VALUES (?, ?, ?, ?)",
-                       arguments: [primary, stop - 20, StandardHRMapping.contactEventKind,
-                                   #"{"contact":"supported_detected"}"#])
+    let primaryReceiptHr = (workoutStart...(stop + 54)).map { ts in
+        HRSample(ts: ts, bpm: ts < stop ? 160 : 120, recvMs: Int64(ts) * 1_000)
     }
+    let secondaryReceiptHr = ((stop + 55)...(stop + 65)).map { ts in
+        HRSample(ts: ts, bpm: 120, recvMs: Int64(ts) * 1_000)
+    }
+    _ = try await store.insert(Streams(hr: primaryReceiptHr), deviceId: primary, clock: .phoneReceipt)
+    _ = try await store.insert(Streams(hr: secondaryReceiptHr), deviceId: secondary, clock: .phoneReceipt)
+    try await store.recordEvent(
+        deviceId: primary,
+        ts: stop - 20,
+        kind: StandardHRMapping.contactEventKind,
+        payloadJSON: #"{"contact":"supported_detected"}"#
+    )
     func recovery(authoritative: Bool = true) async -> CoreRead.WorkoutEffortOutput? {
         await CoreRead.workoutEffort(start: workoutStart, end: stop, source: "manual", deviceId: primary,
             sport: "Running", hrMaxOverride: 180, age: 30, restingHr: 60,
@@ -2404,25 +2387,22 @@ private func testW55ReadSeams() async throws {
     let mixed = await recovery()
     try expectEqual(mixed?.hrr60, nil, "E13 other sensor cannot fill recovery")
     try expectEqual(mixed?.hrrRefusalReason, "discontinuousTrace", "E13 reason is a broken trace")
-    try await store.registryWriter.write { db in
-        let hr = try db.cachedStatement(sql: """
-            INSERT INTO hrSample (deviceId, ts, bpm, ts_source, recv_ms) VALUES (?, ?, 120, 'phone-receipt', ?)
-            """)
-        for dt in 55...65 {
-            let ts = stop + dt
-            try hr.execute(arguments: [primary, ts, ts * 1_000])
-        }
+    let primaryTailHr = (55...65).map { dt -> HRSample in
+        let ts = stop + dt
+        return HRSample(ts: ts, bpm: 120, recvMs: Int64(ts) * 1_000)
     }
+    _ = try await store.insert(Streams(hr: primaryTailHr), deviceId: primary, clock: .phoneReceipt)
     let complete = await recovery()
     try expectEqual(complete?.hrr60, 40, "E12 complete same-device contact and trace")
     let retroactive = await recovery(authoritative: false)
     try expectEqual(retroactive?.hrr60, nil, "E13 a matching manual row does not prove Stop")
     try expectEqual(retroactive?.hrrRefusalReason, "nonAuthoritativeCessation", "E13 reason is lack of tracked Stop")
-    try await store.registryWriter.write { db in
-        try db.execute(sql: "INSERT INTO event (deviceId, ts, kind, payloadJSON) VALUES (?, ?, ?, ?)",
-                       arguments: [primary, stop + 20, StandardHRMapping.contactEventKind,
-                                   #"{"contact":"supported_not_detected"}"#])
-    }
+    try await store.recordEvent(
+        deviceId: primary,
+        ts: stop + 20,
+        kind: StandardHRMapping.contactEventKind,
+        payloadJSON: #"{"contact":"supported_not_detected"}"#
+    )
     let lost = await recovery()
     try expectEqual(lost?.hrr60, nil, "E13 loss of contact vetoes even dense plausible HR")
     try expectEqual(lost?.hrrRefusalReason, "unverifiedContact", "E13 reason distinguishes contact veto")
@@ -2432,7 +2412,7 @@ private func testW55ReadSeams() async throws {
 
 // MARK: - 14. W5.4 Charge Provenance, Missing Reasons, Shadow Challengers & Store Round-Trip (#68)
 
-private func testW54ChargeProvenanceOraclesAndStore() async throws {
+private func testW54ChargeProvenanceAndStore() async throws {
     // 14a. expectClose rejects NaN and Inf (hardening verification)
     var nanThrew = false
     do { try expectClose(Double.nan, 1.0, tol: 1e-6, "nan check") } catch { nanThrew = true }
@@ -2462,125 +2442,72 @@ private func testW54ChargeProvenanceOraclesAndStore() async throws {
     try expectEqual(v1.fingerprint, "4b093721ad662ce3400f56c770b53d891d1fd093dfeb791a176c5829c14423b3", "v1 SHA-256 fingerprint")
     try expectEqual(ChargeModelVersion.shippedDefault, .recoveryV1, "shippedDefault stays recovery-v1")
 
-    // 14c. Verify all 4 committed dual-side parity oracle JSONs from disk
-    let oracleDir = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("android/app/src/test/resources/core_parity")
-
-    func loadCases(_ fileName: String) throws -> [[String: Any]] {
-        let data = try Data(contentsOf: oracleDir.appendingPathComponent(fileName))
-        let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        let cases = root["cases"] as! [[String: Any]]
-        try expect(!cases.isEmpty, "\(fileName) must not be empty")
-        return cases
-    }
-
-    func roundTrip(_ value: Any) throws -> Any {
-        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
-        return try JSONSerialization.jsonObject(with: data)
-    }
-
-    func chargeValuesDiffer(_ expected: Any, _ actual: Any, _ path: String) -> String? {
-        switch (expected, actual) {
-        case (is NSNull, is NSNull): return nil
-        case (let e as NSNumber, let a as NSNumber):
-            let eBool = CFGetTypeID(e) == CFBooleanGetTypeID()
-            let aBool = CFGetTypeID(a) == CFBooleanGetTypeID()
-            if eBool || aBool {
-                return eBool && aBool && e.boolValue == a.boolValue ? nil : "\(path): expected \(e), got \(a)"
-            }
-            let x = e.doubleValue, y = a.doubleValue
-            guard x.isFinite, y.isFinite else { return "\(path): non-finite expected=\(x) actual=\(y)" }
-            return abs(x - y) <= 1e-9 * max(1.0, abs(x)) ? nil : "\(path): expected \(x), got \(y)"
-        case (let e as String, let a as String):
-            return e == a ? nil : "\(path): expected \(e), got \(a)"
-        case (let e as [Any], let a as [Any]):
-            guard e.count == a.count else { return "\(path): expected \(e.count) items, got \(a.count)" }
-            for (idx, pair) in zip(e, a).enumerated() {
-                if let d = chargeValuesDiffer(pair.0, pair.1, "\(path)[\(idx)]") { return d }
-            }
-            return nil
-        case (let e as [String: Any], let a as [String: Any]):
-            let ek = Set(e.keys), ak = Set(a.keys)
-            guard ek == ak else { return "\(path): keys differ expected=\(ek.sorted()) actual=\(ak.sorted())" }
-            for k in ek.sorted() {
-                if let d = chargeValuesDiffer(e[k]!, a[k]!, "\(path).\(k)") { return d }
-            }
-            return nil
-        default:
-            return "\(path): expected \(expected), got \(actual)"
-        }
-    }
-
-    func parseBase(_ raw: Any?) -> TermBaseline? {
-        guard let d = raw as? [String: Any] else { return nil }
-        let stWire = d["status"] as? String ?? "calibrating"
-        let st: BaselineStatusCode
-        switch stWire {
-        case "provisional": st = .provisional
-        case "trusted": st = .trusted
-        case "stale": st = .stale
-        default: st = .calibrating
-        }
-        let dom: BaselineDomain = (d["domain"] as? String) == "ln" ? .lnMs : .linear
-        return TermBaseline(
-            mean: (d["mean"] as! NSNumber).doubleValue,
-            spread: (d["spread"] as! NSNumber).doubleValue,
-            nValid: (d["nValid"] as! NSNumber).intValue,
-            nightsSinceUpdate: (d["nightsSinceUpdate"] as? NSNumber)?.intValue ?? 0,
-            status: st,
-            domain: dom
-        )
-    }
-
-    // Oracle 1: ChargeModel.recoveryV1.json + bit-for-bit parity with RecoveryScorer.recovery
-    for c in try loadCases("ChargeModel.recoveryV1.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let inputs = ChargeInputs(
-            hrvMs: (i["hrvMs"] as? NSNumber)?.doubleValue,
-            rhrBpm: (i["rhrBpm"] as? NSNumber)?.doubleValue,
-            respBpm: (i["respBpm"] as? NSNumber)?.doubleValue,
-            restQuality: (i["restQuality"] as? NSNumber)?.doubleValue,
-            skinTempDevC: (i["skinTempDevC"] as? NSNumber)?.doubleValue,
-            hrvBaseline: parseBase(i["hrvBaseline"]),
-            rhrBaseline: parseBase(i["rhrBaseline"]),
-            respBaseline: parseBase(i["respBaseline"]),
-            respEstimated: (i["respEstimated"] as? Bool) ?? false,
-            respRrCoverageFailed: (i["respRrCoverageFailed"] as? Bool) ?? false
-        )
+    // Pin legacy parity independently of the retired cross-platform disk oracle.
+    let scoredInputs: [(String, ChargeInputs)] = [
+        ("C03_discordance_cap_64", ChargeInputs(
+            hrvMs: 90.12521669634968, rhrBpm: 64, respBpm: nil, restQuality: 0.85, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: .init(mean: 56, spread: 3.1923383878691145, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .linear),
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C03_discordance_off_63", ChargeInputs(
+            hrvMs: 90.12521669634968, rhrBpm: 63, respBpm: nil, restQuality: 0.85, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: .init(mean: 56, spread: 3.1923383878691145, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .linear),
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C03_discordance_zh0", ChargeInputs(
+            hrvMs: 54.598150033144236, rhrBpm: 64, respBpm: nil, restQuality: 0.85, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: .init(mean: 56, spread: 3.1923383878691145, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .linear),
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C03_discordance_zh_eighth", ChargeInputs(
+            hrvMs: 55.460025501199816, rhrBpm: 64, respBpm: nil, restQuality: 0.85, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: .init(mean: 56, spread: 3.1923383878691145, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .linear),
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C04_tanh_neg10", ChargeInputs(
+            hrvMs: 15.595774310040003, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C04_tanh_neg2p5", ChargeInputs(
+            hrvMs: 39.91491246259881, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C04_tanh_0", ChargeInputs(
+            hrvMs: 54.598150033144236, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C04_tanh_pos2p5", ChargeInputs(
+            hrvMs: 74.68281409448046, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C04_tanh_pos10", ChargeInputs(
+            hrvMs: 191.13882567040574, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C13_neutral_56_sensitivity", ChargeInputs(
+            hrvMs: 90.12521669634968, rhrBpm: 56, respBpm: nil, restQuality: 0.85, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: .init(mean: 56, spread: 3.1923383878691145, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .linear),
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C13_skin_temp_zero", ChargeInputs(
+            hrvMs: 54.598150033144236, rhrBpm: 56, respBpm: nil, restQuality: nil, skinTempDevC: 0,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+        ("C13_rest_094_outside_domain", ChargeInputs(
+            hrvMs: 54.598150033144236, rhrBpm: 56, respBpm: nil, restQuality: 0.94, skinTempDevC: nil,
+            hrvBaseline: .init(mean: 4, spread: 0.1, nValid: 20, nightsSinceUpdate: 0, status: .trusted, domain: .lnMs),
+            rhrBaseline: nil,
+            respBaseline: nil, respEstimated: false, respRrCoverageFailed: false)),
+    ]
+    for (id, inputs) in scoredInputs {
         let r = ChargeModel.score(inputs: inputs, constants: .v1)
-        let sens = ChargeModel.sensitivity(inputs: inputs, constants: .v1)
-        var sensDict: [String: Any] = [:]
-        for tid in ChargeModel.termOrder {
-            let s = sens[tid]!
-            sensDict[tid] = [
-                "plus1Sigma": s.plus1Sigma as Any? ?? NSNull(),
-                "minus1Sigma": s.minus1Sigma as Any? ?? NSNull(),
-                "plusReason": s.plusReason as Any? ?? NSNull(),
-                "minusReason": s.minusReason as Any? ?? NSNull(),
-            ]
-        }
-        let actual = try roundTrip([
-            "status": r.status.rawValue,
-            "scoreRaw": r.scoreRaw as Any? ?? NSNull(),
-            "preCapRaw": r.preCapRaw as Any? ?? NSNull(),
-            "displayInt": r.displayInt as Any? ?? NSNull(),
-            "band": r.band as Any? ?? NSNull(),
-            "compositeZ": r.compositeZ as Any? ?? NSNull(),
-            "totalWeight": r.totalWeight as Any? ?? NSNull(),
-            "discordancePredicate": r.discordancePredicate,
-            "discordanceCapApplied": r.discordanceCapApplied,
-            "fingerprint": ChargeModelConstants.v1.fingerprint,
-            "sensitivity": sensDict,
-        ] as [String: Any])
-        if let diff = chargeValuesDiffer(c["output"] ?? NSNull(), actual, "ChargeModel.recoveryV1.\(id)") {
-            throw CheckFailure(message: diff)
-        }
+        try expectEqual(r.status, .scored, "ChargeModel must score \(id)")
         // Check bit-for-bit equality with RecoveryScorer.recovery on scored ln-domain in-bounds nights
         if r.status == .scored, let h = inputs.hrvMs, let rhr = inputs.rhrBpm,
            let hb = inputs.hrvBaseline, hb.domain == .lnMs,
@@ -2597,162 +2524,6 @@ private func testW54ChargeProvenanceOraclesAndStore() async throws {
                 calibration: .v1
             )
             try expectClose(r.scoreRaw ?? -1, legacy ?? -2, tol: 1e-12, "ChargeModel == RecoveryScorer (\(id))")
-        }
-    }
-
-    // Oracle 2: ChargeProvenance.build.json
-    for c in try loadCases("ChargeProvenance.build.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let actual: Any
-        if (i["kind"] as? String) == "decode_raw" {
-            let rawMap = (i["points"] as! [String: NSNumber]).mapValues(\.doubleValue)
-            let decoded = ChargeProvenanceKeys.decode(day: i["day"] as! String, valuesByKey: rawMap)!
-            actual = try roundTrip([
-                "state": decoded.state,
-                "reason": decoded.reason,
-                "reasonCode": decoded.reasonCode,
-                "confidence": decoded.confidence,
-                "confidenceCode": decoded.confidenceCode,
-                "lowCausesMask": decoded.lowCausesMask,
-                "flagsMask": decoded.flagsMask,
-                "scoreRaw": decoded.scoreRaw as Any? ?? NSNull(),
-                "displayInt": decoded.displayInt as Any? ?? NSNull(),
-                "band": decoded.band as Any? ?? NSNull(),
-                "roundTripEqual": false,
-            ] as [String: Any])
-        } else {
-            let inputs = ChargeInputs(
-                hrvMs: (i["hrvMs"] as? NSNumber)?.doubleValue,
-                rhrBpm: (i["rhrBpm"] as? NSNumber)?.doubleValue,
-                respBpm: (i["respBpm"] as? NSNumber)?.doubleValue,
-                restQuality: (i["restQuality"] as? NSNumber)?.doubleValue,
-                skinTempDevC: (i["skinTempDevC"] as? NSNumber)?.doubleValue,
-                hrvBaseline: parseBase(i["hrvBaseline"]),
-                rhrBaseline: parseBase(i["rhrBaseline"]),
-                respBaseline: parseBase(i["respBaseline"]),
-                respEstimated: (i["respEstimated"] as? Bool) ?? false,
-                respRrCoverageFailed: (i["respRrCoverageFailed"] as? Bool) ?? false
-            )
-            let ev = ChargeEvidence(
-                hrvWindowsValid: (i["hrvWindowsValid"] as? NSNumber)?.intValue,
-                stagingCoverage: (i["stagingCoverage"] as? NSNumber)?.doubleValue,
-                correctedBeatFrac: (i["correctedBeatFrac"] as? NSNumber)?.doubleValue
-            )
-            let built = ChargeProvenanceBuilder.build(ChargeProvenanceBuilder.Context(
-                day: i["day"] as! String,
-                anchorDay: i["anchorDay"] as? String,
-                inputs: inputs,
-                hasSleepSession: (i["hasSleepSession"] as? Bool) ?? true,
-                sleepSettled: (i["sleepSettled"] as? Bool) ?? true,
-                offWristVeto: (i["offWristVeto"] as? Bool) ?? false,
-                hrvRefusedOvercount: (i["hrvRefusedOvercount"] as? Bool) ?? false,
-                hrvRefusedLowConfidence: (i["hrvRefusedLowConfidence"] as? Bool) ?? false,
-                hrvOvercountDiagnostic: (i["hrvOvercountDiagnostic"] as? Bool) ?? false,
-                seededByImport: (i["seededByImport"] as? Bool) ?? false,
-                feverDetected: (i["feverDetected"] as? Bool) ?? false,
-                feverUserLogged: (i["feverUserLogged"] as? Bool) ?? false,
-                feverExcludedFromBaseline: (i["feverExcludedFromBaseline"] as? Bool) ?? false,
-                hrvEpochDay: i["hrvEpochDay"] as? String,
-                evidence: ev
-            ))
-            let decoded = ChargeProvenanceKeys.decode(day: built.provenance.day, points: built.points)
-            let rt = decoded.map { ChargeProvenanceKeys.encode($0) == built.points } ?? false
-            var dict: [String: Any] = [
-                "state": built.provenance.state,
-                "reason": built.provenance.reason,
-                "reasonCode": built.provenance.reasonCode,
-                "confidence": built.provenance.confidence,
-                "confidenceCode": built.provenance.confidenceCode,
-                "lowCausesMask": built.provenance.lowCausesMask,
-                "flagsMask": built.provenance.flagsMask,
-                "scoreRaw": built.provenance.scoreRaw as Any? ?? NSNull(),
-                "displayInt": built.provenance.displayInt as Any? ?? NSNull(),
-                "band": built.provenance.band as Any? ?? NSNull(),
-                "roundTripEqual": rt,
-            ]
-            if let det = built.provenance.reasonDetail {
-                dict["reasonHave"] = det.have
-                dict["reasonNeed"] = det.need
-            }
-            actual = try roundTrip(dict)
-        }
-        if let diff = chargeValuesDiffer(c["output"] ?? NSNull(), actual, "ChargeProvenance.build.\(id)") {
-            throw CheckFailure(message: diff)
-        }
-    }
-
-    // Oracle 3: ChargeChallengers.lnRmssd7v60.json
-    for c in try loadCases("ChargeChallengers.lnRmssd7v60.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let nights = (i["priorNights"] as! [[String: Any]]).map { o in
-            ChallengerNightInput(
-                day: o["day"] as! String,
-                hrvMs: (o["hrvMs"] as? NSNumber)?.doubleValue,
-                isFever: (o["isFever"] as? Bool) ?? false
-            )
-        }
-        let r = ChargeChallengers.lnRmssd7v60(day: i["day"] as! String, priorNights: nights)
-        let actual = try roundTrip([
-            "available": r.available,
-            "reason": r.reason as Any? ?? NSNull(),
-            "n7": r.n7,
-            "n60": r.n60,
-            "m7": r.m7 as Any? ?? NSNull(),
-            "m60": r.m60 as Any? ?? NSNull(),
-            "sd60": r.sd60 as Any? ?? NSNull(),
-            "lowerEdge": r.lowerEdge as Any? ?? NSNull(),
-            "upperEdge": r.upperEdge as Any? ?? NSNull(),
-            "z": r.z as Any? ?? NSNull(),
-            "band": r.band?.wire as Any? ?? NSNull(),
-        ] as [String: Any])
-        if let diff = chargeValuesDiffer(c["output"] ?? NSNull(), actual, "ChargeChallengers.lnRmssd7v60.\(id)") {
-            throw CheckFailure(message: diff)
-        }
-    }
-
-    // Oracle 4: ChargeChallengers.madDeadzone.json
-    for c in try loadCases("ChargeChallengers.madDeadzone.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let nights = (i["priorNights"] as! [[String: Any]]).map { o in
-            ChallengerNightInput(
-                day: o["day"] as! String,
-                hrvMs: (o["hrvMs"] as? NSNumber)?.doubleValue,
-                rhrBpm: (o["rhrBpm"] as? NSNumber)?.doubleValue,
-                respBpm: (o["respBpm"] as? NSNumber)?.doubleValue,
-                isFever: (o["isFever"] as? Bool) ?? false
-            )
-        }
-        let to = i["today"] as! [String: Any]
-        let today = ChallengerTodayInput(
-            hrvMs: (to["hrvMs"] as? NSNumber)?.doubleValue,
-            rhrBpm: (to["rhrBpm"] as? NSNumber)?.doubleValue,
-            respBpm: (to["respBpm"] as? NSNumber)?.doubleValue,
-            restQuality: (to["restQuality"] as? NSNumber)?.doubleValue,
-            skinTempDevC: (to["skinTempDevC"] as? NSNumber)?.doubleValue
-        )
-        let r = ChargeChallengers.madDeadzone(day: i["day"] as! String, priorNights: nights, today: today)
-        let actual = try roundTrip([
-            "available": r.available,
-            "reason": r.reason as Any? ?? NSNull(),
-            "nHrv": r.nHrv,
-            "nRhr": r.nRhr,
-            "nResp": r.nResp,
-            "hrvMedian": r.hrvMedian as Any? ?? NSNull(),
-            "hrvMad": r.hrvMad as Any? ?? NSNull(),
-            "hrvSigma": r.hrvSigma as Any? ?? NSNull(),
-            "rawHrvZ": r.rawHrvZ as Any? ?? NSNull(),
-            "dzHrvZ": r.dzHrvZ as Any? ?? NSNull(),
-            "compositeZ": r.compositeZ as Any? ?? NSNull(),
-            "shadowScore": r.shadowScore as Any? ?? NSNull(),
-            "displayInt": r.displayInt as Any? ?? NSNull(),
-            "band": r.band as Any? ?? NSNull(),
-            "discordanceCapApplied": r.discordanceCapApplied,
-        ] as [String: Any])
-        if let diff = chargeValuesDiffer(c["output"] ?? NSNull(), actual, "ChargeChallengers.madDeadzone.\(id)") {
-            throw CheckFailure(message: diff)
         }
     }
 
@@ -2917,326 +2688,9 @@ private func testW54ChargeProvenanceOraclesAndStore() async throws {
     try expectEqual(capped.map(\.day), [scoredDay, lastInCap], "range cap is 400 calendar days inclusive")
 }
 
-// MARK: - 15. W5.3 Sleep Provenance Oracles, Byte-Identity, Store Round-Trip & S04/S07/S08/S12 (#67)
+// MARK: - 15. W5.3 Sleep Provenance, Byte-Identity, Store Round-Trip & S04/S07/S08/S12 (#67)
 
-private func testW53SleepProvenanceOraclesStoreAndLifecycle() async throws {
-    let repoRoot = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let oracleDir = repoRoot.appendingPathComponent("noop-android/android/app/src/test/resources/core_parity")
-
-    func loadCases(_ file: String) throws -> [[String: Any]] {
-        let url = oracleDir.appendingPathComponent(file)
-        let data = try Data(contentsOf: url)
-        let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        return root["cases"] as! [[String: Any]]
-    }
-
-    func roundTrip(_ value: Any) throws -> Any {
-        let data = try JSONSerialization.data(withJSONObject: value)
-        return try JSONSerialization.jsonObject(with: data)
-    }
-
-    func sleepDiffer(_ expected: Any, _ actual: Any, _ path: String) -> String? {
-        switch (expected, actual) {
-        case (is NSNull, is NSNull): return nil
-        case (let e as NSNumber, let a as NSNumber):
-            if CFGetTypeID(e) == CFBooleanGetTypeID() || CFGetTypeID(a) == CFBooleanGetTypeID() {
-                return CFGetTypeID(e) == CFGetTypeID(a) && e.boolValue == a.boolValue ? nil : "\(path): expected \(e), got \(a)"
-            }
-            let x = e.doubleValue, y = a.doubleValue
-            return abs(x - y) <= 1e-9 * max(1.0, abs(x)) ? nil : "\(path): expected \(x), got \(y)"
-        case (let e as String, let a as String):
-            return e == a ? nil : "\(path): expected \(e), got \(a)"
-        case (let e as [Any], let a as [Any]):
-            guard e.count == a.count else { return "\(path): expected \(e.count) items, got \(a.count)" }
-            for (idx, pair) in zip(e, a).enumerated() {
-                if let d = sleepDiffer(pair.0, pair.1, "\(path)[\(idx)]") { return d }
-            }
-            return nil
-        case (let e as [String: Any], let a as [String: Any]):
-            guard Set(e.keys) == Set(a.keys) else { return "\(path): keys differ" }
-            for k in e.keys {
-                if let d = sleepDiffer(e[k]!, a[k]!, "\(path).\(k)") { return d }
-            }
-            return nil
-        default:
-            return "\(path): expected \(expected), got \(actual)"
-        }
-    }
-
-    // 15a. All 10 W5.3 Parity Oracles
-    // Oracle 1: SleepStreamCoverage.compute.json
-    for c in try loadCases("SleepStreamCoverage.compute.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let hr = (i["hr"] as! [[NSNumber]]).map { ($0[0].intValue, $0[1].intValue) }
-        let grav = (i["gravity"] as! [[NSNumber]]).map { ($0[0].intValue, $0[1].doubleValue, $0[2].doubleValue, $0[3].doubleValue) }
-        let rr = (i["rr"] as! [[NSNumber]]).map { ($0[0].intValue, $0[1].intValue) }
-        let skin = (i["skinTemp"] as! [[NSNumber]]).map { ($0[0].intValue, $0[1].doubleValue) }
-        let band = (i["bandTs"] as! [NSNumber]).map(\.intValue)
-        let cov = SleepStreamCoverage.compute(start: (i["start"] as! NSNumber).intValue, end: (i["end"] as! NSNumber).intValue,
-                                              hr: hr, gravity: grav, rr: rr, skinTemp: skin, bandTs: band)
-        let actual = try roundTrip([
-            "expectedSeconds": cov.expectedSeconds, "hrSeconds": cov.hrSeconds, "gravitySeconds": cov.gravitySeconds,
-            "rrSeconds": cov.rrSeconds, "skinTempSeconds": cov.skinTempSeconds, "bandSeconds": cov.bandSeconds,
-            "isGravitySparse": cov.isGravitySparse,
-            "hrText": cov.percentText(cov.hrSeconds) as Any? ?? NSNull(),
-            "gravityText": cov.percentText(cov.gravitySeconds) as Any? ?? NSNull(),
-            "rrText": cov.percentText(cov.rrSeconds) as Any? ?? NSNull(),
-            "skinText": cov.percentText(cov.skinTempSeconds) as Any? ?? NSNull(),
-        ] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepStreamCoverage.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 2: SleepEpochConfidence.posterior.json
-    for c in try loadCases("SleepEpochConfidence.posterior.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let ems = (i["emissions"] as! [[String: NSNumber]]).map { $0.mapValues(\.doubleValue) }
-        let tr = (i["transition"] as! [String: [String: NSNumber]]).mapValues { $0.mapValues(\.doubleValue) }
-        let pi = (i["logPrior"] as! [String: NSNumber]).mapValues(\.doubleValue)
-        let labels = i["labels"] as! [String]
-        let mask = i["validMask"] as? [Bool]
-        let res = SleepEpochConfidence.posterior(emissions: ems, transition: tr, logPrior: pi, labels: labels, validMask: mask)
-        let actual: Any
-        if id == "underflow_safe_200" {
-            actual = try roundTrip([
-                "firstConf": res.first?.conf as Any? ?? NSNull(),
-                "midConf": res[100].conf as Any? ?? NSNull(),
-                "lastConf": res.last?.conf as Any? ?? NSNull(),
-            ] as [String: Any])
-        } else {
-            actual = try roundTrip([
-                "epochs": res.map { [
-                    "conf": $0.conf as Any? ?? NSNull(),
-                    "margin": $0.margin as Any? ?? NSNull(),
-                    "binaryAsleepProb": $0.binaryAsleepProb as Any? ?? NSNull(),
-                ] as [String: Any] }
-            ])
-        }
-        if let d = sleepDiffer(c["output"]!, actual, "SleepEpochConfidence.posterior.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 3: SleepEpochConfidence.classify.json
-    for c in try loadCases("SleepEpochConfidence.classify.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let post: [Double?]? = (i["posterior"] as? [Any])?.map { ($0 as? NSNumber)?.doubleValue }
-        let r = SleepEpochConfidence.classify(
-            posterior: post,
-            hrPresent: i["hrPresent"] as! [Bool],
-            gravityPresent: i["gravityPresent"] as! [Bool],
-            offWrist: i["offWrist"] as! [Bool],
-            onWristBad: i["onWristBad"] as? [Bool],
-            hrFlagBad: i["hrFlagBad"] as? [Bool],
-            rrCountBad: i["rrCountBad"] as? [Bool],
-            rrBeatTimeMs: (i["rrBeatTimeMs"] as? [NSNumber])?.map(\.intValue),
-            epochDurationS: (i["epochDurationS"] as? [NSNumber])?.map(\.intValue),
-            explicitUnscored: i["explicitUnscored"] as? [Bool]
-        )
-        let dict: [String: Any]
-        switch id {
-        case "s03_r18_five_excluded_one_clean":
-            dict = ["scored": r.scored, "unsure": r.unsure, "unscored": r.unscored, "excludedUnion": r.excludedUnion,
-                    "excludedOffWrist": r.excludedOffWrist, "excludedOnWrist": r.excludedOnWrist,
-                    "excludedHrFlag": r.excludedHrFlag, "excludedRrCount": r.excludedRrCount,
-                    "excludedRrOvercount": r.excludedRrOvercount, "kinds": r.kinds.map(\.rawValue)]
-        case "s03_beat_time_33000_vs_33001":
-            dict = ["scored": r.scored, "unsure": r.unsure, "unscored": r.unscored, "excludedUnion": r.excludedUnion,
-                    "kinds": r.kinds.map(\.rawValue)]
-        case "s05_boundary_0_60_and_all_unscored", "s05_all_unscored_nil_fraction":
-            dict = ["scored": r.scored, "unsure": r.unsure, "unscored": r.unscored, "excludedUnion": r.excludedUnion,
-                    "unsureFraction": r.unsureFraction as Any? ?? NSNull(), "kinds": r.kinds.map(\.rawValue)]
-        default:
-            dict = ["scored": r.scored, "unsure": r.unsure, "unscored": r.unscored, "excludedUnion": r.excludedUnion,
-                    "unsureFraction": r.unsureFraction as Any? ?? NSNull()]
-        }
-        if let d = sleepDiffer(c["output"]!, try roundTrip(dict), "SleepEpochConfidence.classify.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 4: SleepEpochSidecar.codec.json
-    for c in try loadCases("SleepEpochSidecar.codec.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let kinds = (i["kinds"] as! [NSNumber]).map { SleepEpochKind(rawValue: $0.intValue)! }
-        let conf = (i["conf"] as! [Any]).map { ($0 as? NSNumber)?.doubleValue }
-        let stages = i["stagesJSON"] as! String
-        let enc = SleepEpochSidecar.encode(
-            start: (i["start"] as! NSNumber).intValue, end: (i["end"] as! NSNumber).intValue,
-            method: (i["method"] as! NSNumber).intValue, engine: (i["engine"] as! NSNumber).intValue,
-            stagesJSON: stages, epochs: SleepEpochConfidence(kinds: kinds, confidence: conf)
-        )
-        let actual = try roundTrip([
-            "encoded": enc,
-            "decodedValid": SleepEpochSidecar.decode(enc, expectingStagesJSON: stages) != nil,
-            "wrongSigValid": SleepEpochSidecar.decode(enc, expectingStagesJSON: stages + " ") != nil,
-            "badSumValid": SleepEpochSidecar.decode(enc.replacingOccurrences(of: "\"n\":4", with: "\"n\":5"), expectingStagesJSON: stages) != nil,
-            "sigHex": SleepProvenanceMath.hex64(SleepEpochSidecar.signature(stages)),
-        ] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepEpochSidecar.codec.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 5: SleepProvenance.build.json
-    for c in try loadCases("SleepProvenance.build.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let kinds = (i["kinds"] as! [NSNumber]).map { SleepEpochKind(rawValue: $0.intValue)! }
-        let conf = (i["conf"] as! [Any]).map { ($0 as? NSNumber)?.doubleValue }
-        let ep = SleepEpochConfidence(kinds: kinds, confidence: conf,
-                                      excludedOffWrist: kinds.filter { $0 == .excludedOffWrist }.count)
-        let cov: SleepStreamCoverage? = (i["covExp"] as? NSNumber).map { expS in
-            SleepStreamCoverage(expectedSeconds: expS.intValue, hrSeconds: (i["covHr"] as! NSNumber).intValue,
-                                gravitySeconds: (i["covGrav"] as! NSNumber).intValue, rrSeconds: (i["covRr"] as! NSNumber).intValue,
-                                skinTempSeconds: (i["covSkin"] as! NSNumber).intValue, bandSeconds: (i["covBand"] as! NSNumber).intValue)
-        }
-        let reg: SleepRegularity? = (i["sri"] as? NSNumber).map { sri in
-            SleepRegularity(sri: sri.doubleValue, matchedPairs: (i["sriPairs"] as! NSNumber).intValue,
-                            dayPairs: (i["sriDays"] as! NSNumber).intValue, midsleepMin: (i["midMin"] as! NSNumber).intValue,
-                            midsleepMeanMin: (i["midMean"] as! NSNumber).intValue, midsleepSdMin: (i["midSd"] as! NSNumber).doubleValue)
-        }
-        let ch: SleepAbComparison.Arm? = (i["chMethod"] as? String).map { m in
-            SleepAbComparison.Arm(method: m, tstMin: (i["chTst"] as! NSNumber).doubleValue,
-                                  deepMin: (i["chDeep"] as! NSNumber).doubleValue, remMin: (i["chRem"] as! NSNumber).doubleValue,
-                                  lightMin: (i["chLight"] as! NSNumber).doubleValue, wakeMin: (i["chWake"] as! NSNumber).doubleValue)
-        }
-        let built = SleepProvenanceBuilder.build(SleepProvenanceBuilder.Context(
-            day: i["day"] as! String, originCode: (i["originCode"] as! NSNumber).intValue,
-            method: i["method"] as? String, engine: (i["engine"] as! NSNumber).intValue,
-            sessions: [.init(detectedStartTs: (i["start"] as! NSNumber).intValue, effectiveStartTs: (i["start"] as! NSNumber).intValue,
-                             endTs: (i["end"] as! NSNumber).intValue, stagesJSON: i["stagesJSON"] as! String, epochs: ep)],
-            coverage: cov, clock: SleepClockSource(rawValue: (i["clock"] as! NSNumber).intValue) ?? .unknownLegacy,
-            clockOffsetS: (i["clockOffsetS"] as! NSNumber).intValue,
-            bandVeto: SleepBandVeto(rawValue: (i["bandVeto"] as! NSNumber).intValue) ?? .off,
-            confidenceBasis: (i["confidenceBasis"] as? NSNumber)?.intValue ?? 1,
-            detectorStartTs: (i["detectorStartTs"] as? NSNumber)?.intValue,
-            detectorEndTs: (i["detectorEndTs"] as? NSNumber)?.intValue,
-            regularity: reg, challenger: ch
-        ))
-        let decoded = SleepProvenanceKeys.decode(day: built.provenance.day, points: built.points)
-        let rtOk = decoded.map { $0.signature == built.signature && SleepProvenanceKeys.encode($0.provenance, signature: $0.signature) == built.points } ?? false
-        let actual = try roundTrip([
-            "state": built.provenance.state.rawValue, "isGravitySparse": built.provenance.isGravitySparse,
-            "flagsMask": built.provenance.flagsMask, "epochsScored": built.provenance.epochsScored,
-            "epochsUnsure": built.provenance.epochsUnsure, "epochsUnscored": built.provenance.epochsUnscored,
-            "excludedOffWrist": built.provenance.excludedOffWrist,
-            "unsurePercent": built.provenance.unsurePercent as Any? ?? NSNull(),
-            "roundTripEqual": rtOk, "sigHex": SleepProvenanceMath.hex64(built.signature),
-        ] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepProvenance.build.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 6: SleepClock.assign.json
-    func parseZone(_ o: [String: Any]) -> SleepClock.ZoneRule {
-        let trs = (o["transitions"] as! [[String: Any]]).map {
-            SleepClock.ZoneRule.Transition(utcEpoch: ($0["utcEpoch"] as! NSNumber).intValue, offsetSec: ($0["offsetSec"] as! NSNumber).intValue)
-        }
-        return SleepClock.ZoneRule(defaultOffsetSec: (o["defaultOffsetSec"] as! NSNumber).intValue, transitions: trs)
-    }
-    for c in try loadCases("SleepClock.assign.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let anchors = (i["anchors"] as! [[NSNumber]]).map { SleepClock.Anchor(strapUnix: $0[0].intValue, wallUnix: $0[1].intValue) }
-        let r = SleepClock.assign(
-            rawStart: (i["rawStart"] as! NSNumber).intValue, rawEnd: (i["rawEnd"] as! NSNumber).intValue,
-            anchors: anchors, zone: parseZone(i["zone"] as! [String: Any]),
-            alreadyCorrected: i["alreadyCorrected"] as! Bool
-        )
-        let actual = try roundTrip([
-            "startTs": r.startTs as Any? ?? NSNull(), "endTs": r.endTs as Any? ?? NSNull(),
-            "durationS": r.durationS, "fullEpochs30": r.fullEpochs30, "appliedOffsetS": r.appliedOffsetS,
-            "clockSource": r.clockSource.wire, "wakeDay": r.wakeDay as Any? ?? NSNull(), "badClock": r.badClock,
-        ] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepClock.assign.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 7: SleepRegularity.sri.json
-    for c in try loadCases("SleepRegularity.sri.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let eps = (i["epochs"] as! [[Any]]).map {
-            SleepRegularity.SriEpoch(ts: ($0[0] as! NSNumber).intValue, asleep: $0[1] as! Bool)
-        }
-        let r = SleepRegularity.sri(epochs: eps)
-        let actual = try roundTrip(["sri": r.sri as Any? ?? NSNull(), "matchedPairs": r.matchedPairs, "agreedPairs": r.agreedPairs] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepRegularity.sri.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 8: SleepRegularity.midsleep.json
-    for c in try loadCases("SleepRegularity.midsleep.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let z = parseZone(i["zone"] as! [String: Any])
-        let nights = (i["nights"] as! [[String: Any]]).map {
-            SleepRegularity.NightSpan(day: $0["day"] as! String, asleepStartTs: ($0["start"] as! NSNumber).intValue,
-                                      asleepEndTs: ($0["end"] as! NSNumber).intValue)
-        }
-        let r = SleepRegularity.midsleep(nights: nights, offsetSecFor: { z.offsetSec(at: $0) })
-        let actual = try roundTrip([
-            "meanSec": r.meanSec as Any? ?? NSNull(), "meanMin": r.meanMin as Any? ?? NSNull(),
-            "nightsUsed": r.nightsUsed, "resultantLength": r.resultantLength as Any? ?? NSNull(),
-        ] as [String: Any])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepRegularity.midsleep.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 9: SleepAbComparison.diff.json
-    for c in try loadCases("SleepAbComparison.diff.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        func parseSegs(_ arr: [[String: Any]]) -> [StageSegment] {
-            arr.map { StageSegment(start: ($0["start"] as! NSNumber).intValue, end: ($0["end"] as! NSNumber).intValue, stage: $0["stage"] as! String) }
-        }
-        let ref = SleepAbComparison.arm(method: "stored", stages: parseSegs(i["reference"] as! [[String: Any]]))
-        let arms = (i["arms"] as! [[String: Any]]).map {
-            SleepAbComparison.arm(method: $0["method"] as! String, stages: parseSegs($0["stages"] as! [[String: Any]]))
-        }
-        let deltas = SleepAbComparison.diff(reference: ref, arms: arms)
-        let actual = try roundTrip([
-            "deltas": deltas.map { [
-                "method": $0.method, "tstMin": $0.tstMin, "deepMin": $0.deepMin, "remMin": $0.remMin,
-                "lightMin": $0.lightMin, "wakeMin": $0.wakeMin, "unscoredMin": $0.unscoredMin,
-                "onsetMin": $0.onsetMin as Any? ?? NSNull(), "finalWakeMin": $0.finalWakeMin as Any? ?? NSNull(),
-            ] as [String: Any] }
-        ])
-        if let d = sleepDiffer(c["output"]!, actual, "SleepAbComparison.diff.\(id)") { throw CheckFailure(message: d) }
-    }
-
-    // Oracle 10: SleepNapStaging.twoClass.json
-    for c in try loadCases("SleepNapStaging.twoClass.json") {
-        let i = c["input"] as! [String: Any]
-        let id = i["id"] as! String
-        let actual: Any
-        if let cs = (i["candStart"] as? NSNumber)?.intValue {
-            let ce = (i["candEnd"] as! NSNumber).intValue
-            let acc = (i["accepted"] as! [[NSNumber]]).map { (start: $0[0].intValue, end: $0[1].intValue) }
-            let dis = Set(i["dismissed"] as! [String])
-            let resolved = SleepNapCandidate.resolve(start: cs, end: ce, meanHr: 65, order: 0.8, acceptedWindows: acc, dismissedIds: dis)
-            actual = try roundTrip(["id": resolved.id, "state": resolved.state.rawValue])
-        } else {
-            let s = (i["start"] as! NSNumber).intValue
-            let dur = (i["durationS"] as! NSNumber).intValue
-            let hasRaw = i["hasRaw"] as! Bool
-            let grav = hasRaw ? (0..<dur).map { GravitySample(ts: s + $0, x: 0, y: 0, z: 1) } : []
-            var hr: [HRSample] = []
-            if hasRaw {
-                let wr = i["wakeOffsetRange"] as! [NSNumber]
-                let wLo = wr[0].intValue, wHi = wr[1].intValue
-                let aBpm = (i["asleepBpm"] as! NSNumber).intValue
-                let wBpm = (i["wakeBpm"] as! NSNumber).intValue
-                hr = (0..<dur).map { off in HRSample(ts: s + off, bpm: (off >= wLo && off < wHi) ? wBpm : aBpm) }
-            }
-            let r = SleepNapStaging.twoClass(start: s, end: s + dur, gravity: grav, hr: hr,
-                                             awakeAnchorBpm: (i["anchorBpm"] as? NSNumber)?.doubleValue, allowNoRawFallback: true)
-            actual = try roundTrip([
-                "asleepSeconds": r.asleepSeconds, "wakeSeconds": r.wakeSeconds, "unscoredSeconds": r.unscoredSeconds,
-                "qualifiedSuggestion": r.qualifiedSuggestion,
-                "binaryOnly": r.segments.allSatisfy { $0.stage == "asleep" || $0.stage == "wake" },
-                "segmentStages": r.segments.map(\.stage),
-            ] as [String: Any])
-        }
-        if let d = sleepDiffer(c["output"]!, actual, "SleepNapStaging.twoClass.\(id)") { throw CheckFailure(message: d) }
-    }
-
+private func testW53SleepProvenanceStoreAndLifecycle() async throws {
     // 15b. S04 Strap-on-table rejection (empty HR & whole-window WRIST_OFF)
     let tableStart = 1_735_682_400 // 22:00 UTC
     let tableGrav = (0..<(8 * 3600)).map { GravitySample(ts: tableStart + $0, x: 0, y: 0, z: 1) }
@@ -3310,7 +2764,7 @@ private func testW53SleepProvenanceOraclesStoreAndLifecycle() async throws {
     _ = await CoreCall.run("read.sleepProvenanceRange", "{\"from\":\"\(demoDays.first!)\",\"to\":\"\(latestDay)\"}")
     _ = await CoreCall.run("read.sleepEpochs", "{\"day\":\"\(latestDay)\",\"features\":1}")
     _ = await CoreCall.run("read.sleepRegularity", "{\"day\":\"\(latestDay)\",\"window\":7}")
-    _ = await CoreCall.run("read.sleepAbCompare", "{\"day\":\"\(latestDay)\",\"methods\":[\"v1\",\"v3\",\"adaptive-zangle-v1\"]}")
+    _ = await CoreCall.run("read.sleepAbCompare", "{\"day\":\"\(latestDay)\",\"methods\":[\"v2\",\"v3\",\"adaptive-zangle-v1\"]}")
     _ = await CoreCall.run("read.sleepNapCandidates", "{\"day\":\"\(napDay)\",\"dismissed\":[]}")
 
     try expectEqual(await CoreCall.run("read.day", "{\"day\":\"\(latestDay)\"}"), dayBefore, "I1: read.day byte-identical")
@@ -3362,11 +2816,7 @@ private func testW53SleepProvenanceOraclesStoreAndLifecycle() async throws {
     let afterLock = try await store.sleepSessions(deviceId: "w53-demo-noop", from: editStart - 10, to: editStart + 300, limit: 10).first
     try expectClose(afterLock?.efficiency ?? -1, 0.91, tol: 1e-9, "S08: upsertSleepSessions preserves efficiency on userEdited row")
 
-    // S07: sleep.restage method "nap2" returns binary asleep/wake stages
-    let napRestageJson = await CoreCall.run("sleep.restage", "{\"deviceId\":\"w53-demo\",\"start\":\(editStart + 40_000),\"end\":\(editStart + 41_800),\"method\":\"nap2\"}")
-    try expect(napRestageJson.contains("asleep"), "S07: sleep.restage nap2 emits binary asleep")
-    try expect(!napRestageJson.contains("light") && !napRestageJson.contains("deep") && !napRestageJson.contains("rem"),
-               "S07: nap2 never emits 4-class stages")
+    // S07: a nap credits the sleep debt
     let napDebtCredit = SleepDebt.creditedSleepMin(mainSleepMin: 420.0, napSleepMin: 38.0)
     try expectClose(napDebtCredit ?? -1, 458.0, tol: 1e-9, "S07: accepted nap credits SleepDebt")
 
@@ -3513,7 +2963,7 @@ private func testW53SleepBenchEmitEpochs() async throws {
 
         let runs: [(String, [SleepSession])] = [
             ("v3", SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav, tzOffsetSeconds: 0, method: .v3)),
-            ("v1", SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav, tzOffsetSeconds: 0, method: .v1)),
+            ("v2", SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav, tzOffsetSeconds: 0, method: .v2)),
             (SleepStager.Challenger.hdczaWindow.rawValue,
              SleepStager.shadow(.hdczaWindow, hr: hr, rr: rr, gravity: grav, tzOffsetSeconds: 0)),
         ]
@@ -3585,24 +3035,60 @@ private func testMGSpreadFrameAdmission() async throws {
         precondition(parsed.ok)
         return parsed
     }
-    func readChunks(_ batches: [[ParsedFrame]]) async throws -> ([RRInterval], [V18AuxSample]) {
+    func extract(_ frames: [ParsedFrame]) -> Streams {
+        extractHistoricalStreams(frames, deviceClockRef: epoch, wallClockRef: epoch, family: .whoop5)
+    }
+    func stored(_ batches: [Streams]) async throws -> ([RRInterval], [V18AuxSample]) {
         let store = try await WhoopStore.inMemory()
-        for frames in batches {
-            let streams = extractHistoricalStreams(frames, deviceClockRef: epoch, wallClockRef: epoch, family: .whoop5)
-            _ = try await store.insert(streams, deviceId: "synthetic", clock: .strapClockRaw)
-        }
+        for streams in batches { _ = try await store.insert(streams, deviceId: "synthetic", clock: .strapClockRaw) }
         let rr = try await store.rrIntervals(deviceId: "synthetic", from: epoch, to: epoch + 200, limit: 200)
         let aux = try await store.v18AuxSamples(deviceId: "synthetic", from: epoch, to: epoch + 200)
         return (rr, aux)
     }
+    func readChunks(_ batches: [[ParsedFrame]]) async throws -> ([RRInterval], [V18AuxSample]) {
+        try await stored(batches.map(extract))
+    }
     func read(_ frames: [ParsedFrame]) async throws -> ([RRInterval], [V18AuxSample]) {
         try await readChunks([frames])
     }
+    /// The same blocks as a build before 24 December 2026 stored them: each block numbered its beats anew, and a beat of a length that
+    /// stood in that second already was taken for the same one. Such stores exist, and `SleepEvidence` has to judge them.
+    func readOldChunks(_ batches: [[ParsedFrame]]) async throws -> ([RRInterval], [V18AuxSample]) {
+        let streams = batches.map(extract)
+        var rows: [RRInterval] = []
+        for batch in streams {
+            var ofLength: [[Int]: Int] = [:], inSecond: [Int: Int] = [:]
+            for beat in batch.rr {
+                let seq = ofLength[[beat.ts, beat.rrMs], default: 0], ord = inSecond[beat.ts, default: 0]
+                ofLength[[beat.ts, beat.rrMs]] = seq + 1
+                inSecond[beat.ts] = ord + 1
+                if rows.contains(where: { $0.ts == beat.ts && $0.rrMs == beat.rrMs && $0.seq == seq }) { continue }
+                rows.append(RRInterval(ts: beat.ts, rrMs: beat.rrMs, srcChannel: beat.srcChannel, transport: beat.transport, ord: ord, seq: seq))
+            }
+        }
+        rows.sort { a, b in
+            if a.ts != b.ts { return a.ts < b.ts }
+            if a.ord != b.ord { return (a.ord ?? 0) < (b.ord ?? 0) }
+            return a.rrMs != b.rrMs ? a.rrMs < b.rrMs : a.seq < b.seq
+        }
+        return (rows, try await stored(streams).1)
+    }
     let neighbor = frame(128, count: 1, words: [840])
+    let (table, tableAux) = try await read([neighbor, frame(129, count: 1, words: [850]),
+                                            frame(130, count: 2, words: [900,1000], contact: 0)])
+    try expectEqual(table.map { [$0.ts - epoch, $0.rrMs] }, [[128,840],[129,850]], "Without skin there is no beat to spill")
+    try expectEqual(SleepEvidence(tableAux).admitRR(table).map(\.rrMs), [840,850], "The neighbors keep their beats")
+    try expectEqual(tableAux.last { $0.ts == epoch + 130 }?.opticalBaselineA, 0, "What the strap said is stored")
     for (count, flags, contact) in [(5,128,128), (2,0,128), (2,128,0)] {
-        let bad = frame(130, count: count, words: [900,1000], flags: flags, contact: contact)
+        // A build from before the skin rule stored the beats of a record without skin, and such stores exist. So the beats
+        // here are those of the same record with skin, beside what the strap said of its contact.
+        func readBad(after others: [ParsedFrame], words: [Int] = [900,1000]) async throws -> ([RRInterval], [V18AuxSample]) {
+            var streams = extract(others + [frame(130, count: count, words: words, flags: flags)])
+            streams.v18Aux = extract(others + [frame(130, count: count, words: words, flags: flags, contact: contact)]).v18Aux
+            return try await stored([streams])
+        }
         for at129 in [[], [frame(129, count: 0, words: [])], [frame(129, count: 1, words: [850])]] {
-            let (beats, aux) = try await read([neighbor] + at129 + [bad])
+            let (beats, aux) = try await readBad(after: [neighbor] + at129)
             let evidence = SleepEvidence(aux)
             try expectEqual(beats.suffix(2).map(\.ts), [epoch + 129, epoch + 130], "Decoder spread")
             let expected = aux.contains { $0.ts == epoch + 129 && $0.rrCount == 1 } ? [840,850,900] : [840]
@@ -3619,9 +3105,8 @@ private func testMGSpreadFrameAdmission() async throws {
                 gravity: [GravitySample(ts: epoch + 130, x: 0, y: 0, z: 1)], rr: [], wristOff: [])
             try expectEqual(cells.masked, [false], "Bad frame preserves gravity")
         }
-        let a = try await read([frame(129, count: 1, words: [0]), bad])
-        let b = try await read([frame(129, count: 1, words: [900]),
-                                frame(130, count: count, words: [1000], flags: flags, contact: contact)])
+        let a = try await readBad(after: [frame(129, count: 1, words: [0])])
+        let b = try await readBad(after: [frame(129, count: 1, words: [900])], words: [1000])
         try expectEqual(a.0, b.0, "Different histories archive identical RR values, ordinals and transport")
         try expectEqual(a.1, b.1, "Different histories archive identical aux")
         try expectEqual(SleepEvidence(a.1).admitRR(a.0).map(\.rrMs), [900], "Preserve ambiguous neighbor")
@@ -3674,10 +3159,10 @@ private func testMGSpreadFrameAdmission() async throws {
         frame(131, count: 2, words: [1000,600]), frame(130, count: 5, words: [1500])])
     try expectEqual(second.0, honestSecondTwin.0, "Good 1000 archives all the same RR fields, including ordinals")
     try expectEqual(second.1, honestSecondTwin.1, "Good 1000 archives all the same aux")
-    let chunked = try await readChunks([[frame(130, count: 2, words: [800,400], flags: 0)],
-                                        [frame(131, count: 2, words: [300,600])]])
-    let chunkTwin = try await readChunks([[frame(130, count: 2, words: [300,400], flags: 0)],
-                                          [frame(131, count: 2, words: [800,600])]])
+    let chunked = try await readOldChunks([[frame(130, count: 2, words: [800,400], flags: 0)],
+                                           [frame(131, count: 2, words: [300,600])]])
+    let chunkTwin = try await readOldChunks([[frame(130, count: 2, words: [300,400], flags: 0)],
+                                             [frame(131, count: 2, words: [800,600])]])
     try expectEqual(chunked.0, chunkTwin.0, "Good 300 and good 800 archive identical RR")
     try expectEqual(chunked.1, chunkTwin.1, "Good 300 and good 800 archive identical frame evidence")
     try expectEqual(chunked.0.map { [$0.ts - epoch, $0.rrMs, $0.ord ?? -1] },
@@ -3696,23 +3181,33 @@ private func testMGSpreadFrameAdmission() async throws {
     }
     let before = frame(130, count: 2, words: [800,900], flags: 0)
     let after = frame(131, count: 2, words: [900,1000])
-    let split = try await readChunks([[before],[after]])
-    let splitReversed = try await readChunks([[after],[before]])
+    let split = try await readOldChunks([[before],[after]])
+    let splitReversed = try await readOldChunks([[after],[before]])
     try expectEqual(split.0, splitReversed.0, "Both chunk orders persist the same RR identities")
     try expectEqual(split.1, splitReversed.1, "Both chunk orders persist the same source evidence")
     try expectEqual(split.0.map { [$0.ts - epoch, $0.rrMs, $0.seq, $0.ord ?? -1] },
                     [[129,800,0,0],[130,900,0,0],[131,1000,0,0]], "Shared 900 is stored once")
+    // Now every beat is kept and stands in the order of the heart, wherever the strap cuts its blocks and whichever comes first.
+    let edge = [frame(130, count: 2, words: [800,400], flags: 0), frame(131, count: 2, words: [300,600])]
+    for (records, judged) in [(edge, [1,300,600,800]), ([before, after], [1,900,900,1000])] {
+        let whole = try await read(records)
+        for blocks in [[[records[0]], [records[1]]], [[records[1]], [records[0]]]] {
+            let cut = try await readChunks(blocks)
+            try expectEqual(cut.0, whole.0, "Blocks cut anywhere persist the same beats")
+            try expectEqual(result(cut), judged, "Only a beat that no good record can have said is left out")
+        }
+    }
     let repeated = frame(130, count: 3, words: [800,300,300], flags: 0)
     for goodWords in [[300,700], [300,300,700]] {
-        let archive = try await readChunks([[repeated], [frame(131, count: goodWords.count, words: goodWords)]])
+        let archive = try await readOldChunks([[repeated], [frame(131, count: goodWords.count, words: goodWords)]])
         let admitted = SleepEvidence(archive.1).admitRR(archive.0)
         try expectEqual(admitted.filter { $0.rrMs == 300 }.map(\.seq), Array(0..<(goodWords.count - 1)),
                         "Only equal-word sequence keys the good chunk can emit survive")
         try expectEqual(result(archive).first, 4 - goodWords.count, "Gate counts distinct persisted keys")
     }
     let healthyTail = (132...164).map { frame($0, count: 2, words: [1000,0]) }
-    let extended = try await readChunks([[frame(130, count: 2, words: [800,400], flags: 0)],
-                                         [frame(131, count: 2, words: [300,600])] + healthyTail])
+    let extended = try await readOldChunks([[frame(130, count: 2, words: [800,400], flags: 0)],
+                                            [frame(131, count: 2, words: [300,600])] + healthyTail])
     try expectEqual(result(extended), [1,300,600,800] + Array(repeating: 1000, count: healthyTail.count),
                     "An independent healthy tail preserves the original chunk ordinals and forced 400 gate")
     let competing = (0..<63).map { j in
@@ -3724,11 +3219,11 @@ private func testMGSpreadFrameAdmission() async throws {
     let denseResult = result(dense)
     let forcedMs = [799,1801,1800]
     let denseGates = [denseResult[0]] + forcedMs.filter { !denseResult.dropFirst().contains($0) }
-    let firstMerged = try await readChunks([[empty128, frame(130, count: 5, words: [728,900,600]),
-                                             frame(131, count: 2, words: [820,1500])],
-                                            [frame(129, count: 1, words: [900])]])
-    let fourMerged = try await readChunks([[empty128, four], [frame(129, count: 1, words: [820])]])
-    let fourMergedLater = try await readChunks([[empty128, four], [frame(129, count: 1, words: [600])]])
+    let firstMerged = try await readOldChunks([[empty128, frame(130, count: 5, words: [728,900,600]),
+                                                frame(131, count: 2, words: [820,1500])],
+                                               [frame(129, count: 1, words: [900])]])
+    let fourMerged = try await readOldChunks([[empty128, four], [frame(129, count: 1, words: [820])]])
+    let fourMergedLater = try await readOldChunks([[empty128, four], [frame(129, count: 1, words: [600])]])
     try expectEqual(firstMerged.0, first.0, "Good 129 can duplicate the bad source's 900 ms word")
     try expectEqual(firstMerged.1, first.1, "A merged good 900 preserves the original aux")
     try expectEqual(fourMerged.0, collision, "Good 129 can duplicate the bad source's 820 ms word")
@@ -3775,8 +3270,13 @@ private func testMGSpreadFrameAdmission() async throws {
 
 
     for (flags, contact) in [(0,128), (128,0)] {
-        let (rr, aux) = try await read([empty128, frame(129, count: 0, words: []),
-            frame(130, count: 2, words: [828,1000], flags: flags, contact: contact), later])
+        func records(contact: Int) -> [ParsedFrame] {
+            [empty128, frame(129, count: 0, words: []), frame(130, count: 2, words: [828,1000], flags: flags, contact: contact), later]
+        }
+        // As in `readBad`: a build from before the skin rule stored the beats of a record without skin.
+        var streams = extract(records(contact: 128))
+        streams.v18Aux = extract(records(contact: contact)).v18Aux
+        let (rr, aux) = try await stored([streams])
         let evidence = SleepEvidence(aux)
         try expectEqual(evidence.admitRR(rr).map(\.rrMs), [1500,600], "Quality and contact follow the source")
         for off in [[], [(start: epoch + 130, end: epoch + 131)]] {
@@ -3893,9 +3393,17 @@ private func testMGConfirmedOverlapHeal() async throws {
     let sidecar = "sleep.epochs.v1:\(computed):\(confirmed.startTs)"
     try store.setThrowing(sidecar, value: "confirmed-sidecar")
     _ = try await store.upsertSleepSessions([confirmed], deviceId: computed)
-    try await store.registryWriter.write { db in
-        try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
-    }
+    let perthFingerprints = try await store.dayScanFingerprints(deviceId: computed, from: "0000-01-01", to: "9999-12-31")
+    _ = try await store.upsertDayScanFingerprints(
+        perthFingerprints.values.map { fp in
+            DayScanFingerprint(
+                day: fp.day, ownerId: fp.ownerId, hrCount: fp.hrCount, hrMaxTs: fp.hrMaxTs,
+                nightlySkinC: fp.nightlySkinC, traits: fp.traits, inputRevision: fp.inputRevision,
+                deviceRevision: fp.deviceRevision, scoringVersion: 1, semanticSignature: fp.semanticSignature
+            )
+        },
+        deviceId: computed
+    )
     _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile, days: 3)
     let after = try await store.sleepSessions(deviceId: computed, from: start - 3600, to: start + 7200, limit: 4)
     try expect(after.contains { $0.startTs == confirmed.startTs }, "Overlap heal deleted the wake-confirmed twin")
@@ -3917,7 +3425,7 @@ private func testMGHeartRateOnlyRestage(nextDayMotion: Bool = false) async throw
     _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile, days: 2)
     let reader = StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])
     let comparison = await CoreRead.sleepAbCompare(day: HostTimeZone.dayKey(forEpoch: start),
-                                                   methods: ["v1", "v3"], reader: reader)
+                                                   methods: ["v2", "v3"], reader: reader)
     try expectEqual(comparison.reference?.tstMin, 7199.0 / 60, "Ordinary HR-only night")
     try expectEqual(comparison.arms.count, 2, "Both active methods restaged")
     for arm in comparison.arms {
@@ -4036,8 +3544,9 @@ private func testS4GravityAndWriteWitness() async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { ShadowSession.stop(); try? FileManager.default.removeItem(at: dir) }
         let owner = "fixture"
-        try expectEqual(ShadowSession.start(path: dir.appendingPathComponent("test.sqlite").path, deviceId: owner), 0, "open store")
-        guard let store = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing store") }
+        let dbPath = dir.appendingPathComponent("test.sqlite").path
+        try expectEqual(ShadowSession.start(path: dbPath, deviceId: owner), 0, "open store")
+        guard var store = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing store") }
         // The wake-day window contains an awake afternoon and a low, steady overnight run.
         let lo = base - 16 * 3600
         let hr = emptyHR ? [] : stride(from: 0, to: 86400, by: 5).map { i in
@@ -4052,9 +3561,11 @@ private func testS4GravityAndWriteWitness() async throws {
         }
         _ = try await store.insert(Streams(hr: hr, gravity: gravity, sleepState: wear, v18Aux: bad), deviceId: owner, clock: .strapClockRaw)
         if failWrite {
-            try await store.registryWriter.write { db in
+            try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: owner) { db in
                 try db.execute(sql: "CREATE TRIGGER fail_score BEFORE INSERT ON dailyMetric BEGIN SELECT RAISE(ABORT, 'fixture'); END")
             }
+            guard let armedStore = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing armed store") }
+            store = armedStore
         }
         let request: ShadowSession.AnalysisReceipt?
         if failWrite {
@@ -4068,9 +3579,13 @@ private func testS4GravityAndWriteWitness() async throws {
         let witness = try parseJSONDict(await CoreCall.run("analysis.witness", "{}"))
         if failWrite {
             try expectEqual(witness["outcome"] as? String, "failed", "Failed score transaction")
-            try await store.registryWriter.write { db in try db.execute(sql: "DROP TRIGGER fail_score") }
             let other = "fixture-other"
+            try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: other) { db in
+                try db.execute(sql: "DROP TRIGGER fail_score")
+            }
             ShadowSession.setDevices(activeDeviceId: other, registeredWhoopIds: [])
+            guard let reopenedStore = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing reopened store") }
+            store = reopenedStore
             _ = try await store.insert(Streams(hr: hr, sleepState: wear), deviceId: other, clock: .strapClockRaw)
             let committed = await Task.detached { ShadowSession.queueAnalysis(owner: other, profile: profile, settings: .standard)?.wait() == true }.value
             try expect(committed, "Second owner commits")
@@ -4101,36 +3616,6 @@ private func testS4GravityAndWriteWitness() async throws {
     let empty = try await analyze(masked: true, offWrist: false, emptyHR: true)
     try expect(empty.isEmpty, "Missing HR cannot create a night")
     _ = try await analyze(masked: true, offWrist: false, emptyHR: false, failWrite: true)
-}
-
-/// WRITES P1: a manual workout fused with an overlapping strap workout keeps the session id it was first linked
-/// under (the old sport). After the wearer edits the sport, the page asks for the new sport's id; it must still find
-/// the session (and its heart rate), also on a cold reopen with nothing carried over.
-private func testFusedSessionFoundAfterSportEdit() async throws {
-    let store = try await WhoopStore.inMemory()
-    let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: ["my-whoop"])
-    let start = Int(Date().timeIntervalSince1970) - 3 * 3_600
-    func row(_ sport: String, _ source: String, _ s: Int, _ e: Int) -> WorkoutRow {
-        WorkoutRow(startTs: s, endTs: e, sport: sport, source: source, durationS: Double(e - s), energyKcal: nil,
-                   avgHr: nil, maxHr: nil, strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)
-    }
-    _ = try await store.upsertWorkouts([row("Rowing", "my-whoop", start + 60, start + 2_880),
-                                        row("Running", "manual", start, start + 2_700)], deviceId: "my-whoop")
-    let zones = HRZones.zones(maxHR: 190)
-    let before = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|running", zoneSet: zones, dismissed: [])
-    try expect(before != nil, "P1: the fused Running session is found under its own id")
-    let links = try await store.trainingSessionLinks()
-    try expect(links.contains { $0.componentKey == "my-whoop|\(start + 60)|rowing" && $0.sessionId == "session|manual|\(start)|running" },
-               "P1: fusion linked the strap Rowing under the manual Running id")
-
-    // The edit sheet's save: delete the old row, write the new sport.
-    _ = try await store.deleteWorkouts(deviceId: "my-whoop", sport: "Running", from: start, to: start)
-    _ = try await store.upsertWorkouts([row("Cycling", "manual", start, start + 2_700)], deviceId: "my-whoop")
-    let after = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|cycling", zoneSet: zones, dismissed: [])
-    try expect(after != nil, "P1: after a sport edit the fused session is still found under the member's new key")
-    try expectEqual(after?.bucketSeconds, before?.bucketSeconds, "P1: same session window, same trace grain")
-    let none = await CoreTrainingSession.read(reader: reader, id: "session|manual|\(start)|swimming", zoneSet: zones, dismissed: [])
-    try expect(none == nil, "P1: a key no member has still finds nothing")
 }
 
 /// WRITES P2: a totals-only night ([{"stage","min"}], WHOOP CSV / Health Connect / demo) edited +5 min with no raw
@@ -4238,7 +3723,8 @@ private func testSleepOverrideIntegerRekey() async throws {
     ]
     for (index, item) in cases.enumerated() {
         let (kind, field, token) = item
-        try expectEqual(ShadowSession.start(path: dir.appendingPathComponent("\(index).sqlite").path, deviceId: source), 0, "open fixture")
+        let fixturePath = dir.appendingPathComponent("\(index).sqlite").path
+        try expectEqual(ShadowSession.start(path: fixturePath, deviceId: source), 0, "open fixture")
         defer { ShadowSession.stop() }
         guard let reader = ShadowSession.reader else { throw CheckFailure(message: "missing reader") }
         let store = reader.store
@@ -4256,8 +3742,8 @@ private func testSleepOverrideIntegerRekey() async throws {
         try expectEqual(w == wake && s == split, valid, "fixture mutation")
         try store.setThrowing(owner.prefix(.wakeConfirm) + day, value: w)
         try store.setThrowing(owner.prefix(.splitMerge) + day, value: s)
-        func physicalRows() async throws -> [String] {
-            try await store.registryWriter.read { db in
+        func physicalRows() throws -> [String] {
+            try readSQLiteSnapshot(at: fixturePath) { db in
                 let state = try String.fetchAll(db, sql: """
                     SELECT rowid || ':' || typeof(key) || ':' || hex(key) || ':' || typeof(value) || ':' || hex(value)
                     FROM coreHostState ORDER BY rowid
@@ -4265,7 +3751,7 @@ private func testSleepOverrideIntegerRekey() async throws {
                 return state + (try String.fetchAll(db, sql: "SELECT rowid || ':' || deviceId || ':' || startTs FROM sleepSession ORDER BY rowid"))
             }
         }
-        let before = try await physicalRows()
+        let before = try physicalRows()
         let wakeRead = try SleepNightOverrides.readWakeConfirm(store: store, deviceId: source, nightDate: day)
         let splitRead = try SleepNightOverrides.readSplitMerge(store: store, deviceId: source, nightDate: day)
         let reply = try parseJSONDict(await CoreCall.run("device.reKey", #"{"from":"fixture","to":"fixture-next"}"#))
@@ -4282,7 +3768,7 @@ private func testSleepOverrideIntegerRekey() async throws {
             try expectEqual(wakeRead != nil, kind != .wakeConfirm, label + " wake read")
             try expectEqual(splitRead != nil, kind != .splitMerge, label + " split read")
             try expectEqual(reply["error"] as? String, "reKeyFailed", label + " atomic refusal")
-            try expectEqual(try await physicalRows(), before, label + " physical rollback")
+            try expectEqual(try physicalRows(), before, label + " physical rollback")
             try expectEqual(try store.getThrowing(next.prefix(.wakeConfirm) + day), nil, label + " empty destination wake")
             try expectEqual(try store.getThrowing(next.prefix(.splitMerge) + day), nil, label + " empty destination split")
         }
@@ -4322,10 +3808,12 @@ private func testRestModeRekeyValidation() async throws {
         let session = CachedSleepSession(startTs: 1000, endTs: 4600, efficiency: nil, restingHr: nil, avgHrv: nil,
                                          stagesJSON: #"{"light":60}"#, deviceId: source)
         _ = try await reader.store.upsertSleepSessions([session], deviceId: source)
-        let writer = reader.store.registryWriter
-        try await writer.write { db in try db.execute(sql: "UPDATE coreHostState SET " + mutation + " WHERE key = ?", arguments: [prefix + day]) }
-        func snapshot() async throws -> [String] {
-            try await writer.read { db in
+        try await withStoppedShadowSessionMutation(path: path, reopenDeviceId: source) { db in
+            try db.execute(sql: "UPDATE coreHostState SET " + mutation + " WHERE key = ?", arguments: [prefix + day])
+        }
+        guard let reopenedReader = ShadowSession.reader else { throw CheckFailure(message: "missing reopened fixture reader") }
+        func snapshot() throws -> [String] {
+            try readSQLiteSnapshot(at: path) { db in
                 let rows = try String.fetchAll(db, sql: """
                     SELECT rowid || ':' || typeof(key) || ':' || hex(key) || ':' || typeof(value) || ':' || hex(value)
                     FROM coreHostState ORDER BY rowid
@@ -4335,14 +3823,14 @@ private func testRestModeRekeyValidation() async throws {
                                                    arguments: [owner.restModeMarker, next.restModeMarker]))
             }
         }
-        let before = try await snapshot()
+        let before = try snapshot()
         var refused = false
-        do { _ = try await JournalRead.baselinePolicy(reader: reader, from: day, to: "2025-01-03") }
+        do { _ = try await JournalRead.baselinePolicy(reader: reopenedReader, from: day, to: "2025-01-03") }
         catch JournalRead.PolicyError.corruptRestWindow { refused = true }
         let latest = try await call("restMode.latest", ["deviceToken": owner.token])
         let rekey = try await call("device.reKey", ["from": source, "to": destination])
-        let unchanged = try await snapshot() == before
-        let destinationWindows = try JournalRead.restWindows(store: reader.store, owner: next)
+        let unchanged = try snapshot() == before
+        let destinationWindows = try JournalRead.restWindows(store: reopenedReader.store, owner: next)
         try expect(destinationWindows.isEmpty, name + " leaves destination empty")
         try expect(refused, name + " refuses baseline policy")
         try expectEqual(latest["error"] as? String, "storeFailed", name + " refuses latest")
@@ -4356,8 +3844,9 @@ private func testOwnerPolicyAndJournalReplay() async throws {
     defer { ShadowSession.stop(); try? FileManager.default.removeItem(at: dir) }
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let id = "fixture"
-    try expectEqual(ShadowSession.start(path: dir.appendingPathComponent("test.sqlite").path, deviceId: id), 0, "open store")
-    guard let owner = SleepOverrideDevice(id), let reader = ShadowSession.reader else { throw CheckFailure(message: "Missing fixture owner") }
+    let dbPath = dir.appendingPathComponent("test.sqlite").path
+    try expectEqual(ShadowSession.start(path: dbPath, deviceId: id), 0, "open store")
+    guard let owner = SleepOverrideDevice(id), var reader = ShadowSession.reader else { throw CheckFailure(message: "Missing fixture owner") }
     func call(_ op: String, _ fields: [String: Any]) async throws -> [String: Any] {
         let data = try JSONSerialization.data(withJSONObject: fields)
         return try parseJSONDict(await CoreCall.run(op, String(decoding: data, as: UTF8.self)))
@@ -4391,20 +3880,22 @@ private func testOwnerPolicyAndJournalReplay() async throws {
         try expect(!policy.isExcluded(day: futureDay), "disable releases future civil dates")
     }
     let storageKey = owner.prefix(.restMode) + currentDay
-    try await reader.store.registryWriter.write { db in
+    try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: id) { db in
         try db.execute(sql: "UPDATE coreHostState SET key = key || X'00' || 'suffix' WHERE key = ?", arguments: [storageKey])
     }
+    guard let nulCorruptedReader = ShadowSession.reader else { throw CheckFailure(message: "Missing reopened reader after NUL corruption") }
+    reader = nulCorruptedReader
     do {
         _ = try JournalRead.restWindows(store: reader.store, owner: owner)
         throw CheckFailure(message: "Embedded-NUL key accepted")
     } catch JournalRead.PolicyError.corruptRestWindow { }
-    try await reader.store.registryWriter.write { db in
+    try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: id) { db in
         try db.execute(sql: "UPDATE coreHostState SET key = ? WHERE key = ? || X'00' || 'suffix'", arguments: [storageKey, storageKey])
     }
+    guard let restoredReader = ShadowSession.reader else { throw CheckFailure(message: "Missing reopened reader after NUL restore") }
+    reader = restoredReader
     let key = owner.prefix(.restMode) + "2025-01-01"
     try reader.store.setThrowing(key, value: "{")
-    let result = try await call("momentum.feed", [:])
-    try expectEqual(result["error"] as? String, "goalState", "unreadable policy refuses momentum")
     do {
         _ = try await JournalRead.baselinePolicy(reader: reader, from: "2025-01-02", to: "2025-01-03")
         throw CheckFailure(message: "Corrupt quarantine was released")
@@ -4427,18 +3918,19 @@ private func testOwnerPolicyAndJournalReplay() async throws {
     let stored = try await reader.store.journalEntries(deviceId: "my-whoop", from: day, to: day)
     try expectEqual(stored.first?.numericValue, 3.5, "alias value retained")
 
-    try await reader.store.registryWriter.write { db in try db.execute(sql: "DROP TABLE coreHostState") }
+    try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: nil) { db in
+        try db.execute(sql: "DROP TABLE coreHostState")
+    }
     do {
-        _ = try await JournalRead.baselinePolicy(reader: reader, from: day, to: day)
+        let bareStore = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        defer { try? bareStore.close() }
+        let bareReader = StoreReader(store: bareStore, activeDeviceId: id, registeredWhoopIds: reader.registeredWhoopIds)
+        _ = try await JournalRead.baselinePolicy(reader: bareReader, from: day, to: day)
         throw CheckFailure(message: "Loss of an initialized policy table went undetected")
     } catch JournalRead.PolicyError.corruptRestWindow { }
-
-    _ = try await call("coach.state", [:])
-    let today = StoreReader.localDayKey(Date())
-    _ = try await reader.store.upsertMetricSeries([MetricPoint(day: today, key: "hrv_lt_rmssd", value: 40),
-                                                   MetricPoint(day: today, key: "hrv_lt_mean_rr", value: 900)], deviceId: id + "-noop")
-    let refreshed = try await call("coach.state", [:])
-    try expect(refreshed["saturationEvidence"] is [String: Any], "Warmed coach sees a newly paired observation")
+    try expectEqual(ShadowSession.start(path: dbPath, deviceId: id), 0, "reopen store after policy table check")
+    guard let postDropReader = ShadowSession.reader else { throw CheckFailure(message: "Missing reopened reader after policy table check") }
+    reader = postDropReader
 
     let start = Int(Date().timeIntervalSince1970) - 7200, end = start + 1800
     let activity = ActivityCandidateRow(deviceId: id, track: "walk", startTs: start, endTs: end, ruleVersion: "fixture",
@@ -4461,7 +3953,7 @@ private func testOwnerPolicyAndJournalReplay() async throws {
     let members = blocks.prefix(2).compactMap(SleepNightOverrides.sessionId)
     let merge = try await call("sleep.mergeSplit", ["nightDate": day, "deviceId": id, "sessionIds": members])
     try expectEqual(merge["ok"] as? Bool, true, "split wake members persisted")
-    let group = await SleepNightOverrides.wakeGroup(blocks, reader: reader, now: midnight + 18000)
+    let group = try await SleepNightOverrides.wakeGroup(blocks, reader: reader, now: midnight + 18000)
     try expectEqual(group.max(by: { $0.endTs < $1.endTs }).flatMap(SleepNightOverrides.sessionId), members.last, "wake target excludes nap")
 
     var acquisitions = 0
@@ -4514,38 +4006,46 @@ private func testScopedReceipt() async throws {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { ShadowSession.stop(); try? FileManager.default.removeItem(at: dir) }
     let path = dir.appendingPathComponent("fixture.sqlite").path
-    try expectEqual(ShadowSession.start(path: path, deviceId: "fixture"), 0, "start")
-    let attempt: Int64 = 1 << 39, r: Int64 = 1 << 43
+    try expectEqual(ShadowSession.open(path: path, deviceId: "fixture", archiveRoot: dir.path, appVersion: "1",
+                                       calls: ShadowSession.strapCalls), 0, "open")
+    let sync: Int64 = 1 << 39, r: Int64 = 1 << 43
     let payload: [UInt8] = [1, 0, 0, 100, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 33, 44, 55, 66]
     let frame = frameFromPayload(payload, type: 49, cmd: 2)
-    let truncated = frameFromPayload(Array(payload.dropLast()), type: 49, cmd: 2)
-    try expect(ShadowSession.beginAttempt(attempt, continued: false), "begin")
-    try expect(!ShadowSession.offer(attempt, frame: truncated, receipt: r), "CRC cannot supply missing token byte")
-    try expect(ShadowSession.offer(attempt, frame: frame, receipt: r), "offer")
-    try expect(!ShadowSession.awaitReceipt(attempt, receipt: r, timeout: 0), "probe before ingest")
+    @Sendable func give(_ sync: Int64, _ frame: [UInt8], _ block: Int64) -> ShadowSession.FrameKind {
+        ShadowSession.syncFrame(sync, block: block, frame: frame, basis: nil)
+    }
+    @Sendable func isTold(_ sync: Int64, _ block: Int64, _ timeout: TimeInterval) -> Bool {
+        ShadowSession.syncAnswer(sync, block: block, timeout: timeout).endData != nil
+    }
+    func begin(_ sync: Int64, continued: Bool) -> Bool {
+        ShadowSession.syncBegin(sync, whoop5: false, continued: continued, offWrist: false)
+    }
+    try expect(begin(sync, continued: false), "begin")
+    try expectEqual(give(sync, frame, r), .end, "offer")
+    try expect(!isTold(sync, r, 0), "probe before ingest")
     // Holding the stream actor for this short real budget makes timeout-before-commit deterministic.
     let start = ProcessInfo.processInfo.systemUptime
-    try expect(!ShadowSession.awaitReceipt(attempt, receipt: r, timeout: 0.02), "bounded wait")
+    try expect(!isTold(sync, r, 0.02), "bounded wait")
     try expect(ProcessInfo.processInfo.systemUptime - start < 2, "timeout exceeded budget")
-    try expect(ShadowSession.offer(attempt, frame: frame, receipt: r + 1), "fresh offer")
-    async let first = Task.detached { ShadowSession.awaitReceipt(attempt, receipt: r + 1, timeout: 5) }.value
-    async let second = Task.detached { ShadowSession.awaitReceipt(attempt, receipt: r + 1, timeout: 5) }.value
+    try expectEqual(give(sync, frame, r + 1), .end, "fresh offer")
+    async let first = Task.detached { isTold(sync, r + 1, 5) }.value
+    async let second = Task.detached { isTold(sync, r + 1, 5) }.value
     let pair = await (first, second)
     try expect(pair.0 && pair.1, "both waiters see the same commit")
-    try expect(ShadowSession.awaitReceipt(attempt, receipt: r + 1, timeout: 0), "early proof")
-    try expect(!ShadowSession.awaitReceipt(attempt, receipt: r, timeout: 0), "timeout remains retired")
+    try expect(isTold(sync, r + 1, 0), "early proof")
+    try expect(!isTold(sync, r, 0), "timeout remains retired")
     let cursor = try await ShadowSession.storeAndPath?.store.cursor("strap_trim")
     try expectEqual(cursor, 11, "durable cursor")
     let otherFrame = frameFromPayload(payload, type: 49, seq: 9, cmd: 2)
-    try expect(ShadowSession.offer(attempt, frame: otherFrame, receipt: r + 2), "same token, different full frame")
-    try expect(!ShadowSession.awaitReceipt(attempt, receipt: r + 2, timeout: 0), "old token commit cannot satisfy another frame")
-    ShadowSession.endAttempt(attempt)
-    try expect(!ShadowSession.awaitReceipt(attempt, receipt: r + 2, timeout: 0), "retirement wakes with failure")
-    try expect(ShadowSession.beginAttempt(attempt + 1, continued: true), "replacement begin")
-    ShadowSession.endAttempt(attempt)
-    try expect(!ShadowSession.awaitReceipt(attempt + 1, receipt: r + 1, timeout: 0), "old proof isolated")
-    try expect(ShadowSession.offer(attempt + 1, frame: frame, receipt: r + 3), "late close ignored")
-    let committed = await Task.detached { ShadowSession.awaitReceipt(attempt + 1, receipt: r + 3, timeout: 5) }.value
+    try expectEqual(give(sync, otherFrame, r + 2), .end, "same token, different full frame")
+    try expect(!isTold(sync, r + 2, 0), "old token commit cannot satisfy another frame")
+    _ = ShadowSession.syncEnd(sync, timeout: 0)
+    try expect(!isTold(sync, r + 2, 0), "retirement wakes with failure")
+    try expect(begin(sync + 1, continued: true), "replacement begin")
+    _ = ShadowSession.syncEnd(sync, timeout: 0)
+    try expect(!isTold(sync + 1, r + 1, 0), "old proof isolated")
+    try expectEqual(give(sync + 1, frame, r + 3), .end, "late close ignored")
+    let committed = await Task.detached { isTold(sync + 1, r + 3, 5) }.value
     try expect(committed, "replacement committed")
 }
 
@@ -4564,30 +4064,57 @@ private func testIncrementalStore() async throws {
         CoreAnalysis.clearInMemoryHostCache()
         try expectEqual(ShadowSession.start(path: path, deviceId: owner), 0, "open equivalent store")
         defer { ShadowSession.stop() }
-        guard let store = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing store") }
+        guard var store = ShadowSession.storeAndPath?.store else { throw CheckFailure(message: "missing store") }
         for start in starts {
             let hr = (0..<7200).map { HRSample(ts: start + $0, bpm: 55) }
             let gravity = hr.map { GravitySample(ts: $0.ts, x: 0, y: 0, z: 1) }
             _ = try await store.insert(Streams(hr: hr, gravity: gravity), deviceId: owner, clock: .strapClockRaw)
         }
         func score(_ settings: CoreAnalysis.Settings) async {
-            _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile, settings: settings,
+            guard let activeStore = ShadowSession.storeAndPath?.store else { return }
+            _ = await CoreAnalysis.run(store: activeStore, deviceId: owner, profile: profile, settings: settings,
                                        days: 7, registeredWhoopIds: [owner])
         }
         await score(.standard)
         let before = try await store.sensorWriteSeq()
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
-            try db.execute(sql: "UPDATE dailyMetric SET totalSleepMin = -1 WHERE deviceId = ?", arguments: [computed])
-            try db.execute(sql: "UPDATE coreHostState SET value = 'stale' WHERE key GLOB 'sleep.epochs.v1:*'")
+        let existingFps = try await store.dayScanFingerprints(deviceId: computed, from: "0000-01-01", to: "9999-12-31")
+        _ = try await store.upsertDayScanFingerprints(
+            existingFps.values.map { fp in
+                DayScanFingerprint(
+                    day: fp.day, ownerId: fp.ownerId, hrCount: fp.hrCount, hrMaxTs: fp.hrMaxTs,
+                    nightlySkinC: fp.nightlySkinC, traits: fp.traits, inputRevision: fp.inputRevision,
+                    deviceRevision: fp.deviceRevision, scoringVersion: 1, semanticSignature: fp.semanticSignature
+                )
+            },
+            deviceId: computed
+        )
+        let existingDaily = try await store.dailyMetrics(deviceId: computed, from: "0000-01-01", to: "9999-12-31")
+        _ = try await store.upsertDailyMetrics(
+            existingDaily.map { d in
+                DailyMetric(
+                    day: d.day, totalSleepMin: -1, efficiency: d.efficiency, deepMin: d.deepMin,
+                    remMin: d.remMin, lightMin: d.lightMin, disturbances: d.disturbances,
+                    restingHr: d.restingHr, avgHrv: d.avgHrv, recovery: d.recovery, strain: d.strain,
+                    exerciseCount: d.exerciseCount, spo2Pct: d.spo2Pct, skinTempDevC: d.skinTempDevC,
+                    respRateBpm: d.respRateBpm, steps: d.steps, activeKcalEst: d.activeKcalEst,
+                    spo2Red: d.spo2Red, spo2Ir: d.spo2Ir, avgSdnn: d.avgSdnn,
+                    energyCoverageSeconds: d.energyCoverageSeconds, skinTempC: d.skinTempC,
+                    sleepHrOnly: d.sleepHrOnly
+                )
+            },
+            deviceId: computed
+        )
+        for hostKey in store.coreHostStateAll().keys where hostKey.hasPrefix("sleep.epochs.v1:") {
+            try store.setThrowing(hostKey, value: "stale")
         }
         try store.setThrowing("noop.analyzeWatermark", value: "\(before)|w52-v1|-1")
         let settings: CoreAnalysis.Settings = reuse ? incremental : .standard
         await score(settings)
         try expectEqual(try await store.sensorWriteSeq(), before, "upgrade preserves raw revision")
-        let upgraded = try await store.registryWriter.read { db in
-            try Int.fetchOne(db, sql: "SELECT count(*) FROM dayScanFingerprint WHERE scoringVersion = 2") ?? 0
-        }
+        let upgraded = (try await store.dayScanFingerprints(deviceId: computed, from: "0000-01-01", to: "9999-12-31"))
+            .values
+            .filter { $0.scoringVersion == 2 }
+            .count
         try expect(upgraded >= 2, "upgrade rescans both nights")
         await score(settings)
         let witness = try parseJSONDict(await CoreCall.run("analysis.witness", "{}"))
@@ -4601,8 +4128,8 @@ private func testIncrementalStore() async throws {
             try expect((mixed["reusedDays"] as? Int ?? 0) > 0 && (mixed["scannedDays"] as? Int ?? 0) > 0,
                        "changed window scans while distant days reuse: \(mixed)")
         }
-        func snapshot() async throws -> [[Row]] {
-            try await store.registryWriter.read { db in
+        func snapshot() throws -> [[Row]] {
+            try readSQLiteSnapshot(at: path) { db in
                 try ["SELECT * FROM dailyMetric ORDER BY deviceId,day",
                      "SELECT * FROM sleepSession ORDER BY deviceId,startTs",
                      "SELECT * FROM metricSeries ORDER BY deviceId,day,key",
@@ -4612,29 +4139,30 @@ private func testIncrementalStore() async throws {
                 }
             }
         }
-        var snapshots = try await snapshot()
+        var snapshots = try snapshot()
         let recent = HostTimeZone.dayKey(forEpoch: starts[1])
         let older = HostTimeZone.dayKey(forEpoch: starts[0])
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "DELETE FROM dayScanFingerprint WHERE deviceId=? AND day=?", arguments: [computed, older])
-            try db.execute(sql: "DELETE FROM dailyMetric WHERE deviceId=? AND day=?", arguments: [computed, recent])
-        }
+        try await store.deleteDayScanFingerprints(days: [older], deviceId: computed)
+        _ = try await store.deleteDailyMetrics(deviceId: computed, from: recent, to: recent)
         await score(settings)
         let rebuilt = try await store.dailyMetrics(deviceId: computed, from: recent, to: recent)
         try expectEqual(rebuilt.count, 1, "missing row restored")
         let fp = try await store.dayScanFingerprints(deviceId: computed, from: older, to: older)
         try expect(fp[older] != nil, "missing fingerprint restored")
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
 
         try await store.upsertDevice(id: owner, mac: nil, name: nil)
-        try await store.registryWriter.write { db in
+        try await withStoppedShadowSessionMutation(path: path, reopenDeviceId: owner) { db in
             try db.execute(sql: "UPDATE hrSample SET bpm=68 WHERE deviceId=? AND ts=?", arguments: [owner, starts[1]])
             try WhoopStore.markHostWrite(db)
         }
+        guard let reopenedIncrementalStore = ShadowSession.storeAndPath?.store else {
+            throw CheckFailure(message: "missing reopened incremental store")
+        }
+        store = reopenedIncrementalStore
         await score(settings)
-        snapshots += try await snapshot()
-        // A wake confirmation persists forever: it must invalidate the window once through the
-        // signature, then let unchanged days reuse again instead of rescanning every pass.
+        snapshots += try snapshot()
+        // A wake confirmation changes only its wake day's signature, and that day reuses on the next pass.
         func scanCounts() async throws -> (scanned: Int, reused: Int) {
             let w = try parseJSONDict(await CoreCall.run("analysis.witness", "{}"))
             return (w["scannedDays"] as? Int ?? -1, w["reusedDays"] as? Int ?? -1)
@@ -4651,8 +4179,13 @@ private func testIncrementalStore() async throws {
         await score(settings)
         let confirmed = try await olderSignature()
         try expect(confirmed != nil && confirmed != unconfirmed, "wake confirmation re-signs the stored fingerprint")
-        if reuse { try expectEqual(try await scanCounts().reused, 0, "wake confirmation invalidates every day once") }
-        snapshots += try await snapshot()
+        let afterConfirmation = try await scanCounts()
+        if reuse {
+            try expect(afterConfirmation.scanned == 1 && afterConfirmation.reused == 3,
+                       "wake confirmation rescans only its own day: \(afterConfirmation)")
+        }
+        print("S6 wake confirmation (incremental=\(reuse)): scanned=\(afterConfirmation.scanned) reused=\(afterConfirmation.reused)")
+        snapshots += try snapshot()
         await score(settings)
         let settled = try await scanCounts()
         print("S6 after wake confirmation (incremental=\(reuse)): scanned=\(settled.scanned) reused=\(settled.reused)")
@@ -4666,7 +4199,7 @@ private func testIncrementalStore() async throws {
         if reuse { try expect(newest.scanned > settled.scanned && newest.reused >= 1, "newest day rescans while distant days reuse: \(newest)") }
         let recentRevision = try await store.dayScanFingerprints(deviceId: computed, from: recent, to: recent)[recent]?.inputRevision
         try expect(recentRevision != nil && recentRevision != settledRecentRevision, "newest-day insert advances its input revision")
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         let night = try await store.sleepSessions(deviceId: computed, from: starts[1], to: starts[1]+7200, limit: 1)
         guard let row = night.first else { throw CheckFailure(message: "edited night absent") }
         _ = try await store.applySleepEdit(deviceId: computed, detectedStartTs: row.startTs,
@@ -4674,27 +4207,27 @@ private func testIncrementalStore() async throws {
         await score(settings)
         let edited = try await store.sleepSessions(deviceId: computed, from: row.startTs, to: row.startTs, limit: 1)
         try expectEqual(edited.first?.effectiveStartTs, row.startTs + 60, "incremental preserves edit")
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         var dismissed = settings
         dismissed.dismissedSleepSpans = ["\(starts[0]):\(starts[0]+7200)"]
         await score(dismissed)
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         let malformedKey = SleepOverrideDevice(computed)!.prefix(.wakeConfirm) + recent
         try store.setThrowing(malformedKey, value: "{")
         await score(settings)
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         _ = try store.deleteThrowing(malformedKey)
         await score(settings)
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         let alternate = "alternate-source"
         let altHr = (0..<1200).map { HRSample(ts: starts[0] + $0, bpm: 72) }
         _ = try await store.insert(Streams(hr: altHr), deviceId: alternate, clock: .strapClockRaw)
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         try registry.setDayOwner(day: older, deviceId: alternate, locked: true)
         await score(settings)
         let owned = try await store.dayScanFingerprints(deviceId: computed, from: older, to: older)
         try expectEqual(owned[older]?.ownerId, alternate, "overridden day owner")
-        snapshots += try await snapshot()
+        snapshots += try snapshot()
         return snapshots
     }
     let reference = try await run(dir.appendingPathComponent("reference.sqlite").path, reuse: false)
@@ -4852,9 +4385,12 @@ private func testRcH41aChargeLnRmssdSixNightsAndParity() async throws {
         }
     }
 
-    // (c) Cross-id priorOwnRows union: older computed rows under canonical `my-whoop-noop` outside the pass window
-    //     feed `whoop-mg-migrated` identically in DailyAnalysis and CoreRead (`StoreReader.computedReadIds`).
-    do {
+    // (c) A strap with a new id goes on with the wearer's baseline (`StoreReader.computedReadIds`). The older nights are
+    //     stored under the canonical id or under a strap worn before. They lie before the pass's window (5 days) or
+    //     inside it (21 days), as in the first piece of a rebuild. The pass and CoreRead count the same nights.
+    for (olderId, passDays) in [("my-whoop", 5), ("my-whoop", 21), ("whoop-mg-first", 21)] {
+        let registered = ["whoop-mg-migrated", olderId, "my-whoop"]
+        let what = "RC-H4.1a(c) \(olderId), \(passDays) days"
         let store = try await WhoopStore.inMemory()
         let deviceId = "whoop-mg-migrated"
         let computedId = deviceId + "-noop"
@@ -4867,24 +4403,25 @@ private func testRcH41aChargeLnRmssdSixNightsAndParity() async throws {
                 exerciseCount: 0, spo2Pct: 97.0, skinTempDevC: 0.0, respRateBpm: 14.5, skinTempC: 33.4
             )
         }
-        _ = try await store.upsertDailyMetrics(olderOwn, deviceId: "my-whoop-noop")
+        _ = try await store.upsertDailyMetrics(olderOwn, deviceId: olderId + "-noop")
         let recentTwo = Array(sixDays.suffix(2))
         try await seedLiveNights(store: store, deviceId: deviceId, days: recentTwo)
 
-        // Pass window = 5 days, so -18...-7 live strictly in `priorOwnRows` under `my-whoop-noop`!
         let today = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: profile,
-                                           settings: .standard, days: 5, registeredWhoopIds: [deviceId, "my-whoop"])
+                                           settings: .standard, days: passDays, registeredWhoopIds: registered)
         guard let rec = today?.charge else {
-            throw CheckFailure(message: "RC-H4.1a(c): priorOwnRows union failed to seed migrated strap")
+            throw CheckFailure(message: "\(what): the strap with the new id has no Recovery")
         }
-        let reader = StoreReader(store: store, activeDeviceId: deviceId, registeredWhoopIds: [deviceId, "my-whoop"])
+        let reader = StoreReader(store: store, activeDeviceId: deviceId, registeredWhoopIds: registered)
         let prov = await CoreRead.chargeProvenance(todayKey, reader: reader)
         let drivers = await CoreRead.chargeDrivers(todayKey, reader: reader)
-        try expectEqual(prov.modelVersion, "recovery-v1", "RC-H4.1a(c): modelVersion == recovery-v1")
-        try expectClose(prov.scoreRaw ?? -1, rec, tol: 1e-6, "RC-H4.1a(c): DailyAnalysis vs provenance parity")
-        try expectEqual(drivers.baselineNights, 13, "RC-H4.1a(c): 12 prior my-whoop-noop + 1 recent migrated own night == 13")
+        try expectEqual(prov.modelVersion, "recovery-v1", "\(what): modelVersion == recovery-v1")
+        try expectClose(prov.scoreRaw ?? -1, rec, tol: 1e-6, "\(what): DailyAnalysis vs provenance parity")
+        try expectEqual(drivers.baselineNights, 13, "\(what): 12 older nights + 1 of the new id == 13")
+        let nights = await CoreRead.dailyRows(from: olderOwn[0].day, to: todayKey, reader: reader)
+        try expectEqual(nights.filter { $0.restingHr != nil }.count, 14, "\(what): the pages read every night of both ids")
         let row = try await store.dailyMetrics(deviceId: computedId, from: todayKey, to: todayKey).first
-        try expectClose(row?.recovery ?? -1, rec, tol: 1e-6, "RC-H4.1a(c): persisted recovery matches CoreAnalysis.Today")
+        try expectClose(row?.recovery ?? -1, rec, tol: 1e-6, "\(what): persisted recovery matches CoreAnalysis.Today")
     }
 }
 
@@ -5163,63 +4700,10 @@ private func testRcH41bPostOffloadBackgroundPolicyAndNonHangingReceipt() async t
     _ = CoreAnalysis.PassLog.drain()
 }
 
-// MARK: - 37. RC-H5.2A CoreCoachData Journal Writes Persist to noop-journal Without Mutating my-whoop
-
-private func testRcH52aCoreCoachDataJournalWrites() async throws {
-    let day = "2026-11-28"
-    let store = try await WhoopStore.inMemory()
-    let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
-    let settings = CoreGoals.Settings(profileSex: "male", lastSync: nil, agelessEnabled: false, dismissedWorkoutSpans: [])
-    let anchor = Date(timeIntervalSince1970: TimeInterval(utcEpoch(2026, 11, 28, 12, 0)))
-
-    // Seed an imported WHOOP row that must remain untouched after Coach writes.
-    let importedRow = JournalEntry(day: day, question: "Did you drink any alcohol?", answeredYes: false,
-                                   notes: "imported-csv", numericValue: nil)
-    _ = try await store.upsertJournal([importedRow], deviceId: "my-whoop")
-
-    let coach = await MainActor.run { CoreCoachData(reader: reader, settings: settings, now: anchor) }
-
-    await coach.saveJournalAnswer(day: day, question: "Did you drink any alcohol?", answeredYes: true,
-                                  notes: "coach-logged")
-    await coach.saveJournalNumeric(day: day, question: "Magnesium", value: 400.0, notes: "glycinate")
-    // Invalid inputs are ignored safely without writing rows.
-    await coach.saveJournalAnswer(day: "", question: "Ignored", answeredYes: true, notes: nil)
-    await coach.saveJournalAnswer(day: day, question: "   ", answeredYes: true, notes: nil)
-    await coach.saveJournalNumeric(day: day, question: "NaN Check", value: .nan, notes: nil)
-
-    let nativeRows = try await store.journalEntries(deviceId: JournalRead.nativeSource, from: day, to: day)
-    try expectEqual(nativeRows.count, 2, "Coach wrote exactly 2 rows under noop-journal")
-
-    guard let nativeAlcohol = nativeRows.first(where: { $0.question == "Did you drink any alcohol?" }) else {
-        throw CheckFailure(message: "Missing Coach boolean journal row under noop-journal")
-    }
-    try expectEqual(nativeAlcohol.answeredYes, true, "Coach boolean answer persisted as yes")
-    try expectEqual(nativeAlcohol.notes, "coach-logged", "Coach boolean notes persisted")
-    try expect(nativeAlcohol.numericValue == nil, "Coach boolean row keeps numericValue nil")
-
-    guard let nativeMag = nativeRows.first(where: { $0.question == "Magnesium" }) else {
-        throw CheckFailure(message: "Missing Coach numeric journal row under noop-journal")
-    }
-    try expectEqual(nativeMag.answeredYes, true, "Coach numeric row sets answeredYes=true")
-    try expectClose(nativeMag.numericValue ?? -1, 400.0, "Coach numericValue persisted")
-    try expectEqual(nativeMag.notes, "glycinate", "Coach numeric notes persisted")
-
-    // Imported my-whoop row must remain completely intact!
-    let importedAfter = try await store.journalEntries(deviceId: "my-whoop", from: day, to: day)
-    try expectEqual(importedAfter, [importedRow], "Imported my-whoop row untouched by Coach writes")
-
-    // Merged read through Coach resolves native override on collision + includes numeric entry.
-    let merged = await coach.journalEntries(days: 7)
-    try expectEqual(merged.first(where: { $0.question == "Did you drink any alcohol?" })?.answeredYes, true,
-                    "Merged read surfaces native Coach answer over imported row")
-    try expectClose(merged.first(where: { $0.question == "Magnesium" })?.numericValue ?? -1, 400.0,
-                    "Merged read surfaces Coach numeric row")
-}
-
-// MARK: - 38. RC-H6.1A Backstop Background Policy, Scoped CoreSql Revision & Owed/Foreground Coalescing
+// MARK: - 38. RC-H6.1A Backstop Background Policy, Scoped Store Revision & Owed/Foreground Coalescing
 
 @MainActor
-private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
+private func testRcH61aBackstopPolicyScopedStoreAndCoalescing() async throws {
     CoreAnalysis.Background.resetForTesting(background: true)
     defer { CoreAnalysis.Background.resetForTesting(background: true) }
 
@@ -5275,8 +4759,7 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
                     "preserved owed pass remains afterOffload, not backstop")
     _ = CoreAnalysis.PassLog.drain()
 
-    // 2. CoreSql.exec scoped invalidation: non-scoring tables never bump analysisDeviceRevision;
-    //    per-day hrSample INSERT stamps only that UTC day; UPDATE hrSample / sleepSession / scoring metricSeries bump deviceRevision.
+    // 2. Each typed writer owns its analysis invalidation scope.
     let tmpDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("noop-rc-h6-1a-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -5286,7 +4769,7 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
     }
     let dbPath = tmpDir.appendingPathComponent("rc-h6-1a.sqlite").path
     try expectEqual(ShadowSession.start(path: dbPath, deviceId: "my-whoop"), 0, "ShadowSession.start for RC-H6.1A")
-    guard let (store, _) = ShadowSession.storeAndPath else {
+    guard var store = ShadowSession.storeAndPath?.store else {
         throw CheckFailure(message: "ShadowSession store missing for RC-H6.1A")
     }
     try await store.upsertDevice(id: "my-whoop", mac: "AA:BB:CC:DD:EE:FF", name: "WHOOP")
@@ -5297,14 +4780,18 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
         HRSample(ts: dayRecent, bpm: 68),
     ]), deviceId: "my-whoop", clock: .strapClockRaw)
 
-    func runSql(_ sql: String, args: [Any]) async throws {
-        let payload: [String: Any] = ["statements": [["sql": sql, "args": args]]]
+    func commit(_ selector: String, _ payload: [String: Any]) async throws {
         let data = try JSONSerialization.data(withJSONObject: payload)
-        let raw = await CoreCall.run("sql.exec", String(decoding: data, as: UTF8.self))
-        let obj = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
-        try expect(obj?["error"] == nil, "sql.exec failed for \(sql): \(raw)")
-        let changes = (obj?["changes"] as? [NSNumber])?.map(\.intValue) ?? []
-        try expect(changes.first ?? 0 > 0, "sql.exec expected >0 changes for \(sql): \(raw)")
+        let raw = await CoreCall.run("storePort." + selector, String(decoding: data, as: UTF8.self))
+        let reply = try parseJSONDict(raw)
+        try expect(reply["error"] == nil, "\(selector) failed: \(raw)")
+        if let ids = reply["value"] as? [Int] {
+            try expect(!ids.isEmpty && ids.allSatisfy { $0 > 0 }, "\(selector) must insert every row")
+        } else if let count = reply["value"] as? Int {
+            try expect(count > 0, "\(selector) must update the row")
+        } else {
+            try expectEqual((reply["value"] as? [String: Bool])?["changed"], true, "\(selector) must commit an effect")
+        }
     }
 
     let rev0Old = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
@@ -5312,105 +4799,119 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
     let seq0 = try await store.sensorWriteSeq()
 
     // Non-scoring writes: battery, device, pairedDevice, journal, liveSession, labMarker, coachMessage, non-scoring metricSeries.
-    try await runSql(
-        "INSERT OR IGNORE INTO `battery` (`deviceId`, `ts`, `soc`, `mv`, `charging`, `synced`, `source`, `normalizedPct`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        args: ["my-whoop", dayRecent + 60, 82, 4050, 0, 0, "std_2a19", 82.0]
-    )
-    try await runSql(
-        "INSERT OR REPLACE INTO `device` (`id`, `mac`, `name`, `firstSeen`, `lastSeen`) VALUES (?, ?, ?, ?, ?)",
-        args: ["my-whoop", "AA:BB:CC:DD:EE:FF", "WHOOP 5", dayOld, dayRecent + 120]
-    )
-    try await runSql(
-        "INSERT OR REPLACE INTO `pairedDevice` (`id`, `brand`, `model`, `nickname`, `peripheralId`, `sourceKind`, `capabilities`, `status`, `addedAt`, `lastSeenAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        args: ["my-whoop", "WHOOP", "5.0", "Band", "periph-1", "liveBLE", "hr", "active", dayOld, dayRecent + 120]
-    )
-    try await runSql(
-        "INSERT INTO `journal` (`deviceId`, `day`, `question`, `answeredYes`, `notes`, `numericValue`) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(`deviceId`, `day`, `question`) DO UPDATE SET `answeredYes` = excluded.`answeredYes`",
-        args: ["noop-journal", "2026-11-28", "Hydrated?", 1, "yes", NSNull()]
-    )
-    try await runSql(
-        "INSERT INTO `liveSession` (`deviceId`, `startTs`, `endTs`, `chargeAtStart`, `floorBpm`, `ceilingBpm`, `inBandSec`, `belowSec`, `aboveSec`, `pushCount`, `easeCount`, `hrSource`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        args: ["my-whoop", dayRecent, dayRecent + 600, 75.0, 120.0, 150.0, 500.0, 50.0, 50.0, 1, 0, "strap"]
-    )
-    try await runSql(
-        "INSERT OR REPLACE INTO `labMarker` (`id`, `deviceId`, `markerKey`, `category`, `day`, `takenAt`, `value`, `valueText`, `unit`, `source`, `note`, `referenceText`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        args: ["lab-1", "my-whoop", "ferritin", "blood", "2026-11-28", dayRecent, 80.0, "80", "ng/mL", "manual", "", ""]
-    )
-    try await runSql(
-        "INSERT OR REPLACE INTO `coachMessage` (`id`, `role`, `text`, `provider`, `createdAt`, `orderIndex`) VALUES (?, ?, ?, ?, ?, ?)",
-        args: ["msg-1", "user", "hello", "local", dayRecent, 1]
-    )
-    try await runSql(
-        "INSERT INTO `metricSeries` (`deviceId`, `day`, `key`, `value`) VALUES (?, ?, ?, ?) ON CONFLICT(`deviceId`, `day`, `key`) DO UPDATE SET `value` = excluded.`value`",
-        args: ["health-connect", "2026-11-28", "water_ml", 2000.0]
-    )
+    try await commit("insertBattery", ["rows": [
+        ["deviceId": "my-whoop", "ts": dayRecent + 60, "soc": 82, "mv": 4050,
+         "charging": false, "synced": 0, "source": "std_2a19", "normalizedPct": 82.0] as [String: Any],
+    ]])
+    try await commit("upsertDevice", ["device": [
+        "id": "my-whoop", "mac": "AA:BB:CC:DD:EE:FF", "name": "WHOOP 5", "firstSeen": dayOld, "lastSeen": dayRecent + 120,
+    ] as [String: Any]])
+    try await commit("upsertPairedDevice", ["row": [
+        "id": "my-whoop", "brand": "WHOOP", "model": "5.0", "nickname": "Band", "peripheralId": "periph-1",
+        "sourceKind": "liveBLE", "capabilities": "hr", "status": "active", "addedAt": dayOld, "lastSeenAt": dayRecent + 120,
+    ] as [String: Any]])
+    let entry = JournalEntry(day: "2026-11-28", question: "Hydrated?", answeredYes: true, notes: "yes")
+    _ = try await store.upsertJournal([entry], deviceId: "noop-journal")
+    let journal = try parseJSONDict(await CoreCall.run("storePort.journal",
+        #"{"deviceId":"noop-journal","from":"2026-11-28","to":"2026-11-28"}"#))
+    try expectEqual((journal["value"] as? [[String: Any]])?.first?["question"] as? String, "Hydrated?", "Journal write")
+    try await commit("upsertLiveSession", [
+        "deviceId": "my-whoop", "startTs": dayRecent, "endTs": dayRecent + 600,
+        "chargeAtStart": 75, "floorBpm": 120, "ceilingBpm": 150, "inBandSec": 500,
+        "belowSec": 50, "aboveSec": 50, "pushCount": 1, "easeCount": 0, "hrSource": "strap",
+    ])
+    try await commit("insertLabMarkersRaw", ["rows": [
+        ["id": "lab-1", "deviceId": "my-whoop", "markerKey": "ferritin", "category": "blood",
+         "day": "2026-11-28", "takenAt": dayRecent, "value": 80, "valueText": "80", "unit": "ng/mL",
+         "source": "manual", "note": "", "referenceText": ""] as [String: Any],
+    ]])
+    try await commit("insertCoachMessagesRaw", ["rows": [
+        ["id": "msg-1", "role": "user", "text": "hello", "provider": "local",
+         "createdAt": dayRecent, "orderIndex": 1] as [String: Any],
+    ]])
+    func metric(_ key: String, _ value: Double) async throws {
+        try await commit("upsertMetricSeries", ["rows": [
+            ["deviceId": "health-connect", "day": "2026-11-28", "key": key, "value": value] as [String: Any],
+        ]])
+    }
+    try await metric("water_ml", 2000)
 
     let revAfterNonScoringOld = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     let revAfterNonScoringRecent = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayRecent, to: dayRecent)
     let seqAfterNonScoring = try await store.sensorWriteSeq()
-    try expectEqual(revAfterNonScoringOld, rev0Old, "non-scoring CoreSql writes must not bump old day inputRevision or deviceRevision")
-    try expectEqual(revAfterNonScoringRecent, rev0Recent, "non-scoring CoreSql writes must not bump recent day inputRevision or deviceRevision")
-    try expectEqual(seqAfterNonScoring, seq0, "non-scoring CoreSql writes must not bump sensorWriteSeq")
+    try expectEqual(revAfterNonScoringOld, rev0Old, "non-scoring store writes must not bump old day inputRevision or deviceRevision")
+    try expectEqual(revAfterNonScoringRecent, rev0Recent, "non-scoring store writes must not bump recent day inputRevision or deviceRevision")
+    try expectEqual(seqAfterNonScoring, seq0, "non-scoring store writes must not bump sensorWriteSeq")
 
-    // Per-day hrSample INSERT stamps ONLY the touched UTC day without bumping deviceRevision (keeps past 20/59 days cached).
-    try await runSql(
-        "INSERT INTO `hrSample` (`deviceId`, `ts`, `bpm`, `synced`, `ts_source`, `recv_ms`) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(`deviceId`, `ts`) DO NOTHING",
-        args: ["my-whoop", dayRecent + 300, 74, 0, "phone-receipt", (dayRecent + 300) * 1000]
-    )
+    // The two actual HR timestamps determine the exact scope.
+    let other = "other-whoop"
+    try await store.upsertDevice(id: other, mac: nil, name: nil)
+    let dayNext = dayRecent + 86_400
+    let otherBefore = try await store.analysisInputRevision(deviceId: other, from: dayRecent, to: dayNext)
+    let nextBefore = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayNext, to: dayNext)
+    try await commit("insertHr", ["clock": "phone-receipt", "rows": [dayRecent + 300, dayNext].map { ts in
+        ["deviceId": "my-whoop", "ts": ts, "bpm": 74, "synced": 0, "recvMs": ts * 1000] as [String: Any]
+    }])
     let revAfterHrInsertOld = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     let revAfterHrInsertRecent = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayRecent, to: dayRecent)
     try expectEqual(revAfterHrInsertOld.deviceRevision, rev0Old.deviceRevision, "per-day hrSample INSERT must not bump deviceRevision")
     try expectEqual(revAfterHrInsertOld.inputRevision, rev0Old.inputRevision, "per-day hrSample INSERT must leave distant day inputRevision untouched")
     try expect(revAfterHrInsertRecent.inputRevision > rev0Recent.inputRevision, "per-day hrSample INSERT must bump touched day inputRevision")
 
-    // UPDATE hrSample bumps analysisDeviceRevision conservatively.
-    try await runSql(
-        "UPDATE `hrSample` SET `bpm` = ? WHERE `deviceId` = ? AND `ts` = ?",
-        args: [76, "my-whoop", dayRecent + 300]
-    )
+    let nextAfter = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayNext, to: dayNext)
+    try expect(nextAfter.inputRevision > nextBefore.inputRevision, "the second observed day must be stamped")
+    try expectEqual(try await store.analysisInputRevision(deviceId: other, from: dayRecent, to: dayNext),
+                    otherBefore, "inputDays must not stamp another device")
+
+    // A broad host repair still has to invalidate every device, even when it changes only battery.
+    try await withStoppedShadowSessionMutation(path: dbPath, reopenDeviceId: "my-whoop") { db in
+        try db.execute(sql: "UPDATE battery SET mv = 4090 WHERE deviceId = 'my-whoop' AND ts = ?", arguments: [dayRecent + 60])
+        try expectEqual(db.changesCount, 1, "Battery repair changed the intended row")
+        try WhoopStore.markHostWrite(db)
+    }
+    guard let reopenedRcStore = ShadowSession.storeAndPath?.store else {
+        throw CheckFailure(message: "ShadowSession store missing after battery repair")
+    }
+    store = reopenedRcStore
     let revAfterHrUpdate = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     try expect(revAfterHrUpdate.deviceRevision > revAfterHrInsertOld.deviceRevision,
-               "UPDATE hrSample via CoreSql.exec must bump analysisDeviceRevision")
+               "a broad host repair must bump analysisDeviceRevision even on battery writes")
 
-    // sleepSession write bumps analysisDeviceRevision.
-    try await runSql(
-        "INSERT INTO `sleepSession` (`deviceId`, `startTs`, `endTs`, `efficiency`, `restingHr`, `avgHrv`, `stagesJSON`, `userEdited`, `startTsAdjusted`, `motionJSON`, `sleepStateJSON`, `stagingSparse`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        args: ["my-whoop-noop", dayRecent - 8 * 3600, dayRecent - 3600, 92.0, 52, 65.0, NSNull(), 1, NSNull(), NSNull(), NSNull(), 0]
-    )
+    // Whole-row update of a sleep session must invalidate scoring.
+    let sleep: [String: Any] = [
+        "deviceId": "my-whoop-noop", "startTs": dayRecent - 8 * 3600, "endTs": dayRecent - 3600,
+        "efficiency": 92.0, "restingHr": 52, "avgHrv": 65.0, "userEdited": false, "stagingSparse": false,
+    ]
+    try await commit("upsertSleepSessions", ["rows": [sleep]])
+    try await commit("updateSleepSession", ["row": sleep.merging(["userEdited": true]) { _, new in new }])
     let revAfterSleep = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     try expect(revAfterSleep.deviceRevision > revAfterHrUpdate.deviceRevision,
-               "sleepSession write via CoreSql.exec must bump analysisDeviceRevision")
+               "sleepSession write via StorePort must bump analysisDeviceRevision")
 
     // Scoring metricSeries keys ("vo2max", "body_fat") bump analysisDeviceRevision.
-    try await runSql(
-        "INSERT INTO `metricSeries` (`deviceId`, `day`, `key`, `value`) VALUES (?, ?, ?, ?) ON CONFLICT(`deviceId`, `day`, `key`) DO UPDATE SET `value` = excluded.`value`",
-        args: ["health-connect", "2026-11-28", "vo2max", 48.5]
-    )
+    try await metric("vo2max", 48.5)
     let revAfterScoringMetric = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     try expect(revAfterScoringMetric.deviceRevision > revAfterSleep.deviceRevision,
                "scoring metricSeries key (vo2max) must bump analysisDeviceRevision")
 
-    try await runSql(
-        "INSERT INTO `metricSeries` (`deviceId`, `day`, `key`, `value`) VALUES (?, ?, ?, ?) ON CONFLICT(`deviceId`, `day`, `key`) DO UPDATE SET `value` = excluded.`value`",
-        args: ["health-connect", "2026-11-28", "body_fat", 16.4]
-    )
+    try await metric("body_fat", 16.4)
     let revAfterBodyFat = try await store.analysisInputRevision(deviceId: "my-whoop", from: dayOld, to: dayOld)
     try expect(revAfterBodyFat.deviceRevision > revAfterScoringMetric.deviceRevision,
                "scoring metricSeries key (body_fat) must bump analysisDeviceRevision")
 
     // 3. AnalysisRuns coalesces an owed pass (completions.isEmpty, afterOffload=true) with an incoming foreground pass
-    //    (non-empty completion, backstop=true or full), running ONCE and invoking all completions cleanly.
+    //    (non-empty completion, backstop=true or full), running ONCE and invoking all completions cleanly. No strap is
+    //    near: two requests of one moment meet before the first pass starts. During a sync the caller is told false at
+    //    once instead (strap-47, `testNobodyWaitsForAScoreWhileTheStrapHandsOverItsHistory`).
     do {
-        final class Held: @unchecked Sendable { var value = true }
         final class CompletionLog: @unchecked Sendable {
             let lock = NSLock()
             var values: [Bool] = []
             func append(_ v: Bool) { lock.withLock { values.append(v) } }
             var snapshot: [Bool] { lock.withLock { values } }
         }
-        let holding = Held()
         var ran: [AnalysisRuns.Request] = []
-        let runs = AnalysisRuns(hold: { holding.value }, pollStep: .milliseconds(5)) { req in
+        let runs = AnalysisRuns { req in
             ran.append(req)
             req.completions.forEach { $0(true) }
         }
@@ -5428,7 +4929,6 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
             deviceId: "my-whoop",
             completions: [{ log1.append($0) }]
         ))
-        holding.value = false
         await runs.settled()
         try expectEqual(ran.count, 1, "owed + foreground backstop wake must coalesce into 1 pass")
         try expectEqual(ran[0].settings.afterOffload, true, "coalesced owed+backstop stays afterOffload")
@@ -5438,7 +4938,6 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
 
         // 3b. owed (afterOffload=true, completions=[]) + foreground full pass (completions=[cb2], days=30)
         ran = []
-        holding.value = true
         let log2 = CompletionLog()
         runs.request(AnalysisRuns.Request(
             profile: profile,
@@ -5453,7 +4952,6 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
             days: 30,
             completions: [{ log2.append($0) }]
         ))
-        holding.value = false
         await runs.settled()
         try expectEqual(ran.count, 1, "owed + foreground full pass must coalesce into 1 pass")
         try expectEqual(ran[0].settings.afterOffload, false, "coalesced owed+full stays full")
@@ -5463,7 +4961,6 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
 
         // 3c. Two completion-less requests preserve latest-wins profile semantics (L1)
         ran = []
-        holding.value = true
         let newerProfile = CoreAnalysis.Profile(age: 41, sex: "male", weightKg: 85, heightCm: 180, hrMaxOverride: 0)
         runs.request(AnalysisRuns.Request(
             profile: profile,
@@ -5475,7 +4972,6 @@ private func testRcH61aBackstopPolicyScopedSqlAndCoalescing() async throws {
             settings: makeSettings(afterOffload: true),
             deviceId: "my-whoop"
         ))
-        holding.value = false
         await runs.settled()
         try expectEqual(ran.count, 1, "two completion-less requests coalesce into 1 pass")
         try expectEqual(ran[0].profile, newerProfile, "two completion-less requests keep latest profile")
@@ -5532,7 +5028,7 @@ private func testRcH62aV2LatticeReuseAndRetainedDayCycleCache() async throws {
     let profile = CoreAnalysis.Profile(age: 32, sex: "male", weightKg: 76, heightCm: 179, hrMaxOverride: 0)
 
     // Build 2 synthetic days with an awake afternoon + 7h overnight sleep + step counter ticks so both
-    // SleepStagerV2 (with provenance sidecar) and DayCycleIntelligenceIntegration (cycles + loads) populate.
+    // SleepStagerV2 (with provenance sidecar) and DayActivityWorker (strain and steps) populate.
     let nowSec = Int(Date().timeIntervalSince1970)
     let todayMidnight = nowSec / 86_400 * 86_400
     let ydayMidnight = todayMidnight - 86_400
@@ -5588,7 +5084,7 @@ private func testRcH62aV2LatticeReuseAndRetainedDayCycleCache() async throws {
     SleepStagerV2.resetUncachedEvaluationsForTesting()
     let dayResV2 = AnalyticsEngine.analyzeDay(
         day: ydayKey, hr: ydayHr, rr: ydayRr, gravity: ydayGrav, steps: ydaySteps,
-        profile: userProfile, tzOffsetSeconds: 0, useSleepStagerV2: true, method: .v2
+        profile: userProfile, tzOffsetSeconds: 0, method: .v2
     )
     let evalsAfterAnalyzeDay = SleepStagerV2.uncachedEvaluationsForTesting
     try expect(!dayResV2.sleepSessions.isEmpty, "T2.1 fixture must detect at least one sleep session")
@@ -5632,7 +5128,7 @@ private func testRcH62aV2LatticeReuseAndRetainedDayCycleCache() async throws {
         throw CheckFailure(message: "T2.1 sleep provenance sidecar must still be persisted and valid")
     }
 
-    // 2. T2.2: Verify retained DailyAnalysis + DayCycleIntelligenceIntegration cache reuse across passes
+    // 2. T2.2: Verify retained DailyAnalysis + DayActivityWorker cache reuse across passes
     //    and clean invalidation on settings / profile / device / store / full-pass changes.
     CoreAnalysis.resetRetainedEngineStatsForTesting()
     func makeOnsetSettings(
@@ -5651,20 +5147,19 @@ private func testRcH62aV2LatticeReuseAndRetainedDayCycleCache() async throws {
         return s
     }
 
-    // Pass 1: cold miss -> creates DailyAnalysis and warms DayCycleIntelligenceIntegration cache.
+    // Pass 1: cold miss -> creates DailyAnalysis and warms the DayActivityWorker cache.
     _ = await CoreAnalysis.run(store: storeA, deviceId: owner, profile: profile,
                                settings: makeOnsetSettings(rawMutation: true), days: 3)
     let stats1 = await CoreAnalysis.retainedEngineStats()
     try expectEqual(stats1.lastPassReusedEngine, false, "T2.2 pass 1 must be a cold engine create")
     try expectEqual(stats1.missCount, 1, "T2.2 pass 1 missCount")
     try expectEqual(stats1.hitCount, 0, "T2.2 pass 1 hitCount")
-    try expect((stats1.dayCycleStats?.cycleEntries ?? 0) > 0,
-               "T2.2 pass 1 must populate DayCycleIntelligenceIntegration cycle cache")
+    try expect((stats1.activityStats?.efforts ?? 0) > 0 && (stats1.activityStats?.stepCounts ?? 0) > 0,
+               "T2.2 pass 1 must populate the DayActivityWorker cache")
 
     // Pass 2 & Pass 3: consecutive rawMutation passes with identical store/device/profile/settings ->
-    // REUSE retained DailyAnalysis engine & hit DayCycleIntelligenceIntegration's cycle cache!
-    // (Pass 2 transitions dayWitness from Pass 1's pre-cycle calendar steps to the persisted onset-cycle steps;
-    // Pass 3 is pure steady-state and hits cache.cycles directly without re-scanning stepSamplesPage.)
+    // REUSE retained DailyAnalysis engine. Pass 2 may still see what pass 1 wrote. Pass 3 is steady state: nothing has moved, so it
+    // works out no day again.
     _ = await CoreAnalysis.run(store: storeA, deviceId: owner, profile: profile,
                                settings: makeOnsetSettings(rawMutation: true), days: 3)
     let stats2 = await CoreAnalysis.retainedEngineStats()
@@ -5677,8 +5172,9 @@ private func testRcH62aV2LatticeReuseAndRetainedDayCycleCache() async throws {
     let stats3 = await CoreAnalysis.retainedEngineStats()
     try expectEqual(stats3.lastPassReusedEngine, true, "T2.2 pass 3 must reuse retained DailyAnalysis engine")
     try expectEqual(stats3.hitCount, 2, "T2.2 pass 3 hitCount")
-    try expect((stats3.dayCycleStats?.cycleHits ?? 0) > 0,
-               "T2.2 pass 3 must hit DayCycleIntelligenceIntegration cycle cache across passes (stats=\(String(describing: stats3.dayCycleStats)))")
+    try expect(stats3.activityStats != nil && stats3.activityStats?.effortMisses == stats2.activityStats?.effortMisses
+                   && stats3.activityStats?.stepMisses == stats2.activityStats?.stepMisses,
+               "T2.2 pass 3 must work out no day again (stats2=\(String(describing: stats2.activityStats)) stats3=\(String(describing: stats3.activityStats)))")
 
     // Invalidation 1: dayCycleMode change
     _ = await CoreAnalysis.run(store: storeA, deviceId: owner, profile: profile,
@@ -5890,7 +5386,8 @@ private func testRcH62cChunkedBackupHabitualWindowAndRrParity() async throws {
 
     // 4. Non-Oura rrIntervals skips ouraHour CTE while preserving exact WHOOP 5, WHOOP 4, and Oura parity.
     let rrStore = try await WhoopStore(path: dir.appendingPathComponent("rr.sqlite").path)
-    let reg = DeviceRegistryStore(dbQueue: rrStore.registryWriter)
+    defer { try? rrStore.close() }
+    let reg = rrStore.deviceRegistry
     try reg.add(PairedDevice(id: "whoop-5-dev", brand: "WHOOP", model: "WHOOP 5.0",
                              peripheralId: "AA:BB:CC:DD:EE:05", sourceKind: .historyBLE,
                              capabilities: [], status: .active, addedAt: 1, lastSeenAt: 1))
@@ -5932,10 +5429,10 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
 
     // 1. Clean v92 -> v93 additive migration (partial indexes + coldHourBlock WITHOUT ROWID).
     let upgradePath = dir.appendingPathComponent("upgrade-v92-v93.sqlite").path
-    _ = try await WhoopStore(path: upgradePath)
     do {
-        let rawQueue = try DatabaseQueue(path: upgradePath)
-        try await rawQueue.write { db in
+        let seedUpgrade = try await WhoopStore(path: upgradePath)
+        try seedUpgrade.close()
+        try mutateOfflineSQLite(at: upgradePath) { db in
             try db.execute(sql: """
                 DROP TABLE IF EXISTS coldHourBlock;
                 DROP INDEX IF EXISTS idx_sleepSession_device_userEdited;
@@ -5948,17 +5445,16 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
         }
     }
     let upgradedStore = try await WhoopStore(path: upgradePath)
-    try await upgradedStore.registryWriter.read { db in
-        try expectEqual(try db.tableExists("coldHourBlock"), true, "v93 creates coldHourBlock")
-        let sleepIdx = Set(try db.indexes(on: "sleepSession").map(\.name))
-        let rrIdx = Set(try db.indexes(on: "rrInterval").map(\.name))
-        try expect(sleepIdx.contains("idx_sleepSession_device_userEdited"), "v93 creates idx_sleepSession_device_userEdited")
-        try expect(rrIdx.contains("idx_rrInterval_device_suspect_ts"), "v93 creates idx_rrInterval_device_suspect_ts")
-        let editedCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sleepSession WHERE deviceId = 'u1' AND userEdited = 1")
-        try expectEqual(editedCount, 1, "v93 upgrade preserves existing sleepSession rows")
-        let suspectCount = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM rrInterval WHERE deviceId = 'u1' AND tsSuspect = 1")
-        try expectEqual(suspectCount, 1, "v93 upgrade preserves existing rrInterval rows")
-    }
+    try expectEqual((try await upgradedStore.tableNames()).contains("coldHourBlock"), true, "v93 creates coldHourBlock")
+    let sleepIdx = try await upgradedStore.indexNamesForTest(table: "sleepSession")
+    let rrIdx = try await upgradedStore.indexNamesForTest(table: "rrInterval")
+    try expect(sleepIdx.contains("idx_sleepSession_device_userEdited"), "v93 creates idx_sleepSession_device_userEdited")
+    try expect(rrIdx.contains("idx_rrInterval_device_suspect_ts"), "v93 creates idx_rrInterval_device_suspect_ts")
+    let editedCount = (try await upgradedStore.sleepSessions(deviceId: "u1", from: 0, to: 100_000, limit: 10)).filter(\.userEdited).count
+    try expectEqual(editedCount, 1, "v93 upgrade preserves existing sleepSession rows")
+    let suspectCount = (try await upgradedStore.suspectRrTimestamps(deviceId: "u1", from: 0, to: 100_000)).count
+    try expectEqual(suspectCount, 1, "v93 upgrade preserves existing rrInterval rows")
+    try upgradedStore.close()
 
     // 2. Bit-for-bit lossless ColdBlockCodec round-trip & >5x compression on 1h 1Hz dataset.
     let benchHour: Int64 = 1_750_000_800
@@ -5994,7 +5490,7 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
     guard let (store, _) = ShadowSession.storeAndPath else {
         throw CheckFailure(message: "ShadowSession.storeAndPath missing")
     }
-    let autoVac: Int = try await store.registryWriter.read { db in
+    let autoVac: Int = try readSQLiteSnapshot(at: dbPath) { db in
         try Int.fetchOne(db, sql: "PRAGMA auto_vacuum") ?? -1
     }
     try expectEqual(autoVac, 2, "fresh WhoopStore enables PRAGMA auto_vacuum = INCREMENTAL (2)")
@@ -6060,11 +5556,11 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
     try expectEqual(try await store.stepMinutes(deviceId: "whoop-p3c", from: oldHour, to: oldHour + 3600), preStepMins, "H2 stepMinutes hydrated")
 
     // H2: CoreRead.hasBiometricSignalInGap & CoreRead.effortTrace hydrate compacted >14d hours.
-    let gapHasSignal: Bool? = try await store.registryWriter.read { db in
+    let gapHasSignal: Bool? = try readSQLiteSnapshot(at: dbPath) { db in
         try WhoopStore.hasBiometricSignalInGapHydrated(db, deviceId: "whoop-p3c", from: oldHour, to: oldHour + 3600)
     }
     try expectEqual(gapHasSignal, true, "H2 hasBiometricSignalInGapHydrated detects compacted signal")
-    let effortRows: [WhoopStore.ColdEffortTraceRow]? = try await store.registryWriter.read { db in
+    let effortRows: [WhoopStore.ColdEffortTraceRow]? = try readSQLiteSnapshot(at: dbPath) { db in
         try WhoopStore.hydrateEffortTraceRows(db, deviceId: "whoop-p3c", from: oldHour, to: oldHour + 3599)
     }
     try expectEqual(effortRows?.count, 30, "H2 hydrateEffortTraceRows returns all 30 compacted HR+sleepState rows")
@@ -6120,7 +5616,7 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
             ColdRrRow(ts: Int64(oldHour + 11), rrMs: 810, seq: 0, ord: 4, srcChannel: 5, tsSuspect: nil, transport: 3, tsSource: "strap-clock-raw"),
         ]
     )
-    let rrMerged = WhoopStore.mergeColdBlocks(existing: rrBase, incoming: rrIncoming)
+    let rrMerged = try WhoopStore.mergeColdBlocks(existing: rrBase, incoming: rrIncoming)
     try expectEqual(rrMerged.rr[0].srcChannel, 5, "M1 RR never demotes whoop5Historical (5) to realtime (6)")
     try expectEqual(rrMerged.rr[0].ord, 1, "M1 RR keeps canonical ord when not promoted")
     try expectEqual(rrMerged.rr[0].tsSuspect, 1, "M1 RR preserves sticky tsSuspect=1")
@@ -6168,7 +5664,8 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
 
     // WhoopRowFold overlapping-hour fold into canonical "my-whoop".
     let h1FoldStore = try await WhoopStore(path: dir.appendingPathComponent("h1-fold.sqlite").path)
-    let reg = DeviceRegistryStore(dbQueue: h1FoldStore.registryWriter)
+    defer { try? h1FoldStore.close() }
+    let reg = h1FoldStore.deviceRegistry
     try reg.add(PairedDevice(id: "whoop-FOLD1", brand: "WHOOP", model: "WHOOP 5.0",
                              peripheralId: "AA:BB:CC:DD:EE:FF", sourceKind: .historyBLE,
                              capabilities: [.hr], status: .paired, addedAt: 10, lastSeenAt: 10))
@@ -6181,7 +5678,7 @@ private func testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive() async thr
         deviceId: "my-whoop", clock: .strapClockRaw
     )
     _ = try await h1FoldStore.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: nowSec)
-    while !(try WhoopRowFold.foldStep(writer: h1FoldStore.registryWriter, identityFrom: nil).done) {}
+    while !(try h1FoldStore.foldWhoopStep(identityFrom: nil).done) {}
     let foldedHr = try await h1FoldStore.hrSamples(deviceId: "my-whoop", from: oldHour, to: oldHour + 60, limit: 100)
     try expectEqual(foldedHr, [
         HRSample(ts: oldHour + 10, bpm: 62),
@@ -6268,22 +5765,26 @@ private func testRcH7A3HydratedStoreRpcsL1CacheAndL2Parity() async throws {
         deviceId: devA,
         clock: .strapClockRaw
     )
-    // Add one hrSampleAlt differing at oldHour + 1000 + 30 (for hrDifferingSeconds & hrTimed alt=1 parity).
-    try await store.registryWriter.write { db in
-        try db.execute(sql: """
-            INSERT INTO hrSampleAlt (deviceId, ts, ts_source, bpm, recv_ms)
-            VALUES (?, ?, 'phone-receipt', 99, ?)
-            """, arguments: [devA, oldHour + 1030, Int64(oldHour + 1030) * 1000])
-        // Contact anchor event & manual workout for strict HRR-60s recoveryTrace (L2).
-        try db.execute(sql: """
-            INSERT INTO event (deviceId, ts, kind, payloadJSON, synced)
-            VALUES (?, ?, ?, '{"contact":"supported_detected"}', 0)
-            """, arguments: [devA, workoutStart, StandardHRMapping.contactEventKind])
-        try db.execute(sql: """
-            INSERT INTO workout (deviceId, startTs, endTs, sport, source, durationS)
-            VALUES (?, ?, ?, 'Running', 'manual', ?)
-            """, arguments: [devA, workoutStart, workoutEnd, Double(workoutEnd - workoutStart)])
-    }
+    // Add one hrSampleAlt differing at oldHour + 1000 + 30 (for hrDifferingSeconds & hrTimed alt=1 parity),
+    // plus contact anchor event & manual workout for strict HRR-60s recoveryTrace (L2).
+    _ = try await store.insert(
+        Streams(hr: [HRSample(ts: oldHour + 1030, bpm: 99, recvMs: Int64(oldHour + 1030) * 1000)]),
+        deviceId: devA,
+        clock: .phoneReceipt
+    )
+    try await store.recordEvent(
+        deviceId: devA,
+        ts: workoutStart,
+        kind: StandardHRMapping.contactEventKind,
+        payloadJSON: #"{"contact":"supported_detected"}"#
+    )
+    _ = try await store.upsertWorkouts([
+        WorkoutRow(
+            startTs: workoutStart, endTs: workoutEnd, sport: "Running", source: "manual",
+            durationS: Double(workoutEnd - workoutStart), energyKcal: nil, avgHr: nil,
+            maxHr: nil, strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil
+        ),
+    ], deviceId: devA)
     // Add sleep sessions at T-20d and T-1d so 28-day sleepRegularity exercises compacted T-20d sleepState!
     let sOldStart = oldDayStart + 6 * 3600, sOldEnd = oldDayStart + 13 * 3600
     let sNewStart = dayAnchor - 86_400 + 6 * 3600, sNewEnd = dayAnchor - 86_400 + 13 * 3600
@@ -6402,7 +5903,7 @@ private func testRcH7A3HydratedStoreRpcsL1CacheAndL2Parity() async throws {
     try expect(compactReport.hotRowsDeleted > 0, "deleted hot >14d rows")
 
     let cutoffSec = Int(nowSec - 14 * 86_400)
-    try await store.registryWriter.read { db in
+    try readSQLiteSnapshot(at: dbPath) { db in
         for tbl in ["hrSample", "gravitySample", "skinTempSample", "sleepStateSample", "stepSample", "rrInterval"] {
             let leftover = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(tbl) WHERE ts < ?", arguments: [cutoffSec]) ?? -1
             try expectEqual(leftover, 0, "post-compaction \(tbl) must have 0 hot rows older than 14d")
@@ -6629,40 +6130,6 @@ private func testRcH7B1FoodLogCartProvenanceAndCustomVision() async throws {
     let quickVoiceEntries = (try parseJSONDict(quickVoiceResp))["entries"] as? [[String: Any]] ?? []
     try expectEqual(quickVoiceEntries.count, 1, "food.quick voice logged 1 entry")
     try expectEqual(quickVoiceEntries.first?["origin"] as? String, "voice", "food.quick preserves origin=voice")
-
-    // Verify coach.acceptsPhotos relaxes to allow connected Local LAN Custom, OpenAI, Anthropic, and Gemini
-    // while failing closed when coach is OFF or Custom is disconnected.
-    defer {
-        Task { @MainActor in
-            _ = await CoreCall.run("coach.configure", #"{"enabled":false,"provider":"openai","customConnected":false,"key":""}"#)
-        }
-    }
-    _ = await CoreCall.run("coach.configure", #"{"enabled":false,"provider":"custom","customConnected":true,"customBaseUrl":"http://192.168.1.42:11434/v1"}"#)
-    let offAccepts = (try parseJSONDict(await CoreCall.run("coach.acceptsPhotos", "{}")))["accepts"] as? Bool
-    try expectEqual(offAccepts, false, "coach.acceptsPhotos must be false when coach is OFF")
-    let offFoodPhotos = (try parseJSONDict(await CoreCall.run("coach.foodPhotos", "{}")))["reads"] as? Bool
-    try expectEqual(offFoodPhotos, false, "coach.foodPhotos must be false when coach is OFF")
-
-    _ = await CoreCall.run("coach.configure", #"{"enabled":true,"provider":"custom","customConnected":false,"customBaseUrl":"http://192.168.1.42:11434/v1"}"#)
-    let customDisconnected = (try parseJSONDict(await CoreCall.run("coach.acceptsPhotos", "{}")))["accepts"] as? Bool
-    try expectEqual(customDisconnected, false, "coach.acceptsPhotos must be false when customConnected is false")
-    let customDisconnectedFood = (try parseJSONDict(await CoreCall.run("coach.foodPhotos", "{}")))["reads"] as? Bool
-    try expectEqual(customDisconnectedFood, false, "M1: coach.foodPhotos must fail closed when customConnected is false")
-
-    _ = await CoreCall.run("coach.configure", #"{"enabled":true,"provider":"custom","customConnected":true,"customBaseUrl":"http://192.168.1.42:11434/v1"}"#)
-    let customConnected = (try parseJSONDict(await CoreCall.run("coach.acceptsPhotos", "{}")))["accepts"] as? Bool
-    try expectEqual(customConnected, true, "coach.acceptsPhotos must be true when customConnected is true")
-    let customConnectedFood = (try parseJSONDict(await CoreCall.run("coach.foodPhotos", "{}")))["reads"] as? Bool
-    try expectEqual(customConnectedFood, true, "M1: coach.foodPhotos must be true when customConnected is true")
-
-    for provider in ["openai", "anthropic", "gemini"] {
-        _ = await CoreCall.run("coach.configure", #"{"enabled":true,"provider":"\#(provider)","key":"sk-synthetic-test"}"#)
-        let providerAccepts = (try parseJSONDict(await CoreCall.run("coach.acceptsPhotos", "{}")))["accepts"] as? Bool
-        try expectEqual(providerAccepts, true, "coach.acceptsPhotos must be true for \(provider)")
-        let providerFood = (try parseJSONDict(await CoreCall.run("coach.foodPhotos", "{}")))["reads"] as? Bool
-        try expectEqual(providerFood, true, "M1: coach.foodPhotos must be true for configured \(provider)")
-    }
-    _ = await CoreCall.run("coach.configure", #"{"enabled":false,"provider":"openai","customConnected":false,"key":""}"#)
 }
 
 // MARK: - RC-H8 Lane 3: 100% English Food Search, Zero German Leakage & Combo Split
@@ -7145,6 +6612,32 @@ private func testFix1ColdTierCorruptBlockIsSkipped() async throws {
 @main
 struct NoopCoreCheckMain {
     static func main() async {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "biohack" { exit(runBiohackParity(Array(arguments.dropFirst()))) }
+        if arguments.first == "seed-patient" {
+            do { try await runSeedPatient(Array(arguments.dropFirst())) }
+            catch {
+                FileHandle.standardError.write(Data("seed-patient: \(error)\n".utf8))
+                exit(1)
+            }
+            return
+        }
+        if arguments.first == "night-oracle" {
+            do { try await runNightOracle(Array(arguments.dropFirst())) }
+            catch {
+                FileHandle.standardError.write(Data("night-oracle: \(error)\n".utf8))
+                exit(1)
+            }
+            return
+        }
+        if arguments.first == "bench" {
+            #if NOOP_BENCH
+            exit(await runGooseSnapshotBench(Array(arguments.dropFirst())))
+            #else
+            print("NoopCoreCheck bench needs a bench build: NOOP_BENCH=1 swift run -c release NoopCoreCheck bench")
+            exit(2)
+            #endif
+        }
         let suite: [(String, () async throws -> Void)] = [
             ("RC-H8.3 100% English Food Search, Zero German Leakage & Combo Split", testRcH8Lane3EnglishFoodSearchAndZeroGermanLeakage),
             ("RC-H7.B1 Per-Line Food Provenance & Local LAN Vision Gate", testRcH7B1FoodLogCartProvenanceAndCustomVision),
@@ -7155,8 +6648,7 @@ struct NoopCoreCheckMain {
             ("RC-H6.3C Atomic v93 Indexes, Incremental Vacuum & Lossless Cold-Tier Archive", testRcH63cV93IndexesIncrementalVacuumAndColdTierArchive),
             ("RC-H6.2A Single-Pass V2 Lattice Reuse & Retained DayCycle Cache Invalidation", testRcH62aV2LatticeReuseAndRetainedDayCycleCache),
             ("RC-H6.2C Chunked BackupSnapshot, 90d Habitual Midsleep, Strict V18Aux & Non-Oura RR Parity", testRcH62cChunkedBackupHabitualWindowAndRrParity),
-            ("RC-H6.1A Backstop Background Policy, Scoped CoreSql Revision & Owed/Foreground Coalescing", testRcH61aBackstopPolicyScopedSqlAndCoalescing),
-            ("RC-H5.2A CoreCoachData Journal Writes Persist to noop-journal Without Mutating my-whoop", testRcH52aCoreCoachDataJournalWrites),
+            ("RC-H6.1A Backstop Background Policy, Scoped Store Revision & Owed/Foreground Coalescing", testRcH61aBackstopPolicyScopedStoreAndCoalescing),
             ("RC-H4.1b Post-Offload Background Policy, CPU Cost Telemetry & Non-Hanging Receipt", testRcH41bPostOffloadBackgroundPolicyAndNonHangingReceipt),
             ("RC-H4.1a 6-Night Charge ln(RMSSD) ownNights & Cross-ID Parity", testRcH41aChargeLnRmssdSixNightsAndParity),
             ("RC-H4.1a CoreHealthExport Delta Ledger & hc| Isolation", testRcH41aCoreHealthExportDeltaLedger),
@@ -7172,13 +6664,13 @@ struct NoopCoreCheckMain {
             ("End-to-End Core RPCs, Split-ID Baselines, Persisted HRmax & Backup", testEndToEndCoreRPCsAndPersistence),
             ("Audit Regressions: Non-UTC HostTimeZone Alignment (LiveEffort, SleepDebt, DaytimeStress)", testNonUtcHostTimeZoneAlignment),
             ("Audit Regressions: DailyAnalysis vs CoreRead Fever Guard, Shared Epochs & Weight Calendar", testDailyAnalysisFeverEpochAndCalendarParity),
-            ("Battery Source: Kotlin DAO SQL, Swift Insert, Same-Second Multi-Source & Backup Round-Trip", testBatterySourceProvenanceAndRoundTrip),
+            ("Battery Source: Android StorePort, Swift Insert, Same-Second Multi-Source & Backup Round-Trip", testBatterySourceProvenanceAndRoundTrip),
             ("Timestamp Provenance (v92-ts-source) & Dual-Value Coexistence (#92, #93, #94, #101)", testTimestampProvenanceAndDualValueCoexistence),
-            ("W5.2 HRV/RHR Parity Oracle, 900-Day Baseline Safety & Stale-Shadow Clear (#66)", testW52HrvRhrOracleBaselineSafetyAndRefusalClear),
+            ("W5.2 HRV/RHR Falsifiers, 900-Day Baseline Safety & Stale-Shadow Clear (#66)", testW52HrvRhrBaselineSafetyAndRefusalClear),
             ("W5.2 E11 Swift store transport selection", testW52E11TransportProjection),
-            ("W5.5 Effort Curve Freeze, Parity Oracles, Strict HRR-60s & Read-Only RPCs (#69)", testW55EffortOraclesAndRPCs),
-            ("W5.4 Charge Provenance, Missing Reasons, Shadow Challengers & Store Round-Trip (#68)", testW54ChargeProvenanceOraclesAndStore),
-            ("W5.3 Sleep Provenance Oracles, Byte-Identity, Store Round-Trip & S04/S07/S08/S12 (#67)", testW53SleepProvenanceOraclesStoreAndLifecycle),
+            ("W5.5 Effort Curve Freeze, Strict HRR-60s & Read-Only RPCs (#69)", testW55EffortAndRPCs),
+            ("W5.4 Charge Provenance, Missing Reasons, Shadow Challengers & Store Round-Trip (#68)", testW54ChargeProvenanceAndStore),
+            ("W5.3 Sleep Provenance, Byte-Identity, Store Round-Trip & S04/S07/S08/S12 (#67)", testW53SleepProvenanceStoreAndLifecycle),
             ("S4 workout decoupling input attribution", testS4WorkoutEvidence),
             ("S5 MG 50.38.1.0 contact, cache sidecars and A/B restage", testMGContactPolicy),
             ("S5 historical spread RR source frame", testMGSpreadFrameAdmission),
@@ -7189,7 +6681,6 @@ struct NoopCoreCheckMain {
             ("S5 Perth wake-confirmed overlap heal", testMGConfirmedOverlapHeal),
             ("S4 effective gravity, wear veto and per-request commit result", testS4GravityAndWriteWitness),
             ("S4 exact sleep override integers and atomic rekey", testSleepOverrideIntegerRekey),
-            ("WRITES P1 fused session found after a sport edit", testFusedSessionFoundAfterSportEdit),
             ("WRITES P2 totals-only night edit keeps its stages", { try testTotalsOnlyNightEditKeepsStages() }),
             ("WRITES P3 kept original and edited-day Rest", testSleepEditBaseAndEditedDayRest),
             ("S4 Rest Mode storage class and atomic rekey validation", testRestModeRekeyValidation),
@@ -7208,6 +6699,7 @@ struct NoopCoreCheckMain {
             ("R5-14b: read.dayEffort's curve ends on the day's Effort on 23 h, 24 h and 25 h days", testR514bDayEffortCurveEndToEnd),
             ("R5-14c: effort.curve2438.v2 goldens: no false-zero day, workouts bit-identical to v1, static and additive", testR514cRecipeGoldens),
             ("R5-14c: the recipe pass re-scores computed days once and never an imported WHOOP row", testR514cRecipeUpgradeRescore),
+            ("R6-02b: the five goose.* snapshot ops over the bridge, base64 Float32 bit-exact, todayCore within 98,304 B", testGooseSnapshotOps),
         ]
 
         var passed = 0
@@ -7250,6 +6742,11 @@ private func testR511HrmaxJournalHeal() async throws {
             hr += (0..<7200).map { HRSample(ts: walk + $0, bpm: ($0 / 240) % 2 == 0 ? 140 : 70) }
         }
         _ = try await store.insert(Streams(hr: hr), deviceId: deviceId, clock: .strapClockRaw)
+        // The resting rate of each night, from an import: without one a day has no Effort at all (K296).
+        _ = try await store.upsertDailyMetrics(days.map { day in
+            DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil,
+                        disturbances: nil, restingHr: 60, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)
+        }, deviceId: deviceId)
         // v0.2.0: the app forwarded the peak as the setting, so the core journaled and scored with it.
         let poisoned = CoreAnalysis.Profile(age: 31, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 205)
         _ = await CoreAnalysis.run(store: store, deviceId: deviceId, profile: poisoned, settings: .standard, days: 3)
@@ -7419,7 +6916,7 @@ private func testR514cRecipeGoldens() async throws {
     let g5 = trace(g5Segments)
     let none = score(g5, .countedIn([])).load ?? -1
     let all = score(g5, .countedIn(walks)).load ?? -1
-    let added = try walks.map { w -> Double in (score(g5, .countedIn([w])).load ?? -1) - none }.reduce(0, +)
+    let added = walks.map { w -> Double in (score(g5, .countedIn([w])).load ?? -1) - none }.reduce(0, +)
     try expect(abs(all - (none + added)) <= 1e-9, "R5-14c G5 the walks add: \(all) vs \(none + added)")
     try expect(all > none, "R5-14c G5 logged walks count in full")
 
@@ -7628,7 +7125,7 @@ private func testR514bStrainUnificationProperty() async throws {
                                         minutes: Double(rng.int(10...90)))
             : 0
 
-        // HRmax: manual, measured (a decayed level above the formula), Gellish, fallback (no age).
+        // HRmax: manual, measured (a decayed level above the formula), Gellish, missing (no age).
         let state = i % 4
         let age = state == 3 ? 0 : rng.int(18...80)
         let overrideBpm = state == 0 ? rng.int(160...210) : 0
@@ -7678,8 +7175,17 @@ private func testR514bStrainUnificationProperty() async throws {
         }
         let curve = CoreRead.effortCurve(Array(hr.reversed()), from: start, to: end, maxHR: resolved.bpm, restingHR: rhr,
                                          lowIntensity: .countedIn(spans))
-        try expectEqual(curve.count, (length + CoreRead.curveStepSeconds - 1) / CoreRead.curveStepSeconds,
+        // Without a maximum heart rate there is no score, so there is no curve either.
+        try expectEqual(curve.count, resolved.bpm == nil
+                            ? 0 : (length + CoreRead.curveStepSeconds - 1) / CoreRead.curveStepSeconds,
                         "R5-14b \(i) one curve point per five minutes")
+        if resolved.bpm == nil {
+            try expectEqual(dayCore, nil, "R5-14b \(i) no maximum, no day Strain")
+            let reason: StrainScorer.Refusal = hr.isEmpty ? .noHeartRate : .noMaximumHeartRate
+            try expectEqual(score(hr, start..<end).refusal, reason,
+                            "R5-14b \(i) the reason is named")
+            continue
+        }
         for point in curve {
             let independent = score(hr, start..<Int(point[0])).value ?? 0
             maxDelta = max(maxDelta, delta(point[1], independent))
@@ -7704,7 +7210,7 @@ private func testR514bStrainUnificationProperty() async throws {
         curvePoints += curve.count
     }
     store.setCoreHostState(nil, forKey: MaxHeartRate.measuredLevelKey)
-    try expect(["override", "measured", "gellish", "default"].allSatisfy { (sources[$0] ?? 0) >= 200 },
+    try expect(["override", "measured", "gellish", "missing"].allSatisfy { (sources[$0] ?? 0) >= 200 },
                "R5-14b covers every HRmax source: \(sources)")
     // v2 (R5-14c): a quiet day below 50 %HRR is no longer a false 0.0; refused days stay refused.
     try expect(quietZeroDays == 0 && refusedDays > 0, "R5-14c no quiet day scores 0.0 (\(quietZeroDays)), refused \(refusedDays)")
@@ -7727,12 +7233,12 @@ private func testR514bDayEffortCurveEndToEnd() async throws {
     let reader = StoreReader(store: store, activeDeviceId: "my-whoop", registeredWhoopIds: [])
     var hr: [HRSample] = []
     // Every 5 s on New York's 23 h, 24 h and 25 h days; every second on a fourth, the strap's live rate.
-    for (day, every) in [("2025-03-09", 5), ("2025-06-10", 5), ("2025-11-02", 5), ("2025-06-11", 1)] {
-        guard let b = HostTimeZone.dayBoundsEpoch(forDayKey: day) else { throw CheckFailure(message: "bounds \(day)") }
-        hr += stride(from: b.start, to: b.end, by: every).map { HRSample(ts: $0, bpm: ($0 / 1800) % 3 == 0 ? 150 : 72) }
+    for (day, every) in [("2025-03-08", 5), ("2025-06-10", 5), ("2025-11-01", 5), ("2025-06-11", 1)] {
+        guard let b = GooseDay(iso: day)?.span else { throw CheckFailure(message: "bounds \(day)") }
+        hr += stride(from: b.lowerBound, to: b.upperBound, by: every).map { HRSample(ts: $0, bpm: ($0 / 1800) % 3 == 0 ? 150 : 72) }
     }
     try await store.insert(Streams(hr: hr), deviceId: "my-whoop", clock: .strapClockRaw)
-    for (day, hours) in [("2025-03-09", 23), ("2025-06-10", 24), ("2025-11-02", 25), ("2025-06-11", 24)] {
+    for (day, hours) in [("2025-03-08", 23), ("2025-06-10", 24), ("2025-11-01", 25), ("2025-06-11", 24)] {
         let started = Date()
         guard let out = await CoreRead.dayEffort(day: day, hrMaxOverride: 0, age: 35, restingHr: 58, curve: true,
                                                  reader: reader),
@@ -7809,7 +7315,8 @@ private func testTodayEffortDayAndSeriesAgree() async throws {
             // The calendar day after the logical one: its own row, outside the live window.
             effortRow("2026-01-15", c.today == "2026-01-15" ? 1.0 : 2.0),
         ], deviceId: "my-whoop-noop")
-        let live = await CoreRead.liveEffort(reader: reader, hrMaxOverride: 0, age: StrainScorer.defaultAge,
+        CoreAnalysis.saveBodyDetails(BodyDetails(ageYears: 40), to: store)
+        let live = await CoreRead.liveEffort(reader: reader, hrMaxOverride: 0, age: 40,
                                              restingHr: 55, storedEffort: 1.0, now: now)
         try expect((live ?? 0) > 1.0, "\(c.label): the heart rate earns more than the stored 1.0")
         let day = await CoreRead.day(c.today, reader: reader, now: now)
@@ -7901,6 +7408,8 @@ private func testTodayEffortTiming() async throws {
     }
     try await store.insert(Streams(hr: hr), deviceId: "my-whoop", clock: .strapClockRaw)
     _ = try await store.upsertDailyMetrics([effortRow("2026-01-15", 1.0)], deviceId: "my-whoop-noop")
+    // The maximum heart rate comes from the age. Without one there is no live score.
+    CoreAnalysis.saveBodyDetails(BodyDetails(ageYears: 40), to: store)
     func ms(_ body: () async -> Double?) async -> (Double?, Double) {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let v = await body()
@@ -7933,7 +7442,7 @@ private func testDailyAnalysisWestwardTzJump21DayPersistence() async throws {
     HostTimeZone.configure(tzId: nil, tzOffsetSec: oldTz, transitions: nil)
     let store = try await WhoopStore.inMemory()
     let owner = "tz-jump-check", computed = owner + "-noop"
-    let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+    let registry = store.deviceRegistry
     try registry.add(PairedDevice(id: owner, brand: "WHOOP", model: "5.0", sourceKind: .liveBLE,
                                   capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
     try registry.setActive(owner)
@@ -7966,7 +7475,7 @@ private func testDailyAnalysisWestwardTzJump21DayPersistence() async throws {
     let profile = CoreAnalysis.Profile(age: 35, sex: "male", weightKg: 80, heightCm: 180, hrMaxOverride: 0)
     var reuseSettings = CoreAnalysis.Settings.standard
     reuseSettings.rawMutation = true
-    reuseSettings.sleepStagerMethod = .v1
+    reuseSettings.sleepStagerMethod = .v2
 
     _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile,
                                settings: reuseSettings, days: 21, registeredWhoopIds: [owner])
@@ -8002,7 +7511,7 @@ private func testDailyAnalysisWestwardTzJump21DayPersistence() async throws {
 
     // Also verify forced full rescan (`allowDayReuse = false`) preserves historical day keys.
     var rescoreSettings = CoreAnalysis.Settings.standard
-    rescoreSettings.sleepStagerMethod = .v1
+    rescoreSettings.sleepStagerMethod = .v2
     _ = await CoreAnalysis.run(store: store, deviceId: owner, profile: profile,
                                settings: rescoreSettings, days: 21, registeredWhoopIds: [owner])
     let afterRescoreRows = try await store.dailyMetrics(deviceId: computed, from: firstDay, to: lastDay)

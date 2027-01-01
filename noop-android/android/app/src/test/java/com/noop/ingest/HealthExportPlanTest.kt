@@ -1,5 +1,8 @@
 package com.noop.ingest
 
+import com.noop.core.CoreRead
+import com.noop.core.NightRef
+import com.noop.data.SleepSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -194,6 +197,49 @@ class HealthExportPlanTest {
         assertTrue(p.stages.contains(
             HealthExportPlan.StagePlan(t + 2 * 3_600, t + 2 * 3_600 + 960,
                 HealthExportPlan.StageKind.AWAKE)))
+    }
+
+    @Test fun sleep_writesOnlyObservedPartsOfBridgedWake() {
+        val t = 1_767_312_000L
+        val a = input(t - 3600, t)
+        val b = input(t + 960, t + 14400)
+        fun wake(vararg holes: LongRange) = HealthExportPlan.sleepSessions(
+            listOf(b.copy(unreadBefore = holes.toList()), a), t + 86400, 0L,
+        ).single().stages
+        fun awake(from: Long, to: Long) = HealthExportPlan.StagePlan(from, to, HealthExportPlan.StageKind.AWAKE)
+        assertEquals(emptyList<HealthExportPlan.StagePlan>(), wake(t until t + 960))
+        assertEquals(listOf(awake(t, t + 960)), wake(t - 60 until t, t + 960 until t + 990))
+        assertEquals(listOf(awake(t + 120, t + 600), awake(t + 750, t + 900)), wake(
+            t + 900 until t + 1000, t + 600 until t + 720, t - 30 until t + 120, t + 690 until t + 750,
+        ))
+    }
+
+    @Test fun sleep_writerProjectsUnscoredPartsForTheSameOwnerAndEditedBlock() {
+        val t = 1_767_312_000L
+        val owner = "strap-noop"
+        val a = SleepSession(owner, t - 3600, t, stagesJSON = """[{"stage":"light","start":${t - 3600},"end":$t}]""")
+        val b = SleepSession(owner, t + 900, t + 14400, startTsAdjusted = t + 960,
+            stagesJSON = """[{"stage":"deep","start":${t + 960},"end":${t + 14400}}]""")
+        val ref = NightRef(owner, a.startTs, b.endTs, "computedFromStrap", "2026-01-02", a.startTs, b.endTs)
+        val night = CoreRead.Night(a.startTs, b.endTs, null, null, null, true, listOf(
+            CoreRead.Night.Stage("wake", t, t + 180),
+            CoreRead.Night.Stage("unscored", t + 180, t + 960),
+        ), nightRef = ref, actionBlocks = listOf(
+            CoreRead.SleepBlock(a.startTs, a.effectiveStartTs, a.endTs),
+            CoreRead.SleepBlock(b.startTs, b.effectiveStartTs, b.endTs),
+        ))
+        fun exported(snapshot: CoreRead.Night) = HealthExportPlan.sleepSessions(
+            HealthConnectWriter.sleepInputs(listOf(a, b), listOf(snapshot)), t + 86400, 0L,
+        ).single().stages
+        val light = HealthExportPlan.StagePlan(t - 3600, t, HealthExportPlan.StageKind.LIGHT)
+        val deep = HealthExportPlan.StagePlan(t + 960, b.endTs, HealthExportPlan.StageKind.DEEP)
+        assertEquals(listOf(light, HealthExportPlan.StagePlan(t, t + 180, HealthExportPlan.StageKind.AWAKE), deep), exported(night))
+        assertEquals(listOf(light, deep), exported(night.copy(stages = listOf(CoreRead.Night.Stage("unscored", t, t + 960)))))
+        assertEquals(listOf(light, deep), exported(night.copy(nightRef = ref.copy(ownerId = "other-noop"))))
+        assertEquals(listOf(light, deep), exported(night.copy(actionBlocks = night.actionBlocks.drop(1))))
+        assertEquals(listOf(light, deep), exported(night.copy(actionBlocks = listOf(
+            night.actionBlocks.first(), night.actionBlocks.last().copy(startTs = b.startTs),
+        ))))
     }
 
     @Test fun sleep_napStaysItsOwnPlanWithNoAbsorbedIds() {

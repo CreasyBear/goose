@@ -20,24 +20,24 @@ import Foundation
 // it has its own status vocabulary, token maps, and domain-selection rules.
 
 /// Whether a domain that was active during the capture produced its killer trace.
-public enum CaptureStatus: String, Sendable, Codable, Equatable {
+enum CaptureStatus: String, Sendable, Codable, Equatable {
     case ok          // at least one expected token was found
     case incomplete  // the mode was active but NONE of its expected tokens appear (the dead-trace warning)
 }
 
 /// One domain's completeness verdict: which domain, OK/INCOMPLETE, how many matching token lines were
 /// found, and which token(s) we looked for (so an INCOMPLETE result names exactly what is missing).
-public struct CaptureCheck: Sendable, Codable, Equatable {
-    public let domain: String          // TestDomain.id
-    public let status: CaptureStatus
-    public let count: Int              // total matching token-bearing lines found across this domain's tokens
-    public let tokens: [String]        // the expected token(s) for this domain (what we scanned for)
-    public init(domain: String, status: CaptureStatus, count: Int, tokens: [String]) {
+struct CaptureCheck: Sendable, Codable, Equatable {
+    let domain: String          // TestDomain.id
+    let status: CaptureStatus
+    let count: Int              // total matching token-bearing lines found across this domain's tokens
+    let tokens: [String]        // the expected token(s) for this domain (what we scanned for)
+    init(domain: String, status: CaptureStatus, count: Int, tokens: [String]) {
         self.domain = domain; self.status = status; self.count = count; self.tokens = tokens
     }
 }
 
-public enum CaptureCompleteness {
+enum CaptureCompleteness {
 
     /// The declarative map {domain -> expected killer-trace token(s)}. A domain is OK at export when the
     /// redacted report contains at least one line carrying ANY of its tokens. The tokens are the verbatim
@@ -59,7 +59,7 @@ public enum CaptureCompleteness {
     /// computed delta line ("stepsRaw") and the explicit no-data sentinel, because a steps capture that
     /// found no raw counter STILL emits an honest "noRawCounter"-style line and that counts as a real
     /// trace (the mode worked; the strap just had nothing), not an INCOMPLETE.
-    public static let tokens: [TestDomain: [String]] = [
+    static let tokens: [TestDomain: [String]] = [
         // `sleep day=` (#127): the always-on per-day provenance line (from the diagnostic sink, not the
         // SLEEP-gated gate/provenance traces). A night scored on the backfill pass, or already scored so
         // analyzeRecent skips the traced gate, still emits it and proves sleep was computed — so a valid
@@ -81,7 +81,7 @@ public enum CaptureCompleteness {
     ]
 
     /// The expected tokens for one domain (empty for a domain with no registered emitter, e.g. notifications).
-    public static func expectedTokens(for domain: TestDomain) -> [String] {
+    static func expectedTokens(for domain: TestDomain) -> [String] {
         tokens[domain] ?? []
     }
 
@@ -106,7 +106,7 @@ public enum CaptureCompleteness {
     /// `activeDomains` is the set of domains that were ACTIVE during the capture (the assembler passes the
     /// TestCentre.active(_:) view). `.universal` is included by the caller when any mode was active, because
     /// the dayOwner line rides every export.
-    public static func evaluate(activeDomains: Set<TestDomain>, reportText: String) -> [CaptureCheck] {
+    static func evaluate(activeDomains: Set<TestDomain>, reportText: String) -> [CaptureCheck] {
         // Stable order: TestDomain.allCases declaration order, but with universal pushed to the end so the
         // per-domain rows read first and the always-present universal row closes the section.
         let ordered = TestDomain.allCases.filter { $0 != .universal } + [.universal]
@@ -125,7 +125,7 @@ public enum CaptureCompleteness {
     /// names the count, an INCOMPLETE row names the missing token(s) so a maintainer (and the tester, in the
     /// review sheet) sees instantly WHICH capture failed. Returns an empty string when nothing was graded
     /// (no active domain had a registered trace), so a non-test export adds no section.
-    public static func reportSection(_ checks: [CaptureCheck]) -> String {
+    static func reportSection(_ checks: [CaptureCheck]) -> String {
         guard !checks.isEmpty else { return "" }
         var lines = ["", String(repeating: "-", count: 40), "Capture check"]
         for c in checks {
@@ -143,7 +143,7 @@ public enum CaptureCompleteness {
 
     /// True when any graded domain came back INCOMPLETE, a one-glance "this report is thin" flag for the
     /// meta and for the review sheet.
-    public static func anyIncomplete(_ checks: [CaptureCheck]) -> Bool {
+    static func anyIncomplete(_ checks: [CaptureCheck]) -> Bool {
         checks.contains { $0.status == .incomplete }
     }
 }

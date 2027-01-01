@@ -18,9 +18,10 @@ data class RawArchiveReceipt(
     val frames: Int,
     val bytes: Int,
 ) {
-    internal fun matches(frameCount: Int, byteCount: Int? = null): Boolean =
+    internal fun matches(frameCount: Int, byteCount: Int? = null, expectedSha256: String? = null): Boolean =
         frames == frameCount && bytes > 0 && (byteCount == null || bytes == byteCount) &&
-            batchId.isNotBlank() && sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' }
+            batchId.isNotBlank() && sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' } &&
+            (expectedSha256 == null || sha256.equals(expectedSha256, ignoreCase = true))
 }
 
 sealed interface RawArchiveResult {

@@ -19,12 +19,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
-import com.noop.data.HrRow
-import com.noop.data.InsertCounts
-import com.noop.data.RrRow
-import com.noop.data.StandardHrMapping
-import com.noop.data.StreamBatch
-import com.noop.polar.PolarModel
+import com.noop.core.LiveRows
+import com.noop.core.StrapReading
+import com.noop.core.StrapReadings
 import com.noop.protocol.StandardHrContact
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,10 +41,10 @@ import java.util.concurrent.ConcurrentHashMap
  * BLE flows are fully independent. The only shared surfaces are injected closures:
  *   - [liveSink]  pushes the strap's live HR/R-R into whatever the UI observes (the [SourceCoordinator]
  *                 wires it to the WHOOP client's published state, so live HR shows in the same place).
- *   - [persist]   wired by the app to `repository.insert(StreamBatch, deviceId)` for the active strap.
+ *   - [persist]   wired by the app to [SourceReadings], which hands the readings to the core.
  *
- * The pure HR parse lives in [StandardHeartRate]; the HR→rows mapping (HrRow + RrRow only) is inline
- * here, mirroring the Swift `StandardHRMapping`.
+ * The pure HR parse lives in [StandardHeartRate]; the core makes the rows ([com.noop.core.CoreLiveStore]),
+ * which the WHOOP's own path asks as well.
  *
  * Android runtime-permission notes (same contract as [WhoopBleClient]): the caller must hold
  * BLUETOOTH_SCAN + BLUETOOTH_CONNECT before [scan]/[connect]. Every android.bluetooth call is
@@ -58,27 +55,14 @@ class StandardHrSource(
     context: Context,
     /** Datastore device id every sample is stamped with (the active strap's registry id). */
     private val deviceId: String,
-    /** Push live HR (bpm) + R-R (ms) into whatever the UI observes. Called on the main looper. */
-    private val liveSink: (hr: Int, rr: List<Int>) -> Unit,
+    /** Push live HR (bpm) + R-R (ms) into whatever the UI observes, with what the strap said about skin contact. Called on
+     *  the main looper. */
+    private val liveSink: (hr: Int, rr: List<Int>, contact: StandardHrContact?) -> Unit,
     /**
-     * Persist a batch under [deviceId] — wired to `repository.insert`. Called off the main looper is
-     * fine; the implementation hops to its own IO scope (see [SourceCoordinator]).
-     *
-     * Reports its OUTCOME through [done], and that is the point of the third parameter. The seam used to
-     * return Unit and the app wired it as `runCatching { repo.insert(...) }` with no onFailure, while
-     * [flush] had already cleared the buffer — so a store that rejected the batch lost those rows in
-     * silence, with the surrounding log reading exactly like a healthy stream. The Swift Collector
-     * re-buffers and retries; this could not, because it was never told.
-     *
-     * [InsertCounts] rather than a bare success flag: a batch offered in full and inserted as zero is
-     * the failure that most looks like success, and only the store's own count distinguishes it.
-     *
-     * The re-buffer is only as good as [done] being called. The live wiring launches on a scope, and a
-     * scope cancelled before the body runs drops the batch with no line — the same loss the old
-     * `runCatching`-with-no-onFailure had, now narrowed to a cancelled teardown rather than every
-     * rejected insert. An implementation that can fail to answer should answer with a failure.
+     * Takes over a batch of readings. From then on [SourceReadings] has it, not this source, and keeps it until the core
+     * has stored it. [done] then says what the core made of it.
      */
-    private val persist: (StreamBatch, String, (Result<InsertCounts>) -> Unit) -> Unit,
+    private val persist: (StrapReadings, (LiveRows) -> Unit) -> Unit,
     /** Diagnostic sink for the connect lifecycle. Wired (via [SourceCoordinator]) to the SAME in-app strap
      *  log the user exports, so the generic-HR path is no longer invisible in a bug report (issue #421).
      *  Every line is prefixed "HR-strap: " so it's distinguishable from WHOOP lines in the shared log.
@@ -93,17 +77,16 @@ class StandardHrSource(
      *  in-exercise readout — it never touches HR/R-R/persistence/scoring. Called on the main looper.
      *  Mirrors [FtmsSource.readingSink]. Default no-op keeps existing call sites compiling. */
     private val sensorSink: (SensorMetrics) -> Unit = {},
-    /** #polar-debug: read live at connect. When true AND the connected strap identifies as Polar, the
-     *  model NOOP resolves it to (+ its PMD/HRV capability summary) is logged ONCE per connection. Gated by
-     *  the Test Centre "Polar debug logging" toggle (only shown when a Polar strap is paired). Diagnostic-
-     *  only — nothing gates behaviour on it. Default off keeps existing call sites / tests silent. */
-    private val polarDebug: () -> Boolean = { false },
     /**
      * Whether the per-sample host-received readout is wanted. The app wires this to the Test Centre's HRV and
      * Connection modes, the modes that exist for it; with none on, the log carries [StandardHrHostReceivedTrace]'s
      * summary instead. Twin of Swift `Collector.hostReceivedDetail`.
      */
     private val hostReceivedDetail: () -> Boolean = { false },
+    /** Writes each reading down as it comes. The buffer here is in memory. */
+    private val keep: (StrapReadings) -> Unit = {},
+    /** The link ended without [stop]. */
+    private val onLinkEnded: () -> Unit = {},
 ) : LiveHrSource {
 
     /** Live instantaneous fitness-sensor metrics surfaced via [sensorSink]. Any field is null when it
@@ -174,10 +157,6 @@ class StandardHrSource(
     /** Logs the FIRST HR sample of a connection only (not every notification); reset on stop/disconnect. */
     private var loggedFirstHr = false
 
-    /** #polar-debug: guards the one-per-connection Polar identity line (reset on disconnect, like
-     *  [loggedFirstHr]). */
-    private var loggedPolarIdentity = false
-
     /** Derives instantaneous speed/cadence from successive CSC/CPS cumulative counters. Per-source so a
      *  reconnect starts fresh (reset on stop/disconnect). Pure value type. */
     private val rateComputer = FitnessRateComputer()
@@ -193,27 +172,16 @@ class StandardHrSource(
 
     // MARK: - Sample buffer (flushed in batches off the per-notification hot loop)
 
-    private data class Sample(
-        val hr: Int,
-        val rr: List<Int>,
-        /** Non-null ONLY when this reading changed the contact state — see [StandardHrMapping.shouldRecordContact]. */
-        val contact: StandardHrContact?,
-        val ts: Long,
-        val recvMs: Long,
-    )
     private val bufferLock = Any()
-    private val buffer = ArrayList<Sample>()
+    private val buffer = ArrayList<StrapReading>()
+    /** What the strap said last about skin contact on this connection. Null before its first reading. */
+    private var contactNow: StandardHrContact? = null
+    /** The buffer begins with the first reading of its connection. */
+    private var bufferOpensConnection = false
     private var lastFlushMs = System.currentTimeMillis()
     /** The host-received lines, summarised — see [StandardHrHostReceivedTrace]. Recorded under [bufferLock],
      *  where the per-sample line was already built. */
     private val hostReceived = StandardHrHostReceivedTrace()
-    /** Consecutive failed inserts, for the run-length the rate-limited failure line reports. Reset by a
-     *  success, exactly like the WHOOP path's counter. */
-    private val insertFailures = java.util.concurrent.atomic.AtomicInteger(0)
-
-    /** Last emission of [liveInsertFailedLine], for [shouldEmitLiveInsertFailure]'s one-a-minute gap. */
-    @Volatile private var lastInsertFailureLogMs = 0L
-
     private val flushCount = 30
     private val flushIntervalMs = 30_000L
 
@@ -324,111 +292,49 @@ class StandardHrSource(
 
     // MARK: - Buffer / persistence
 
-    /** Last contact state put in the buffer. Advanced at ENQUEUE, which is safe because the change point
-     *  travels in the buffer until it persists: a failed flush re-buffers the sample carrying it. */
-    private var lastEnqueuedContact: StandardHrContact? = null
-
+    /** Keeps the reading as it came. What of it is a heart rate, a beat, or neither for want of skin, the core says. */
     private fun enqueue(hr: Int, rr: List<Int>, contact: StandardHrContact, recvMs: Long) {
-        val ts = recvMs / 1000L
         val shouldFlush: Boolean
         val hostLines: List<String>
         synchronized(bufferLock) {
-            val record = StandardHrMapping.shouldRecordContact(lastEnqueuedContact, contact)
-            if (record) lastEnqueuedContact = contact
-            buffer.add(Sample(hr, rr, if (record) contact else null, ts, recvMs))
-            // Twin of Collector.ingestStandardHR's host-received line. Gates on THIS sample match
-            // rowsOf / Swift ingest; pending is the gated contents of the raw buffer. Cadence still
-            // trips on buffer.size so we do not move the filter (#1770).
-            val acceptedHr = if (hr in 30..220) 1 else 0
-            val acceptedRr = rr.count { it in 250..3000 }
-            val (pendingHr, pendingRr) = rowsOf(buffer)
-            // One line a minute, not one a second: a refusal is written at once, the routine ones are
-            // counted, and the full per-sample readout comes back while a Test Centre mode is on
-            // ([hostReceivedDetail]). Twin of Collector.ingestStandardHR.
+            val said = contactNow
+            contactNow = contact
+            if (said == null) bufferOpensConnection = true
+            val reading = StrapReading(recvMs, hr, rr, contact)
+            keep(StrapReadings(deviceId, family = null, connected = said == null, readings = listOf(reading)))
+            buffer.add(reading)
+            // One line a minute, not one a second: the readings are counted, and the full per-sample readout comes back
+            // while a Test Centre mode is on ([hostReceivedDetail]). The phone refuses none of them any more.
             hostLines = hostReceived.record(
                 StandardHrHostReceivedTrace.Sample(
-                    hostUnixSeconds = ts.toInt(),
-                    acceptedHrRows = acceptedHr, acceptedRrRows = acceptedRr,
-                    rejectedHrRows = 1 - acceptedHr, rejectedRrRows = rr.size - acceptedRr,
-                    pendingHrRows = pendingHr.size, pendingRrRows = pendingRr.size,
+                    hostUnixSeconds = (recvMs / 1000L).toInt(),
+                    acceptedHrRows = 1, acceptedRrRows = rr.size,
+                    rejectedHrRows = 0, rejectedRrRows = 0,
+                    pendingHrRows = buffer.size, pendingRrRows = buffer.sumOf { it.rr.size },
                 ),
                 detailed = hostReceivedDetail(),
             )
-            shouldFlush = buffer.size >= flushCount ||
-                recvMs - lastFlushMs >= flushIntervalMs
+            // A new word about skin does not wait for the batch to fill.
+            shouldFlush = said != contact || buffer.size >= flushCount || recvMs - lastFlushMs >= flushIntervalMs
         }
         hostLines.forEach { log(it) }
         if (shouldFlush) flush()
     }
 
-    /**
-     * The rows a set of buffered samples would offer, applying the SAME gates in one place.
-     *
-     * Mirrors `StandardHRMapping`: HrRow + RrRow only, HR range-gated so an off-wrist 0 is dropped, R-R
-     * gated to plausible beat-to-beat ms — matching `ingestStandardHr`. Shared with the re-buffer path
-     * deliberately: a pending count that applied different gates from the offered count would report two
-     * numbers that cannot be compared, in the one line whose job is comparing them.
-     */
-    private fun rowsOf(samples: List<Sample>): Pair<List<HrRow>, List<RrRow>> {
-        val hrRows = ArrayList<HrRow>()
-        val rrRows = ArrayList<RrRow>()
-        for (s in samples) {
-            if (s.hr in 30..220) hrRows.add(HrRow(s.ts, s.hr, recvMs = s.recvMs))
-            for (r in s.rr) if (r in 250..3000) rrRows.add(RrRow(s.ts, r, recvMs = s.recvMs))
-        }
-        return hrRows to rrRows
-    }
-
     private fun flush(reason: StandardHrFlushReason = StandardHrFlushReason.CADENCE) {
-        val snapshot = synchronized(bufferLock) {
+        val batch = synchronized(bufferLock) {
             lastFlushMs = System.currentTimeMillis()
+            if (reason == StandardHrFlushReason.DISCONNECT) contactNow = null   // the next connection says it anew
             if (buffer.isEmpty()) return
-            val s = ArrayList(buffer); buffer.clear(); s
+            StrapReadings(deviceId, family = null, connected = bufferOpensConnection, readings = buffer).also {
+                buffer.clear()
+                bufferOpensConnection = false
+            }
         }
-        val (hrRows, rrRows) = rowsOf(snapshot)
-        val contactEvents = snapshot.mapNotNull { s ->
-            s.contact?.let { StandardHrMapping.contactEvent(s.ts, it) }
-        }
-        if (hrRows.isEmpty() && rrRows.isEmpty() && contactEvents.isEmpty()) return
-        log(standardHrFlushAttemptLine(reason.raw, hrRows.size, rrRows.size))
-        persist(StreamBatch(hr = hrRows, rr = rrRows, events = contactEvents), deviceId) { result ->
-            result.fold(
-                onSuccess = { counts ->
-                    insertFailures.set(0)
-                    log(standardHrFlushSucceededLine(reason.raw, hrRows.size, rrRows.size, counts.hr, counts.rr))
-                },
-                onFailure = { t ->
-                    // Put the batch BACK, at the front, so the next flush retries it in order — the Swift
-                    // Collector's `insert(contentsOf:at:0)`. Without this the rows were already gone the
-                    // moment the snapshot was taken.
-                    val (pendingHr, pendingRr) = synchronized(bufferLock) {
-                        buffer.addAll(0, snapshot)
-                        val (h, r) = rowsOf(buffer)
-                        h.size to r.size
-                    }
-                    val runLength = insertFailures.incrementAndGet()
-                    log(standardHrRebufferedForRetryLine(
-                        reason = reason.raw,
-                        attemptedHrRows = hrRows.size, attemptedRrRows = rrRows.size,
-                        pendingHrRows = pendingHr, pendingRrRows = pendingRr,
-                        consecutiveFailures = runLength,
-                    ))
-                    // Rate-limited, and the SAME helper the WHOOP live path uses, so one strap log carries
-                    // one shape of insert failure however it arrived.
-                    val nowMs = System.currentTimeMillis()
-                    if (shouldEmitLiveInsertFailure(lastInsertFailureLogMs, nowMs)) {
-                        lastInsertFailureLogMs = nowMs
-                        log(liveInsertFailedLine(
-                            transport = "standard-hr",
-                            throwableName = t.javaClass.simpleName,
-                            message = t.message,
-                            hrFrames = hrRows.size,
-                            rrFrames = rrRows.size,
-                            consecutiveFailures = runLength,
-                        ))
-                    }
-                },
-            )
+        log(standardHrFlushAttemptLine(reason.raw, batch.readings.size, batch.beats))
+        persist(batch) { rows ->
+            log(standardHrFlushSucceededLine(reason.raw, rows.read["hr"] ?: 0, rows.read["rr"] ?: 0,
+                rows.new["hr"] ?: 0, rows.new["rr"] ?: 0))
         }
     }
 
@@ -458,18 +364,6 @@ class StandardHrSource(
         }
     }
 
-    /** #polar-debug: when the toggle is on and the connected strap identifies as Polar, log the model NOOP
-     *  resolves it to (+ PMD/HRV capability summary) ONCE per connection. Auto-detected from the advertised
-     *  name via the pure [PolarModel] helper (same one the Test Centre uses on the paired record); a non-
-     *  Polar strap returns null and logs nothing. Diagnostic-only. Twin of the iOS StandardHRSource hook. */
-    private fun logPolarIdentityOnce(device: BluetoothDevice?) {
-        if (loggedPolarIdentity || !polarDebug()) return
-        val name = runCatching { device?.name }.getOrNull()
-        val line = PolarModel.debugIdentification(name) ?: return
-        loggedPolarIdentity = true
-        log("HR-strap: $line")
-    }
-
     // MARK: - GATT callback
 
     @Synchronized
@@ -478,18 +372,17 @@ class StandardHrSource(
         when (newState) {
             BluetoothProfile.STATE_CONNECTED -> {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    // CONNECTED reported but with a non-success status — unusual; surface it loudly.
                     log("HR-strap: WARNING connected with non-success status=$status")
                 }
-                retried133 = false   // a real connection clears the one-shot 133 retry guard
+                retried133 = false
                 log("HR-strap: connected (status=$status) — discovering services")
-                logPolarIdentityOnce(g.device)
                 g.discoverServices()
             }
             BluetoothProfile.STATE_DISCONNECTED -> {
                 log("HR-strap: disconnected (status=$status)")
+                // After the readings that are still on their way to the page.
+                handler.post { if (gatt == null) onLinkEnded() }
                 loggedFirstHr = false   // a reconnect should log its first sample again
-                loggedPolarIdentity = false
                 loggedFirstSensor = false
                 _batteryPct.value = null // a stale charge must not outlive the link
                 flush(StandardHrFlushReason.DISCONNECT)
@@ -543,6 +436,23 @@ class StandardHrSource(
                 log("HR-strap: WARNING 0x2A37 has no CCCD (0x2902) — cannot enable notifications")
                 return@guardedCallback
             }
+            // Android takes one request at a time and refuses the next while one is open. So the battery and the
+            // fitness sensors wait their turn: each one starts when the answer to the one before has come.
+            synchronized(setupQueue) {
+                setupQueue.clear()
+                g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_CHAR)?.let { batt ->
+                    log("HR-strap: 0x180F battery service found — reading level")
+                    setupQueue += { it.readCharacteristic(batt) }
+                }
+                // Additively subscribe to any standard fitness-sensor measurement (RSC/CSC/CPS) this device
+                // exposes — a footpod / bike speed-cadence sensor / power meter read ALONGSIDE HR. Separate
+                // services from HR; a device without them yields no characteristic and the HR path is untouched.
+                for ((svcUuid, charUuid) in FITNESS_SENSOR_CHARS) {
+                    val sensorCh = g.getService(svcUuid)?.getCharacteristic(charUuid) ?: continue
+                    log("HR-strap: fitness-sensor characteristic $charUuid found — enabling notifications")
+                    setupQueue += { enableFitnessNotify(it, sensorCh) }
+                }
+            }
             log("HR-strap: enabling notifications on 0x2A37")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // API 33+ returns an Int status code from the descriptor write request.
@@ -555,23 +465,6 @@ class StandardHrSource(
                     val ok = g.writeDescriptor(cccd)
                     log("HR-strap: CCCD write requested (rc=$ok)")
                 }
-            }
-
-            // Additively read the standard Battery Level (0x2A19) if the strap exposes 0x180F. Entirely
-            // separate from the HR path above — a strap without the battery service simply yields nothing.
-            val batt = g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_CHAR)
-            if (batt != null) {
-                log("HR-strap: 0x180F battery service found — reading level")
-                runCatching { g.readCharacteristic(batt) }
-            }
-
-            // Additively subscribe to any standard fitness-sensor measurement (RSC/CSC/CPS) this device
-            // exposes — a footpod / bike speed-cadence sensor / power meter read ALONGSIDE HR. Separate
-            // services from HR; a device without them yields no characteristic and the HR path is untouched.
-            for ((svcUuid, charUuid) in FITNESS_SENSOR_CHARS) {
-                val sensorCh = g.getService(svcUuid)?.getCharacteristic(charUuid) ?: continue
-                log("HR-strap: fitness-sensor characteristic $charUuid found — enabling notifications")
-                enableFitnessNotify(g, sensorCh)
             }
         }
 
@@ -586,6 +479,7 @@ class StandardHrSource(
             } else {
                 log("HR-strap: WARNING CCCD write FAILED (status=$status) — strap will send no HR data")
             }
+            nextSetupStep(g)
         }
 
         override fun onCharacteristicChanged(
@@ -617,12 +511,14 @@ class StandardHrSource(
             status: Int,
         ) {
             if (ch.uuid == BATTERY_CHAR && status == BluetoothGatt.GATT_SUCCESS) handleBattery(value)
+            nextSetupStep(g)
         }
 
         @Deprecated("Deprecated in Java")
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
-            if (ch.uuid == BATTERY_CHAR && status == BluetoothGatt.GATT_SUCCESS) handleBattery(ch.value ?: return)
+            if (ch.uuid == BATTERY_CHAR && status == BluetoothGatt.GATT_SUCCESS) ch.value?.let(::handleBattery)
+            nextSetupStep(g)
         }
     }
 
@@ -640,6 +536,18 @@ class StandardHrSource(
         }
     }
 
+    /** What is still to be asked of the strap after its heart rate is on. Each step says whether an answer will come. */
+    private val setupQueue = ArrayDeque<(BluetoothGatt) -> Boolean>()
+
+    private fun nextSetupStep(g: BluetoothGatt) = guardedCallback("setup-step") {
+        while (true) {
+            val step = synchronized(setupQueue) { setupQueue.removeFirstOrNull() } ?: return@guardedCallback
+            val asked = runCatching { step(g) }
+            if (asked.getOrDefault(false)) return@guardedCallback
+            log("HR-strap: a step after the heart rate failed (${asked.exceptionOrNull()?.javaClass?.simpleName ?: "the phone refused"}); going on")
+        }
+    }
+
     private fun handleBattery(data: ByteArray) = guardedCallback("battery-parse") {
         val pct = StandardBattery.parse(data) ?: return@guardedCallback
         log("HR-strap: battery $pct%")
@@ -649,14 +557,14 @@ class StandardHrSource(
 
     /** Enable notifications on a fitness-sensor characteristic (setCharacteristicNotification + the
      *  explicit CCCD write). Kept separate from the inline HR enablement so the HR path is untouched. */
-    private fun enableFitnessNotify(g: BluetoothGatt, ch: BluetoothGattCharacteristic) = guardedCallback("sensor-notify") {
+    private fun enableFitnessNotify(g: BluetoothGatt, ch: BluetoothGattCharacteristic): Boolean {
         g.setCharacteristicNotification(ch, true)
         val cccd = ch.getDescriptor(CCCD) ?: run {
             log("HR-strap: WARNING ${ch.uuid} has no CCCD (0x2902) — cannot enable notifications")
-            return@guardedCallback
+            return false
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == android.bluetooth.BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             run {
@@ -702,7 +610,7 @@ class StandardHrSource(
             log("HR-strap: receiving data — first sample ${parsed.hr} bpm (rr beats: ${parsed.rr.size})")
         }
         // Surface live HR on the main looper (the UI's StateFlow expects main-thread updates).
-        handler.post { guardedCallback("live-sink") { liveSink(parsed.hr, parsed.rr) } }
+        handler.post { guardedCallback("live-sink") { liveSink(parsed.hr, parsed.rr, parsed.contact) } }
         enqueue(parsed.hr, parsed.rr, parsed.contact, recvMs)
     }
 

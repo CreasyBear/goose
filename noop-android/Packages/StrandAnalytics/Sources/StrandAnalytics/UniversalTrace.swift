@@ -16,7 +16,7 @@ import Foundation
 // emitted by `Backfiller` only in Connection mode. Android has no single `UniversalTrace` declaration that
 // combines them.
 
-public enum UniversalTrace {
+enum UniversalTrace {
 
     /// The R-R transport line: when a WHOOP 5 banked its first beat at all, and its first beat on a
     /// channel that labels its unit.
@@ -28,7 +28,7 @@ public enum UniversalTrace {
     /// predates labelling": the dates, and how many days of beats carry no unit label.
     ///
     /// Returns nil for a device that is not a WHOOP 5, so a WHOOP 4 export is unchanged.
-    public static func rrTransportLine(strictWhoop5: Bool,
+    static func rrTransportLine(strictWhoop5: Bool,
                                        firstRecordedUnix: Int?,
                                        firstLabelledUnix: Int?) -> String? {
         guard strictWhoop5 else { return nil }
@@ -56,7 +56,7 @@ public enum UniversalTrace {
     /// - Parameter behindToleranceSeconds: slack before flagging a BEHIND drift (#990) - a newest banked
     ///   record naturally trails wall time by hours, so the default is 48 h; beyond that "clockOk" was a
     ///   false all-clear (a -363 d drift used to read clockOk).
-    public static func clockDriftLine(newestUnix: Int,
+    static func clockDriftLine(newestUnix: Int,
                                       wallNowUnix: Int,
                                       oldestUnix: Int? = nil,
                                       firmwareLayout: Int? = nil,

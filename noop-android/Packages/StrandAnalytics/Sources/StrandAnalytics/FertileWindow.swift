@@ -12,9 +12,9 @@ import Foundation
 public enum FertileWindow {
 
     /// Past cycles with a clear rise needed before any estimate ahead is shown.
-    public static let minCycles = 3
+    static let minCycles = 3
     /// How many recent cycles the spread is taken from.
-    public static let recentCycles = 6
+    static let recentCycles = 6
 
     public enum Basis: Equatable, Sendable {
         /// From the rise days of past cycles.
@@ -31,9 +31,9 @@ public enum FertileWindow {
         public let lastDay: Int
         public let basis: Basis
         /// The past rise days the estimate used, newest first.
-        public let pastRiseDays: [Int]
+        package let pastRiseDays: [Int]
         /// The middle of the past rise days, for the explanation.
-        public let typicalRiseDay: Int?
+        package let typicalRiseDay: Int?
 
         public var length: Int { lastDay - firstDay + 1 }
     }
@@ -48,7 +48,7 @@ public enum FertileWindow {
     ///   - pastRiseDays: cycle days on which the temperature rose in COMPLETED past cycles, newest first.
     ///   - currentRiseDay: the cycle day of the rise detected in the current cycle, if any.
     ///   - positiveTestDay: the cycle day of a positive ovulation test logged in the current cycle, if any.
-    public static func estimate(pastRiseDays: [Int], currentRiseDay: Int?, positiveTestDay: Int?) -> Estimate? {
+    package static func estimate(pastRiseDays: [Int], currentRiseDay: Int?, positiveTestDay: Int?) -> Estimate? {
         let recent = Array(pastRiseDays.filter { (8...30).contains($0) }.prefix(recentCycles))
         let typical = recent.isEmpty ? nil : recent.sorted()[recent.count / 2]
         if let rise = currentRiseDay {
@@ -65,7 +65,7 @@ public enum FertileWindow {
                         pastRiseDays: recent, typicalRiseDay: typical)
     }
 
-    public static func status(_ estimate: Estimate, cycleDay: Int) -> Status {
+    package static func status(_ estimate: Estimate, cycleDay: Int) -> Status {
         if estimate.basis == .confirmedByRise || cycleDay > estimate.lastDay { return .over }
         if cycleDay < estimate.firstDay { return .before(daysUntil: estimate.firstDay - cycleDay) }
         return .during(day: cycleDay - estimate.firstDay + 1, of: estimate.length)

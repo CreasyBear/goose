@@ -150,7 +150,7 @@ public struct DailyMetric: Equatable, Codable, Sendable {
     /// "recovered today?" metric). The 5-min index — not a single whole-night SD — is stored deliberately:
     /// whole-night SD is dominated by the slow HR drift across sleep stages (reads 2-3× high) and is not
     /// comparable to a watch's short-window SDNN; the index is. v31 column, nullable: WHOOP/on-device nights
-    /// compute it from the night's R-R (`HRVAnalyzer.sdnnIndex`); Apple rows mirror their own SDNN reading;
+    /// compute it from the night's R-R (`HRVAnalyzer.sdnnIndex`); Apple rows hold their own SDNN here and nowhere else (`AppleHealthDay`);
     /// Oura/other imports carry no SDNN so it stays nil.
     public let avgSdnn: Double?
     /// Nightly ABSOLUTE skin temperature (°C) — the wear-gated mean over the night's detected sleep, the
@@ -271,6 +271,27 @@ extension WhoopStore {
     /// day's best session on for DISPLAY; this applies the identical comparison at WRITE time so it
     /// protects every caller (BLE live sources, importers, recomputes), not just the ones a caller
     /// happens to gate behind their own dedup toggle.
+    /// True when `dismissedSleep` holds a removal marker for `deviceId` overlapping `[effectiveStartTs, endTs)` (or exact `startTs`).
+    package static func isSleepSuppressedByDismissal(
+        _ db: Database,
+        deviceId: String,
+        startTs: Int,
+        effectiveStartTs: Int,
+        endTs: Int
+    ) throws -> Bool {
+        try Bool.fetchOne(
+            db,
+            sql: """
+                SELECT EXISTS (
+                    SELECT 1 FROM dismissedSleep
+                    WHERE deviceId = ?
+                      AND ((startTs < ? AND ? < endTs) OR startTs = ?)
+                )
+                """,
+            arguments: [deviceId, endTs, effectiveStartTs, startTs]
+        ) ?? false
+    }
+
     @discardableResult
     public func upsertSleepSessions(_ sessions: [CachedSleepSession], deviceId: String) async throws -> Int {
         try syncWrite { db in
@@ -294,11 +315,24 @@ extension WhoopStore {
                 // A hand-edited session remains a scoring INPUT even though it is stored beside the
                 // engine's `-noop` output. Ordinary detected sessions are derived output and stay silent.
                 let tracksAnalysisInput = !isComputedNamespace || s.userEdited
-                let before = tracksAnalysisInput ? try stored(s.startTs) : nil
+                let existing = try stored(s.startTs)
+                let before = tracksAnalysisInput ? existing : nil
+                // DATA-012: An unedited replay must never resurrect a sleep session covered by a `dismissedSleep`
+                // removal marker when no surviving user-edited session occupies this natural key.
+                if !s.userEdited, !(existing?.userEdited ?? false),
+                   try Self.isSleepSuppressedByDismissal(
+                       db,
+                       deviceId: deviceId,
+                       startTs: s.startTs,
+                       effectiveStartTs: s.effectiveStartTs,
+                       endTs: s.endTs
+                   ) {
+                    continue
+                }
                 // A re-serve of a night must never make the stored row LESS complete than it already is
                 // (upstream 7e7972a0d). Read through the same `stored(_:)` the revision tracking uses, so
                 // this costs no second query on the path that already fetched the row.
-                if !s.userEdited, let existing = try before ?? stored(s.startTs), !existing.userEdited {
+                if !s.userEdited, let existing, !existing.userEdited {
                     let candidate = CachedSleepSession(startTs: s.startTs, endTs: s.endTs, efficiency: nil,
                                                        restingHr: nil, avgHrv: nil, stagesJSON: s.stagesJSON)
                     if SleepMerge.richness(candidate) < SleepMerge.richness(existing) {
@@ -312,21 +346,21 @@ extension WhoopStore {
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(deviceId, startTs) DO UPDATE SET
                         -- A user-corrected night keeps its hand-set bed/wake times and stage breakdown;
-                        -- a recompute/import refresh (this path) updates only the derived vitals. The
-                        -- `userEdited` flag is preserved, never cleared here, so a later strap re-sync
-                        -- can't revert a correction (the dedicated edit path is `applySleepEdit`).
-                        endTs = CASE WHEN sleepSession.userEdited THEN sleepSession.endTs ELSE excluded.endTs END,
-                        efficiency = CASE WHEN sleepSession.userEdited THEN sleepSession.efficiency ELSE excluded.efficiency END,
-                        restingHr = excluded.restingHr,
-                        avgHrv = excluded.avgHrv,
-                        stagesJSON = CASE WHEN sleepSession.userEdited THEN sleepSession.stagesJSON ELSE excluded.stagesJSON END,
-                        startTsAdjusted = CASE WHEN sleepSession.userEdited THEN sleepSession.startTsAdjusted ELSE excluded.startTsAdjusted END,
-                        userEdited = sleepSession.userEdited,
-                        -- Derived from the day's motion coverage, so a recompute always refreshes it.
-                        stagingSparse = excluded.stagingSparse
+                        -- a recompute/import refresh (this path) updates only non-null derived vitals. The
+                        -- `userEdited` flag is preserved, never cleared here, so a later strap re-sync or
+                        -- archive re-import can't revert a correction (the dedicated edit path is `applySleepEdit`).
+                        endTs = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN sleepSession.endTs ELSE excluded.endTs END,
+                        efficiency = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN sleepSession.efficiency ELSE excluded.efficiency END,
+                        restingHr = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN COALESCE(excluded.restingHr, sleepSession.restingHr) ELSE excluded.restingHr END,
+                        avgHrv = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN COALESCE(excluded.avgHrv, sleepSession.avgHrv) ELSE excluded.avgHrv END,
+                        stagesJSON = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN sleepSession.stagesJSON ELSE excluded.stagesJSON END,
+                        startTsAdjusted = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 THEN sleepSession.startTsAdjusted ELSE excluded.startTsAdjusted END,
+                        userEdited = CASE WHEN sleepSession.userEdited != 0 THEN 1 ELSE excluded.userEdited END,
+                        -- Derived from the day's motion coverage; preserve on unedited archive replays when existing is edited unless recomputing.
+                        stagingSparse = CASE WHEN sleepSession.userEdited != 0 AND excluded.userEdited = 0 AND NOT ? THEN sleepSession.stagingSparse ELSE excluded.stagingSparse END
                     """, arguments: [deviceId, s.startTs, s.endTs, s.efficiency,
                                      s.restingHr, s.avgHrv, s.stagesJSON, s.userEdited, s.startTsAdjusted,
-                                     s.stagingSparse])
+                                     s.stagingSparse, isComputedNamespace])
                 n += db.changesCount
                 if tracksAnalysisInput, let after = try stored(s.startTs), before != after {
                     changedInputTimestamps.formUnion([
@@ -380,20 +414,57 @@ extension WhoopStore {
     }
 
     /// Reconcile only wake days the scorer actually rebuilt. Retire each derived row and its
-    /// epoch sidecar in the same transaction, preserving explicit wake and split/merge selections.
-    public func reconcileDetectedSleep(deviceId: String, wakeDays: [String: Range<Int>],
-                                       keeping: Set<Int>) async throws {
+    /// epoch sidecar in the same transaction, preserving explicit wake and split/merge selections. `takenBack` are the hours in which the
+    /// user brought a sleep back since the scorer read them: it could not find that one, and it stays.
+    package func reconcileDetectedSleep(deviceId: String, wakeDays: [String: Range<Int>],
+                                        keeping: Set<Int>, dismissed: [Range<Int>] = [],
+                                        takenBack: @Sendable (Database) throws -> [Range<Int>] = { _ in [] }) async throws {
+        try reconcileDetectedSleepImpl(deviceId: deviceId, wakeDays: wakeDays, keeping: keeping,
+                                       dismissed: dismissed, takenBack: takenBack)
+    }
+
+    /// Typed sibling of `reconcileDetectedSleep` taking a domain-scoped `SleepUndoReadContext` instead of a raw `Database`.
+    package func reconcileDetectedSleepWithContext(
+        deviceId: String,
+        wakeDays: [String: Range<Int>],
+        keeping: Set<Int>,
+        dismissed: [Range<Int>] = [],
+        takenBack: @Sendable (SleepUndoReadContext) throws -> [Range<Int>] = { _ in [] }
+    ) async throws {
+        try reconcileDetectedSleepImpl(deviceId: deviceId, wakeDays: wakeDays, keeping: keeping,
+                                       dismissed: dismissed) { db in
+            try takenBack(SleepUndoReadContext(db: db))
+        }
+    }
+
+    private func reconcileDetectedSleepImpl(
+        deviceId: String,
+        wakeDays: [String: Range<Int>],
+        keeping: Set<Int>,
+        dismissed: [Range<Int>],
+        takenBack: (Database) throws -> [Range<Int>]
+    ) throws {
         guard deviceId.hasSuffix("-noop"), !wakeDays.isEmpty else { return }
         try syncWrite { db in
             var retired = Set<String>()
+            let back = try takenBack(db)
             for (day, bounds) in wakeDays {
-                let starts = try Int.fetchAll(db, sql: """
-                    SELECT startTs FROM sleepSession WHERE deviceId = ? AND userEdited = 0
-                    AND endTs >= ? AND endTs < ?
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT startTs, endTs, coalesce(startTsAdjusted, startTs) AS effectiveStart
+                    FROM sleepSession WHERE deviceId = ? AND userEdited = 0 AND endTs >= ? AND endTs < ?
                     """, arguments: [deviceId, bounds.lowerBound, bounds.upperBound])
-                var stale = Set(starts).subtracting(keeping)
+                var stale = Set(rows.filter { row in
+                    let start: Int = row["effectiveStart"], end: Int = row["endTs"]
+                    return !back.contains { start < $0.upperBound && $0.lowerBound < end }
+                }.map { $0["startTs"] as Int }).subtracting(keeping)
                 guard !stale.isEmpty else { continue }
-                stale.subtract(try Self.overrideStarts(db, deviceId: deviceId, day: day))
+                let protected = try Self.overrideStarts(db, deviceId: deviceId, day: day)
+                for row in rows where protected.contains(row["startTs"]) {
+                    let start: Int = row["effectiveStart"], end: Int = row["endTs"]
+                    if !dismissed.contains(where: { start < $0.upperBound && $0.lowerBound < end }) {
+                        stale.remove(row["startTs"])
+                    }
+                }
                 for start in stale {
                     try db.execute(sql: "DELETE FROM sleepSession WHERE deviceId = ? AND startTs = ? AND userEdited = 0",
                                    arguments: [deviceId, start])
@@ -433,7 +504,7 @@ extension WhoopStore {
     /// A wake confirmation or split selects a particular start. Resolve those starts and
     /// retire their unedited twins in one snapshot so an edit cannot race the overlap heal.
     public func healSleepOverlaps(deviceId: String, from: Int, to: Int, scannedDays: Set<String>,
-                                  wakeDay: (Int) -> String, freshStarts: Set<Int>) async throws
+                                  wakeDay: @Sendable (Int) -> String, freshStarts: Set<Int>) async throws
         -> (kept: [CachedSleepSession], dropped: [CachedSleepSession]) {
         try syncWrite { db in
             let rows = try Self.sleepSessions(db: db, deviceId: deviceId, from: from, to: to, limit: 4000)
@@ -483,7 +554,7 @@ extension WhoopStore {
     /// (deviceId, `detectedStartTs`) — which never moves; the corrected onset is stored in
     /// `startTsAdjusted`. `newStartTs == detectedStartTs` leaves the onset effectively unchanged.
     /// `stagesJSON`, when non-nil, replaces the stored breakdown (the caller re-derives it for the new
-    /// window via `SleepStager.stageSession`, falling back to `SleepWindowReclip`); nil keeps the
+    /// window via `SleepStagerV2.stageSession`, falling back to `SleepWindowReclip`); nil keeps the
     /// existing stages. Returns rows changed (0 if no such session).
     @discardableResult
     public func applySleepEdit(deviceId: String, detectedStartTs: Int, newStartTs: Int, newEndTs: Int,
@@ -592,31 +663,31 @@ extension WhoopStore {
         }
     }
 
-    /// Manually ADD a sleep session the detector missed — typically a daytime NAP (#508). Inserts a NEW
-    /// row keyed by the chosen `startTs`, flagged `userEdited = 1` so the post-sync recompute's overlap
-    /// guard preserves it (drops any later re-detected session overlapping its window) exactly as it
-    /// protects a hand-corrected night — the manual nap can never be overwritten or folded away. `startTs`
-    /// is the immutable detected-style key; `startTsAdjusted` stays nil because a manually-added session's
-    /// onset IS the chosen onset (there is no "detected" onset to diverge from). `stagesJSON` is staged from
-    /// the raw streams over `[startTs, endTs]` by the caller (falling back to a single "awake" block when
-    /// the strap has no dense data there yet — the self-heal swaps in real stages once raw lands).
-    ///
-    /// Uses `ON CONFLICT(deviceId, startTs) DO NOTHING` so it is purely ADDITIVE: it can never clobber an
-    /// existing detected/edited session that happens to share the exact onset second. Returns rows inserted
-    /// (0 when a session already exists at that onset). Mirrors Android `insertManualSleepSession`.
+    /// Adds a sleep that the user gave: a nap the app did not find (#508). See the version that takes the transaction.
     @discardableResult
     public func insertManualSleepSession(deviceId: String, startTs: Int, endTs: Int,
                                          efficiency: Double?, stagesJSON: String?) async throws -> Int {
         try syncWrite { db in
-            try db.execute(sql: """
-                INSERT INTO sleepSession
-                    (deviceId, startTs, endTs, efficiency, restingHr, avgHrv, stagesJSON,
-                     userEdited, startTsAdjusted)
-                VALUES (?, ?, ?, ?, NULL, NULL, ?, 1, NULL)
-                ON CONFLICT(deviceId, startTs) DO NOTHING
-                """, arguments: [deviceId, startTs, endTs, efficiency, stagesJSON])
-            return db.changesCount
+            try Self.insertManualSleepSession(db, deviceId: deviceId, startTs: startTs, endTs: endTs,
+                                              efficiency: efficiency, stagesJSON: stagesJSON)
         }
+    }
+
+    /// Adds a row marked as the user's own, so that scoring keeps it, and marks its day to be scored. `startTsAdjusted` stays
+    /// empty: the start was given, not found. An existing row with that start stays as it is, and the answer is 0.
+    @discardableResult
+    package static func insertManualSleepSession(_ db: Database, deviceId: String, startTs: Int, endTs: Int,
+                                                 efficiency: Double?, stagesJSON: String?) throws -> Int {
+        try db.execute(sql: """
+            INSERT INTO sleepSession
+                (deviceId, startTs, endTs, efficiency, restingHr, avgHrv, stagesJSON,
+                 userEdited, startTsAdjusted)
+            VALUES (?, ?, ?, ?, NULL, NULL, ?, 1, NULL)
+            ON CONFLICT(deviceId, startTs) DO NOTHING
+            """, arguments: [deviceId, startTs, endTs, efficiency, stagesJSON])
+        let added = db.changesCount
+        if added > 0 { try markAnalysisInputsChanged(db, deviceId: deviceId, timestamps: [startTs, endTs]) }
+        return added
     }
 
     /// Replace ONLY the stage breakdown of an already user-edited night, leaving the corrected bed/wake
@@ -710,8 +781,8 @@ extension WhoopStore {
     /// `(deviceId, startTs)` is the primary key, so a start maps to exactly one end and the dictionary
     /// loses nothing. Unpaged on purpose: the window bounds the result, and a page limit sized from a
     /// caller's own list would silently drop rows for a caller that passed a sparse subset of a wide span.
-    public func sleepSessionBounds(deviceId: String, from: Int, to: Int) async throws -> [Int: Int] {
-        try syncRead { db in
+    public nonisolated func sleepSessionBounds(deviceId: String, from: Int, to: Int) async throws -> [Int: Int] {
+        try await asyncRead { db in
             var out: [Int: Int] = [:]
             let rows = try Row.fetchAll(db, sql: """
                 SELECT startTs, endTs FROM sleepSession
@@ -801,7 +872,11 @@ extension WhoopStore {
     @discardableResult
     public func upsertDailyMetrics(_ days: [DailyMetric], deviceId: String) async throws -> Int {
         try syncWrite { db in
-            try Self.upsertDailyMetrics(days, deviceId: deviceId, in: db)
+            let changed = try Self.upsertDailyMetrics(days, deviceId: deviceId, in: db)
+            // A dated import can change successors' causal baselines even outside their raw read windows.
+            // Start a score pass without dirtying any raw-day fingerprints; the Charge fold runs on reused days.
+            if changed > 0, !deviceId.hasSuffix("-noop") { _ = try Self.bumpSensorWriteSeq(db) }
+            return changed
         }
     }
 
@@ -888,30 +963,6 @@ extension WhoopStore {
         }
     }
 
-    /// Atomically refresh the two current-day activity fields without touching sleep, recovery,
-    /// energy, or any other derived value on the row. This is the lightweight foreground/backfill
-    /// path: a full analytics pass may still replace the complete row later, but fresh step/HR input
-    /// does not have to wait for that comparatively expensive pass before Today can update.
-    ///
-    /// A nil input means "not available from this refresh" and therefore preserves the stored value.
-    /// This matters while a stream is temporarily absent (for example during a reconnect): a partial
-    /// read must never erase the last valid current-day value.
-    @discardableResult
-    public func upsertDailyActivity(day: String, strain: Double?, steps: Int?,
-                                    deviceId: String) async throws -> Int {
-        guard strain != nil || steps != nil else { return 0 }
-        return try syncWrite { db in
-            try db.execute(sql: """
-                INSERT INTO dailyMetric (deviceId, day, strain, steps)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(deviceId, day) DO UPDATE SET
-                    strain = COALESCE(excluded.strain, dailyMetric.strain),
-                    steps = COALESCE(excluded.steps, dailyMetric.steps)
-                """, arguments: [deviceId, day, strain, steps])
-            return db.changesCount
-        }
-    }
-
     /// #1853: FILL-ONLY write of `skinTempC` for nights the backfill re-derived an absolute for.
     /// Updates ONLY the `skinTempC` column of an existing row, and ONLY when that column is currently
     /// NULL — never an upsert of a rebuilt row, never overwriting a measured value. A single-column
@@ -939,7 +990,7 @@ extension WhoopStore {
     }
 
     /// Read within an existing transaction when an action must bind to the exact row it validated.
-    public static func sleepSessions(db: Database, deviceId: String, from: Int, to: Int, limit: Int) throws -> [CachedSleepSession] {
+    package static func sleepSessions(db: Database, deviceId: String, from: Int, to: Int, limit: Int) throws -> [CachedSleepSession] {
         try Row.fetchAll(db, sql: """
             SELECT startTs, endTs, efficiency, restingHr, avgHrv, stagesJSON, userEdited,
                    startTsAdjusted, stagingSparse FROM sleepSession

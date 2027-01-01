@@ -49,15 +49,15 @@ public struct BreathProtocol: Equatable, Sendable, Identifiable {
     /// English source — one-line tagline under the orb when idle.
     public let subtitle: String
     /// English source — background / how-to for the ⓘ sheet.
-    public let edu: String
+    let edu: String
     /// English source — safety / who should skip; nil if none.
-    public let caution: String?
+    package let caution: String?
     /// English source — session length hint shown in the edu sheet.
-    public let sessionHint: String?
+    let sessionHint: String?
     public let mode: BreathProtocolMode
     public let category: BreathProtocolCategory
     /// Default session length when the user picks this pace (Open / 5 / 10 / 15 override in UI).
-    public let recommendedDurationMs: Int
+    let recommendedDurationMs: Int
     /// Empty when `mode == .guided`.
     public let stages: [BreathStage]
 
@@ -84,19 +84,19 @@ public struct BreathProtocol: Equatable, Sendable, Identifiable {
     }
 
     /// Sum of one full stage cycle in ms (0 for guided).
-    public var cycleDurationMs: Int {
+    var cycleDurationMs: Int {
         stages.reduce(0) { $0 + $1.durationMs }
     }
 }
 
 /// Haptic / phase cue list from a playable protocol for a fixed session window.
-public enum BreathProtocolPlayer {
+enum BreathProtocolPlayer {
 
-    public static let holdLoops: Int = 0
-    public static let textOnlyLoops: Int = 0
+    static let holdLoops: Int = 0
+    static let textOnlyLoops: Int = 0
 
     /// Map a stage type to the felt buzz count (parity with `BreathPacer` for inhale/exhale).
-    public static func loops(for phase: BreathPhase) -> Int {
+    static func loops(for phase: BreathPhase) -> Int {
         switch phase {
         case .inhale: return BreathPacer.inhaleLoops
         case .exhale: return BreathPacer.exhaleLoops
@@ -107,7 +107,7 @@ public enum BreathProtocolPlayer {
     /// Build cues covering `[0, sessionMs)` by repeating the protocol’s stage cycle.
     /// Guided protocols or empty stages → `[]`. `sessionMs < 1` → `[]`.
     /// Stops scheduling new stage onsets once `offsetMs >= sessionMs`.
-    public static func schedule(_ proto: BreathProtocol, sessionMs: Int) -> [BreathCue] {
+    static func schedule(_ proto: BreathProtocol, sessionMs: Int) -> [BreathCue] {
         guard proto.mode == .playable else { return [] }
         guard sessionMs >= 1 else { return [] }
         let stages = proto.stages.filter { $0.durationMs > 0 }

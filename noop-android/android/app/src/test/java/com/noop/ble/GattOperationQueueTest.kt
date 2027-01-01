@@ -140,8 +140,8 @@ class GattOperationQueueTest {
         field("connectedFamily").set(client, com.noop.protocol.DeviceFamily.WHOOP5)
         field("familyEstablished").set(client, true)
         field("sessionStarted").set(client, true)
-        client.linkEvent(LinkInput.DirectConnect(false))
-        client.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
         client.refreshBattery()
         assertTrue(client.readDisIdentity())
         @Suppress("UNCHECKED_CAST")
@@ -190,8 +190,8 @@ class GattOperationQueueTest {
         field("gattOps").set(client, ops)
         field("cmdCharacteristic").set(client, ch)
         field("connectedFamily").set(client, com.noop.protocol.DeviceFamily.WHOOP5)
-        client.linkEvent(LinkInput.DirectConnect(false))
-        client.linkEvent(LinkInput.GattConnected)
+        client.assembly.linkEvent(LinkInput.DirectConnect(false))
+        client.assembly.linkEvent(LinkInput.GattConnected)
         val type = PendingWrite::class.java
         val enqueue = { c: WhoopBleClient, pw: Any -> c.assembly.enqueueWrite(pw as PendingWrite) }
         val waiter = kotlinx.coroutines.CompletableDeferred<com.noop.ble.offload.AckDisposition>()
@@ -549,10 +549,10 @@ class GattOperationQueueTest {
         r.callback.onMtuChanged(g, 247, 0)
         if (owner) r.client.disconnect()
         else {
-            r.client.linkEvent(LinkInput.BondRequested)
+            r.client.assembly.linkEvent(LinkInput.BondRequested)
             r.client.onBondStateChanged(BluetoothDevice.BOND_BONDING, BluetoothDevice.BOND_NONE, r.device.address)
         }
-        assertTrue(r.client.currentLinkState().isDown)
+        assertTrue(r.client.assembly.currentLinkState().isDown)
         r.advance(3100)
         r.callback.onServicesDiscovered(g, 0)
         assertEquals(listOf("mtu"), r.requests)
@@ -602,17 +602,12 @@ class GattOperationQueueTest {
     @Test fun round2SilentRssiHasAnOwnerScopedBudget() = verifyOptionalReadBudget(true)
     @Test fun round2SilentBatteryHasAnOwnerScopedBudget() = verifyOptionalReadBudget(false)
 
-    @Test fun resetClearsStandardHrContactCacheForNextLinkSession() {
+    @Test fun theLastWordAboutSkinEndsWithItsLink() {
         val r = LinkRig()
         r.ready()
-        r.client.assembly.livePersistence.lastStandardHrContactByOwner["whoop-1"] =
-            com.noop.protocol.StandardHrContact.SUPPORTED_DETECTED
-        assertTrue(r.client.assembly.livePersistence.lastStandardHrContactByOwner.isNotEmpty())
+        r.client.assembly.livePersistence.contactThisLink = com.noop.protocol.StandardHrContact.SUPPORTED_DETECTED
         BleTestAccess.invokeMethod(r.client, "reset", emptyArray())
-        assertTrue(
-            "reset() must clear lastStandardHrContactByOwner so each link records its opening contact state",
-            r.client.assembly.livePersistence.lastStandardHrContactByOwner.isEmpty(),
-        )
+        assertEquals("the next link says its own first word", null, r.client.assembly.livePersistence.contactThisLink)
     }
 
     @Test fun round2MissingPuffinResponseChannelRecoversAfterPartialReadiness() {
@@ -628,8 +623,8 @@ class GattOperationQueueTest {
         val good = channel(SyntheticStrap.WHOOP5_EVENT_CHAR)
         org.robolectric.Shadows.shadowOf(g).addDiscoverableService(service)
         g.discoverServices()
-        r.client.linkEvent(LinkInput.OsBondState(true))
-        r.client.linkEvent(LinkInput.EncryptedResult(true, protocolAcknowledged = true))
+        r.client.assembly.linkEvent(LinkInput.OsBondState(true))
+        r.client.assembly.linkEvent(LinkInput.EncryptedResult(true, protocolAcknowledged = true))
         @Suppress("UNCHECKED_CAST")
         val queue = r.field("cccdQueue").get(r.client) as java.util.Queue<BluetoothGattCharacteristic>
         queue.add(missing)

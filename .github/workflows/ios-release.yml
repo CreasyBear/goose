@@ -1,0 +1,231 @@
+# R6-05c: manual iOS release for Goose. Runs only when someone starts it from the Actions tab (workflow_dispatch):
+# no push, pull_request or schedule trigger, so it spends no automatic CI minutes.
+#
+# unsigned-ipa  Release build with no signing identity, kept widget extension and the inside-out sideload entitlement
+#               template (Tools/prepare-ios-sideload-app.sh), packaged as goose-<ver>-ios-unsigned.ipa with
+#               SHA256SUMS.txt and an updated copy of altstore-source.json, uploaded as a workflow artifact. Publishing
+#               the GitHub Release and committing the source stay manual, owner-approved steps.
+# testflight    Optional ($99 account). Behind the `apple-release` environment (required reviewer); signing material
+#               comes only from the named secrets, is written only under $RUNNER_TEMP, and is removed in an
+#               always-run teardown.
+#
+# Pattern reference (key names and step order only): ryanbr/noop@2a1de7609843b095505274ad6fc811757210be80
+# .github/workflows/fork-release.yml `ios` job (Release-only build, keep the widget appex, sideload template, Payload zip).
+name: ios-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Marketing version, MAJOR.MINOR.PATCH (e.g. 0.3.0)"
+        required: true
+        type: string
+      build_number:
+        description: "Build number (positive integer, increases every upload)"
+        required: true
+        type: string
+      publish_testflight:
+        description: "Also sign and upload to TestFlight (needs the apple-release environment)"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "One-line release notes for the AltStore source entry"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release
+  cancel-in-progress: false
+
+env:
+  # Pinned toolchain: iOS 26 SDK (Xcode 26) compiles the adopted #available(iOS 26) branches; runtime stays iOS 17.
+  XCODE_APP: /Applications/Xcode_26.0.app
+  VERSION: ${{ inputs.version }}
+  BUILD_NUMBER: ${{ inputs.build_number }}
+
+jobs:
+  unsigned-ipa:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "version must be MAJOR.MINOR.PATCH"; exit 1; }
+          [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "build_number must be a positive integer"; exit 1; }
+
+      - name: Select pinned Xcode
+        run: |
+          set -euo pipefail
+          [ -d "$XCODE_APP" ] || { echo "missing $XCODE_APP; installed:"; ls -d /Applications/Xcode*.app; exit 1; }
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version && swift --version
+
+      - name: Install XcodeGen
+        # Homebrew keeps no old formula versions, so this is whatever homebrew-core ships on the image (as upstream).
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: noop-android
+        run: xcodegen generate --spec GooseiOS.yml
+
+      - name: Build and package goose-<ver>-ios-unsigned.ipa (Release, unsigned, widget extension kept)
+        # scripts/ios_package_unsigned.sh: Release only (a Debug build carries get-task-allow and fails SideStore
+        # re-sign, arch §4.6 rule 5), keeps GooseiOSWidgets.appex (rule 4), embeds the sideload template on a staged copy.
+        run: >-
+          scripts/ios_package_unsigned.sh --version "$VERSION" --build-number "$BUILD_NUMBER"
+          --derived-data "$RUNNER_TEMP/dd" "$RUNNER_TEMP/out"
+
+      - name: Add the release to a copy of altstore-source.json
+        env:
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"; IPA="goose-${VERSION}-ios-unsigned.ipa"
+          cp altstore-source.json "$OUT/altstore-source.json"
+          python3 scripts/update_altstore_source.py --add-version --source-file "$OUT/altstore-source.json" \
+            --version "$VERSION" --build "$BUILD_NUMBER" --date "$(date -u +%F)" \
+            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${IPA}" \
+            --sha256 "$(shasum -a 256 "$OUT/$IPA" | cut -d' ' -f1)" --size "$(stat -f %z "$OUT/$IPA")" \
+            --min-os 17.0 ${RELEASE_NOTES:+--notes "$RELEASE_NOTES"}
+
+      - name: iOS source guard
+        run: python3 tools/perf/ios_source_guard.py
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: goose-${{ inputs.version }}-ios-unsigned
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 14
+
+  testflight:
+    needs: unsigned-ipa
+    if: ${{ inputs.publish_testflight == true }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: apple-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Select pinned Xcode and generate the project
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          (cd noop-android && xcodegen generate --spec GooseiOS.yml)
+
+      - name: Install signing material (under $RUNNER_TEMP only)
+        env:
+          IOS_DIST_CERT_P12_B64: ${{ secrets.IOS_DIST_CERT_P12_B64 }}
+          IOS_DIST_CERT_PASS: ${{ secrets.IOS_DIST_CERT_PASS }}
+          IOS_PROFILE_APP_B64: ${{ secrets.IOS_PROFILE_APP_B64 }}
+          IOS_PROFILE_WIDGETS_B64: ${{ secrets.IOS_PROFILE_WIDGETS_B64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          SIGN="$RUNNER_TEMP/signing"
+          mkdir -p "$SIGN/profiles" "$SIGN/private_keys"
+          KEYCHAIN="$SIGN/goose-release.keychain-db"
+          # Recorded before the keychain exists, so the teardown deletes it even if a later line here fails.
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$KEYCHAIN_PASS"
+          printf '%s' "$IOS_DIST_CERT_P12_B64" | base64 --decode > "$SIGN/dist.p12"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+          security import "$SIGN/dist.p12" -P "$IOS_DIST_CERT_PASS" -T /usr/bin/codesign -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$SIGN/dist.p12"
+          # Profiles live in $RUNNER_TEMP; Xcode's profile folders get symlinks to them, removed in teardown.
+          : > "$SIGN/links.txt"
+          for kind in APP WIDGETS; do
+            var="IOS_PROFILE_${kind}_B64"
+            printf '%s' "${!var}" | base64 --decode > "$SIGN/profile-$kind.mobileprovision"
+            security cms -D -i "$SIGN/profile-$kind.mobileprovision" > "$SIGN/profile-$kind.plist"
+            uuid=$(plutil -extract UUID raw "$SIGN/profile-$kind.plist")
+            name=$(plutil -extract Name raw "$SIGN/profile-$kind.plist")
+            team=$(plutil -extract TeamIdentifier.0 raw "$SIGN/profile-$kind.plist")
+            mv "$SIGN/profile-$kind.mobileprovision" "$SIGN/profiles/$uuid.mobileprovision"
+            for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+              mkdir -p "$dir"
+              ln -sf "$SIGN/profiles/$uuid.mobileprovision" "$dir/$uuid.mobileprovision"
+              echo "$dir/$uuid.mobileprovision" >> "$SIGN/links.txt"
+            done
+            printf '%s\n' "$name" > "$SIGN/profile-$kind.name"
+            printf '%s\n' "$team" > "$SIGN/team"
+          done
+          printf '%s' "$ASC_KEY_P8" > "$SIGN/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          APP_ID=$(plutil -extract Entitlements.application-identifier raw "$SIGN/profile-APP.plist")
+          WIDGET_ID=$(plutil -extract Entitlements.application-identifier raw "$SIGN/profile-WIDGETS.plist")
+          TEAM=$(cat "$SIGN/team")
+          # Per-target profile through the target name; identity and team for every target in the archive.
+          cat > "$SIGN/release.xcconfig" <<EOF
+          CODE_SIGN_STYLE = Manual
+          DEVELOPMENT_TEAM = $TEAM
+          CODE_SIGN_IDENTITY = Apple Distribution
+          OTHER_CODE_SIGN_FLAGS = --keychain $KEYCHAIN
+          GOOSE_PROFILE_GooseiOS = $(cat "$SIGN/profile-APP.name")
+          GOOSE_PROFILE_GooseiOSWidgets = $(cat "$SIGN/profile-WIDGETS.name")
+          PROVISIONING_PROFILE_SPECIFIER = \$(GOOSE_PROFILE_\$(TARGET_NAME))
+          EOF
+          # plistlib escapes the profile names (they are free text in the developer portal).
+          python3 - "$SIGN/exportOptions.plist" "$TEAM" "${APP_ID#*.}" "$(cat "$SIGN/profile-APP.name")" \
+            "${WIDGET_ID#*.}" "$(cat "$SIGN/profile-WIDGETS.name")" <<'PY'
+          import plistlib, sys
+          path, team, app_id, app_profile, widget_id, widget_profile = sys.argv[1:]
+          with open(path, "wb") as f:
+              plistlib.dump({"method": "app-store-connect", "destination": "export", "signingStyle": "manual",
+                             "teamID": team, "provisioningProfiles": {app_id: app_profile, widget_id: widget_profile}}, f)
+          PY
+
+      - name: Archive and export (Release, distribution-signed)
+        run: |
+          set -euo pipefail
+          SIGN="$RUNNER_TEMP/signing"
+          xcodebuild archive -project noop-android/Goose.xcodeproj -scheme GooseiOS -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+            -archivePath "$RUNNER_TEMP/build/Goose.xcarchive" -xcconfig "$SIGN/release.xcconfig" \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/build/Goose.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$SIGN/exportOptions.plist"
+          ls -l "$RUNNER_TEMP/export"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA=$(find "$RUNNER_TEMP/export" -maxdepth 1 -name '*.ipa' | head -n 1)
+          test -n "$IPA" || { echo "no exported .ipa"; exit 1; }
+          # altool finds AuthKey_<id>.p8 under ./private_keys of its working directory.
+          cd "$RUNNER_TEMP/signing"
+          API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/signing/private_keys" \
+            xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          SIGN="$RUNNER_TEMP/signing"
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
+          if [ -f "$SIGN/links.txt" ]; then while IFS= read -r link; do rm -f "$link"; done < "$SIGN/links.txt"; fi
+          rm -rf "$SIGN" "$RUNNER_TEMP/build" "$RUNNER_TEMP/export"

@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.ingest.HealthConnectWeightSync
 import android.content.SharedPreferences
 import com.noop.analytics.WeightReading
 import com.noop.data.AppleDaily
@@ -23,7 +24,7 @@ class HealthConnectWeightSyncTest {
         profile.weightKg = 80.0
         assertFalse(profile.useHealthConnectWeight)
         assertNull(HealthConnectWeightSync.apply(profile, listOf(hcDay("2026-09-25", 72.4))))
-        assertEquals(80.0, profile.weightKg, 1e-4)
+        assertEquals(80.0, profile.weightKg!!, 1e-4)
         assertNull(profile.healthConnectWeightDay)
     }
 
@@ -34,7 +35,7 @@ class HealthConnectWeightSyncTest {
         profile.useHealthConnectWeight = true
         val rows = listOf(hcDay("2026-09-20", 73.0), hcDay("2026-09-25", 72.4), hcDay("2026-09-26", null))
         assertEquals(WeightReading("2026-09-25", 72.4), HealthConnectWeightSync.apply(profile, rows))
-        assertEquals(72.4, profile.weightKg, 1e-4)
+        assertEquals(72.4, profile.weightKg!!, 1e-4)
         assertEquals("2026-09-25", profile.healthConnectWeightDay)
     }
 
@@ -44,7 +45,7 @@ class HealthConnectWeightSyncTest {
         profile.weightKg = 80.0
         profile.useHealthConnectWeight = true
         assertNull(HealthConnectWeightSync.apply(profile, listOf(hcDay("2026-09-25", null))))
-        assertEquals(80.0, profile.weightKg, 1e-4)
+        assertEquals(80.0, profile.weightKg!!, 1e-4)
         assertNull(profile.healthConnectWeightDay)
     }
 
@@ -55,7 +56,7 @@ class HealthConnectWeightSyncTest {
         HealthConnectWeightSync.apply(profile, listOf(hcDay("2026-09-25", 72.4)))
         profile.useHealthConnectWeight = false
         assertNull(HealthConnectWeightSync.apply(profile, listOf(hcDay("2026-09-27", 71.0))))
-        assertEquals(72.4, profile.weightKg, 1e-4)
+        assertEquals(72.4, profile.weightKg!!, 1e-4)
     }
 
     @Test

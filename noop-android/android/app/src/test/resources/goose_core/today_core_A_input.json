@@ -1,0 +1,113 @@
+{
+  "nadirEpochSec": 1773113400,
+  "momentumDays": [],
+  "doses": [
+    {
+      "amount": 120,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773093600,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "c0",
+      "compoundId": "caffeine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 95,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773129600,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "c1",
+      "compoundId": "caffeine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 200,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773129600,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "t1",
+      "compoundId": "l_theanine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 80,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773151200,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "c2",
+      "compoundId": "caffeine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 0.5,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773180000,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "m1",
+      "compoundId": "melatonin_ir",
+      "doseUnknown": false
+    },
+    {
+      "amount": 0.5,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1772841600,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "g1",
+      "compoundId": "semaglutide_sc",
+      "doseUnknown": false
+    },
+    {
+      "amount": 400,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1773176400,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "mg1",
+      "compoundId": "magnesium_glycinate",
+      "doseUnknown": false
+    },
+    {
+      "amount": 100,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1772841600,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "t0",
+      "compoundId": "l_theanine",
+      "doseUnknown": false
+    }
+  ],
+  "compoundOverrides": [],
+  "mainNight": {
+    "startEpochSec": 1773097200,
+    "endEpochSec": 1773126000
+  },
+  "archive": [],
+  "activeStackCount": 0,
+  "mealEpochsSec": [
+    1773082800,
+    1773127800,
+    1773145800,
+    1773169200
+  ],
+  "zone": {"offsetSec": 0},
+  "schedules": [],
+  "plannedBedtimeEpochSec": 1773181800,
+  "dayIso": "2026-03-10",
+  "nowEpochSec": 1773154800,
+  "metrics": {"source": "PRIMARY_STRAP"}
+}

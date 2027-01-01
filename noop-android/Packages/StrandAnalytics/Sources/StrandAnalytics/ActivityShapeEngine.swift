@@ -26,15 +26,15 @@ import Foundation
 
 /// A personal time-of-day activity profile.
 public struct ActivityShape: Equatable, Sendable {
-    /// Cumulative fraction of a typical day's active energy burned by the END of each hour.
+    /// Cumulative fraction of a typical day's active energy burned by the END of each hour, counted from the beginning of the day.
     /// 24 entries, non-decreasing, last entry 1.0.
-    public let cumulativeByHour: [Double]
+    let cumulativeByHour: [Double]
     /// How many usable days the shape was fitted from — surfaced so callers can say how well-known it is.
-    public let sampleDays: Int
+    package let sampleDays: Int
     /// Typical active kcal in each local hour. Unlike `cumulativeByHour`, this retains magnitude and
     /// therefore lets a quiet morning use the person's historical remainder instead of dividing by a
     /// near-zero fraction.
-    public let expectedActiveByHour: [Double]
+    let expectedActiveByHour: [Double]
 
     public init(cumulativeByHour: [Double], sampleDays: Int,
                 expectedActiveByHour: [Double] = []) {
@@ -50,7 +50,7 @@ public struct ActivityShape: Equatable, Sendable {
     ///
     /// Real local-day seconds rather than a fixed 86,400, matching `EnergyEngine.DayContext`, so a
     /// 23- or 25-hour DST day maps onto the curve correctly.
-    public func expectedFraction(elapsedSeconds: Double, dayDurationSeconds: Double) -> Double {
+    func expectedFraction(elapsedSeconds: Double, dayDurationSeconds: Double) -> Double {
         guard cumulativeByHour.count == 24, dayDurationSeconds > 0 else { return 0 }
         let progress = min(1, max(0, elapsedSeconds / dayDurationSeconds))
         let position = progress * 24
@@ -63,7 +63,7 @@ public struct ActivityShape: Equatable, Sendable {
         return min(1, max(0, start + (end - start) * withinHour))
     }
 
-    public func expectedActivity(elapsedSeconds: Double, dayDurationSeconds: Double)
+    func expectedActivity(elapsedSeconds: Double, dayDurationSeconds: Double)
         -> (toNow: Double, remaining: Double)? {
         guard expectedActiveByHour.count == 24, dayDurationSeconds > 0 else { return nil }
         let position = min(24, max(0, elapsedSeconds / dayDurationSeconds * 24))
@@ -76,30 +76,30 @@ public struct ActivityShape: Equatable, Sendable {
     }
 }
 
-public enum ActivityShapeEngine {
+package enum ActivityShapeEngine {
     /// Below this the curve is not offered at all and the caller keeps the linear fallback. A shape
     /// fitted from a handful of days is a description of those days, not of the person.
-    public static let minimumDays = 7
-    public static let maximumWindowDays = 28
+    static let minimumDays = 7
+    package static let maximumWindowDays = 28
     /// A day must carry at least this much active energy to describe a shape. A near-zero day has no
     /// meaningful distribution to normalize — dividing by it manufactures a shape out of rounding.
-    public static let minimumDailyActiveKcal = 50.0
+    static let minimumDailyActiveKcal = 50.0
 
     /// One day's active energy split into 24 local hours.
-    public struct DayProfile: Equatable, Sendable {
-        public let day: String
-        /// 24 entries, hour 0...23, active kcal only (basal excluded — basal is flat and would
+    package struct DayProfile: Equatable, Sendable {
+        package let day: String
+        /// 24 entries, the first hour of the day first, active kcal only (basal excluded — basal is flat and would
         /// flatten the very shape this measures).
-        public let activeByHour: [Double]
+        let activeByHour: [Double]
 
-        public init(day: String, activeByHour: [Double]) {
+        package init(day: String, activeByHour: [Double]) {
             self.day = day
             self.activeByHour = activeByHour
         }
     }
 
     /// Fit a shape, or nil when there is not enough usable history to claim one.
-    public static func fit(days: [DayProfile]) -> ActivityShape? {
+    package static func fit(days: [DayProfile]) -> ActivityShape? {
         let usable = days
             .filter { $0.activeByHour.count == 24 }
             .compactMap { day -> [Double]? in

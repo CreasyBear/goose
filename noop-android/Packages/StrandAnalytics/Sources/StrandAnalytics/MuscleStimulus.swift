@@ -26,31 +26,31 @@ import WhoopStore
 //   • **Stimulus is never labelled as sets.** Indirect work adds credit, so the totals here are larger
 //     than the sets actually performed. Showing both under one heading would make the same word mean
 //     two things on one screen.
-public enum MuscleStimulus {
+enum MuscleStimulus {
 
     // MARK: - The anchors
 
     /// Below this share of one-rep max a set contributes no stimulus. The conventional lower bound for
     /// load that drives adaptation; under it the set is essentially a warmup regardless of how it feels.
-    public static let minimumRelativeLoad = 0.30
+    static let minimumRelativeLoad = 0.30
     /// At and above this share, the intensity term is at full weight.
-    public static let fullRelativeLoad = 0.70
+    static let fullRelativeLoad = 0.70
     /// Applied when a set carries no RPE. Deliberately mid-range rather than 1.0: an unrated set is
     /// unknown, not maximal, and defaulting it to maximal would make a light unrated session look like
     /// a brutal one. Callers report the rated share alongside, so the reader can see how much of the
     /// estimate is resting on this.
-    public static let unratedProximity = 0.75
+    static let unratedProximity = 0.75
     /// Indirect work counts as half. The usual convention for crediting a secondary muscle — a bench
     /// press is not nothing for the triceps, and it is not a triceps session either.
-    public static let secondaryShare = 0.5
+    static let secondaryShare = 0.5
     /// How far back the strength reference looks. Long enough to survive a light block, short enough
     /// that a year-old max no longer defines what is heavy today.
-    public static let referenceWindowDays = 84
+    static let referenceWindowDays = 84
 
     // MARK: - The two factors
 
     /// How much the load itself contributes, from the share of one-rep max.
-    public static func intensityFactor(relativeLoad r: Double) -> Double {
+    static func intensityFactor(relativeLoad r: Double) -> Double {
         guard r > minimumRelativeLoad else { return 0 }
         guard r < fullRelativeLoad else { return 1 }
         return (r - minimumRelativeLoad) / (fullRelativeLoad - minimumRelativeLoad)
@@ -63,7 +63,7 @@ public enum MuscleStimulus {
     /// so half a point of perceived effort — well inside the noise of the scale — moved a set's weight
     /// by 50 %, and two lifters rating the same set 5 and 5.5 got materially different weekly loads.
     /// The straight line now runs 0.2 at RPE 5 to 1.0 at RPE 10 with no step in it.
-    public static func proximityFactor(rpe: Double?) -> Double {
+    static func proximityFactor(rpe: Double?) -> Double {
         guard let rpe else { return unratedProximity }
         if rpe >= 10 { return 1 }
         if rpe <= 5 { return 0.2 }
@@ -80,11 +80,11 @@ public enum MuscleStimulus {
     /// The reference is deliberately "as of the set", not the all-time best. Using the current max
     /// would make every old set look easier in hindsight than it was, purely because the lifter got
     /// stronger since, and the map's history would quietly re-colour itself after every PR.
-    public struct StrengthReference {
+    struct StrengthReference {
         /// templateId -> (timestamp, best e1RM that day), ascending.
         private let points: [String: [(ts: Int, e1rm: Double)]]
 
-        public init(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate]) {
+        init(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate]) {
             var byTemplate: [String: [(ts: Int, e1rm: Double)]] = [:]
             for workout in workouts {
                 for exercise in workout.exercises {
@@ -104,7 +104,7 @@ public enum MuscleStimulus {
         }
 
         /// The best estimate in the trailing window ending at `ts`, inclusive.
-        public func best(templateId: String, asOf ts: Int) -> Double? {
+        func best(templateId: String, asOf ts: Int) -> Double? {
             guard let series = points[templateId] else { return nil }
             let floor = ts - referenceWindowDays * 86_400
             var best: Double?
@@ -131,7 +131,7 @@ public enum MuscleStimulus {
     /// There is no `category` field to test instead; the catalogue only marks a stretch by name (the
     /// same heuristic `Tools/build_exercise_catalog.py` uses to pick `duration` mode), so this matches
     /// the title rather than leave every stretch silently counted as a hard set.
-    public static func setStimulus(_ set: HevySet,
+    static func setStimulus(_ set: HevySet,
                                    templateId: String?,
                                    template: HevyExerciseTemplate?,
                                    at ts: Int,
@@ -154,16 +154,16 @@ public enum MuscleStimulus {
     ///
     /// `ratedShare` is not decoration: without RPE the proximity term is a constant, so half the model
     /// is inert and the screen has to be able to say so.
-    public struct Result: Equatable, Sendable {
-        public let byMuscle: [HevyMuscleGroup: Double]
-        public let workingSetCount: Int
-        public let ratedSetCount: Int
+    struct Result: Equatable, Sendable {
+        let byMuscle: [HevyMuscleGroup: Double]
+        let workingSetCount: Int
+        let ratedSetCount: Int
 
-        public var ratedShare: Double {
+        var ratedShare: Double {
             workingSetCount > 0 ? Double(ratedSetCount) / Double(workingSetCount) : 0
         }
 
-        public init(byMuscle: [HevyMuscleGroup: Double], workingSetCount: Int, ratedSetCount: Int) {
+        init(byMuscle: [HevyMuscleGroup: Double], workingSetCount: Int, ratedSetCount: Int) {
             self.byMuscle = byMuscle
             self.workingSetCount = workingSetCount
             self.ratedSetCount = ratedSetCount
@@ -175,7 +175,7 @@ public enum MuscleStimulus {
     /// The primary muscle takes the whole stimulus; every secondary muscle takes `secondaryShare` of
     /// it — each one, not a share divided between them. That is what "indirect work counts as half a
     /// set" means, and it is why these totals exceed the sets performed.
-    public static func stimulus(for workouts: [HevyWorkout],
+    static func stimulus(for workouts: [HevyWorkout],
                                 templates: [String: HevyExerciseTemplate],
                                 reference: StrengthReference) -> Result {
         var byMuscle: [HevyMuscleGroup: Double] = [:]
@@ -246,19 +246,19 @@ public enum MuscleStimulus {
     ///
     /// The index is a VIEW OF ONE HISTORY at one timezone offset. It is not a cache with a lifetime:
     /// rebuild it when the sessions change, and never keep one across a data reload.
-    public struct SessionStimulusIndex: Sendable {
+    struct SessionStimulusIndex: Sendable {
 
         /// One priced session.
-        public struct Session: Equatable, Sendable {
-            public let workoutId: String
-            public let startTs: Int
+        struct Session: Equatable, Sendable {
+            let workoutId: String
+            let startTs: Int
             /// Local day key, at the offset the index was built with.
-            public let day: String
-            public let byMuscle: [HevyMuscleGroup: Double]
-            public let workingSetCount: Int
-            public let ratedSetCount: Int
+            let day: String
+            let byMuscle: [HevyMuscleGroup: Double]
+            let workingSetCount: Int
+            let ratedSetCount: Int
 
-            public init(workoutId: String, startTs: Int, day: String,
+            init(workoutId: String, startTs: Int, day: String,
                         byMuscle: [HevyMuscleGroup: Double],
                         workingSetCount: Int, ratedSetCount: Int) {
                 self.workoutId = workoutId
@@ -272,9 +272,9 @@ public enum MuscleStimulus {
 
         /// Ascending by start, so a window is a contiguous run and the last write of a day wins in the
         /// same order every other derivation here uses.
-        public let sessions: [Session]
+        let sessions: [Session]
 
-        public init(workouts: [HevyWorkout],
+        init(workouts: [HevyWorkout],
                     templates: [String: HevyExerciseTemplate],
                     tzOffsetSeconds: Int = 0) {
             let reference = StrengthReference(workouts: workouts, templates: templates)
@@ -285,7 +285,7 @@ public enum MuscleStimulus {
         }
 
         /// Sum of the sessions `include` accepts. The one aggregation everything else is phrased in.
-        public func total(where include: (Session) -> Bool = { _ in true }) -> Result {
+        func total(where include: (Session) -> Bool = { _ in true }) -> Result {
             var byMuscle: [HevyMuscleGroup: Double] = [:]
             var sets = 0
             var rated = 0
@@ -298,7 +298,7 @@ public enum MuscleStimulus {
         }
 
         /// The Monday–Sunday week containing `anchorDay`, cut on the day keys the index already carries.
-        public func week(containing anchorDay: String) -> Result {
+        func week(containing anchorDay: String) -> Result {
             guard let monday = WeeklyDigestEngine.mondayOfWeek(containing: anchorDay) else {
                 return Result(byMuscle: [:], workingSetCount: 0, ratedSetCount: 0)
             }
@@ -312,7 +312,7 @@ public enum MuscleStimulus {
     /// Convenience for a caller with exactly one week to draw. A screen that also wants the usual week,
     /// the outstanding load or a fitted time constant should build a `SessionStimulusIndex` once and ask
     /// it — that is the whole reason the index exists.
-    public static func weeklyStimulus(containing anchorDay: String,
+    static func weeklyStimulus(containing anchorDay: String,
                                       workouts: [HevyWorkout],
                                       templates: [String: HevyExerciseTemplate],
                                       tzOffsetSeconds: Int = 0) -> Result {
@@ -333,7 +333,7 @@ public enum MuscleStimulus {
     /// Fewer than three training weeks yields nothing: three points is the least that can pretend to be
     /// a typical value, and below that the caller is expected to say it has no reference rather than
     /// draw one.
-    public static func typicalWeeklyStimulus(index: SessionStimulusIndex,
+    static func typicalWeeklyStimulus(index: SessionStimulusIndex,
                                              endingBefore anchorDay: String,
                                              weeks: Int = 8) -> [HevyMuscleGroup: Double] {
         guard var monday = WeeklyDigestEngine.mondayOfWeek(containing: anchorDay) else { return [:] }
@@ -362,7 +362,7 @@ public enum MuscleStimulus {
 
     /// Convenience for a caller with no index. Builds one — a full pass over the history — so prefer
     /// the index form whenever the same screen also asks any other question of the same sessions.
-    public static func typicalWeeklyStimulus(_ workouts: [HevyWorkout],
+    static func typicalWeeklyStimulus(_ workouts: [HevyWorkout],
                                              templates: [String: HevyExerciseTemplate],
                                              endingBefore anchorDay: String,
                                              weeks: Int = 8,
@@ -390,11 +390,11 @@ public enum MuscleStimulus {
 // So the assumption is made explicit, kept small, and made CORRECTABLE. The defaults below are the
 // conventional 48-to-72-hour range. When the wearer says how a muscle actually feels, those answers —
 // not the default — decide the curve for that muscle.
-public enum MuscleRecovery {
+enum MuscleRecovery {
 
     /// Rating a person can give a muscle, coarsest useful scale. Four options, because a finer one asks
     /// for a precision nobody has about their own triceps.
-    public enum Feeling: Int, Sendable, CaseIterable, Codable {
+    enum Feeling: Int, Sendable, CaseIterable, Codable {
         case fresh = 0
         case slightlyTired = 1
         case clearlyTired = 2
@@ -408,12 +408,12 @@ public enum MuscleRecovery {
     /// time: that number depends on the very time constant being fitted, so storing it would bake
     /// today's model into tomorrow's evidence. The prediction is recomputed from the training log for
     /// whichever constant is being tested.
-    public struct Observation: Equatable, Sendable {
-        public let group: HevyMuscleGroup
-        public let ts: Int
-        public let feeling: Feeling
+    struct Observation: Equatable, Sendable {
+        let group: HevyMuscleGroup
+        let ts: Int
+        let feeling: Feeling
 
-        public init(group: HevyMuscleGroup, ts: Int, feeling: Feeling) {
+        init(group: HevyMuscleGroup, ts: Int, feeling: Feeling) {
             self.group = group
             self.ts = ts
             self.feeling = feeling
@@ -422,7 +422,7 @@ public enum MuscleRecovery {
 
     /// Larger muscles are conventionally given the longer end of the 48-72 hour range. An assumption,
     /// stated as one, and the starting point the wearer's own answers pull away from.
-    public static func defaultTauSeconds(for group: HevyMuscleGroup) -> Double {
+    static func defaultTauSeconds(for group: HevyMuscleGroup) -> Double {
         switch group {
         case .quadriceps, .hamstrings, .glutes, .lats, .upperBack, .lowerBack, .chest:
             return 72 * 3600
@@ -435,13 +435,13 @@ public enum MuscleRecovery {
     static let tauGridSeconds: [Double] = stride(from: 12.0, through: 168.0, by: 6.0).map { $0 * 3600 }
 
     /// Answers needed before the fit is trusted at all; below it the default dominates.
-    public static let observationsForFullTrust = 8
+    static let observationsForFullTrust = 8
 
     /// Load still outstanding per muscle, decaying exponentially from each session.
     ///
     /// Sessions are counted from when they STARTED, matching every other date on the screen. A session
     /// in the future contributes nothing rather than a value greater than its own stimulus.
-    public static func fatigue(index: MuscleStimulus.SessionStimulusIndex,
+    static func fatigue(index: MuscleStimulus.SessionStimulusIndex,
                                now: Int,
                                tau: (HevyMuscleGroup) -> Double = defaultTauSeconds)
         -> [HevyMuscleGroup: Double] {
@@ -456,7 +456,7 @@ public enum MuscleRecovery {
     }
 
     /// Convenience for a caller with no index; builds one over the whole history.
-    public static func fatigue(workouts: [HevyWorkout],
+    static func fatigue(workouts: [HevyWorkout],
                                templates: [String: HevyExerciseTemplate],
                                now: Int,
                                tau: (HevyMuscleGroup) -> Double = defaultTauSeconds)
@@ -470,7 +470,7 @@ public enum MuscleRecovery {
     ///
     /// Median over the sessions that actually trained the muscle. Sessions that did not touch it are
     /// not evidence about what a session for it looks like.
-    public static func typicalSessionStimulus(index: MuscleStimulus.SessionStimulusIndex)
+    static func typicalSessionStimulus(index: MuscleStimulus.SessionStimulusIndex)
         -> [HevyMuscleGroup: Double] {
         var byGroup: [HevyMuscleGroup: [Double]] = [:]
         for session in index.sessions {
@@ -485,7 +485,7 @@ public enum MuscleRecovery {
     }
 
     /// Convenience for a caller with no index; builds one over the whole history.
-    public static func typicalSessionStimulus(_ workouts: [HevyWorkout],
+    static func typicalSessionStimulus(_ workouts: [HevyWorkout],
                                               templates: [String: HevyExerciseTemplate])
         -> [HevyMuscleGroup: Double] {
         typicalSessionStimulus(index: MuscleStimulus.SessionStimulusIndex(workouts: workouts,
@@ -502,7 +502,7 @@ public enum MuscleRecovery {
     /// default; only at `observationsForFullTrust` does it become mostly the wearer's. Without that, a
     /// single "still wrecked" typed on a bad evening would redraw the curve — and the whole reason this
     /// feature is honest is that it treats those answers as evidence, not as commands.
-    public static func fittedTauSeconds(for group: HevyMuscleGroup,
+    static func fittedTauSeconds(for group: HevyMuscleGroup,
                                         observations: [Observation],
                                         index: MuscleStimulus.SessionStimulusIndex,
                                         typicalSession: [HevyMuscleGroup: Double]) -> Double {
@@ -553,7 +553,7 @@ public enum MuscleRecovery {
     /// Convenience for a caller with no index. Builds one and derives the scale from it — two full
     /// passes over the history, so a screen fitting every muscle group must use the index form instead:
     /// twenty groups through here is forty passes, which is what it used to cost.
-    public static func fittedTauSeconds(for group: HevyMuscleGroup,
+    static func fittedTauSeconds(for group: HevyMuscleGroup,
                                         observations: [Observation],
                                         workouts: [HevyWorkout],
                                         templates: [String: HevyExerciseTemplate]) -> Double {

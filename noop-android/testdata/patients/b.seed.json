@@ -1,0 +1,162 @@
+{
+  "patientId": "B",
+  "label": "Alternate distinct synthetic patient (Denver DST week, disjoint compounds/labs)",
+  "zone": "America/Denver",
+  "utcOffsetSeconds": -21600,
+  "clockIso": "2027-03-15T21:10:00",
+  "clockEpochSec": 1805166600,
+  "profile": {
+    "sex": "FEMALE",
+    "weightKg": 61.0,
+    "heightCm": 168.0
+  },
+  "compounds": [
+    "liraglutide_sc",
+    "magnesium_l_threonate",
+    "alpha_gpc",
+    "l_tyrosine",
+    "omega_3",
+    "electrolytes_sodium"
+  ],
+  "programs": [
+    {
+      "id": "prog_b_liraglutide_ramp",
+      "title": "Liraglutide Ramp",
+      "kind": "TITRATION",
+      "startDayIso": "2027-02-22",
+      "scheduleId": "sched_b_lira_daily",
+      "compoundId": "liraglutide_sc",
+      "doseAmount": 2.4,
+      "doseUnit": "MG",
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "intervalHours": 24.0,
+      "durationDays": 22,
+      "populateHistory": true,
+      "compoundName": "Liraglutide SC",
+      "halfLifeHours": 13.0,
+      "missedDays": ["2027-03-04", "2027-03-11"]
+    }
+  ],
+  "lots": [
+    {
+      "id": "lot_b_lira_0308",
+      "compoundId": "liraglutide_sc",
+      "label": "lira0308",
+      "mode": "VIAL_RECONSTITUTION",
+      "initialAmount": 18.0,
+      "remainingAmount": 10.8,
+      "lowThreshold": 3.0,
+      "unitLabel": "mg",
+      "vialMg": 18.0,
+      "diluentMl": 3.0,
+      "reconstitutedAtEpochSec": 1804489200,
+      "expiresAtEpochSec": 1807081200,
+      "isActiveDraw": true
+    },
+    {
+      "id": "lot_b_lira_0201",
+      "compoundId": "liraglutide_sc",
+      "label": "lira0201",
+      "mode": "VIAL_RECONSTITUTION",
+      "initialAmount": 18.0,
+      "remainingAmount": 2.4,
+      "lowThreshold": 3.0,
+      "unitLabel": "mg",
+      "vialMg": 18.0,
+      "diluentMl": 3.0,
+      "reconstitutedAtEpochSec": 1801465200,
+      "expiresAtEpochSec": 1804057200,
+      "isActiveDraw": false
+    }
+  ],
+  "doses": [
+    {
+      "id": "dose_b_alpha_gpc_20270315",
+      "compoundId": "alpha_gpc",
+      "compoundName": "Alpha-GPC",
+      "doseAmount": 300.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1805121000,
+      "halfLifeHours": 5.0
+    },
+    {
+      "id": "dose_b_tyrosine_20270315",
+      "compoundId": "l_tyrosine",
+      "compoundName": "L-Tyrosine",
+      "doseAmount": 500.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1805121300,
+      "halfLifeHours": 2.5
+    },
+    {
+      "id": "dose_b_omega3_20270315",
+      "compoundId": "omega_3",
+      "compoundName": "Omega-3",
+      "doseAmount": 2000.0,
+      "doseUnit": "MG",
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "takenAtEpochSec": 1805136000,
+      "halfLifeHours": 12.0
+    }
+  ],
+  "biomarkers": [
+    {
+      "id": "panel_b_20270119",
+      "panelDate": "2027-01-19",
+      "markers": [
+        { "key": "ferritin", "label": "Ferritin", "value": 41.0, "unit": "ng/mL" },
+        { "key": "vitamin_d", "label": "Vitamin D", "value": 27.0, "unit": "ng/mL" }
+      ]
+    },
+    {
+      "id": "panel_b_20270309",
+      "panelDate": "2027-03-09",
+      "markers": [
+        { "key": "ferritin", "label": "Ferritin", "value": 58.0, "unit": "ng/mL" },
+        { "key": "vitamin_d", "label": "Vitamin D", "value": 44.0, "unit": "ng/mL" }
+      ]
+    }
+  ],
+  "workouts": [
+    {
+      "sport": "CYCLING",
+      "durationMinutes": 63,
+      "distanceKm": 28.6,
+      "avgHr": 131,
+      "maxHr": 169,
+      "caloriesKcal": 611
+    }
+  ],
+  "food": {
+    "caloriesKcal": 1845,
+    "proteinG": 118,
+    "carbsG": 201,
+    "fatG": 61,
+    "fiberG": 33
+  },
+  "priorNight": {
+    "recoveryPct": 91,
+    "hrvMs": 88,
+    "rhrBpm": 49,
+    "sleepMinutes": 472,
+    "sleepNeedMinutes": 455,
+    "efficiencyPct": 89,
+    "respRate": 12.6,
+    "spo2Pct": 96,
+    "lowestHrBpm": 43
+  },
+  "checkins": { "answered": 3, "total": 7 },
+  "strap": {
+    "model": "WHOOP 4.0",
+    "batteryPct": 37,
+    "lastSyncEpochSec": 1805165520,
+    "gapStartClock": "13:05",
+    "gapEndClock": "13:40"
+  }
+}

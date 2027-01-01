@@ -32,17 +32,17 @@ public enum BreathPhase: String, Equatable, Sendable {
 
 /// One element of a paced-breathing haptic schedule: fire `loops` buzz loops at `offsetMs` from session
 /// start, marking the onset of `phase`. The BLE layer schedules the wait then calls the proven buzz.
-public struct BreathCue: Equatable, Sendable {
+struct BreathCue: Equatable, Sendable {
     /// Milliseconds from the start of the session at which to fire this cue.
-    public let offsetMs: Int
+    let offsetMs: Int
     /// Which breath phase this cue marks (inhale = light, exhale = heavy, hold/textOnly = silent).
-    public let phase: BreathPhase
+    let phase: BreathPhase
     /// How many buzz loops to play — the felt-strength language (1 = inhale, 2 = exhale, 0 = silent).
-    public let loops: Int
+    let loops: Int
     /// Optional UI label for `textOnly` / nostril cues (English source; localize at the view layer).
-    public let label: String?
+    let label: String?
 
-    public init(offsetMs: Int, phase: BreathPhase, loops: Int, label: String? = nil) {
+    init(offsetMs: Int, phase: BreathPhase, loops: Int, label: String? = nil) {
         self.offsetMs = offsetMs
         self.phase = phase
         self.loops = loops
@@ -50,21 +50,21 @@ public struct BreathCue: Equatable, Sendable {
     }
 }
 
-public enum BreathPacer {
+enum BreathPacer {
 
     // MARK: - Tunables (Breathe parity)
 
     /// Loops for an inhale onset — one light pulse, as Breathe fires today.
-    public static let inhaleLoops: Int = 1
+    static let inhaleLoops: Int = 1
     /// Loops for an exhale onset — two pulses (heavier), as Breathe fires today.
-    public static let exhaleLoops: Int = 2
+    static let exhaleLoops: Int = 2
     /// Default inhale fraction of the cycle — the calming long-exhale ratio (≈40:60) the "Relax" preset
     /// uses. Exhale gets the remaining 0.6.
-    public static let defaultInhaleFraction: Double = 0.4
+    static let defaultInhaleFraction: Double = 0.4
     /// Slowest / fastest paces we ever schedule (the resonance sweep band, 4.5–7 br/min). Out-of-range
     /// `bpm` is clamped so the pacer never traps or emits absurd offsets.
-    public static let minBpm: Double = 3.0
-    public static let maxBpm: Double = 12.0
+    static let minBpm: Double = 3.0
+    static let maxBpm: Double = 12.0
 
     // MARK: - Pacer
 
@@ -74,7 +74,7 @@ public enum BreathPacer {
     ///
     /// `bpm` is clamped to [minBpm, maxBpm] and `inhaleFraction` to a safe (0.1…0.9) interior so each
     /// phase always carries some duration. `cycles` below 1 yields an empty schedule.
-    public static func schedule(bpm: Double,
+    static func schedule(bpm: Double,
                                 inhaleFraction: Double = defaultInhaleFraction,
                                 cycles: Int) -> [BreathCue] {
         guard cycles >= 1 else { return [] }
@@ -97,7 +97,7 @@ public enum BreathPacer {
 
     /// Total scheduled duration (ms) of a `cycles`-breath session at `bpm` — `cycles` whole cycles. Handy
     /// for the keep-awake / session-length UI without re-deriving the cycle math.
-    public static func sessionDurationMs(bpm: Double, cycles: Int) -> Int {
+    static func sessionDurationMs(bpm: Double, cycles: Int) -> Int {
         guard cycles >= 1 else { return 0 }
         let safeBpm = min(max(bpm, minBpm), maxBpm)
         let cycleMs = Int((60_000.0 / safeBpm).rounded())

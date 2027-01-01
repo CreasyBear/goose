@@ -4,8 +4,8 @@ import WhoopProtocol
 // WakeMotionRefinement.swift — motion-aware wake refinement (#364 "Proposal 2", a follow-up to the
 // sleep-presentation work in #364; density-gate precedent from #345).
 //
-// THE PROBLEM. Both stagers (`SleepStager` V1, `SleepStagerV2`) call "wake" primarily from HR / HR
-// variability — neither consults locomotion or posture. On a strap night with pharmacologically- or
+// THE PROBLEM. The stager (`SleepStagerV2`) calls "wake" primarily from HR / HR
+// variability — it does not consult locomotion or posture. On a strap night with pharmacologically- or
 // metabolically-elevated resting HR (a supplement protocol, a hot room, alcohol — anything that keeps HR
 // up without the wearer actually getting up), that HR-led call misreads hot-but-asleep as wake. A real
 // anonymized night (5.0 strap, elevated HR from a supplement protocol, not illness) scored 194 min wake
@@ -16,8 +16,8 @@ import WhoopProtocol
 // being scored as wake, not a real awakening. A genuine get-up looks entirely different: sustained
 // multi-minute walking cadence, not an isolated single-minute blip.
 //
-// THE FIX. A POST-PASS over the already-staged `[StageSegment]` output of either stager (V1 or V2 — this
-// file never touches their HR-led emission models). For each scored wake segment of at least
+// THE FIX. A POST-PASS over the already-staged `[StageSegment]` output of the stager (this
+// file never touches its HR-led emission model). For each scored wake segment of at least
 // `minWakeSegmentSeconds`, look at the SAME two signals a human reviewer used above: per-minute
 // step-motion-counter cadence (`StepSample.counter`, wrap-aware, `activityClass` 1=walk/2=run only — see
 // `walkClassTicksPerMinute`) and per-minute gravity posture variance (`postureVariance`). A segment with NO
@@ -45,49 +45,49 @@ import WhoopProtocol
 // signal: land it as an opt-in refinement, never the default, until it has more than this one reference
 // night behind it. All thresholds below are NAMED CONSTANTS fixed a-priori from that reference night, not
 // fit to labels. Pure, deterministic, no I/O — the Kotlin twin is `WakeMotionRefinement.kt`.
-public enum WakeMotionRefinement {
+package enum WakeMotionRefinement {
 
     // MARK: - Tunables (named, documented constants — see the header for where each one comes from)
 
     /// Only wake segments at least this long are considered. A short HR blip is either a real brief
     /// arousal or too short to say anything reliable about locomotion/posture from per-minute buckets.
-    public static let minWakeSegmentSeconds: Int = 5 * 60
+    static let minWakeSegmentSeconds: Int = 5 * 60
 
     /// A minute with at least this many walk-class ticks, held for `sustainedWalkMinConsecutiveMinutes`
     /// in a row, is real ambulation (a get-up), not a turn-over.
-    public static let sustainedWalkTicksPerMinute: Int = 10
-    public static let sustainedWalkMinConsecutiveMinutes: Int = 2
+    static let sustainedWalkTicksPerMinute: Int = 10
+    static let sustainedWalkMinConsecutiveMinutes: Int = 2
 
     /// A single minute this busy is vigorous enough to count as locomotion on its own, no second minute
     /// required — the reference get-up example (3 consecutive minutes at 25 ticks/min) clears both this
     /// and the sustained rule; this constant exists for a single very busy minute with a quiet neighbour.
-    public static let singleMinuteWalkTicks: Int = 40
+    static let singleMinuteWalkTicks: Int = 40
 
     /// Per-minute gravity posture variance (g², see `postureVariance`) below this reads as "stable" — the
     /// reference night's motionless stretches measured < 0.01; 0.05 leaves headroom above strap/decode
     /// noise while still well below the reference night's turn-over spikes.
-    public static let stablePostureVarianceG2: Double = 0.05
+    static let stablePostureVarianceG2: Double = 0.05
 
     /// At least this fraction of a candidate segment's minutes must be posture-stable (i.e. NOT a burst
     /// minute) before the segment is trusted as "hot-but-still" rather than a real restless stretch.
-    public static let minStableMinuteFraction: Double = 0.80
+    static let minStableMinuteFraction: Double = 0.80
 
     /// Minutes kept as wake around a burst minute (the turn-over itself, plus this many minutes on each
     /// side) so a reclassified block doesn't shave the couple of seconds of real motion right at its edge.
-    public static let burstPadMinutes: Int = 1
+    static let burstPadMinutes: Int = 1
 
     /// A minute's posture variance is only meaningful with at least this many gravity samples inside it
     /// (one sample has zero variance by construction and would trivially read as "stable").
-    public static let minGravitySamplesPerMinuteForVariance: Int = 2
+    static let minGravitySamplesPerMinuteForVariance: Int = 2
 
     /// A minute needs at least this many step records to say its tick cadence is a real (possibly zero)
     /// reading rather than a gap in the stream.
-    public static let minStepSamplesPerMinuteForDensity: Int = 1
+    static let minStepSamplesPerMinuteForDensity: Int = 1
 
     /// Density self-gate (#345): the fraction of the WHOLE scored window's minutes that must clear both
     /// per-minute density floors above before ANY segment in this call is touched. Gates on the observed
     /// stream, never on strap family/model — see the header.
-    public static let minDenseMinuteCoverageFraction: Double = 0.80
+    static let minDenseMinuteCoverageFraction: Double = 0.80
 
     /// WHOOP StepSample `activityClass` codes (community finding #316) that count as locomotion.
     /// 0 = still (a turn-over, NOT ambulation) is deliberately excluded; nil (unknown/invalid byte) is
@@ -100,7 +100,7 @@ public enum WakeMotionRefinement {
     /// tile a single contiguous window in order (as every `stageSession` in this module returns); `grav`/
     /// `steps` should cover at least that window. Byte-identical passthrough when `segments` is empty, the
     /// window is degenerate, or the density self-gate declines.
-    public static func refine(_ segments: [StageSegment], grav: [GravitySample], steps: [StepSample]) -> [StageSegment] {
+    static func refine(_ segments: [StageSegment], grav: [GravitySample], steps: [StepSample]) -> [StageSegment] {
         guard let windowStart = segments.first?.start, let windowEnd = segments.last?.end, windowEnd > windowStart else {
             return segments
         }
@@ -121,7 +121,7 @@ public enum WakeMotionRefinement {
 
     /// Toggle-shaped convenience: `enabled = false` is a guaranteed byte-identical passthrough (the
     /// `PuffinExperiment.motionAwareWakeEnabled` off-path), `enabled = true` runs `refine`.
-    public static func apply(_ segments: [StageSegment], grav: [GravitySample], steps: [StepSample],
+    package static func apply(_ segments: [StageSegment], grav: [GravitySample], steps: [StepSample],
                              enabled: Bool) -> [StageSegment] {
         enabled ? refine(segments, grav: grav, steps: steps) : segments
     }
@@ -131,7 +131,7 @@ public enum WakeMotionRefinement {
     /// `avgHRV` are independent of stage labels and are carried over unchanged. Identity passthrough
     /// (same instance's fields, no allocation of a changed copy beyond the equality check) when `refine`
     /// makes no change to the stages.
-    public static func refine(_ session: SleepSession, grav: [GravitySample], steps: [StepSample]) -> SleepSession {
+    static func refine(_ session: SleepSession, grav: [GravitySample], steps: [StepSample]) -> SleepSession {
         let newStages = refine(session.stages, grav: grav, steps: steps)
         guard newStages != session.stages else { return session }
         let newEfficiency = SleepStager.efficiency(start: session.start, end: session.end, stages: newStages)
@@ -142,11 +142,11 @@ public enum WakeMotionRefinement {
         // the parity contract exists to catch.
         return SleepSession(start: session.start, end: session.end, efficiency: newEfficiency,
                             stages: newStages, restingHR: session.restingHR, avgHRV: session.avgHRV,
-                            hrOnly: session.hrOnly)
+                            hrOnly: session.hrOnly, readings: session.readings)
     }
 
     /// Toggle-shaped convenience for the session-level overload (see `apply(_:grav:steps:enabled:)`).
-    public static func apply(_ session: SleepSession, grav: [GravitySample], steps: [StepSample],
+    package static func apply(_ session: SleepSession, grav: [GravitySample], steps: [StepSample],
                              enabled: Bool) -> SleepSession {
         enabled ? refine(session, grav: grav, steps: steps) : session
     }

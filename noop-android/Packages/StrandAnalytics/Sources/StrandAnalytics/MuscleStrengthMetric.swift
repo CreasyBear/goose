@@ -1,6 +1,6 @@
 import Foundation
 
-public enum MuscleStrengthDirection: String, Equatable, Sendable {
+enum MuscleStrengthDirection: String, Equatable, Sendable {
     case increasing
     case decreasing
     case stable
@@ -8,35 +8,35 @@ public enum MuscleStrengthDirection: String, Equatable, Sendable {
     case insufficientEvidence
 }
 
-public struct MuscleStrengthExerciseEvidence: Equatable, Sendable, Identifiable {
-    public let exerciseId: String
-    public let exerciseTitle: String
-    public let pointCount: Int
-    public let normalizedSlopePerWeek: Double?
-    public let directionIsUnclear: Bool
-    public let isPrimary: Bool
+struct MuscleStrengthExerciseEvidence: Equatable, Sendable, Identifiable {
+    let exerciseId: String
+    let exerciseTitle: String
+    let pointCount: Int
+    let normalizedSlopePerWeek: Double?
+    let directionIsUnclear: Bool
+    let isPrimary: Bool
 
-    public var id: String { "\(exerciseId)|\(isPrimary)" }
+    var id: String { "\(exerciseId)|\(isPrimary)" }
 }
 
-public struct MuscleStrengthReading: Equatable, Sendable, Identifiable {
-    public let muscleId: String
-    public let normalizedSlopePerWeek: Double?
-    public let direction: MuscleStrengthDirection
-    public let exerciseEvidence: [MuscleStrengthExerciseEvidence]
+struct MuscleStrengthReading: Equatable, Sendable, Identifiable {
+    let muscleId: String
+    let normalizedSlopePerWeek: Double?
+    let direction: MuscleStrengthDirection
+    let exerciseEvidence: [MuscleStrengthExerciseEvidence]
 
-    public var id: String { muscleId }
+    var id: String { muscleId }
 }
 
-public struct MuscleStrengthResult: Equatable, Sendable {
-    public let readings: [MuscleStrengthReading]
-    public let coverage: MuscleMetricCoverage
+struct MuscleStrengthResult: Equatable, Sendable {
+    let readings: [MuscleStrengthReading]
+    let coverage: MuscleMetricCoverage
 }
 
 /// A cross-muscle view of exercise trends. Every lift is first normalized against its own e1RM history;
 /// kilograms from different exercises are never added or compared directly.
-public enum MuscleStrengthMetric {
-    public static func calculate(sets: [MuscleMetricSet]) -> MuscleStrengthResult {
+enum MuscleStrengthMetric {
+    static func calculate(sets: [MuscleMetricSet]) -> MuscleStrengthResult {
         let work = sets.filter { !$0.isWarmup }
         let byExercise = Dictionary(grouping: work, by: \.exerciseId)
         var evidenceByMuscle: [String: [MuscleStrengthExerciseEvidence]] = [:]

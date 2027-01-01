@@ -7,9 +7,9 @@ import androidx.compose.runtime.setValue
 import com.noop.biohack.BiohackJsonCodec
 import com.noop.biohack.JournalQuantity
 import com.noop.biohack.PkCompoundOverride
-import com.noop.biohack.PkFoodSyncResult
 import com.noop.biohack.PkPreset
 import com.noop.biohack.StackRecipe
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
@@ -19,9 +19,9 @@ import com.noop.biohack.pk.PkCompoundCategory
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.PkPresetMode
 import com.noop.biohack.pk.Route
-import com.noop.core.CoreFood
-import com.noop.ui.today.PkLastDoseMemory
-import com.noop.ui.today.PkLastDoseMemoryResolver
+import com.noop.core.takesSite
+import com.noop.data.JournalFoodItem
+import com.noop.domain.GooseSessionClocks
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -36,10 +36,7 @@ internal fun isInjectableOrVialCompound(
     spec: PkCompoundSpec,
     presets: List<PkPreset> = emptyList(),
 ): Boolean {
-    if (spec.defaultRoute == Route.SUBCUTANEOUS ||
-        spec.defaultRoute == Route.INTRAMUSCULAR ||
-        spec.defaultRoute == Route.IV_BOLUS
-    ) return true
+    if (spec.defaultRoute.takesSite) return true
     if (spec.category == PkCompoundCategory.GLP1_INCRETIN && spec.defaultRoute != Route.ORAL) return true
     return presets.any { preset ->
         preset.compoundId.equals(spec.id, ignoreCase = true) &&
@@ -52,17 +49,28 @@ data class UndoableCommitReceipt(
     val receiptId: String,
     val dayKey: String,
     val committedAtEpochMs: Long,
+    /** In-app toast display timeout (strictly monotonic `uptimeMs`, default 5,000 ms). */
     val undoWindowMs: Long = IntakeCommitExecutor.UNDO_WINDOW_MS,
     val summaryLabel: String,
     val insertedDoseIds: List<String>,
     val insertedFoodIds: List<String>,
-    val derivedFoodDoseIds: List<String> = emptyList(),
     val stockCount: Int = 0,
     val previousOverrides: Map<String, PkCompoundOverride?> = emptyMap(),
     val appliedOverrides: Map<String, PkCompoundOverride?> = emptyMap(),
-    val foodSyncResult: PkFoodSyncResult? = null,
+    /** Authoritative persisted backend commit UTC ms (`[0, 900_000) ms` grace clock). */
+    val commitUtcMs: Long = committedAtEpochMs,
+    /** Authoritative persisted backend Undo deadline UTC ms (`commitUtcMs + 900_000`). */
+    val undoDeadlineUtcMs: Long = commitUtcMs + IntakeCommitExecutor.BACKEND_UNDO_GRACE_MS,
+    /** Monotonic `uptimeMs` when the in-app toast was created (separate from backend grace clock). */
+    val toastCreatedUptimeMs: Long = 0L,
+    /** Stable lifecycle `storeGeneration` pinned when the receipt was committed. */
+    val expectedGeneration: Long? = null,
+    /** Authoritative `stackCaptureId` for backend `biohack.undoStackBatch` resolution. */
+    val stackCaptureId: String? = null,
 ) {
     internal var originDayKey: String = dayKey
+    /** False for a notice of what cannot be undone. */
+    internal var undoOffered = true
     internal var secondaryFailure: String? = null
     internal var pendingOption: UndoableCommitReceipt? = null
     internal var recoveryMessage by mutableStateOf<String?>(null)
@@ -77,10 +85,24 @@ data class UndoableCommitReceipt(
         return if (remainingMs > 0) 1 + (remainingMs - 1) / 1_000 else 0
     }
 
-    fun isUndoWindowOpen(nowEpochMs: Long): Boolean =
-        nowEpochMs >= committedAtEpochMs && (nowEpochMs - committedAtEpochMs) <= undoWindowMs
+    /** In-app toast display check using strictly monotonic `uptimeMs` (`5,000 ms`). */
+    fun isToastDisplayOpen(nowUptimeMs: Long): Boolean {
+        val elapsed = nowUptimeMs - toastCreatedUptimeMs
+        return elapsed >= 0L && elapsed < undoWindowMs
+    }
 
-    suspend fun undo(nowEpochMs: Long = System.currentTimeMillis(), enforceWindow: Boolean = true): IntakeUndoResult {
+    /** Authoritative backend grace check using half-open `[0, 900_000) ms` persisted UTC milliseconds. */
+    fun isBackendUndoWindowOpen(nowUtcMs: Long): Boolean {
+        val elapsed = nowUtcMs - commitUtcMs
+        return elapsed >= 0L && nowUtcMs < undoDeadlineUtcMs
+    }
+
+    /** Inline undo check using half-open `[0, undoWindowMs)` (5 s); backend 15 m grace uses [isBackendUndoWindowOpen]. */
+    fun isUndoWindowOpen(nowEpochMs: Long): Boolean =
+        nowEpochMs >= committedAtEpochMs && (nowEpochMs - committedAtEpochMs) < undoWindowMs
+
+    // Compare against the commit on the journal's session clock. The notice lifetime uses elapsed time.
+    suspend fun undo(nowEpochMs: Long = GooseSessionClocks.current().nowMs(), enforceWindow: Boolean = true): IntakeUndoResult {
         val rollback = boundRollback ?: return IntakeUndoResult.NoRollbackBound
         val result = try {
             rollback(nowEpochMs, enforceWindow && recoveryMessage == null)
@@ -109,8 +131,6 @@ data class UndoableCommitReceipt(
 
 internal fun resolveActiveDayUndoReceipt(receipt: UndoableCommitReceipt?, activeDayKey: String): UndoableCommitReceipt? =
     receipt?.takeIf { it.originDayKey == activeDayKey }
-
-internal fun resolveMealEntryDismissKey(entry: CoreFood.Entry): String = entry.id
 
 /** Pure deterministic reducer for [IntakeStagingState]: zero side effects and zero DB writes. */
 object IntakeStagingReducer {
@@ -250,6 +270,28 @@ object IntakeStagingReducer {
         }
     }
 
+    /**
+     * A line for each compound that [items] hold more than once: `Tirzepatide twice: 5 mg and 5 mg, 10 mg together`. It is
+     * read before the save. There is no sum when an amount is not recorded or the units do not add up.
+     */
+    fun sameCompoundLines(items: List<StagedIntakeItem>): List<String> = items.filterIsInstance<StagedIntakeItem.Dose>()
+        // A form with no amount yet is not a dose.
+        .filter { it.doseUnknown || it.journalQuantity != null || it.quantity.amount > 0.0 }
+        .flatMap { dose -> List(dose.count) { dose } }
+        .groupBy { it.compoundSpec.id.lowercase(Locale.US) }.values.filter { it.size > 1 }
+        .map { doses ->
+            val spec = doses.first().compoundSpec
+            val amounts = doses.map { dose ->
+                dose.journalQuantity?.toString()
+                    ?: if (dose.doseUnknown) "an amount not recorded" else GooseFormatter.amount(dose.quantity.amount, dose.quantity.unit).text
+            }
+            val adds = doses.none { it.doseUnknown || it.journalQuantity != null } && doses.map { it.quantity.family }.toSet().size == 1
+            val sum = if (!adds) null else doses.map { it.quantity }.sortedByDescending { it.unit.toCanonicalFactor }.reduce(DoseQuantity::plus)
+            val times = if (doses.size == 2) "twice" else "${doses.size} times"
+            "${formatConsumerCompoundName(spec.id, spec.name)} $times: ${amounts.dropLast(1).joinToString(", ")} and ${amounts.last()}" +
+                sum?.let { ", ${GooseFormatter.amount(it.amount, it.unit).text} together" }.orEmpty()
+        }
+
     fun formatCommittedSummaryLabel(items: List<StagedIntakeItem>): String {
         val foodCount = items.count { it is StagedIntakeItem.Food }
         val doseCount = items.count { it is StagedIntakeItem.Dose }
@@ -314,6 +356,12 @@ internal object IntakeStagingPersistence {
                     put("sourceKind", item.sourceKind.name)
                     put("isInjectableOrVial", item.isInjectableOrVial)
                     put("count", item.count)
+                    item.injectionSite?.let { put("injectionSite", it) }
+                    item.injectionSiteSource?.let { put("injectionSiteSource", it) }
+                    item.lotId?.let { put("lotId", it) }
+                    item.presetId?.let { put("presetId", it) }
+                    item.programId?.let { put("programId", it) }
+                    item.scheduleStepIndex?.let { put("scheduleStepIndex", it) }
                 })
             }
         }
@@ -347,7 +395,7 @@ internal object IntakeStagingPersistence {
         }
     }
 
-    private fun encodeCoreFoodItem(item: CoreFood.Item): JSONObject = JSONObject().apply {
+    private fun encodeCoreFoodItem(item: JournalFoodItem): JSONObject = JSONObject().apply {
         put("rawJson", item.json.toString())
         put("id", item.id)
         put("source", item.source)
@@ -362,7 +410,7 @@ internal object IntakeStagingPersistence {
         item.nameEn?.let { put("nameEn", it) }
     }
 
-    private fun decodeCoreFoodItem(obj: JSONObject): CoreFood.Item {
+    private fun decodeCoreFoodItem(obj: JSONObject): JournalFoodItem {
         val rawJson = try { JSONObject(obj.optString("rawJson", "{}")) } catch (_: Throwable) { JSONObject() }
         val per100Obj = obj.optJSONObject("per100g")
         val per100Map = buildMap {
@@ -375,7 +423,7 @@ internal object IntakeStagingPersistence {
                 }
             }
         }
-        return CoreFood.Item(
+        return JournalFoodItem(
             json = rawJson,
             id = obj.optString("id", ""),
             source = obj.optString("source", "search"),
@@ -393,11 +441,13 @@ internal object IntakeStagingPersistence {
 
     private fun decodeFoodItem(obj: JSONObject): StagedIntakeItem.Food? {
         val key = obj.optString("key", "").trim().ifEmpty { return null }
+        val item = obj.optJSONObject("foodItem")?.let(::decodeCoreFoodItem)
         return StagedIntakeItem.Food(
             key = key,
             label = obj.optString("label", key),
-            item = obj.optJSONObject("foodItem")?.let(::decodeCoreFoodItem),
-            grams = obj.optDouble("grams", 100.0).takeIf { it.isFinite() && it > 0.0 } ?: 100.0,
+            item = item,
+            grams = obj.optDouble("grams").takeIf { it.isFinite() && it > 0.0 }
+                ?: if (item?.portionTotals == null) 100.0 else null,
             portionLabel = obj.optString("portionLabel", "").ifEmpty { null },
             origin = obj.optString("origin", "search"),
             quickKcal = if (obj.has("quickKcal")) obj.optDouble("quickKcal").takeIf { it.isFinite() } else null,
@@ -411,7 +461,8 @@ internal object IntakeStagingPersistence {
     private fun decodeDoseItem(obj: JSONObject): StagedIntakeItem.Dose? {
         val key = obj.optString("key", "").trim().ifEmpty { return null }
         val spec = BiohackJsonCodec.decodeCustomCompound(obj.getString("specJson"))
-        val unit = DoseUnit.entries.firstOrNull { it.name == obj.optString("unit") }?.takeIf { it.family == spec.unitFamily } ?: spec.defaultDose.unit
+        // The unit the amount was staged in, whatever the compound's own is: a draw in mL stays in mL.
+        val unit = DoseUnit.entries.firstOrNull { it.name == obj.optString("unit") } ?: spec.defaultDose.unit
         val amount = obj.optDouble("amount", spec.defaultDose.amount).takeIf { it.isFinite() && it >= 0.0 } ?: spec.defaultDose.amount
         return StagedIntakeItem.Dose(
             key = key,
@@ -433,33 +484,12 @@ internal object IntakeStagingPersistence {
             sourceKind = DoseSourceKind.entries.firstOrNull { it.name == obj.optString("sourceKind") } ?: DoseSourceKind.MANUAL,
             isInjectableOrVial = obj.optBoolean("isInjectableOrVial", isInjectableOrVialCompound(spec)),
             count = obj.optInt("count", 1).coerceAtLeast(1),
+            injectionSite = obj.optString("injectionSite").ifEmpty { null },
+            injectionSiteSource = obj.optString("injectionSiteSource").ifEmpty { null },
+            lotId = obj.optString("lotId").ifEmpty { null },
+            presetId = obj.optString("presetId").ifEmpty { null },
+            programId = obj.optString("programId").ifEmpty { null },
+            scheduleStepIndex = if (obj.has("scheduleStepIndex")) obj.optInt("scheduleStepIndex") else null,
         )
     }
-}
-
-internal fun seedInitialCompoundOnce(
-    alreadySeeded: Boolean,
-    stagingState: IntakeStagingState,
-    preSpec: PkCompoundSpec?,
-    lastDoseMemory: Map<String, PkLastDoseMemory>,
-    savedPresets: List<PkPreset>,
-    takenAtEpochSec: Long,
-): Pair<Boolean, IntakeStagingState> {
-    if (alreadySeeded || preSpec == null || stagingState != IntakeStagingState.Empty) return true to stagingState
-    val mem = PkLastDoseMemoryResolver.resolveDefaultForSpec(preSpec, lastDoseMemory)
-    val nextState = IntakeStagingReducer.toggleStage(
-        state = stagingState,
-        item = StagedIntakeItem.Dose(
-            key = "dose:initial:${preSpec.id}",
-            compoundSpec = preSpec,
-            label = formatPkChipLabel(preSpec),
-            quantity = mem.quantity,
-            route = mem.route,
-            formulation = mem.formulation,
-            fedState = mem.fedState,
-            isInjectableOrVial = isInjectableOrVialCompound(preSpec, savedPresets),
-        ),
-        takenAtEpochSec = takenAtEpochSec,
-    )
-    return true to nextState
 }

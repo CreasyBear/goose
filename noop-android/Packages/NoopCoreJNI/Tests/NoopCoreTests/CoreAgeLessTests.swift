@@ -23,7 +23,15 @@ final class CoreAgeLessTests: XCTestCase {
 
         let none = await CoreAgeLess.snapshot(reader: reader, age: 0, sex: "male", now: now)
         XCTAssertTrue(none.weeks.isEmpty)
+        XCTAssertEqual(none.missing, [.birthDate])
+        // A wearer with no sex entered has no age here, and is not worked out as a man.
+        for sex in ["", "nonbinary"] {
+            let unknown = await CoreAgeLess.snapshot(reader: reader, age: 40, sex: sex, now: now)
+            XCTAssertTrue(unknown.weeks.isEmpty)
+            XCTAssertEqual(unknown.missing, [.sex])
+        }
         let output = await CoreAgeLess.snapshot(reader: reader, age: 40, sex: "male", now: now)
+        XCTAssertEqual(output.missing, [])
         let week = try XCTUnwrap(output.weeks.last)
         XCTAssertEqual(week.day, day)
         XCTAssertEqual(week.actualAge, 40)

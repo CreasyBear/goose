@@ -251,10 +251,11 @@ class PhoneAlarmWeekdayTest {
     @Test fun anEarlyWakePinsTheNudgeToThePreviousEvening() {
         val need = WindDownStore.DEFAULT_SLEEP_NEED   // 8 h
         val lead = 30
+        val reading = com.noop.domain.ReadContext(java.time.Instant.parse("2026-06-15T12:00:00Z"), java.time.ZoneOffset.UTC)
         // 03:30 wake ⇒ 19:00 the previous evening.
-        assertEquals(19 * 60 to -1, WindDownPlan.windDownWallClock(3 * 60 + 30, need, WindDownPlan.FULL, lead))
+        assertEquals(19 * 60 to -1, WindDownPlan.windDownWallClock(3 * 60 + 30, need, WindDownPlan.FULL, lead, reading))
         // A late-evening wake keeps its nudge on the same day.
-        assertEquals(0, WindDownPlan.windDownWallClock(21 * 60, need, WindDownPlan.FULL, lead).second)
+        assertEquals(0, WindDownPlan.windDownWallClock(21 * 60, need, WindDownPlan.FULL, lead, reading).second)
     }
 
     /** Shifting a weekday wraps through the week end in both directions. */

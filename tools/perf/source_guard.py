@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Dict, Optional, Sequence
@@ -25,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.architecture import ble_guard as bg
+from tools.perf import ios_source_guard
 from tools.perf import kotlin_lex as kl
 from tools.perf import p07_main_thread as p07
 
@@ -94,6 +96,58 @@ analyze_ble_watchdog_clock = bg.analyze_ble_watchdog_clock
 check_ble_graph_and_visibility = bg.check_ble_graph_and_visibility
 scan_ble_targets = bg.scan_ble_targets
 
+_CORE_SQL = Path("noop-android/Packages/NoopCoreJNI/Sources/NoopCore/CoreSql.swift")
+_CORE_SQL_LINE_CEILING = 133
+_CORE_DAO_RAW_STREAM_INSERT = re.compile(
+    r"\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+"
+    r'(?:(?:\w+|[`"\[]\w+[`"\]])\s*\.\s*)?[`"\[]?(hrSampleAlt|hrSample|rrInterval)\b',
+    re.IGNORECASE,
+)
+_FALLBACK_ANALYTICS_LINE_CEILINGS = {
+    "AnalyticsEngine.kt": 0,
+    "IntelligenceEngine.kt": 0,
+    "SleepStager.kt": 0,
+    "SleepStagerV2.kt": 0,
+    "NightlyVitals.kt": 0,
+}
+
+
+def _check_sprawl(repo_root: Path, kotlin_root: Path, cache: kl.KotlinFileCache) -> list[kl.Violation]:
+    violations: list[kl.Violation] = []
+
+    def check_lines(rel: str, count: int, ceiling: int) -> None:
+        if count > ceiling:
+            violations.append(kl.Violation(rel, ceiling + 1, "SPRAWL_LINE_LIMIT", Path(rel).name, "P0-02",
+                                           f"{count} lines exceeds the frozen ceiling of {ceiling}"))
+
+    for name, ceiling in _FALLBACK_ANALYTICS_LINE_CEILINGS.items():
+        path = kotlin_root / "analytics" / name
+        if path.is_file():
+            rel = path.relative_to(repo_root).as_posix()
+            check_lines(rel, cache.get(path, rel).line_count, ceiling)
+
+    path = repo_root / _CORE_SQL
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+        rel = _CORE_SQL.as_posix()
+        line_count = len(text.splitlines())
+        check_lines(rel, line_count, _CORE_SQL_LINE_CEILING)
+        code = ios_source_guard.strip_swift(text, keep_strings=True)
+        op_at = code.find('"streamWrite"')
+        if op_at != -1:
+            violations.append(kl.Violation(rel, code.count("\n", 0, op_at) + 1, "CORE_SQL_BYPASS", "streamWrite",
+                                           "P0-02", "use typed Swift write commands, not a CoreSql opcode bypass"))
+
+    path = kotlin_root / "data" / "CoreWhoopDao.kt"
+    if path.is_file():
+        rel = path.relative_to(repo_root).as_posix()
+        code = kl.strip_kotlin_comments(path.read_text(encoding="utf-8"))
+        for hit in _CORE_DAO_RAW_STREAM_INSERT.finditer(code):
+            violations.append(kl.Violation(rel, code.count("\n", 0, hit.start()) + 1,
+                                           "CORE_SQL_BYPASS", hit[1], "P2-04b",
+                                           "use write.ingestBatch for HR and RR inserts"))
+    return violations
+
 
 def scan_repository_targets(
     kotlin_root: Optional[Path] = None,
@@ -102,7 +156,7 @@ def scan_repository_targets(
     repo_root: Optional[Path] = None,
     cache: Optional[kl.KotlinFileCache] = None,
 ) -> Dict[str, object]:
-    """Run P07 main-thread and RC-H4 BLE static guards using a shared single-pass lex cache."""
+    """Run P07 main-thread, RC-H4 BLE, and legacy source sprawl guards."""
     eff_repo_root = (repo_root or REPO_ROOT).resolve()
     eff_android_root = android_root if android_root is not None else (eff_repo_root / "noop-android" / "android")
     eff_kotlin_root = (
@@ -112,11 +166,13 @@ def scan_repository_targets(
     )
 
     file_cache = cache if cache is not None else kl.KotlinFileCache()
-    p07_report = p07.scan_p07_targets(eff_kotlin_root, repo_root=eff_repo_root, cache=file_cache)
+    p07_report = p07.scan_p07_targets(eff_kotlin_root, repo_root=eff_repo_root, cache=file_cache,
+                                      android_root=eff_android_root)
     ble_report = bg.scan_ble_targets(android_root=eff_android_root, cache=file_cache)
 
     blocking_db = p07_report["blocking_db_violations"]
     ble_violations = ble_report["ble_violations"]
+    sprawl_violations = _check_sprawl(eff_repo_root, eff_kotlin_root, file_cache)
 
     return {
         "schema_version": "w62-source-guard-v1",
@@ -137,7 +193,9 @@ def scan_repository_targets(
         "non_ui_to_ui_import_ceiling": ble_report["non_ui_to_ui_import_ceiling"],
         "ble_violation_count": ble_report["ble_violation_count"],
         "ble_violations": ble_violations,
-        "status": "PASS" if (not blocking_db and not ble_violations) else "FAIL",
+        "sprawl_violation_count": len(sprawl_violations),
+        "sprawl_violations": [v.to_dict() for v in sprawl_violations],
+        "status": "FAIL" if blocking_db or ble_violations or sprawl_violations else "PASS",
     }
 
 
@@ -161,16 +219,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"(scanned={len(report['scanned_files'])} p07 / {len(report['ble_scanned_files'])} ble files, "
             f"blocking_db_violations={report['blocking_db_violation_count']}, "
             f"ble_violations={report['ble_violation_count']}, "
+            f"sprawl_violations={report['sprawl_violation_count']}, "
             f"facade_lines={report['ble_facade_line_count']}/{report['ble_facade_line_ceiling']}, "
             f"main_activity_lines={report['main_activity_line_count']}/{report['main_activity_line_ceiling']}, "
             f"suspend_run_catching={report['suspend_run_catching_count']}/{report['suspend_run_catching_ceiling']}, "
             f"non_ui_to_ui_imports={report['non_ui_to_ui_import_count']}/{report['non_ui_to_ui_import_ceiling']}, "
             f"cpu_jni_advisories={report['cpu_jni_advisory_count']})"
         )
-        for v in report["blocking_db_violations"]:
-            print(f"  FAIL {v['file']}:{v['line']} [{v['code']}] {v['sink']} — {v['message']}")
-        for v in report["ble_violations"]:
-            print(f"  FAIL {v['file']}:{v['line']} [{v['code']}] {v['sink']} — {v['message']}")
+        for kind in ("blocking_db_violations", "ble_violations", "sprawl_violations"):
+            for v in report[kind]:
+                print(f"  FAIL {v['file']}:{v['line']} [{v['code']}] {v['sink']} — {v['message']}")
     return 0 if report["status"] == "PASS" else 1
 
 

@@ -12,12 +12,12 @@ import Foundation
 /// INTERPOLATED evenly across the workout window `[startTs, endTs]` (total duration is exact; instantaneous
 /// pace is not), and workout-level metadata (sport, distance, calories, avg/max HR). That's the honest
 /// maximum from what's stored, and what Strava / Garmin Connect need to read the track as a timed activity.
-public enum RouteExporter {
+package enum RouteExporter {
 
-    public enum Format: String, Sendable, Equatable {
+    package enum Format: String, Sendable, Equatable {
         case gpx, fit
-        public var ext: String { rawValue }
-        public var label: String { self == .gpx ? "GPX" : "FIT" }
+        var ext: String { rawValue }
+        var label: String { self == .gpx ? "GPX" : "FIT" }
     }
 
     /// Seconds between the Unix epoch and the FIT epoch (1989-12-31T00:00:00Z).
@@ -28,7 +28,7 @@ public enum RouteExporter {
 
     // MARK: - Public API
 
-    public static func render(
+    package static func render(
         _ format: Format,
         route: [RoutePoint],
         startTs: Int,
@@ -60,10 +60,10 @@ public enum RouteExporter {
 
     /// A stretch the wearer paused, in Unix seconds. The FIT export writes it as a timer stop and start and
     /// leaves out the heart rate sampled inside it, so a reader counts it neither as moving nor as effort.
-    public struct Pause: Sendable, Equatable {
-        public var start: Int
-        public var end: Int
-        public init(start: Int, end: Int) {
+    package struct Pause: Sendable, Equatable {
+        var start: Int
+        var end: Int
+        init(start: Int, end: Int) {
             self.start = start
             self.end = end
         }
@@ -80,7 +80,7 @@ public enum RouteExporter {
     /// no HR (none stored).
     /// Takes no distance: GPX 1.1 has no track-level distance element, so a reader derives it from the
     /// trackpoints. FIT does carry one, which is why ``buildFit`` still takes it. Kotlin twin matches.
-    public static func buildGpx(
+    static func buildGpx(
         route: [RoutePoint],
         startTs: Int,
         endTs: Int,
@@ -122,7 +122,7 @@ public enum RouteExporter {
     /// point's record, every other one gets a record of its own (time and heart rate only), which is also
     /// how a workout without a route still carries data. `pauses` become timer events. Without either, the
     /// file is byte for byte what it was before they existed.
-    public static func buildFit(
+    static func buildFit(
         route: [RoutePoint],
         startTs: Int,
         endTs: Int,

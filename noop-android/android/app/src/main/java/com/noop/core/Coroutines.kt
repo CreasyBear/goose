@@ -8,13 +8,13 @@ import kotlinx.coroutines.CancellationException
  *
  * Kotlin's stdlib `runCatching` catches `Throwable`, which swallows [CancellationException] and
  * breaks structured concurrency. This helper always rethrows [CancellationException] while still
- * capturing every other [Throwable] in [Result.failure].
+ * capturing every other [Throwable] in [kotlin.Result.failure].
  */
-inline fun <R> runCatchingCancellable(block: () -> R): Result<R> =
+inline fun <R> runCatchingCancellable(block: () -> R): kotlin.Result<R> =
     try {
-        Result.success(block())
+        kotlin.Result.success(block())
     } catch (ce: CancellationException) {
         throw ce
     } catch (t: Throwable) {
-        Result.failure(t)
+        kotlin.Result.failure(t)
     }

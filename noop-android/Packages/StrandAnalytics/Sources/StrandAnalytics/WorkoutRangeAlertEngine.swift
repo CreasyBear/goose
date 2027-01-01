@@ -2,17 +2,17 @@ import Foundation
 
 /// One fresh readout and one supplied clock determine each opt-in range warning.
 /// Missing evidence, a pause, a changed range or a sampling gap resets the dwell, not the cooldown.
-public struct WorkoutRangeAlertEngine: Sendable {
-    public enum Side: String, Sendable { case below, above }
+package struct WorkoutRangeAlertEngine: Sendable {
+    package enum Side: String, Sendable { case below, above }
     private var side: Side?
     private var since: Double?
     private var lastTick: Double?
     private var lastCue: Double?
     private var previousRange: ClosedRange<Double>?
 
-    public init() {}
+    package init() {}
 
-    public mutating func update(value: Double?, range: ClosedRange<Double>?, now: Double,
+    package mutating func update(value: Double?, range: ClosedRange<Double>?, now: Double,
                                 paused: Bool) -> Side? {
         guard now.isFinite else { return nil }
         if range != previousRange || lastTick.map({ now < $0 || now - $0 > 5 }) == true {

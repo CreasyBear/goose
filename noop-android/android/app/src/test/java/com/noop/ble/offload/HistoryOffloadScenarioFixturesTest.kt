@@ -1,17 +1,18 @@
 package com.noop.ble.offload
 
 import android.app.Application
-import com.noop.ble.Backfiller
+import com.noop.ble.HistoryCoreStandIn
 import com.noop.ble.HistoryScenario
+import com.noop.ble.HistorySync
 import com.noop.ble.SyntheticStrap
 import com.noop.ble.SyntheticStrapHistory
-import com.noop.ble.TrimCursorStore
-import com.noop.ble.WhoopBleClient
+import com.noop.ble.give
 import com.noop.ble.ledger.LinkDeviceKey
 import com.noop.ble.ledger.LinkLedgerRedactor
-import com.noop.data.WhoopRepository
+import com.noop.data.InsertCounts
 import com.noop.protocol.DataRangeReply
 import com.noop.protocol.DeviceFamily
+import com.noop.protocol.HistoryMetadata
 import com.noop.protocol.MetadataType
 import com.noop.protocol.PacketType
 import kotlinx.coroutines.runBlocking
@@ -42,15 +43,18 @@ class HistoryOffloadScenarioFixturesTest {
     private val firmware = "50.41.1.0"
     private val fwSource = "hello"
 
-    private class MapTrimCursorStore : TrimCursorStore {
-        private val map = HashMap<String, Long>()
-        override suspend fun get(name: String): Long? = map[name]
-        override suspend fun set(name: String, value: Long) {
-            map[name] = value
-        }
-    }
-
-    private fun testRepo(): WhoopRepository = SyntheticStrapHistory.inMemoryWhoopRepository()
+    /** The core's part is played by a stand-in: here it is about what the ledger says of a sync, and not about what a record holds. */
+    private fun syncOn(
+        ledger: HistoryOffloadLedger,
+        rawCopy: RawChunkArchiveSink,
+        core: HistoryCoreStandIn = HistoryCoreStandIn(),
+        onTold: (ToldBlock) -> Unit = { error("nothing may be told") },
+        now: () -> Long,
+    ) = HistorySync(
+        deviceId = deviceId, core = { core }, ledger = { ledger }, rawCopy = rawCopy,
+        tell = { onTold(it); AckDisposition.SENT }, mayTell = { true }, generation = { 1 },
+        storedByCore = { _, _ -> InsertCounts() }, wallClockMs = now,
+    )
 
     private fun loadFixture(name: String): String =
         checkNotNull(javaClass.getResourceAsStream("/offload/$name.json")) {
@@ -97,23 +101,10 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_000_000L
         val pendingAcks = ArrayDeque<ByteArray>()
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { chunk ->
-                pendingAcks.addLast(HistoryAck23.positive(chunk).bytes)
-                AckDisposition.SENT
-            },
-            rawArchiveSink = archive,
-            ack23Enabled = { true },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val sync = syncOn(ledger, archive, onTold = { pendingAcks.addLast(HistoryAck23.positive(it).bytes) }) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -130,7 +121,7 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = true)
 
         var events = sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)
         var seq = 2
@@ -139,7 +130,7 @@ class HistoryOffloadScenarioFixturesTest {
             for (ev in events) {
                 if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                     nowMs += 250L
-                    backfiller.ingest(ev.value)
+                    sync.give(ev.value)
                     while (pendingAcks.isNotEmpty()) {
                         val ackBytes = pendingAcks.removeFirst()
                         nextEvents += sim.onHistoryAck(hostSeq = seq++, payload = ackBytes, nowMs = nowMs)
@@ -156,7 +147,7 @@ class HistoryOffloadScenarioFixturesTest {
             deviceKey = deviceKey,
             firmware = firmware,
             end = OffloadEnd.HISTORY_COMPLETE,
-            recordsDecoded = backfiller.sessionDecodedRecords,
+            recordsDecoded = sync.totals.records,
             backlogPagesBefore = rangeBefore.backlogPages,
             rangeBeforeStructured = true,
             liveHrSeen = true,
@@ -169,20 +160,20 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = OffloadEnd.HISTORY_COMPLETE,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
-                msSinceLastEnd = backfiller.msSinceLastEnd(nowMs),
-                acksSent = backfiller.sessionAcksSent,
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
+                msSinceLastEnd = sync.msSinceLastEnd(nowMs),
+                acksSent = sync.totals.told,
                 recordsPerSec = 2.0,
                 connPriority = "HIGH",
                 phy = "LE_2M",
                 summary = OffloadSummary.format(
                     mode = OffloadMode.ACK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
-                    acksSent = backfiller.sessionAcksSent,
+                    recordsDecoded = sync.totals.records,
+                    acksSent = sync.totals.told,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
                 ),
@@ -205,19 +196,9 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_100_000L
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { error("peek mode must never invoke ackSink") },
-            rawArchiveSink = archive,
-            ack23Enabled = { false },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val sync = syncOn(ledger, archive) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -234,12 +215,12 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = false)
 
         for (ev in sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)) {
             if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                 nowMs += 200L
-                backfiller.ingest(ev.value)
+                sync.give(ev.value)
             }
         }
         repeat(5) {
@@ -247,19 +228,19 @@ class HistoryOffloadScenarioFixturesTest {
             nowMs = due
             for (ev in sim.onTick(due)) {
                 if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
-                    backfiller.ingest(ev.value)
+                    sync.give(ev.value)
                 }
             }
         }
         nowMs += 60_000L
-        val (end, msSinceEnd) = backfiller.classifyIdleTimeout(nowMs)
+        val (end, msSinceEnd) = sync.classifyIdleTimeout(nowMs)
         val rangeAfter = snapshot(trim = sim.trimPage, write = sim.writePage)
         val latch = HistoryServedLatch.evaluate(
             previous = null,
             deviceKey = deviceKey,
             firmware = firmware,
             end = end,
-            recordsDecoded = backfiller.sessionDecodedRecords,
+            recordsDecoded = sync.totals.records,
             backlogPagesBefore = rangeBefore.backlogPages,
             rangeBeforeStructured = true,
             liveHrSeen = true,
@@ -272,20 +253,20 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = end,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
                 msSinceLastEnd = msSinceEnd,
-                acksSent = backfiller.sessionAcksSent,
+                acksSent = sync.totals.told,
                 recordsPerSec = 0.07,
                 connPriority = "BALANCED",
                 phy = "LE_1M",
                 summary = OffloadSummary.format(
                     mode = OffloadMode.PEEK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
-                    acksSent = backfiller.sessionAcksSent,
+                    recordsDecoded = sync.totals.records,
+                    acksSent = sync.totals.told,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
                 ),
@@ -305,19 +286,10 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val failingArchive = RawChunkArchiveSink { _, _ -> RawArchiveResult.Failed("disk-full") }
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_200_000L
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { error("store failure must withhold ACK 23") },
-            rawArchiveSink = failingArchive,
-            ack23Enabled = { true },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val core = HistoryCoreStandIn().apply { holds += "rowsNotStored" }
+        val sync = syncOn(ledger, failingArchive, core) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -334,12 +306,12 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = true)
 
         for (ev in sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)) {
             if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                 nowMs += 200L
-                backfiller.ingest(ev.value)
+                sync.give(ev.value)
             }
         }
         nowMs += 500L
@@ -350,16 +322,16 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = OffloadEnd.STORE_FAILURE,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
-                msSinceLastEnd = backfiller.msSinceLastEnd(nowMs),
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
+                msSinceLastEnd = sync.msSinceLastEnd(nowMs),
                 acksSent = 0,
                 summary = OffloadSummary.format(
                     mode = OffloadMode.ACK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
+                    recordsDecoded = sync.totals.records,
                     acksSent = 0,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
@@ -381,23 +353,9 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_300_000L
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { error("peek mode must never invoke ackSink") },
-            rejectedSink = { frames, trim, _ ->
-                com.noop.ble.RawHistoryArchive(org.robolectric.RuntimeEnvironment.getApplication())
-                    .append(frames, trim, DeviceFamily.WHOOP5).written
-            },
-            rawArchiveSink = archive,
-            ack23Enabled = { false },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val sync = syncOn(ledger, archive) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -414,16 +372,16 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = false)
 
         for (ev in sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)) {
             if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                 nowMs += 200L
-                backfiller.ingest(ev.value)
+                sync.give(ev.value)
             }
         }
         nowMs += 60_000L
-        val (end, msSinceEnd) = backfiller.classifyIdleTimeout(nowMs)
+        val (end, msSinceEnd) = sync.classifyIdleTimeout(nowMs)
         val rangeAfter = snapshot(trim = sim.trimPage, write = sim.writePage)
         ledger.finishAttempt(
             attemptId,
@@ -431,16 +389,16 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = end,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
                 msSinceLastEnd = msSinceEnd,
                 acksSent = 0,
                 summary = OffloadSummary.format(
                     mode = OffloadMode.PEEK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
+                    recordsDecoded = sync.totals.records,
                     acksSent = 0,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
@@ -462,19 +420,10 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_400_000L
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { error("peek mode must never invoke ackSink") },
-            rawArchiveSink = archive,
-            ack23Enabled = { false },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val core = HistoryCoreStandIn().apply { isPossible = { it >= 1_760_000_000L } }
+        val sync = syncOn(ledger, archive, core) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -491,16 +440,16 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = false)
 
         for (ev in sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)) {
             if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                 nowMs += 200L
-                backfiller.ingest(ev.value)
+                sync.give(ev.value)
             }
         }
         nowMs += 60_000L
-        val (end, msSinceEnd) = backfiller.classifyIdleTimeout(nowMs)
+        val (end, msSinceEnd) = sync.classifyIdleTimeout(nowMs)
         val rangeAfter = snapshot(trim = sim.trimPage, write = sim.writePage)
         ledger.finishAttempt(
             attemptId,
@@ -508,16 +457,16 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = end,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
                 msSinceLastEnd = msSinceEnd,
                 acksSent = 0,
                 summary = OffloadSummary.format(
                     mode = OffloadMode.PEEK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
+                    recordsDecoded = sync.totals.records,
                     acksSent = 0,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
@@ -539,19 +488,9 @@ class HistoryOffloadScenarioFixturesTest {
         val sim = SyntheticStrapHistory(scenario)
         val ledger = InMemoryHistoryOffloadLedger()
         val archive = InMemoryRawChunkArchive()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_000_500_000L
 
-        val backfiller = Backfiller(
-            repository = testRepo(),
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { error("empty history must never invoke ackSink") },
-            rawArchiveSink = archive,
-            ack23Enabled = { false },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val sync = syncOn(ledger, archive) { nowMs }
 
         val rangeBefore = snapshot(trim = sim.trimPage, write = sim.writePage)
         val attemptId = ledger.startAttempt(
@@ -568,12 +507,12 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = DeviceFamily.WHOOP5, attemptId = attemptId, generation = 1)
+        sync.begin(DeviceFamily.WHOOP5, attemptId, generation = 1, mayTell = false)
 
         for (ev in sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)) {
             if (ev is SyntheticStrap.StrapEvent.Notification && ev.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR) {
                 nowMs += 200L
-                backfiller.ingest(ev.value)
+                sync.give(ev.value)
             }
         }
         nowMs += 300L
@@ -584,16 +523,16 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = OffloadEnd.HISTORY_COMPLETE,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
-                msSinceLastEnd = backfiller.msSinceLastEnd(nowMs),
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
+                msSinceLastEnd = sync.msSinceLastEnd(nowMs),
                 acksSent = 0,
                 summary = OffloadSummary.format(
                     mode = OffloadMode.PEEK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
+                    recordsDecoded = sync.totals.records,
                     acksSent = 0,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
@@ -616,16 +555,11 @@ class HistoryOffloadScenarioFixturesTest {
         val collected = ArrayList<Pair<String, ByteArray>>()
         var nowMs = 1_800_001_000_000L
 
-        fun classifyKind(frame: ByteArray): String {
-            return when (com.noop.protocol.classifyHistoricalMeta(com.noop.protocol.Framing.parseFrame(frame, DeviceFamily.WHOOP5))) {
-                is com.noop.protocol.HistoricalMeta.Start -> "start"
-                is com.noop.protocol.HistoricalMeta.End -> "end"
-                is com.noop.protocol.HistoricalMeta.Complete -> "complete"
-                is com.noop.protocol.HistoricalMeta.Other -> {
-                    val type = frame[8].toInt() and 0xFF
-                    if (type == PacketType.HISTORICAL_DATA.rawValue) "data" else "other"
-                }
-            }
+        fun classifyKind(frame: ByteArray): String = when (HistoryMetadata.subtype(frame, DeviceFamily.WHOOP5)) {
+            MetadataType.HISTORY_START.rawValue -> "start"
+            MetadataType.HISTORY_END.rawValue -> "end"
+            MetadataType.HISTORY_COMPLETE.rawValue -> "complete"
+            else -> if (HistoryMetadata.rawType(frame, DeviceFamily.WHOOP5) == PacketType.HISTORICAL_DATA.rawValue) "data" else "other"
         }
 
         var events = sim.onSendHistorical(hostSeq = 1, nowMs = nowMs)
@@ -682,25 +616,14 @@ class HistoryOffloadScenarioFixturesTest {
     private fun replayTranscript(
         transcriptJson: String,
         archive: InMemoryRawChunkArchive,
-        repository: WhoopRepository,
     ): String = runBlocking {
         val root = JSONObject(transcriptJson)
         val family = if (root.getString("family") == "WHOOP_5") DeviceFamily.WHOOP5 else DeviceFamily.WHOOP4
         val framesJson = root.getJSONArray("frames")
         val ledger = InMemoryHistoryOffloadLedger()
-        val cursors = MapTrimCursorStore()
         var nowMs = 1_800_002_000_000L
 
-        val backfiller = Backfiller(
-            repository = repository,
-            deviceId = deviceId,
-            cursorStore = cursors,
-            ackSink = { AckDisposition.SENT },
-            rawArchiveSink = archive,
-            ack23Enabled = { true },
-            offloadLedgerProvider = { ledger },
-            wallClockMs = { nowMs },
-        )
+        val sync = syncOn(ledger, archive, onTold = {}) { nowMs }
         val rangeBefore = snapshot(trim = 2_000L, write = 2_024L)
         val attemptId = ledger.startAttempt(
             OffloadAttempt(
@@ -716,11 +639,11 @@ class HistoryOffloadScenarioFixturesTest {
                 rangeBefore = rangeBefore,
             ),
         )
-        backfiller.begin(family = family, attemptId = attemptId, generation = 1)
+        sync.begin(family, attemptId, generation = 1, mayTell = true)
         for (i in 0 until framesJson.length()) {
             val frameObj = framesJson.getJSONObject(i)
             nowMs += 100L
-            backfiller.ingest(hexToBytes(frameObj.getString("hex")))
+            sync.give(hexToBytes(frameObj.getString("hex")))
         }
         val rangeAfter = snapshot(trim = 2_020L, write = 2_024L)
         ledger.finishAttempt(
@@ -729,17 +652,17 @@ class HistoryOffloadScenarioFixturesTest {
                 endedAtMs = nowMs,
                 end = OffloadEnd.HISTORY_COMPLETE,
                 rangeAfter = rangeAfter,
-                recordsDecoded = backfiller.sessionDecodedRecords,
-                frames = backfiller.sessionFrames,
-                bytes = backfiller.sessionBytes,
-                chunks = backfiller.sessionChunks,
-                endRepeats = backfiller.sessionEndRepeats,
-                msSinceLastEnd = backfiller.msSinceLastEnd(nowMs),
-                acksSent = backfiller.sessionAcksSent,
+                recordsDecoded = sync.totals.records,
+                frames = sync.totals.frames,
+                bytes = sync.totals.bytes,
+                chunks = sync.totals.blocks,
+                endRepeats = sync.endRepeats,
+                msSinceLastEnd = sync.msSinceLastEnd(nowMs),
+                acksSent = sync.totals.told,
                 summary = OffloadSummary.format(
                     mode = OffloadMode.ACK,
-                    recordsDecoded = backfiller.sessionDecodedRecords,
-                    acksSent = backfiller.sessionAcksSent,
+                    recordsDecoded = sync.totals.records,
+                    acksSent = sync.totals.told,
                     rangeBefore = rangeBefore,
                     rangeAfter = rangeAfter,
                 ),
@@ -788,7 +711,7 @@ class HistoryOffloadScenarioFixturesTest {
         assertEquals("store_failure", attempt.getString("end"))
         assertEquals(0, attempt.getInt("acks_sent"))
         val chunk0 = attempt.getJSONArray("chunk_rows").getJSONObject(0)
-        assertEquals("RAW_ARCHIVE", chunk0.getString("withheld_step"))
+        assertEquals("rowsNotStored", chunk0.getString("withheld_reason"))
         assertTrue(chunk0.isNull("ack_disposition"))
     }
 
@@ -812,7 +735,7 @@ class HistoryOffloadScenarioFixturesTest {
         val attempt = JSONObject(actual).getJSONArray("attempts").getJSONObject(0)
         assertEquals(0, attempt.getInt("acks_sent"))
         val chunk0 = attempt.getJSONArray("chunk_rows").getJSONObject(0)
-        assertEquals(2, chunk0.getJSONObject("implausible_by_cause").getInt("lost_rtc"))
+        assertEquals(2, chunk0.getJSONObject("implausible_by_cause").getInt("unclassified"))
     }
 
     @Test
@@ -834,14 +757,9 @@ class HistoryOffloadScenarioFixturesTest {
         assertEquals(generated, committed)
         assertTrue(LinkLedgerRedactor.findPiiLeaks(committed).isEmpty())
 
-        val rows = linkedMapOf<Long, Int>()
-        val repository = SyntheticStrapHistory.inMemoryWhoopRepository(hrByTs = rows)
         val sharedArchive = InMemoryRawChunkArchive()
-        val firstJson = replayTranscript(committed, sharedArchive, repository)
-        val firstRows = rows.toMap()
-        val secondJson = replayTranscript(committed, sharedArchive, repository)
-        assertEquals(10, firstRows.size)
-        assertEquals(firstRows, rows)
+        val firstJson = replayTranscript(committed, sharedArchive)
+        val secondJson = replayTranscript(committed, sharedArchive)
 
         assertEquals("replaying the multi-chunk transcript twice must yield byte-identical ledger JSON", firstJson, secondJson)
         assertTrue(LinkLedgerRedactor.findPiiLeaks(firstJson).isEmpty())

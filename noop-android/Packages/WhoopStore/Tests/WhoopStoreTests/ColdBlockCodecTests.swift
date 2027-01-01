@@ -9,7 +9,7 @@ final class ColdBlockCodecTests: XCTestCase {
     // MARK: - 1. Bit-for-bit lossless round-trip & >5x compression on 1-hour 1 Hz data
 
     func testBitForBitLosslessRoundTripAndCompressionRatioOnOneHour1HzData() throws {
-        let hourTs: Int64 = 1_750_000_800 // exact UTC hour multiple (1_750_000_800 % 3600 == 0)
+        let hourTs: Int64 = 1_750_003_200
         XCTAssertEqual(hourTs % 3600, 0)
 
         var hr: [ColdHrRow] = []
@@ -97,6 +97,15 @@ final class ColdBlockCodecTests: XCTestCase {
         XCTAssertGreaterThan(ratio, 5.0,
                              "expected >5x zlib compression on 1h 1Hz data; got \(String(format: "%.2f", ratio))x (\(rawCanonical.count)B -> \(encoded.payload.count)B)")
 
+        // Flip a bit in the zlib checksum while keeping the expected canonical SHA-256 unchanged.
+        var corruptPayload = encoded.payload
+        corruptPayload[corruptPayload.index(before: corruptPayload.endIndex)] ^= 1
+        XCTAssertThrowsError(try ColdBlockCodec.decode(corruptPayload, expectedSha256: encoded.sha256)) { err in
+            guard case ColdBlockCodecError.decompressionFailed = err else {
+                return XCTFail("expected decompressionFailed, got \(err)")
+            }
+        }
+
         // Tamper detection: mismatched SHA-256 is rejected loudly.
         XCTAssertThrowsError(try ColdBlockCodec.decode(encoded.payload, expectedSha256: String(repeating: "0", count: 64))) { err in
             guard case ColdBlockCodecError.checksumMismatch = err else {
@@ -111,7 +120,7 @@ final class ColdBlockCodecTests: XCTestCase {
         let store = try await WhoopStore.inMemory()
         let dev = "whoop-cold-test"
         try await store.upsertDevice(id: dev, mac: nil, name: "WHOOP 5.0")
-        try DeviceRegistryStore(dbQueue: store.registryWriter).add(
+        try store.deviceRegistry.add(
             PairedDevice(id: dev, brand: "WHOOP", model: "WHOOP 5.0",
                          peripheralId: "AA:BB:CC:DD:EE:11", sourceKind: .historyBLE,
                          capabilities: [.hr, .hrv, .skinTemp, .sleep], status: .active,
@@ -168,14 +177,14 @@ final class ColdBlockCodecTests: XCTestCase {
                     srcChannel: .whoop5Historical, transport: .whoopHistorical
                 ))
                 // Overlapping PPG fallback on the same second + an unmeasured second (+15s)
-                ppgHr.append(PpgHrSample(ts: ts, bpm: 99.0, conf: 0.7))
-                ppgHr.append(PpgHrSample(ts: ts + 15, bpm: 61.0, conf: 0.85))
+                ppgHr.append(PpgHrSample(ts: ts, bpm: 99, conf: 0.7))
+                ppgHr.append(PpgHrSample(ts: ts + 15, bpm: 61, conf: 0.85))
             }
             // Add one excluded spo2Ibi beat to confirm filter parity
             rr.append(RRInterval(ts: base + 5, rrMs: 777, srcChannel: .spo2Ibi))
             return Streams(
                 hr: hr, rr: rr, skinTemp: temp, gravity: grav,
-                steps: step, ppgHr: ppgHr, sleepState: sleep
+                steps: step, sleepState: sleep, ppgHr: ppgHr
             )
         }
 
@@ -208,7 +217,7 @@ final class ColdBlockCodecTests: XCTestCase {
         XCTAssertGreaterThan(report.compressedBytes, 0)
 
         // Verify hot tables have ZERO rows in the compacted hours, while recent hot rows remain intact!
-        let remainingOldHot: Int = try await store.registryWriter.read { db in
+        let remainingOldHot: Int = try await store.syncRead { db in
             var total = 0
             for t in WhoopStore.coldTierHotTables {
                 total += try Int.fetchOne(
@@ -221,7 +230,7 @@ final class ColdBlockCodecTests: XCTestCase {
         }
         XCTAssertEqual(remainingOldHot, 0, "all compacted hot rows must be deleted atomically")
 
-        let remainingRecentHr: Int = try await store.registryWriter.read { db in
+        let remainingRecentHr: Int = try await store.syncRead { db in
             try Int.fetchOne(
                 db,
                 sql: "SELECT COUNT(*) FROM hrSample WHERE deviceId = ? AND ts >= ?",
@@ -265,6 +274,72 @@ final class ColdBlockCodecTests: XCTestCase {
     }
 
     // MARK: - 3. Late-arriving backfill merges into an existing coldHourBlock without data loss
+
+    func testLateHrRetainsBothOriginsAcrossCompactionReopenAndBackup() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cold-hr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("live.sqlite").path
+        let store = try await WhoopStore(path: path)
+        let now: Int64 = 1_760_000_400
+        let ts = Int(now - 30 * 86_400) + 17
+        let receiveMs = Int64(ts) * 1_000 + 25
+
+        func insert(_ store: WhoopStore, device: String, phone: Bool, bpm: Int) async throws {
+            let hr = HRSample(ts: ts, bpm: bpm, recvMs: phone ? receiveMs : nil)
+            _ = try await store.insert(Streams(hr: [hr]), deviceId: device, clock: phone ? .phoneReceipt : .strapClockRaw)
+        }
+        func assertOrigins(_ store: WhoopStore, device: String, phoneFirst: Bool) async throws {
+            let rows = try await store.daoHrTimed(deviceId: device, from: ts, to: ts + 1, limit: 10)
+            XCTAssertEqual(rows.map(\.alt), [0, 1])
+            XCTAssertEqual(rows.map(\.bpm), phoneFirst ? [82, 61] : [61, 82])
+            XCTAssertEqual(rows.map(\.tsSource), phoneFirst ? ["phone-receipt", "strap-clock-raw"] : ["strap-clock-raw", "phone-receipt"])
+            XCTAssertEqual(rows.map(\.recvMs), phoneFirst ? [receiveMs, nil] : [nil, receiveMs])
+            let primary = try await store.hrSamples(deviceId: device, from: ts, to: ts, limit: 10)
+            XCTAssertEqual(primary.map(\.bpm), [phoneFirst ? 82 : 61])
+            let differing = try await store.hrDifferingSeconds(deviceId: device, from: ts, to: ts)
+            XCTAssertEqual(differing, 1)
+        }
+
+        for phoneFirst in [false, true] {
+            let staged = "staged-\(phoneFirst)"
+            let hot = "hot-\(phoneFirst)"
+            for dev in [staged, hot] {
+                try await insert(store, device: dev, phone: phoneFirst, bpm: phoneFirst ? 82 : 61)
+                if dev == staged { _ = try await store.compactColdHours(nowSec: now) }
+                try await insert(store, device: dev, phone: !phoneFirst, bpm: phoneFirst ? 61 : 82)
+                try await assertOrigins(store, device: dev, phoneFirst: phoneFirst)
+            }
+            _ = try await store.compactColdHours(nowSec: now)
+            // Later values from the same origin must not replace the first recorded sample.
+            try await insert(store, device: staged, phone: !phoneFirst, bpm: 99)
+            try await insert(store, device: staged, phone: phoneFirst, bpm: 98)
+            _ = try await store.compactColdHours(nowSec: now)
+            let noWork = try await store.compactColdHours(nowSec: now)
+            XCTAssertEqual(noWork.hoursCompacted, 0)
+        }
+
+        let reopened = try await WhoopStore(path: path)
+        let backup = dir.appendingPathComponent("backup.sqlite").path
+        _ = try await reopened.writeBackupSnapshot(to: backup, pagesPerStep: 2, stepYieldMs: 1)
+        let restored = try await WhoopStore(path: backup)
+        for phoneFirst in [false, true] {
+            for dev in ["staged-\(phoneFirst)", "hot-\(phoneFirst)"] {
+                try await assertOrigins(reopened, device: dev, phoneFirst: phoneFirst)
+                try await assertOrigins(restored, device: dev, phoneFirst: phoneFirst)
+                try await reopened.asyncRead { db in
+                    let row = try WhoopStore.hydrateEffortTraceRows(db, deviceId: dev, from: ts, to: ts)?.first
+                    XCTAssertEqual(row?.hasAlt, true)
+                    XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM hrSampleAlt WHERE deviceId = ?", arguments: [dev]), 1)
+                }
+            }
+        }
+
+        try await restored.deleteAllData(deviceId: "staged-false")
+        let deleted = try await restored.daoHrTimed(deviceId: "staged-false", from: ts, to: ts + 1, limit: 10)
+        XCTAssertEqual(deleted, [])
+        try await assertOrigins(restored, device: "staged-true", phoneFirst: true)
+    }
 
     func testLateBackfillMergesIntoExistingColdHourBlockWithoutLosingPriorRows() async throws {
         let store = try await WhoopStore.inMemory()
@@ -395,7 +470,7 @@ final class ColdBlockCodecTests: XCTestCase {
 
         let dbPath = dir.appendingPathComponent("fresh-v93.sqlite").path
         let store = try await WhoopStore(path: dbPath)
-        let autoVacuumMode: Int = try await store.registryWriter.read { db in
+        let autoVacuumMode: Int = try await store.syncRead { db in
             try Int.fetchOne(db, sql: "PRAGMA auto_vacuum") ?? -1
         }
         XCTAssertEqual(autoVacuumMode, 2, "fresh WhoopStore must enable PRAGMA auto_vacuum = INCREMENTAL (2)")
@@ -417,14 +492,14 @@ final class ColdBlockCodecTests: XCTestCase {
         // Subsequent explicit incrementalVacuum(pages: 2000) succeeds cleanly even when freelist is 0.
         let extraReclaimed = try await store.incrementalVacuum(pages: 2000)
         XCTAssertGreaterThanOrEqual(extraReclaimed, 0)
-        let freelistAfter: Int = try await store.registryWriter.read { db in
+        let freelistAfter: Int = try await store.syncRead { db in
             try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? -1
         }
         XCTAssertEqual(freelistAfter, 0, "incremental vacuum must leave 0 freelist pages after compacting 1 hour")
 
         // DeviceRegistryStore.deleteAllData clears coldHourBlock for that device too.
         try await store.deleteAllData(deviceId: "my-whoop")
-        let remainingCold: Int = try await store.registryWriter.read { db in
+        let remainingCold: Int = try await store.syncRead { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM coldHourBlock WHERE deviceId = 'my-whoop'") ?? -1
         }
         XCTAssertEqual(remainingCold, 0)
@@ -437,7 +512,7 @@ final class ColdBlockCodecTests: XCTestCase {
         let nowSec: Int64 = 1_760_000_400
         let oldHour = Int(nowSec - 20 * 86_400)
 
-        let reg = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let reg = store.deviceRegistry
         try reg.add(PairedDevice(id: "whoop-SRC", brand: "WHOOP", model: "WHOOP 5.0",
                                  peripheralId: "AA:BB:CC:DD:EE:01", sourceKind: .historyBLE,
                                  capabilities: [.hr], status: .paired, addedAt: 10, lastSeenAt: 10))
@@ -460,7 +535,7 @@ final class ColdBlockCodecTests: XCTestCase {
         )
         _ = try await store.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: nowSec)
 
-        while !(try WhoopRowFold.foldStep(writer: store.registryWriter, identityFrom: nil).done) {}
+        while !(try store.foldWhoopStep(identityFrom: nil).done) {}
 
         let hr = try await store.hrSamples(deviceId: "my-whoop", from: oldHour, to: oldHour + 10, limit: 100)
         XCTAssertEqual(hr, [
@@ -502,15 +577,22 @@ final class ColdBlockCodecTests: XCTestCase {
 
         _ = try await store.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: nowSec)
 
-        XCTAssertEqual(try await store.analysisFingerprint(), preAnalysis)
+        let postAnalysis = try await store.analysisFingerprint()
         let postGravFp = try await store.gravityFingerprint(deviceId: "whoop-alias", from: oldHour, to: oldHour + 3599)
+        let postDayFp = try await store.dayStreamFingerprint(deviceId: "whoop-alias", from: oldHour, to: oldHour + 3599)
+        let postBuckets = try await store.hrBuckets(deviceId: "whoop-alias", from: oldHour, to: oldHour + 60, bucketSeconds: 60)
+        let postEarliest = try await store.earliestHeartRateSampleTs()
+        let postStepMins = try await store.stepMinutes(deviceId: "whoop-alias", from: oldHour, to: oldHour + 3600)
+        let isWhoop5 = try await store.isWhoop5RRSource(deviceId: "whoop-alias")
+
+        XCTAssertEqual(postAnalysis, preAnalysis)
         XCTAssertEqual(postGravFp.count, preGravFp.count)
         XCTAssertEqual(postGravFp.maxTs, preGravFp.maxTs)
-        XCTAssertEqual(try await store.dayStreamFingerprint(deviceId: "whoop-alias", from: oldHour, to: oldHour + 3599), preDayFp)
-        XCTAssertEqual(try await store.hrBuckets(deviceId: "whoop-alias", from: oldHour, to: oldHour + 60, bucketSeconds: 60), preBuckets)
-        XCTAssertEqual(try await store.earliestHeartRateSampleTs(), preEarliest)
-        XCTAssertEqual(try await store.stepMinutes(deviceId: "whoop-alias", from: oldHour, to: oldHour + 3600), preStepMins)
-        XCTAssertTrue(try await store.isWhoop5RRSource(deviceId: "whoop-alias"))
+        XCTAssertEqual(postDayFp, preDayFp)
+        XCTAssertEqual(postBuckets, preBuckets)
+        XCTAssertEqual(postEarliest, preEarliest)
+        XCTAssertEqual(postStepMins, preStepMins)
+        XCTAssertTrue(isWhoop5)
 
         // L1: huge row count rejected cleanly.
         var bad = Data([0x4E, 0x43, 0x42, 0x31, 0x01, 0x00])
@@ -542,13 +624,13 @@ final class ColdBlockCodecTests: XCTestCase {
 
         _ = try await store.compactColdHours(olderThanDays: 14, maxHoursPerRun: 48, nowSec: nowSec)
 
-        XCTAssertEqual(try await store.firstLabelledWhoop5RRTimestamp(deviceId: "whoop-cache"), preFirstW5)
-        XCTAssertEqual(try await store.firstRecordedRRTimestamp(deviceId: "whoop-cache"), preFirstRec)
-        XCTAssertEqual(
-            Dictionary(uniqueKeysWithValues: try await store.rawSampleCountsByDevice(from: oldHour, to: oldHour + 3599)),
-            preRawCounts
-        )
+        let postFirstW5 = try await store.firstLabelledWhoop5RRTimestamp(deviceId: "whoop-cache")
+        let postFirstRec = try await store.firstRecordedRRTimestamp(deviceId: "whoop-cache")
+        let postRawCounts = Dictionary(uniqueKeysWithValues: try await store.rawSampleCountsByDevice(from: oldHour, to: oldHour + 3599))
         let postDiagMotion = try await store.stepDiagnosticMotionCounts(deviceId: "whoop-cache", from: oldHour, to: oldHour + 3600)
+        XCTAssertEqual(postFirstW5, preFirstW5)
+        XCTAssertEqual(postFirstRec, preFirstRec)
+        XCTAssertEqual(postRawCounts, preRawCounts)
         XCTAssertEqual(postDiagMotion.gravity, preDiagMotion.gravity)
         XCTAssertEqual(postDiagMotion.aux, preDiagMotion.aux)
 
@@ -557,7 +639,8 @@ final class ColdBlockCodecTests: XCTestCase {
         let firstStats = WhoopStore.coldSummaryCacheStats()
         XCTAssertEqual(firstStats.misses, 1)
         for _ in 0..<10 {
-            XCTAssertEqual(try await store.analysisFingerprint(), fp1)
+            let fingerprint = try await store.analysisFingerprint()
+            XCTAssertEqual(fingerprint, fp1)
         }
         let afterStats = WhoopStore.coldSummaryCacheStats()
         XCTAssertEqual(afterStats.misses, 1)

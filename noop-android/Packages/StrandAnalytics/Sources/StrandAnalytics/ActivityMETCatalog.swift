@@ -27,7 +27,7 @@ public enum ActivityMETCatalog {
     /// What an unrecognised sport costs. Deliberately low: 3.5 MET is brisk-walking effort, which is
     /// roughly the least a person is doing when they bother to log a session at all, and underpaying
     /// an unknown activity is the error this file would rather make.
-    public static let defaultMET = 3.5
+    static let defaultMET = 3.5
 
     /// Gross energy for a session of `sport` lasting `seconds`, in kcal, or nil without a body mass.
     ///

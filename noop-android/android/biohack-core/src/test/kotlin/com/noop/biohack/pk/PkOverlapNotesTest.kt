@@ -12,16 +12,16 @@ class PkOverlapNotesTest {
     @Test
     fun glp1ActiveDuringOralDoseEmitsGastricEmptyingTimingNote() {
         val tirz = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-            compoundName = PkCompoundCatalog.TIRZEPATIDE_SC.name,
+            compoundId = ClinicalCatalog.TIRZEPATIDE_SC.id,
+            compoundName = ClinicalCatalog.TIRZEPATIDE_SC.name,
             route = Route.SUBCUTANEOUS,
             takenAtEpochSec = baseEpoch - 48L * 3_600L,
             activeStartEpochSec = baseEpoch,
             activeEndEpochSec = baseEpoch + 24L * 3_600L,
         )
         val caffeine = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
-            compoundName = PkCompoundCatalog.CAFFEINE.name,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
+            compoundName = ClinicalCatalog.CAFFEINE.name,
             route = Route.ORAL,
             takenAtEpochSec = baseEpoch + 8L * 3_600L,
             activeStartEpochSec = baseEpoch + 8L * 3_600L,
@@ -41,16 +41,16 @@ class PkOverlapNotesTest {
     fun twoActiveStimulantsWithinSixHoursOfBedtimeEmitsPreSleepOverlapNote() {
         val bedtime = baseEpoch + 23L * 3_600L // 23:00
         val caffeine = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
-            compoundName = PkCompoundCatalog.CAFFEINE.name,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
+            compoundName = ClinicalCatalog.CAFFEINE.name,
             route = Route.ORAL,
             takenAtEpochSec = baseEpoch + 16L * 3_600L,
             activeStartEpochSec = baseEpoch + 16L * 3_600L,
             activeEndEpochSec = baseEpoch + 22L * 3_600L,
         )
         val nicotine = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.NICOTINE_BUCCAL.id,
-            compoundName = PkCompoundCatalog.NICOTINE_BUCCAL.name,
+            compoundId = ClinicalCatalog.NICOTINE_BUCCAL.id,
+            compoundName = ClinicalCatalog.NICOTINE_BUCCAL.name,
             route = Route.BUCCAL,
             takenAtEpochSec = baseEpoch + 18L * 3_600L,
             activeStartEpochSec = baseEpoch + 18L * 3_600L,
@@ -82,16 +82,16 @@ class PkOverlapNotesTest {
     @Test
     fun ethanolOverlappingCnsActiveCompoundEmitsFactualLabelNoteAndNonOverlappingReturnsEmpty() {
         val ethanol = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.ETHANOL.id,
-            compoundName = PkCompoundCatalog.ETHANOL.name,
+            compoundId = ClinicalCatalog.ETHANOL.id,
+            compoundName = ClinicalCatalog.ETHANOL.name,
             route = Route.ORAL,
             takenAtEpochSec = baseEpoch + 20L * 3_600L,
             activeStartEpochSec = baseEpoch + 20L * 3_600L,
             activeEndEpochSec = baseEpoch + 25L * 3_600L,
         )
         val caffeineOverlap = PkActiveCompoundWindow(
-            compoundId = PkCompoundCatalog.CAFFEINE.id,
-            compoundName = PkCompoundCatalog.CAFFEINE.name,
+            compoundId = ClinicalCatalog.CAFFEINE.id,
+            compoundName = ClinicalCatalog.CAFFEINE.name,
             route = Route.ORAL,
             takenAtEpochSec = baseEpoch + 16L * 3_600L,
             activeStartEpochSec = baseEpoch + 16L * 3_600L,

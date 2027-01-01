@@ -1,14 +1,13 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseDayProvenance
+import com.noop.domain.GooseLogic
+import com.noop.domain.WhoopBridgeImportState
 
-import com.noop.ui.GooseDayProvenance
-import com.noop.ui.GooseLogic
-import com.noop.ui.WhoopBridgeImportState
+
 import com.noop.data.DailyMetric
 import com.noop.data.ImportSummary
 import com.noop.data.WhoopRepository
-import com.noop.ingest.CsvTable
-import com.noop.ingest.WhoopCsvImporter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -20,36 +19,6 @@ import org.junit.Test
  * strictly synthetic CSV payloads.
  */
 class GooseWhoopBridgeTest {
-
-    @Test
-    fun syntheticWhoopCsvImportPreservesZeroTo21DayStrainLosslessly() {
-        val syntheticCyclesCsv = """
-            Cycle start time,Cycle end time,Cycle timezone,Recovery score %,Resting heart rate (bpm),Heart rate variability (ms),Day strain,Respiratory rate (rpm),Asleep duration (min),Wake onset
-            2025-01-10 22:30:00,2025-01-11 22:45:00,UTC+00:00,82,48,84,0.0,14.2,450,2025-01-11 06:30:00
-            2025-01-11 22:45:00,2025-01-12 23:00:00,UTC+00:00,64,51,72,8.4,14.6,410,2025-01-12 06:15:00
-            2025-01-12 23:00:00,2025-01-13 22:30:00,UTC+00:00,91,46,96,14.7,13.9,480,2025-01-13 07:00:00
-            2025-01-13 22:30:00,2025-01-14 22:20:00,UTC+00:00,31,56,49,20.9,15.4,360,2025-01-14 05:30:00
-            2025-01-14 22:20:00,2025-01-15 22:40:00,UTC+00:00,77,49,79,21.0,14.1,440,2025-01-15 06:40:00
-        """.trimIndent()
-
-        val rows = WhoopCsvImporter.parseCycles(
-            CsvTable.fromData(syntheticCyclesCsv.toByteArray()),
-            WhoopRepository.WHOOP_SOURCE,
-        )
-        assertEquals(5, rows.size)
-
-        val expectedStrains = listOf(0.0, 8.4, 14.7, 20.9, 21.0)
-        val expectedLabels = listOf("0.0", "8.4", "14.7", "20.9", "21.0")
-
-        rows.forEachIndexed { idx, row ->
-            // Stored internally on 0–100 Effort axis
-            val storedEffort = row.strain!!
-            val roundTrip = GooseLogic.effortToWhoopStrain(storedEffort)!!
-            assertEquals(expectedStrains[idx], roundTrip, 1e-9)
-            assertEquals(expectedLabels[idx], GooseLogic.formatStrainFromEffort(storedEffort))
-            assertEquals(GooseDayProvenance.WhoopCsvImport, GooseLogic.provenanceForDailyMetric(row))
-        }
-    }
 
     @Test
     fun strainScaleHelperMatchesWhoopCsvImporterForwardAndInverse() {

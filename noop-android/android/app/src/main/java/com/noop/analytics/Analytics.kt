@@ -144,7 +144,7 @@ object IllnessWatch {
             val r = rm { it.skinTempDevC }
             val current = latest.skinTempDevC
             if (r != null && current != null && r >= 0.6 && current >= 0.6) {
-                flags.add("skin temp +${formatOneDp(current)}°C")
+                flags.add("skin temp +${com.noop.domain.UnitFormatter.oneDecimal(current)}°C")
             }
         }
 
@@ -174,13 +174,5 @@ object IllnessWatch {
         } else {
             null
         }
-    }
-
-    /** Format a double to one decimal place (locale-independent), matching "%.1f". */
-    private fun formatOneDp(value: Double): String {
-        val scaled = (value * 10.0).roundToInt()
-        val whole = scaled / 10
-        val frac = kotlin.math.abs(scaled % 10)
-        return "$whole.$frac"
     }
 }

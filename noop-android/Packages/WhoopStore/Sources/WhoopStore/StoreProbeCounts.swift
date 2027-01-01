@@ -20,10 +20,10 @@ import Foundation
 /// than that had company, and should be read as contaminated rather than as a slow lookup.
 ///
 /// Instrumentation only: nothing reads these but the diagnostic line.
-public struct StoreProbeCounts: Sendable, Equatable {
+package struct StoreProbeCounts: Sendable, Equatable {
     /// One probe's calls and accumulated time.
-    public struct Probe: Sendable, Equatable {
-        public private(set) var calls = 0
+    package struct Probe: Sendable, Equatable {
+        package private(set) var calls = 0
 
         /// Accumulated INTEGER nanoseconds, divided to seconds once when read rather than per call.
         ///
@@ -32,10 +32,10 @@ public struct StoreProbeCounts: Sendable, Equatable {
         /// twin spends none, and the two would then disagree in the last bits — which survives into the
         /// rendered line whenever the true total sits near a half-millisecond boundary, the exact boundary
         /// `StoreProbeTallyTests` pins. Integer accumulation makes the two provably the same arithmetic.
-        public private(set) var nanos: UInt64 = 0
+        package private(set) var nanos: UInt64 = 0
 
         /// Accumulated seconds, for the renderer. One division, matching the twin.
-        public var seconds: Double { Double(nanos) / 1_000_000_000 }
+        package var seconds: Double { Double(nanos) / 1_000_000_000 }
 
         /// Add one call of `nanos` monotonic nanoseconds.
         ///
@@ -55,14 +55,14 @@ public struct StoreProbeCounts: Sendable, Equatable {
     /// before any presence probe. Measured because the first cut of this instrumentation counted the probe
     /// and not the lookup in front of it, so it reported the cheap half of owner resolution while a warm
     /// pass still had seconds unaccounted for.
-    public var dayOwner = Probe()
+    package var dayOwner = Probe()
     /// `hasHrInWindow` — the day-owner resolver's per-candidate presence probe, in BOTH the scoring loop
     /// and the sixty-day steps loop. Skipped entirely on a default single-strap install (#970).
-    public var ownerHr = Probe()
+    package var ownerHr = Probe()
     /// `gravityFingerprint` — the steps loop's per-day motion witness. Steps-only.
-    public var gravityFp = Probe()
+    package var gravityFp = Probe()
 
-    public init() {}
+    package init() {}
 }
 
 /// Process-wide recorder for `StoreProbeCounts`.
@@ -74,15 +74,15 @@ public struct StoreProbeCounts: Sendable, Equatable {
 /// would have measured two of the three and left the third invisible, which is the exact gap this round of
 /// instrumentation exists to close. It also makes the shape identical to the Kotlin twin's `object` of
 /// atomics rather than merely equivalent.
-public enum StoreProbeRecorder {
+package enum StoreProbeRecorder {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var counts = StoreProbeCounts()
 
     /// Which probe a measurement belongs to.
-    public enum Probe: Sendable { case dayOwner, ownerHr, gravityFp }
+    package enum Probe: Sendable { case dayOwner, ownerHr, gravityFp }
 
     /// Record one call. `elapsed` must come from a monotonic source.
-    public static func record(_ probe: Probe, nanos elapsed: UInt64) {
+    package static func record(_ probe: Probe, nanos elapsed: UInt64) {
         lock.lock()
         defer { lock.unlock() }
         switch probe {
@@ -94,7 +94,7 @@ public enum StoreProbeRecorder {
 
     /// Read the counters and zero them, so a line describes ONE pass and never accumulates across the
     /// back-to-back passes an offload storm is made of.
-    public static func take() -> StoreProbeCounts {
+    package static func take() -> StoreProbeCounts {
         lock.lock()
         defer { lock.unlock() }
         let taken = counts

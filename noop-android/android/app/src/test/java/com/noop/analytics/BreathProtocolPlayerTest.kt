@@ -5,10 +5,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Golden vectors for content-driven breath protocols (holds + Presence tempos).
- * Fixtures mirror BreathProtocolPlayerTests.swift for cross-platform parity.
+ * Golden vectors for content-driven breath protocols (holds + Presence tempos): the catalog's stage sequences that
+ * the Swift `BreathProtocolPlayerTests.swift` schedules. The Kotlin player itself was never called in production and
+ * is gone; these cases now pin the catalog data (phase, duration, label per stage) the cue vectors were built from.
  */
 class BreathProtocolPlayerTest {
+
+    private fun phasesAndDurations(proto: BreathProtocol): List<Pair<BreathPhase, Int>> =
+        proto.stages.map { it.type to it.durationMs }
 
     @Test
     fun test_negative_stage_duration_clamps_and_schedules_safely() {
@@ -26,22 +30,21 @@ class BreathProtocolPlayerTest {
 
         assertEquals(0, stage.durationMs)
         assertEquals(0, proto.cycleDurationMs)
-        assertTrue(BreathProtocolPlayer.schedule(proto, sessionMs = 1_000).isEmpty())
     }
 
     @Test
     fun test_box_one_cycle_cues() {
         val proto = BreathProtocolCatalog.protocolById("box_4_4_4_4")!!
-        val cues = BreathProtocolPlayer.schedule(proto, sessionMs = 16_000)
         assertEquals(
             listOf(
-                BreathCue(0, BreathPhase.INHALE, 1),
-                BreathCue(4_000, BreathPhase.HOLD, 0),
-                BreathCue(8_000, BreathPhase.EXHALE, 2),
-                BreathCue(12_000, BreathPhase.HOLD, 0),
+                BreathPhase.INHALE to 4_000,
+                BreathPhase.HOLD to 4_000,
+                BreathPhase.EXHALE to 4_000,
+                BreathPhase.HOLD to 4_000,
             ),
-            cues,
+            phasesAndDurations(proto),
         )
+        assertEquals(16_000, proto.cycleDurationMs)
     }
 
     @Test
@@ -49,18 +52,19 @@ class BreathProtocolPlayerTest {
         val deep = BreathProtocolCatalog.protocolById("deep_4_2_6")!!
         assertEquals(
             listOf(
-                BreathCue(0, BreathPhase.INHALE, 1),
-                BreathCue(4_000, BreathPhase.HOLD, 0),
-                BreathCue(6_000, BreathPhase.EXHALE, 2),
+                BreathPhase.INHALE to 4_000,
+                BreathPhase.HOLD to 2_000,
+                BreathPhase.EXHALE to 6_000,
             ),
-            BreathProtocolPlayer.schedule(deep, sessionMs = 12_000),
+            phasesAndDurations(deep),
         )
         val fse = BreathProtocolCatalog.protocolById("four_seven_eight")!!
-        val cues = BreathProtocolPlayer.schedule(fse, sessionMs = 19_000)
-        assertEquals(listOf(0, 4_000, 11_000), cues.map { it.offsetMs })
+        // Cue offsets 0, 4 000, 11 000 within one 19 000 ms cycle.
+        assertEquals(listOf(4_000, 7_000, 8_000), fse.stages.map { it.durationMs })
+        assertEquals(19_000, fse.cycleDurationMs)
         assertEquals(
             listOf(BreathPhase.INHALE, BreathPhase.HOLD, BreathPhase.EXHALE),
-            cues.map { it.phase },
+            fse.stages.map { it.type },
         )
     }
 
@@ -68,29 +72,27 @@ class BreathProtocolPlayerTest {
     fun test_nadi_labels_and_cycle() {
         val proto = BreathProtocolCatalog.protocolById("nadi_shodhana")!!
         assertEquals(24_000, proto.cycleDurationMs)
-        val cues = BreathProtocolPlayer.schedule(proto, sessionMs = 24_000)
-        assertEquals(6, cues.size)
-        assertEquals("Inhale left", cues[0].label)
-        assertEquals("Exhale right", cues[2].label)
-        assertEquals("Exhale left", cues[5].label)
+        assertEquals(6, proto.stages.size)
+        assertTrue(proto.stages.all { it.durationMs > 0 })
+        assertEquals("Inhale left", proto.stages[0].label)
+        assertEquals("Exhale right", proto.stages[2].label)
+        assertEquals("Exhale left", proto.stages[5].label)
     }
 
     @Test
     fun test_presence_regular_and_punching() {
         val reg = BreathProtocolCatalog.protocolById("presence_regular")!!
-        val cues = BreathProtocolPlayer.schedule(reg, sessionMs = 7_600)
         assertEquals(
             listOf(
-                BreathCue(0, BreathPhase.INHALE, 1),
-                BreathCue(3_800, BreathPhase.EXHALE, 2),
+                BreathPhase.INHALE to 3_800,
+                BreathPhase.EXHALE to 3_800,
             ),
-            cues,
+            phasesAndDurations(reg),
         )
         val punch = BreathProtocolCatalog.protocolById("presence_punching")!!
         assertEquals(3_800, punch.cycleDurationMs)
-        val pc = BreathProtocolPlayer.schedule(punch, sessionMs = 3_800)
-        assertEquals(BreathPhase.INHALE, pc.first().phase)
-        assertEquals(1_900, pc[1].offsetMs)
+        assertEquals(BreathPhase.INHALE, punch.stages.first().type)
+        assertEquals(1_900, punch.stages.first().durationMs)
     }
 
     @Test
@@ -98,7 +100,6 @@ class BreathProtocolPlayerTest {
         for (id in listOf("kapalabhati", "holotropic", "wim_hof", "shamanic")) {
             val proto = BreathProtocolCatalog.protocolById(id)!!
             assertEquals(BreathProtocolMode.GUIDED, proto.mode)
-            assertTrue(BreathProtocolPlayer.schedule(proto, sessionMs = 60_000).isEmpty())
         }
     }
 

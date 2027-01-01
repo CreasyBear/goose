@@ -55,13 +55,73 @@ public enum FoodScore {
     /// `facts` maps a food id to what the entry itself does not say; BLS ids carry their group in the code.
     public static func week(entries: [FoodLogEntry], lastDay: String, facts: [String: FoodFacts] = [:],
                             male: Bool?, calendar: Calendar = HostTimeZone.calendar) -> Result? {
+        evaluateWeek(entries: entries, lastDay: lastDay, facts: facts, male: male, calendar: calendar).result
+    }
+
+    /// Typed weekly diet-quality evaluation preserving `nil` score below 5 logged days (never `0`),
+    /// exact logged-day denominator inside `[lastDay - 6 ... lastDay]`, NOVA-4 processed share, and missing reasons (`DC-P3FBW-120`).
+    public struct Evaluation: Equatable, Sendable, Codable {
+        public var result: Result?
+        public var loggedDays: Int
+        public var processedShare: Double?
+        public var missingReasons: [String]
+
+        public init(result: Result?, loggedDays: Int, processedShare: Double?, missingReasons: [String]) {
+            self.result = result
+            self.loggedDays = loggedDays
+            self.processedShare = processedShare
+            self.missingReasons = missingReasons
+        }
+    }
+
+    public static func evaluateWeek(
+        entries: [FoodLogEntry],
+        lastDay: String,
+        facts: [String: FoodFacts] = [:],
+        male: Bool?,
+        calendar: Calendar = HostTimeZone.calendar
+    ) -> Evaluation {
+        let selected = selectedWeek(entries, ending: lastDay, calendar: calendar)
+        return evaluate(selected, facts: facts, male: male)
+    }
+
+    private static func selectedWeek(_ entries: [FoodLogEntry], ending lastDay: String,
+                                     calendar: Calendar) -> [FoodLogEntry]? {
         guard let end = HostTimeZone.noon(forDayKey: lastDay, calendar: calendar),
               let start = calendar.date(byAdding: .day, value: -(window - 1), to: end) else { return nil }
-        let first = StoreReader.localDayKey(start)
-        let week = entries.filter { $0.day >= first && $0.day <= lastDay }
-        let days = Set(week.map(\.day)).count
-        guard days >= minimumDays else { return nil }
-        return score(week, days: Double(days), facts: facts, male: male)
+        let comps = calendar.dateComponents([.year, .month, .day], from: start)
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return nil }
+        let first = String(format: "%04d-%02d-%02d", y, m, d)
+        return entries.filter { $0.day >= first && $0.day <= lastDay }
+    }
+
+    private static func evaluate(_ selected: [FoodLogEntry]?, facts: [String: FoodFacts], male: Bool?) -> Evaluation {
+        guard let weekEntries = selected else {
+            return Evaluation(result: nil, loggedDays: 0, processedShare: nil, missingReasons: ["invalid_day"])
+        }
+        let days = Set(weekEntries.map(\.day)).count
+
+        var processedKcal = 0.0
+        var novaKnownKcal = 0.0
+        for entry in weekEntries {
+            let kcal = NutrientAmounts(stored: entry.totals)[.energyKcal] ?? 0
+            if let nova = entry.foodId.flatMap({ facts[$0]?.nova }) {
+                novaKnownKcal += kcal
+                if nova == 4 { processedKcal += kcal }
+            }
+        }
+        let share = novaKnownKcal > 0 ? processedKcal / novaKnownKcal : nil
+
+        var reasons: [String] = []
+        if male == nil {
+            reasons.append("sex_unspecified")
+        }
+        guard days >= minimumDays else {
+            reasons.insert("too_few_days:\(days):\(minimumDays)", at: 0)
+            return Evaluation(result: nil, loggedDays: days, processedShare: share, missingReasons: reasons)
+        }
+        let scored = score(weekEntries, days: Double(days), facts: facts, male: male)
+        return Evaluation(result: scored, loggedDays: days, processedShare: scored.processedShare, missingReasons: reasons)
     }
 
     static func score(_ entries: [FoodLogEntry], days: Double, facts: [String: FoodFacts], male: Bool?) -> Result {
@@ -181,4 +241,85 @@ public enum FoodScore {
     }
 
     static let poultryWords = ["huhn", "hähnchen", "hühn", "pute", "truthahn", "geflügel", "ente", "gans", "chicken", "turkey", "poultry", "duck"]
+}
+
+extension FoodScore {
+    public enum Evidence: String, Codable, Sendable {
+        case missing, partial, complete
+    }
+
+    public struct QualityPart: Codable, Equatable, Sendable {
+        public let component: Component
+        public let evidence: Evidence
+        public let amountPerDay: Double?
+        public let points: Double?
+    }
+
+    public struct Quality: Codable, Equatable, Sendable {
+        public let figure: Double?
+        public let usesDefaults: Bool
+        public let loggedDays: Int
+        public let processedShare: Double?
+        public let missingReasons: [String]
+        public let parts: [QualityPart]
+    }
+
+    /// Display evidence for the same entries and curves used by the weekly score.
+    /// Partial inputs keep their original contribution, without reweighting the index.
+    public static func qualityWeek(entries: [FoodLogEntry], lastDay: String, facts: [String: FoodFacts] = [:],
+                                   male: Bool?, calendar: Calendar = HostTimeZone.calendar) -> Quality {
+        let selected = selectedWeek(entries, ending: lastDay, calendar: calendar)
+        let evaluation = evaluate(selected, facts: facts, male: male)
+        let evidence = componentEvidence(selected ?? [], facts: facts)
+        let parts = Component.allCases.map { component in
+            let input = evidence[component] ?? .missing
+            let part = input == .missing ? nil : evaluation.result?.parts.first { $0.component == component }
+            return QualityPart(component: component, evidence: input, amountPerDay: part?.amountPerDay, points: part?.points)
+        }
+        let figure = parts.contains { $0.points != nil } ? evaluation.result?.score : nil
+        let defaults = figure != nil && (male == nil || parts.contains { $0.evidence != .complete })
+        return Quality(figure: figure, usesDefaults: defaults, loggedDays: evaluation.loggedDays,
+                       processedShare: evaluation.processedShare, missingReasons: evaluation.missingReasons, parts: parts)
+    }
+
+    private static func componentEvidence(_ entries: [FoodLogEntry], facts: [String: FoodFacts]) -> [Component: Evidence] {
+        var classified = 0, weighed = 0, drinks = 0, analysedDrinks = 0
+        var sodium = 0, salt = 0, alcohol = 0, omegaInputs = 0, polyInputs = 0
+        for entry in entries {
+            let amounts = NutrientAmounts(stored: entry.totals)
+            if amounts[.sodiumMg] != nil { sodium += 1 }
+            if amounts[.saltG] != nil { salt += 1 }
+            if amounts[.alcoholG] != nil { alcohol += 1 }
+            if amounts[.epaG] != nil { omegaInputs += 1 }
+            if amounts[.dhaG] != nil { omegaInputs += 1 }
+            if amounts[.polyFatG] != nil, amounts[.energyKcal] != nil { polyInputs += 1 }
+
+            let group = entry.foodId.flatMap { facts[$0]?.group }?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasGroup = group?.isEmpty == false || (entry.foodId?.hasPrefix("bls:") == true && (entry.foodId?.count ?? 0) > 4)
+            let hasPortion = (entry.grams ?? 0) > 0
+            if hasPortion && !entry.name.isEmpty { weighed += 1 }
+            if hasPortion && hasGroup { classified += 1 }
+            if kind(of: entry, group: group, name: entry.name.lowercased()) == .drink {
+                drinks += 1
+                if hasPortion, entry.per100g?["sugar_g"] != nil { analysedDrinks += 1 }
+            }
+        }
+        func coverage(_ count: Int, perEntry: Int = 1) -> Evidence {
+            if count == 0 { return .missing }
+            return count == entries.count * perEntry ? .complete : .partial
+        }
+        let grouped = coverage(classified)
+        // Known non-drinks cannot supply the sugar analysis of a recorded drink.
+        let sugar: Evidence
+        if drinks == 0 { sugar = grouped }
+        else if analysedDrinks == 0 { sugar = .missing }
+        else { sugar = analysedDrinks == drinks && grouped == .complete ? .complete : .partial }
+        return [
+            .vegetables: grouped, .fruit: grouped, .nutsLegumes: grouped, .redMeat: grouped,
+            .wholeGrains: coverage(weighed), .sugaryDrinks: sugar,
+            .fishOmega3: coverage(omegaInputs, perEntry: 2), .polyFats: coverage(polyInputs),
+            // The original curve uses salt only when sodium is absent for the whole week.
+            .sodium: coverage(sodium > 0 ? sodium : salt), .alcohol: coverage(alcohol)
+        ]
+    }
 }

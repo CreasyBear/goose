@@ -97,13 +97,6 @@ enum XlsxSheet {
             .sorted()
     }
 
-    /// One part's raw bytes, by path. Internal, for tests that need to assert on the XML itself —
-    /// the shipped template's sheet protection is not visible through the parsed grid.
-    static func rawPart(_ data: Data, path: String) -> Data? {
-        guard let archive = try? Archive(data: data, accessMode: .read, pathEncoding: nil) else { return nil }
-        return try? entryData(archive, path)
-    }
-
     /// Ceiling on ONE decompressed part.
     ///
     /// Measured on the expanded stream, not the archive, because that is the only bound that means

@@ -4,9 +4,13 @@ import WhoopProtocol
 
 final class DaytimeStressTests: XCTestCase {
 
-    /// Fill one local hour-of-day with `n` 1 Hz HR samples at `bpm` (UTC, tz offset 0).
-    private func hourHR(_ hour: Int, bpm: Int, n: Int = DaytimeStress.minHourHRSamples) -> [HRSample] {
+    /// Fill one local hour-of-day with HR samples at `bpm` (UTC, tz offset 0): `n` of them a second apart, or without `n`
+    /// just as many minutes as an hour needs.
+    private func hourHR(_ hour: Int, bpm: Int, n: Int? = nil) -> [HRSample] {
         let base = hour * 3_600
+        guard let n else {
+            return stride(from: 0, to: MeasuredEnough.hourMinutes * 60, by: 4).map { HRSample(ts: base + $0, bpm: bpm) }
+        }
         return (0..<n).map { HRSample(ts: base + $0, bpm: bpm) }
     }
 
@@ -71,8 +75,8 @@ final class DaytimeStressTests: XCTestCase {
         // Overlapping windows would count the same minute twice, so the minute total stays on the
         // non-overlapping hours. This is the assertion that fails first if someone later points
         // `highStressMinutes` at the denser series.
-        let highHours = res.hours.filter { ($0.level ?? 0) >= DaytimeStress.highBandFloor }.count
-        XCTAssertEqual(res.highStressMinutes, highHours * 60)
+        let high = res.hours.filter { ($0.level ?? 0) >= DaytimeStress.highBandFloor }
+        XCTAssertEqual(res.highStressMinutes, high.map(\.measuredMinutes).reduce(0, +))
         XCTAssertEqual(res.activityMaskedHours, res.hours.filter(\.maskedForActivity).count)
     }
 
@@ -103,7 +107,7 @@ final class DaytimeStressTests: XCTestCase {
         XCTAssertEqual(render(res.timeline),
                        "23400:0.990715 25200:0.990715 27000:1.500000 28800:1.500000 30600:2.009285 "
                        + "32400:2.009285 34200:2.413289 36000:2.413289 37800:2.678875 39600:2.678875")
-        XCTAssertEqual(res.highStressMinutes, 180)
+        XCTAssertEqual(res.highStressMinutes, 60, "three high hours with twenty minutes of readings each")
         XCTAssertTrue(res.sustainedHigh)
         XCTAssertEqual(res.sustainedRun, 3)
         XCTAssertEqual(res.peak?.startTs, 39600)
@@ -114,10 +118,25 @@ final class DaytimeStressTests: XCTestCase {
     }
 
     func testHourBelowGateIsUnscored() {
-        // One waking hour with too few HR samples → present but unscored (honest gap).
-        let hr = hourHR(9, bpm: 70, n: DaytimeStress.minHourHRSamples - 1)
+        // One waking hour with too few minutes of HR → present but unscored (honest gap).
+        let hr = hourHR(9, bpm: 70, n: (MeasuredEnough.hourMinutes - 1) * 60)
         let r = DaytimeStress.analyze(hr: hr, rr: [])
         XCTAssertTrue(r.scored.isEmpty, "an under-gate hour must not be scored")
+        // Forty seconds, and one reading half an hour later: two minutes of an hour.
+        let stray = hourHR(9, bpm: 70, n: 40) + [HRSample(ts: 9 * 3_600 + 1_790, bpm: 70)]
+        XCTAssertTrue(DaytimeStress.analyze(hr: stray, rr: []).scored.isEmpty)
+    }
+
+    /// Three hours are not a day. They show, and the mean of the day is missing with its reason.
+    func testTheMeanOfADayNeedsFourHours() {
+        let three = DaytimeStress.analyze(hr: hourHR(8, bpm: 62) + hourHR(9, bpm: 70) + hourHR(10, bpm: 66), rr: [])
+        XCTAssertEqual(three.scored.count, 3)
+        XCTAssertNil(three.dayMean)
+        XCTAssertEqual(three.dayMeanMissing, .tooFewHours)
+        XCTAssertNotNil(three.peak)
+        let four = DaytimeStress.analyze(hr: (8...11).flatMap { hourHR($0, bpm: 56 + $0) }, rr: [])
+        XCTAssertNotNil(four.dayMean)
+        XCTAssertNil(four.dayMeanMissing)
     }
 
     func testScoresMapOntoZeroToThree() {
@@ -383,6 +402,50 @@ final class DaytimeStressTests: XCTestCase {
         XCTAssertEqual(b.activityMaskedHours, 1, "the memo key ignored gravity and returned a stale Result")
     }
 
+    // MARK: - A day as a page shows it
+
+    func testAShortRunWithMovementDataIsNoStress() {
+        var hr: [HRSample] = [], gravity: [GravitySample] = []
+        for h in [9, 10, 11, 12] { hr += hourHR(h, bpm: 60, n: 3600); gravity += hourGravity(h, activeFraction: 0) }
+        // 08:10 to 08:25: too short to move the wrist for `activityMaskFraction` of the hour.
+        hr += hourHR(8, bpm: 62, n: 600) + (0..<900).map { HRSample(ts: 8 * 3600 + 600 + $0, bpm: 160) }
+        gravity += hourGravity(8, activeFraction: 0.2)
+        let run = (8 * 3600 + 600)..<(8 * 3600 + 1500)
+        let without = DaytimeStress.analyze(hr: hr, rr: [], gravity: gravity)
+        XCTAssertGreaterThan(without.highStressMinutes, 0, "precondition: a run nobody logged reads as stress")
+        let logged = DaytimeStress.analyze(hr: hr, rr: [], gravity: gravity, workoutSpans: [run])
+        XCTAssertEqual(logged.hours.first { $0.hour == 8 }?.maskReason, .workout)
+        XCTAssertEqual(logged.highStressMinutes, 0)
+    }
+
+    func testEveryHourIsThereAndSaysWhyItHasNoLevel() {
+        // Asleep until 07:00, a run at 08:10, worn until 12:00, off until 14:00, worn until 16:00. Read at 17:30.
+        var hr: [HRSample] = []
+        for h in 0..<7 { hr += hourHR(h, bpm: 50, n: 3600) }
+        for h in [7, 8, 9, 10, 11, 14, 15] { hr += hourHR(h, bpm: h == 15 ? 95 : 62, n: 3600) }
+        let r = DaytimeStress.analyze(hr: hr, rr: [], sleepIntervals: [(start: 0, end: 7 * 3600)],
+                                      workoutSpans: [(8 * 3600 + 600)..<(8 * 3600 + 1500)], window: 0..<(17 * 3600 + 1800))
+        XCTAssertEqual(r.hours.map(\.hour), Array(0...17))
+        let why = Dictionary(uniqueKeysWithValues: r.hours.map { ($0.hour, $0.maskReason) })
+        XCTAssertEqual(why[3], .asleep)
+        XCTAssertEqual(why[8], .workout)
+        XCTAssertEqual(why[12], .notWorn)
+        XCTAssertEqual(why[13], .notWorn)
+        XCTAssertEqual(why[16], .noReadings, "nothing came after it, so the strap may only not have synced")
+        XCTAssertTrue(r.hours.allSatisfy { ($0.level == nil) == ($0.maskReason != nil) }, "a level or a reason, never neither")
+        XCTAssertEqual(r.lowStressMinutes + r.mediumStressMinutes + r.highStressMinutes, r.measuredMinutes)
+        XCTAssertEqual(r.measuredMinutes, r.scored.map(\.measuredMinutes).reduce(0, +))
+        XCTAssertEqual(r.scored.map(\.hour), [7, 9, 10, 11, 14, 15])
+    }
+
+    func testADayWithNothingMeasuredHasAReasonAndNoFigure() {
+        let off = DaytimeStress.analyze(hr: [], rr: [], window: 0..<86_400, readThrough: 90_000)
+        XCTAssertNil(off.dayMean)
+        XCTAssertEqual(off.missingReason, .notWorn)
+        let unread = DaytimeStress.analyze(hr: [], rr: [], window: 0..<86_400)
+        XCTAssertEqual(unread.missingReason, .noReadings)
+    }
+
     // MARK: - Additivity: the `mode` parameter is opt-in, day-relative stays the default
 
     func testDayRelativeDefaultIsByteIdenticalToExplicitMode() {
@@ -419,9 +482,9 @@ final class DaytimeStressTests: XCTestCase {
         let r = DaytimeStress.analyze(hr: hr, rr: [])
 
         XCTAssertFalse(r.sustainedHigh, "the trailing hour is calm, so sustained-high must not fire")
-        let expectedHighHours = r.scored.filter { $0.level! >= DaytimeStress.highBandFloor }.count
-        XCTAssertGreaterThan(expectedHighHours, 0, "the isolated morning spike should read as high band")
-        XCTAssertEqual(r.highStressMinutes, expectedHighHours * (DaytimeStress.bucketSeconds / 60))
+        let high = r.scored.filter { $0.level! >= DaytimeStress.highBandFloor }
+        XCTAssertFalse(high.isEmpty, "the isolated morning spike should read as high band")
+        XCTAssertEqual(r.highStressMinutes, high.map(\.measuredMinutes).reduce(0, +))
         XCTAssertFalse(r.hrOnlyFallback, "day-relative mode never sets the baseline-relative fallback flag")
     }
 
@@ -494,8 +557,7 @@ final class DaytimeStressTests: XCTestCase {
         let r = DaytimeStress.analyze(hr: hr, rr: [], mode: .baselineRelative(hr: hrBaseline, rmssd: nil))
 
         XCTAssertGreaterThan(r.highStressMinutes, 0)
-        XCTAssertEqual(r.highStressMinutes,
-                      r.scored.filter { $0.level! >= DaytimeStress.highBandFloor }.count * (DaytimeStress.bucketSeconds / 60))
+        XCTAssertEqual(r.highStressMinutes, r.measuredMinutes, "every measured minute of this day is a high one")
         for p in r.scored { XCTAssertGreaterThanOrEqual(p.level!, DaytimeStress.highBandFloor) }
     }
 

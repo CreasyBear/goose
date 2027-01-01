@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,10 +17,7 @@ import java.util.UUID
 /**
  * Way-out behaviour proof, audit finding 7 "deleting a dose logged before this update shows an error first".
  *
- * Doses logged on main have no capture record: the v5 migration only creates `pk_dose_captures`
- * (BiohackStore.kt:3773, DoseCaptureRecord.kt:95-98) and backfills nothing. `deleteDoseForUndo` throws
- * `UnknownSupplyHistory` for such a dose whenever its compound has a supply counter (BiohackStore.kt:2660-2662),
- * and `deleteDose` goes through it (:2652).
+ * Legacy delete contract proof routed through [CoreBiohackStore] backed by [FakeCoreBiohackSeam].
  *
  * Expected to FAIL on rc-h16 (throws "The original supply debit is unknown."). Not run: written without a build.
  */
@@ -31,7 +29,7 @@ class WayOutLegacyDoseDeleteProofTest {
         val ctx = RuntimeEnvironment.getApplication()
         val name = "way_out_legacy_delete_${UUID.randomUUID()}.sqlite"
         writeMainEraDatabase(ctx.getDatabasePath(name))
-        val store = SqliteBiohackStore(ctx, name)
+        val store = FakeCoreBiohackSeam.openStore(ctx, name)
         try {
             store.upsertInventory(PkInventoryItem("caffeine", "mg", 1_000.0))
             assertTrue(store.deleteDose("legacy_caff"))
@@ -71,5 +69,10 @@ class WayOutLegacyDoseDeleteProofTest {
         } finally {
             db.close()
         }
+    }
+
+    @After
+    fun tearDownFakeBiohackSeam() {
+        FakeCoreBiohackSeam.uninstall()
     }
 }

@@ -1,5 +1,9 @@
 package com.noop.core
 
+import com.noop.domain.GooseSessionClocks
+import com.noop.biohack.BiohackMutationSignal
+import com.noop.biohack.BiohackFileGate
+import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -19,7 +23,9 @@ object CoreFood {
         val servingG: Double?, val servingLabel: String?, val per100g: Map<String, Double>, val barcode: String?,
         val estimatedFrom: String? = null, val estimatedCount: Int = 0, val nameEn: String? = null,
     ) {
-        fun scaled(grams: Double): Map<String, Double> = per100g.mapValues { it.value * grams / 100.0 }
+        val portionTotals: Map<String, Double>? = json.optJSONObject("portionTotals")?.let { CoreFood.numbers(it) }
+        fun scaled(grams: Double?): Map<String, Double> =
+            portionTotals ?: grams?.let { weight -> per100g.mapValues { it.value * weight / 100.0 } }.orEmpty()
     }
 
     data class Entry(
@@ -41,11 +47,21 @@ object CoreFood {
     data class Label(val per100: Map<String, Double>, val servingAmount: Double?, val complete: Boolean)
     data class CartLine(
         val item: Item,
-        val grams: Double,
+        val grams: Double?,
         val portionLabel: String? = null,
         val origin: String? = null,
         val photoId: String? = null,
-    )
+        val portions: Int = 1,
+    ) {
+        internal fun toWire(): JSONObject = JSONObject().apply {
+            put("item", item.json)
+            grams?.let { put("grams", it) }
+            if (portions != 1) put("portions", portions)
+            portionLabel?.let { put("portionLabel", it) }
+            origin?.takeIf { it.isNotBlank() }?.let { put("origin", it) }
+            photoId?.takeIf { it.isNotBlank() }?.let { put("photoId", it) }
+        }
+    }
     data class ComboPart(
         val query: String,
         val item: Item,
@@ -66,6 +82,39 @@ object CoreFood {
         val text = CoreRuntime.call(op, args.toString()) ?: return null
         if (text == "null") return null
         return runCatching { JSONObject(text) }.getOrNull()?.takeIf { !it.has("error") }
+    }
+
+    /** The user's dose journal, for the doses that meals give, which are the core's (`MealDoses`). Null [path] while it is shut. */
+    class MealJournal(val path: String?)
+
+    /**
+     * Set wherever the core starts, also in the sample's process, where it is the sample's own journal. It asks the journal's
+     * one door, so a shut journal is never opened from here. Null, as in a test or before the start has settled a restore,
+     * means that the core is not asked about doses. A meal is saved and removed whatever it answers.
+     */
+    @Volatile internal var journal: (() -> MealJournal?)? = null
+
+    /** A write of meals (`food.*`). With the journal open, the core works out the doses those meals give in the same call. */
+    private fun <T> writingMeals(args: JSONObject, mine: MealJournal? = journal?.invoke(), run: () -> T): T {
+        val dbPath = mine?.path ?: return run()
+        val reading = GooseSessionClocks.current().capture()
+        args.put("dbPath", dbPath)
+            .put("zone", CoreGooseWire.encode(CoreGooseWire.ZoneRecord.of(reading.zone, reading.instant)))
+            .put("nowEpochSec", reading.epochSec)
+        return BiohackFileGate.journal.swiftSide(run).also { BiohackMutationSignal.noteCommitted() }
+    }
+
+    /**
+     * Before a day is read ([dayIso]) and when the app starts (no day): the core works out the doses that meals give
+     * (`biohack.mealDoses`). Answers the removals that can still be undone. Blocking.
+     */
+    fun settleMealDoses(context: Context, dayIso: String?): List<CoreBiohack.MealRemoval> {
+        // While the journal is shut its door has raised the card, and the core is not asked.
+        val dbPath = journal?.invoke()?.path ?: return emptyList()
+        CoreRead.open(context)
+        val answer = CoreBiohack.mealDoses(dbPath, dayIso)
+        if (answer.changed > 0) BiohackMutationSignal.noteCommitted()
+        return answer.removals
     }
 
     private fun numbers(json: JSONObject?): Map<String, Double> {
@@ -225,19 +274,11 @@ object CoreFood {
         photoId: String? = null,
     ): List<Entry> {
         val array = JSONArray()
-        lines.forEach { line ->
-            val obj = JSONObject()
-                .put("item", line.item.json)
-                .put("grams", line.grams)
-                .put("portionLabel", line.portionLabel)
-            line.origin?.takeIf { it.isNotBlank() }?.let { obj.put("origin", it) }
-            line.photoId?.takeIf { it.isNotBlank() }?.let { obj.put("photoId", it) }
-            array.put(obj)
-        }
+        lines.forEach { array.put(it.toWire()) }
         val args = JSONObject().put("items", array).put("at", atEpoch).put("origin", origin)
         if (meal != null) args.put("meal", meal)
         photoId?.takeIf { it.isNotBlank() }?.let { args.put("photoId", it) }
-        return entries(checkNotNull(call("food.logCart", args)) { "The meal could not be saved." }).also {
+        return entries(checkNotNull(writingMeals(args) { call("food.logCart", args) }) { "The meal could not be saved." }).also {
             if (it.isNotEmpty()) noteFoodMutated()
             check(it.size == lines.size) { "Some food entries could not be saved." }
         }
@@ -259,7 +300,7 @@ object CoreFood {
         protein?.let { args.put("proteinG", it) }; carbs?.let { args.put("carbsG", it) }; fat?.let { args.put("fatG", it) }
         meal?.let { args.put("meal", it) }
         photoId?.takeIf { it.isNotBlank() }?.let { args.put("photoId", it) }
-        return entries(checkNotNull(call("food.quick", args)) { "Could not save the meal." }).also {
+        return entries(checkNotNull(writingMeals(args) { call("food.quick", args) }) { "Could not save the meal." }).also {
             check(it.size == 1) { "Could not save the meal." }
             noteFoodMutated()
         }
@@ -274,7 +315,7 @@ object CoreFood {
         val args = JSONObject().put("id", id)
         grams?.let { args.put("grams", it) }; atEpoch?.let { args.put("at", it) }
         if (changeMeal) args.put("meal", meal ?: JSONObject.NULL)
-        val json = call("food.edit", args) ?: return null
+        val json = writingMeals(args) { call("food.edit", args) } ?: return null
         noteFoodMutated()
         return Edit(entry(json.getJSONObject("entry")), entry(json.getJSONObject("previous")),
             JSONObject().put("version", json.getString("updatedVersion")).toString(), json.getString("previousVersion"))
@@ -296,7 +337,7 @@ object CoreFood {
         val mirrored = JSONObject(expected)
         args.put("expected", mirrored.getString("version"))
         if (mirrored.has("healthId")) args.put("mirroredHealthId", mirrored.get("healthId"))
-        val response = callRaw("food.revertEdit", args) ?: return null
+        val response = writingMeals(args) { callRaw("food.revertEdit", args) } ?: return null
         if (response.optString("error") == "conflict") {
             noteFoodMutated()
             throw SupersededEdit()
@@ -315,24 +356,67 @@ object CoreFood {
     @Synchronized
     fun restoreEntries(snapshot: String): List<Entry> {
         val rows = JSONArray(snapshot)
-        val result = checkNotNull(call("food.restore", JSONObject().put("entries", rows))) {
-            "The original food could not be restored."
-        }
+        val args = JSONObject().put("entries", rows)
+        val result = checkNotNull(writingMeals(args) { call("food.restore", args) }) { "The original food could not be restored." }
         return entries(result).also { restored ->
             check(restored.size == rows.length()) { "Some food entries are still missing." }
             if (result.getInt("inserted") > 0) noteFoodMutated()
         }
     }
 
-    @Synchronized
-    fun delete(ids: List<String>): List<Entry> =
-        entries(call("food.delete", JSONObject().put("ids", JSONArray(ids))), "removed")
-            .also { if (it.isNotEmpty()) noteFoodMutated() }
+    /**
+     * What [delete] took away. [removal] is the core's, with its sentence and its Undo; it is null when the journal is shut,
+     * and where the core is not asked about doses ([withDoses] false: [journal] answered null).
+     */
+    data class Removed(val entries: List<Entry>, val removal: CoreBiohack.MealRemoval?, val withDoses: Boolean)
 
     @Synchronized
-    fun copy(ids: List<String>, days: List<String>): List<Entry> =
-        entries(call("food.copy", JSONObject().put("ids", JSONArray(ids)).put("days", JSONArray(days))))
-            .also { if (it.isNotEmpty()) noteFoodMutated() }
+    fun delete(ids: List<String>): Removed {
+        val args = JSONObject().put("ids", JSONArray(ids))
+        val mine = journal?.invoke()
+        val json = checkNotNull(writingMeals(args, mine) { call("food.delete", args) }) { "The meal could not be removed." }
+        val removal = json.optJSONObject("removal")?.let {
+            CoreBiohack.wire.decodeFromString(CoreBiohack.MealRemoval.serializer(), it.toString())
+        }
+        val removed = entries(json, "removed")
+        if (removed.isNotEmpty()) noteFoodMutated()
+        return Removed(removed, removal, withDoses = mine != null)
+    }
+
+    /** What [takeBack] answered. */
+    sealed interface TakenBack {
+        /** [settled] is false when the meals went and their doses could not yet: the next read finishes it. */
+        data class Done(val removed: List<Entry>, val settled: Boolean = true) : TakenBack
+        /** Nothing of the save is there. */
+        data object NotFound : TakenBack
+        /** A dose of theirs was changed, deleted or given a note since. Nothing went. */
+        data class ChangedSince(val name: String, val atMs: Long) : TakenBack
+    }
+
+    /**
+     * The Undo of one save (`food.takeBack`), whole or not at all: the meals [ids], the doses they gave and the [doses] typed
+     * with them. Either list can be empty. It is no removal, so nothing offers them again, also after a stop.
+     */
+    @Synchronized
+    fun takeBack(ids: List<String>, doses: List<String>): TakenBack {
+        val args = JSONObject().put("ids", JSONArray(ids)).put("doses", JSONArray(doses))
+        val json = checkNotNull(writingMeals(args) { call("food.takeBack", args) }) { "It could not be taken back." }
+        return when (val answer = json.getString("answer")) {
+            "done" -> {
+                noteFoodMutated()
+                TakenBack.Done(entries(json, "removed"), json.getBoolean("dosesSettled"))
+            }
+            "notFound" -> TakenBack.NotFound
+            "changedSince" -> TakenBack.ChangedSince(json.getString("name"), json.getLong("atMs"))
+            else -> error("food.takeBack: unknown answer $answer")
+        }
+    }
+
+    @Synchronized
+    fun copy(ids: List<String>, days: List<String>): List<Entry> {
+        val args = JSONObject().put("ids", JSONArray(ids)).put("days", JSONArray(days))
+        return entries(writingMeals(args) { call("food.copy", args) }).also { if (it.isNotEmpty()) noteFoodMutated() }
+    }
 
     @Synchronized
     fun setHealthId(id: String, healthId: String?) {
@@ -371,7 +455,7 @@ object CoreFood {
         return runCatching { JSONObject(text).optString("error").ifEmpty { null } }.getOrDefault("invalidArchive")
     }
 
-    data class NutrientRow(val nutrient: String, val average: Double, val today: Double, val reference: Double?,
+    data class NutrientRow(val nutrient: String, val average: Double?, val today: Double, val reference: Double?,
                            val atMost: Boolean, val source: String?, val coverage: Double, val estimatedShare: Double,
                            val modelShare: Double, val status: String,
                            val topFoods: List<Pair<String, Double>>)
@@ -398,9 +482,10 @@ object CoreFood {
                      m?.optDouble("proteinG"), m?.optDouble("carbsG"), m?.optDouble("fatG"))
     }
 
-    fun nutrients(day: String, sex: String, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?,
+    fun nutrients(day: String, sex: String, age: Int?, weightKg: Double?, heightCm: Double?, energyKcal: Double?,
                   span: String = "week"): NutrientReport? {
-        val args = JSONObject().put("day", day).put("sex", sex).put("age", age).put("span", span)
+        val args = JSONObject().put("day", day).put("sex", sex).put("span", span)
+        age?.let { args.put("age", it) }
         weightKg?.let { args.put("weightKg", it) }; heightCm?.let { args.put("heightCm", it) }; energyKcal?.let { args.put("energyKcal", it) }
         val json = call("food.nutrients", args) ?: return null
         val rows = json.optJSONArray("rows") ?: return null
@@ -494,8 +579,9 @@ object CoreFood {
     }
 
     /** The evening sentence's observations for [day], read against the same goals as the plate and the card. */
-    fun sentence(day: String, proteinGoalG: Double?, sex: String, age: Int, weightKg: Double?, heightCm: Double?, energyKcal: Double?): List<SentencePoint> {
-        val args = JSONObject().put("day", day).put("sex", sex).put("age", age)
+    fun sentence(day: String, proteinGoalG: Double?, sex: String, age: Int?, weightKg: Double?, heightCm: Double?, energyKcal: Double?): List<SentencePoint> {
+        val args = JSONObject().put("day", day).put("sex", sex)
+        age?.let { args.put("age", it) }
         proteinGoalG?.let { args.put("proteinGoalG", it) }; weightKg?.let { args.put("weightKg", it) }
         heightCm?.let { args.put("heightCm", it) }; energyKcal?.let { args.put("energyKcal", it) }
         val array = call("food.sentence", args)?.optJSONArray("points") ?: return emptyList()

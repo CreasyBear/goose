@@ -15,7 +15,7 @@ enum CoreProject {
     ///
     /// The service address always comes from the page that was read, never from an argument: a screen
     /// cannot talk the core into posting somewhere else.
-    static func run(_ op: String, _ args: [String: Any]) async -> String? {
+    static func run(_ op: String, _ args: [String: Any], clock: GooseClock) async -> String? {
         let store = ProjectPageStore(directory: cacheDirectory)
         switch op {
         case "project.cached": return CoreRead.json(Wire(await store.cached()))
@@ -48,7 +48,7 @@ enum CoreProject {
                 // Remembered here, in the core, so both platforms keep the same list in the same place.
                 if let code, let title = args["text"] as? String {
                     ProjectReportStore.standard.add(.init(code: code, title: Wire.firstLine(title),
-                                                          sent: Date()))
+                                                          sent: clock.commitInstant()))
                 }
                 struct Answer: Encodable { let ok: Bool; let code: String? }
                 return CoreRead.json(Answer(ok: true, code: code))

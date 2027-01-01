@@ -9,8 +9,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.noop.R
-import com.noop.ui.NotifPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.prefs.NotifPrefs
+import com.noop.domain.appLaunchIntent
 
 /**
  * #577 — posts the inactivity (sedentary) wrist nudge as a real system notification, mirroring the iOS
@@ -26,7 +26,7 @@ object InactivityNotifier {
     private const val CHANNEL_ID = "noop_inactivity"
     private const val NOTIF_ID = 4203   // 4201 = ongoing connection, 4202 = illness watch
 
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onNudged(context: Context, minutes: Int) {
         // Mirror the iOS master gate: the engine already honours it before buzzing, re-check anyway.
         if (!NotifPrefs.getBool(context, NotifPrefs.MASTER, false)) return
@@ -37,7 +37,7 @@ object InactivityNotifier {
         }
         // Defensive: never let a notify() throw (revoked POST_NOTIFICATIONS, OEM quirk) crash the offload.
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             val openApp = PendingIntent.getActivity(
                 context, 5,

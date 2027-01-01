@@ -1,9 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.data.GooseSnapshotKeyInputs
+import com.noop.data.GooseSnapshotKeys
 
-import com.noop.ui.GooseSnapshotKeyInputs
-import com.noop.ui.GooseSnapshotKeys
-import com.noop.ui.logicalDay
+
+import com.noop.domain.logicalDay
 import java.time.ZonedDateTime
 import org.junit.Assert.*
 import org.junit.Test

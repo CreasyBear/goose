@@ -1,515 +1,964 @@
 package com.noop.ui.biohack
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntRect
+import com.noop.NoopApplication
+import com.noop.ProcessWriterAdmission
+import com.noop.biohack.AdjustedInterferometerEffect
+import com.noop.biohack.BiohackStore
 import com.noop.biohack.DoseEvent
-import com.noop.biohack.PkDoseActivityDetailSnapshot
-import com.noop.biohack.PkDoseNightContext
-import com.noop.biohack.pk.DoseNight
-import com.noop.biohack.pk.DoseNightOnsetSource
+import com.noop.biohack.DueVial
+import com.noop.biohack.MetricPolarity
+import com.noop.biohack.SaidRefusal
+import com.noop.biohack.format.GooseDraw
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseMissing
+import com.noop.biohack.format.GooseReadout
+import com.noop.biohack.format.GooseSavedDose
+import com.noop.biohack.format.beforeEdit
+import com.noop.biohack.format.discardEdit
+import com.noop.biohack.format.feltStrength
+import com.noop.biohack.format.forDose
+import com.noop.biohack.format.hasExpired
+import com.noop.biohack.format.lastDay
+import com.noop.biohack.format.readout
+import com.noop.biohack.format.routeAndSite
+import com.noop.biohack.format.saveStrengthButton
+import com.noop.biohack.format.savedNotice
+import com.noop.biohack.format.timesUsual
+import com.noop.biohack.format.tooLittleLeft
+import com.noop.biohack.format.tookFromButton
+import com.noop.biohack.format.useTimeButton
+import com.noop.biohack.format.vialHasLeft
+import com.noop.biohack.pk.DoseNoteMood
 import com.noop.biohack.pk.DoseQuantity
-import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCurveResult
-import com.noop.biohack.pk.PkDayBodyOutcome
-import com.noop.biohack.pk.PkSimilarDayMatch
-import com.noop.ui.designsystem.GooseChartColorRole
-import com.noop.ui.designsystem.GooseChartSeries
-import com.noop.ui.designsystem.GooseCompoundColors
-import com.noop.ui.designsystem.GooseKeyValueRow
-import com.noop.ui.designsystem.GooseOdometer
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
+import com.noop.biohack.pk.DoseSessionNote
+import com.noop.biohack.pk.DoseUnit
+import com.noop.biohack.pk.PkCompoundSpec
+import com.noop.biohack.pk.Route
+import com.noop.biohack.pk.UnitFamily
+import com.noop.core.CoreBiohack
+import com.noop.core.CoreBiohackException
+import com.noop.core.CoreDoseRules
+import com.noop.core.CoreGooseWire
+import com.noop.core.isInjected
+import com.noop.core.runCatchingCancellable
+import com.noop.core.takesSite
+import com.noop.data.InventoryLotDto
+import com.noop.data.JournalStore
+import com.noop.data.SiteRotationStatusDto
+import com.noop.domain.GooseSessionClocks
+import com.noop.domain.logicalDay
+import com.noop.ui.LocalGooseNotices
+import com.noop.ui.capture.exactAmountText
 import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
-import com.noop.ui.designsystem.GooseUnderlineTabs
-import com.noop.ui.designsystem.field.AdjustedInterferometerEffect
-import com.noop.ui.designsystem.field.CausalInterferometer
-import com.noop.ui.designsystem.field.EffectSignalTone
-import com.noop.ui.designsystem.field.INTERFEROMETER_MIN_NIGHTS
-import com.noop.ui.designsystem.field.InterferometerTabSeries
-import com.noop.ui.designsystem.field.MetricPolarity
-import com.noop.ui.designsystem.field.WelchEffectSummary
-import com.noop.ui.designsystem.field.computeAdjustedInterferometerEffects
-import com.noop.ui.designsystem.field.computeWelchEffect
-import com.noop.ui.designsystem.field.resolveEffectToneColor
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseButton
+import com.noop.ui.designsystem.components.GooseButtonKind
+import com.noop.ui.designsystem.components.GooseCapturePage
+import com.noop.ui.designsystem.components.GooseCapturePane
+import com.noop.ui.designsystem.components.GooseCard
+import com.noop.ui.designsystem.components.GooseCompoundMark
+import com.noop.ui.designsystem.components.GooseEmptyState
+import com.noop.ui.designsystem.components.GooseField
+import com.noop.ui.designsystem.components.GooseFieldKind
+import com.noop.ui.designsystem.components.GooseFigure
+import com.noop.ui.designsystem.components.GooseFigureSize
+import com.noop.ui.designsystem.components.GooseHeader
+import com.noop.ui.designsystem.components.GooseLibraryGroup
+import com.noop.ui.designsystem.components.GooseLibraryPage
+import com.noop.ui.designsystem.components.GooseListRow
+import com.noop.ui.designsystem.components.GooseMark
+import com.noop.ui.designsystem.components.GooseMenu
+import com.noop.ui.designsystem.components.GooseMenuRow
+import com.noop.ui.designsystem.components.GooseRowKind
+import com.noop.ui.designsystem.components.GooseRuler
+import com.noop.ui.designsystem.components.GooseSection
+import com.noop.ui.designsystem.components.GooseSheetButton
+import com.noop.ui.designsystem.components.GooseSheetCompare
+import com.noop.ui.designsystem.components.GooseSheetFooter
+import com.noop.ui.designsystem.components.GooseSheetQuestion
+import com.noop.ui.designsystem.components.GooseShown
+import com.noop.ui.designsystem.components.GooseSupporting
+import com.noop.ui.designsystem.components.GooseText
+import com.noop.ui.designsystem.components.GooseTimeChoice
+import com.noop.ui.designsystem.components.GooseTimePicker
+import com.noop.ui.designsystem.components.GooseTone
+import com.noop.ui.designsystem.components.GooseToneDot
+import com.noop.ui.designsystem.components.gooseMenuAnchor
+import com.noop.ui.designsystem.field.InterferometerKde
 import com.noop.ui.glossary.GooseGlossary
-import com.noop.ui.glossary.GooseMethodWorking
-import com.noop.ui.glossary.GooseSourceLabel
-import com.noop.ui.goose.ChartMarkStyle
-import com.noop.ui.goose.ChartMarker
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.DatasetKey
-import com.noop.ui.GooseLogic
-import com.noop.ui.goose.PositionedXTick
-import com.noop.ui.goose.YAxisDomain
-import com.noop.ui.formatDayLabel
+import com.noop.ui.journal.JournalDay
+import com.noop.ui.journal.JournalDoses
+import com.noop.ui.journal.JournalUndo
+import com.noop.ui.recovery.RecoveryRead
+import com.noop.ui.today.TodayDueLayout
+import com.noop.ui.today.TodayLevels
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
-import java.time.format.TextStyle
-import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-internal data class PkSevenDayUsualBaseline(
-    val deepMinutes: Double? = null,
-    val restingHrBpm: Double? = null,
-    val hrvMs: Double? = null,
-    val recoveryPct: Double? = null,
+// The parts of a dose's page that are pages and sheets of their own: every dose of a compound, the edit of one, and how it felt. The twin
+// of `DoseDetailSections.swift`. At the end, what other pages still ask of a dose.
+
+// ---- Every dose of a compound ----
+
+/** One dose under its date and time: how it was taken, where, and how much. It opens that dose. */
+@Composable
+internal fun DoseHistoryRow(dose: DoseEvent, zone: ZoneId, today: LocalDate, open: () -> Unit) = GooseListRow(
+    title = GooseFormatter.doseDateTime(dose.takenAtEpochSec, zone, today, dose.utcOffsetSeconds),
+    kind = GooseRowKind.Value(if (dose.unreadable != null) GooseShown.Missing(GooseMissing.NotLoaded) else GooseShown.Value(JournalDoses.amount(dose))),
+    modifier = Modifier.testTag("doseDetail.dose.${dose.id}"), detail = GooseFormatter.routeAndSite(dose.recordedRoute, dose.injectionSite), open = open,
+)
+
+/** All doses of a compound: page type 5. A long list is in months, each with its year. */
+@Composable
+internal fun DoseHistoryPage(
+    compoundId: String, name: String, zone: ZoneId, today: LocalDate, revision: String, back: () -> Unit, open: (DoseEvent) -> Unit,
 ) {
-    val hasAny: Boolean
-        get() = deepMinutes != null || restingHrBpm != null || hrvMs != null || recoveryPct != null
+    val context = LocalContext.current
+    var tries by remember { mutableIntStateOf(0) }
+    var all by remember(compoundId) { mutableStateOf<RecoveryRead<List<DoseEvent>>>(RecoveryRead.Loading) }
+    LaunchedEffect(compoundId, revision, tries) {
+        all = RecoveryRead.of {
+            JournalStore.biohackStoreOrShut(context).listAllDoses().filter { TodayLevels.canonical(it.compoundId) == TodayLevels.canonical(compoundId) }
+                .sortedWith(JournalDoses.LATEST_FIRST)
+        }
+    }
+    val months = remember(all, zone) { all.answer.orEmpty().groupBy { YearMonth.from(Instant.ofEpochSecond(it.takenAtEpochSec).atZone(it.captureZoneOr(zone))) } }
+    GooseLibraryPage(
+        header = GooseHeader(title = name, titleShrinks = true, back = GooseAction("Back", run = back)),
+        groups = months.entries.sortedByDescending { it.key }.map { (month, doses) ->
+            GooseLibraryGroup(title = GooseFormatter.month(month.year, month.monthValue), items = doses)
+        },
+        key = { it.id }, modifier = Modifier.testTag("screen.previousDoses"),
+        card = {
+            if (all is RecoveryRead.NotLoaded) GooseCard(
+                title = "The doses did not load", lines = listOf("Goose could not read them from the phone. They are still there."),
+                buttons = listOf(GooseSheetButton(GooseAction("Try again") { tries++ }, GooseButtonKind.Main)),
+            )
+        },
+        empty = { if (all is RecoveryRead.Done) GooseEmptyState("No doses logged", "What you log of it shows here.") },
+    ) { dose -> DoseHistoryRow(dose, zone, today) { open(dose) } }
 }
 
-internal fun partitionSimilarDaysCleanFirst(matches: List<PkSimilarDayMatch>): Pair<List<PkSimilarDayMatch>, List<PkSimilarDayMatch>> =
-    matches.partition { it.outcome.confounders.isEmpty() }
+// ---- A draw ----
 
-internal fun computeBaselineDotPosition(value: Double?, baseline: Double?, halfSpan: Double): Float? {
-    if (value == null || baseline == null || !value.isFinite() || !baseline.isFinite() || halfSpan <= 0.0) return null
-    return (0.5 + (value - baseline) / (2.0 * halfSpan)).toFloat().coerceIn(0.08f, 0.92f)
-}
+/** What a dose is from each vial that can give it. The units, the volume and the strength are the core's. */
+internal object DoseDrawing {
+    suspend fun usable(context: Context, compoundId: String, quantity: DoseQuantity, route: Route, at: Long, zone: ZoneId): List<DueVial> =
+        CoreBiohack.usableLots(
+            CoreBiohack.UsableLotsArgs(
+                dbPath = CoreBiohack.defaultDbPath(context.applicationContext ?: context), zone = CoreGooseWire.ZoneRecord.of(zone, Instant.ofEpochSecond(at)),
+                nowEpochSec = GooseSessionClocks.current().nowSec(), compoundId = compoundId, amount = quantity.amount, unit = quantity.unit, route = route, atEpochSec = at,
+            ),
+        ).usableLots.map { DueVial(it) }
 
-private fun formatSevenDayUsualSegments(baseline: PkSevenDayUsualBaseline): List<String> = buildList {
-    baseline.deepMinutes?.let { add("Deep sleep ${it.roundToInt()}m") }
-    baseline.restingHrBpm?.let { add("Resting HR ${it.roundToInt()}") }
-    baseline.hrvMs?.let { add("HRV ${it.roundToInt()} ms") }
-    baseline.recoveryPct?.let { add("${GooseGlossary.RECOVERY} ${it.roundToInt()}%") }
-}
-
-internal fun formatSevenDayUsualLine(baseline: PkSevenDayUsualBaseline): String? {
-    val parts = formatSevenDayUsualSegments(baseline)
-    return if (parts.isEmpty()) null else "Usual: ${parts.joinToString(" · ")}"
-}
-
-/** Pairs 7-day usual metrics across clean multi-line strings with zero trailing middots at 1.3x. */
-internal fun formatSevenDayUsualLines(baseline: PkSevenDayUsualBaseline): List<String> =
-    formatSevenDayUsualSegments(baseline).chunked(2).map { it.joinToString(" · ") }
-
-internal fun isDoseNightPending(night: PkDoseNightContext): Boolean =
-    night.sleepPerfPct == null && night.asleepMinutes == null && night.deepMinutes == null &&
-        night.remMinutes == null && night.restingHrBpm == null && night.hrvMs == null && night.recoveryPct == null
-
-internal fun formatNightEndingLabel(wakeDate: LocalDate): String =
-    "Night ending ${formatDayLabel(wakeDate, today = wakeDate)}"
-
-internal fun formatDoseWhen(takenAtEpochSec: Long, zone: ZoneId): String {
-    val date = Instant.ofEpochSecond(takenAtEpochSec).atZone(zone).toLocalDate()
-    val hm = formatEpochHm(takenAtEpochSec, zone)
-    return "${formatDayLabel(date, today = date)} · $hm"
-}
-
-internal fun doseNightWakeDate(snapshot: PkDoseActivityDetailSnapshot, zone: ZoneId): LocalDate =
-    snapshot.thatNight.wakeDate ?: DoseNight.wakeDate(snapshot.dose.takenAtEpochSec, zone)
-
-internal fun DoseEvent.recordedQuantity(): String? = journalQuantity?.toString()
-    ?: if (doseUnknown) null else DoseQuantity(doseAmount, doseUnit).formatCompact()
-
-internal fun DoseEvent.recordedUnit(): String = journalQuantity?.unit ?: doseUnit.symbol
-internal fun DoseEvent.recordedAmount(): String? = recordedQuantity()?.substringBefore(' ')
-
-internal fun formatOnsetRowKey(night: PkDoseNightContext): String = when (night.onsetSource) {
-    DoseNightOnsetSource.MEASURED -> "At sleep onset"
-    DoseNightOnsetSource.LOGGED_BEDTIME -> "At bedtime"
-    DoseNightOnsetSource.PLANNED, null -> "Planned bedtime"
-}
-
-/** A dose's active window: clock times within a day, start plus length once it runs a day or more (never "8:00 AM–8:00 AM"). */
-internal fun formatDoseWindow(startSec: Long, endSec: Long, time: (Long) -> String): String {
-    val hours = (endSec - startSec) / 3_600L
-    return when {
-        hours < 24 -> "${time(startSec)}–${time(endSec)}"
-        hours % 24 == 0L -> "${time(startSec)} · ${hours / 24} ${if (hours == 24L) "day" else "days"}"
-        else -> "${time(startSec)} · $hours h"
+    /** The same for a dose that is stored. Nothing for one without a vial, without a recorded route or without an amount. */
+    suspend fun usable(context: Context, compoundId: String, dose: DoseEvent, zone: ZoneId): List<DueVial> {
+        val recordedRoute = dose.recordedRoute ?: return emptyList()
+        return if (dose.lotId == null || dose.doseUnknown || dose.doseAmount <= 0) emptyList()
+        else usable(context, compoundId, DoseQuantity(dose.doseAmount, dose.doseUnit), recordedRoute, dose.takenAtEpochSec, dose.captureZoneOr(zone))
     }
 }
 
-internal fun formatSleepOnsetParts(snapshot: PkDoseActivityDetailSnapshot, zone: ZoneId): Pair<String, String?>? {
-    val n = snapshot.thatNight
-    val lo = n.estimatedAtSleepOnsetLow ?: return null
-    val nom = n.estimatedAtSleepOnsetNominal ?: return null
-    val hi = n.estimatedAtSleepOnsetHigh ?: return null
-    return when (val curve = snapshot.curve) {
-        is PkCurveResult.EthanolBacCurve -> {
-            val cleared = n.ethanolClearedSlowEpochSec?.let { formatEpochHm(it, zone) }
-            if (hi >= 0.005) formatBacRange2Dec(lo, nom, hi) to cleared?.let { "clears ~$it" }
-            else (cleared?.let { "Cleared ~$it" } ?: "Below 0.01 g/dL") to null
+// ---- Edit ----
+
+/** What the form holds. Every field starts with what is stored. */
+@Immutable
+internal data class DoseEdit(
+    val entry: CoreDoseRules.DoseEntry,
+    val isUnknown: Boolean,
+    val route: Route?,
+    val site: String?,
+    val lotId: String?,
+    /** The preset of the vial that was picked here. */
+    val presetId: String?,
+    val takenAt: Long,
+    val note: String,
+    /** The half-life of this one dose, in hours as typed. Empty for the compound's own. */
+    val halfLife: String,
+    val journalQuantity: com.noop.biohack.JournalQuantity? = null,
+) {
+    /** A decimal comma is a number. */
+    val quantity: DoseQuantity?
+        get() {
+            if (isUnknown) return null
+            val digits = entry.amountText.trim().replace(',', '.')
+            // Pasted exponents and signs are accepted by Double but cannot be shown by the amount field.
+            if (digits.any { it !in '0'..'9' && it != '.' }) return null
+            return entry.copy(amountText = digits).quantity
         }
-        is PkCurveResult.SystemicMassCurve -> {
-            val f = curve.displayUnit.toCanonicalFactor
-            pkBedtimeFigure(lo * f, nom * f, hi * f, curve.displayUnit, curve.isRibbonCollapsed).let { it.nominal to it.range?.let { r -> "range $r" } }
+
+    val missing: String? get() = when {
+        !isUnknown && quantity == null -> "Enter an amount"
+        halfLifeIsWrong -> "Enter the half-life"
+        else -> null
+    }
+
+    /** A choice of numeric unit starts a replacement. The recorded words cannot supply its digits. */
+    fun chooseUnit(other: CoreDoseRules.DoseEntry): DoseEdit {
+        val blank = journalQuantity != null || !GooseFormatter.takesDigits(other.amountText, before = "")
+        return copy(entry = if (blank) other.copy(amountText = "") else other, isUnknown = false, journalQuantity = null)
+    }
+
+    fun keepAmount(original: DoseEdit): DoseEdit = copy(
+        entry = original.entry, isUnknown = original.isUnknown, journalQuantity = original.journalQuantity,
+        lotId = original.lotId, presetId = original.presetId,
+    )
+
+    val readout: GooseReadout
+        get() = if (isUnknown) {
+            journalQuantity?.readout ?: GooseFormatter.amount(null as Double?, null)
+        } else GooseFormatter.amount(entry.amountText, entry.unit)
+
+    fun paneLine(name: String): String = GooseFormatter.forDose(readout, name)
+    fun savedNotice(name: String): String = GooseFormatter.savedNotice(GooseFormatter.dose(readout, name))
+
+    fun summary(name: String, draw: GooseDraw?, vialExpired: Boolean): GooseSavedDose =
+        GooseSavedDose(readout, name, route, site.takeIf { route?.takesSite == true }, draw, vialExpired)
+
+    val isDrawn: Boolean get() = route?.isInjected == true
+
+    /** The hours typed for this dose, or null for the compound's own. */
+    val ownHalfLife: Double? get() = halfLife.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+
+    /** Something is typed that is no number above zero. */
+    val halfLifeIsWrong: Boolean get() = halfLife.isNotBlank() && ownHalfLife == null
+
+    /** Called inside the writer admission for the editor that opened [source]. */
+    fun saveTo(store: BiohackStore, source: DoseEvent, zone: ZoneId, takenFromVial: Boolean): String? {
+        missing?.let { throw SaidRefusal(it) }
+        // The store stamps edits at whole seconds. Two changes in that second still have distinct IDs.
+        val before = runCatchingCancellable {
+            store.undoable(GooseSessionClocks.current().nowMs()).mapTo(hashSetOf()) { it.id }
+        }.getOrNull()
+        if (source.unreadable != null || store.getDoseById(source.id) != source) {
+            throw SaidRefusal("This dose changed. Open it again")
         }
-        is PkCurveResult.PhaseEnvelopeCurve -> {
-            val loP = (lo * 100.0).roundToInt().coerceIn(0, 100)
-            val hiP = (hi * 100.0).roundToInt().coerceIn(0, 100)
-            (if (loP == hiP) "$hiP% phase" else "$loP–$hiP% phase") to null
+        store.updateDose(over(source, zone), takenFromVial)
+        // An unavailable or ambiguous receipt must not prompt a second write or pick a different edit.
+        if (before == null) return null
+        return runCatchingCancellable {
+            store.undoable(GooseSessionClocks.current().nowMs()).singleOrNull { it.kind == "dose.changed" && it.id !in before }?.id
+        }.getOrNull()
+    }
+
+    /** A changed time uses this phone's zone. An unchanged time keeps the original capture offset. */
+    fun movesDay(source: DoseEvent, zone: ZoneId): Boolean =
+        takenAt != source.takenAtEpochSec && doseDay(source, zone) != logicalDay(Instant.ofEpochSecond(takenAt).atZone(zone))
+
+    /** The form over the stored dose. What the form does not show stays as it is. */
+    fun over(dose: DoseEvent, zone: ZoneId): DoseEvent {
+        val typed = quantity
+        val isAnotherTime = takenAt != dose.takenAtEpochSec
+        val nextOffset = if (isAnotherTime) zone.rules.getOffset(Instant.ofEpochSecond(takenAt)).totalSeconds else dose.utcOffsetSeconds
+        val withAmount = when {
+            typed != null -> dose.copy(
+                doseAmount = typed.amount, doseUnit = typed.unit, doseUnknown = false,
+                doseMg = if (typed.family == UnitFamily.MASS) typed.toCanonical() else 0.0,
+                journalQuantity = null,
+            )
+            dose.doseUnknown -> dose
+            else -> dose.copy(doseAmount = 0.0, doseMg = 0.0, doseUnknown = true)
+        }
+        val chosenRoute = route
+        if (chosenRoute == null) {
+            return withAmount.copy(
+                takenAtEpochSec = takenAt,
+                utcOffsetSeconds = nextOffset,
+                note = note.trim(),
+                overrideHalfLifeHours = ownHalfLife,
+            )
+        }
+        val place = site.takeIf { chosenRoute.takesSite }
+        val lot = lotId.takeIf { chosenRoute.isInjected }
+        val isAnotherLot = lot != dose.lotId
+        return withAmount.withRecordedRoute(chosenRoute).copy(
+            injectionSite = place,
+            injectionSiteSource = if (place == dose.injectionSite) dose.injectionSiteSource else place?.let { "userPicked" },
+            // Another vial brings its own preset.
+            lotId = lot, presetId = if (isAnotherLot) presetId.takeIf { lot != null } else dose.presetId,
+            takenAtEpochSec = takenAt,
+            // Another time is one on this phone's clock.
+            utcOffsetSeconds = nextOffset,
+            note = note.trim(),
+            overrideHalfLifeHours = ownHalfLife,
+        )
+    }
+
+    companion object {
+        fun of(dose: DoseEvent, usual: DoseUnit?): DoseEdit = DoseEdit(
+            // A dose with no amount is stored with a unit that nobody chose.
+            entry = if (dose.doseUnknown) CoreDoseRules.DoseEntry("", usual ?: dose.doseUnit)
+            else CoreDoseRules.DoseEntry(exactAmountText(dose.doseAmount), dose.doseUnit),
+            isUnknown = dose.doseUnknown, route = dose.recordedRoute, site = dose.injectionSite, lotId = dose.lotId, presetId = dose.presetId,
+            takenAt = dose.takenAtEpochSec, note = dose.note, halfLife = dose.overrideHalfLifeHours?.let(::exactAmountText).orEmpty(),
+            journalQuantity = dose.journalQuantity,
+        )
+    }
+}
+
+/** The steps of the ruler for one dose, from the dose itself: a button moves by about a fifth of it. */
+internal object DoseRulerScale {
+    fun step(amount: Double): Double {
+        if (!amount.isFinite() || amount <= 0) return 1.0
+        val goal = amount / 5
+        val power = 10.0.pow(floor(log10(goal)))
+        // The nearest of 1, 2.5 and 5 times a power of ten.
+        return listOf(1.0, 2.5, 5.0, 10.0).map { it * power }.minByOrNull { abs(ln(it / goal)) } ?: power
+    }
+}
+
+private enum class EditPane { Route, Site, Vial, Taken, Note }
+
+private const val UNKNOWN = "unknown"
+
+private const val EXPIRED = "expiredLot"
+
+/** The two reasons that a yes to "Was it taken from this vial?" answers (Swift `DoseRefusal.Reason.asksIfTaken`). The core names no others. */
+private val ASKS_IF_TAKEN = setOf(EXPIRED, "lotTooSmall")
+
+/**
+ * Edit dose: page type 4, without the kind, the recent items and the plot. The amount and its draw, what was there before, then the rows in
+ * the order of the saved sentence, each with its pane. Nothing is written before "Save changes", and closing with changes asks.
+ * When the core says that the vial had expired or has too little, the sheet asks whether the dose was taken from it, and saves on a yes.
+ */
+@Composable
+internal fun DoseEditSheet(
+    dose: DoseEvent, name: String, day: JournalDay, stored: DoseReads, history: List<DoseEvent>, now: Long, today: LocalDate, close: () -> Unit,
+    onMove: (String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val notices = LocalGooseNotices.current
+    val zone = day.zone
+    val source = remember(dose.id) { dose }
+    val writer = NoopApplication.writerAdmissionOrNull(context)
+    val generation = remember(source.id) { writer?.currentGeneration() }
+    DoseEditForm(
+        source, name, day.spec(source.compoundId), day.mark(source.compoundId), zone, stored, day.doses, now, today, close,
+        offeredUnits = { lotId ->
+            JournalStore.biohackStoreOrShut(context).doseUnits(source.compoundId, lotId).units.map { DoseUnit.valueOf(it.name) }
+        },
+    ) { submitted, takenFromVial ->
+        if (writer == null || generation == null) throw SaidRefusal("Open the dose again")
+        var operationId: String? = null
+        val result = writer.admit(ProcessWriterAdmission.Kind.LIVE_MUTATION, generation) {
+            JournalStore.mutateBiohackStore(context) { operationId = submitted.saveTo(it, source, zone, takenFromVial) }
+        }
+        if (result !is ProcessWriterAdmission.AdmissionResult.Executed) throw SaidRefusal("The journal changed. Open the dose again")
+        val moved = submitted.movesDay(source, zone)
+        if (moved) onMove(source.id)
+        val vial = DoseNotices.vial(context, submitted.lotId ?: source.lotId, zone)?.let { GooseFormatter.vialHasLeft(it.name, it.left, it.unit) }
+        JournalUndo.announce(
+            context, notices, zone, title = submitted.savedNotice(name), changes = listOfNotNull(vial),
+            undone = { if (moved) onMove(null) },
+        ) { it.id == operationId }
+    }
+}
+
+@Composable
+internal fun DoseEditForm(
+    dose: DoseEvent, name: String, spec: PkCompoundSpec?, mark: GooseMark, zone: ZoneId, stored: DoseReads,
+    recent: List<DoseEvent>, now: Long, today: LocalDate, close: () -> Unit,
+    offeredUnits: (String?) -> List<DoseUnit>, commit: suspend (DoseEdit, Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val original = remember(dose.id) { DoseEdit.of(dose, spec?.defaultDose?.unit) }
+    var edit by remember(dose.id) { mutableStateOf(original) }
+    var pane by remember { mutableStateOf<EditPane?>(null) }
+    var asksToClose by remember { mutableStateOf(false) }
+    var large by remember { mutableStateOf<LargeAmount?>(null) }
+    // The core counts too little in the vial, or its last day was over.
+    var refusedVial by remember { mutableStateOf<CoreBiohack.DoseRefusalWire?>(null) }
+    var typing by remember { mutableStateOf(false) }
+    var choosesUnit by remember { mutableStateOf(false) }
+    var figureFrame by remember { mutableStateOf(IntRect.Zero) }
+    var picked by remember { mutableStateOf<GooseTimeChoice>(GooseTimeChoice.Empty) }
+    var working by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    // The clock where the dose was taken. Another time is on this phone's.
+    fun offsetAt(moment: Long) = dose.utcOffsetSeconds.takeIf { moment == original.takenAt }
+    fun takenTime(moment: Long) = GooseFormatter.doseDateTime(moment, zone, today, offsetAt(moment))
+    val offset = offsetAt(edit.takenAt)
+    val doseZone = if (offset == null) zone else dose.captureZoneOr(zone)
+    val words = original.journalQuantity
+    val replacing = words != null && !edit.isUnknown
+
+    // What the core says each vial can give of the dose as it stands on the form.
+    val asked = edit.quantity ?: original.quantity ?: spec?.defaultDose?.takeIf { words == null && it.amount > 0 }
+    var usable by remember(asked, edit.route, edit.takenAt) { mutableStateOf<List<DueVial>?>(null) }
+    LaunchedEffect(asked, edit.route, edit.takenAt) {
+        val chosenRoute = edit.route
+        usable = if (asked == null || chosenRoute == null || !chosenRoute.isInjected) emptyList()
+        else RecoveryRead.of { DoseDrawing.usable(context, dose.compoundId, asked, chosenRoute, edit.takenAt, doseZone) }.answer
+    }
+    var sites by remember { mutableStateOf<SiteRotationStatusDto?>(null) }
+    LaunchedEffect(edit.route, edit.takenAt) {
+        val chosenRoute = edit.route
+        sites = if (chosenRoute != null && chosenRoute.takesSite) RecoveryRead.of { DoseSites.status(context, chosenRoute, edit.takenAt, zone) }.answer else null
+    }
+    // The units the core offers, each with the same dose in it. Null under a unit is a dose that has no amount there.
+    var units by remember(choosesUnit, edit) { mutableStateOf<List<CoreDoseRules.DoseEntry>>(emptyList()) }
+    LaunchedEffect(choosesUnit, edit) {
+        if (!choosesUnit) return@LaunchedEffect
+        val draft = edit
+        val offered = RecoveryRead.of { offeredUnits(draft.lotId.takeIf { draft.isDrawn }) }.answer.orEmpty()
+        if (draft.journalQuantity != null && offered.isEmpty()) {
+            choosesUnit = false
+            problem = "Could not load units. Try again."
+            return@LaunchedEffect
+        }
+        val choices = if (draft.journalQuantity != null) offered else offered + draft.entry.unit
+        val from = draft.entry.copy(amountText = draft.entry.amountText.replace(',', '.'))
+        units = choices.distinct().map { unit ->
+            if (draft.quantity == null) CoreDoseRules.DoseEntry("", unit) else CoreDoseRules.changeUnit(from, unit)
+        }
+    }
+
+    fun lot(id: String?): InventoryLotDto? = stored.lots.firstOrNull { it.id == id }
+
+    /** The dose of the form from the vial [id]. A vial that cannot give it has its name and no draw. */
+    fun draw(id: String?): GooseDraw {
+        val vials = usable.orEmpty()
+        val own = vials.firstOrNull { it.lot.lotId == id }
+        return when {
+            own != null && edit.quantity != null -> TodayDueLayout.draw(own, vials)
+            id != null && id == original.lotId && edit.quantity == original.quantity && stored.draw != null -> stored.draw
+            else -> GooseFormatter.draw(units = null, milliliters = null, vial = lot(id)?.label, strength = lot(id)?.concentrationMgPerMl)
+        }
+    }
+    val drawNow = draw(edit.lotId.takeIf { edit.isDrawn })
+
+    // What the edit does to the vial. Another vial names both draws, and the same one says how much more or less it gives.
+    val changeLine = when {
+        edit.lotId != original.lotId && edit.isDrawn -> stored.draw?.let { GooseFormatter.drawChanged(it, drawNow, edit.readout) }
+        edit.quantity == original.quantity -> null
+        else -> {
+            val after = usable?.firstOrNull { it.lot.lotId == original.lotId }?.lot?.drawAmount?.takeIf { edit.quantity != null && edit.isDrawn }
+            val change = if (after == null || stored.drawAmount == null) 0.0 else after - stored.drawAmount
+            val before = stored.draw ?: GooseFormatter.draw(units = null, milliliters = null, vial = null, strength = null)
+            GooseFormatter.beforeEdit(original.readout, before, change, lot(original.lotId)?.let { DoseUnit.fromCode(it.unitLabel) } ?: DoseUnit.MG)
+        }
+    }
+    // What the button waits for.
+    val missing = edit.missing
+    // Everything the button saves, in the core's order.
+    val lines = if (missing != null) emptyList() else {
+        val vial = lot(edit.lotId).takeIf { edit.isDrawn }
+        val lastDay = vial?.lastDayIso?.let(LocalDate::parse)
+        GooseFormatter.savedSentence(
+            listOf(
+                edit.summary(
+                    name = name,
+                    draw = drawNow.takeIf { vial != null },
+                    vialExpired = lastDay != null && lastDay.isBefore(logicalDay(Instant.ofEpochSecond(edit.takenAt).atZone(doseZone))),
+                ),
+            ),
+            takenAt = edit.takenAt, zone = zone, today = today, loggedOffsetSec = offset,
+        )
+    }
+
+    fun save(confirmed: Boolean = false, takenFromVial: Boolean = false) {
+        if (working || missing != null) return
+        large = null
+        refusedVial = null
+        problem = null
+        working = true
+        val submitted = edit
+        val typed = submitted.quantity
+        scope.launch {
+            try {
+                if (!confirmed && typed != null && typed != original.quantity && spec != null) {
+                    large = largeAmounts(listOf(WeighedDose(spec, typed, name)), recent.filter { it.id != dose.id }).firstOrNull()
+                    if (edit != submitted) {
+                        large = null
+                        return@launch
+                    }
+                    if (large != null) return@launch
+                }
+                // A committed move can unmount the editor while the Undo notice is being prepared.
+                withContext(NonCancellable) {
+                    commit(submitted, takenFromVial)
+                    close()
+                }
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (error: Exception) {
+                val refusal = generateSequence<Throwable>(error) { it.cause }.take(8).filterIsInstance<CoreBiohackException>().firstNotNullOfOrNull { it.refusal }
+                if (!takenFromVial && refusal != null && refusal.reason in ASKS_IF_TAKEN) refusedVial = refusal else problem = notSavedWords(error)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    val asking = large
+    val refused = refusedVial
+    val question = when {
+        asksToClose -> GooseSheetQuestion(
+            title = "Close without saving?", sentences = listOf(GooseFormatter.discardEdit(original.readout, lot(original.lotId)?.label)),
+            buttons = listOf(
+                GooseSheetButton(GooseAction("Discard changes", run = close), GooseButtonKind.Destructive),
+                GooseSheetButton(GooseAction("Keep editing") { asksToClose = false }, GooseButtonKind.Main),
+            ),
+        )
+        asking != null -> {
+            val usual = GooseFormatter.amount(asking.usual.amount, asking.usual.unit)
+            val typed = GooseFormatter.amount(asking.typed.amount, asking.typed.unit)
+            GooseSheetQuestion(
+                title = GooseFormatter.timesUsual(typed, asking.times), sentences = listOf("Nothing is saved yet."),
+                compare = listOf(
+                    GooseSheetCompare("Usual", GooseShown.Value(usual)),
+                    GooseSheetCompare("Typed", GooseShown.Value(typed), drawNow.takeIf { it.hasDraw }?.short),
+                ),
+                saved = lines,
+                buttons = listOf(
+                    GooseSheetButton(GooseAction(GooseFormatter.saveStrengthButton(edit.readout)) { save(confirmed = true) }, GooseButtonKind.Secondary),
+                    GooseSheetButton(GooseAction("Change amount") { large = null }, GooseButtonKind.Main),
+                ),
+            )
+        }
+        refused != null -> {
+            val isExpired = refused.reason == EXPIRED
+            val lastDay = lot(refused.lotId)?.lastDayIso?.let(LocalDate::parse)?.takeIf { isExpired }
+            GooseSheetQuestion(
+                title = if (isExpired) GooseFormatter.hasExpired(drawNow.vial) else GooseFormatter.tooLittleLeft(drawNow.vial),
+                sentences = listOfNotNull(lastDay?.let { "${GooseFormatter.lastDay(it, today)}." }, "Nothing is saved yet."), saved = lines,
+                buttons = listOf(
+                    GooseSheetButton(
+                        GooseAction(GooseFormatter.tookFromButton(drawNow.vial)) { save(confirmed = true, takenFromVial = true) }, GooseButtonKind.Secondary,
+                    ),
+                    GooseSheetButton(
+                        GooseAction("Choose another vial") {
+                            refusedVial = null
+                            pane = EditPane.Vial
+                        },
+                        GooseButtonKind.Main,
+                    ),
+                ),
+            )
         }
         else -> null
     }
-}
 
-internal fun formatPkWorkoutBorgStrain(storedEffort: Double?): String =
-    storedEffort?.takeIf { it.isFinite() }?.let { "STR ${GooseLogic.formatStrainFromEffort(it)}/21" } ?: "Session"
-
-internal fun buildWeekSeries(
-    snapshot: PkDoseActivityDetailSnapshot,
-    zone: ZoneId,
-    locale: Locale = ModelClock.formats.locale,
-): GooseChartSeries? {
-    if (!snapshot.isLongActingWeekly) return null
-    val curve = snapshot.curve as? PkCurveResult.SystemicMassCurve ?: return null
-    val start = snapshot.windowStartEpochSec
-    val span = (snapshot.windowEndEpochSec - start).toDouble().takeIf { it > 0.0 } ?: return null
-    val inWindow = curve.points.filter { it.epochSec in start..snapshot.windowEndEpochSec }.ifEmpty { return null }
-    val factor = curve.displayUnit.toCanonicalFactor
-    val stride = (inWindow.size / 28).coerceAtLeast(1)
-    val points = inWindow.filterIndexed { i, _ -> i % stride == 0 || i == inWindow.lastIndex }.map {
-        ChartPoint(xKey = formatEpochHm(it.epochSec, zone), xFraction = (it.epochSec - start) / span, epochS = it.epochSec, value = it.centralCanonical / factor)
+    val back = { pane = null }
+    val line = edit.paneLine(name)
+    val shownPane = when (pane) {
+        null -> null
+        EditPane.Route -> GooseCapturePane(
+            "Route", back, line, mark, content = null,
+            sections = listOf(
+                GooseSection {
+                    for (route in Route.entries) GooseListRow(
+                        GooseFormatter.route(route), GooseRowKind.Pick(route == edit.route), inSheet = true,
+                        open = {
+                            edit = edit.copy(route = route)
+                            back()
+                        },
+                    )
+                },
+            ),
+        )
+        EditPane.Site -> GooseCapturePane(
+            "Site", back, line, mark, content = null,
+            sections = listOf(
+                GooseSection {
+                    for (site in DoseSites.all(sites, logicalDay(Instant.ofEpochSecond(edit.takenAt).atZone(zone)), today)) GooseListRow(
+                        site.name, GooseRowKind.Pick(site.code == edit.site), detail = site.detail, inSheet = true,
+                        open = {
+                            edit = edit.copy(site = site.code)
+                            back()
+                        },
+                    )
+                    GooseListRow(
+                        GooseMissing.NotRecorded.text, GooseRowKind.Pick(edit.site == null), inSheet = true,
+                        open = {
+                            edit = edit.copy(site = null)
+                            back()
+                        },
+                    )
+                },
+            ),
+        )
+        EditPane.Vial -> GooseCapturePane(
+            "Vial", back, line, mark, content = null,
+            sections = listOf(
+                GooseSection {
+                    val vials = usable.orEmpty()
+                    // The vial it is saved with stands here also when it could not give the dose any more.
+                    val own = original.lotId?.takeIf { id -> vials.none { it.lot.lotId == id } }
+                    if (own != null) {
+                        GooseListRow(
+                            draw(own).vial, GooseRowKind.Pick(edit.lotId == own), detail = draw(own).takeIf { it.hasDraw }?.detail, inSheet = true,
+                            open = {
+                                edit = edit.copy(lotId = own, presetId = original.presetId)
+                                back()
+                            },
+                        )
+                    }
+                    if (usable == null) GooseListRow("Vials", GooseRowKind.Reading(GooseShown.Missing(GooseMissing.NotLoaded)), inSheet = true)
+                    for (vial in vials) {
+                        val from = TodayDueLayout.draw(vial, vials)
+                        GooseListRow(
+                            from.vial, GooseRowKind.Pick(vial.lot.lotId == edit.lotId), detail = from.detail, inSheet = true,
+                            open = {
+                                edit = edit.copy(lotId = vial.lot.lotId, presetId = vial.lot.presetId)
+                                back()
+                            },
+                        )
+                    }
+                    GooseListRow(
+                        "No vial", GooseRowKind.Pick(edit.lotId == null), detail = "No draw is shown and no vial goes down", inSheet = true,
+                        open = {
+                            edit = edit.copy(lotId = null, presetId = null)
+                            back()
+                        },
+                    )
+                },
+            ),
+        )
+        EditPane.Taken -> {
+            val moment = (picked as? GooseTimeChoice.At)?.moment
+            GooseCapturePane(
+                "Taken", back, line, mark,
+                footer = {
+                    GooseSheetFooter(
+                        lines = emptyList(),
+                        buttons = listOf(
+                            GooseSheetButton(
+                                GooseAction(moment?.let { GooseFormatter.useTimeButton(takenTime(it)) } ?: "Choose a time", enabled = moment != null) {
+                                    if (moment != null) edit = edit.copy(takenAt = moment)
+                                    back()
+                                },
+                                GooseButtonKind.Main,
+                            ),
+                        ),
+                    )
+                },
+                content = {
+                    GooseTimePicker(
+                        choice = GooseTimeChoice.At(edit.takenAt), day = today, today = today, zone = zone, now = now,
+                        listedUnder = { logicalDay(Instant.ofEpochSecond(it).atZone(zone)) }, change = { picked = it }, offersNow = false,
+                        formatMoment = ::takenTime,
+                    )
+                },
+            )
+        }
+        EditPane.Note -> GooseCapturePane(
+            "Note and more", back, line, mark,
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S16)) {
+                    GooseField(
+                        "Note", edit.note, change = { edit = edit.copy(note = it) }, modifier = Modifier.testTag("doseDetail.edit.note"),
+                        kind = GooseFieldKind.Sentence, id = "note.${dose.id}",
+                    )
+                    GooseField(
+                        "Half-life for this dose", edit.halfLife, change = { edit = edit.copy(halfLife = it) },
+                        modifier = Modifier.testTag("doseDetail.edit.override"), unit = "h", error = if (edit.halfLifeIsWrong) "Enter a number" else null,
+                        kind = GooseFieldKind.Number, id = "halfLife.${dose.id}",
+                    )
+                    GooseText("Leave it empty to use the half-life of the compound.", GooseType.Detail)
+                }
+            },
+        )
     }
-    val firstDay = Instant.ofEpochSecond(start).atZone(zone).toLocalDate()
-    val lastDay = Instant.ofEpochSecond(snapshot.windowEndEpochSec).atZone(zone).toLocalDate()
-    val ticks = generateSequence(firstDay.plusDays(1)) { it.plusDays(1) }.takeWhile { !it.isAfter(lastDay) }.map { day ->
-        val epoch = day.atStartOfDay(zone).toEpochSecond()
-        PositionedXTick((epoch - start) / span, day.dayOfWeek.getDisplayName(TextStyle.SHORT, locale), epoch)
-    }.toList()
-    fun level(epoch: Long) = points.minByOrNull { abs((it.epochS ?: 0L) - epoch) }?.value
-    val unit = curve.displayUnit.symbol
-    val markers = listOfNotNull(
-        snapshot.dose.takenAtEpochSec.takeIf { it in start..snapshot.windowEndEpochSec }?.let { ChartMarker((it - start) / span, it, "Dose", level(it)) },
-        snapshot.thatNight.sleepStartEpochSec?.takeIf { it in start..snapshot.windowEndEpochSec }?.let {
-            ChartMarker((it - start) / span, it, "Sleep ${level(it)?.let { v -> String.format(Locale.US, "%.1f", v) } ?: ""}".trim(), level(it))
+
+    GooseCapturePage(
+        title = "Edit dose", name = name, question = question, pane = shownPane, modifier = Modifier.testTag("sheet.editDose"),
+        dismiss = {
+            when {
+                working -> Unit
+                edit == original -> close()
+                else -> asksToClose = true
+            }
+        },
+        recent = {
+            Row(Modifier.semantics(mergeDescendants = true) {}, Arrangement.spacedBy(GooseSpacing.S8)) {
+                GooseCompoundMark(mark)
+                GooseText(name, GooseType.Detail)
+            }
+        },
+        figure = {
+            Box {
+                GooseFigure(
+                    shown = when {
+                        edit.journalQuantity != null -> GooseShown.Value(edit.readout)
+                        edit.isUnknown -> GooseShown.Missing(GooseMissing.NotRecorded)
+                        edit.quantity == null -> GooseShown.Missing(GooseMissing.NotLogged)
+                        else -> GooseShown.Value(edit.readout)
+                    },
+                    size = GooseFigureSize.Medium, modifier = Modifier.gooseMenuAnchor { figureFrame = it }.testTag("doseDetail.edit.amount"),
+                    supporting = if (edit.isDrawn) GooseSupporting.Draw(drawNow) else null,
+                    unitMenu = GooseAction(
+                        edit.journalQuantity?.unit ?: if (edit.isUnknown) "Choose a unit" else edit.entry.unit.symbol,
+                        spoken = when {
+                            edit.journalQuantity != null -> "Replace amount, choose a unit"
+                            edit.isUnknown -> "Choose a unit"
+                            else -> edit.entry.unit.symbol
+                        },
+                        enabled = !working,
+                    ) {
+                        problem = null
+                        choosesUnit = true
+                    },
+                    edit = if (edit.isUnknown) null else GooseAction("Type the amount", enabled = !working) { typing = true },
+                )
+                if (choosesUnit && units.isNotEmpty()) GooseMenu(
+                    rows = units.map { other ->
+                        val clears = other.quantity == null && edit.quantity != null
+                        GooseMenuRow(
+                            id = other.unit.name, title = other.unit.symbol,
+                            detail = when {
+                                edit.journalQuantity != null -> "Enter a new amount"
+                                clears -> "Clears the amount"
+                                else -> null
+                            },
+                            trailing = other.quantity?.let { GooseFormatter.amount(other.amountText, other.unit).text },
+                            chosen = !edit.isUnknown && other.unit == edit.entry.unit,
+                        )
+                    } + if (words == null) listOf(
+                        GooseMenuRow(UNKNOWN, GooseFormatter.amountNotRecorded, "Saves the dose with no number", chosen = edit.isUnknown),
+                    ) else emptyList(),
+                    anchor = figureFrame,
+                    select = { id ->
+                        val other = units.firstOrNull { it.unit.name == id }
+                        if (other != null) {
+                            if (edit.isUnknown) typing = true
+                            edit = edit.chooseUnit(other)
+                        } else if (id == UNKNOWN && words == null) {
+                            typing = false
+                            edit = edit.copy(isUnknown = true)
+                        }
+                    },
+                    dismiss = { choosesUnit = false },
+                )
+            }
+        },
+        fields = {
+            Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8)) {
+                if (edit.journalQuantity != null) GooseText("Choose a unit to replace this amount.", GooseType.Detail)
+                if (typing && !edit.isUnknown) GooseField(
+                    "Amount", edit.entry.amountText, change = { edit = edit.copy(entry = edit.entry.copy(amountText = it)) }, unit = edit.entry.unit.symbol,
+                    error = if (edit.quantity == null) "Enter a number" else null, kind = GooseFieldKind.Number, id = "amount.${dose.id}",
+                    enabled = !working, opensKeyboard = replacing,
+                )
+                if (replacing) GooseButton("Keep ${original.readout.text}", GooseButtonKind.Quiet, enabled = !working) {
+                    edit = edit.keepAmount(original)
+                    problem = null
+                    typing = false
+                }
+            }
+        },
+        ruler = {
+            Column(verticalArrangement = Arrangement.spacedBy(GooseSpacing.S16)) {
+                if (!edit.isUnknown && !working) AmountRuler(edit, original, spec?.defaultDose) { edit = edit.copy(entry = it) }
+                if (changeLine != null) Row(horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8)) {
+                    if (edit.lotId != original.lotId) GooseToneDot(GooseTone.Middle, GooseType.Detail)
+                    GooseText(changeLine, GooseType.Detail)
+                }
+            }
+        },
+        settings = {
+            GooseListRow("Route", GooseRowKind.Link(GooseFormatter.route(edit.route)), inSheet = true, open = { pane = EditPane.Route })
+            if (edit.route?.takesSite == true) GooseListRow(
+                "Site", GooseRowKind.Link(GooseFormatter.site(edit.site) ?: GooseMissing.NotRecorded.text), inSheet = true, open = { pane = EditPane.Site },
+            )
+            if (edit.isDrawn && (words == null || edit.quantity != null)) {
+                GooseListRow("Vial", GooseRowKind.Link(drawNow.vial), inSheet = true, open = { pane = EditPane.Vial })
+            }
+            GooseListRow(
+                "Taken", GooseRowKind.Link(takenTime(edit.takenAt)), inSheet = true,
+                open = {
+                    picked = GooseTimeChoice.At(edit.takenAt)
+                    pane = EditPane.Taken
+                },
+            )
+            GooseListRow(
+                "Note and more", GooseRowKind.Link(if (edit.note.isEmpty() && edit.halfLife.isEmpty()) "None" else null), inSheet = true,
+                detail = edit.note.ifEmpty { null }, open = { pane = EditPane.Note },
+            )
+        },
+        footer = {
+            val isChanged = edit != original
+            GooseSheetFooter(
+                lines = lines, problem = problem, working = working,
+                buttons = listOf(
+                    GooseSheetButton(
+                        GooseAction(missing ?: if (isChanged) "Save changes" else "No changes yet", enabled = missing == null && isChanged) { save() },
+                        GooseButtonKind.Main,
+                    ),
+                ),
+            )
         },
     )
-    val end = snapshot.windowEndEpochSec
-    return GooseChartSeries(
-        datasetKey = DatasetKey("dose-week", snapshot.compound.id, "$start-$end", zone.id, 0L),
-        kicker = "ESTIMATED LEVEL", title = formatConsumerCompoundName(snapshot.compound.id, snapshot.compound.name), unit = unit,
-        markStyle = ChartMarkStyle.LINE, colorRole = GooseChartColorRole.LAB, points = points, xTicks = ticks, markers = markers,
-        explicitYDomain = points.maxOf { it.value ?: 0.0 }.takeIf { it > 0.0 }?.let { YAxisDomain(0.0, it * 1.12) },
-        yFormatter = { String.format(Locale.US, "%.1f $unit", it) }, valueFormatter = { String.format(Locale.US, "%.2f", it) },
+}
+
+@Composable
+private fun AmountRuler(edit: DoseEdit, original: DoseEdit, usual: DoseQuantity?, change: (CoreDoseRules.DoseEntry) -> Unit) {
+    val unit = edit.entry.unit
+    val base = listOfNotNull(original.quantity, usual).firstOrNull { it.family == unit.family && it.amount > 0 }?.convertTo(unit)?.amount ?: 1.0
+    val step = DoseRulerScale.step(base)
+    GooseRuler(
+        value = edit.quantity?.amount, tick = step / 5, buttonStep = step, range = step / 5..maxOf(base * 20, step * 20), unit = unit.symbol,
+        format = { GooseFormatter.amount(it, unit) }, spoken = "Amount",
+    ) { change(CoreDoseRules.DoseEntry(exactAmountText(it), unit)) }
+}
+
+// ---- How it felt ----
+
+/**
+ * The notes about a dose that were made after it, each with its own time, and a new one. A note is about how it felt: it changes nothing of
+ * the dose.
+ */
+@Composable
+internal fun DoseFeltSheet(dose: DoseEvent, name: String, zone: ZoneId, today: LocalDate, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var notes by remember(dose.id) { mutableStateOf<RecoveryRead<List<DoseSessionNote>>>(RecoveryRead.Loading) }
+    LaunchedEffect(dose.id) { notes = RecoveryRead.of { JournalStore.biohackStoreOrShut(context).getDoseNotes(dose.id) } }
+    var mood by rememberSaveable { mutableStateOf<DoseNoteMood?>(null) }
+    var strength by rememberSaveable { mutableStateOf<Int?>(null) }
+    var text by rememberSaveable { mutableStateOf("") }
+    var asksToClose by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    // Kept until the note is saved, so a tap that arrives twice is one note.
+    val noteId = rememberSaveable { "note:${UUID.randomUUID()}" }
+    val isEmpty = mood == null && strength == null && text.isBlank()
+
+    fun save() {
+        if (isEmpty || working) return
+        // The moment of the tap.
+        val note = DoseSessionNote(
+            id = noteId, doseId = dose.id, recordedAtEpochSec = GooseSessionClocks.current().nowSec(), mood = mood, intensity = strength, text = text.trim(),
+        )
+        working = true
+        problem = null
+        scope.launch {
+            try {
+                withContext(NonCancellable) { JournalStore.mutateBiohackStore(context) { it.insertDoseNote(note) } }
+                close()
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (error: Exception) {
+                problem = notSavedWords(error)
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    val stored = notes
+    GooseCapturePage(
+        title = "How it felt", modifier = Modifier.testTag("sheet.doseFelt"),
+        dismiss = { if (isEmpty) close() else if (!working) asksToClose = true },
+        question = if (!asksToClose) null else GooseSheetQuestion(
+            title = "Close without saving?", sentences = listOf("The note is not saved yet."),
+            buttons = listOf(
+                GooseSheetButton(GooseAction("Discard note", run = close), GooseButtonKind.Destructive),
+                GooseSheetButton(GooseAction("Keep editing") { asksToClose = false }, GooseButtonKind.Main),
+            ),
+        ),
+        stack = when {
+            stored is RecoveryRead.NotLoaded -> listOf(
+                GooseSection("Notes") { GooseListRow("Notes", GooseRowKind.Reading(GooseShown.Missing(GooseMissing.NotLoaded)), inSheet = true) },
+            )
+            stored.answer.isNullOrEmpty() -> emptyList()
+            else -> listOf(
+                GooseSection("Notes", count = stored.answer?.size) {
+                    for (note in stored.answer.orEmpty()) GooseListRow(
+                        GooseFormatter.dateTime(note.recordedAtEpochSec, zone, today), GooseRowKind.Fact(note.intensity?.let { GooseFormatter.feltStrength(it) }.orEmpty()),
+                        detail = note.mood?.label, note = note.text.ifEmpty { null }, inSheet = true,
+                    )
+                },
+            )
+        },
+        recent = { GooseText(GooseFormatter.forDose(JournalDoses.amount(dose), name), GooseType.Detail) },
+        fields = {
+            GooseField("Note", text, change = { text = it }, modifier = Modifier.testTag("doseDetail.felt.text"), kind = GooseFieldKind.Sentence, id = noteId)
+        },
+        settings = {
+            GooseListRow(
+                "Strength", GooseRowKind.Count(strength, lowest = 1, step = 1, unit = null) { strength = it.coerceIn(1, 5) }, detail = "From 1 to 5", inSheet = true,
+            )
+            for (one in DoseNoteMood.entries) GooseListRow(
+                one.label, GooseRowKind.Pick(mood == one), inSheet = true, open = { mood = if (mood == one) null else one },
+            )
+        },
+        footer = {
+            GooseSheetFooter(
+                lines = emptyList(), problem = problem, working = working,
+                buttons = listOf(GooseSheetButton(GooseAction(if (isEmpty) "Enter a note" else "Save note", enabled = !isEmpty) { save() }, GooseButtonKind.Main)),
+            )
+        },
     )
 }
 
+// ---- What other pages ask of a dose ----
+
+/** `Sat 19 Dec, 21:00`, on the clock of [zone]. */
+internal fun formatDoseWhen(takenAtEpochSec: Long, zone: ZoneId): String = GooseFormatter.dateTime(
+    takenAtEpochSec, zone, today = GooseSessionClocks.current().now().atZone(zone).toLocalDate(),
+)
+
+/** What was taken. Null when no amount is on record. A dose whose row cannot be read says that here. */
+internal fun DoseEvent.recordedQuantity(): String? =
+    if (doseUnknown && journalQuantity == null && unreadable == null) null else JournalDoses.amount(this).text
+
+/** One outcome of the nights after a dose, as `JournalPresenter` reads it: both sides' nights and the core's effect. */
+internal class DoseImpactTab(
+    val metric: DoseImpactMetric,
+    val withSamples: FloatArray,
+    val withoutSamples: FloatArray,
+    val adjusted: AdjustedInterferometerEffect,
+    val kde: InterferometerKde? = null,
+    /** The window's nights with no score; null when the core did not count them. */
+    val gaps: Int? = null,
+    /** How many of the [gaps] are rest or sick days. */
+    val leftOut: Int? = null,
+)
+
+/** The names are the core's keys. */
 internal enum class DoseImpactMetric(
     val tabLabel: String,
     val metricLabel: String,
     val unit: String,
     val polarity: MetricPolarity,
 ) {
-    HRV(
-        tabLabel = "HRV",
-        metricLabel = GooseGlossary.HRV,
-        unit = "ms",
-        polarity = MetricPolarity.HIGHER_IS_FAVORABLE,
-    ),
-    RHR(
-        tabLabel = "RHR",
-        metricLabel = GooseGlossary.RESTING_HR,
-        unit = "bpm",
-        polarity = MetricPolarity.LOWER_IS_FAVORABLE,
-    ),
-    DEEP_SLEEP(
-        tabLabel = "Deep sleep",
-        metricLabel = "Deep sleep",
-        unit = "m",
-        polarity = MetricPolarity.HIGHER_IS_FAVORABLE,
-    ),
-}
-
-/** Extracts `with` vs `without` sample arrays and Welch `95% CI` statistics for [metric]. */
-internal fun extractDoseImpactSamples(
-    metric: DoseImpactMetric,
-    withOutcomes: List<PkDayBodyOutcome>,
-    withoutOutcomes: List<PkDayBodyOutcome>,
-): Triple<FloatArray, FloatArray, WelchEffectSummary> {
-    fun pick(o: PkDayBodyOutcome): Float? = when (metric) {
-        DoseImpactMetric.HRV -> o.hrvMs?.takeIf { it.isFinite() && it > 0.0 }?.toFloat()
-        DoseImpactMetric.RHR -> o.restingHrBpm?.takeIf { it.isFinite() && it > 0.0 }?.toFloat()
-        DoseImpactMetric.DEEP_SLEEP -> o.deepMinutes?.takeIf { it.isFinite() && it >= 0.0 }?.toFloat()
-    }
-    val withArr = withOutcomes.mapNotNull(::pick).toFloatArray()
-    val withoutArr = withoutOutcomes.mapNotNull(::pick).toFloatArray()
-    val effect = computeWelchEffect(withDose = withArr, withoutDose = withoutArr, polarity = metric.polarity)
-    return Triple(withArr, withoutArr, effect)
-}
-
-/** Extracts chronological `(epochDay, value)` pairs for lag-1 AR(1) autocorrelation inflation. */
-internal fun extractDoseImpactChronologicalSeries(
-    metric: DoseImpactMetric,
-    outcomes: List<PkDayBodyOutcome>,
-): List<Pair<Long, Float>> {
-    fun pick(o: PkDayBodyOutcome): Float? = when (metric) {
-        DoseImpactMetric.HRV -> o.hrvMs?.takeIf { it.isFinite() && it > 0.0 }?.toFloat()
-        DoseImpactMetric.RHR -> o.restingHrBpm?.takeIf { it.isFinite() && it > 0.0 }?.toFloat()
-        DoseImpactMetric.DEEP_SLEEP -> o.deepMinutes?.takeIf { it.isFinite() && it >= 0.0 }?.toFloat()
-    }
-    return outcomes.mapNotNull { outcome ->
-        val value = pick(outcome) ?: return@mapNotNull null
-        val epochDay = runCatching { LocalDate.parse(outcome.dayIso).toEpochDay() }.getOrNull()
-            ?: return@mapNotNull null
-        epochDay to value
-    }.sortedBy { it.first }
-        .distinctBy { it.first }
-}
-
-/** Computes AR(1)/HAC + Holm-Bonferroni adjusted effects across all 3 [DoseImpactMetric] tabs together. */
-internal fun computeDoseAdjustedEffects(
-    withOutcomes: List<PkDayBodyOutcome>,
-    withoutOutcomes: List<PkDayBodyOutcome>,
-): Map<DoseImpactMetric, AdjustedInterferometerEffect> {
-    val allChronological = withoutOutcomes + withOutcomes
-    val tabs = DoseImpactMetric.entries.map { metric ->
-        val (withArr, withoutArr, _) = extractDoseImpactSamples(metric, withOutcomes, withoutOutcomes)
-        InterferometerTabSeries(
-            metricKey = metric.name,
-            withSamples = withArr,
-            withoutSamples = withoutArr,
-            polarity = metric.polarity,
-            chronologicalSeries = extractDoseImpactChronologicalSeries(metric, allChronological),
-        )
-    }
-    val byKey = computeAdjustedInterferometerEffects(
-        tabs = tabs,
-        minWithNights = INTERFEROMETER_MIN_NIGHTS,
-    )
-    return DoseImpactMetric.entries.associateWith { metric ->
-        byKey.getValue(metric.name)
-    }
-}
-
-/** Formats signed mean effect (`"+4"`, `"−2.5"`, `"0"`) for Monument [GooseOdometer]. */
-internal fun formatSignedImpactDelta(diff: Float): String {
-    if (!diff.isFinite()) return "0"
-    val tenths = (diff * 10.0).roundToInt()
-    if (tenths == 0) return "0"
-    val mag = abs(tenths)
-    val digits = if (mag % 10 == 0) "${mag / 10}" else "${mag / 10}.${mag % 10}"
-    return (if (tenths > 0) "+" else "\u2212") + digits
-}
-
-@Composable
-internal fun DoseOvernightImpactBlock(
-    snapshot: PkDoseActivityDetailSnapshot,
-    usual: PkSevenDayUsualBaseline,
-    withoutOutcomes: List<PkDayBodyOutcome> = emptyList(),
-) {
-    val tokens = GooseTheme.tokens
-    val withOutcomes = remember(snapshot.impactWithOutcomes) {
-        snapshot.impactWithOutcomes
-    }
-    val seriesByMetric = remember(withOutcomes, withoutOutcomes) {
-        DoseImpactMetric.entries.associateWith { metric ->
-            extractDoseImpactSamples(metric, withOutcomes, withoutOutcomes)
-        }
-    }
-    val adjustedByMetric = remember(withOutcomes, withoutOutcomes) {
-        computeDoseAdjustedEffects(withOutcomes, withoutOutcomes)
-    }
-    val readyMetrics = remember(seriesByMetric) {
-        DoseImpactMetric.entries.filter { m ->
-            val triple = seriesByMetric[m]
-            triple != null && triple.first.size >= 2 && triple.second.size >= 2
-        }
-    }
-    if (readyMetrics.isEmpty()) return
-
-    var selectedMetric by rememberSaveable(snapshot.dose.id) { mutableStateOf(readyMetrics.first()) }
-    if (selectedMetric !in readyMetrics) selectedMetric = readyMetrics.first()
-    var workingOpen by rememberSaveable(snapshot.dose.id) { mutableStateOf(false) }
-
-    val (withSamples, withoutSamples, _) = seriesByMetric.getValue(selectedMetric)
-    val activeAdjusted = adjustedByMetric.getValue(selectedMetric)
-    val isUncertainOrUnderpowered = !activeAdjusted.isPowered || activeAdjusted.tone == EffectSignalTone.NEUTRAL_SILVER
-    val toneColor = if (isUncertainOrUnderpowered) {
-        resolveEffectToneColor(EffectSignalTone.NEUTRAL_SILVER, tokens)
-    } else {
-        resolveEffectToneColor(activeAdjusted.tone, tokens)
-    }
-    val compoundColor = GooseCompoundColors.forCompound(snapshot.compound.id, tokens)
-    val deltaText = remember(activeAdjusted.welch.meanDiff) { formatSignedImpactDelta(activeAdjusted.welch.meanDiff) }
-    val caveatText = when {
-        !activeAdjusted.isPowered -> "Too few nights (${activeAdjusted.welch.nWith} of $INTERFEROMETER_MIN_NIGHTS needed)"
-        activeAdjusted.tone == EffectSignalTone.NEUTRAL_SILVER -> "Not enough evidence"
-        else -> null
-    }
-    val working = remember(activeAdjusted, selectedMetric) {
-        GooseMethodWorking.journalImpact(
-            effect = activeAdjusted.welch.meanDiff.toDouble(),
-            ciLow = activeAdjusted.adjustedCiLow.toDouble(),
-            ciHigh = activeAdjusted.adjustedCiHigh.toDouble(),
-            nWith = activeAdjusted.welch.nWith,
-            nWithout = activeAdjusted.welch.nWithout,
-            fdrP = activeAdjusted.holmAdjustedP,
-            lagDays = 1,
-            unit = selectedMetric.unit,
-            isAutocorrelationAdjusted = true,
-            holmMetricCount = DoseImpactMetric.entries.size,
-            minPoweredNights = INTERFEROMETER_MIN_NIGHTS,
-        )
-    }
-
-    GooseSection(title = GooseGlossary.OVERNIGHT_IMPACT) {
-        Text(
-            text = "Mornings after vs nights without",
-            style = GooseType.Caption.copy(color = tokens.contentSecondary),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(GooseSpacing.S8))
-        GooseUnderlineTabs(
-            items = DoseImpactMetric.entries.map { it to it.tabLabel },
-            selected = selectedMetric,
-            onSelect = { selectedMetric = it },
-        )
-        Spacer(Modifier.height(GooseSpacing.S12))
-        if (isUncertainOrUnderpowered) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
-            ) {
-                Text(
-                    text = "$deltaText ${selectedMetric.unit}",
-                    style = GooseType.Headline.copy(color = toneColor),
-                    maxLines = 1,
-                )
-                if (caveatText != null) {
-                    Text(
-                        text = caveatText,
-                        style = GooseType.Caption.copy(color = tokens.contentSecondary),
-                        maxLines = 2,
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
-            ) {
-                GooseOdometer(
-                    text = deltaText,
-                    style = GooseType.Monument,
-                    color = toneColor,
-                )
-                Text(
-                    text = selectedMetric.unit,
-                    style = GooseType.MonumentUnit.copy(color = tokens.contentSecondary),
-                    modifier = Modifier.padding(bottom = GooseSpacing.S8),
-                    maxLines = 1,
-                )
-            }
-        }
-        Spacer(Modifier.height(GooseSpacing.S12))
-        CausalInterferometer(
-            metricLabel = selectedMetric.metricLabel,
-            unit = selectedMetric.unit,
-            withSamples = withSamples,
-            withoutSamples = withoutSamples,
-            compoundColor = compoundColor,
-            polarity = selectedMetric.polarity,
-            modifier = Modifier.fillMaxWidth(),
-            adjustedEffect = activeAdjusted,
-        )
-        Spacer(Modifier.height(GooseSpacing.S8))
-        GooseRecordRow(
-            title = working.title,
-            showChevron = false,
-            expanded = workingOpen,
-            onClick = { workingOpen = !workingOpen },
-        )
-        if (workingOpen) {
-            Text(
-                text = working.summary,
-                style = GooseType.Caption.copy(color = tokens.contentSecondary),
-                modifier = Modifier.padding(vertical = GooseSpacing.S4),
-            )
-            working.rows.forEachIndexed { idx, (k, v) ->
-                GooseKeyValueRow(key = k, value = v, showRule = idx < working.rows.lastIndex)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun DoseTakenBlock(snapshot: PkDoseActivityDetailSnapshot) {
-    val dose = snapshot.dose
-    var open by rememberSaveable(dose.id) { mutableStateOf(false) }
-    val source = formatDoseSourceBadge(dose.sourceKind, dose.userModified)
-    val summary = if (dose.journalQuantity == null) "${dose.route.label} · ${dose.formulation.label}" else source
-    Column(Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge)) {
-        GooseKeyValueRow(key = "Details", value = summary, expanded = open, showRule = open, onClick = { open = !open })
-        if (open) {
-            if (dose.journalQuantity == null) {
-                GooseKeyValueRow(key = "ROUTE", value = dose.route.label)
-                GooseKeyValueRow(key = "FORM", value = dose.formulation.label)
-            }
-            GooseKeyValueRow(key = "SOURCE", value = source, showRule = false)
-        }
-        if (dose.note.isNotBlank()) {
-            Text(dose.note, style = GooseType.Body.copy(color = GooseTheme.tokens.contentPrimary), modifier = Modifier.padding(vertical = GooseSpacing.S8))
-        }
-    }
-}
-
-@Composable
-internal fun DoseAboutCompoundBlock(snapshot: PkDoseActivityDetailSnapshot, waterfall: PkVerticalWaterfallModel) {
-    val spec = snapshot.compound
-    val tokens = GooseTheme.tokens
-    GooseSection(title = "Reference", trailingDoor = GooseSourceLabel.pkFooterLabel(spec.provenance.sourceTier.name)) {
-        if (snapshot.dose.doseUnknown) Text("The amount was unrecorded and is excluded from estimated levels.", style = GooseType.Caption)
-        val reason = when (val curve = snapshot.curve) {
-            is PkCurveResult.NonKinetic -> curve.reason
-            is PkCurveResult.SaturationTimeline -> "Estimated muscle saturation over multiple weeks."
-            else -> null
-        }
-        listOfNotNull(reason, waterfall.rangeLegend, waterfall.provenanceSummary, waterfall.disclaimer)
-            .filter(String::isNotBlank).distinct().forEach { Text(it, style = GooseType.Caption) }
-        GooseKeyValueRow(key = "USUAL ROUTE", value = spec.defaultRoute.label)
-        GooseKeyValueRow(key = "REFERENCE AMOUNT", value = spec.defaultDose.formatCompact())
-        val bio = when (val m = spec.model) {
-            is KineticModel.Bateman1Comp -> "${(m.bioavailability * 100.0).roundToInt()}%"
-            is KineticModel.BimodalRelease -> "${(m.bioavailability * 100.0).roundToInt()}%"
-            else -> null
-        }
-        if (bio != null) GooseKeyValueRow(key = "BIOAVAILABILITY", value = bio)
-        GooseKeyValueRow(key = "HALF-LIFE", value = formatHalfLifeSummary(spec))
-        GooseKeyValueRow(key = "PEAK TIMING", value = formatPeakTimingSummary(spec))
-        val personal = snapshot.dose.overrideHalfLifeHours ?: spec.halfLifeHours?.takeIf { spec.isUserOverride }
-        if (personal != null) {
-            GooseKeyValueRow(key = "YOUR HALF-LIFE", value = "${String.format(Locale.US, "%.1f", personal)} h", valueColor = tokens.signalWarning)
-        }
-        GooseKeyValueRow(key = "MODEL", value = formatKineticModelName(spec.model), showRule = false)
-        if (spec.qualitativeNotes.isNotBlank()) {
-            Spacer(Modifier.height(GooseSpacing.S8))
-            Text(spec.qualitativeNotes, style = GooseType.Caption.copy(color = tokens.contentSecondary))
-        }
-        Spacer(Modifier.height(GooseSpacing.S8))
-        Text(spec.provenance.citation, style = GooseType.Caption.copy(color = tokens.contentTertiary))
-    }
-}
-
-private fun formatKineticModelName(model: KineticModel): String = when (model) {
-    is KineticModel.Bateman1Comp -> "One-compartment oral"
-    is KineticModel.BimodalRelease -> "Two-phase release"
-    is KineticModel.SaturableEthanol -> "Saturable (alcohol)"
-    is KineticModel.PhaseEnvelope -> "Effect phases"
-    is KineticModel.TissueSaturation -> "Tissue saturation"
-    is KineticModel.TissueStore -> "Tissue store"
-    is KineticModel.HomeostaticIntake -> "Not modelled (regulated intake)"
+    HRV(tabLabel = "HRV", metricLabel = GooseGlossary.HRV, unit = "ms", polarity = MetricPolarity.HIGHER_IS_FAVORABLE),
+    RHR(tabLabel = "RHR", metricLabel = GooseGlossary.RESTING_HR, unit = "bpm", polarity = MetricPolarity.LOWER_IS_FAVORABLE),
+    DEEP_SLEEP(tabLabel = "Deep sleep", metricLabel = "Deep sleep", unit = "m", polarity = MetricPolarity.HIGHER_IS_FAVORABLE),
 }

@@ -11,14 +11,14 @@ public enum BaselineDomain: String, Codable, Equatable, Sendable {
     case linear = "linear"
     case lnMs = "ln"
 
-    public var storageCode: Int {
+    var storageCode: Int {
         switch self {
         case .linear: return 0
         case .lnMs: return 1
         }
     }
 
-    public static func fromStorageCode(_ code: Int) -> BaselineDomain {
+    static func fromStorageCode(_ code: Int) -> BaselineDomain {
         code == 1 ? .lnMs : .linear
     }
 }
@@ -52,13 +52,13 @@ public enum BaselineStatusCode: Int, Codable, Equatable, Sendable {
         }
     }
 
-    public static func fromStorageCode(_ code: Int) -> BaselineStatusCode {
+    static func fromStorageCode(_ code: Int) -> BaselineStatusCode {
         BaselineStatusCode(rawValue: code) ?? .calibrating
     }
 }
 
 /// Per-term measurement & eligibility quality code (`0..5`).
-public enum TermQuality: Int, Codable, Equatable, Sendable {
+package enum TermQuality: Int, Codable, Equatable, Sendable {
     case absent = 0
     case measured = 1
     case estimatedRr = 2
@@ -66,7 +66,7 @@ public enum TermQuality: Int, Codable, Equatable, Sendable {
     case noBaseline = 4
     case refused = 5
 
-    public var wire: String {
+    package var wire: String {
         switch self {
         case .absent: return "absent"
         case .measured: return "measured"
@@ -77,7 +77,7 @@ public enum TermQuality: Int, Codable, Equatable, Sendable {
         }
     }
 
-    public static func fromStorageCode(_ code: Int) -> TermQuality {
+    static func fromStorageCode(_ code: Int) -> TermQuality {
         TermQuality(rawValue: code) ?? .absent
     }
 }
@@ -89,23 +89,23 @@ public enum ChargeModelVersion: String, CaseIterable, Codable, Equatable, Sendab
     /// Shadow-only curve candidate (never shipped default without promotion gate).
     case recoveryV2Shadow = "recovery-v2-shadow"
 
-    public static let shippedDefault: ChargeModelVersion = .recoveryV1
+    package static let shippedDefault: ChargeModelVersion = .recoveryV1
 
-    public var ordinal: Int {
+    package var ordinal: Int {
         switch self {
         case .recoveryV1: return 1
         case .recoveryV2Shadow: return 2
         }
     }
 
-    public var constants: ChargeModelConstants {
+    package var constants: ChargeModelConstants {
         switch self {
         case .recoveryV1: return .v1
         case .recoveryV2Shadow: return .v2Shadow
         }
     }
 
-    public static func fromOrdinal(_ ordinal: Int) -> ChargeModelVersion? {
+    static func fromOrdinal(_ ordinal: Int) -> ChargeModelVersion? {
         switch ordinal {
         case 1: return .recoveryV1
         case 2: return .recoveryV2Shadow
@@ -116,60 +116,60 @@ public enum ChargeModelVersion: String, CaseIterable, Codable, Equatable, Sendab
 
 /// Immutable, fingerprinted constants of one Charge model version.
 public struct ChargeModelConstants: Equatable, Sendable {
-    public let versionId: String
-    public let ordinal: Int
+    package let versionId: String
+    package let ordinal: Int
 
     // Weights
-    public let wHrv: Double
-    public let wRhr: Double
-    public let wRest: Double
-    public let wResp: Double
-    public let wSkin: Double
+    package let wHrv: Double
+    package let wRhr: Double
+    package let wRest: Double
+    package let wResp: Double
+    package let wSkin: Double
 
     // Curve & saturation
-    public let logisticK: Double
-    public let logisticZ0: Double
-    public let tanhCap: Double
+    package let logisticK: Double
+    package let logisticZ0: Double
+    package let tanhCap: Double
 
     // Autonomic discordance guard
-    public let discordanceRhrZ: Double
-    public let discordanceHrvZ: Double
-    public let discordanceCap: Double
+    let discordanceRhrZ: Double
+    let discordanceHrvZ: Double
+    let discordanceCap: Double
 
     // Band cut points (raw score)
-    public let redUpper: Double
-    public let greenLower: Double
+    let redUpper: Double
+    let greenLower: Double
 
     // Fixed scales
-    public let restCenter: Double
-    public let restScale: Double
-    public let skinScaleC: Double
-    public let spreadToSigma: Double
+    let restCenter: Double
+    let restScale: Double
+    let skinScaleC: Double
+    let spreadToSigma: Double
 
     // Baseline gates
-    public let minNightsSeed: Int
-    public let minNightsTrust: Int
-    public let windowDays: Int
+    package let minNightsSeed: Int
+    package let minNightsTrust: Int
+    package let windowDays: Int
 
     // Physical ingress bounds
-    public let hrvMinMs: Double
-    public let hrvMaxMs: Double
-    public let rhrMinBpm: Double
-    public let rhrMaxBpm: Double
-    public let respMinBpm: Double
-    public let respMaxBpm: Double
-    public let restMin: Double
-    public let restMax: Double
-    public let skinDevMinC: Double
-    public let skinDevMaxC: Double
+    let hrvMinMs: Double
+    let hrvMaxMs: Double
+    let rhrMinBpm: Double
+    let rhrMaxBpm: Double
+    let respMinBpm: Double
+    let respMaxBpm: Double
+    let restMin: Double
+    let restMax: Double
+    let skinDevMinC: Double
+    let skinDevMaxC: Double
 
     // Annotation-only quality floors under v1
-    public let minHrvWindows: Int
-    public let minStagingCoverage: Double
-    public let maxCorrectedBeatFrac: Double
+    let minHrvWindows: Int
+    let minStagingCoverage: Double
+    let maxCorrectedBeatFrac: Double
 
     /// Deterministic lowercase 64-char SHA-256 hex digest of canonical UTF-8 `key=value\n` lines.
-    public let fingerprint: String
+    package let fingerprint: String
 
     public init(
         versionId: String,
@@ -294,13 +294,13 @@ public struct ChargeModelConstants: Equatable, Sendable {
         restMax: 1.0,
         skinDevMinC: -5.0,
         skinDevMaxC: 5.0,
-        minHrvWindows: 5,
+        minHrvWindows: MeasuredEnough.nightWindows,
         minStagingCoverage: 0.80,
         maxCorrectedBeatFrac: 0.15
     )
 
     /// Shadow-only `recovery-v2-shadow` curve candidate (never default).
-    public static let v2Shadow = ChargeModelConstants(
+    static let v2Shadow = ChargeModelConstants(
         versionId: ChargeModelVersion.recoveryV2Shadow.rawValue,
         ordinal: ChargeModelVersion.recoveryV2Shadow.ordinal,
         wHrv: RecoveryScorer.wHRV,
@@ -333,7 +333,7 @@ public struct ChargeModelConstants: Equatable, Sendable {
         restMax: 1.0,
         skinDevMinC: -5.0,
         skinDevMaxC: 5.0,
-        minHrvWindows: 5,
+        minHrvWindows: MeasuredEnough.nightWindows,
         minStagingCoverage: 0.80,
         maxCorrectedBeatFrac: 0.15
     )
@@ -400,8 +400,8 @@ public struct ChargeModelConstants: Equatable, Sendable {
 public struct TermBaseline: Codable, Equatable, Sendable {
     public let mean: Double
     public let spread: Double
-    public let nValid: Int
-    public let nightsSinceUpdate: Int
+    package let nValid: Int
+    package let nightsSinceUpdate: Int
     public let status: BaselineStatusCode
     public let domain: BaselineDomain
 
@@ -432,44 +432,44 @@ public struct TermBaseline: Codable, Equatable, Sendable {
 
     public var usable: Bool { status.usable }
 
-    public var isValidContract: Bool {
+    var isValidContract: Bool {
         mean.isFinite && spread.isFinite && spread > 0.0 && nValid >= 0 && nightsSinceUpdate >= 0
     }
 
-    public func sigma(constants: ChargeModelConstants = .v1) -> Double {
+    package func sigma(constants: ChargeModelConstants = .v1) -> Double {
         max(constants.spreadToSigma * spread, 1e-9)
     }
 
     /// Mean in human display domain (`exp(mean)` ms for `.lnMs`, `mean` for `.linear`).
-    public var displayMean: Double {
+    var displayMean: Double {
         domain == .lnMs ? exp(mean) : mean
     }
 
     /// Single-side +1σ width in display units (`exp(mu) * (exp(sigma) - 1)` for `.lnMs`).
-    public func displayPlus1Sigma(constants: ChargeModelConstants = .v1) -> Double {
+    func displayPlus1Sigma(constants: ChargeModelConstants = .v1) -> Double {
         let s = sigma(constants: constants)
         return domain == .lnMs ? exp(mean) * (exp(s) - 1.0) : s
     }
 }
 
 /// Typed physical inputs for one night's Charge evaluation.
-public struct ChargeInputs: Equatable, Sendable {
-    public let hrvMs: Double?
-    public let rhrBpm: Double?
-    public let respBpm: Double?
-    public let restQuality: Double?
-    public let skinTempDevC: Double?
+package struct ChargeInputs: Equatable, Sendable {
+    package let hrvMs: Double?
+    package let rhrBpm: Double?
+    package let respBpm: Double?
+    package let restQuality: Double?
+    package let skinTempDevC: Double?
 
-    public let hrvBaseline: TermBaseline?
-    public let rhrBaseline: TermBaseline?
-    public let respBaseline: TermBaseline?
-    public let skinTempBaseline: TermBaseline?
+    package let hrvBaseline: TermBaseline?
+    package let rhrBaseline: TermBaseline?
+    package let respBaseline: TermBaseline?
+    let skinTempBaseline: TermBaseline?
 
-    public let respEstimated: Bool
-    public let respRrCoverageFailed: Bool
-    public let restUsedEfficiencyFallback: Bool
+    package let respEstimated: Bool
+    package let respRrCoverageFailed: Bool
+    let restUsedEfficiencyFallback: Bool
 
-    public init(
+    package init(
         hrvMs: Double?,
         rhrBpm: Double?,
         respBpm: Double? = nil,
@@ -499,8 +499,8 @@ public struct ChargeInputs: Equatable, Sendable {
 }
 
 /// Outcome of scoring one night under `ChargeModel.score`.
-public struct ChargeScoreResult: Equatable, Sendable {
-    public enum Status: String, Codable, Equatable, Sendable {
+package struct ChargeScoreResult: Equatable, Sendable {
+    package enum Status: String, Codable, Equatable, Sendable {
         case scored
         case invalidInput = "invalid_input"
         case missingHrv = "hrv_missing"
@@ -508,37 +508,37 @@ public struct ChargeScoreResult: Equatable, Sendable {
         case hrvBaselineUnusable = "hrv_baseline_unusable"
     }
 
-    public struct TermResult: Equatable, Sendable {
-        public let id: String
-        public let input: Double?
-        public let quality: TermQuality
-        public let rawZ: Double?
-        public let saturatedZ: Double?
-        public let nominalWeight: Double
-        public let effectiveWeight: Double?
-        public let included: Bool
-        public let refusalSubreason: String?
+    package struct TermResult: Equatable, Sendable {
+        package let id: String
+        package let input: Double?
+        package let quality: TermQuality
+        let rawZ: Double?
+        let saturatedZ: Double?
+        let nominalWeight: Double
+        let effectiveWeight: Double?
+        package let included: Bool
+        let refusalSubreason: String?
     }
 
-    public let status: Status
-    public let scoreRaw: Double?
-    public let preCapRaw: Double?
-    public let displayInt: Int?
-    public let band: String?
-    public let compositeZ: Double?
-    public let totalWeight: Double?
-    public let discordancePredicate: Bool
-    public let discordanceCapApplied: Bool
-    public let saturationDetected: Bool
-    public let terms: [TermResult]
+    package let status: Status
+    package let scoreRaw: Double?
+    let preCapRaw: Double?
+    package let displayInt: Int?
+    package let band: String?
+    package let compositeZ: Double?
+    let totalWeight: Double?
+    let discordancePredicate: Bool
+    let discordanceCapApplied: Bool
+    let saturationDetected: Bool
+    package let terms: [TermResult]
 }
 
 /// Two-sided finite-perturbation ±1σ sensitivity for one term, in raw Charge points.
 public struct ChargeTermSensitivity: Codable, Equatable, Sendable {
-    public let plus1Sigma: Double?
-    public let minus1Sigma: Double?
-    public let plusReason: String?
-    public let minusReason: String?
+    let plus1Sigma: Double?
+    let minus1Sigma: Double?
+    let plusReason: String?
+    let minusReason: String?
 
     public init(
         plus1Sigma: Double?,
@@ -554,30 +554,24 @@ public struct ChargeTermSensitivity: Codable, Equatable, Sendable {
 }
 
 /// Pure, versioned Charge scorer and finite-perturbation sensitivity engine.
-public enum ChargeModel {
-    public static let termOrder: [String] = ["hrv", "rhr", "rest", "resp", "skin"]
+package enum ChargeModel {
+    static let termOrder: [String] = ["hrv", "rhr", "rest", "resp", "skin"]
 
-    public static func saturateZ(_ z: Double, cap: Double) -> Double {
+    static func saturateZ(_ z: Double, cap: Double) -> Double {
         guard cap > 0.0 else { return z }
         return cap * tanh(z / cap)
     }
 
-    public static func logisticScore(compositeZ z: Double, k: Double, z0: Double) -> Double {
+    static func logisticScore(compositeZ z: Double, k: Double, z0: Double) -> Double {
         let raw = 100.0 / (1.0 + exp(-k * (z - z0)))
         return max(0.0, min(100.0, raw))
     }
 
-    public static func band(_ rawScore: Double, constants: ChargeModelConstants = .v1) -> String {
-        if rawScore < constants.redUpper { return "red" }
-        if rawScore < constants.greenLower { return "yellow" }
-        return "green"
-    }
-
-    public static func roundHalfAway(_ x: Double) -> Int {
+    package static func roundHalfAway(_ x: Double) -> Int {
         Int(x.rounded(.toNearestOrAwayFromZero))
     }
 
-    public static func score(
+    package static func score(
         inputs: ChargeInputs,
         constants: ChargeModelConstants = .v1
     ) -> ChargeScoreResult {
@@ -588,7 +582,7 @@ public enum ChargeModel {
     /// model scale for Rest/Skin) in input domain while holding baselines, active term mask, and
     /// renormalization fixed, and re-evaluates `ChargeModel.score` including `tanh` and both arms
     /// of the autonomic discordance guard.
-    public static func sensitivity(
+    static func sensitivity(
         inputs: ChargeInputs,
         constants: ChargeModelConstants = .v1
     ) -> [String: ChargeTermSensitivity] {
@@ -896,7 +890,7 @@ public enum ChargeModel {
             scoreRaw: scoreRaw,
             preCapRaw: preCapRaw,
             displayInt: roundHalfAway(scoreRaw),
-            band: band(scoreRaw, constants: constants),
+            band: RecoveryScorer.band(Optional(scoreRaw))?.rawValue,
             compositeZ: compositeZ,
             totalWeight: totalWeight,
             discordancePredicate: discordancePred,
@@ -1019,7 +1013,7 @@ public enum ChargeModel {
 }
 
 /// Pure FIPS 180-4 SHA-256 implementation (zero platform crypto imports; works on macOS, Linux, Android NDK).
-public enum ChargeModelHash {
+package enum ChargeModelHash {
     private static let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -1031,7 +1025,7 @@ public enum ChargeModelHash {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]
 
-    public static func sha256Hex(_ text: String) -> String {
+    package static func sha256Hex(_ text: String) -> String {
         var bytes = Array(text.utf8)
         let bitLen = UInt64(bytes.count) &* 8
         bytes.append(0x80)

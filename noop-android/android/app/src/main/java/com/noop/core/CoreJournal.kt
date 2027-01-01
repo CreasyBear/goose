@@ -1,18 +1,19 @@
 package com.noop.core
 
+import com.noop.data.StoreBindings
 import org.json.JSONArray
 import org.json.JSONObject
 
+fun interface JournalReads {
+    suspend fun distinctQuestions(request: DistinctQuestionsRequest): Result<DistinctQuestionsReply, CoreStoreError>
+}
+
 /**
- * Isolated SwiftCore journal RPC wrapper (`journal.day` and `journal.write`).
- *
- * Writes and SKIP/CLEAR operations target strictly `"noop-journal"` inside SwiftCore
- * (`JournalRead.nativeSource`) so imported WHOOP CSV rows under `"my-whoop"` or any strap ID
- * are never overwritten or deleted. Blocking; call off the main thread.
+ * The core's reads of the journal's answers. They are written by [CoreUserInputs]. Blocking; call off the main thread.
  */
 object CoreJournal {
+    private val stores = StoreBindings.open()
     const val NATIVE_SOURCE = "noop-journal"
-    val VALID_STATES: Set<String> = setOf("yes", "no", "skip", "clear")
     /** Bounded fallback lookback when [distinctQuestions] cannot query SQLite directly. */
     const val CATALOG_FALLBACK_WINDOW_DAYS: Long = 90L
 
@@ -24,27 +25,18 @@ object CoreJournal {
         val numericValue: Double? = null,
     )
 
-    /**
-     * Returns the distinct journal question strings recorded under [deviceIds] via a single
-     * bounded SQLite `SELECT DISTINCT question` query instead of materialising every historical
-     * row across `"0000-01-01".."9999-12-31"`. Returns `null` when SwiftCore is unavailable or
-     * the query fails so callers can fall back cleanly.
-     */
+    /** Empty identity sets need no read. A failed read lets the host use its bounded fallback. */
     suspend fun distinctQuestions(
         deviceIds: List<String>,
-        queryRunner: suspend (String, Map<String, Any?>) -> List<String> = { sql, params ->
-            CoreDb.queryMapped(sql, params) { row -> row.string("question") }
-        },
+        reads: JournalReads = JournalReads { stores.distinctQuestions(it) },
         coreAvailable: Boolean = CoreRuntime.available,
     ): List<String>? {
-        val clean = deviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty()) return emptyList()
+        val devices = deviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().map(::DeviceId)
+        if (devices.isEmpty()) return emptyList()
         if (!coreAvailable) return null
         return runCatchingCancellable {
-            queryRunner(
-                "SELECT DISTINCT question FROM journal WHERE deviceId IN (:ids) ORDER BY question ASC",
-                mapOf("ids" to clean),
-            ).filter { it.isNotBlank() }.distinct()
+            reads.distinctQuestions(DistinctQuestionsRequest(devices)).getOrNull()?.value
+                ?.map { it.value }?.filter { it.isNotBlank() }?.distinct()?.sorted()
         }.getOrNull()
     }
 
@@ -52,52 +44,20 @@ object CoreJournal {
      * Reads merged journal entries across `[from, to]` (inclusive). Returns `null` when
      * SwiftCore is unavailable or reports an error so callers can fall back cleanly.
      */
-    fun day(from: String, to: String = from): List<Entry>? {
+    fun day(from: String, to: String = from): List<Entry>? = read("journal.day", from, to)
+
+    /** Native answers and imported wake keys aligned to the behaviour day before merging. */
+    fun impactDays(from: String, to: String): List<Entry>? = read("journal.impactDays", from, to)
+
+    private fun read(operation: String, from: String, to: String): List<Entry>? {
         if (!CoreRuntime.available) return null
         val args = JSONObject()
             .put("day", from)
             .put("from", from)
             .put("to", to)
-        val raw = CoreRuntime.call("journal.day", args.toString()) ?: return null
+        val raw = CoreRuntime.call(operation, args.toString()) ?: return null
         return parseDayEntries(raw)
     }
-
-    /**
-     * Writes (`"yes"` / `"no"`) or clears (`"skip"` / `"clear"`) one native journal entry
-     * under `"noop-journal"`. Bumps [CoreRuntime.dataRevision] on success.
-     */
-    fun write(
-        day: String,
-        question: String,
-        state: String,
-        notes: String? = null,
-        numericValue: Double? = null,
-    ): Boolean {
-        val normState = state.trim().lowercase()
-        if (day.isBlank() || question.isBlank() || normState !in VALID_STATES) return false
-        if (!CoreRuntime.available) return false
-        val args = buildWriteArgs(day, question, normState, notes, numericValue)
-        val raw = CoreRuntime.call("journal.write", args.toString()) ?: return false
-        val ok = runCatching { JSONObject(raw).optBoolean("ok", false) }.getOrDefault(false)
-        if (ok) CoreRuntime.noteDataChanged()
-        return ok
-    }
-
-    internal fun buildWriteArgs(
-        day: String,
-        question: String,
-        state: String,
-        notes: String? = null,
-        numericValue: Double? = null,
-    ): JSONObject = JSONObject()
-        .put("day", day)
-        .put("question", question)
-        .put("state", state.trim().lowercase())
-        .put("deviceId", NATIVE_SOURCE)
-        .apply {
-            if (notes != null) put("notes", notes)
-            if (numericValue != null) put("numericValue", numericValue)
-        }
 
     internal fun parseDayEntries(json: String): List<Entry>? = runCatching {
         if (json == "null" || json.contains("\"error\"")) return null

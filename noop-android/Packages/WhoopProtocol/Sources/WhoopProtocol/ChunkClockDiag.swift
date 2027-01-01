@@ -20,7 +20,7 @@ import Foundation
 ///
 /// Log-only and allocation-light — it walks the chunk's timestamps once. Nothing here feeds a stored
 /// value or a gate. Twin of the Kotlin `ChunkClockDiag`.
-public enum ChunkClockDiag {
+package enum ChunkClockDiag {
 
     /// Build the per-chunk line, or `nil` when the chunk decoded no R-R at all (a motion/temp-only or
     /// console-only chunk has no clock story to tell and would only add noise to a strap log).
@@ -31,7 +31,7 @@ public enum ChunkClockDiag {
     ///   - wallClockRef: the phone-side half of the same correlation.
     ///   - rrTimestamps: the resolved wall seconds of every R-R interval this chunk decoded, in
     ///     emission order. Duplicates are meaningful (they ARE the packing) and must not be pre-uniqued.
-    public static func line(chunk: Int,
+    package static func line(chunk: Int,
                             deviceClockRef: Int,
                             wallClockRef: Int,
                             rrTimestamps: [Int]) -> String? {

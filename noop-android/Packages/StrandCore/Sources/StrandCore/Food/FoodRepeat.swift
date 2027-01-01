@@ -3,22 +3,22 @@ import WhoopStore
 
 /// "As usual": when the wearer ate the same meal on several of the last days, the Food page offers it again at its
 /// time of day, one tap away. Only a real habit qualifies, so the offer is rare and right rather than a guess.
-public enum FoodRepeat {
-    public struct Suggestion: Equatable, Sendable {
-        public var kind: FoodLog.MealKind
+package enum FoodRepeat {
+    package struct Suggestion: Equatable, Sendable {
+        package var kind: FoodLog.MealKind
         /// The most recent time it was eaten; logging copies these to today at the same time of day.
-        public var entries: [FoodLogEntry]
+        package var entries: [FoodLogEntry]
         /// On how many of the last `window` days it was eaten.
-        public var days: Int
+        package var days: Int
     }
 
     /// Days looked back over, and how many of them must share the meal.
-    public static let window = 7
-    public static let minimumDays = 3
+    package static let window = 7
+    package static let minimumDays = 3
 
     /// The meal for the time of day `now`, if it is a habit and today has none of that kind yet. Snacks are never
     /// offered: they are too varied to call a habit. `history` holds the entries of the days before `today`.
-    public static func suggestion(history: [FoodLogEntry], todayEntries: [FoodLogEntry], today: String, now: Date,
+    package static func suggestion(history: [FoodLogEntry], todayEntries: [FoodLogEntry], today: String, now: Date,
                                   calendar: Calendar = HostTimeZone.calendar) -> Suggestion? {
         let kind = FoodLog.MealKind.around(now, calendar: calendar)
         guard kind != .snack,

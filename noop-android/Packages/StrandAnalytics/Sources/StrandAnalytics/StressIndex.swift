@@ -22,27 +22,27 @@ import WhoopProtocol
 //
 // APPROXIMATE, non-clinical. Returned as a plain optional number for the UI lane to band/label later.
 
-public enum StressIndex {
+enum StressIndex {
 
     /// Histogram bin width in SECONDS. Baevsky's method canonically bins R-R at 50 ms (0.05 s), the width
     /// used in cardiointervalography, so the mode and its amplitude are computed on the standard grid.
-    public static let binWidthSec: Double = 0.05
+    static let binWidthSec: Double = 0.05
 
     /// Minimum clean intervals before an SI is computed (the histogram needs enough beats to have a mode).
-    public static let minBeats: Int = 20
+    static let minBeats: Int = 20
 
     /// The intermediate histogram terms, exposed so the UI / a test can show the "why" behind an SI.
-    public struct Components: Equatable, Sendable {
+    struct Components: Equatable, Sendable {
         /// Mode of the R-R histogram (s), centre of the most populated bin.
-        public let moSec: Double
+        let moSec: Double
         /// Amplitude of the mode (%), share of intervals in the modal bin, 0–100.
-        public let aMoPercent: Double
+        let aMoPercent: Double
         /// Variation range MxDMn (s), max R-R minus min R-R over the cleaned series.
-        public let mxDMnSec: Double
+        let mxDMnSec: Double
         /// SI = AMo / (2 * Mo * MxDMn).
-        public let si: Double
+        let si: Double
 
-        public init(moSec: Double, aMoPercent: Double, mxDMnSec: Double, si: Double) {
+        init(moSec: Double, aMoPercent: Double, mxDMnSec: Double, si: Double) {
             self.moSec = moSec; self.aMoPercent = aMoPercent; self.mxDMnSec = mxDMnSec; self.si = si
         }
     }
@@ -50,22 +50,22 @@ public enum StressIndex {
     /// Baevsky Stress Index from R-R intervals (cleaned with the shared range + Malik ectopic pipeline).
     /// Returns nil when too few clean beats survive or the variation range is degenerate (all-equal beats,
     /// MxDMn == 0, would divide by zero, an honest nil, not Infinity).
-    public static func stressIndex(rr: [RRInterval]) -> Double? {
+    static func stressIndex(rr: [RRInterval]) -> Double? {
         components(rr: rr)?.si
     }
 
     /// As `stressIndex(rr:)` but from a raw R-R series in milliseconds.
-    public static func stressIndex(rawRR: [Double]) -> Double? {
+    static func stressIndex(rawRR: [Double]) -> Double? {
         components(rawRR: rawRR)?.si
     }
 
     /// Full SI components from R-R intervals.
-    public static func components(rr: [RRInterval]) -> Components? {
+    static func components(rr: [RRInterval]) -> Components? {
         components(rawRR: rr.map { Double($0.rrMs) })
     }
 
     /// Full SI components from a raw R-R series (ms). Pure, deterministic, no clock / IO.
-    public static func components(rawRR: [Double]) -> Components? {
+    static func components(rawRR: [Double]) -> Components? {
         let clean = HRVAnalyzer.cleanRR(rawRR)
         guard clean.count >= minBeats else { return nil }
         // #585 spot-honesty gate, matching HRVAnalyzer.analyze: a mostly-rejected capture (out-of-range or

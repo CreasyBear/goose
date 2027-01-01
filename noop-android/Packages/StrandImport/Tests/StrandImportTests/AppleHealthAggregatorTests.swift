@@ -303,6 +303,31 @@ final class AppleHealthAggregatorTests: XCTestCase {
         XCTAssertEqual(n.inBed, 0, accuracy: 1e-9)
     }
 
+    /// The wearer can have Health count in kilojoules. A number with a unit that is not known is no energy.
+    func testEnergyIsReadInItsUnit() {
+        XCTAssertEqual(AppleHealthAggregator.kilocalories(4_184, unit: "kJ")!, 1_000, accuracy: 1e-9)
+        for unit in [nil, "kcal", "Cal"] { XCTAssertEqual(AppleHealthAggregator.kilocalories(300, unit: unit), 300) }
+        XCTAssertNil(AppleHealthAggregator.kilocalories(300, unit: "BTU"))
+        XCTAssertEqual(HealthXMLDelegate.distanceMeters(1_650, unit: "yd")!, 1_508.76, accuracy: 1e-6)
+        XCTAssertNil(HealthXMLDelegate.distanceMeters(1_650, unit: "fathom"))
+    }
+
+    /// A phone without a watch writes down the time in bed. That is a night of which nobody knows how much was slept, not one of 0.
+    func testTimeInBedIsNoSleepOfZero() throws {
+        let start = Fixtures.utc(2024, 3, 13, 22, 0, 0), end = Fixtures.utc(2024, 3, 14, 6, 0, 0)
+        func night(_ stage: SleepStage) throws -> AppleDailyAggregate {
+            let result = AppleHealthImportResult(samples: [], workouts: [], sleepIntervals: [sleep(stage, from: start, to: end)],
+                                                 summary: ImportSummary(sourceKind: .appleHealth, recordCount: 1, earliest: start, latest: end,
+                                                                        countsByCategory: [:]))
+            return try XCTUnwrap(AppleHealthAggregator.aggregate(result).first)
+        }
+        let inBed = try night(.inBed), asleep = try night(.asleepUnspecified)
+        XCTAssertNil(inBed.asleepMin)
+        XCTAssertEqual(inBed.inBedMin, 480)
+        XCTAssertEqual(asleep.asleepMin, 480)
+        XCTAssertNil(asleep.deepMin, "nobody staged it")
+    }
+
     // MARK: - Full merge
 
     func testAggregateMergesSamplesAndSleep() {
@@ -558,5 +583,40 @@ final class AppleHealthAggregatorTests: XCTestCase {
         // 23:30 UTC at +0100 -> next day 00:30 local.
         let d = AppleHealthAggregator.localDay(Fixtures.utc(2024, 12, 31, 23, 30, 0), tzOffsetMin: 60)
         XCTAssertEqual(d, "2025-01-01")
+    }
+
+    func testSleepDailyUnionsMultiSourceOverlapsAndPrefersStagedOverGeneric() {
+        let t0 = Fixtures.utc(2024, 5, 1, 23, 0, 0)
+        let t1 = Fixtures.utc(2024, 5, 2, 1, 0, 0)   // 2h deep
+        let t2 = Fixtures.utc(2024, 5, 2, 5, 0, 0)   // 4h core
+        let t3 = Fixtures.utc(2024, 5, 2, 7, 0, 0)   // 2h rem -> total 8h (480m)
+
+        // Two overlapping 8h sources: Watch (staged) + iPhone/Oura (generic asleepUnspecified + inBed).
+        let intervals = [
+            SleepStageInterval(stage: .asleepUnspecified, start: t0, end: t3, tzOffsetMin: 0, sourceName: "iPhone"),
+            SleepStageInterval(stage: .inBed, start: t0, end: t3, tzOffsetMin: 0, sourceName: "iPhone"),
+            SleepStageInterval(stage: .inBed, start: t0, end: t3, tzOffsetMin: 0, sourceName: "Apple Watch"),
+            SleepStageInterval(stage: .asleepDeep, start: t0, end: t1, tzOffsetMin: 0, sourceName: "Apple Watch"),
+            SleepStageInterval(stage: .asleepCore, start: t1, end: t2, tzOffsetMin: 0, sourceName: "Apple Watch"),
+            SleepStageInterval(stage: .asleepREM, start: t2, end: t3, tzOffsetMin: 0, sourceName: "Apple Watch"),
+        ]
+        let forward = AppleHealthAggregator.sleepDaily(intervals)
+        let reversed = AppleHealthAggregator.sleepDaily(intervals.reversed())
+        let night = try! XCTUnwrap(forward["2024-05-02"])
+        let revNight = try! XCTUnwrap(reversed["2024-05-02"])
+
+        XCTAssertEqual(night.asleep, 480, accuracy: 1e-9)
+        XCTAssertEqual(night.deep, 120, accuracy: 1e-9)
+        XCTAssertEqual(night.core, 240, accuracy: 1e-9)
+        XCTAssertEqual(night.rem, 120, accuracy: 1e-9)
+        XCTAssertEqual(night.inBed, 480, accuracy: 1e-9)
+        XCTAssertEqual(night.asleep, revNight.asleep, accuracy: 1e-9)
+        XCTAssertEqual(night.deep, revNight.deep, accuracy: 1e-9)
+    }
+
+    func testExactOnePercentBodyFatIsNotScaledToHundredPercent() {
+        let day = Fixtures.utc(2024, 5, 3, 8, 0, 0)
+        let a = try! XCTUnwrap(agg(AppleHealthAggregator.daily(samples: [sample("BodyFatPercentage", 1.0, at: day)]), "2024-05-03"))
+        XCTAssertEqual(a.bodyFatPct!, 1.0, accuracy: 1e-9)
     }
 }

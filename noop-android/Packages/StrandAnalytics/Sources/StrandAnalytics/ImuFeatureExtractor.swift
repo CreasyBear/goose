@@ -16,37 +16,37 @@ import WhoopProtocol
 // to recover MULTIPLE injected cadences, not one lucky match (see ImuFeatureExtractorTests).
 
 /// Compact activity features over a window of raw IMU samples.
-public struct ImuActivityFeatures: Equatable, Sendable, Codable {
+struct ImuActivityFeatures: Equatable, Sendable, Codable {
     /// RMS of the accel-magnitude AC (gravity removed), in g — overall movement intensity.
-    public let accelEnergyG: Double
+    let accelEnergyG: Double
     /// Mean gyroscope magnitude over the window, in °/s — rotational intensity.
-    public let gyroEnergyDps: Double
+    let gyroEnergyDps: Double
     /// RMS of the accel first-difference (jerk), in g/sample — impact / explosiveness (jumps, foot-strike).
-    public let jerkRms: Double
+    let jerkRms: Double
     /// Dominant cadence in the gait band (`cadenceBand`), Hz — nil when no rhythmic peak clears
     /// `minCadenceStrength`. Multiply by 60 for steps/min.
-    public let cadenceHz: Double?
+    let cadenceHz: Double?
     /// Normalized strength (0…1) of that cadence peak — high = rhythmic (walk/run/cycle), low = bursty
     /// (strength) or still.
-    public let cadenceStrength: Double
-    public let sampleCount: Int
+    let cadenceStrength: Double
+    let sampleCount: Int
 
-    public init(accelEnergyG: Double, gyroEnergyDps: Double, jerkRms: Double,
+    init(accelEnergyG: Double, gyroEnergyDps: Double, jerkRms: Double,
                 cadenceHz: Double?, cadenceStrength: Double, sampleCount: Int) {
         self.accelEnergyG = accelEnergyG; self.gyroEnergyDps = gyroEnergyDps; self.jerkRms = jerkRms
         self.cadenceHz = cadenceHz; self.cadenceStrength = cadenceStrength; self.sampleCount = sampleCount
     }
 }
 
-public enum ImuFeatureExtractor {
+enum ImuFeatureExtractor {
 
     /// Cadence search band, Hz — human gait/pedal foot rate (≈72–210 steps/min). Below the IMU Nyquist.
-    public static let cadenceBand: ClosedRange<Double> = 1.2...3.5
+    static let cadenceBand: ClosedRange<Double> = 1.2...3.5
     /// A cadence peak below this normalized autocorrelation strength is treated as "no rhythm" (→ nil Hz).
-    public static let minCadenceStrength = 0.20
+    static let minCadenceStrength = 0.20
 
     /// Extract features from `samples` (from one or more `Whoop5ImuFrame`s, in order) at `sampleRateHz`.
-    public static func extract(_ samples: [RawImuSample], sampleRateHz: Int) -> ImuActivityFeatures {
+    static func extract(_ samples: [RawImuSample], sampleRateHz: Int) -> ImuActivityFeatures {
         let n = samples.count
         guard n >= 8, sampleRateHz > 0 else {
             return ImuActivityFeatures(accelEnergyG: 0, gyroEnergyDps: 0, jerkRms: 0,
@@ -88,7 +88,7 @@ public enum ImuFeatureExtractor {
     }
 
     /// Convenience: extract over the concatenated samples of decoded IMU frames.
-    public static func extract(frames: [Whoop5ImuFrame]) -> ImuActivityFeatures {
+    static func extract(frames: [Whoop5ImuFrame]) -> ImuActivityFeatures {
         let rate = frames.first?.sampleRateHz ?? 100
         return extract(frames.flatMap { $0.samples }, sampleRateHz: rate)
     }

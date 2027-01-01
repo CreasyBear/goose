@@ -20,26 +20,26 @@ import Foundation
 //     curve — e.g. the US FRIEND equation — because the scale offset would bias everyone by ~15 yr.)
 //
 // All numbers below are literal published coefficients. Do not change without re-verifying the source.
-public enum FitnessAgeEngine {
+package enum FitnessAgeEngine {
 
     // MARK: - Nes 2011 waist-circumference coefficients (JAHA PMC7428991, confirmed vs CERG)
     // VO₂max = intercept − ageC·age + paiC·PA − wcC·waist − rhrC·RHR
     static let menIntercept = 100.27, menAge = 0.296, menWC = 0.369, menRHR = 0.155, menPAI = 0.226
     static let womenIntercept = 74.74, womenAge = 0.247, womenWC = 0.259, womenRHR = 0.114, womenPAI = 0.198
-    public static let seeMen = 5.70, seeWomen = 5.14
+    static let seeMen = 5.70, seeWomen = 5.14
 
     // MARK: - Normative reference point (the "average peer" the Fitness Age compares against)
     /// Population-reference resting HR (bpm): an average healthy adult. At this RHR + paiReference a
     /// person's Fitness Age equals their chronological age by construction.
-    public static let restingHRReference = 65.0
+    static let restingHRReference = 65.0
     /// Population-reference PA-index (0–15): ≈ "moderately active, a few sessions a week".
-    public static let paiReference = 5.0
+    static let paiReference = 5.0
 
     /// Displayed uncertainty band (years) — a presentation constant; the per-reading Nes SEE (≈5–6
     /// ml/kg/min over the ~0.3/yr age slope) is far wider, so we compute on rolling 7-day medians and
     /// show a conservative fixed ±band with a "fitness comparison, not a biological age" disclaimer.
-    public static let displayBandYears = 5.0
-    public static let minAge = 20.0, maxAge = 80.0
+    static let displayBandYears = 5.0
+    static let minAge = 20.0, maxAge = 80.0
 
     private static func isFemale(_ sex: String) -> Bool { sex.lowercased() == "female" }
 
@@ -51,14 +51,14 @@ public enum FitnessAgeEngine {
     }
 
     /// Body-mass index from metric height/weight (used by callers; not required for Fitness Age).
-    public static func bmi(weightKg: Double, heightCm: Double) -> Double {
+    static func bmi(weightKg: Double, heightCm: Double) -> Double {
         let m = heightCm / 100.0
         guard m > 0 else { return 0 }
         return weightKg / (m * m)
     }
 
     /// Nes 2011 waist-variant VO₂max (ml/kg/min). Optional display metric — needs a waist measurement.
-    public static func estimateVO2max(age: Double, sex: String, waistCm: Double,
+    static func estimateVO2max(age: Double, sex: String, waistCm: Double,
                                       restingHR: Double, paIndex: Double) -> Double {
         let (intercept, ageC, wcC, rhrC, paiC) = coeffs(sex)
         return intercept - ageC*age + paiC*paIndex - wcC*waistCm - rhrC*restingHR
@@ -66,7 +66,7 @@ public enum FitnessAgeEngine {
 
     /// Self-consistent Fitness Age (years, clamped [20,80]). The waist term cancels, so this needs only
     /// age, sex, resting HR and the PA-index: `FA = age + (rhrC·(RHR−RHRref) − paiC·(PAI−PAIref)) / ageC`.
-    public static func fitnessAge(age: Double, sex: String, restingHR: Double, paIndex: Double) -> Double {
+    static func fitnessAge(age: Double, sex: String, restingHR: Double, paIndex: Double) -> Double {
         let (_, ageC, _, rhrC, paiC) = coeffs(sex)
         let fa = age + (rhrC*(restingHR - restingHRReference) - paiC*(paIndex - paiReference)) / ageC
         return min(maxAge, max(minAge, fa))
@@ -77,7 +77,7 @@ public enum FitnessAgeEngine {
     ///   frequency ∈ {0.0, 0.5, 1.0, 2.5, 5.0}  ← active days in the last 7
     ///   intensity ∈ {1, 2, 3}                  ← share of active time at high intensity (HR zone 4–5)
     ///   duration  ∈ {0.10, 0.38, 0.75, 1.0}    ← average active minutes per active day
-    public static func physicalActivityIndex(activeDaysPerWeek: Int,
+    static func physicalActivityIndex(activeDaysPerWeek: Int,
                                              avgActiveMinutesPerDay: Double,
                                              highIntensityFraction: Double) -> Double {
         let frequency: Double
@@ -112,7 +112,7 @@ public enum FitnessAgeEngine {
     /// the frequency factor — deliberately NOT re-deriving intensity and duration separately, which
     /// would double-count the same HR load. Calibrated so the reference peer (≈4 active days, mean
     /// strain ≈60) lands near PA-index 5.
-    public static func physicalActivityIndexFromStrain(activeDaysPerWeek: Int,
+    package static func physicalActivityIndexFromStrain(activeDaysPerWeek: Int,
                                                        meanActiveStrain: Double) -> Double {
         let frequency: Double
         switch activeDaysPerWeek {
@@ -130,7 +130,7 @@ public enum FitnessAgeEngine {
     /// Full Fitness Age from already-aggregated weekly inputs. Returns nil only if RHR or age is
     /// missing (the headline number needs nothing else). `vo2max` is filled only when a waist
     /// measurement is supplied; callers gate data-coverage (≥4 of 7 days) separately.
-    public static func compute(age: Double, sex: String, restingHR: Double, paIndex: Double,
+    package static func compute(age: Double, sex: String, restingHR: Double, paIndex: Double,
                                waistCm: Double? = nil, lowerConfidence: Bool = false) -> FitnessAgeResult? {
         guard age > 0, restingHR > 0 else { return nil }
         let fa = fitnessAge(age: age, sex: sex, restingHR: restingHR, paIndex: paIndex)
@@ -155,54 +155,54 @@ public enum FitnessAgeEngine {
 // engine doc); claiming weight sharpens the age would be dishonest. The age is driven by age, sex, and
 // the COVERAGE of resting-HR + activity over the last 7 days.
 
-public enum FitnessReadinessStatus: String, Sendable { case satisfied, partial, missing }
+package enum FitnessReadinessStatus: String, Sendable { case satisfied, partial, missing }
 
 /// What a given input affects — so the checklist can be honest about its impact.
-public enum FitnessReadinessRole: String, Sendable {
+package enum FitnessReadinessRole: String, Sendable {
     case drivesAge          // required for / sharpens the headline Fitness Age
     case unlocksVO2max      // only powers the separate VO₂max estimate
 }
 
-public struct FitnessReadinessItem: Equatable, Sendable {
-    public let key: String
-    public let label: String
-    public let status: FitnessReadinessStatus
-    public let required: Bool        // true → the number can't be computed without it
-    public let role: FitnessReadinessRole
-    public let detail: String        // short hint, e.g. "4 of last 7 nights"
-    public init(key: String, label: String, status: FitnessReadinessStatus,
+package struct FitnessReadinessItem: Equatable, Sendable {
+    package let key: String
+    package let label: String
+    package let status: FitnessReadinessStatus
+    package let required: Bool        // true → the number can't be computed without it
+    package let role: FitnessReadinessRole
+    package let detail: String        // short hint, e.g. "4 of last 7 nights"
+    package init(key: String, label: String, status: FitnessReadinessStatus,
                 required: Bool, role: FitnessReadinessRole, detail: String) {
         self.key = key; self.label = label; self.status = status
         self.required = required; self.role = role; self.detail = detail
     }
 }
 
-public enum FitnessAgeConfidence: String, Sendable {
+package enum FitnessAgeConfidence: String, Sendable {
     case ready      // everything we need, good coverage
     case estimate   // computes, but partial coverage — a softer claim
     case notReady   // can't compute yet (missing a required input)
 }
 
-public struct FitnessAgeReadiness: Equatable, Sendable {
-    public let items: [FitnessReadinessItem]
-    public let confidence: FitnessAgeConfidence
-    public var canCompute: Bool { confidence != .notReady }
-    public init(items: [FitnessReadinessItem], confidence: FitnessAgeConfidence) {
+package struct FitnessAgeReadiness: Equatable, Sendable {
+    package let items: [FitnessReadinessItem]
+    package let confidence: FitnessAgeConfidence
+    package var canCompute: Bool { confidence != .notReady }
+    package init(items: [FitnessReadinessItem], confidence: FitnessAgeConfidence) {
         self.items = items; self.confidence = confidence
     }
 }
 
 extension FitnessAgeEngine {
     /// Minimum nights of resting-HR before the headline can be computed at all.
-    public static let minCoverageDays = 4
+    static let minCoverageDays = 4
     /// Coverage at/above which an input reads as fully satisfied (a "confident" week).
-    public static let goodCoverageDays = 6
+    static let goodCoverageDays = 6
 
     /// Nights of resting-HR still needed before the headline can compute AT ALL — the countdown the
     /// not-ready card shows ("N more nights of wear…"). 0 once `minCoverageDays` is met. Assumes continued
     /// nightly wear (a skipped night just doesn't advance the count). Shared with the Android engine so both
     /// platforms show the same number.
-    public static func nightsUntilReady(rhrDays: Int) -> Int { max(0, minCoverageDays - rhrDays) }
+    static func nightsUntilReady(rhrDays: Int) -> Int { max(0, minCoverageDays - rhrDays) }
 
     private static func coverageStatus(_ days: Int, floor: Int) -> FitnessReadinessStatus {
         if days >= goodCoverageDays { return .satisfied }
@@ -212,7 +212,7 @@ extension FitnessAgeEngine {
 
     /// Build the readiness checklist + overall confidence from the inputs we have. The orchestrator
     /// passes profile-completeness flags and the 7-day coverage counts.
-    public static func assessReadiness(hasAge: Bool, hasSex: Bool,
+    package static func assessReadiness(hasAge: Bool, hasSex: Bool,
                                        rhrDays: Int, activityDays: Int,
                                        hasHeightWeight: Bool, hasWaist: Bool) -> FitnessAgeReadiness {
         let items: [FitnessReadinessItem] = [
@@ -226,7 +226,7 @@ extension FitnessAgeEngine {
                 status: coverageStatus(rhrDays, floor: minCoverageDays), required: true, role: .drivesAge,
                 detail: "\(rhrDays) of last 7 nights"),
             FitnessReadinessItem(key: "activity", label: "Recent activity",
-                status: coverageStatus(activityDays, floor: minCoverageDays), required: false, role: .drivesAge,
+                status: coverageStatus(activityDays, floor: minCoverageDays), required: true, role: .drivesAge,
                 detail: "\(activityDays) of last 7 days"),
             FitnessReadinessItem(key: "bodyMetrics", label: "Height & weight",
                 status: hasHeightWeight ? .satisfied : .missing, required: false, role: .unlocksVO2max,
@@ -238,7 +238,7 @@ extension FitnessAgeEngine {
                 detail: hasWaist ? "Sharpens VO₂max" : "Optional - sharpens VO₂max"),
         ]
         let confidence: FitnessAgeConfidence
-        if !hasAge || !hasSex || rhrDays < minCoverageDays {
+        if !hasAge || !hasSex || min(rhrDays, activityDays) < minCoverageDays {
             confidence = .notReady
         } else if rhrDays >= goodCoverageDays && activityDays >= goodCoverageDays {
             confidence = .ready
@@ -251,15 +251,15 @@ extension FitnessAgeEngine {
 
 /// A computed Fitness Age plus the inputs needed to present it honestly. `vo2max` is optional — the
 /// headline Fitness Age does not require a body measurement; the VO₂max estimate does (a waist entry).
-public struct FitnessAgeResult: Equatable, Sendable {
-    public let vo2max: Double?         // estimated VO₂max (ml/kg/min), nil without a waist measurement
-    public let fitnessAge: Double      // years, clamped [20, 80]
-    public let chronoAge: Double       // the user's calendar age
-    public let deltaYears: Double      // chronoAge − fitnessAge (positive = younger than your age)
-    public let bandYears: Double       // ± presentation band
-    public let lowerConfidence: Bool   // true for non-binary (sex-specific model) or sparse data
+package struct FitnessAgeResult: Equatable, Sendable {
+    package let vo2max: Double?         // estimated VO₂max (ml/kg/min), nil without a waist measurement
+    package let fitnessAge: Double      // years, clamped [20, 80]
+    let chronoAge: Double       // the user's calendar age
+    package let deltaYears: Double      // chronoAge − fitnessAge (positive = younger than your age)
+    let bandYears: Double       // ± presentation band
+    let lowerConfidence: Bool   // true for non-binary (sex-specific model) or sparse data
 
-    public init(vo2max: Double?, fitnessAge: Double, chronoAge: Double,
+    package init(vo2max: Double?, fitnessAge: Double, chronoAge: Double,
                 deltaYears: Double, bandYears: Double, lowerConfidence: Bool) {
         self.vo2max = vo2max; self.fitnessAge = fitnessAge; self.chronoAge = chronoAge
         self.deltaYears = deltaYears; self.bandYears = bandYears; self.lowerConfidence = lowerConfidence

@@ -10,7 +10,7 @@ import StrandCore
 /// answers to "what is still unsent".
 enum CoreDonation {
 
-    static func run(_ op: String, _ args: [String: Any]) async -> String? {
+    static func run(_ op: String, _ args: [String: Any], clock: GooseClock) async -> String? {
         let settings = RawDonationSettings.standard
         switch op {
         case "donation.settings":
@@ -71,7 +71,7 @@ enum CoreDonation {
                 .send(donation: donation, payload: payload, metadata: metadata)
             if outcome == .sent {
                 if RawDonationSettings.standard.keepsLocalCopy {
-                    DonationBox.shared.markSent(id)
+                    DonationBox.shared.markSent(id, at: clock.commitInstant())
                 } else {
                     DonationBox.shared.remove(id)
                 }
@@ -107,10 +107,10 @@ final class DonationBox: @unchecked Sendable {
     func add(_ donation: PendingDonation) { write(all() + [donation]) }
     func remove(_ id: String) { write(all().filter { $0.id != id }) }
 
-    func markSent(_ id: String) {
+    func markSent(_ id: String, at instant: Date) {
         write(all().map { row in
             var copy = row
-            if row.id == id { copy.sentAt = Date() }
+            if row.id == id { copy.sentAt = instant }
             return copy
         })
     }

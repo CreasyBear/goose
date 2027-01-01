@@ -1,36 +1,36 @@
 import Foundation
 
 /// Friel aerobic decoupling using synchronous, quality-screened one-second observations.
-public enum WorkoutDecoupling {
-    public struct Sample: Sendable {
-        public let timestampSec: Int
-        public let value: Double
-        public init(timestampSec: Int, value: Double) {
+package enum WorkoutDecoupling {
+    package struct Sample: Sendable {
+        package let timestampSec: Int
+        package let value: Double
+        package init(timestampSec: Int, value: Double) {
             self.timestampSec = timestampSec
             self.value = value
         }
     }
 
-    public enum Workload: Sendable {
+    package enum Workload: Sendable {
         /// Speed in m/s (higher is faster).
         case paceMetersPerSec([Sample])
         case powerWatts([Sample])
     }
-    public enum Reason: Equatable, Sendable {
+    package enum Reason: Equatable, Sendable {
         case missingWorkload, invalidWindow, insufficientDuration, insufficientCoverage, dropout, variableWorkload
         case unrepresentableEfficiency
     }
-    public enum Band: Equatable, Sendable { case wellCoupled, moderateDrift, significantDecoupling }
-    public struct Evidence: Equatable, Sendable {
-        public let window: Range<Int>
-        public let efFirstHalf: Double
-        public let efSecondHalf: Double
-        public let decouplingPct: Double
-        public let band: Band
-        public let firstHalfCoveragePct: Double
-        public let secondHalfCoveragePct: Double
+    package enum Band: Equatable, Sendable { case wellCoupled, moderateDrift, significantDecoupling }
+    package struct Evidence: Equatable, Sendable {
+        package let window: Range<Int>
+        package let efFirstHalf: Double
+        package let efSecondHalf: Double
+        package let decouplingPct: Double
+        package let band: Band
+        package let firstHalfCoveragePct: Double
+        package let secondHalfCoveragePct: Double
     }
-    public enum Result: Equatable, Sendable { case unavailable(Reason), available(Evidence) }
+    package enum Result: Equatable, Sendable { case unavailable(Reason), available(Evidence) }
 
     /// Both streams use the same integer-second clock. A conflicting duplicate invalidates that
     /// second; identical duplicates count once. No interpolation or last-value carry forward.
@@ -82,7 +82,7 @@ public enum WorkoutDecoupling {
 
     /// Half-open workout bounds are supplied independently of the sensor data so missing edges
     /// remain measurable. Split elapsed time at the whole-second midpoint after trimming warmup.
-    public static func evaluate(heartRate: [Sample], workload: Workload?, window: Range<Int>, warmupSec: Int = 0) -> Result {
+    package static func evaluate(heartRate: [Sample], workload: Workload?, window: Range<Int>, warmupSec: Int = 0) -> Result {
         guard let workload else { return .unavailable(.missingWorkload) }
         let (span, overflow) = window.upperBound.subtractingReportingOverflow(window.lowerBound)
         guard !overflow, warmupSec >= 0, warmupSec <= span else { return .unavailable(.invalidWindow) }

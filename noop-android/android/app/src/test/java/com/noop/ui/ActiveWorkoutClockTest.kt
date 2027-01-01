@@ -45,14 +45,4 @@ class ActiveWorkoutClockTest {
         assertEquals(0L, elapsed(nowS = -5))                          // clock skew
         assertEquals(0L, elapsed(pausedDurationS = 70, nowS = 65))    // paused longer than the session
     }
-
-    /** The shared formatter, unchanged by this work but pinned beside its Swift twin. */
-    @Test fun clockFormatRollsOverAtAnHour() {
-        assertEquals("0:00", elapsedClock(0))
-        assertEquals("1:05", elapsedClock(65))
-        assertEquals("1:00:00", elapsedClock(3_600))
-        assertEquals("1:30:00", elapsedClock(5_400))
-        assertEquals("2:05:09", elapsedClock(2 * 3_600 + 5 * 60 + 9L))
-        assertEquals("0:00", elapsedClock(-5))
-    }
 }

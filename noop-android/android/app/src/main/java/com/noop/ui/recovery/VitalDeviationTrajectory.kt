@@ -1,10 +1,9 @@
 package com.noop.ui.recovery
 
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.runtime.getValue
-import androidx.compose.foundation.layout.size
-import com.noop.ui.RecoveryTier
-import com.noop.ui.designsystem.*
+import com.noop.ui.recovery.VitalDeviationSignals
+import com.noop.domain.RecoveryTier
+
+import com.noop.biohack.format.GooseFormatter
 import com.noop.analytics.Baselines
 import com.noop.analytics.IllnessDistance
 import com.noop.analytics.VitalBands
@@ -20,58 +19,27 @@ internal object VitalDeviationTrajectory {
         selectedDate: LocalDate,
         eligible: List<DailyMetric>,
         skinTempTodayOverride: Double?,
+        excludedDays: Set<String> = emptySet(),
     ): List<DailyDeviationPoint> {
         val byDay = eligible.associateBy { it.day }
         return (6 downTo 0).map { daysAgo ->
             val d = selectedDate.minusDays(daysAgo.toLong())
             val dKey = d.toString()
             val row = byDay[dKey]
-            val before = eligible.filter { it.day < dKey }
+            val before = eligible.filter { it.day < dKey && it.day !in excludedDays }
 
-            val rhrCal = VitalBands.calendarSeries(
-                before.map { it.day to it.restingHr?.toDouble() },
-                endDayExclusive = dKey,
-            )
-            val hrvCal = VitalBands.calendarSeries(
-                before.map { it.day to it.avgHrv?.let(Baselines::hrvLn) },
-                endDayExclusive = dKey,
-            )
-            val respCal = VitalBands.calendarSeries(
-                before.map { it.day to it.respRateBpm },
-                endDayExclusive = dKey,
-            )
-            val rhrS = Baselines.foldHistory(rhrCal, Baselines.restingHRCfg)
-            val hrvS = Baselines.foldHistory(hrvCal, Baselines.hrvLnCfg, rejectHardOutliers = false)
-            val respS = Baselines.foldHistory(respCal, Baselines.respCfg)
-            val skinVal = if (daysAgo == 0 && skinTempTodayOverride != null) {
-                skinTempTodayOverride
-            } else {
-                row?.skinTempDevC
-            }
-            val skinCalRaw = VitalBands.calendarSeries(
-                before.map { it.day to it.skinTempDevC },
-                endDayExclusive = dKey,
-            )
-            val isAbs = skinVal != null && VitalBands.isAbsoluteSkinTemp(skinVal)
-            val skinHist = if (skinVal != null) {
-                VitalBands.skinTempHistory(skinVal, skinCalRaw)
-            } else {
-                skinCalRaw.map { v -> v?.takeIf { !VitalBands.isAbsoluteSkinTemp(it) } }
-            }
-            val skinS = Baselines.foldHistory(
-                skinHist,
-                if (isAbs) Baselines.metricCfg.getValue("skin_temp") else VitalBands.skinTempDeviationCfg,
-            )
+            val skinVal = if (daysAgo == 0) skinTempTodayOverride ?: row?.skinTempDevC else row?.skinTempDevC
+            val (rhrS, hrvS, respS, skinS, isAbs) = vitalBaselines(before, dKey, skinVal)
 
-            val zRhr = row?.restingHr?.toDouble()?.takeIf { rhrS.nValid >= 5 }
+            val zRhr = row?.restingHr?.toDouble()?.takeIf { rhrS.usable && rhrS.nValid >= 5 }
                 ?.let { Baselines.deviation(it, rhrS).z }
-            val zHrv = row?.avgHrv?.let(Baselines::hrvLn)?.takeIf { hrvS.nValid >= 5 }
+            val zHrv = row?.avgHrv?.let(Baselines::hrvLn)?.takeIf { hrvS.usable && hrvS.nValid >= 5 }
                 ?.let { -Baselines.deviation(it, hrvS).z }
-            val zResp = row?.respRateBpm?.takeIf { respS.nValid >= 5 }
+            val zResp = row?.respRateBpm?.takeIf { respS.usable && respS.nValid >= 5 }
                 ?.let { Baselines.deviation(it, respS).z }
             val zSkin = skinVal?.let { v ->
                 when {
-                    skinS.nValid >= 5 -> Baselines.deviation(v, skinS).z
+                    skinS.usable && skinS.nValid >= 5 -> Baselines.deviation(v, skinS).z
                     !isAbs -> v / 0.30
                     else -> null
                 }
@@ -87,7 +55,7 @@ internal object VitalDeviationTrajectory {
             )
             DailyDeviationPoint(
                 date = d,
-                dayLabel = d.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.US),
+                dayLabel = GooseFormatter.weekday(d),
                 distance = distResult.distance,
                 deviatingFeatures = distResult.deviatingFeatures,
                 fires = distResult.fires,

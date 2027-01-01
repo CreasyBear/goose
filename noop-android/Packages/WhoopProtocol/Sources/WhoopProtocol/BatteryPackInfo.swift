@@ -71,14 +71,18 @@ public enum BatteryPackInfo {
     /// Layout from `base`: +0 present, +1 BT address (6 B), +7 serial (16 B ASCII, NUL-terminated),
     /// +23 SoC (u16 little-endian, tenths of a percent). nil when the buffer is too short to hold it.
     public static func decodeRecord(_ bytes: [UInt8], base: Int) -> Info? {
-        guard base >= 0, bytes.count > base else { return nil }
+        decodeRecord(bytes, base: base, limit: bytes.count)
+    }
+
+    private static func decodeRecord(_ bytes: [UInt8], base: Int, limit: Int) -> Info? {
+        guard base >= 0, base < limit else { return nil }
         let present = bytes[base] == 1
         guard present else { return Info(present: false, socPct: nil, serial: nil, btAddr: nil) }
 
         let btStart = base + 1
         let serStart = base + 7
         let socStart = base + 23
-        guard bytes.count >= socStart + 2 else { return nil }
+        guard limit >= socStart + 2 else { return nil }
 
         let btAddr = bytes[btStart..<btStart + 6].map { String(format: "%02x", $0) }.joined()
         let serBytes = Array(bytes[serStart..<serStart + 16].prefix { $0 != 0 })
@@ -98,7 +102,7 @@ public enum BatteryPackInfo {
     /// starts. Callers must first check the event number is `packInfoEvent`; this does not re-check it,
     /// because the event byte lives in the frame header rather than the record.
     public static func decodeEventFrame(_ frame: [UInt8]) -> Info? {
-        decodeRecord(frame, base: whoop5EventPayloadStart + eventRecordBase)
+        decodeRecord(frame, base: whoop5EventPayloadStart + eventRecordBase, limit: frame.count - 4)
     }
 
     /// The response-command byte sits at `cmdOff` (10 on WHOOP 5/MG — the only family with a pack; a 4.0's
@@ -111,9 +115,10 @@ public enum BatteryPackInfo {
     public static func decode(frame: [UInt8], cmdOff: Int = 10) -> Info? {
         // Header, pinned to the captures: +0 resp-cmd (151), +2 result (1 = SUCCESS). The record then starts
         // at +4, which is what `decodeRecord` expects as its base.
-        guard cmdOff >= 0, frame.count > cmdOff + 4 else { return nil }
+        let limit = frame.count - 4
+        guard cmdOff >= 0, cmdOff < limit - 4 else { return nil }
         guard Int(frame[cmdOff]) == 151, Int(frame[cmdOff + 2]) == 1 else { return nil }
-        return decodeRecord(frame, base: cmdOff + 4)
+        return decodeRecord(frame, base: cmdOff + 4, limit: limit)
     }
 
     /// WHOOP 4.0 path. A 4.0 has no `GET_BATTERY_PACK_INFO` (151); its pack is read via

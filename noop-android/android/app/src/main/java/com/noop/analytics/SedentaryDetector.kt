@@ -120,6 +120,9 @@ data class SedentaryConfig(
 )
 
 object SedentaryDetector {
+    // A gap can preserve the bout for de-duplication without contributing seated minutes.
+    private const val OBSERVED_SAMPLE_GAP_CAP_S = 60L
+
 
     // ── Detector defaults (ActivityDetector parity) ──────────────────────────
     /** Smoothed wrist-motion above this (g) counts as "walking around", ending a sedentary bout. */
@@ -171,13 +174,15 @@ object SedentaryDetector {
 
         val out = ArrayList<InactivityPeriod>()
         var runStart = -1
+        var observedSeatedSec = 0L
         fun closeRun(endIdx: Int) {
             if (runStart in 0..endIdx) {
                 val s = ts[runStart]
                 val e = ts[endIdx]
-                if (e - s >= minS) out.add(InactivityPeriod(s, e, (e - s).toDouble()))
+                if (observedSeatedSec >= minS) out.add(InactivityPeriod(s, e, observedSeatedSec.toDouble()))
             }
             runStart = -1
+            observedSeatedSec = 0L
         }
         for (i in 0 until n) {
             if (i > 0 && ts[i] - ts[i - 1] > MAX_GAP_S) closeRun(i - 1) // data gap ends the run
@@ -185,6 +190,9 @@ object SedentaryDetector {
                 closeRun(i - 1) // walking-level motion ends the sedentary run
             } else if (runStart < 0) {
                 runStart = i
+            } else {
+                val interval = ts[i] - ts[i - 1]
+                if (interval in 1L..OBSERVED_SAMPLE_GAP_CAP_S) observedSeatedSec += interval
             }
         }
         closeRun(n - 1)

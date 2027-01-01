@@ -43,7 +43,7 @@ public struct BaselineExclusionSet: Sendable {
     }
 
     /// Overlapping windows report each reason once, in declaration order.
-    public func reasons(forDay day: String) -> [BaselineExclusionReason] {
+    package func reasons(forDay day: String) -> [BaselineExclusionReason] {
         if windows.isEmpty { return loggedFeverDays.contains(day) ? [.fever] : [] }
         guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return [] }
         var reasons = Set(windows.lazy.filter { $0.contains(day) }.map(\.reason))

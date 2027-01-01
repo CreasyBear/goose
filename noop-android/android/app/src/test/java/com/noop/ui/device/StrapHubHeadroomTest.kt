@@ -47,10 +47,13 @@ class StrapHubHeadroomTest {
     private fun link(at: Long, offsetMs: Long?, status: ClockOffsetReason? = null) =
         LinkLedgerRecord(linkId = "l$at", startedAtMs = at, redactedDeviceId = "d", clockOffsetMs = offsetMs, clockStatus = status)
 
-    @Test fun clockOffsetChangeUsesTheLastTwoValidConnects() {
+    @Test fun clockOffsetChangeComparesTheLastTwoConnects() {
         val h = 3_600_000L
-        val links = listOf(link(0, 1_000), link(10 * h, 2_200), link(14 * h, 99_000, ClockOffsetReason.EXCESSIVE_RTT), link(12 * h, null))
+        val links = listOf(link(0, 1_000), link(10 * h, 2_200))
         assertEquals("+1.2 s" to "over 10 h", strapClockOffsetChange(links))
+        // "Since the previous connect" is about the last two. A connect that read no clock leaves nothing to compare.
+        assertNull(strapClockOffsetChange(links + link(12 * h, null)))
+        assertNull(strapClockOffsetChange(links + link(14 * h, 99_000, ClockOffsetReason.EXCESSIVE_RTT)))
         assertNull(strapClockOffsetChange(listOf(link(0, 1_000))))
     }
 

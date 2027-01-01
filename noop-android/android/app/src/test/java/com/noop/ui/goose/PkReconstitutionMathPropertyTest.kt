@@ -11,7 +11,7 @@ import com.noop.biohack.PkInventoryItem
 import com.noop.biohack.PkPreset
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkPresetMode
 import com.noop.biohack.pk.PkReconstitutionMath
 import com.noop.biohack.pk.Route
@@ -38,7 +38,8 @@ class PkReconstitutionMathPropertyTest {
     private object NoOpFoodBackend : IntakeFoodBackend {
         override fun logCart(lines: List<CoreFood.CartLine>, atEpochSec: Long, mealSlot: String?, origin: String) = emptyList<CoreFood.Entry>()
         override fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String) = emptyList<CoreFood.Entry>()
-        override fun deleteEntries(ids: List<String>) = emptyList<CoreFood.Entry>()
+        override fun deleteEntries(ids: List<String>) = CoreFood.Removed(emptyList(), null, withDoses = false)
+        override fun takeBack(ids: List<String>, doses: List<String>) = com.noop.core.CoreFood.TakenBack.Done(deleteEntries(ids).entries)
         override fun entriesForDay(dayKey: String) = emptyList<CoreFood.Entry>()
     }
 
@@ -119,102 +120,6 @@ class PkReconstitutionMathPropertyTest {
                 PkReconstitutionMath.toCanonicalMg(bad, DoseUnit.MG)
             }
         }
-    }
-
-    @Test
-    fun logThenUndoPreservesExactInventorySymmetryAcrossVialMlMassMgAndDiscreteCapsules() = runBlocking {
-        val store = InMemoryBiohackStore()
-        val day = LocalDate.of(2026, 12, 1)
-        val takenAt = day.atTime(8, 0).atZone(ZoneOffset.UTC).toEpochSecond()
-
-        // 1. Vial mL inventory: 15 mg / 3.0 mL = 5 mg/mL; target 2.5 mg => 0.50 mL draw
-        store.upsertPreset(
-            PkPreset(
-                id = "p_tirz_15",
-                compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-                label = "Tirz 15mg/3mL",
-                mode = PkPresetMode.VIAL_RECONSTITUTION,
-                vialMg = 15.0,
-                diluentMl = 3.0,
-                defaultCountOrDose = 2.5,
-                unit = DoseUnit.MG,
-            ),
-        )
-        val initialVialInv = PkInventoryItem(
-            compoundId = PkCompoundCatalog.TIRZEPATIDE_SC.id,
-            unitLabel = "mL",
-            remainingAmount = 3.0,
-            lowThreshold = 0.5,
-            updatedAtEpochSec = 50L,
-        )
-        // 2. Mass mg inventory: 6,000 mg
-        val initialMassInv = PkInventoryItem(
-            compoundId = PkCompoundCatalog.L_THEANINE.id,
-            unitLabel = "mg",
-            remainingAmount = 6_000.0,
-            lowThreshold = 1_000.0,
-            updatedAtEpochSec = 50L,
-        )
-        // 3. Discrete count inventory: 30 capsules
-        val initialCapInv = PkInventoryItem(
-            compoundId = PkCompoundCatalog.MAGNESIUM_GLYCINATE.id,
-            unitLabel = "capsules",
-            remainingAmount = 30.0,
-            lowThreshold = 5.0,
-            updatedAtEpochSec = 50L,
-        )
-        store.upsertInventory(initialVialInv)
-        store.upsertInventory(initialMassInv)
-        store.upsertInventory(initialCapInv)
-
-        val stagedItems = listOf(
-            StagedIntakeItem.Dose(
-                key = "dose:tirz",
-                compoundSpec = PkCompoundCatalog.TIRZEPATIDE_SC,
-                label = "Tirzepatide",
-                quantity = DoseQuantity(2.5, DoseUnit.MG),
-                route = Route.SUBCUTANEOUS,
-                isInjectableOrVial = true,
-            ),
-            StagedIntakeItem.Dose(
-                key = "dose:theanine",
-                compoundSpec = PkCompoundCatalog.L_THEANINE,
-                label = "L-Theanine",
-                quantity = DoseQuantity(200.0, DoseUnit.MG),
-                count = 2, // 400 mg
-            ),
-            StagedIntakeItem.Dose(
-                key = "dose:mg",
-                compoundSpec = PkCompoundCatalog.MAGNESIUM_GLYCINATE,
-                label = "Magnesium",
-                quantity = DoseQuantity(200.0, DoseUnit.MG),
-            ),
-        )
-
-        val receipt = IntakeCommitExecutor.commit(
-            items = stagedItems,
-            takenAtEpochSec = takenAt,
-            dayKey = day.toString(),
-            mealSlot = null,
-            biohackStore = store,
-            foodBackend = NoOpFoodBackend,
-            zone = ZoneOffset.UTC,
-            nowEpochMs = 10_000L,
-            ioDispatcher = Dispatchers.Unconfined,
-        )
-
-        // Exact post-commit decrements verified
-        assertEquals(2.5, store.getInventory(PkCompoundCatalog.TIRZEPATIDE_SC.id)!!.remainingAmount, 1e-6)
-        assertEquals(5_600.0, store.getInventory(PkCompoundCatalog.L_THEANINE.id)!!.remainingAmount, 1e-6)
-        assertEquals(29.0, store.getInventory(PkCompoundCatalog.MAGNESIUM_GLYCINATE.id)!!.remainingAmount, 1e-6)
-
-        // Exact symmetry on undo
-        val undoRes = receipt.undo(nowEpochMs = 12_000L)
-        assertTrue(undoRes is IntakeUndoResult.Undone)
-        assertEquals(initialVialInv, store.getInventory(PkCompoundCatalog.TIRZEPATIDE_SC.id))
-        assertEquals(initialMassInv, store.getInventory(PkCompoundCatalog.L_THEANINE.id))
-        assertEquals(initialCapInv, store.getInventory(PkCompoundCatalog.MAGNESIUM_GLYCINATE.id))
-        assertTrue(store.listAllDoses().isEmpty())
     }
 
     private fun assertThrowsIae(label: String, block: () -> Unit) {

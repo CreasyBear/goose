@@ -42,6 +42,13 @@ public struct RestTraitLookup: Equatable, Sendable {
         inputs(forDay: day).needHours * 60.0
     }
 
+    /// The finite positive need (minutes) stored for `day` itself — nil when `day` only has a carried earlier
+    /// night's need (`PICK-1`/`OLD-1`) or the cold-start population fallback.
+    public func directNeedMin(forDay day: String) -> Double? {
+        guard let need = needMinByDay[day], need.isFinite, need > 0 else { return nil }
+        return need
+    }
+
     /// The need tonight is measured against: the newest of `days`' (the debt ledger, the Sleep tab's
     /// headline, the coach's ledger). The cold-start population need when `days` is empty.
     public func currentNeedMin(days: [String]) -> Double {
@@ -49,24 +56,58 @@ public struct RestTraitLookup: Equatable, Sendable {
         return needMin(forDay: newest)
     }
 
-    /// The traits stored under `deviceIds` (computed ids, first wins a day) over `[from, to]`, reaching
-    /// `carryLookbackDays` earlier so the first nights of the range can carry.
-    public static func read(store: WhoopStore, deviceIds: [String], from: String, to: String) async -> RestTraitLookup {
+    /// The traits stored under `deviceIds` (first finite positive value wins a day) over `[from, to]`, reaching
+    /// `carryLookbackDays` earlier so the first nights of the range can carry. When `consistencyDeviceIds` is
+    /// supplied, regularity reads strictly from that list so computed consistency precedence is unchanged.
+    public static func read(store: WhoopStore, deviceIds: [String],
+                            consistencyDeviceIds: [String]? = nil,
+                            from: String, to: String) async -> RestTraitLookup {
+        (try? await readChecked(store: store, deviceIds: deviceIds,
+                                consistencyDeviceIds: consistencyDeviceIds,
+                                from: from, to: to)) ?? .empty
+    }
+
+    /// `read`, throwing when the traits could not be read, so that a failed read is not the cold start.
+    public static func readChecked(store: WhoopStore, deviceIds: [String],
+                                   consistencyDeviceIds: [String]? = nil,
+                                   from: String, to: String) async throws -> RestTraitLookup {
         let start = HealthspanWindow.dayKey(from, plus: -carryLookbackDays)
         var need: [String: Double] = [:], consistency: [String: Double] = [:]
-        for id in deviceIds {
-            for p in (try? await store.metricSeries(deviceId: id, key: needKey, from: start, to: to)) ?? []
-            where need[p.day] == nil { need[p.day] = p.value }
-            for p in (try? await store.metricSeries(deviceId: id, key: consistencyKey, from: start, to: to)) ?? []
-            where consistency[p.day] == nil { consistency[p.day] = p.value }
+        var seenNeed = Set<String>()
+        for id in deviceIds where seenNeed.insert(id).inserted {
+            for p in try await store.metricSeries(deviceId: id, key: needKey, from: start, to: to)
+            where need[p.day] == nil && p.value.isFinite && p.value > 0 { need[p.day] = p.value }
+        }
+        var seenConsistency = Set<String>()
+        for id in (consistencyDeviceIds ?? deviceIds) where seenConsistency.insert(id).inserted {
+            for p in try await store.metricSeries(deviceId: id, key: consistencyKey, from: start, to: to)
+            where consistency[p.day] == nil && p.value.isFinite { consistency[p.day] = p.value }
         }
         return RestTraitLookup(needMinByDay: need, consistencyPctByDay: consistency)
     }
 }
 
 extension StoreReader {
-    /// The Rest traits of the wearer's own nights (the computed ids, active strap first).
+    /// Stored sleep-need source precedence: active computed source first, then other computed sources, then eligible imports.
+    public var sleepNeedReadIds: [String] {
+        var seen = Set<SourceID>()
+        return (sourceIDs(for: .computed) + sourceIDs(for: .imported))
+            .filter { seen.insert($0).inserted }
+            .map(\.value)
+    }
+
+    /// The Rest traits of the wearer's nights: sleep need prefers active computed, then other computed, then eligible
+    /// imports; consistency keeps computed-only precedence unchanged.
     public func restTraits(from: String, to: String) async -> RestTraitLookup {
-        await RestTraitLookup.read(store: store, deviceIds: computedReadIds, from: from, to: to)
+        let computed = sourceIDs(for: .computed).map(\.value)
+        return await RestTraitLookup.read(store: store, deviceIds: sleepNeedReadIds,
+                                          consistencyDeviceIds: computed, from: from, to: to)
+    }
+
+    /// `restTraits`, throwing when they could not be read.
+    public func restTraitsChecked(from: String, to: String) async throws -> RestTraitLookup {
+        let computed = sourceIDs(for: .computed).map(\.value)
+        return try await RestTraitLookup.readChecked(store: store, deviceIds: sleepNeedReadIds,
+                                                     consistencyDeviceIds: computed, from: from, to: to)
     }
 }

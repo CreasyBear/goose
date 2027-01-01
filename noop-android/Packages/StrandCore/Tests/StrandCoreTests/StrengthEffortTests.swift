@@ -55,6 +55,17 @@ final class StrengthEffortTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(sessions.first).rpe, 8)
     }
 
+    /// An older build named a session that is gone, and the sport from before an edit. The rating is still the wearer's own, of the
+    /// only workout that starts then, here as in the editor (`TrainingSessionRating.ofWorkout`).
+    func testAnOldRatingOfTheOnlyWorkoutCounts() {
+        let old = TrainingSessionRating(id: "session-rpe-10000", sessionId: "session|legacy", workoutStartTs: 10_000, ratedAtTs: nil,
+                                        rpe: 6, sport: "Run", source: TrainingSessionRating.manualSource)
+        let alone = row(10_000, minutes: 60, sport: "Strength Training", source: "manual")
+        XCTAssertEqual(StrengthEffort.sessions(fused: fused([alone]), ratings: [old]).map(\.rpe), [6])
+        let beside = row(10_000, minutes: 60, sport: "Yoga", source: "manual")
+        XCTAssertEqual(StrengthEffort.sessions(fused: fused([alone, beside]), ratings: [old]), [], "of two, nobody can tell which")
+    }
+
     func testRatingsOutsideOneToTenAreIgnored() {
         let sessions = StrengthEffort.sessions(
             fused: fused([row(10_000, minutes: 60, sport: "Strength Training", source: "hevy")]),
@@ -64,13 +75,15 @@ final class StrengthEffortTests: XCTestCase {
 
     /// A day carries the sessions that start on it; a day without any is left out, so its signature stays.
     func testLoadGoesToTheDayTheSessionStartsOn() {
-        let day = 86_400 * 20_000
-        let sessions = [StrengthEffort.Session(sessionId: "a", startTs: day + 3_600, rpe: 7, minutes: 60),
-                        StrengthEffort.Session(sessionId: "b", startTs: day + 86_400 - 60, rpe: 5, minutes: 30)]
-        let byDay = DailyAnalysis.strengthLoadByDay(sessions, tzOffset: 0)
+        HostTimeZone.configure(tzId: "UTC")
+        defer { HostTimeZone.reset() }
+        let day = 86_400 * 20_000, four = day + 4 * 3_600
+        let sessions = [StrengthEffort.Session(sessionId: "a", startTs: four + 3_600, rpe: 7, minutes: 60),
+                        StrengthEffort.Session(sessionId: "b", startTs: four + 86_400 - 60, rpe: 5, minutes: 30)]
+        let byDay = DailyAnalysis.strengthLoadByDay(sessions)
         XCTAssertEqual(byDay.count, 1)
         XCTAssertEqual(byDay[AnalyticsEngine.dayString(day, offsetSec: 0)] ?? 0, 0.11 * (7 * 60 + 5 * 30), accuracy: 1e-9)
-        XCTAssertEqual(StrengthEffort.load(sessions, startingIn: day ..< day + 3_600), 0)
-        XCTAssertEqual(StrengthEffort.load(sessions, startingIn: day ..< day + 7_200), 0.11 * 7 * 60, accuracy: 1e-9)
+        XCTAssertEqual(StrengthEffort.load(sessions, startingIn: [four ..< four + 3_600]), 0)
+        XCTAssertEqual(StrengthEffort.load(sessions, startingIn: [four ..< four + 7_200]), 0.11 * 7 * 60, accuracy: 1e-9)
     }
 }

@@ -2,10 +2,9 @@ package com.noop.widget
 
 import android.content.Context
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetReceiver
 
 /** Manifest entry point for the doses widget — all rendering lives in [DosesGlanceWidget]. */
-class DosesWidgetReceiver : GlanceAppWidgetReceiver() {
+class DosesWidgetReceiver : GooseWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = DosesGlanceWidget()
 
     /** First widget placed: one reconcile, which arms a wake only if a dose will come due. */

@@ -29,7 +29,7 @@ import WhoopStore
 /// What a lane's recent training is doing, in the vocabulary load monitoring has made familiar. Only
 /// ever the judgement of `LaneEngine.verdict`, which needs performance evidence for anything but the
 /// decline cases.
-public enum TrainingStatus: String, Sendable, CaseIterable, Codable {
+enum TrainingStatus: String, Sendable, CaseIterable, Codable {
     /// Below usual for longer than the lane's detraining wait, or with performance falling.
     case detraining
     /// Below usual straight after a high phase — a deload, not a decline.
@@ -45,7 +45,7 @@ public enum TrainingStatus: String, Sendable, CaseIterable, Codable {
 }
 
 /// How the body has been coping over the last few nights, from `ReadinessEngine`'s recovery signals.
-public enum RecoveryState: String, Sendable {
+enum RecoveryState: String, Sendable {
     /// Signals within the wearer's normal range on most recent nights.
     case holding
     /// At least two of the recent nights flagged a recovery signal.
@@ -55,7 +55,7 @@ public enum RecoveryState: String, Sendable {
 }
 
 /// Which way the trained lifts are moving, judged from their own e1RM lines.
-public enum StrengthResponse: String, Sendable {
+enum StrengthResponse: String, Sendable {
     case rising
     /// Lifts were evaluated but do not agree on a direction. A statement about the evidence, not a
     /// plateau verdict — the same restraint `StrengthTrendLine.directionIsUnclear` documents.
@@ -66,16 +66,16 @@ public enum StrengthResponse: String, Sendable {
 }
 
 /// One lift's six-week e1RM line, as the strength response read it.
-public struct LiftTrend: Equatable, Sendable {
-    public let templateId: String
+struct LiftTrend: Equatable, Sendable {
+    let templateId: String
     /// `.rising`, `.falling` or `.unclear` — never `.unknown`; lifts that cannot be judged are omitted.
-    public let direction: StrengthResponse
+    let direction: StrengthResponse
     /// Theil–Sen slope of the session-best e1RM, kg per week.
-    public let slopePerWeekKg: Double
+    let slopePerWeekKg: Double
     /// Estimable sessions inside the window.
-    public let sessions: Int
+    let sessions: Int
 
-    public init(templateId: String, direction: StrengthResponse, slopePerWeekKg: Double, sessions: Int) {
+    init(templateId: String, direction: StrengthResponse, slopePerWeekKg: Double, sessions: Int) {
         self.templateId = templateId
         self.direction = direction
         self.slopePerWeekKg = slopePerWeekKg
@@ -84,15 +84,15 @@ public struct LiftTrend: Equatable, Sendable {
 }
 
 /// The lift-by-lift evidence behind a `StrengthResponse`, so the screen can show its working.
-public struct StrengthResponseReading: Equatable, Sendable {
-    public let direction: StrengthResponse
-    public let rising: Int
-    public let falling: Int
-    public let unclear: Int
+struct StrengthResponseReading: Equatable, Sendable {
+    let direction: StrengthResponse
+    let rising: Int
+    let falling: Int
+    let unclear: Int
     /// Every evaluated lift, the most sessions first — what the screen lists under "strength development".
-    public let lifts: [LiftTrend]
+    let lifts: [LiftTrend]
 
-    public init(direction: StrengthResponse, rising: Int, falling: Int, unclear: Int,
+    init(direction: StrengthResponse, rising: Int, falling: Int, unclear: Int,
                 lifts: [LiftTrend] = []) {
         self.direction = direction
         self.rising = rising
@@ -102,22 +102,22 @@ public struct StrengthResponseReading: Equatable, Sendable {
     }
 
     /// Lifts that had enough sessions in the window to draw a line through.
-    public var evaluated: Int { rising + falling + unclear }
+    var evaluated: Int { rising + falling + unclear }
 }
 
 /// The recovery evidence behind a `RecoveryState`.
-public struct RecoveryReading: Equatable, Sendable {
-    public let state: RecoveryState
+struct RecoveryReading: Equatable, Sendable {
+    let state: RecoveryState
     /// Nights, of those read, on which a recovery signal flagged.
-    public let strainedNights: Int
+    let strainedNights: Int
     /// Nights in the window that carried any recovery signal at all.
-    public let nightsRead: Int
+    let nightsRead: Int
     /// Signal keys ("hrv", "rhr", "respRate") flagging on the most recent night read.
-    public let flaggingOnLatestNight: [String]
+    let flaggingOnLatestNight: [String]
     /// Signal keys present at all on that night — so a missing reading shows as missing, not as normal.
-    public let readOnLatestNight: [String]
+    let readOnLatestNight: [String]
 
-    public init(state: RecoveryState, strainedNights: Int, nightsRead: Int, flaggingOnLatestNight: [String],
+    init(state: RecoveryState, strainedNights: Int, nightsRead: Int, flaggingOnLatestNight: [String],
                 readOnLatestNight: [String] = []) {
         self.state = state
         self.strainedNights = strainedNights
@@ -128,7 +128,7 @@ public struct RecoveryReading: Equatable, Sendable {
 }
 
 /// Which way cardiorespiratory fitness is moving — VO₂max up is `improving`.
-public enum FitnessDirection: String, Sendable {
+enum FitnessDirection: String, Sendable {
     case improving
     /// Evaluated, but the readings do not agree on a direction.
     case unclear
@@ -138,15 +138,15 @@ public enum FitnessDirection: String, Sendable {
 }
 
 /// One VO₂max reading and where it came from.
-public struct VO2maxReading: Equatable, Sendable {
-    public let day: String
-    public let value: Double
+package struct VO2maxReading: Equatable, Sendable {
+    package let day: String
+    package let value: Double
     /// The source or estimator behind the value ("apple-health", or the NOOP estimator id). A line is
     /// only ever drawn within one segment: switching estimator moves the number without any change in
     /// the person, and a trend across the switch would report the method change as fitness.
-    public let segment: String
+    package let segment: String
 
-    public init(day: String, value: Double, segment: String) {
+    package init(day: String, value: Double, segment: String) {
         self.day = day
         self.value = value
         self.segment = segment
@@ -154,19 +154,19 @@ public struct VO2maxReading: Equatable, Sendable {
 }
 
 /// Which way VO₂max has moved over the window, and the readings behind it.
-public struct VO2maxResponse: Equatable, Sendable {
-    public let direction: FitnessDirection
+struct VO2maxResponse: Equatable, Sendable {
+    let direction: FitnessDirection
     /// The readings the line was drawn through, oldest first — all from one segment.
-    public let readings: [VO2maxReading]
+    let readings: [VO2maxReading]
     /// Theil–Sen slope, ml/kg/min per week; nil below four readings.
-    public let slopePerWeek: Double?
+    let slopePerWeek: Double?
     /// The change the line implies across its own span, ml/kg/min.
-    public let changeOverSpan: Double?
-    public let spanDays: Int
+    let changeOverSpan: Double?
+    let spanDays: Int
     /// True when older in-window readings came from another source or estimator and were left out.
-    public let segmentBreak: Bool
+    let segmentBreak: Bool
 
-    public init(direction: FitnessDirection, readings: [VO2maxReading], slopePerWeek: Double?,
+    init(direction: FitnessDirection, readings: [VO2maxReading], slopePerWeek: Double?,
                 changeOverSpan: Double?, spanDays: Int, segmentBreak: Bool) {
         self.direction = direction
         self.readings = readings
@@ -176,11 +176,11 @@ public struct VO2maxResponse: Equatable, Sendable {
         self.segmentBreak = segmentBreak
     }
 
-    public var latest: VO2maxReading? { readings.last }
+    var latest: VO2maxReading? { readings.last }
 }
 
 /// Adaptation is reported separately from load: it requires a measured performance response.
-public enum TrainingAdaptationState: String, Equatable, Sendable, Codable {
+enum TrainingAdaptationState: String, Equatable, Sendable, Codable {
     case improving
     case stable
     case declining
@@ -188,7 +188,7 @@ public enum TrainingAdaptationState: String, Equatable, Sendable, Codable {
     case notEnoughData
 }
 
-public enum TrainingAdaptationEvidence: String, Equatable, Sendable, Codable {
+enum TrainingAdaptationEvidence: String, Equatable, Sendable, Codable {
     case estimatedOneRepMax
     /// Apple Watch's measured VO₂max, while fresh (`CardioEvidence.appleIsFresh`).
     case vo2max
@@ -196,12 +196,12 @@ public enum TrainingAdaptationEvidence: String, Equatable, Sendable, Codable {
     case heartRateEfficiency
 }
 
-public struct TrainingAdaptationReading: Equatable, Sendable {
-    public let state: TrainingAdaptationState
-    public let evidence: TrainingAdaptationEvidence
-    public let observations: Int
+struct TrainingAdaptationReading: Equatable, Sendable {
+    let state: TrainingAdaptationState
+    let evidence: TrainingAdaptationEvidence
+    let observations: Int
 
-    public init(state: TrainingAdaptationState, evidence: TrainingAdaptationEvidence,
+    init(state: TrainingAdaptationState, evidence: TrainingAdaptationEvidence,
                 observations: Int) {
         self.state = state
         self.evidence = evidence
@@ -211,42 +211,42 @@ public struct TrainingAdaptationReading: Equatable, Sendable {
 
 /// The warning above the verdicts: well-above-usual load that has lasted, with the lane's performance
 /// falling and recovery strained. Not a diagnosis — see `TrainingStatusModel.sustainedOverreaching`.
-public struct SustainedOverreaching: Equatable, Sendable {
-    public enum Lane: String, Sendable { case strength, cardio }
-    public let lanes: [Lane]
+struct SustainedOverreaching: Equatable, Sendable {
+    enum Lane: String, Sendable { case strength, cardio }
+    let lanes: [Lane]
     /// Consecutive week-ends the longest-running flagged lane has been well above usual.
-    public let weeks: Int
+    let weeks: Int
 
-    public init(lanes: [Lane], weeks: Int) {
+    init(lanes: [Lane], weeks: Int) {
         self.lanes = lanes
         self.weeks = weeks
     }
 }
 
-public enum TrainingStatusModel {
+enum TrainingStatusModel {
 
     // MARK: NOOP's own choices, each named where it is shown
 
     /// The window the lifts' e1RM lines are drawn over. Six weeks is a typical training block: long
     /// enough for a strength change to exceed session-to-session scatter, short enough to describe the
     /// current block rather than last season.
-    public static let responseWindowDays = 42
+    static let responseWindowDays = 42
     /// Fewer evaluable lifts than this and the strength lane has no evidence: its verdict only describes
     /// the load.
-    public static let minimumLiftsForResponse = 2
+    static let minimumLiftsForResponse = 2
     /// Recovery context needs most of a week, not one or two noisy nights.
-    public static let minimumRecoveryNights = 4
+    static let minimumRecoveryNights = 4
     /// Recent nights read for the recovery state.
     ///
     /// A WEEK, so the reading describes a period rather than a weekend. Over three nights one poor night
     /// beside one mediocre one was already "your recovery is strained" — and this state is not decorative:
     /// it gates the well-above band, where it decides between `productive` and `overreaching`.
     /// Seven nights is also the window every other acute figure on the screen uses.
-    public static let recoveryNights = 7
+    static let recoveryNights = 7
     /// Share of the nights ACTUALLY READ that must flag before recovery counts as strained.
-    public static let strainedNightShare = 0.5
+    static let strainedNightShare = 0.5
     /// Nights that must flag however the share works out. One night is noise.
-    public static let strainedNightsFloor = 2
+    static let strainedNightsFloor = 2
     /// Days below usual before a CARDIO lane is called detraining rather than simply quiet.
     ///
     /// Short-term detraining research (Mujika & Padilla 2000) finds aerobic capacity largely held through
@@ -254,23 +254,23 @@ public enum TrainingStatusModel {
     /// that, a quiet week is a quiet week, and "detraining" would name a loss the athlete has not had.
     /// The strength lane waits longer (`strengthDetrainingAfterDays`): maximal force decays more slowly
     /// than aerobic capacity, and the two lanes should not borrow each other's timing.
-    public static let cardioDetrainingAfterDays = 14
+    static let cardioDetrainingAfterDays = 14
     /// Days below usual before a strength lane whose lifts are not visibly falling is called detraining.
     /// From Bosquet et al. 2013 (meta-analysis of training cessation): the loss of maximal force becomes
     /// significant from the THIRD week of inactivity. Before that, strength is still being held, and
     /// "detraining" would describe a change the lifter's strength has not yet made.
-    public static let strengthDetrainingAfterDays = 21
+    static let strengthDetrainingAfterDays = 21
 
     // MARK: - One statement for both lanes
 
-    public enum TrainingStatementLane: String, Sendable, CaseIterable { case strength, cardio }
-    public enum TrainingStatementSeverity: String, Sendable { case mild, sharp }
+    enum TrainingStatementLane: String, Sendable, CaseIterable { case strength, cardio }
+    enum TrainingStatementSeverity: String, Sendable { case mild, sharp }
 
     /// What the two lanes say TOGETHER — the page's single statement.
     ///
     /// It is a mapping, not a fourth score: every case names the lanes it speaks for, and no case
     /// merges the two verdicts into a third one.
-    public enum TrainingStatement: Equatable, Sendable {
+    enum TrainingStatement: Equatable, Sendable {
         case noHistory
         /// Only one lane has a band yet; the other is not yet measurable.
         case laneOnly(TrainingStatementLane, LaneVerdict)
@@ -311,7 +311,7 @@ public enum TrainingStatusModel {
     /// Strained recovery is applied AFTER the pair is resolved, and only where it changes the advice:
     /// it sharpens an overreaching statement and displaces a quiet one, but it never overrides a split
     /// or a lane that is falling behind — the recovery card sits directly beneath either way.
-    public static func statement(strength: LaneVerdict?, cardio: LaneVerdict?,
+    static func statement(strength: LaneVerdict?, cardio: LaneVerdict?,
                                  recovery: RecoveryState) -> TrainingStatement {
         let strained = recovery == .strained
         switch (strength, cardio) {
@@ -357,12 +357,12 @@ public enum TrainingStatusModel {
     // MARK: - History
 
     /// One week-end's band per lane, for the history strip.
-    public struct WeeklyLoadBands: Equatable, Sendable {
-        public let day: String
-        public let strength: RelativeLoadBand?
-        public let cardio: RelativeLoadBand?
+    struct WeeklyLoadBands: Equatable, Sendable {
+        let day: String
+        let strength: RelativeLoadBand?
+        let cardio: RelativeLoadBand?
 
-        public init(day: String, strength: RelativeLoadBand?, cardio: RelativeLoadBand?) {
+        init(day: String, strength: RelativeLoadBand?, cardio: RelativeLoadBand?) {
             self.day = day
             self.strength = strength
             self.cardio = cardio
@@ -370,14 +370,14 @@ public enum TrainingStatusModel {
     }
 
     /// The week-ends of the last `weeks` weeks, oldest first, the last entry being `day` itself.
-    public static func weekEnds(weeks: Int, through day: String) -> [String] {
+    static func weekEnds(weeks: Int, through day: String) -> [String] {
         guard weeks > 0 else { return [] }
         return (0..<weeks).reversed().map { WeeklyDigestEngine.addDays(day, -7 * $0) }
     }
 
     /// The band each lane showed at each week-end, from readings taken AS OF that day — the strip shows
     /// what the screen said then, not today's inputs painted backwards over old weeks.
-    public static func weeklyBands(strength: [LaneReading], cardio: [LaneReading]) -> [WeeklyLoadBands] {
+    static func weeklyBands(strength: [LaneReading], cardio: [LaneReading]) -> [WeeklyLoadBands] {
         let days = strength.isEmpty ? cardio.map(\.day) : strength.map(\.day)
         return days.enumerated().map { index, day in
             WeeklyLoadBands(day: day,
@@ -398,7 +398,7 @@ public enum TrainingStatusModel {
     ///
     /// The lifts are then read together: the block is rising when at least a third of the evaluated
     /// lifts rise and more rise than fall; falling by the same rule reversed; unclear otherwise.
-    public static func strengthResponse(workouts: [HevyWorkout],
+    static func strengthResponse(workouts: [HevyWorkout],
                                         templates: [String: HevyExerciseTemplate],
                                         through day: String,
                                         tzOffsetSeconds: Int = 0) -> StrengthResponseReading {
@@ -444,7 +444,7 @@ public enum TrainingStatusModel {
 
     /// The window VO₂max is read over. Estimates arrive weekly, so eight weeks gives the line eight points
     /// — twice the minimum a direction may be claimed from.
-    public static let vo2maxWindowDays = 56
+    static let vo2maxWindowDays = 56
 
     /// How much VO₂max must have moved across the window before a direction is claimed, in ml/kg/min.
     ///
@@ -454,9 +454,9 @@ public enum TrainingStatusModel {
     /// read as "your fitness is improving", which is a claim about the estimator rather than the
     /// athlete. Below this the direction is `unclear`: the line agreed, the change was too small to mean
     /// anything.
-    public static let vo2maxMinimumChange = 1.5
+    static let vo2maxMinimumChange = 1.5
 
-    public static func strengthAdaptation(_ response: StrengthResponseReading) -> TrainingAdaptationReading {
+    static func strengthAdaptation(_ response: StrengthResponseReading) -> TrainingAdaptationReading {
         let state: TrainingAdaptationState
         switch response.direction {
         case .rising: state = .improving
@@ -470,7 +470,7 @@ public enum TrainingStatusModel {
 
     /// Cardio adaptation from the lane's performance evidence (`CardioEvidence.reading`) — never from
     /// NOOP's VO₂max estimate, which is partly built from the load it would be judging.
-    public static func cardiovascularAdaptation(_ reading: CardioEvidenceReading) -> TrainingAdaptationReading {
+    static func cardiovascularAdaptation(_ reading: CardioEvidenceReading) -> TrainingAdaptationReading {
         let state: TrainingAdaptationState
         switch reading.evidence {
         case .rising: state = .improving
@@ -492,7 +492,7 @@ public enum TrainingStatusModel {
     /// zero; at least `StrengthProgress.minimumTrendPoints` readings), drawn through the most recent
     /// SEGMENT only: readings from another source or estimator earlier in the window are left out and
     /// `segmentBreak` says so, because a method switch moves the number without any change in fitness.
-    public static func vo2maxResponse(readings: [VO2maxReading], through day: String) -> VO2maxResponse {
+    static func vo2maxResponse(readings: [VO2maxReading], through day: String) -> VO2maxResponse {
         let first = WeeklyDigestEngine.addDays(day, -(vo2maxWindowDays - 1))
         let inWindow = readings
             .filter { $0.day >= first && $0.day <= day && $0.value > 0 }
@@ -531,7 +531,7 @@ public enum TrainingStatusModel {
     // MARK: - Sustained overreaching
 
     /// Consecutive week-ends a lane must have been well above usual before the warning can show.
-    public static let sustainedOverreachingWeeks = 3
+    static let sustainedOverreachingWeeks = 3
 
     /// Overload that has lasted, with that lane's performance falling and recovery strained.
     ///
@@ -546,7 +546,7 @@ public enum TrainingStatusModel {
     /// made clinically — over months, by excluding infection, energy deficit, iron deficiency and the
     /// like — and that no single marker qualifies. The screen says exactly that and points to rest and,
     /// if it persists, to a doctor.
-    public static func sustainedOverreaching(history: [WeeklyLoadBands],
+    static func sustainedOverreaching(history: [WeeklyLoadBands],
                                              strengthEvidence: LaneEvidence,
                                              cardioEvidence: LaneEvidence,
                                              recovery: RecoveryReading) -> SustainedOverreaching? {
@@ -584,7 +584,7 @@ public enum TrainingStatusModel {
     /// Proportional rather than fixed, because the window is a week: two flagged nights out of seven is
     /// an ordinary week with a bad Tuesday, while two out of three was most of what was read. The floor
     /// keeps a single night from ever deciding it, however few nights carried a signal.
-    public static func strainedNightsNeeded(ofNightsRead nightsRead: Int) -> Int {
+    static func strainedNightsNeeded(ofNightsRead nightsRead: Int) -> Int {
         max(strainedNightsFloor, Int((Double(nightsRead) * strainedNightShare).rounded(.up)))
     }
 
@@ -596,7 +596,7 @@ public enum TrainingStatusModel {
     /// strained when a recovery signal is `.bad` or two are `.watch`; recovery is strained when
     /// `strainedNightsNeeded(ofNightsRead:)` of the nights read are. Fewer than four nights with any
     /// recovery signal is `unknown`, because a few noisy nights cannot establish a week-level pattern.
-    public static func recovery(days: [DailyMetric], through day: String) -> RecoveryReading {
+    static func recovery(days: [DailyMetric], through day: String) -> RecoveryReading {
         let recoveryKeys: Set<String> = ["hrv", "rhr", "respRate"]
         var strainedNights = 0
         var nightsRead = 0

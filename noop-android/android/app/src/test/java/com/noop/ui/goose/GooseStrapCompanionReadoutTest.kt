@@ -1,9 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.domain.CompanionTone
+import com.noop.domain.GooseLogic
+import com.noop.domain.StrapCompanionReadout
 
-import com.noop.ui.CompanionTone
-import com.noop.ui.GooseLogic
-import com.noop.ui.StrapCompanionReadout
+
 import com.noop.ble.companion.CompanionStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,8 +23,8 @@ class GooseStrapCompanionReadoutTest {
             Triple(CompanionStatus.UNSUPPORTED, false, StrapCompanionReadout("Not supported on this phone", CompanionTone.DIM, false, false)),
             Triple(CompanionStatus.PENDING, true, StrapCompanionReadout("Waiting for system confirmation", CompanionTone.PENDING, false, false)),
             Triple(CompanionStatus.PENDING, false, StrapCompanionReadout("Waiting for system confirmation", CompanionTone.PENDING, false, false)),
-            Triple(CompanionStatus.ASSOCIATED, true, StrapCompanionReadout("Linked · wakes app when nearby", CompanionTone.HELD, true, true)),
-            Triple(CompanionStatus.ASSOCIATED, false, StrapCompanionReadout("Linked · wakes app when nearby", CompanionTone.HELD, true, true)),
+            Triple(CompanionStatus.ASSOCIATED, true, StrapCompanionReadout("On, but the phone does not watch for this strap. Tap to try again.", CompanionTone.WARN, false, true)),
+            Triple(CompanionStatus.ASSOCIATED, false, StrapCompanionReadout("On, but the phone does not watch for this strap. Tap to try again.", CompanionTone.WARN, false, true)),
             Triple(CompanionStatus.OBSERVING, true, StrapCompanionReadout("Active · watching for strap in range", CompanionTone.LIVE, true, true)),
             Triple(CompanionStatus.OBSERVING, false, StrapCompanionReadout("Active · watching for strap in range", CompanionTone.LIVE, true, true)),
             Triple(CompanionStatus.REFUSED, true, StrapCompanionReadout("Permission declined", CompanionTone.WARN, false, true)),

@@ -1,23 +1,22 @@
 package com.noop.ui.goose
 
+import com.noop.ui.designsystem.GooseDateFormats
 
-import com.noop.ui.GooseRoute
-import com.noop.ui.decodeRoute
-import com.noop.ui.encodeRoute
+
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.presenter.decodeRoute
+import com.noop.ui.presenter.encodeRoute
 import com.noop.ui.sleep.GooseSleepPlannerLogic
-import com.noop.ui.sleep.sleepNeedMinutes
 import android.content.Context
 import android.net.Uri
 import com.noop.alarm.SmartAlarmScheduler
 import com.noop.alarm.SmartAlarmStore
 import com.noop.alarm.WindDownStore
 import com.noop.analytics.Baselines
-import com.noop.analytics.ClockFormatPreference
 import com.noop.analytics.DayCycleMode
 import com.noop.analytics.SkinTempDisplay
-import com.noop.ui.BackupSync
-import com.noop.ui.BackupSyncPrefs
-import com.noop.ui.ClockPrefs
+import com.noop.data.BackupSync
+import com.noop.data.BackupSyncPrefs
 import com.noop.ui.device.gooseFolderLabel
 import com.noop.prefs.EffortScale
 import com.noop.prefs.HrvWindow
@@ -42,7 +41,7 @@ import java.util.Locale
  * Unit tests for Phase 2 Wave P2-B native Goose absorptions:
  * - [GooseSleepPlannerLogic], [SmartAlarmStore], [SmartAlarmScheduler], [WindDownStore]
  * - Native Scheduled Folder Backup prefs ([BackupSyncPrefs], [BackupSync], [gooseFolderLabel])
- * - Native Settings preferences ([ProfileStore], [UnitPrefs], [ClockPrefs], [NoopPrefs], [Baselines])
+ * - Native Settings preferences ([ProfileStore], [UnitPrefs], [NoopPrefs], [Baselines])
  * - Route serialization & Forge burn-down lock (`N = 8 -> N = 4`).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -52,15 +51,11 @@ class GooseSleepPlannerTest {
 
     @Test
     fun clockFormattingHandles24hAnd12hAndMidnightWrap() {
-        assertEquals("00:00", GooseSleepPlannerLogic.formatClockMinutes(0, use24Hour = true))
-        assertEquals("06:30", GooseSleepPlannerLogic.formatClockMinutes(6 * 60 + 30, use24Hour = true))
-        assertEquals("23:59", GooseSleepPlannerLogic.formatClockMinutes(23 * 60 + 59, use24Hour = true))
-        assertEquals("00:15", GooseSleepPlannerLogic.formatClockMinutes(24 * 60 + 15, use24Hour = true))
+        assertEquals("00:00", GooseSleepPlannerLogic.formatClockMinutes(0))
+        assertEquals("06:30", GooseSleepPlannerLogic.formatClockMinutes(6 * 60 + 30))
+        assertEquals("23:59", GooseSleepPlannerLogic.formatClockMinutes(23 * 60 + 59))
+        assertEquals("00:15", GooseSleepPlannerLogic.formatClockMinutes(24 * 60 + 15))
 
-        assertEquals("12:00\u00A0AM", GooseSleepPlannerLogic.formatClockMinutes(0, use24Hour = false))
-        assertEquals("6:30\u00A0AM", GooseSleepPlannerLogic.formatClockMinutes(6 * 60 + 30, use24Hour = false))
-        assertEquals("12:00\u00A0PM", GooseSleepPlannerLogic.formatClockMinutes(12 * 60, use24Hour = false))
-        assertEquals("10:15\u00A0PM", GooseSleepPlannerLogic.formatClockMinutes(22 * 60 + 15, use24Hour = false))
     }
 
     @Test
@@ -101,7 +96,7 @@ class GooseSleepPlannerTest {
             targetMinutes = 6 * 60 + 30,
             windowMinutes = 30,
             overrides = overrides,
-            dates = com.noop.ui.designsystem.GooseDateFormats(is24Hour = true),
+            dates = com.noop.ui.designsystem.GooseDateFormats(),
         )
         assertEquals(thursdayOverride, armed.startMinutes)
         assertEquals(5 * 60 + 45, armed.deadlineMinutes)
@@ -116,7 +111,7 @@ class GooseSleepPlannerTest {
             targetMinutes = 6 * 60 + 30,
             windowMinutes = 30,
             overrides = overrides,
-            dates = com.noop.ui.designsystem.GooseDateFormats(is24Hour = true),
+            dates = com.noop.ui.designsystem.GooseDateFormats(),
         )
         assertEquals(thursdayOverride, unarmed.startMinutes)
         assertEquals(5 * 60 + 45, unarmed.deadlineMinutes)
@@ -146,11 +141,10 @@ class GooseSleepPlannerTest {
 
         val windDownStore = WindDownStore.from(context)
         assertFalse("Wind-down nudge must default OFF", windDownStore.enabled)
-        windDownStore.sleepNeedMinutes = GooseSleepPlannerLogic.stepSleepNeedMinutes(8 * 60, -30)
+        windDownStore.sleepNeedMinutes = 7 * 60 + 30
         assertEquals(7 * 60 + 30, windDownStore.sleepNeedMinutes)
-        windDownStore.leadMinutes = GooseSleepPlannerLogic.stepLeadMinutes(30, 15)
+        windDownStore.leadMinutes = 45
         assertEquals(45, windDownStore.leadMinutes)
-        assertEquals("7h 30m", GooseSleepPlannerLogic.formatDurationHoursMinutes(windDownStore.sleepNeedMinutes))
     }
 
     @Test
@@ -190,17 +184,15 @@ class GooseSleepPlannerTest {
         profile.weightKg = 64.5
         profile.hrMaxOverride = 192
         assertEquals("female", profile.sex)
-        assertEquals(172.0, profile.heightCm, 1e-6)
-        assertEquals(64.5, profile.weightKg, 1e-6)
-        assertEquals(192, profile.hrMax)
+        assertEquals(172.0, profile.heightCm!!, 1e-6)
+        assertEquals(64.5, profile.weightKg!!, 1e-6)
+        assertEquals(192, profile.entered().maxHeartRate)
         profile.hrMaxOverride = 0
-        assertEquals(com.noop.core.CoreMath.hrMax(0, profile.age).bpm, profile.hrMax)
 
         NoopPrefs.setUnitSystem(context, UnitSystem.IMPERIAL)
         NoopPrefs.setDistanceUnitSystem(context, UnitSystem.METRIC)
         NoopPrefs.setTemperatureUnit(context, TemperatureUnit.CELSIUS)
         NoopPrefs.setSkinTempDisplay(context, SkinTempDisplay.Kind.DEVIATION)
-        ClockPrefs.setPreference(context, ClockFormatPreference.TWENTY_FOUR_HOUR)
         UnitPrefs.setEffortScale(context, EffortScale.WHOOP)
         UnitPrefs.setHrvWindow(context, HrvWindow.DEEP_SLEEP)
         NoopPrefs.setDayCycleMode(context, DayCycleMode.MIDNIGHT)
@@ -209,8 +201,6 @@ class GooseSleepPlannerTest {
         assertEquals(UnitSystem.METRIC, UnitPrefs.distanceSystem(context))
         assertEquals(TemperatureUnit.CELSIUS, UnitPrefs.temperature(context))
         assertEquals(SkinTempDisplay.Kind.DEVIATION, UnitPrefs.skinTempPreferred(context))
-        assertEquals(ClockFormatPreference.TWENTY_FOUR_HOUR, ClockPrefs.preference(context))
-        assertTrue(ClockPrefs.uses24Hour(context))
         // Bucket 2 canonical defaults remain locked regardless of legacy setters
         assertEquals(EffortScale.WHOOP, UnitPrefs.effortScale(context))
         assertEquals(HrvWindow.WHOLE_NIGHT, UnitPrefs.hrvWindow(context))

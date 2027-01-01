@@ -1,1 +1,0 @@
-../../../../StrandTests/CoachGoalLifecycleTests.swift

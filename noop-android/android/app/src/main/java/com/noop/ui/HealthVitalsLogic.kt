@@ -1,13 +1,19 @@
 package com.noop.ui
 
+import com.noop.domain.GooseSessionClocks
+import com.noop.domain.logicalDayKeyNow
+import com.noop.domain.formatShortDayLabel
+import com.noop.ui.designsystem.GooseDarkTokens
+
 import androidx.compose.ui.graphics.Color
-import com.noop.ui.goose.GooseDarkTokens
 import com.noop.R
 import com.noop.analytics.Baselines
 import com.noop.analytics.MetricCfg
 import com.noop.analytics.SkinTempDisplay
 import com.noop.analytics.VitalBands
 import com.noop.data.DailyMetric
+import com.noop.ui.recovery.GooseSpo2Data
+import com.noop.ui.today.GooseMetricSourceKind
 import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
@@ -23,6 +29,9 @@ enum class VitalDirection {
     IN_RANGE,
     ADVERSE,
     NO_DATA,
+    ;
+
+    val inRangeOrBetter: Boolean get() = this == IN_RANGE || this == FAVORABLE
 }
 
 enum class VitalMetricKind {
@@ -50,37 +59,27 @@ object HealthVitalsLogic {
         hcSpo2ByDay: Map<String, Double>,
     ): DailyMetric? {
         if (row == null) return null
-        val hasCalibratedStrapSpo2 = row.deviceId.endsWith("-noop") &&
-            row.spo2Pct != null &&
-            row.spo2Pct.isFinite() &&
-            row.spo2Pct in 50.0..100.0
-        if (hasCalibratedStrapSpo2) return row
-        val hcVal = hcSpo2ByDay[row.day]?.takeIf { it.isFinite() && it in 50.0..100.0 }
-        return if (hcVal != null) row.copy(spo2Pct = hcVal) else row
+        val pct = GooseSpo2Data.resolveDaySpo2(row.day, row, hcSpo2ByDay).spo2Pct
+        return if (row.spo2Pct != pct) row.copy(spo2Pct = pct) else row
     }
 
     /**
-     * Merges Health Connect `OxygenSaturationRecord` daily percentages (`hcSpo2ByDay`) into [days]
-     * whenever a day has no calibrated strap `spo2Pct` (including worn WHOOP MG days where `spo2Pct == null`).
+     * Resolves each day's calibrated SpO2 and adds any Health Connect readings without a daily row.
      */
     fun mergeHealthConnectSpo2(
         days: List<DailyMetric>,
         hcSpo2ByDay: Map<String, Double>,
     ): List<DailyMetric> {
-        if (hcSpo2ByDay.isEmpty()) return days
-        val validHc = hcSpo2ByDay.filterValues { it.isFinite() && it in 50.0..100.0 }
-        if (validHc.isEmpty()) return days
-
         val seenDays = HashSet<String>(days.size)
-        val merged = ArrayList<DailyMetric>(days.size + validHc.size)
+        val merged = ArrayList<DailyMetric>(days.size + hcSpo2ByDay.size)
         for (row in days) {
             seenDays.add(row.day)
-            merged.add(resolveEffectiveDailyRow(row, validHc)!!)
+            merged.add(resolveEffectiveDailyRow(row, hcSpo2ByDay)!!)
         }
-        for ((dayKey, hcVal) in validHc) {
-            if (dayKey !in seenDays) {
-                merged.add(DailyMetric(deviceId = "health-connect", day = dayKey, spo2Pct = hcVal))
-            }
+        for (dayKey in hcSpo2ByDay.keys) {
+            if (dayKey in seenDays) continue
+            val pct = GooseSpo2Data.resolveDaySpo2(dayKey, null, hcSpo2ByDay).spo2Pct ?: continue
+            merged.add(DailyMetric(deviceId = GooseSpo2Data.HC_DEVICE_ID, day = dayKey, spo2Pct = pct))
         }
         merged.sortBy { it.day }
         return merged
@@ -106,6 +105,44 @@ object HealthVitalsLogic {
         hcSpo2ByDay = hcSpo2ByDay,
     )
 }
+
+/**
+ * Where a night's respiratory rate came from. The strap has no breathing sensor on these models: its figure is worked
+ * out from beat-to-beat intervals, so it is an estimate and says so. A value from elsewhere names where.
+ */
+internal enum class RespRateSource(val qualifier: String) {
+    RR_ESTIMATE("Est. from R-R"),
+    HEALTH_CONNECT("Health Connect"),
+    APPLE_HEALTH("Apple Health"),
+    IMPORTED("Imported"),
+    ;
+
+    companion object {
+        fun of(kind: GooseMetricSourceKind): RespRateSource = when (kind) {
+            GooseMetricSourceKind.PRIMARY_STRAP -> RR_ESTIMATE
+            GooseMetricSourceKind.HEALTH_CONNECT -> HEALTH_CONNECT
+            GooseMetricSourceKind.APPLE_HEALTH -> APPLE_HEALTH
+            GooseMetricSourceKind.WHOOP_ARCHIVE, GooseMetricSourceKind.CSV_IMPORT -> IMPORTED
+        }
+
+        /** The source of the row a reading sits on; used until the per-metric merge names the exact one. */
+        fun ofDevice(deviceId: String): RespRateSource = of(classifyMetricSourceKind(deviceId))
+    }
+}
+
+/** "Resp Rate · Est. from R-R": a respiratory rate is never titled without how it was obtained. */
+internal fun qualifiedRespLabel(baseLabel: String, source: RespRateSource): String =
+    baseLabel.substringBefore(RESP_QUALIFIER_SEPARATOR) + RESP_QUALIFIER_SEPARATOR + source.qualifier
+
+private const val RESP_QUALIFIER_SEPARATOR = " · "
+
+/**
+ * Re-titles the respiratory-rate vital with [source] when it holds a reading. A vital without a reading keeps its
+ * bare name: there is nothing to qualify. Any other vital is returned untouched.
+ */
+internal fun qualifyRespiratoryVital(vital: Vital, source: RespRateSource?): Vital =
+    if (vital.key != "resp" || vital.value == null || source == null) vital
+    else vital.copy(label = qualifiedRespLabel(vital.label, source))
 
 internal fun classifyVitalDirectionFromZ(kind: VitalMetricKind, z: Double): VitalDirection = when (kind) {
     VitalMetricKind.HRV -> when {
@@ -175,9 +212,6 @@ internal fun classifyVitalDirection(
         VitalMetricKind.SPO2_RAW -> VitalDirection.NO_DATA
     }
 }
-
-internal fun countAdverseVitals(directions: List<VitalDirection>): Int =
-    directions.count { it == VitalDirection.ADVERSE }
 
 /** Unverified `spo2_candidate_82` estimates never enter the clinical `95..100%` out-of-range band. */
 internal fun spo2BandForDisplay(calibratedSpo2Pct: Double?): VitalBands.Result =
@@ -288,46 +322,6 @@ internal data class Vital(
 }
 
 /**
- * Whether the skin-temp screen must explain a SHORTENED series (#1847).
- *
- * Leading with the absolute means the chart and table must read the absolute column, because an absolute
- * plotted against a history of deviations is arithmetic on two scales. Nights that only ever recorded a
- * deviation therefore drop out — and after a sync refills the 21-night `analyzeRecent` window on an install
- * with older history, the reading count visibly falls with nothing on screen saying why.
- *
- * ONLY when leading with the absolute. The deviation-led branch also drops rows — calibrating nights that
- * have only an absolute, and the #622 bimodal partition — but they are the OPPOSITE kind, so this note's
- * sentence would be precisely backwards there. Gated inside the rule rather than at the call site, because
- * the function name promises the whole rule.
- *
- * True only when rows were actually dropped, so a complete series stays silent.
- */
-internal fun shouldExplainShortenedSkinTempSeries(
-    leadsAbsolute: Boolean,
-    shownReadings: Int,
-    rowsWithEitherNumber: Int,
-): Boolean = leadsAbsolute && shownReadings < rowsWithEitherNumber
-
-/**
- * Whether the skin-temp screen must EXPLAIN itself (#1847).
- *
- * `leadReading` deliberately falls back: asking for a temperature on a night that only ever recorded a
- * deviation shows the deviation rather than blanking. That is right, but silent — the setting then looks
- * broken, because both choices render the same Δ°C.
- *
- * Requires that NO night in the window carries a temperature. #1850 removed the other case entirely:
- * the preference now applies across the window, so a single stored temperature anywhere means the screen
- * leads with temperatures rather than falling back and needing to explain itself.
- *
- * Pure so the decision is testable without Compose.
- */
-internal fun shouldExplainSkinTempFallback(
-    prefer: SkinTempDisplay.Kind,
-    leadsAbsolute: Boolean,
-    anyAbsoluteInWindow: Boolean,
-): Boolean = prefer == SkinTempDisplay.Kind.ABSOLUTE && !leadsAbsolute && !anyAbsoluteInWindow
-
-/**
  * Whether the skin-temp tile leads with the night's ABSOLUTE (#1636).
  *
  * True whenever the displayed night measured one. A deviation with no anchor cannot be read — "+0.9" is
@@ -405,7 +399,7 @@ internal fun hrvBlankedByOverCount(
  * Two different empty states, and conflating them is what sends people to the forums. When the night HAS
  * raw counts the strap's Blood-O₂ sensor plainly worked — only the CALIBRATED % is missing, because WHOOP
  * derives that in their cloud from the raw ADCs and NOOP will not fabricate one (`spo2Pct` is import-only;
- * see `Spo2ReTrace`, and the #194 PPG→HR withdrawal for why). Showing "No SpO₂ import or Health value"
+ * see `Spo2ReTrace` in the core, and the #194 PPG→HR withdrawal for why). Showing "No SpO₂ import or Health value"
  * there reads as "your sensor recorded nothing" — directly beside a Raw SpO₂ tile displaying a live
  * number, which is exactly the contradiction that gets reported as a broken strap.
  *
@@ -545,9 +539,11 @@ internal fun vitalsFor(
     val hrvSeries = series { it.avgHrv }
     val spo2Candidate = effectiveD?.day?.let { spo2CandidateByDay[it] }
     val isSpo2Estimate = effectiveD?.spo2Pct == null && spo2Candidate != null
+    val respLabel = uiString(R.string.l10n_health_screen_resp_rate_1c48dbd8)
+    val respSource = effectiveD?.takeIf { it.respRateBpm != null }?.let { RespRateSource.ofDevice(it.deviceId) }
     return listOf(
         Vital(
-            key = "resp", label = uiString(R.string.l10n_health_screen_resp_rate_1c48dbd8), unit = "rpm",
+            key = "resp", label = respSource?.let { qualifiedRespLabel(respLabel, it) } ?: respLabel, unit = "rpm",
             missingCaption = "No respiratory-rate value",
             value = effectiveD?.respRateBpm, format = { String.format("%.1f", it) },
             deltaText = deltaText(effectiveD?.respRateBpm, previous { it.respRateBpm }),
@@ -719,7 +715,7 @@ private fun latestVital(
 internal fun asOfLabel(day: String?): String? {
     if (day.isNullOrBlank()) return null
     val date = runCatching { LocalDate.parse(day) }.getOrNull() ?: return "as of $day"
-    val today = LocalDate.now()
+    val today = GooseSessionClocks.current().capture().civilDate
     return when (date) {
         today -> "as of today"
         today.minusDays(1) -> "as of yesterday"

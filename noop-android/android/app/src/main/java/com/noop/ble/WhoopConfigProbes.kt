@@ -875,7 +875,7 @@ internal fun WhoopClientAssembly.finishEcgGateWrite() {
     log("ECG gate (#891):\n${report.render()}")
     // This gate shares the single-flight slot with the sharing write, so a sharing wish may have been
     // held behind it. Replayed here rather than dropped, which is what the old code did.
-    applyDeferredSharingWishIfAny()
+    sendHeldBroadcastWish()
 }
 
 /** Clear the #891 result (Settings row dismissed / disconnect). Twin of Swift clearEcgRawDataGate(). */

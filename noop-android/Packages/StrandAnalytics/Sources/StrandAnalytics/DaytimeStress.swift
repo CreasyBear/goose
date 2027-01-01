@@ -30,28 +30,21 @@ public enum DaytimeStress {
 
     // MARK: - Tunables
 
-    /// Minimum HR samples in an hour before its mean HR is trusted (~5 min at 1 Hz).
-    public static let minHourHRSamples: Int = 300
-    /// Adaptive 30s banked MG gate (EXP-B3): accept hour when `count >= 40 && (maxTs - minTs) >= 1740`.
-    public static let minBanked30sHRSamples: Int = 40
-    public static let minBanked30sSpanSeconds: Int = 1_740
+    /// The readings of an hour from which on its stream is called dense (1 Hz) and not banked (every 30 s). Whether an hour
+    /// has enough of them is `MeasuredEnough.ofHour`.
+    static let minHourHRSamples: Int = 300
     /// Post-wake buffer (15 minutes) appended to detected sleep intervals `[sleep.start, sleep.end + 15m]`.
-    public static let sleepPostWakeBufferSeconds: Int = 15 * 60
+    static let sleepPostWakeBufferSeconds: Int = 15 * 60
     /// Minimum gravity samples inside an hour before trusting the gravity motion gate; below this,
     /// the no-gravity exertion guard (workouts + HR threshold) engages.
-    public static let minHourGravitySamples: Int = 10
+    static let minHourGravitySamples: Int = 10
     /// No-gravity exertion margin over resting HR (bpm).
-    public static let noGravityExertionMarginBPM: Double = 30.0
+    static let noGravityExertionMarginBPM: Double = 30.0
     /// No-gravity exertion HRR threshold (50% HRR).
-    public static let noGravityExertionHRRFraction: Double = 0.50
+    static let noGravityExertionHRRFraction: Double = 0.50
 
-    /// Adaptive hourly HR coverage gate: dense 1Hz (`>= 300`) OR 30s banked MG (`>= 40` and span `>= 1740s`).
-    public static func passesHourCoverageGate(count: Int, minTs: Int, maxTs: Int) -> Bool {
-        if count >= minHourHRSamples { return true }
-        return count >= minBanked30sHRSamples && (maxTs - minTs) >= minBanked30sSpanSeconds
-    }
     /// Bucket width for the timeline, in seconds (one hour).
-    public static let bucketSeconds: Int = 3_600
+    static let bucketSeconds: Int = 3_600
     /// How far the DISPLAY timeline slides its window between points.
     ///
     /// The scored unit stays a full `bucketSeconds` hour. This only decides how often that hour is
@@ -65,14 +58,16 @@ public enum DaytimeStress {
     /// detail it cannot resolve: a 30-minute spike still moves an hour's worth of weight, just sooner.
     /// Half is the least overlap that still doubles the resolution, and it keeps every on-the-hour
     /// point exactly where the hourly pass put it. Byte-twin of the Kotlin `timelineStepSeconds`.
-    public static let timelineStepSeconds: Int = 1_800
+    static let timelineStepSeconds: Int = 1_800
     /// Band floor for "high" on the shared 0–3 scale (matches StressBand .high).
-    public static let highBandFloor: Double = 2.0
+    package static let highBandFloor: Double = 2.0
+    /// Band floor for "medium". Below it is low.
+    package static let mediumBandFloor: Double = 1.0
     /// Consecutive most-recent covered hours that must all be HIGH to flag sustained stress.
-    public static let sustainedHours: Int = 3
+    static let sustainedHours: Int = 3
     /// First/last local hour-of-day treated as "waking" for the timeline (06:00–22:00).
-    public static let wakingStartHour: Int = 6
-    public static let wakingEndHour: Int = 22
+    static let wakingStartHour: Int = 6
+    static let wakingEndHour: Int = 22
 
     // MARK: - Motion gate
     //
@@ -92,7 +87,7 @@ public enum DaytimeStress {
     /// moving"; below it, a stray reach or one trip to the kitchen does not mask a desk hour. An
     /// hourly grain is coarse — this is the gate that later allows finer epochs, at which point the
     /// fraction can tighten. Range (0, 1].
-    public static let activityMaskFraction: Double = 0.30
+    static let activityMaskFraction: Double = 0.30
     /// Post-exercise shadow: HR stays elevated for a while AFTER exertion ends, so the single hour
     /// that immediately FOLLOWS a directly-ambulatory hour is ALSO masked WHILE its mean HR is still
     /// above the calm reference by this margin (bpm). A following hour whose HR has already returned
@@ -100,7 +95,7 @@ public enum DaytimeStress {
     /// recovery. Deliberately ONE hour deep (keyed on the directly-active hour, not chained through
     /// prior shadows) so a genuinely tense afternoon that happens to follow a workout is not masked
     /// away. Range ≥ 0.
-    public static let postActivityShadowBPM: Double = 8.0
+    static let postActivityShadowBPM: Double = 8.0
 
     /// VALIDATED (26-day Oura-reference correlation, HR-only): a personal daytime-HR elevation
     /// of ~15 bpm over a POOLED/ROLLING baseline — the 10th-percentile daytime HR pooled across
@@ -112,7 +107,7 @@ public enum DaytimeStress {
     /// reference. TUNING SEAM: this is HR-only; HR+HRV (WHOOP-era, RMSSD included) is expected
     /// to beat this r≈0.6 ceiling — re-validate this margin once that comparison exists. See
     /// `marginToSigma` for how it's translated onto the shared 0–3 squash curve.
-    public static let baselineRelativeHighMarginBPM: Double = 15.0
+    static let baselineRelativeHighMarginBPM: Double = 15.0
 
     /// Gate for whether the personal daytime-RMSSD baseline feeds the live 0–3 score. `false`:
     /// `.baselineRelative` scores HR-only, exactly the channel the r≈0.6 margin above was validated
@@ -128,7 +123,7 @@ public enum DaytimeStress {
     /// to IMPROVE the correlation risks pushing the combined score BELOW the HR-only r≈0.6 ceiling —
     /// the exact regression `baselineRelativeHighMarginBPM`'s comment warns against. Flip to `true`
     /// only once daytime HR+RMSSD is validated to beat HR-only on an Oura-style stress reference.
-    public static let daytimeRMSSDScoringEnabled: Bool = false
+    package static let daytimeRMSSDScoringEnabled: Bool = false
 
     // MARK: - Scoring mode
 
@@ -183,11 +178,23 @@ public enum DaytimeStress {
 
     // MARK: - Output
 
-    /// Reason an hour was masked as physical activity rather than scored as stress.
+    /// Why an hour has no level.
     public enum MaskReason: String, Equatable, Sendable, Codable {
+        /// The wrist moved for much of the hour.
         case gravity
         case workout
         case postWorkoutShadow = "post_workout_shadow"
+        case asleep
+        /// No sleep is known for this day, so the hours outside 06:00 to 22:00 are left out.
+        case nightHours = "night_hours"
+        /// The strap has been read past this hour, and there was nothing.
+        case notWorn = "not_worn"
+        /// Nothing later has come from the strap either: it was off, or it has not synced yet.
+        case noReadings = "no_readings"
+        case notEnoughHeartRate = "not_enough_heart_rate"
+
+        /// The three that mean the body was working, not tense.
+        var isActivity: Bool { self == .gravity || self == .workout || self == .postWorkoutShadow }
     }
 
     /// Whether waking hours were anchored to actual detected sleep sessions or fell back to 06:00–22:00.
@@ -217,15 +224,17 @@ public enum DaytimeStress {
         /// RMSSD over the hour's clean R-R (ms), or nil (too few clean beats).
         public let rmssd: Double?
         /// True when this hour was left unscored because it was AMBULATORY/EXERTION.
-        public let maskedForActivity: Bool
-        /// Specific reason the hour was masked (`"gravity" | "workout" | "post_workout_shadow"`), or nil.
-        public let maskReason: MaskReason?
+        package let maskedForActivity: Bool
+        /// Why the hour has no level, nil when it has one.
+        package let maskReason: MaskReason?
+        /// Minutes of the hour with a reading in them.
+        package let measuredMinutes: Int
 
         /// True when the hour was scored (had enough HR to place on the curve).
         public var hasData: Bool { level != nil }
 
         public init(hour: Int, startTs: Int, level: Double?, meanHR: Double?, rmssd: Double?,
-                    maskedForActivity: Bool = false, maskReason: MaskReason? = nil) {
+                    maskedForActivity: Bool = false, maskReason: MaskReason? = nil, measuredMinutes: Int = 0) {
             self.hour = hour
             self.startTs = startTs
             self.level = level
@@ -233,6 +242,7 @@ public enum DaytimeStress {
             self.rmssd = rmssd
             self.maskedForActivity = maskedForActivity
             self.maskReason = maskReason
+            self.measuredMinutes = measuredMinutes
         }
     }
 
@@ -240,17 +250,21 @@ public enum DaytimeStress {
     public struct Result: Equatable, Sendable {
         public let hours: [HourPoint]
         public let sustainedHigh: Bool
-        public let sustainedRun: Int
+        package let sustainedRun: Int
         public let dayMean: Double?
         public let peak: HourPoint?
         public let activityMaskedHours: Int
-        public let highStressMinutes: Int
-        public let hrOnlyFallback: Bool
+        /// Measured minutes in the hours of each band. The three add up to `measuredMinutes`.
+        package let highStressMinutes: Int
+        package let mediumStressMinutes: Int
+        package let lowStressMinutes: Int
+        package var measuredMinutes: Int { lowStressMinutes + mediumStressMinutes + highStressMinutes }
+        package let hrOnlyFallback: Bool
         public let timeline: [HourPoint]
-        public let windowStartTs: Int?
-        public let windowEndTs: Int?
+        package let windowStartTs: Int?
+        package let windowEndTs: Int?
         public let windowSource: WindowSource
-        public let densityMode: DensityMode
+        package let densityMode: DensityMode
 
         public init(hours: [HourPoint], sustainedHigh: Bool, sustainedRun: Int,
                     dayMean: Double?, peak: HourPoint?, activityMaskedHours: Int = 0,
@@ -258,7 +272,8 @@ public enum DaytimeStress {
                     timeline: [HourPoint]? = nil,
                     windowStartTs: Int? = nil, windowEndTs: Int? = nil,
                     windowSource: WindowSource = .fallback,
-                    densityMode: DensityMode = .sparse) {
+                    densityMode: DensityMode = .sparse,
+                    mediumStressMinutes: Int = 0, lowStressMinutes: Int = 0) {
             self.hours = hours
             self.timeline = timeline ?? hours
             self.sustainedHigh = sustainedHigh
@@ -267,6 +282,8 @@ public enum DaytimeStress {
             self.peak = peak
             self.activityMaskedHours = activityMaskedHours
             self.highStressMinutes = highStressMinutes
+            self.mediumStressMinutes = mediumStressMinutes
+            self.lowStressMinutes = lowStressMinutes
             self.hrOnlyFallback = hrOnlyFallback
             self.windowStartTs = windowStartTs
             self.windowEndTs = windowEndTs
@@ -276,6 +293,18 @@ public enum DaytimeStress {
 
         /// The scored hours only (level non-nil), in time order.
         public var scored: [HourPoint] { hours.filter { $0.level != nil } }
+
+        /// Set when some hours are scored and they are too few for the mean of the day (`MeasuredEnough.dayHours`).
+        public var dayMeanMissing: MissingFigure? { dayMean == nil && !scored.isEmpty ? .tooFewHours : nil }
+
+        /// Why the day has no figure: the commonest reason of its waking hours. Nil when it has one.
+        public var missingReason: MaskReason? {
+            guard scored.isEmpty else { return nil }
+            let reasons = hours.compactMap(\.maskReason)
+            let awake = reasons.filter { $0 != .asleep && $0 != .nightHours }
+            let counts = Dictionary(grouping: awake.isEmpty ? reasons : awake, by: { $0 }).mapValues(\.count)
+            return counts.max { ($0.value, $1.key.rawValue) < ($1.value, $0.key.rawValue) }?.key
+        }
 
         /// Empty read — used when the day had no usable intraday HR at all.
         public static let empty = Result(hours: [], sustainedHigh: false, sustainedRun: 0,
@@ -357,12 +386,16 @@ public enum DaytimeStress {
     ///     opt-in: existing callers that don't pass `mode` keep the exact prior behaviour.
     ///
     /// Returns `.empty` when there isn't a single hour with enough HR to score.
+    ///   - window: the day to answer for. With it `hours` has every hour of the day, and one without a level says why. Without
+    ///     it only the waking hours that have readings are there.
+    ///   - readThrough: the last second for which the strap has been read. An empty hour before it was not worn. Later ones are
+    ///     only unknown. Defaults to the last reading in `hr`.
     ///   - includeTimeline: also compute `Result.timeline`, the sliding read is OPT-IN because half the callers do not want it.
 
     ///     The Stress screen reads `hours` and draws its own interactive timeline; making it pay for a
     ///     second pass of bucketing and one RMSSD per extra window, on the screen that already does three
     ///     200 000-row reads, would be cost for nothing. The widget and the Today card ask for it.
-    public static func analyze(hr: [HRSample], rr: [RRInterval],
+    package static func analyze(hr: [HRSample], rr: [RRInterval],
                                gravity: [GravitySample] = [],
                                tzOffsetSeconds: Int = 0,
                                mode: ScoringMode = .dayRelative,
@@ -371,6 +404,8 @@ public enum DaytimeStress {
                                workoutSpans: [Range<Int>] = [],
                                restingHR: Double? = nil,
                                maxHR: Double? = nil,
+                               window: Range<Int>? = nil,
+                               readThrough: Int? = nil,
                                offsetForEpoch: ((Int) -> Int)? = nil) -> Result {
         // Bypass memo cache when a custom per-instant timezone closure is supplied.
         if let offsetForEpoch {
@@ -379,7 +414,7 @@ public enum DaytimeStress {
                                    mode: mode, includeTimeline: includeTimeline,
                                    sleepIntervals: sleepIntervals,
                                    workoutSpans: workoutSpans,
-                                   restingHR: restingHR, maxHR: maxHR)
+                                   restingHR: restingHR, maxHR: maxHR, window: window, readThrough: readThrough)
         }
         let modeKey: ModeKey
         switch mode {
@@ -400,14 +435,14 @@ public enum DaytimeStress {
             sleepKey: sleepIntervals.flatMap { [$0.start, $0.end] },
             workoutKey: workoutSpans.flatMap { [$0.lowerBound, $0.upperBound] },
             restingHRKey: restingHR.map { Int(($0 * 10).rounded()) },
-            maxHRKey: maxHR.map { Int(($0 * 10).rounded()) })
+            maxHRKey: maxHR.map { Int(($0 * 10).rounded()) }, window: window, readThrough: readThrough)
         return analyzeCache.value(key) {
             analyzeUncached(hr: hr, rr: rr, gravity: gravity,
                             offsetForEpoch: { _ in tzOffsetSeconds },
                             mode: mode, includeTimeline: includeTimeline,
                             sleepIntervals: sleepIntervals,
                             workoutSpans: workoutSpans,
-                            restingHR: restingHR, maxHR: maxHR)
+                            restingHR: restingHR, maxHR: maxHR, window: window, readThrough: readThrough)
         }
     }
 
@@ -416,6 +451,7 @@ public enum DaytimeStress {
         let tz: Int; let mode: ModeKey; let includeTimeline: Bool
         let sleepKey: [Int]; let workoutKey: [Int]
         let restingHRKey: Int?; let maxHRKey: Int?
+        let window: Range<Int>?; let readThrough: Int?
     }
 
     /// Hashable fingerprint of `ScoringMode` for the memo cache — `BaselineState` itself isn't
@@ -436,8 +472,10 @@ public enum DaytimeStress {
                                         sleepIntervals: [(start: Int, end: Int)],
                                         workoutSpans: [Range<Int>],
                                         restingHR: Double?,
-                                        maxHR: Double?) -> Result {
-        guard !hr.isEmpty else { return .empty }
+                                        maxHR: Double?,
+                                        window: Range<Int>?,
+                                        readThrough: Int?) -> Result {
+        guard !hr.isEmpty || window != nil else { return .empty }
 
         let bufferedSleeps: [(start: Int, end: Int)] = sleepIntervals.compactMap { s in
             guard s.end > s.start else { return nil }
@@ -466,12 +504,10 @@ public enum DaytimeStress {
         //    When sleep intervals are provided, drop samples inside `[sleep.start, sleep.end + 15m]`.
         struct HRBucketStats {
             var values: [Double] = []
-            var minTs: Int = Int.max
-            var maxTs: Int = Int.min
+            var minutes = Set<Int>()
             mutating func add(_ sample: HRSample) {
                 values.append(Double(sample.bpm))
-                if sample.ts < minTs { minTs = sample.ts }
-                if sample.ts > maxTs { maxTs = sample.ts }
+                minutes.insert(DaytimeStress.floorDiv(sample.ts, 60))
             }
         }
         func hrBuckets(_ phase: Int) -> [Int: HRBucketStats] {
@@ -494,12 +530,12 @@ public enum DaytimeStress {
         let hrByBucket = hrBuckets(0)
         let rrByBucket = rrBuckets(0)
 
-        // 2) Per-hour mean HR + RMSSD using adaptive 30s MG coverage gate (EXP-B3).
+        // 2) Per-hour mean HR + RMSSD, for an hour that was measured enough.
         struct HourAgg {
             let bucket: Int
             let meanHR: Double?
             let rmssd: Double?
-            let nHR: Int
+            let measuredMinutes: Int
             let isDense1Hz: Bool
             let isBanked30s: Bool
         }
@@ -509,13 +545,13 @@ public enum DaytimeStress {
             out.reserveCapacity(ordered.count)
             for b in ordered {
                 guard let stats = hrGrid[b] else { continue }
-                let dense = stats.values.count >= minHourHRSamples
-                let banked = !dense && passesHourCoverageGate(count: stats.values.count,
-                                                              minTs: stats.minTs, maxTs: stats.maxTs)
-                let mHR = (dense || banked) ? mean(stats.values) : nil
+                let enough = MeasuredEnough.ofHour(minutes: stats.minutes.count)
+                let dense = enough && stats.values.count >= minHourHRSamples
+                let banked = enough && !dense
+                let mHR = enough ? mean(stats.values) : nil
                 let rrRes = HRVAnalyzer.analyze(rawRR: rrGrid[b] ?? [])
                 out.append(HourAgg(bucket: b, meanHR: mHR, rmssd: rrRes.rmssd,
-                                   nHR: stats.values.count, isDense1Hz: dense, isBanked30s: banked))
+                                   measuredMinutes: stats.minutes.count, isDense1Hz: dense, isBanked30s: banked))
             }
             return out
         }
@@ -548,14 +584,16 @@ public enum DaytimeStress {
         let gravByBucket = gravityStats(0)
 
         func directMaskReason(bucket: Int, meanHR: Double?, gravMap: [Int: GravBucket]) -> MaskReason? {
-            if let g = gravMap[bucket], !gravity.isEmpty, g.count >= minHourGravitySamples {
-                return g.fraction >= activityMaskFraction ? .gravity : nil
-            }
-            // No-gravity / sparse-gravity exertion guard.
+            // A logged workout is no stress, whatever the wrist did: a ride moves it little, and a short run moves it for
+            // less of the hour than `activityMaskFraction`.
             let bEnd = bucket + bucketSeconds
             if workoutSpans.contains(where: { $0.lowerBound < bEnd && $0.upperBound > bucket }) {
                 return .workout
             }
+            if let g = gravMap[bucket], !gravity.isEmpty, g.count >= minHourGravitySamples {
+                return g.fraction >= activityMaskFraction ? .gravity : nil
+            }
+            // Without enough movement data the heart rate has to tell.
             if let mHR = meanHR, let rhr = restingHR {
                 if mHR >= rhr + noGravityExertionMarginBPM { return .workout }
                 if let mMax = maxHR, mMax > rhr, (mHR - rhr) / (mMax - rhr) >= noGravityExertionHRRFraction {
@@ -620,22 +658,39 @@ public enum DaytimeStress {
                 let shadow = direct == nil
                     && directByBucket[a.bucket - bucketSeconds] != nil
                     && a.meanHR != nil && refHR != nil && a.meanHR! > refHR! + postActivityShadowBPM
-                let reason: MaskReason? = a.meanHR != nil ? (direct ?? (shadow ? .postWorkoutShadow : nil)) : nil
-                let masked = reason != nil
+                let active: MaskReason? = a.meanHR != nil ? (direct ?? (shadow ? .postWorkoutShadow : nil)) : nil
+                let masked = active != nil
                 let level: Double? = (a.meanHR != nil && !masked)
                     ? squash(rawScore(hr: a.meanHR, meanHR: refHR, sdHR: sdHR,
                                       rmssd: a.rmssd, meanRMSSD: refRMSSD, sdRMSSD: sdRMSSD))
                     : nil
                 points.append(HourPoint(hour: hourOfDay, startTs: wallStart,
-                                        level: level, meanHR: a.meanHR, rmssd: a.rmssd,
-                                        maskedForActivity: masked, maskReason: reason))
+                                        level: level, meanHR: a.meanHR, rmssd: a.rmssd, maskedForActivity: masked,
+                                        maskReason: active ?? (a.meanHR == nil ? .notEnoughHeartRate : nil),
+                                        measuredMinutes: a.measuredMinutes))
             }
             return points
         }
-        let points = scoreGrid(aggs, gravByBucket)
+        let waking = scoreGrid(aggs, gravByBucket)
+        let points: [HourPoint] = {
+            guard let window, !window.isEmpty else { return waking }
+            let known = Dictionary(waking.map { ($0.startTs, $0) }, uniquingKeysWith: { first, _ in first })
+            let lastRead = readThrough ?? hr.map(\.ts).max() ?? Int.min
+            return stride(from: bucketOf(window.lowerBound, phase: 0), to: window.upperBound, by: bucketSeconds).map { bucket in
+                if let point = known[bucket] { return point }
+                let reason: MaskReason
+                if !isWakingBucket(bucket) {
+                    reason = hasSleepAnchor ? .asleep : .nightHours
+                } else {
+                    reason = lastRead >= bucket + bucketSeconds ? .notWorn : .noReadings
+                }
+                return HourPoint(hour: localHourOfDay(bucket, offsetSec: offsetForEpoch(bucket)), startTs: bucket,
+                                 level: nil, meanHR: nil, rmssd: nil, maskReason: reason)
+            }
+        }()
         let activityMaskedHours = points.reduce(0) { $0 + ($1.maskedForActivity ? 1 : 0) }
-        let windowStartTs = points.first?.startTs
-        let windowEndTs = points.last.map { $0.startTs + bucketSeconds }
+        let windowStartTs = waking.first?.startTs
+        let windowEndTs = waking.last.map { $0.startTs + bucketSeconds }
 
         // 4b) Half-step display timeline.
         let timeline: [HourPoint] = {
@@ -663,15 +718,19 @@ public enum DaytimeStress {
         }
         let sustained = run >= sustainedHours
 
-        let dayMean = mean(scored.map { $0.1 })
+        let dayMean = mean(MeasuredEnough.ofDay(scored.map { $0.1 }))
         let peak = scored.max { $0.1 < $1.1 }?.0
-        let highStressMinutes = scored.filter { $0.1 >= highBandFloor }.count * (bucketSeconds / 60)
+        func minutes(where inBand: (Double) -> Bool) -> Int {
+            scored.reduce(0) { inBand($1.1) ? $0 + $1.0.measuredMinutes : $0 }
+        }
 
         return Result(hours: points, sustainedHigh: sustained, sustainedRun: run,
                       dayMean: dayMean, peak: peak, activityMaskedHours: activityMaskedHours,
-                      highStressMinutes: highStressMinutes, hrOnlyFallback: hrOnlyFallback,
+                      highStressMinutes: minutes { $0 >= highBandFloor }, hrOnlyFallback: hrOnlyFallback,
                       timeline: timeline, windowStartTs: windowStartTs, windowEndTs: windowEndTs,
-                      windowSource: windowSource, densityMode: densityMode)
+                      windowSource: windowSource, densityMode: densityMode,
+                      mediumStressMinutes: minutes { $0 >= mediumBandFloor && $0 < highBandFloor },
+                      lowStressMinutes: minutes { $0 < mediumBandFloor })
     }
 
     static func localHourOfDay(_ utcTs: Int, offsetSec: Int) -> Int {

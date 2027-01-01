@@ -1,5 +1,8 @@
 package com.noop.widget
 
+import com.noop.ui.designsystem.PlotSpec
+import com.noop.ui.designsystem.Signal
+
 /** One point on the widget's heart-rate trace: when it was taken, and the bpm. */
 data class HrPoint(val ts: Long, val bpm: Int)
 
@@ -16,6 +19,37 @@ data class HrPoint(val ts: Long, val bpm: Int)
  * platforms and should not be made twice.
  */
 object HrTrace {
+    /**
+     * The heart-rate trace as one Core-14 line lane on the DATA's own time span and bpm range, so the Glance scale
+     * beside it still reads max at the top and min at the bottom. A stretch with nothing recorded for
+     * [HrTrace.GAP_SEC] is a gap: the kernel lifts the pen and hatches it. Null when there is nothing to plot.
+     */
+    fun hrPlot(series: List<HrPoint>, spoken: String): PlotSpec? {
+        if (series.isEmpty()) return null
+        val lo = series.minOf { it.bpm }.toDouble()
+        val hi = series.maxOf { it.bpm }.toDouble()
+        // A steady heart has no range to scale into: widen it so the line runs along the vertical middle.
+        val values = if (hi > lo) lo..hi else (lo - 1.0)..(hi + 1.0)
+        val firstMs = series.first().ts * 1_000L
+        val lastMs = maxOf(series.last().ts * 1_000L, firstMs + 1L)
+        return PlotSpec(
+            mode = PlotSpec.Mode.Line,
+            domain = firstMs..lastMs,
+            lanes = listOf(
+                PlotSpec.Lane(
+                    id = "hr", signal = Signal.Danger, endpoint = true,
+                    samples = series.map { PlotSpec.Sample(it.ts * 1_000L, it.bpm.toDouble(), source = "strap", unit = "bpm") },
+                ),
+            ),
+            gaps = series.zipWithNext().filter { (a, b) -> b.ts - a.ts > HrTrace.GAP_SEC }.map { (a, b) -> (a.ts * 1_000L + 1L)..(b.ts * 1_000L - 1L) },
+            spoken = spoken,
+            id = "widget-hr",
+            values = values,
+            scrubEnabled = false,
+            axisLabels = false,
+        )
+    }
+
 
     /** How much history the trace shows. Three hours matches what fits legibly at widget width. */
     const val WINDOW_SEC: Long = 3 * 60 * 60
@@ -130,7 +164,7 @@ object HrTrace {
 
     /** The bitmap's byte budget. Half a megabyte leaves the rest of the RemoteViews comfortable inside
      *  the transaction ceiling, and still affords a full-density chart on an ordinary phone. */
-    const val MAX_BITMAP_BYTES: Int = 512 * 1024
+    const val MAX_BITMAP_BYTES: Int = com.noop.design.WidgetRenderer.MAX_BITMAP_BYTES
 
     /** Bytes per pixel the renderer actually spends. The trace is one hue over an opaque card, so it is
      *  drawn RGB_565 rather than ARGB_8888 — there is no transparency to preserve, and at four bytes a

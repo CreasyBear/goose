@@ -1,6 +1,5 @@
 import Foundation
 import WhoopStore
-import GRDB
 import StrandAnalytics
 
 /// Reads journal answers without rewriting their original keys or sources. Native answers win an
@@ -19,9 +18,27 @@ public enum JournalRead {
 
     public static func entriesThrowing(reader: StoreReader, from: String, to: String,
                                        aliases: [String: String], aliasOrder: [String: Int]) async throws -> [JournalEntry] {
+        try await mergedEntries(reader: reader, from: from, to: to, aliases: aliases, aliasOrder: aliasOrder,
+                                forImpact: false)
+    }
+
+    /// Impact pairs behaviour day D with wake day D+1. Only the importer knows whether the
+    /// stored key was a wake or an onset. Unclassified legacy entries remain in the Journal.
+    public static func impactEntries(reader: StoreReader, from: String, to: String,
+                                     aliases: [String: String], aliasOrder: [String: Int]) async throws -> [JournalEntry] {
+        try await mergedEntries(reader: reader, from: from, to: to, aliases: aliases, aliasOrder: aliasOrder,
+                                forImpact: true)
+    }
+
+    private static func mergedEntries(reader: StoreReader, from: String, to: String, aliases: [String: String],
+                                      aliasOrder: [String: Int], forImpact: Bool) async throws -> [JournalEntry] {
         var imported: [JournalEntry] = []
-        for id in reader.importedReadIds {
-            imported += try await reader.store.journalEntries(deviceId: id, from: from, to: to)
+        for id in reader.sourceIDs(for: .imported) {
+            if forImpact {
+                imported += try await reader.store.importedImpactEntries(deviceId: id.value, from: from, to: to)
+            } else {
+                imported += try await reader.store.journalEntries(deviceId: id.value, from: from, to: to)
+            }
         }
         let native = try await reader.store.journalEntries(deviceId: nativeSource, from: from, to: to)
         return fold(imported: imported, native: native, aliases: aliases, aliasOrder: aliasOrder)
@@ -29,29 +46,48 @@ public enum JournalRead {
 
     public static func baselinePolicy(reader: StoreReader, from: String, to: String) async throws
         -> (feverDays: Set<String>, exclusions: BaselineExclusionSet) {
-        try await reader.store.registryWriter.read { db in try baselinePolicy(reader: reader, from: from, to: to, db: db) }
+        let importedIds = reader.sourceIDs(for: .imported).map(\.value)
+        let activeOwner = SleepOverrideDevice(reader.activeDeviceId)
+        let snapshot = try await reader.store.journalAndRestSnapshot(
+            importedIds: importedIds,
+            nativeSource: nativeSource,
+            from: from,
+            to: to,
+            activeOwner: activeOwner
+        )
+        return resolveBaselinePolicy(snapshot: snapshot, hasOwner: activeOwner != nil)
     }
 
     /// The coach protocol resolves baselines synchronously. Both callers see one SQLite snapshot.
     public static func currentBaselinePolicy(reader: StoreReader, from: String, to: String) throws -> (Set<String>, BaselineExclusionSet) {
-        try reader.store.registryWriter.read { db in try baselinePolicy(reader: reader, from: from, to: to, db: db) }
+        let importedIds = reader.sourceIDs(for: .imported).map(\.value)
+        let activeOwner = SleepOverrideDevice(reader.activeDeviceId)
+        let snapshot = try reader.store.journalAndRestSnapshotSync(
+            importedIds: importedIds,
+            nativeSource: nativeSource,
+            from: from,
+            to: to,
+            activeOwner: activeOwner
+        )
+        return resolveBaselinePolicy(snapshot: snapshot, hasOwner: activeOwner != nil)
     }
 
-    private static func baselinePolicy(reader: StoreReader, from: String, to: String, db: Database) throws -> (Set<String>, BaselineExclusionSet) {
-        let imported = try reader.importedReadIds.flatMap { try WhoopStore.journalEntries(in: db, deviceId: $0, from: from, to: to) }
-        let native = try WhoopStore.journalEntries(in: db, deviceId: nativeSource, from: from, to: to)
-        let days = feverDays(from: fold(imported: imported, native: native, aliases: [:]))
-        return (days, try exclusions(db: db, deviceId: reader.activeDeviceId, feverDays: days))
+    private static func resolveBaselinePolicy(
+        snapshot: (imported: [JournalEntry], native: [JournalEntry], restWindows: [SleepOverrideDevice.RestWindow]),
+        hasOwner: Bool
+    ) -> (Set<String>, BaselineExclusionSet) {
+        let days = feverDays(from: fold(imported: snapshot.imported, native: snapshot.native, aliases: [:]))
+        guard hasOwner else { return (days, .init(loggedFeverDays: days)) }
+        let windows = snapshot.restWindows.map {
+            BaselineExclusionWindow(startDay: $0.startDay, endDay: $0.endDay, reason: .restMode)
+        }
+        return (days, .init(loggedFeverDays: days, windows: windows))
     }
 
     /// Combine owner-scoped civil-date windows with the fever dates in the journal history.
     public static func exclusions(store: WhoopStore, deviceId: String, feverDays: Set<String>) throws -> BaselineExclusionSet {
-        try store.registryWriter.read { db in try exclusions(db: db, deviceId: deviceId, feverDays: feverDays) }
-    }
-
-    private static func exclusions(db: Database, deviceId: String, feverDays: Set<String>) throws -> BaselineExclusionSet {
         guard let owner = SleepOverrideDevice(deviceId) else { return .init(loggedFeverDays: feverDays) }
-        let windows = try owner.restWindows(in: db).map {
+        let windows = try store.restWindows(owner: owner).map {
             BaselineExclusionWindow(startDay: $0.startDay, endDay: $0.endDay, reason: .restMode)
         }
         return .init(loggedFeverDays: feverDays, windows: windows)
@@ -64,7 +100,7 @@ public enum JournalRead {
     }
 
     public static func restWindows(store: WhoopStore, owner: SleepOverrideDevice) throws -> [SleepOverrideDevice.RestWindow] {
-        try store.registryWriter.read { db in try owner.restWindows(in: db) }
+        try store.restWindows(owner: owner)
     }
 
     private typealias Window = SleepOverrideDevice.RestWindow
@@ -87,51 +123,17 @@ public enum JournalRead {
     /// Disable uses the same snapshot and closes every active interval, even after a clock rollback.
     public static func updateRestWindow(store: WhoopStore, owner: SleepOverrideDevice,
                                         record: SleepOverrideDevice.RestWindow?, now: Date) throws {
-        let prefix = owner.prefix(.restMode), ms = Int(now.timeIntervalSince1970 * 1000)
+        let ms = Int(now.timeIntervalSince1970 * 1000)
         let day = StoreReader.localDayKey(now)
-        try store.registryWriter.write { db in
-            func save(_ w: Window) throws {
-                let raw = String(decoding: try JSONEncoder().encode(w), as: UTF8.self)
-                try WhoopStore.set(db: db, key: prefix + w.startDay, value: raw)
-            }
-            func remove(_ w: Window) throws { _ = try WhoopStore.delete(db: db, key: prefix + w.startDay) }
-            func close(_ w: Window, at end: Int, on endDay: String) throws {
-                var closed = w
-                if closed.activatedAtEpochMs == nil, let midnight = HostTimeZone.startOfDayEpoch(forDayKey: w.startDay), midnight > 0 {
-                    closed.activatedAtEpochMs = midnight * 1000
-                }
-                if let start = closed.activatedAtEpochMs {
-                    if end <= start { try remove(w); return }
-                    closed.expiresAtEpochMs = end
-                }
-                closed.endDay = max(w.startDay, endDay)
-                try save(closed)
-            }
-            if let record {
-                // Permit an explicit rewrite of this key, but never reconstruct a lost owner policy.
-                let raw = try WhoopStore.get(db: db, key: prefix + record.startDay)
-                if raw == nil { _ = try owner.restWindows(in: db) }
-                // One key per civil date: a pending interval cannot evict its active occupant.
-                let previous = raw.flatMap { try? restWindow($0, owner: owner) }
-                if started(record, at: ms, day: day) || previous.map({ active($0, at: ms, day: day) }) != true {
-                    try save(record)
-                }
-            }
-            let windows = try owner.restWindows(in: db)
-            if record == nil || record.map({ active($0, at: ms, day: day) }) == true {
-                for w in windows where !started(w, at: ms, day: day) { try remove(w) }
-                let current = windows.filter { active($0, at: ms, day: day) }.sorted {
-                    ($0.activatedAtEpochMs ?? 0, $0.startDay) < ($1.activatedAtEpochMs ?? 0, $1.startDay)
-                }
-                for (older, newer) in zip(current, current.dropFirst()) {
-                    try close(older, at: newer.activatedAtEpochMs ?? ms, on: newer.startDay)
-                }
-                if record == nil, let last = current.last {
-                    try close(last, at: ms, on: StoreReader.localDayKey(now.addingTimeInterval(-0.001)))
-                }
-            }
-            try owner.refreshRestModeMarker(in: db)
-        }
+        let previousMomentDay = StoreReader.localDayKey(now.addingTimeInterval(-0.001))
+        try store.updateRestWindowTransaction(
+            owner: owner,
+            record: record,
+            nowMs: ms,
+            dayKey: day,
+            previousMomentDayKey: previousMomentDay,
+            startOfDayEpoch: HostTimeZone.startOfDayEpoch(forDayKey:)
+        )
     }
 
     public static func feverDays(from entries: [JournalEntry]) -> Set<String> {

@@ -12,21 +12,21 @@ import Foundation
 // of the bias. A plain linear recalibration did not reduce the error on held-out years, so none is applied.
 //
 // Clock time is taken as absolute 24 h steps, so a DST change shifts the comparison by an hour on two days.
-public enum SleepTimingConsistency {
+package enum SleepTimingConsistency {
 
     /// Previous days the last 24 h are compared against.
-    public static let priorDays = 4
+    static let priorDays = 4
 
     /// One asleep period, epoch seconds, `end` exclusive. Main sleeps and naps alike.
-    public struct Interval: Equatable, Sendable {
-        public let start: Int
-        public let end: Int
-        public init(start: Int, end: Int) { self.start = start; self.end = end }
+    package struct Interval: Equatable, Sendable {
+        package let start: Int
+        package let end: Int
+        package init(start: Int, end: Int) { self.start = start; self.end = end }
     }
 
     /// Consistency 0–100 for the night that ended at `wakeAt`; nil when no sleep falls in the last 24 h.
     /// The caller passes only days the strap was worn: an unworn day reads as awake all day.
-    public static func score(sleeps: [Interval], wakeAt: Int) -> Double? {
+    static func score(sleeps: [Interval], wakeAt: Int) -> Double? {
         let minutesPerDay = 1440
         func asleep(dayOffset k: Int) -> [Bool] {
             let windowEnd = wakeAt - k * 86_400
@@ -58,8 +58,9 @@ public enum SleepTimingConsistency {
     /// comparison. `offsetSec` (seconds east of UTC) is the one the bridge reads for the overnight band.
     /// Only nights with all `priorDays` nights before them recorded are scored, since an unrecorded day
     /// would read as awake all day. `sessions` should reach five days before `from`. AgeLess and the
-    /// sleep-consistency goal both read this, so the two cannot score a night differently.
-    public static func scoresByDay(sessions: [Interval], from: Int, to: Int, offsetSec: Int,
+    /// sleep-consistency goal both read this, so the two cannot score a night differently. `habitualMidsleepSec` is the
+    /// wearer's usual middle of the night, without which someone who sleeps by day has their night chosen by the clock.
+    package static func scoresByDay(sessions: [Interval], from: Int, to: Int, offsetSec: Int, habitualMidsleepSec: Int? = nil,
                                    dayOf: (Int) -> String) -> [String: Double] {
         let blocks = sessions.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) }
         var spansByDay: [String: [Interval]] = [:]
@@ -72,7 +73,8 @@ public enum SleepTimingConsistency {
         var mainByDay: [String: Interval] = [:]
         for (day, spans) in spansByDay {
             let picked = SleepStageTotals.mainNightIndex(
-                spans.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) }, offsetSec: offsetSec)
+                spans.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) }, offsetSec: offsetSec,
+                habitualMidsleepSec: habitualMidsleepSec)
             if let i = picked { mainByDay[day] = spans[i] }
         }
         var out: [String: Double] = [:]

@@ -15,7 +15,7 @@ import org.junit.Test
  * metadata classification. The IDENTICAL file is committed at
  * `Packages/WhoopProtocol/Tests/WhoopProtocolTests/Resources/frame_integrity_oracle.json`, where
  * `FrameIntegrityOracleTests.swift` asserts the same lines through the Swift `parseFrame` /
- * `classifyHistoricalMeta`.
+ * `HistoryMetadata`.
  *
  * Why a shared file rather than two per-platform suites: both platforms already had their own
  * integrity tests, and both were green while this platform's ECG payload path still applied the older,
@@ -54,15 +54,16 @@ class FrameIntegrityOracleTest {
     }
 
     /**
-     * Render the classification in the fixture's compact form, so one string compares three possible
-     * shapes (case, and for an end its unix + trim) without a second decoding rule.
+     * What [HistoryMetadata] says of the frame, in the fixture's words. The time and the cursor of an END are the core's to
+     * read, so they stay out of it.
      */
-    private fun metaLabel(p: ParsedFrame): String = when (val m = classifyHistoricalMeta(p)) {
-        is HistoricalMeta.Start -> "start"
-        is HistoricalMeta.Complete -> "complete"
-        is HistoricalMeta.Other -> "other"
-        is HistoricalMeta.End -> "end(unix=${m.unix},trim=${m.trim})"
-    }
+    private fun metaLabel(frame: ByteArray, family: DeviceFamily): String =
+        when (if (Framing.verifyFrame(frame, family).ok) HistoryMetadata.subtype(frame, family) else null) {
+            MetadataType.HISTORY_START.rawValue -> "start"
+            MetadataType.HISTORY_COMPLETE.rawValue -> "complete"
+            MetadataType.HISTORY_END.rawValue -> "end"
+            else -> "other"
+        }
 
     // MARK: - the three pinned fields, every case
 
@@ -73,10 +74,12 @@ class FrameIntegrityOracleTest {
         for (i in 0 until cases.length()) {
             val c = cases.getJSONObject(i)
             val name = c.getString("name")
-            val parsed = Framing.parseFrame(hexToBytes(c.getString("hex")), familyOf(c.getString("family")))
+            val frame = hexToBytes(c.getString("hex"))
+            val family = familyOf(c.getString("family"))
+            val parsed = Framing.parseFrame(frame, family)
             assertEquals("verdict for $name", c.getBoolean("verdict"), parsed.ok)
             assertEquals("reject reason for $name", c.getString("reject_reason"), parsed.rejectReason.wireName)
-            assertEquals("historical-metadata classification for $name", c.getString("meta"), metaLabel(parsed))
+            assertEquals("historical-metadata classification for $name", c.getString("meta").substringBefore("("), metaLabel(frame, family))
             // The reason and the verdict are one statement, not two that could drift apart.
             assertEquals(
                 "$name: ok must hold exactly when the reason is NONE",

@@ -38,13 +38,19 @@ data class CaffeineDoseProposal(
     val doseMgEach: Double,
     val inferredEpochSec: Long,
     val label: String,
+    /** The sentence named no time, so [inferredEpochSec] is the usual hour. */
+    val timeIsGuess: Boolean = false,
 ) {
     val totalMg: Double get() = count * doseMgEach
+
+    /** When it was taken, as far as is known: a guessed hour that has not come yet is now. A time that was said stands. */
+    fun takenAt(nowEpochSec: Long): Long = if (timeIsGuess) minOf(inferredEpochSec, nowEpochSec) else inferredEpochSec
 }
 
 data class MealTimingProposal(
     val inferredEpochSec: Long,
-    val classification: MealTimingClass,
+    /** Null when nobody logged or planned a bedtime and the sentence does not say: whether the meal was late is then not known. */
+    val classification: MealTimingClass?,
     val countsAsConfounder: Boolean,
 )
 
@@ -67,7 +73,7 @@ data class ParsedCheckInDraft(
  * 3. Explicit clock/relative time cues and quantity/dose extraction (`coffee`, `espresso`, `tea`,
  *    `energy drink`, `200mg caffeine`, `400mg magnesium`, `5g creatine`, alcohol units).
  * 4. Exact Starter-10 canonical mapping + custom catalog matching (`displayName`, `canonical`,
- *    `aliases`) backed by [Pharmacokinetics.assessCaffeineAtBedtime] and
+ *    `aliases`) backed by injected [CaffeineBedtimeAssessment] and
  *    [Pharmacokinetics.classifyMealTiming].
  */
 object JournalSentenceParser {
@@ -327,6 +333,7 @@ object JournalSentenceParser {
 
     private val DEFAULT_CAFFEINE_HOUR = LocalTime.of(10, 0)
     private val LATE_CAFFEINE_CUTOFF = LocalTime.of(14, 0)
+    private val EVENING_HOUR = LocalTime.of(21, 0)
 
     private data class TimeHint(
         val epochSec: Long,
@@ -334,6 +341,10 @@ object JournalSentenceParser {
         val isExplicitClock: Boolean,
         val isExplicitEarly: Boolean = false,
         val isExplicitLate: Boolean = false,
+        /** The words tie it to bedtime. */
+        val isBeforeBed: Boolean = false,
+        /** The words tie it to a bedtime that nobody gave, so [epochSec] is the evening's usual hour. */
+        val isGuess: Boolean = false,
     )
 
     private data class DoseCue(
@@ -353,13 +364,17 @@ object JournalSentenceParser {
     /**
      * Parses a single conversational check-in [sentence] into structured journal proposals,
      * caffeine dose events, last-meal timing, and any transparently preserved unmatched clauses.
+     *
+     * [plannedBedtimeEpochSec] is a bedtime that was logged or planned, or null. No other time is put in its place here: what the
+     * sentence gives is saved, so a stand-in would become a record.
      */
     fun parse(
         sentence: String,
         date: LocalDate,
         zone: ZoneId,
-        plannedBedtimeEpochSec: Long,
+        plannedBedtimeEpochSec: Long?,
         catalog: List<JournalCatalogDescriptor> = emptyList(),
+        caffeineAssessor: (doses: List<DoseEvent>, bedtimeEpochSec: Long) -> CaffeineBedtimeAssessment?,
     ): ParsedCheckInDraft {
         if (sentence.isBlank()) {
             return ParsedCheckInDraft(
@@ -378,7 +393,18 @@ object JournalSentenceParser {
                 catalogByNorm[norm] = item
             }
         }
-        val customCatalog = catalog.filter { normalizeKey(it.canonical) !in STARTER_NORM_SET }
+        for (item in catalog) {
+            for (alias in item.aliases) {
+                val normAlias = normalizeKey(alias)
+                if (normAlias.isNotEmpty() && normAlias !in catalogByNorm) {
+                    catalogByNorm[normAlias] = item
+                }
+            }
+        }
+        val customCatalog = catalog.filter { item ->
+            normalizeKey(item.canonical) !in STARTER_NORM_SET &&
+                item.aliases.none { normalizeKey(it) in STARTER_NORM_SET }
+        }
 
         fun descriptorForStarter(canonical: String): JournalCatalogDescriptor {
             val existing = catalogByNorm[normalizeKey(canonical)]
@@ -472,6 +498,7 @@ object JournalSentenceParser {
                             doseMgEach = caffeineMatch.doseMgEach,
                             inferredEpochSec = effectiveEpoch,
                             label = caffeineMatch.label,
+                            timeIsGuess = timeHint == null || timeHint.isGuess,
                         ),
                     )
                     caffeineClauses.add(clause)
@@ -514,7 +541,7 @@ object JournalSentenceParser {
 
                 val mealEpoch: Long? = when {
                     timeHint != null -> timeHint.epochSec
-                    isExplicitLateMeal && !negated -> epochFor(date, LocalTime.of(21, 0), zone)
+                    isExplicitLateMeal && !negated -> epochFor(date, EVENING_HOUR, zone)
                     isFastedOrEarly && !negated && clause.lowercase(Locale.US).contains("early") ->
                         epochFor(date, LocalTime.of(18, 30), zone)
                     else -> null
@@ -522,26 +549,27 @@ object JournalSentenceParser {
 
                 if (mealEpoch != null && !negated) {
                     matched = true
-                    val assessment = Pharmacokinetics.classifyMealTiming(mealEpoch, plannedBedtimeEpochSec)
-                    val proposal = MealTimingProposal(
-                        inferredEpochSec = mealEpoch,
-                        classification = assessment.classification,
-                        countsAsConfounder = assessment.countsAsConfounder,
-                    )
+                    val classification = when {
+                        plannedBedtimeEpochSec != null -> Pharmacokinetics.classifyMealTiming(mealEpoch, plannedBedtimeEpochSec).classification
+                        timeHint?.isBeforeBed == true -> MealTimingClass.LATE_MEAL
+                        else -> null
+                    }
+                    val isLate = classification == MealTimingClass.LATE_MEAL
+                    val proposal = MealTimingProposal(inferredEpochSec = mealEpoch, classification = classification, countsAsConfounder = isLate)
                     val currentBest = bestMealTiming
                     if (currentBest == null || proposal.inferredEpochSec >= currentBest.inferredEpochSec) {
                         bestMealTiming = proposal
                     }
                     val formattedTime = formatLocalTime(mealEpoch, zone)
                     when {
-                        assessment.countsAsConfounder || isExplicitLateMeal -> upsertProposal(
+                        isLate || isExplicitLateMeal -> upsertProposal(
                             descriptor = desc,
                             answeredYes = true,
                             numericValue = null,
                             noteSnippet = "meal at $formattedTime",
                             sourceClause = clause,
                         )
-                        assessment.classification == MealTimingClass.OPTIMAL_FASTED || isFastedOrEarly -> upsertProposal(
+                        classification == MealTimingClass.OPTIMAL_FASTED || isFastedOrEarly -> upsertProposal(
                             descriptor = desc,
                             answeredYes = false,
                             numericValue = null,
@@ -706,16 +734,14 @@ object JournalSentenceParser {
                     halfLifeHours = Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS,
                 )
             }
-            val assessment = Pharmacokinetics.assessCaffeineAtBedtime(
-                doses = doseEvents,
-                bedtimeEpochSec = plannedBedtimeEpochSec,
-            )
+            val assessment = plannedBedtimeEpochSec?.let { caffeineAssessor(doseEvents, it) }
+            val totalMg = assessment?.totalDailyMg ?: doseEvents.sumOf { it.doseMg }
             val cautionMg = Pharmacokinetics.CAFFEINE.bedtimeCautionMg ?: 50.0
             val anyAtOrAfterCutoff = caffeineDoses.any { dose ->
                 val local = Instant.ofEpochSecond(dose.inferredEpochSec).atZone(zone).toLocalTime()
                 !local.isBefore(LATE_CAFFEINE_CUTOFF)
             }
-            val isLate = assessment.residualMgAtBedtime >= cautionMg ||
+            val isLate = (assessment != null && assessment.residualMgAtBedtime >= cautionMg) ||
                 anyAtOrAfterCutoff ||
                 hasExplicitLateCaffeineCue
 
@@ -724,7 +750,7 @@ object JournalSentenceParser {
                 upsertProposal(
                     descriptor = lateCafDesc,
                     answeredYes = true,
-                    numericValue = assessment.totalDailyMg,
+                    numericValue = totalMg,
                     noteSnippet = combinedClauses,
                     sourceClause = caffeineClauses.first(),
                 )
@@ -734,7 +760,7 @@ object JournalSentenceParser {
                 upsertProposal(
                     descriptor = lateCafDesc,
                     answeredYes = false,
-                    numericValue = assessment.totalDailyMg,
+                    numericValue = totalMg,
                     noteSnippet = combinedClauses,
                     sourceClause = caffeineClauses.first(),
                 )
@@ -929,7 +955,7 @@ object JournalSentenceParser {
         clause: String,
         date: LocalDate,
         zone: ZoneId,
-        plannedBedtimeEpochSec: Long,
+        plannedBedtimeEpochSec: Long?,
         isCaffeineContext: Boolean,
         isMealContext: Boolean,
     ): TimeHint? {
@@ -984,9 +1010,9 @@ object JournalSentenceParser {
         val lower = clause.lowercase(Locale.US)
         return when {
             REL_BEFORE_BED_REGEX.containsMatchIn(lower) -> {
-                val sec = plannedBedtimeEpochSec - 45L * 60L
+                val sec = plannedBedtimeEpochSec?.let { it - 45L * 60L } ?: epochFor(date, EVENING_HOUR, zone)
                 val lt = Instant.ofEpochSecond(sec).atZone(zone).toLocalTime()
-                TimeHint(sec, lt, isExplicitClock = false, isExplicitLate = true)
+                TimeHint(sec, lt, isExplicitClock = false, isExplicitLate = true, isBeforeBed = true, isGuess = plannedBedtimeEpochSec == null)
             }
             REL_BEFORE_NOON_REGEX.containsMatchIn(lower) -> {
                 val lt = LocalTime.of(11, 0)
@@ -1005,7 +1031,7 @@ object JournalSentenceParser {
                 TimeHint(epochFor(date, lt, zone), lt, isExplicitClock = false, isExplicitEarly = true)
             }
             REL_EVENING_REGEX.containsMatchIn(lower) -> {
-                val lt = LocalTime.of(21, 0)
+                val lt = EVENING_HOUR
                 TimeHint(epochFor(date, lt, zone), lt, isExplicitClock = false, isExplicitLate = true)
             }
             else -> null

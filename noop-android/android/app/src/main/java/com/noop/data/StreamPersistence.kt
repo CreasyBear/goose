@@ -1,50 +1,9 @@
 package com.noop.data
 
-import com.noop.protocol.Streams
 import org.json.JSONObject
 
-/**
- * Bridge between the protocol-layer decode (`com.noop.protocol.Streams`) and the Room data layer's
- * insert shape ([StreamBatch]).
- *
- * The live persistence path decodes frames with `extractStreams(...)` (which yields a protocol
- * `Streams` of hr/rr/events/battery) and then needs a [StreamBatch] to hand to
- * [WhoopRepository.insert]. This mapper performs that conversion, including the deterministic
- * sorted-keys JSON encoding of each event's residual payload — the exact analog of Swift
- * `WhoopStore.encodePayload(_:)` (JSONEncoder with `.sortedKeys`), so the same payload always
- * serializes byte-identically (important for the event natural-key dedupe + macOS parity).
- *
- * `ts` widens Int (protocol, wall-clock unix seconds) -> Long (Room), matching every other ts in
- * the store.
- */
+/** How the bytes and payloads of a [StreamBatch] are written into a column: packed samples, and an event as JSON. */
 object StreamPersistence {
-
-    /** Convert a decoded protocol [Streams] batch into the Room [StreamBatch] insert shape. */
-    fun toBatch(streams: Streams, recvMs: Long? = null): StreamBatch = StreamBatch(
-        hr = streams.hr.map { HrRow(it.ts.toLong(), it.bpm, recvMs = recvMs) },
-        // `srcChannel` (#1071) rides through unchanged: which optical channel measured the beat is
-        // decided by the decoder and must survive to the row, or the two Oura channels become
-        // indistinguishable and every night is stored twice over.
-        rr = streams.rr.map { RrRow(it.ts.toLong(), it.rrMs, it.srcChannel, recvMs = recvMs) },
-        events = streams.events.map { EventEntry(it.ts.toLong(), it.kind, encodePayload(it.payload)) },
-        battery = streams.battery.map { BatteryRow(it.ts.toLong(), it.soc, it.mv, it.charging, it.source) },
-        // The WHOOP REALTIME_DATA stream carries no SpO2/skinTemp (those are type-47-only and arrive
-        // via the historical-offload path), so for a WHOOP batch these stay empty. A live source that
-        // DOES decode them (the Oura ring) populates the protocol Streams' spo2/skinTemp, which widen
-        // 1:1 onto the existing Room insert shape here.
-        // `unit` is carried on the protocol Spo2Sample/SkinTempSample for fidelity but is not yet
-        // persisted: Spo2Row/SkinTempRow (and the Room entities) have no unit column. The raw integers
-        // follow fixed conventions (skinTemp = centi-°C, °C = raw/100; spo2 = raw_adc), documented on the
-        // protocol carriers, so a missing column never causes a misread until a migration adds one.
-        spo2 = streams.spo2.map { Spo2Row(it.ts.toLong(), it.red, it.ir) },
-        skinTemp = streams.skinTemp.map { SkinTempRow(it.ts.toLong(), it.raw) },
-        // resp is populated by a live source that decodes a respiration value itself — the Oura ring's
-        // 0x6A `breath`, stored in milli-bpm under the ring's own deviceId (`OuraRespScale`). It stays
-        // empty for a WHOOP live batch, whose respiration rows arrive on the historical-offload path.
-        // The rows already carry the Room shape, so this is a pass-through, not a re-map.
-        resp = streams.resp.map { RespRow(it.ts.toLong(), it.raw) },
-        // gravity/steps/ppgHr remain type-47-only (historical offload), unchanged.
-    )
 
     /**
      * Pack a decoded v26 PPG waveform's samples as little-endian i16 (2 bytes/sample) — a single compact
@@ -107,8 +66,7 @@ object StreamPersistence {
      * sorted ascending (the same ordering `JSONEncoder.outputFormatting = [.sortedKeys]` produces),
      * quoting each value by its Kotlin type. Empty payloads encode to `{}`, matching Swift.
      *
-     * Public so the historical-offload extractor (`com.noop.protocol.extractHistoricalStreams`) can
-     * encode offloaded EVENT payloads through the SAME canonical encoder the live path uses.
+     * The core encodes the events of a sync by the same rule (`StreamStore.encodePayload`).
      */
     fun encodePayload(payload: Map<String, Any?>): String {
         if (payload.isEmpty()) return "{}"

@@ -17,16 +17,16 @@ import Foundation
 ///
 /// FORMAT: newline-delimited JSON, one received TLV notification per line, hand-built in FIXED key order so
 /// it is byte-stable + testable. `hex` is the notification's raw bytes as contiguous lowercase hex.
-public enum OuraRawDumpLine {
+package enum OuraRawDumpLine {
     /// Bump when the record shape changes so a downstream reader can branch on `schema`.
-    public static let schema = 1
+    package static let schema = 1
 
     /// One JSONL record (NO trailing newline — the writer adds it). `deviceId`/`iso` are app-generated, so
     /// neither needs JSON string-escaping here.
     ///   - utc:   the wall-clock arrival time (unix seconds) of the notification.
     ///   - iso:   human-readable UTC of `utc`.
     ///   - bytes: the raw TLV notification bytes, hex-encoded verbatim (one or more packed `2+len` records).
-    public static func encode(deviceId: String, utc: Int, iso: String, bytes: [UInt8]) -> String {
+    package static func encode(deviceId: String, utc: Int, iso: String, bytes: [UInt8]) -> String {
         let hex = bytes.map { String(format: "%02x", $0) }.joined()
         return "{\"schema\":\(schema),\"deviceId\":\"\(deviceId)\",\"utc\":\(utc),"
              + "\"iso\":\"\(iso)\",\"hex\":\"\(hex)\"}"

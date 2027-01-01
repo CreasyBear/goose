@@ -1,0 +1,314 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "nowEpochSec": 1796119200,
+  "dayIso": "2026-12-01",
+  "doses": [
+    {
+      "id": "caf-y",
+      "compoundId": "caffeine",
+      "amount": 100,
+      "unit": "MG",
+      "takenAtEpochSec": 1796025600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false,
+      "scheduleId": "caf-am"
+    },
+    {
+      "id": "mel-key",
+      "compoundId": "melatonin_ir",
+      "amount": 1,
+      "unit": "MG",
+      "takenAtEpochSec": 1796115600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false,
+      "scheduleId": "mel-pm",
+      "externalRefId": "sched:mel-pm:2026-12-01"
+    },
+    {
+      "id": "tirz-near",
+      "compoundId": "tirzepatide_sc",
+      "amount": 5,
+      "unit": "MG",
+      "takenAtEpochSec": 1796068800,
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false,
+      "scheduleId": "tirz-wk"
+    },
+    {
+      "id": "sema-prev",
+      "compoundId": "semaglutide_sc",
+      "amount": 0.5,
+      "unit": "MG",
+      "takenAtEpochSec": 1795510800,
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false,
+      "scheduleId": "sema-wk"
+    }
+  ],
+  "mealEpochsSec": [
+    1796110200
+  ],
+  "schedules": [
+    {
+      "id": "caf-am",
+      "compoundId": "caffeine",
+      "startEpochSec": 1795161600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 100,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 90,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "mel-pm",
+      "compoundId": "melatonin_ir",
+      "startEpochSec": 1793570400,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 1,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 90,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "sema-wk",
+      "compoundId": "semaglutide_sc",
+      "startEpochSec": 1795510800,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 0.5,
+          "unit": "MG",
+          "intervalHours": 168,
+          "durationDays": 120,
+          "label": ""
+        }
+      ],
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "tirz-wk",
+      "compoundId": "tirzepatide_sc",
+      "startEpochSec": 1794909600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 5,
+          "unit": "MG",
+          "intervalHours": 168,
+          "durationDays": 120,
+          "label": ""
+        }
+      ],
+      "route": "SUBCUTANEOUS",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "caf-titrate",
+      "compoundId": "caffeine",
+      "startEpochSec": 1795935600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 50,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 2,
+          "label": "Start"
+        },
+        {
+          "stepIndex": 1,
+          "amount": 75,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 30,
+          "label": "Week 2"
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    }
+  ],
+  "metrics": {
+    "source": "PRIMARY_STRAP"
+  },
+  "momentumDays": [
+    {
+      "dayIso": "2026-11-25",
+      "met": false
+    },
+    {
+      "dayIso": "2026-11-26",
+      "met": false
+    },
+    {
+      "dayIso": "2026-11-27",
+      "met": true
+    },
+    {
+      "dayIso": "2026-11-28",
+      "met": true
+    },
+    {
+      "dayIso": "2026-11-29",
+      "met": true
+    },
+    {
+      "dayIso": "2026-11-30",
+      "met": true
+    },
+    {
+      "dayIso": "2026-12-01",
+      "met": false
+    }
+  ],
+  "archive": [
+    {
+      "dayIso": "2026-11-22",
+      "wristValid": true,
+      "hrvMs": 50,
+      "restingHrBpm": 55,
+      "sleepMinutes": 400,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 10,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 5,
+      "hasConfirmedPkDose": true
+    },
+    {
+      "dayIso": "2026-11-23",
+      "wristValid": true,
+      "hrvMs": 51,
+      "restingHrBpm": 54,
+      "sleepMinutes": 410,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 11,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 40,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-11-24",
+      "wristValid": true,
+      "hrvMs": 52,
+      "restingHrBpm": 53,
+      "sleepMinutes": 420,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 12,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 5,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-11-25",
+      "wristValid": true,
+      "hrvMs": 53,
+      "restingHrBpm": 55,
+      "sleepMinutes": 430,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 13,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 40,
+      "hasConfirmedPkDose": true
+    },
+    {
+      "dayIso": "2026-11-26",
+      "wristValid": false,
+      "dayStrain": 0,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 0,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-11-27",
+      "wristValid": true,
+      "hrvMs": 55,
+      "restingHrBpm": 53,
+      "sleepMinutes": 450,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 15,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 40,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-11-28",
+      "wristValid": true,
+      "hrvMs": 56,
+      "restingHrBpm": 55,
+      "sleepMinutes": 460,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 4,
+      "restModeHonored": true,
+      "bedtimeCaffeineMg": 5,
+      "hasConfirmedPkDose": true
+    },
+    {
+      "dayIso": "2026-11-29",
+      "wristValid": true,
+      "hrvMs": 57,
+      "restingHrBpm": 54,
+      "sleepMinutes": 470,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 17,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 40,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-11-30",
+      "wristValid": true,
+      "hrvMs": 58,
+      "restingHrBpm": 53,
+      "sleepMinutes": 480,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 18,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 5,
+      "hasConfirmedPkDose": false
+    },
+    {
+      "dayIso": "2026-12-01",
+      "wristValid": true,
+      "hrvMs": 59,
+      "restingHrBpm": 55,
+      "sleepMinutes": 490,
+      "sleepHrCoverage": 0.9,
+      "dayStrain": 19,
+      "restModeHonored": false,
+      "bedtimeCaffeineMg": 40,
+      "hasConfirmedPkDose": true
+    }
+  ],
+  "activeStackCount": 0,
+  "compoundOverrides": []
+}

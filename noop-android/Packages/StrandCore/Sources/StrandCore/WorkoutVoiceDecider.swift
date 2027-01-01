@@ -5,23 +5,23 @@ import StrandAnalytics
 /// Android core: the announcement schedule (`WorkoutFeedbackSchedule`), the opt-in range warnings
 /// (`WorkoutRangeAlertEngine`) with their priority (zone, then pace or speed), the one-minute cooldown and the short
 /// silence after a phase cue. It decides only; each platform words and speaks the result.
-public struct WorkoutVoiceDecider: Sendable {
+package struct WorkoutVoiceDecider: Sendable {
     /// The wearer's choices for this workout, read once a tick.
-    public struct Settings: Equatable, Sendable {
-        public var voiceEnabled: Bool
+    package struct Settings: Equatable, Sendable {
+        package var voiceEnabled: Bool
         /// Announcement distance in the wearer's unit (0, 0.5, 1 or 2); 0 announces by time only.
-        public var distanceInterval: Double
-        public var timeIntervalSeconds: Double
-        public var imperial: Bool
-        public var usesRoute: Bool
-        public var heartRateAlert: Bool
-        public var motionAlert: Bool
+        package var distanceInterval: Double
+        package var timeIntervalSeconds: Double
+        package var imperial: Bool
+        package var usesRoute: Bool
+        package var heartRateAlert: Bool
+        package var motionAlert: Bool
         /// Pace range in seconds per unit (fastest, slowest), for sports read as pace.
-        public var paceRange: ClosedRange<Double>?
+        package var paceRange: ClosedRange<Double>?
         /// Speed range in km/h, for sports read as speed.
-        public var speedRangeKmh: ClosedRange<Double>?
+        package var speedRangeKmh: ClosedRange<Double>?
 
-        public init(voiceEnabled: Bool, distanceInterval: Double, timeIntervalSeconds: Double, imperial: Bool,
+        package init(voiceEnabled: Bool, distanceInterval: Double, timeIntervalSeconds: Double, imperial: Bool,
                     usesRoute: Bool, heartRateAlert: Bool, motionAlert: Bool, paceRange: ClosedRange<Double>?,
                     speedRangeKmh: ClosedRange<Double>?) {
             self.voiceEnabled = voiceEnabled; self.distanceInterval = distanceInterval
@@ -32,20 +32,20 @@ public struct WorkoutVoiceDecider: Sendable {
     }
 
     /// The running workout at one tick.
-    public struct Snapshot: Sendable {
-        public var now: Double
-        public var elapsedSeconds: Int
-        public var distanceMeters: Double?
-        public var distanceFresh: Bool
-        public var isPaused: Bool
+    package struct Snapshot: Sendable {
+        package var now: Double
+        package var elapsedSeconds: Int
+        package var distanceMeters: Double?
+        package var distanceFresh: Bool
+        package var isPaused: Bool
         /// The zone (1 to 5) of the latest fresh heart rate, nil without one.
-        public var zone: Int?
-        public var targetZone: Int?
-        public var speedMps: Double?
-        public var usesSpeed: Bool
-        public var coachingSuppressed: Bool
+        package var zone: Int?
+        package var targetZone: Int?
+        package var speedMps: Double?
+        package var usesSpeed: Bool
+        package var coachingSuppressed: Bool
 
-        public init(now: Double, elapsedSeconds: Int, distanceMeters: Double?, distanceFresh: Bool, isPaused: Bool,
+        package init(now: Double, elapsedSeconds: Int, distanceMeters: Double?, distanceFresh: Bool, isPaused: Bool,
                     zone: Int?, targetZone: Int?, speedMps: Double?, usesSpeed: Bool, coachingSuppressed: Bool = false) {
             self.now = now; self.elapsedSeconds = elapsedSeconds; self.distanceMeters = distanceMeters
             self.distanceFresh = distanceFresh; self.isPaused = isPaused; self.zone = zone; self.targetZone = targetZone
@@ -53,9 +53,9 @@ public struct WorkoutVoiceDecider: Sendable {
         }
     }
 
-    public enum Warning: String, Sendable { case zoneAbove, zoneBelow, faster, slower }
+    package enum Warning: String, Sendable { case zoneAbove, zoneBelow, faster, slower }
 
-    public enum Decision: Equatable, Sendable {
+    package enum Decision: Equatable, Sendable {
         /// A range warning; the platform shows it and speaks it when the voice is on.
         case warning(Warning)
         /// A scheduled announcement; `distanceMeters` is set when a distance mark was reached.
@@ -69,24 +69,24 @@ public struct WorkoutVoiceDecider: Sendable {
     private var mutedUntil = -Double.infinity
     private var voiceWasEnabled = false
 
-    public init() {}
+    package init() {}
 
     /// Auto-pause is for GPS running and cycling only, where standing still means a real stop.
-    public static func supportsAutoPause(sport: String, gps: Bool) -> Bool {
+    package static func supportsAutoPause(sport: String, gps: Bool) -> Bool {
         gps && ["Running", "Cycling", "Mountain biking"].contains(sport)
     }
 
     /// Starts a workout (or a restore) without speaking a backlog.
-    public mutating func begin(settings: Settings, snapshot: Snapshot) {
+    package mutating func begin(settings: Settings, snapshot: Snapshot) {
         self = WorkoutVoiceDecider()
         voiceWasEnabled = settings.voiceEnabled
         prime(settings, snapshot)
     }
 
     /// A phase cue spoke: range and split speech wait eight seconds behind it.
-    public mutating func phaseCue(at now: Double) { mutedUntil = now + 8 }
+    package mutating func phaseCue(at now: Double) { mutedUntil = now + 8 }
 
-    public mutating func tick(settings: Settings, snapshot s: Snapshot) -> Decision? {
+    package mutating func tick(settings: Settings, snapshot s: Snapshot) -> Decision? {
         if settings.voiceEnabled != voiceWasEnabled {
             voiceWasEnabled = settings.voiceEnabled
             prime(settings, s)

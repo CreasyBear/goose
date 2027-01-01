@@ -1,12 +1,10 @@
 package com.noop.widget
 
+import com.noop.domain.GooseSessionClocks
+import com.noop.core.runCatchingCancellable
 import com.noop.core.CoreStress
-import com.noop.core.CoreRead
-import com.noop.analytics.DaytimeStress
 import com.noop.data.WhoopRepository
-import com.noop.ui.selectedDaytimeStressMode
-import com.noop.ui.stressLocalDayWindowContaining
-import java.time.Instant
+import com.noop.domain.stressLocalDayWindowContaining
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -39,6 +37,9 @@ internal object StressWidgetProducer {
         val activityMaskedHours: Int,
     )
 
+    /** Today from the core; a test puts its own answer here. */
+    @Volatile internal var scoreToday: (Boolean) -> CoreStress.Day? = CoreStress::day
+
     /** What the last computation saw and produced, swapped in as ONE value.
      *
      *  Three separate fields could tear: a second caller arriving between two of the assignments would
@@ -46,6 +47,8 @@ internal object StressWidgetProducer {
      *  scored against. Only the view model calls this today, so that is a narrow window, but an
      *  immutable holder closes it for free and survives a second caller being added later. */
     private data class Memo(
+        val generation: Long,
+        val sample: Boolean,
         val fingerprint: String,
         val day: Long,
         val personalBaseline: Boolean,
@@ -150,21 +153,26 @@ internal object StressWidgetProducer {
         repo: WhoopRepository,
         deviceId: String?,
         personalBaseline: Boolean = false,
-        nowSeconds: Long = System.currentTimeMillis() / 1000L,
-        zone: ZoneId = ZoneId.systemDefault(),
-    ): Curve? = withContext(Dispatchers.Default) {
+        nowSeconds: Long = GooseSessionClocks.current().capture().epochSec,
+        zone: ZoneId = GooseSessionClocks.current().zone,
+    ): Curve? = withContext(Dispatchers.Default + GooseSessionClocks.element()) {
+        val app = com.noop.NoopApplication.instanceOrNull()
+        val admission = app?.writerAdmission
+        val generation = admission?.currentGeneration() ?: 0L
+        val sample = GooseSessionClocks.current().capture().isSample || admission?.isSampleMode == true
         // OFF the caller's dispatcher, because one caller is a LaunchedEffect body and that means the
-        // main thread. Room's suspend DAOs move the queries themselves, but the row merge and
-        // DaytimeStress.analyze do not, so a day of heart rate was being bucketed and scored on the UI
-        // thread of the Today screen. Fixed here rather than at the call site so every caller gets it:
+        // main thread, and the core's answer blocks. Here rather than at the call site so every caller gets it:
         // the connection service, the periodic widget worker and the screen all reach this one function.
-        if (deviceId.isNullOrBlank()) return@withContext null
-        runCatching {
+        fun current() = admission?.isGenerationCurrent(generation) != false &&
+            (app == null || app.isSampleProcess || !widgetSourceUnavailable(app))
+        if (deviceId.isNullOrBlank() || !current()) return@withContext null
+        runCatchingCancellable {
             val window = stressLocalDayWindowContaining(nowSeconds, zone)
             val day = window.day.toEpochDay()
             val from = window.fromEpochSecond
 
             val fingerprint = repo.hrUnionFingerprint(deviceId, from, nowSeconds)
+            if (!current()) return@runCatchingCancellable null
             // Fingerprint the same source union that hrSamplesUnion reads: a backfill under an archived
             // strap or canonical import must invalidate the curve even when the active strap is idle.
             // The source ids are part of the witness, so switching active sources cannot replay a
@@ -175,52 +183,24 @@ internal object StressWidgetProducer {
             // order. The preference is part of the identity so one surface can never receive the other
             // lens merely because today's HR fingerprint is unchanged.
             val memoHit = memos[personalBaseline]?.takeIf {
-                it.day == day && it.fingerprint == fingerprint
+                it.generation == generation && it.sample == sample && it.day == day && it.fingerprint == fingerprint
             }
             if (memoHit != null) {
-                return@runCatching Curve(memoHit.points, day, memoHit.activityMaskedHours)
+                return@runCatchingCancellable Curve(memoHit.points, day, memoHit.activityMaskedHours)
             }
 
-            // Parity plan 1.3: once a screen has opened the shared core this process, the core scores today from its
-            // own union store as Apple does; until then (a cold widget worker) the Room path below stays.
-            val core = if (CoreRead.isOpen) CoreStress.day(personalBaseline) else null
-            val hr = if (core != null) emptyList() else repo.hrSamplesUnion(deviceId, from, nowSeconds, limit = 200_000)
-            val result = if (core != null) {
-                core.result
-            } else if (hr.size < DaytimeStress.minHourHrSamples) {
-                // Too little signal to score honestly. An EMPTY curve, not a null: this is a real
-                // answer about today, and the widget should drop yesterday's line rather than keep it.
-                DaytimeStress.Result.EMPTY
-            } else {
-                val rr = repo.rrIntervalsUnion(deviceId, from, nowSeconds, limit = 200_000)
-                // Wrist accelerometer for the motion gate, so an ambulatory hour reads as exertion
-                // rather than as stress. Empty on hardware or imports without gravity, which degrades
-                // to no masking exactly as the screen does.
-                val gravity = repo.gravitySamplesUnion(deviceId, from, nowSeconds, limit = 200_000)
-                val tzOffsetSeconds =
-                    zone.rules.getOffset(Instant.ofEpochSecond(nowSeconds)).totalSeconds.toLong()
-                val mode = selectedDaytimeStressMode(
-                    repo, deviceId, window.day, zone, personalBaseline,
-                )
-                DaytimeStress.analyze(
-                    hr, rr, gravity, tzOffsetSeconds, mode,
-                    includeTimeline = true,
-                    // The half-step display series rather than the bare hours: same scored window,
-                    // same reference, read twice as often, so the curve tracks the day instead of
-                    // stepping through it. Coverage copy reads `activityMaskedHours` from the
-                    // non-overlapping hourly result below; counting these display points would
-                    // double-count the half-step windows.
-                )
-            }
-            val points = result.timeline.map {
-                // startTs is the wall-clock bucket start with the local shift already undone, so it
-                // is a true instant and formats correctly against the device's zone.
+            // The core scores the day, as for the Stress page. No answer is not "scored nothing": the widget keeps what it had.
+            val result = scoreToday(personalBaseline)?.result ?: return@runCatchingCancellable null
+            // The hours before the first one that says something are the night: the curve starts with the day, as before.
+            val points = result.timeline.dropWhile { it.level == null && !it.maskedForActivity }.map {
+                // startTs is a true instant and formats correctly against the device's zone.
                 StressPoint(ts = it.startTs, level = it.level, moving = it.maskedForActivity)
             }
 
+            if (!current()) return@runCatchingCancellable null
             memos = memos + (
                 personalBaseline to Memo(
-                    fingerprint, day, personalBaseline, points, result.activityMaskedHours,
+                    generation, sample, fingerprint, day, personalBaseline, points, result.activityMaskedHours,
                 )
             )
             Curve(points, day, result.activityMaskedHours)
@@ -230,5 +210,6 @@ internal object StressWidgetProducer {
     /** Drops both memo slots so a test starts from a known state. */
     fun resetForTest() {
         memos = emptyMap()
+        scoreToday = CoreStress::day
     }
 }

@@ -59,13 +59,18 @@ final class BehaviorInsightsTests: XCTestCase {
 
     func testEffectIgnoresBehaviorDaysWithNoOutcome() {
         // "z" is in behaviorDays but has no outcome value → not counted in nWith.
-        let outcome: [String: Double] = ["a": 60, "b": 62, "c": 70, "d": 72]
-        let e = BehaviorInsights.effect(behaviorDays: ["a", "b", "z"],
-                                        controlDays: Set(outcome.keys).subtracting(["a", "b", "z"]),
+        let outcome: [String: Double] = ["a": 60, "b": 62, "c": 61, "d": 61, "e": 70, "f": 72, "g": 71, "h": 71]
+        let days: Set<String> = ["a", "b", "c", "d", "z"]
+        let e = BehaviorInsights.effect(behaviorDays: days, controlDays: Set(outcome.keys).subtracting(days),
                                         outcomeByDay: outcome,
                                         behavior: "X", outcome: "Recovery")!
-        XCTAssertEqual(e.nWith, 2)        // a, b only
-        XCTAssertEqual(e.nWithout, 2)     // c, d
+        XCTAssertEqual(e.nWith, 4)        // a to d only
+        XCTAssertEqual(e.nWithout, 4)     // e to h
+        // Three days are no mean, on either side.
+        for three in [["a", "b", "c", "z"], ["a", "b", "c", "d", "e"]] as [Set<String>] {
+            XCTAssertNil(BehaviorInsights.effect(behaviorDays: three, controlDays: Set(outcome.keys).subtracting(three),
+                                                 outcomeByDay: outcome, behavior: "X", outcome: "Recovery"))
+        }
     }
 
     // MARK: - significance flips
@@ -122,10 +127,9 @@ final class BehaviorInsightsTests: XCTestCase {
         ]
         // Strong: cleanly splits the low half (d1..d6) vs high half → big |d|, significant.
         let strong: Set<String> = ["d1", "d2", "d3", "d4", "d5", "d6"]
-        // Weak: a scattered 3-day set, small + not enough per-group for significance.
-        let weak: Set<String> = ["d1", "d7", "d2"]
-        // Tiny-but-significant-impossible: 2 days only.
-        let tiny: Set<String> = ["d3", "d9"]
+        // Weak and Tiny: scattered 4-day sets, small + not enough per-group for significance.
+        let weak: Set<String> = ["d1", "d7", "d2", "d8"]
+        let tiny: Set<String> = ["d3", "d9", "d4", "d10"]
 
         // Predates the Yes/No split and tests the ranking math, so it keeps its original partition
         // by declaring the complement as controls explicitly.
@@ -146,17 +150,17 @@ final class BehaviorInsightsTests: XCTestCase {
     }
 
     func testRankDropsUncomputableBehaviors() {
-        let outcome: [String: Double] = ["a": 60, "b": 62, "c": 70, "d": 72]
+        let outcome: [String: Double] = ["a": 60, "b": 62, "c": 61, "d": 61, "e": 70, "f": 72, "g": 71, "h": 71]
         // "AllDays" covers every day → no without group → dropped.
         // Predates the Yes/No split and tests the ranking math, so it keeps its original partition
         // by declaring the complement as controls explicitly.
         let all = Set(outcome.keys)
         let ranked = BehaviorInsights.rank(behaviors: [
-            "AllDays": ["a", "b", "c", "d"],
-            "Half": ["a", "b"],
+            "AllDays": all,
+            "Half": ["a", "b", "c", "d"],
         ], controls: [
-            "AllDays": all.subtracting(["a", "b", "c", "d"]),
-            "Half": all.subtracting(["a", "b"]),
+            "AllDays": [],
+            "Half": all.subtracting(["a", "b", "c", "d"]),
         ], outcomeByDay: outcome, outcome: "Recovery")
         XCTAssertEqual(ranked.count, 1)
         XCTAssertEqual(ranked.first?.behavior, "Half")
@@ -181,31 +185,31 @@ final class BehaviorInsightsTests: XCTestCase {
 
     func testSentenceHigherWithPercent() {
         let outcome: [String: Double] = [
-            "w1": 79, "w2": 81, "w3": 80,    // mean 80
-            "o1": 49, "o2": 51, "o3": 50,    // mean 50
+            "w1": 79, "w2": 81, "w3": 80, "w4": 80,    // mean 80
+            "o1": 49, "o2": 51, "o3": 50, "o4": 50,    // mean 50
         ]
-        let e = BehaviorInsights.effect(behaviorDays: ["w1", "w2", "w3"],
-                                        controlDays: Set(outcome.keys).subtracting(["w1", "w2", "w3"]),
+        let e = BehaviorInsights.effect(behaviorDays: ["w1", "w2", "w3", "w4"],
+                                        controlDays: Set(outcome.keys).subtracting(["w1", "w2", "w3", "w4"]),
                                         outcomeByDay: outcome,
                                         behavior: "Meditation", outcome: "Recovery")!
         let s = BehaviorInsights.sentence(e)
-        // delta +30, pct +60% → "60% higher (avg 80 vs 50, n=3 vs 3)".
-        XCTAssertEqual(s, "On days you logged ‘Meditation’, Recovery was 60% higher (avg 80 vs 50, n=3 vs 3).")
+        // delta +30, pct +60% → "60% higher (avg 80 vs 50, n=4 vs 4)".
+        XCTAssertEqual(s, "On days you logged ‘Meditation’, Recovery was 60% higher (avg 80 vs 50, n=4 vs 4).")
     }
 
     func testSentenceFallsBackToUnitsWhenPctUndefined() {
         // meanWithout 0 → pctChange nil → sentence uses absolute units.
         let outcome: [String: Double] = [
-            "w1": 5, "w2": 5, "w3": 5,
-            "o1": 0, "o2": 0, "o3": 0,
+            "w1": 5, "w2": 5, "w3": 5, "w4": 5,
+            "o1": 0, "o2": 0, "o3": 0, "o4": 0,
         ]
-        let e = BehaviorInsights.effect(behaviorDays: ["w1", "w2", "w3"],
-                                        controlDays: Set(outcome.keys).subtracting(["w1", "w2", "w3"]),
+        let e = BehaviorInsights.effect(behaviorDays: ["w1", "w2", "w3", "w4"],
+                                        controlDays: Set(outcome.keys).subtracting(["w1", "w2", "w3", "w4"]),
                                         outcomeByDay: outcome,
                                         behavior: "X", outcome: "HRV")!
         XCTAssertNil(e.pctChange)
         let s = BehaviorInsights.sentence(e)
-        XCTAssertEqual(s, "On days you logged ‘X’, HRV was 5.0 higher (avg 5 vs 0, n=3 vs 3).")
+        XCTAssertEqual(s, "On days you logged ‘X’, HRV was 5.0 higher (avg 5 vs 0, n=4 vs 4).")
     }
     // MARK: - Unlogged days are not answers (the Reddit report)
 
@@ -258,4 +262,20 @@ final class BehaviorInsightsTests: XCTestCase {
                                             outcomeByDay: outcome, outcome: "Recovery").isEmpty)
     }
 
+    /// A rest or sick day is no evidence for a habit, and the answer says how many there were. When nobody can say which days
+    /// those are, there is no effect.
+    func testRestAndSickDaysAreInNeitherGroupAndAreCounted() throws {
+        let yes: Set<String> = ["d1", "d2", "d3", "d8", "d9"], no: Set<String> = ["d4", "d5", "d6", "d10"]
+        let outcomes = ["d1": 60.0, "d2": 60, "d3": 10, "d4": 60, "d5": 60, "d6": 60, "d7": 10, "d8": 60, "d9": 60, "d10": 60]
+        func rank(_ leavingOut: Set<String>?) -> [BehaviorEffect] {
+            BehaviorInsights.rank(behaviors: ["Late meal": yes], controls: ["Late meal": no], outcomeByDay: outcomes, outcome: "HRV",
+                                  leavingOut: leavingOut)
+        }
+        let every = try XCTUnwrap(rank([]).first), asked = try XCTUnwrap(rank(["d3", "d7"]).first)
+        XCTAssertNotEqual(every.delta, 0)
+        XCTAssertEqual(every.leftOut, 0)
+        XCTAssertEqual([asked.nWith, asked.nWithout, asked.leftOut], [4, 4, 1], "nobody answered on d7")
+        XCTAssertEqual(asked.delta, 0)
+        XCTAssertTrue(rank(nil).isEmpty)
+    }
 }

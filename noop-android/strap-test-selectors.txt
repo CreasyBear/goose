@@ -62,17 +62,13 @@ com.noop.data.TsSourceStoreTest
 com.noop.ble.LiveWriterTsSourceTest
 
 # History offload durability, ACK 23 gate & offload ledger (#64, W3.3)
-com.noop.ble.OffloadStateMachineTest
+com.noop.ble.HistorySyncTest
+com.noop.ble.GattParseFastPathTest
 com.noop.ble.FrameGateTest
 com.noop.data.raw.RawOutboxDurabilityAckTest
 com.noop.ble.MgWave1SafetyFalsifierTest.rcH21*
-com.noop.ble.offload.CommittedChunkTest
 com.noop.ble.offload.HistoryAck23SourceGuardTest
-com.noop.ble.offload.BackfillerCursorSplitTest
-com.noop.ble.offload.BackfillerFaultInjectionTest
 com.noop.ble.offload.EndTokenTest
-com.noop.ble.offload.ImplausibleTsCauseTest
-com.noop.ble.offload.ExpectedCountCheckTest
 com.noop.ble.offload.OffloadEndClassifierTest
 com.noop.ble.offload.HistoryServedLatchTest
 com.noop.ble.offload.ExternalTrimDetectorTest
@@ -96,7 +92,6 @@ com.noop.analytics.SleepAccuracyStatementTest
 
 # Acquisition export, raw bundle round-trip, backup & Goose UI guards
 com.noop.data.export.AcquisitionExportTest
-com.noop.data.raw.RawBundleExportRoundTripTest
 com.noop.core.CoreBackupTest
 com.noop.ui.goose.GooseUiLogicTest
 com.noop.ui.goose.GooseNoForgeBounceGuardTest

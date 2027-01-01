@@ -1,12 +1,7 @@
 package com.noop.ble.offload
 
 import android.app.Application
-import com.noop.ble.ledger.FirmwareCapabilityObservation
 import com.noop.ble.ledger.LinkDeviceKey
-import com.noop.ble.ledger.LinkIdentity
-import com.noop.ble.ledger.LinkLedgerRecord
-import com.noop.ble.ledger.SqliteFirmwareCapabilityStore
-import com.noop.ble.ledger.SqliteLinkLedger
 import com.noop.protocol.DataRangeReply
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,12 +19,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * RC-H6 T3-2 verification tests for off-`goose-ble-gatt` ordered SQLite ledger queues:
+ * RC-H6 T3-2 verification tests for the ordered SQLite ledger queue off `goose-ble-gatt`:
  * - [SqliteHistoryOffloadLedger] (`asyncWrites = true`): strict FIFO ordering, monotonic
  *   collision-free `attemptId` assignment across attempts & reopens, zero caller-thread SQLite I/O,
  *   synchronous `appendChunk` durability barrier before ACK 23, and clean `flush()` / `close()`.
- * - [SqliteLinkLedger] (`asyncWrites = true`): off-caller-thread FIFO `upsert` / orphan-close
- *   and clean `flush()` before reads/export/disconnect.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
@@ -234,88 +227,6 @@ class AsyncLedgerOrderingTest {
             assertEquals("New attempt started after enqueueCloseOrphans must stay open", null, openNew!!.end)
         } finally {
             reopened.close()
-        }
-    }
-
-    @Test
-    fun linkLedgerAsyncWritesPreserveFifoOrderingOffCallerThreadAndFlushCleanly() {
-        val ctx = RuntimeEnvironment.getApplication()
-        val dbName = "async_link_ledger_${UUID.randomUUID()}.db"
-        val ledger = SqliteLinkLedger(ctx, dbName, asyncWrites = true)
-        try {
-            val open = LinkLedgerRecord(
-                linkId = "link-open-1",
-                startedAtMs = 1_800_000_000_000L,
-                endedAtMs = null,
-                redactedDeviceId = "AA:BB:CC:DD:EE:FF",
-                hardwareFamily = "whoop5",
-            )
-            val openSaved = ledger.upsert(open)
-            assertEquals("AA:XX:XX:XX:XX:FF", openSaved.redactedDeviceId)
-            // Enqueue orphan close strictly after the open row, then open a fresh link row strictly after.
-            ledger.enqueueCloseOrphans()
-            val fresh = LinkLedgerRecord(
-                linkId = "link-fresh-2",
-                startedAtMs = 1_800_000_050_000L,
-                endedAtMs = null,
-                redactedDeviceId = "AA:BB:CC:DD:EE:FF",
-                hardwareFamily = "whoop5",
-            )
-            ledger.upsert(fresh)
-
-            assertTrue(ledger.flush())
-            val closedOrphan = ledger.findById("link-open-1")
-            assertNotNull(closedOrphan)
-            assertEquals(LinkIdentity.DISCONNECT_PROCESS_DEATH, closedOrphan!!.disconnectReason)
-            assertNotNull(closedOrphan.endedAtMs)
-
-            val activeRow = ledger.findById("link-fresh-2")
-            assertNotNull(activeRow)
-            assertEquals(null, activeRow!!.endedAtMs)
-
-            // RC-H6 L3: SqliteFirmwareCapabilityStore.finishLink stays atomic inside its transaction
-            // even when paired with SqliteLinkLedger(asyncWrites = true).
-            val capStore = SqliteFirmwareCapabilityStore(ledger)
-            val fw1Obs = FirmwareCapabilityObservation(
-                deviceKey = fresh.deviceKey,
-                fwSource = LinkIdentity.FW_SOURCE_HELLO,
-                firmwareVersion = "50.40.0.0",
-                redactedDeviceId = fresh.redactedDeviceId,
-                hardwareFamily = "whoop5",
-                observedAtMs = 1_800_000_055_000L,
-                linkId = "link-fresh-2",
-                endOfLink = true,
-            )
-            capStore.finishLink(fresh.copy(endedAtMs = 1_800_000_055_000L, firmwareVersion = "50.40.0.0", fwSource = LinkIdentity.FW_SOURCE_HELLO), fw1Obs)
-            val link3 = LinkLedgerRecord(
-                linkId = "link-fw-bump-3",
-                startedAtMs = 1_800_000_060_000L,
-                endedAtMs = 1_800_000_070_000L,
-                redactedDeviceId = "AA:BB:CC:DD:EE:FF",
-                firmwareVersion = "50.41.1.0",
-                fwSource = LinkIdentity.FW_SOURCE_HELLO,
-                hardwareFamily = "whoop5",
-            )
-            val fw2Obs = FirmwareCapabilityObservation(
-                deviceKey = link3.deviceKey,
-                fwSource = LinkIdentity.FW_SOURCE_HELLO,
-                firmwareVersion = "50.41.1.0",
-                redactedDeviceId = link3.redactedDeviceId,
-                hardwareFamily = "whoop5",
-                observedAtMs = 1_800_000_070_000L,
-                linkId = "link-fw-bump-3",
-                endOfLink = true,
-            )
-            capStore.finishLink(link3, fw2Obs)
-            val bumped = ledger.findById("link-fw-bump-3")
-            assertNotNull(bumped)
-            assertEquals(
-                "firmwareChangedFrom must be stamped atomically inside finishLink even with asyncWrites = true",
-                "50.40.0.0",
-                bumped!!.firmwareChangedFrom,
-            )
-        } finally {
-            ledger.close()
         }
     }
 }

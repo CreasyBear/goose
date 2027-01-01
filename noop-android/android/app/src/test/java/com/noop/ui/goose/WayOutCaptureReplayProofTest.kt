@@ -52,7 +52,9 @@ class WayOutCaptureReplayProofTest {
             return listOf(entry)
         }
 
-        override fun deleteEntries(ids: List<String>) = ids.mapNotNull { entries.remove(it) }
+        override fun deleteEntries(ids: List<String>) =
+            com.noop.core.CoreFood.Removed(ids.mapNotNull { entries.remove(it) }, null, withDoses = false)
+        override fun takeBack(ids: List<String>, doses: List<String>) = com.noop.core.CoreFood.TakenBack.Done(deleteEntries(ids).entries)
 
         override fun entriesForDay(dayKey: String) = entries.values.filter { it.day == dayKey }
     }

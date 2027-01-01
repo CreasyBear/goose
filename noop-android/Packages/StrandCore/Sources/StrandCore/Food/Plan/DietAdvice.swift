@@ -1,4 +1,5 @@
 import Foundation
+import StrandAnalytics
 
 /// This week's suggestions for the plan (owner, 2026-11-10): rules on what was logged, weighed and trained, at most
 /// three, each with its reason and one action. The numbers they change go through `DietTargets` like any other
@@ -69,7 +70,7 @@ public enum DietAdvice {
         if i.goal == .gain || i.goal == .recomp, i.planAgeDays >= 28, let s = i.strengthChange4WeeksPercent, s < 1 {
             out.append(.init(kind: .strengthStalled, action: .addKcal))
         }
-        if let mean = i.proteinMeanG, i.loggedDaysLast7 >= 3, i.proteinGoalG > 0, mean < i.proteinGoalG * 0.8 {
+        if let mean = i.proteinMeanG, i.loggedDaysLast7 >= MeanStretch.week.daysNeeded, i.proteinGoalG > 0, mean < i.proteinGoalG * 0.8 {
             out.append(.init(kind: .proteinLow, action: .showProteinFoods))
         }
         if i.weighInsLast7 < 3 { out.append(.init(kind: .weighMore, action: .openWeight)) }

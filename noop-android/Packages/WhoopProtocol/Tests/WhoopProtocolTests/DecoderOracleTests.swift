@@ -34,9 +34,88 @@ final class DecoderOracleTests: XCTestCase {
         let coverage: Coverage
         let frames: [Frame]
         let streamBatches: [StreamBatchCase]
+        let firmware5044: [FirmwareFrame]
         private enum CodingKeys: String, CodingKey {
             case tolerance, coverage, frames
             case streamBatches = "stream_batches"
+            case firmware5044 = "firmware_5044"
+        }
+    }
+    private struct FirmwareFrame: Decodable {
+        let name: String
+        let type: String
+        let hex: String
+        let expect: [String: ParsedValue]
+    }
+
+    func testInterleavedHistoryAndEventFramesRequireIndependentReassemblers() {
+        let history = puffinCommandFrame(cmd: 0, seq: 18, payload: Array(repeating: 0x55, count: 109), type: 0x2F)
+        let event = puffinCommandFrame(cmd: 3, seq: 7, payload: Array(repeating: 0, count: 21), type: 0x30)
+        let first = Array(history.prefix(64))
+        let second = Array(history.dropFirst(64))
+        let shared = Reassembler(family: .whoop5)
+        XCTAssertTrue(shared.feed(first).isEmpty)
+        let spliced = shared.feed(event) + shared.feed(second)
+        XCTAssertFalse(spliced.contains(event))
+        XCTAssertTrue(spliced.contains { !verifyFrame($0, family: .whoop5).ok })
+
+        let data = Reassembler(family: .whoop5)
+        let events = Reassembler(family: .whoop5)
+        XCTAssertTrue(data.feed(first).isEmpty)
+        XCTAssertEqual(events.feed(event), [event])
+        XCTAssertEqual(data.feed(second), [history])
+    }
+
+    func testShortEventHeaderDoesNotReadCrcAsData() throws {
+        let short = puffinCommandFrame(cmd: 116, seq: 1, payload: [0, 0, 0, 0, 0], type: 48)
+        let header = try XCTUnwrap(Whoop5EventHeader.decode(frame: short))
+        XCTAssertNil(header.eventCounter)
+        XCTAssertNil(header.eventBodyLen)
+        XCTAssertEqual(parseFrame(short, family: .whoop5).parsed["event"], .string("OBSERVED_0X74(116)"))
+    }
+
+    func testFirmware5044Oracle() throws {
+        let fixtures = try loadOracle().firmware5044
+        XCTAssertEqual(fixtures.map(\.type).sorted(), ["event", "live_steps", "r17", "r22"])
+        for fixture in fixtures {
+            let bytes = hexToBytes(fixture.hex)
+            let parsed = parseFrame(bytes, family: .whoop5)
+            XCTAssertTrue(parsed.ok, fixture.name)
+            var fields = parsed.parsed
+            switch fixture.type {
+            case "r22":
+                let header = try XCTUnwrap(Whoop5R22Header.decode(frame: bytes))
+                fields["hist_version"] = .int(Whoop5R22Header.historicalVersion)
+                fields["record_index"] = .int(Int(header.recordIndex))
+                fields["unix"] = .int(Int(header.unix))
+                fields["head_word_c"] = .int(Int(header.headWordC))
+                fields["raw_sensor_blob"] = .intArray(header.rawSensorBlob.map(Int.init))
+                XCTAssertTrue(isUnmappedWhoop5HistoricalRecord(bytes))
+                XCTAssertEqual(rejectedHistoricalRecords([bytes], family: .whoop5), [bytes])
+            case "event":
+                let header = try XCTUnwrap(Whoop5EventHeader.decode(frame: bytes))
+                fields["event_counter"] = header.eventCounter.map { .int(Int($0)) }
+                fields["event_body_len"] = header.eventBodyLen.map { .int(Int($0)) }
+                XCTAssertEqual(parsed.parsed["event"]?.stringValue, "OBSERVED_0X6E(110)")
+            case "r17":
+                XCTAssertFalse(isUnmappedWhoop5HistoricalRecord(bytes))
+                XCTAssertNil(Whoop5Ecg.r17FromFrame(bytes))
+                XCTAssertEqual(rejectedHistoricalRecords([bytes], family: .whoop5), [bytes],
+                               "The R16 waveform store cannot persist an R17 record")
+            case "live_steps":
+                XCTAssertNotNil(Whoop5LiveSteps.decode(frame: bytes))
+                XCTAssertEqual(parsed.typeName, "LIVE_STEPS")
+                var damaged = bytes
+                damaged[20] ^= 1
+                XCTAssertNil(Whoop5LiveSteps.decode(frame: damaged))
+                XCTAssertNil(parseFrame(damaged, family: .whoop5).parsed["step_count"])
+            default:
+                XCTFail(fixture.type)
+            }
+            XCTAssertFalse(fixture.expect.isEmpty, fixture.name)
+            for (key, value) in fixture.expect {
+                XCTAssertEqual(fields[key], value, "\(fixture.name).\(key)")
+            }
         }
     }
     /// The self-defence manifest , see the `coverage._comment` block in the JSON.

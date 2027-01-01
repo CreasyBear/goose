@@ -74,7 +74,7 @@ class SleepDebtTest {
     @Test
     fun defaultNeed_isEightHours() {
         val l = SleepDebt.ledger(listOf("2026-06-01" to 420.0))
-        assertEquals(RestScorer.defaultSleepNeedHours * 60.0, l.needMin, 1e-9)
+        assertEquals(RestTraitLookup.COLD_START_NEED_HOURS * 60.0, l.needMin, 1e-9)
         assertEquals(-33.0, l.balanceMin, 1e-9)
     }
 

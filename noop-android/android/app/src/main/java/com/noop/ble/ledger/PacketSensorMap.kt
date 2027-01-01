@@ -70,8 +70,9 @@ object PacketSensorMap {
         type.rawValue to PacketDescriptor(type.rawValue, type.name, cls, domain, evidence)
 
     private val TYPES: Map<Int, PacketDescriptor> = mapOf(
-        // Evidence follows Framing's field decoders and HistoricalStreams' separate type-47 decoder.
+        // Evidence follows Framing's field decoders and the core's separate type-47 decoder.
         row(PacketType.REALTIME_DATA, PacketClass.INVENTORY, SensorDomain.HEART, PacketEvidence.DECODED),
+        row(PacketType.LIVE_STEPS, PacketClass.NAMED, SensorDomain.MOTION, PacketEvidence.DECODED),
         row(PacketType.REALTIME_RAW_DATA, PacketClass.INVENTORY, SensorDomain.RAW, PacketEvidence.NAMED),
         row(PacketType.EVENT, PacketClass.INVENTORY, SensorDomain.EVENT, PacketEvidence.DECODED),
         row(PacketType.METADATA, PacketClass.INVENTORY, SensorDomain.HISTORY, PacketEvidence.DECODED),

@@ -1,0 +1,12 @@
+{
+  "dbPath": "/data/goose_biohack.sqlite",
+  "zone": {
+    "offsetSec": 28800
+  },
+  "nowEpochSec": 1772911800,
+  "dayIso": "2026-03-07",
+  "bedtimeEpochSec": 1772895600,
+  "rhrNadirOffsetHours": 3.5,
+  "foodLogLastMealEpochSec": 1772884800,
+  "manualOverrideEpochSec": 1772881200
+}

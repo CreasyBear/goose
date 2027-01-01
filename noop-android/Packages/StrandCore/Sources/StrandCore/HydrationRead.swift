@@ -3,12 +3,12 @@ import WhoopStore
 
 /// The same local-day total for hydration cards and goals: manual and imported water are separate
 /// inputs, summed only on read. Missing days remain zero in the complete requested day window.
-public enum HydrationRead {
-    public static let sourceId = "hydration"
-    public static let manualKey = "hydration"
-    public static let importedKey = "hydrationImported"
+package enum HydrationRead {
+    package static let sourceId = "hydration"
+    package static let manualKey = "hydration"
+    package static let importedKey = "hydrationImported"
 
-    public static func history(store: WhoopStore?, days: Int, now: Date) async -> [(day: String, value: Double)] {
+    package static func history(store: WhoopStore?, days: Int, now: Date) async -> [(day: String, value: Double)] {
         let n = max(1, days)
         let from = now.addingTimeInterval(-Double(n - 1) * 86_400)
         let fromKey = StoreReader.localDayKey(from), toKey = StoreReader.localDayKey(now)

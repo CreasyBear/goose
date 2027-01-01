@@ -18,9 +18,10 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.io.StringWriter
+import java.nio.file.Files
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
@@ -932,19 +933,98 @@ class AcquisitionExportTest {
     }
 
     @Test
-    fun exporterSourceIsPureKotlin() {
-        val candidates = listOf(
-            File("src/main/java/com/noop/data/export/AcquisitionExport.kt"),
-            File("app/src/main/java/com/noop/data/export/AcquisitionExport.kt"),
-            File("android/app/src/main/java/com/noop/data/export/AcquisitionExport.kt"),
-            File("noop-android/android/app/src/main/java/com/noop/data/export/AcquisitionExport.kt"),
+    fun publishesAndReadsBackAnAcquisitionWithoutAndroidOrNativeStartup() = runBlocking {
+        // The plain JVM runner cannot start the Android bridge. Exercise the exporter directly.
+        val sampleTs = baseFromS + 42L
+        val receiptMs = sampleTs * 1_000L + 12L
+        val syntheticRows = rowsFromLists(
+            hr = listOf(HrTimedRow(sampleTs, 63, TsStorageSource.STRAP_CLOCK_RAW.wireTag, null, false)),
+            rr = listOf(RrTimedRow(sampleTs, 875, TsStorageSource.PHONE_RECEIPT.wireTag, receiptMs)),
         )
-        val sourceFile = candidates.firstOrNull { it.isFile }
-        assertNotNull("Unable to locate AcquisitionExport.kt", sourceFile)
-        val text = sourceFile!!.readText()
-        val forbidden = listOf("import android.", "java.net.", "okhttp", "HttpURLConnection", "Socket")
-        for (token in forbidden) {
-            assertFalse("AcquisitionExport.kt must not reference '$token'", text.contains(token))
+
+        val scratchDir = Files.createTempDirectory("goose-acq-export-test").toFile()
+        try {
+            // 1. Positive: export the two-row synthetic acquisition through ChosenDocument and open via consumer.
+            var publishedBytes = ByteArray(0)
+            val okDocument = ChosenDocument(
+                directory = scratchDir,
+                read = { ByteArrayInputStream(publishedBytes) },
+                open = {
+                    object : ByteArrayOutputStream() {
+                        override fun close() {
+                            super.close()
+                            publishedBytes = toByteArray()
+                        }
+                    }
+                },
+            )
+            val summary = okDocument.make {
+                val staging = ByteArrayOutputStream()
+                val res = AcquisitionExport.writeZip(
+                    out = staging,
+                    rows = syntheticRows,
+                    toS = baseToS,
+                    linkLedgerJson = ::fixtureLinkJson,
+                    offloadLedgerJson = ::fixtureOffloadJson,
+                    appVersion = "1.0.0-test",
+                    coverage = { emptyList() },
+                )
+                staging.toByteArray() to res
+            }
+            assertEquals(1, summary.csv.hr)
+            assertEquals(1, summary.csv.rr)
+            assertTrue("Expected non-empty published ZIP archive", publishedBytes.isNotEmpty())
+
+            val unzipped = unzipOrdered(publishedBytes)
+            val schemaText = unzipped.getValue(AcquisitionExport.FILE_SCHEMA).toString(Charsets.UTF_8)
+            val csvText = unzipped.getValue(AcquisitionExport.FILE_CSV).toString(Charsets.UTF_8)
+            RawBundleExport.validateSchemaAgainstCsv(schemaText, csvText)
+
+            val csvRows = csvText.lineSequence().drop(1).filter { it.isNotEmpty() }.toList()
+            assertEquals(2, csvRows.size)
+            assertEquals("$sampleTs,2027-01-15T08:00:42Z,hr,63,,strap-clock-raw,", csvRows[0])
+            assertEquals("$sampleTs,2027-01-15T08:00:42Z,rr,,875,phone-receipt,$receiptMs", csvRows[1])
+
+            // 2. Negative control: inject an OutputStream write failure; exporter reports an explicit IOException
+            //    and publishes zero incomplete deliverable bytes.
+            val failedDeliverable = ByteArrayOutputStream()
+            var opens = 0
+            val failingDocument = ChosenDocument(
+                directory = scratchDir,
+                read = { ByteArrayInputStream(failedDeliverable.toByteArray()) },
+                open = {
+                    // A real provider truncates on open. Fail after a partial write, then allow rollback.
+                    failedDeliverable.reset()
+                    if (++opens > 1) failedDeliverable else object : OutputStream() {
+                        override fun write(b: Int) {
+                            failedDeliverable.write(b)
+                            throw IOException("simulated output sink write failure")
+                        }
+                    }
+                },
+            )
+            try {
+                failingDocument.make {
+                    val staging = ByteArrayOutputStream()
+                    val res = AcquisitionExport.writeZip(
+                        out = staging,
+                        rows = syntheticRows,
+                        toS = baseToS,
+                        linkLedgerJson = ::fixtureLinkJson,
+                        offloadLedgerJson = ::fixtureOffloadJson,
+                        appVersion = "1.0.0-test",
+                        coverage = { emptyList() },
+                    )
+                    staging.toByteArray() to res
+                }
+                fail("Expected IOException when output stream fails during publication")
+            } catch (expected: IOException) {
+                assertTrue(expected.message.orEmpty().contains("simulated output sink write failure"))
+                assertEquals("The partial document was reopened for rollback", 2, opens)
+                assertEquals("Failing export must publish zero incomplete bytes", 0, failedDeliverable.size())
+            }
+        } finally {
+            scratchDir.deleteRecursively()
         }
     }
 }

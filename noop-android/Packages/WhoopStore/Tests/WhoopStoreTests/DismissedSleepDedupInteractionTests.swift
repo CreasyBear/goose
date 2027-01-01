@@ -10,8 +10,9 @@ import XCTest
 /// every step.
 final class DismissedSleepDedupInteractionTests: XCTestCase {
 
+    /// An edited one is a found night the wearer corrected: it keeps what was measured.
     private func session(start: Int, end: Int, edited: Bool = false) -> CachedSleepSession {
-        CachedSleepSession(startTs: start, endTs: end, efficiency: nil, restingHr: nil,
+        CachedSleepSession(startTs: start, endTs: end, efficiency: edited ? 0.9 : nil, restingHr: nil,
                            avgHrv: nil, stagesJSON: nil, userEdited: edited)
     }
 

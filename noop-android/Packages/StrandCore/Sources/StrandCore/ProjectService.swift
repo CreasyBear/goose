@@ -19,22 +19,22 @@ import FoundationNetworking
 //    so they live in preferences; the service is only asked for totals.
 
 /// One write to the project's service. Pure value, so the call sites and the tests see the same thing.
-public enum ProjectServiceResult: Equatable, Sendable {
+package enum ProjectServiceResult: Equatable, Sendable {
     case sent(count: Int?)
     case refused
     case unreachable
 }
 
 /// Votes and suggestions. `service` is the base URL from the feed; nil disables everything.
-public actor ProjectService {
-    public static let maximumSuggestion = 500
+package actor ProjectService {
+    package static let maximumSuggestion = 500
 
     private let service: URL?
     private let keyStore: ProjectDeviceKeyStore
     private let sharing: ProjectSharing
     private let send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
-    public init(service: URL?, keyStore: ProjectDeviceKeyStore = .standard,
+    package init(service: URL?, keyStore: ProjectDeviceKeyStore = .standard,
                 sharing: ProjectSharing = .standard,
                 send: (@Sendable (URLRequest) async throws -> (Data, URLResponse))? = nil) {
         self.service = service
@@ -48,7 +48,7 @@ public actor ProjectService {
     }
 
     /// Whether the screens may show voting, the wish field and reporting at all.
-    public var isAvailable: Bool { endpoint != nil }
+    package var isAvailable: Bool { endpoint != nil }
 
     /// The ONE gate every write passes. Two things can close it: no address in the feed, which is the
     /// kill switch, and the wearer's own switch. Reading is not gated here, because reading sends
@@ -81,7 +81,7 @@ public actor ProjectService {
     }
 
     /// Set or withdraw this device's thumb. Returns the new total when the service reports one.
-    public func vote(id: String, on: Bool) async -> ProjectServiceResult {
+    package func vote(id: String, on: Bool) async -> ProjectServiceResult {
         guard let service = endpoint, ProjectService.isVotableID(id) else { return .refused }
         let body: [String: Any] = ["id": id, "on": on, "key": keyStore.key()]
         let result = await post(service.appendingPathComponent("v1/vote"), body: body)
@@ -91,7 +91,7 @@ public actor ProjectService {
 
     /// Send a suggestion. It becomes an issue in the owner's private repository; nothing is public until
     /// the owner releases it, and the app never reads it back.
-    public func suggest(text: String) async -> ProjectServiceResult {
+    package func suggest(text: String) async -> ProjectServiceResult {
         guard let service = endpoint else { return .refused }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= ProjectService.maximumSuggestion else { return .refused }
@@ -100,7 +100,7 @@ public actor ProjectService {
     }
 
     /// Every item's total. Only asked for once this device has voted, so an untouched page makes no call.
-    public func counts() async -> [String: Int] {
+    package func counts() async -> [String: Int] {
         guard let service = endpoint else { return [:] }
         var request = URLRequest(url: service.appendingPathComponent("v1/counts"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
@@ -131,7 +131,7 @@ public actor ProjectService {
     }
 
     /// The same shape the roadmap file's checker enforces, so an id the service would reject never leaves.
-    public static func isVotableID(_ id: String) -> Bool {
+    package static func isVotableID(_ id: String) -> Bool {
         guard (2...40).contains(id.count), let first = id.first, first.isLowercase || first.isNumber else {
             return false
         }
@@ -141,19 +141,19 @@ public actor ProjectService {
 
 /// The device key and this device's own thumbs. Preferences, not the database: it is not the wearer's
 /// data, it is what this installation has clicked.
-public struct ProjectDeviceKeyStore: Sendable {
-    public static let keyDefault = "projectDeviceKey"
-    public static let votesDefault = "projectVotedItems"
+package struct ProjectDeviceKeyStore: Sendable {
+    package static let keyDefault = "projectDeviceKey"
+    package static let votesDefault = "projectVotedItems"
 
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    package init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    public static let standard = ProjectDeviceKeyStore()
+    package static let standard = ProjectDeviceKeyStore()
 
     /// 128 random bits as lowercase hex, made once. Not derived from anything about the device: a
     /// derived value would be the same after a reinstall, and that is an identifier.
-    public func key() -> String {
+    package func key() -> String {
         if let existing = defaults.string(forKey: Self.keyDefault), existing.count == 32 { return existing }
         var bytes = [UInt8](repeating: 0, count: 16)
         for index in bytes.indices { bytes[index] = UInt8.random(in: 0...255) }
@@ -162,13 +162,13 @@ public struct ProjectDeviceKeyStore: Sendable {
         return made
     }
 
-    public func votedItems() -> Set<String> {
+    package func votedItems() -> Set<String> {
         Set(defaults.stringArray(forKey: Self.votesDefault) ?? [])
     }
 
-    public func hasVoted(_ id: String) -> Bool { votedItems().contains(id) }
+    package func hasVoted(_ id: String) -> Bool { votedItems().contains(id) }
 
-    public func remember(id: String, voted: Bool) {
+    package func remember(id: String, voted: Bool) {
         var items = votedItems()
         if voted { items.insert(id) } else { items.remove(id) }
         defaults.set(Array(items).sorted(), forKey: Self.votesDefault)

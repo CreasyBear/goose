@@ -1,36 +1,27 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseLogic
+import com.noop.ui.designsystem.GooseTheme
 
-import com.noop.ui.GooseLogic
+
 import com.noop.ui.HealthMonitorReducer
 import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.trends.GooseMetricSeriesLoader
 import com.noop.ui.biohack.*
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
-import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.unit.dp
 import com.noop.biohack.PkDayContextTag
 import com.noop.biohack.PkPreSleepContextSnapshot
-import com.noop.biohack.pk.PkCompoundCatalog
-import com.noop.ui.trends.HealthMonitorContent
-import com.noop.ui.trends.LiveCardiacMonitorContent
+import com.noop.ui.recovery.HealthScreenContent
+import com.noop.ui.recovery.DeviationRadarController
+import com.noop.ui.recovery.LiveCardiacMonitorContent
 import com.noop.ui.trends.buildHealthMonitorBulletMap
-import kotlinx.coroutines.runBlocking
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -38,11 +29,12 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import com.noop.core.CoreRead
 import com.noop.data.DailyMetric
 import com.noop.prefs.TemperatureUnit
 import com.noop.ui.latestVitals
@@ -77,80 +69,24 @@ class RecoveryHealthPageTest {
             skinTempDevC = (68 - charge) * 0.009)
     }
 
-    private val intake = PkDisplayFixture().also { f ->
-        listOf(26, 18, 11, 4, 1).forEachIndexed { i, offset ->
-            val epoch = anchor.minusDays(offset.toLong()).atTime(19, 0).atZone(zone).toEpochSecond()
-            f.dose(PkCompoundCatalog.TIRZEPATIDE_SC, epoch, if (i < 2) 2.5 else if (i < 4) 5.0 else 7.5, "synthetic-dose-$i")
-        }
-    }
-
-    private fun payload(range: GooseChartRange, logged: Boolean): RecoveryTrendsPayload {
-        val history = days.mapIndexed { i, d -> LocalDate.parse(d.day) to charges[i].toDouble() }
-        val points = history.map { (day, value) -> CoreRead.Point(day.toString(), value) }
-        val hrv = days.map { CoreRead.Point(it.day, it.avgHrv!!) }
-        val series = GooseMetricSeriesLoader.buildChartSeries(
-            metric = GooseMetricKey.Charge, range = range, anchorDate = anchor, zone = zone, revision = 1,
-            rawPoints = points, rawHistory = history, secondaryRawPoints = hrv, sourceIdentity = "recovery",
-        )
-        val dates = List(range.days.toInt()) { i -> anchor.minusDays(range.days - 1L - i) }
-        val byDay = days.associateBy { LocalDate.parse(it.day) }
-        val marks = if (logged) {
-            val markers = runBlocking { intake.loader.loadMultiWeekStepMarkers(windowDays = range.days.toInt(), endDay = anchor, zone = zone) }
-            mapPkStepMarkersToChartMarkers(markers.markers, series.points)
-        } else emptyList()
-        return RecoveryTrendsPayload(series.datasetKey, range, series.copy(markers = marks), dates, emptyMap(),
-            dates.map { byDay[it]?.avgHrv }, dates.map { byDay[it]?.restingHr?.toDouble() },
-            dates.map { day -> byDay[day]?.let { 87.0 + (it.avgHrv!! - 59.0) * 0.4 } },
-            dates.map { byDay[it]?.skinTempDevC })
-    }
-
-    @Composable
-    private fun Radar() {
-        val radar = remember { GooseDeviationRadarMath.evaluate(anchor, days, temp = TemperatureUnit.CELSIUS) }
-        VitalsInRange(radar,
-            onToggleRestMode = {}, onToggleSickTag = {}, onOpenMetric = {})
-    }
-
-    @Suppress("RememberReturnType")
-    @Test fun recoveryRangesAndDriverDetailUseTheRealHistoryChart() {
-        var range by mutableStateOf(GooseChartRange.D30)
-        var logged by mutableStateOf(true)
-        var destination: Triple<GooseMetricKey, GooseChartRange, LocalDate>? = null
-        val row = days.last()
-        val day = CoreRead.Day(day = anchor.toString(), charge = 78.0, effort = null, rest = 90.0,
-            sleepMinutes = 451.0, deepMinutes = 95.0, remMinutes = 102.0, lightMinutes = 254.0,
-            efficiency = 0.92, restingHr = row.restingHr, hrv = row.avgHrv, respRate = row.respRateBpm,
-            spo2 = null, skinTempDev = row.skinTempDevC, steps = null, chargeConfidence = "solid", chargeBaselineNights = 29)
-        val prior = days.dropLast(1).takeLast(7)
-        val detail = RecoveryDetailData(day, mapOf(CoreRead.Metric.Hrv to prior.mapNotNull { it.avgHrv }.average(),
-            CoreRead.Metric.RestingHr to prior.mapNotNull { it.restingHr }.average()), null, null, emptyMap())
-        val nightStart = anchor.minusDays(1).atTime(23, 0).atZone(zone).toEpochSecond()
-        val night = runBlocking { intake.loader.loadPreSleepContext(nightStart, nightStart + 8 * 3600, anchor, zone) }
-        val strapOnly = runBlocking { PkDisplayFixture().loader.loadPreSleepContext(nightStart, nightStart + 8 * 3600, anchor, zone) }
+    @Test fun recoveryChangesItsRangeAndOpensANightAndAMeasurement() {
+        var range: GooseChartRange? = null
+        var chosen: LocalDate? = null
+        var opened: GooseMetricKey? = null
         compose.setContent {
             GooseTheme {
-                val history = remember<RecoveryHistoryState> { RecoveryHistoryState(range, payload(range, logged)) }
-                history.payload = remember(history.range, logged) { payload(history.range, logged) }
                 RecoveryContent(
-                    selectedDate = anchor, data = detail, history = history, onBack = {},
-                    onOpenMetric = { metric, window, dayAtPin -> destination = Triple(metric, window, dayAtPin) },
-                    onJumpToDay = {}, onRangeChanged = { range = it }, onAskCoach = null,
-                    vitals = { Radar() },
-                    lastNightContext = {
-                        RecoveryLastNightBlock(if (logged) night else strapOnly, zone, { _, _ -> }, {})
-                    },
+                    RecoveryPageFixture.page(), RecoveryActions(select = { chosen = it }, openMetric = { opened = it }), onRangeChanged = { range = it },
                 )
             }
         }
-        compose.onNodeWithText("78").assertIsDisplayed()
-        compose.onAllNodesWithText("RECOVERY").onFirst().assertIsDisplayed()
-        capture("recovery-logged-30d")
-        compose.runOnIdle { logged = false }
-        compose.onNodeWithText("Last night’s active load").assertDoesNotExist()
-        capture("recovery-strap-only-30d")
-        compose.onNodeWithText(GooseChartRange.D90.label).performClick()
-        compose.onAllNodesWithText("Resting HR").onLast().performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(Triple(GooseMetricKey.RestingHr, GooseChartRange.D90, anchor), destination) }
+        compose.onNodeWithText("90 nights").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(GooseChartRange.D90, range) }
+        compose.onNodeWithContentDescription("Previous day").performClick()
+        compose.runOnIdle { assertEquals(RecoveryPageFixture.date.minusDays(1), chosen) }
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Resting heart rate", substring = true))
+        compose.onAllNodesWithText("Resting heart rate", substring = true).onFirst().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(GooseMetricKey.RestingHr, opened) }
     }
 
     @Test fun healthRowsOpenTheirOwnMetricAndRespectTheSelectedHistoryRange() {
@@ -163,32 +99,37 @@ class RecoveryHealthPageTest {
         var tool = ""
         compose.setContent {
             GooseTheme {
-                Column(Modifier.fillMaxSize().background(GooseTheme.tokens.surfaceInstrument)) {
-                    GooseSubpageHeader("Health", formatGrammarDay(anchor), onBack = {}, instrumentMode = true)
-                    HealthMonitorContent(
-                        model, bullets, false, rememberLazyListState(), 32.dp,
-                        onOpenMetric = { m, r -> opened = m to r }, onOpenLiveHrStress = { tool = "live" },
-                        onOpenEcg = { tool = "ecg" }, onOpenBloodworkVault = { tool = "bloodwork" },
-                        onOpenBackupExport = { tool = "export" }, onOpenStrapHub = { tool = "strap" },
-                        radar = { Radar() }, liveMonitor = { LiveCardiacMonitorContent(null, false, {}) },
-                        captureEntry = {}, bodyLoadEntry = {},
-                    )
-                }
+                val radar = remember { GooseDeviationRadarMath.evaluate(anchor, days, temp = TemperatureUnit.CELSIUS) }
+                HealthScreenContent(
+                    selectedDate = anchor, model = model, bullets = bullets, hasRawSpo2 = false,
+                    radarController = DeviationRadarController(radar, false, false, TemperatureUnit.CELSIUS, {}, {}),
+                    listState = rememberLazyListState(), onBack = {},
+                    onOpenMetric = { m, r -> opened = m to r }, onOpenLiveHrStress = { tool = "live" },
+                    onOpenEcg = { tool = "ecg" }, onOpenBloodworkVault = { tool = "bloodwork" },
+                    onOpenBackupExport = { tool = "export" }, onOpenStrapHub = { tool = "strap" },
+                    liveMonitor = { LiveCardiacMonitorContent(null, false, {}) },
+                    captureEntry = {}, bodyLoad = {},
+                )
             }
         }
-        compose.onNodeWithText("VITALS IN RANGE").assertIsDisplayed()
+        compose.onNodeWithText("Vitals in range", ignoreCase = true).assertIsDisplayed()
         compose.onAllNodesWithText("Health Connect", substring = true).onFirst().assertIsDisplayed()
         capture("health-strap-only")
-        compose.onNodeWithText(GooseChartRange.D14.label).performScrollTo().performClick()
-        val expected = listOf(GooseMetricKey.Hrv, GooseMetricKey.RestingHr, GooseMetricKey.RespRate,
-            GooseMetricKey.SpO2, GooseMetricKey.SkinTemp)
-        vitals.zip(expected).forEach { (v, target) ->
-            compose.onAllNodesWithText(GooseLogic.formatVitalTitle(v.label), substring = true).onFirst().performScrollTo().performClick()
+        compose.onNodeWithText("Deviation settings").performClick()
+        compose.onNodeWithText(GooseChartRange.D14.label).performClick()
+        compose.onNodeWithContentDescription("Close drawer").performClick()
+        val expected = listOf(
+            "HRV · RMSSD" to GooseMetricKey.Hrv, "Resting HR" to GooseMetricKey.RestingHr,
+            GooseLogic.formatVitalTitle(vitals.single { it.key == "resp" }.label) to GooseMetricKey.RespRate, "SpO₂ · HC" to GooseMetricKey.SpO2,
+            "Skin temp" to GooseMetricKey.SkinTemp,
+        )
+        expected.forEach { (label, target) ->
+            compose.onNodeWithText(label, ignoreCase = true).performScrollTo().performClick()
             compose.runOnIdle { assertEquals(target to GooseChartRange.D14, opened) }
         }
         val list = compose.onNode(hasScrollToIndexAction())
-        listOf("CLASP ECG · 1 CH" to "ecg", "Live HR & Stress Monitor" to "live",
-            "Bloodwork Biomarker Vault" to "bloodwork", "Export Local Biometric Data" to "export"
+        listOf(com.noop.mgcore.EcgHonestyContract.CHANNEL to "ecg", "Live HR & Stress Monitor" to "live",
+            "Bloodwork Biomarker Vault" to "bloodwork", "Strap hub" to "strap", "Export Local Biometric Data" to "export"
         ).forEach { (title, destination) ->
             list.performScrollToNode(hasText(title))
             compose.onNodeWithText(title).performClick()

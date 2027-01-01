@@ -127,7 +127,7 @@ object TestBundleAssembler {
 
         // last-crash.txt: only if a crash was captured (degrade gracefully, never fabricate).
         var crashWasCaptured = false
-        CrashCapture.lastCrash(context)?.let { crash ->
+        CrashCapture.forSharing(context)?.let { crash ->
             entries.add("last-crash.txt" to crash.toByteArray())
             crashWasCaptured = true
         }

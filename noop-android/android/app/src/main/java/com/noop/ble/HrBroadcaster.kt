@@ -59,6 +59,9 @@ import java.util.concurrent.ConcurrentHashMap
 @SuppressLint("MissingPermission")
 class HrBroadcaster(
     context: Context,
+    /** The heart rate that is live at this moment, or null. Asked when a central subscribes, so that nothing is kept here
+     *  that could be old by then. Called on the BLE binder thread. */
+    private val freshBpm: () -> Int?,
     /** Diagnostic sink for the broadcast lifecycle, wired to the SAME exportable strap log if desired.
      *  Every line is prefixed "HR-out: " so it's distinguishable from the WHOOP and HR-strap lines.
      *  Default no-op keeps existing call sites + tests silent. */
@@ -83,11 +86,6 @@ class HrBroadcaster(
      *  @Volatile: set on the caller/main thread, read on the BLE binder callback + radio-receiver threads. */
     @Volatile
     private var wantAdvertising = false
-    /** The most recent live HR pushed in, re-sent to a central that subscribes mid-session so a newly
-     *  connected machine shows a value at once. null until the first sample; cleared on stop.
-     *  @Volatile: written by [update] (LiveState collector) and read in [onDescriptorWriteRequest] (binder). */
-    @Volatile
-    private var lastBpm: Int? = null
 
     /** True once [bluetoothStateReceiver] is registered, so a repeat [start] never double-registers
      *  (which would later throw on a single unregister). */
@@ -139,6 +137,12 @@ class HrBroadcaster(
         // Listen for the radio toggling BEFORE the adapter check, so enabling the broadcast while
         // Bluetooth is off still auto-starts the instant the radio comes back. Idempotent (guarded).
         registerRadioReceiver()
+        if (!radioReceiverRegistered) {
+            // Unwatched, the broadcast would still say it is live after Bluetooth went off.
+            _advertising.value = false
+            _statusNote.value = "Couldn't start the heart-rate broadcast. Turn it off and on to try again."
+            return
+        }
 
         val ad = adapter
         if (ad == null || !ad.isEnabled) {
@@ -158,13 +162,9 @@ class HrBroadcaster(
         startAdvertising()
     }
 
-    /**
-     * Stop advertising, close the GATT server, and clear all state. Idempotent. A stale HR is cleared so
-     * a later restart never re-emits an old value.
-     */
+    /** Stop advertising, close the GATT server, and clear all state. Idempotent. */
     fun stop() {
         wantAdvertising = false
-        lastBpm = null
         subscribers.clear()
         _subscriberCount.value = 0
         runCatching { advertiser?.stopAdvertising(advertiseCallback) }
@@ -172,6 +172,8 @@ class HrBroadcaster(
         gattServer = null
         hrCharacteristic = null
         _advertising.value = false
+        // The note says why a wanted broadcast is not running; a broadcast that is off has nothing to say.
+        _statusNote.value = null
         if (radioReceiverRegistered) {
             runCatching { appContext.unregisterReceiver(bluetoothStateReceiver) }
             radioReceiverRegistered = false
@@ -190,6 +192,7 @@ class HrBroadcaster(
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }.onSuccess { radioReceiverRegistered = true }
+            .onFailure { log("HR-out: cannot watch Bluetooth (${it.javaClass.simpleName}), so the broadcast is not started") }
     }
 
     /** Radio down: the OS already tore down our advertiser + GATT server, so drop the now-dead handles
@@ -222,8 +225,7 @@ class HrBroadcaster(
      * a value. A non-physiological bpm is dropped so untrusted/garbage input can't be re-broadcast.
      */
     fun update(bpm: Int?) {
-        if (!wantAdvertising || bpm == null || bpm < 20 || bpm > 255) return
-        lastBpm = bpm
+        if (!wantAdvertising || bpm == null || bpm !in SENT_BPM) return
         handler.post { notify(bpm) }
     }
 
@@ -378,8 +380,8 @@ class HrBroadcaster(
                         )
                     }
                 }
-                // Push the latest reading immediately so a freshly subscribed machine shows a value at once.
-                if (enable) lastBpm?.let { handler.post { notifyDevice(device, it) } }
+                // A freshly subscribed machine shows a value at once, if there is one that is live now.
+                if (enable) freshBpm()?.takeIf { it in SENT_BPM }?.let { bpm -> handler.post { notifyDevice(device, bpm) } }
             } else if (responseNeeded) {
                 runCatching {
                     gattServer?.sendResponse(
@@ -434,6 +436,9 @@ class HrBroadcaster(
         val HEART_RATE_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
         val HEART_RATE_CHAR: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+        /** Any other number is no heart rate and is not sent. */
+        private val SENT_BPM = 20..255
 
         /**
          * Encode one Bluetooth SIG Heart Rate Measurement (0x2A37) payload for a given bpm.

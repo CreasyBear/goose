@@ -1,6 +1,6 @@
 import Foundation
 
-public enum HRCeilingReminderMode: String, CaseIterable, Sendable {
+enum HRCeilingReminderMode: String, CaseIterable, Sendable {
     case standard
     case everyTwoSeconds
 }
@@ -9,16 +9,16 @@ public enum HRCeilingReminderMode: String, CaseIterable, Sendable {
 ///
 /// The caller supplies the already-smoothed live heart rate and resolved ceiling. This type owns no clock,
 /// persistence, UI, or haptic transport, so identical timestamped traces always produce identical cues.
-public struct HRCeilingAlertEngine {
+struct HRCeilingAlertEngine {
 
-    public static let recoveryDwellSec = 15
-    public static let repeatAfterSec = 60
-    public static let frequentRepeatAfterSec = 2
-    public static let maxWarningsPerEpisode = 3
-    public static let recoveryHysteresisBPM = 3.0
-    public static let maxSampleGapSec = 5
+    static let recoveryDwellSec = 15
+    static let repeatAfterSec = 60
+    static let frequentRepeatAfterSec = 2
+    static let maxWarningsPerEpisode = 3
+    static let recoveryHysteresisBPM = 3.0
+    static let maxSampleGapSec = 5
 
-    public enum Cue: Equatable, Sendable {
+    enum Cue: Equatable, Sendable {
         case warning
         case recovered
     }
@@ -26,17 +26,17 @@ public struct HRCeilingAlertEngine {
     private var recoverySince: Int?
     private var lastWarningAt: Int?
     private var lastSampleAt: Int?
-    private(set) public var warningCount = 0
+    private(set) var warningCount = 0
 
-    public init() {}
+    init() {}
 
     /// Whether the current continuous episode has already produced a warning and therefore owns the
     /// high-heart-rate haptic vocabulary over a concurrent Live Session cue.
-    public var episodeActive: Bool { warningCount > 0 }
+    var episodeActive: Bool { warningCount > 0 }
 
     /// Advance the state with a fresh smoothed reading. `nil` or a disabled gate pauses safely and clears
     /// incomplete recovery timers; disabling also ends any previous episode without a recovery buzz.
-    public mutating func update(now: Int, bpm: Int?, ceilingBPM: Double, enabled: Bool,
+    mutating func update(now: Int, bpm: Int?, ceilingBPM: Double, enabled: Bool,
                                 reminderMode: HRCeilingReminderMode = .standard) -> Cue? {
         guard enabled, ceilingBPM >= 40, ceilingBPM <= 220 else {
             reset()
@@ -91,7 +91,7 @@ public struct HRCeilingAlertEngine {
         return .warning
     }
 
-    public mutating func reset() {
+    mutating func reset() {
         recoverySince = nil
         lastWarningAt = nil
         lastSampleAt = nil
@@ -100,7 +100,7 @@ public struct HRCeilingAlertEngine {
 
     /// Resolve “above Zone N” through the supplied profile zone set. Zone N is the highest allowed zone,
     /// so its alert boundary is the inclusive lower edge of Zone N+1. Returns nil for invalid selections.
-    public static func profileZoneCeiling(zoneSet: HRZoneSet, allowedZone: Int) -> Double? {
+    static func profileZoneCeiling(zoneSet: HRZoneSet, allowedZone: Int) -> Double? {
         guard (1...4).contains(allowedZone), zoneSet.zones.count == 5 else { return nil }
         return zoneSet.zones[allowedZone].lower
     }

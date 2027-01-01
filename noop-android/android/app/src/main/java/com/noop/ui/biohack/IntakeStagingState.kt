@@ -2,13 +2,16 @@ package com.noop.ui.biohack
 
 import com.noop.biohack.JournalQuantity
 import com.noop.biohack.StackRecipe
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
 import com.noop.biohack.pk.PkCompoundSpec
 import com.noop.biohack.pk.Route
-import com.noop.core.CoreFood
+import com.noop.data.JournalFoodItem
+import com.noop.readmodel.IntakeUndoOutcome
+import com.noop.readmodel.JournalFailureReason
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -47,6 +50,12 @@ sealed interface StagedIntakeItem {
         val journalQuantity: JournalQuantity? = null,
         val enteredName: String? = null,
         val stackRecipe: StackRecipe? = null,
+        val injectionSite: String? = null,
+        val injectionSiteSource: String? = null,
+        val lotId: String? = null,
+        val presetId: String? = null,
+        val programId: String? = null,
+        val scheduleStepIndex: Int? = null,
     ) : StagedIntakeItem {
         init {
             require(key.isNotBlank()) { "Staged dose key must not be blank" }
@@ -56,16 +65,16 @@ sealed interface StagedIntakeItem {
         fun formatChipText(): String = when {
             journalQuantity != null -> "$label ${journalQuantity.times(count)}"
             doseUnknown -> "$label · unrecorded"
-            count > 1 -> "${count}× $label · ${totalQuantity.formatCompact()}"
-            else -> "$label ${quantity.formatCompact()}"
+            count > 1 -> "${count}× $label · ${GooseFormatter.amount(totalQuantity.amount, totalQuantity.unit).text}"
+            else -> "$label ${GooseFormatter.amount(quantity.amount, quantity.unit).text}"
         }
     }
 
     data class Food(
         override val key: String,
         override val label: String,
-        val item: CoreFood.Item? = null,
-        val grams: Double = 100.0,
+        val item: JournalFoodItem? = null,
+        val grams: Double? = if (item?.portionTotals != null) null else 100.0,
         val portionLabel: String? = null,
         val origin: String = "search",
         val quickKcal: Double? = null,
@@ -78,13 +87,15 @@ sealed interface StagedIntakeItem {
             require(key.isNotBlank()) { "Staged food key must not be blank" }
             require(count >= 1) { "Staged food count must be >= 1" }
         }
-        val totalGrams: Double get() = grams * count
+        val totalGrams: Double? get() = grams?.times(count)
         fun formatChipText(): String {
             val prefix = if (count > 1) "${count}× " else ""
+            val weight = totalGrams
             val detail = when {
                 quickKcal != null -> "${(quickKcal * count).roundToInt()} kcal"
+                weight == null -> if (count == 1) "1 portion, weight not recorded" else "weight not recorded"
                 portionLabel != null && count == 1 -> portionLabel
-                else -> "${totalGrams.roundToInt()} g"
+                else -> "${weight.roundToInt()} g"
             }
             return "$prefix$label · $detail"
         }
@@ -94,13 +105,48 @@ sealed interface StagedIntakeItem {
 sealed interface IntakeUndoResult {
     data class Undone(val deletedDoseCount: Int, val deletedFoodCount: Int, val restoredInventoryCount: Int) : IntakeUndoResult
     data class Recovered(val doseId: String) : IntakeUndoResult
-    data class Failed(val message: String, val kind: JournalFailureKind = JournalFailureKind.Rejected) : IntakeUndoResult
+    /** [isChangedSince]: nothing went, because one of the records was changed since. The same Undo is refused every time then. */
+    data class Failed(
+        val message: String, val kind: JournalFailureKind = JournalFailureKind.Rejected, val isChangedSince: Boolean = false,
+    ) : IntakeUndoResult
     data object AlreadyUndone : IntakeUndoResult
     data object WindowExpired : IntakeUndoResult
     data object NoRollbackBound : IntakeUndoResult
 }
 
+internal fun IntakeUndoResult.outcome(): IntakeUndoOutcome = when (this) {
+    is IntakeUndoResult.Undone -> IntakeUndoOutcome.Undone(deletedDoseCount, deletedFoodCount, restoredInventoryCount)
+    is IntakeUndoResult.Recovered -> IntakeUndoOutcome.Recovered(doseId)
+    is IntakeUndoResult.Failed -> IntakeUndoOutcome.Failed(message, when (kind) {
+        JournalFailureKind.Busy -> JournalFailureReason.Busy
+        JournalFailureKind.Storage -> JournalFailureReason.Storage
+        JournalFailureKind.Rejected -> JournalFailureReason.Rejected
+    }, isChangedSince)
+    IntakeUndoResult.AlreadyUndone -> IntakeUndoOutcome.AlreadyUndone
+    IntakeUndoResult.WindowExpired -> IntakeUndoOutcome.WindowExpired
+    IntakeUndoResult.NoRollbackBound -> IntakeUndoOutcome.NoRollbackBound
+}
+
+internal fun IntakeUndoOutcome.hostResult(): IntakeUndoResult = when (this) {
+    is IntakeUndoOutcome.Undone -> IntakeUndoResult.Undone(deletedDoseCount, deletedFoodCount, restoredInventoryCount)
+    is IntakeUndoOutcome.Recovered -> IntakeUndoResult.Recovered(doseId)
+    is IntakeUndoOutcome.Failed -> IntakeUndoResult.Failed(message, when (kind) {
+        JournalFailureReason.Busy -> JournalFailureKind.Busy
+        JournalFailureReason.Storage -> JournalFailureKind.Storage
+        JournalFailureReason.Rejected -> JournalFailureKind.Rejected
+    }, isChangedSince)
+    IntakeUndoOutcome.AlreadyUndone -> IntakeUndoResult.AlreadyUndone
+    IntakeUndoOutcome.WindowExpired -> IntakeUndoResult.WindowExpired
+    IntakeUndoOutcome.NoRollbackBound -> IntakeUndoResult.NoRollbackBound
+}
+
 sealed interface IntakeStagingState {
+    val stagedAtEpochSec: Long?
+        get() = when (this) {
+            is Staging -> takenAtEpochSec
+            is Committing -> takenAtEpochSec
+            else -> null
+        }
     val phase: IntakeStagingPhase
     val stagedItems: List<StagedIntakeItem>
 

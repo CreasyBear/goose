@@ -932,39 +932,81 @@ def cmd_evaluate(
 
 
 def run_selftest() -> Dict[str, Any]:
-    """Check the committed model oracle and exact synthetic statistics without private data."""
+    """Check frozen synthetic model vectors and exact statistics without private data."""
     if not __debug__:
         raise RefusalError("SELFTEST_DISABLED")
-    oracle_path = REPO_ROOT / "noop-android/android/app/src/test/resources/core_parity/ChargeModel.recoveryV1.json"
-    if not oracle_path.is_file():
-        raise RefusalError("INPUT_UNREADABLE")
-    oracle = json.loads(oracle_path.read_text(encoding="utf-8"))
-    for case in oracle["cases"]:
-        inp = case["input"]
-        exp = case["output"]
-        assert exp["fingerprint"] == V1_FINGERPRINT
-        got = score_v1(
-            hrv_ms=inp.get("hrvMs"),
-            rhr_bpm=inp.get("rhrBpm"),
-            hrv_base=inp.get("hrvBaseline"),
-            rhr_base=inp.get("rhrBaseline"),
-            resp_bpm=inp.get("respBpm"),
-            resp_base=inp.get("respBaseline"),
-            rest_quality=inp.get("restQuality"),
-            skin_dev_c=inp.get("skinTempDevC"),
-            resp_rr_coverage_failed=bool(inp.get("respRrCoverageFailed", False)),
-        )
-        assert got["status"] == exp["status"]
-        if exp["scoreRaw"] is None:
-            assert got["scoreRaw"] is None
-        else:
-            assert abs(got["scoreRaw"] - exp["scoreRaw"]) <= 1e-9
-            assert got["displayInt"] == exp["displayInt"]
-            assert got["band"] == exp["band"]
-            for key in ("preCapRaw", "compositeZ", "totalWeight"):
-                assert math.isclose(got[key], exp[key], abs_tol=1e-9)
-            for key in ("discordancePredicate", "discordanceCapApplied"):
-                assert got[key] == exp[key]
+    assert V1_FINGERPRINT == "4b093721ad662ce3400f56c770b53d891d1fd093dfeb791a176c5829c14423b3"
+    baselines = [dict(zip(("mean", "spread", "status", "domain"), row)) for row in (
+        (4, 0.1, "trusted", "ln"),
+        (56, 3.1923383878691145, "trusted", "linear"),
+        (15, 0.5, "trusted", "linear"),
+        (60, 8, "trusted", "linear"),
+    )]
+    cases = (
+        # ID; HRV, RHR, baseline indices (HRV/RHR/resp), resp, rest, skin, resp coverage failure; expected fields.
+        ("C03_discordance_cap_64",
+         (90.12521669634968, 64, 0, 1, None, None, 0.85, None, False),
+         ("scored", 66, 85.54370476656202, 66, "yellow", 0.9111858976379607, 0.8999999999999999, True, True)),
+        ("C03_discordance_off_63",
+         (90.12521669634968, 63, 0, 1, None, None, 0.85, None, False),
+         ("scored", 86.18732577416671, 86.18732577416671, 86, "green", 0.9443353382772304, 0.8999999999999999, False, False)),
+        ("C03_discordance_zh0",
+         (54.598150033144236, 64, 0, 1, None, None, 0.85, None, False),
+         ("scored", 43.284451683163546, 43.284451683163546, 43, "yellow", -0.36890931681547173, 0.8999999999999999, False, False)),
+        ("C03_discordance_zh_eighth",
+         (55.460025501199816, 64, 0, 1, None, None, 0.85, None, False),
+         ("scored", 46.02748305146463, 46.02748305146463, 46, "yellow", -0.2995226849295258, 0.8999999999999999, True, False)),
+        ("C04_tanh_neg10",
+         (15.595774310040003, 56, 0, None, None, None, None, None, False),
+         ("scored", 2.4666890154575314, 2.4666890154575314, 2, "red", -2.4983232493476675, 0.5, False, False)),
+        ("C04_tanh_neg2p5",
+         (39.91491246259881, 56, 0, None, None, None, None, None, False),
+         ("scored", 6.143475689943494, 6.143475689943494, 6, "red", -1.9039853898894123, 0.5, False, False)),
+        ("C04_tanh_0",
+         (54.598150033144236, 56, 0, None, None, None, None, None, False),
+         ("scored", 57.932425214874954, 57.932425214874954, 58, "yellow", 0, 0.5, False, False)),
+        ("C04_tanh_pos2p5",
+         (74.68281409448046, 56, 0, None, None, None, None, None, False),
+         ("scored", 96.66370350926422, 96.66370350926422, 97, "green", 1.9039853898894123, 0.5, False, False)),
+        ("C04_tanh_pos10",
+         (191.13882567040574, 56, 0, None, None, None, None, None, False),
+         ("scored", 98.68398857929058, 98.68398857929058, 99, "green", 2.4983232493476675, 0.5, False, False)),
+        ("C08_invalid_hrv_zero",
+         (0, 56, 0, None, None, None, None, None, False),
+         ("invalid_input", None)),
+        ("C08_invalid_rhr_high",
+         (54.598150033144236, 150, 0, None, None, None, None, None, False),
+         ("invalid_input", None)),
+        ("C08_optional_resp_oob_26",
+         (61.88637237747285, 56, 0, 1, 2, 26, 0.85, None, False),
+         ("scored", 76.21187941212477, 76.21187941212477, 76, "green", 0.5277068920211465, 0.8999999999999999, False, False)),
+        ("C08_optional_resp_rr_fail",
+         (61.88637237747285, 56, 0, 1, 2, 15, 0.85, None, True),
+         ("scored", 76.21187941212477, 76.21187941212477, 76, "green", 0.5277068920211465, 0.8999999999999999, False, False)),
+        ("C13_neutral_56_sensitivity",
+         (90.12521669634968, 56, 0, 1, None, None, 0.85, None, False),
+         ("scored", 91.43662986964897, 91.43662986964897, 91, "green", 1.2800952144534323, 0.8999999999999999, False, False)),
+        ("C13_skin_temp_zero",
+         (54.598150033144236, 56, 0, None, None, None, None, 0, False),
+         ("scored", 57.932425214874954, 57.932425214874954, 58, "yellow", 0, 0.55, False, False)),
+        ("C13_rest_094_outside_domain",
+         (54.598150033144236, 56, 0, None, None, None, 0.94, None, False),
+         ("scored", 65.7670134699999, 65.7670134699999, 66, "yellow", 0.20808043746542204, 0.7, False, False)),
+        ("C14_linear_domain_explicit",
+         (68, 56, 3, 1, None, None, 0.85, None, False),
+         ("scored", 73.22862762844804, 73.22862762844804, 73, "green", 0.42890831927137923, 0.8999999999999999, False, False)),
+    )
+    fields = ("status", "scoreRaw", "preCapRaw", "displayInt", "band", "compositeZ", "totalWeight", "discordancePredicate", "discordanceCapApplied")
+    for name, (hrv, rhr, hb, rb, pb, resp, rest, skin, resp_failed), expected in cases:
+        got = score_v1(hrv, rhr, baselines[hb] if hb is not None else None,
+                       rhr_base=baselines[rb] if rb is not None else None,
+                       resp_bpm=resp, resp_base=baselines[pb] if pb is not None else None,
+                       rest_quality=rest, skin_dev_c=skin, resp_rr_coverage_failed=resp_failed)
+        for key, value in zip(fields, expected):
+            if type(value) is float:
+                assert math.isclose(got[key], value, abs_tol=1e-9, rel_tol=0), (name, key)
+            else:
+                assert got[key] == value, (name, key)
     assert math.isclose(ewma_floor_score(0.0), 57.932425214874954, abs_tol=1e-9)
 
     # C16 exact aggregate vector
@@ -984,7 +1026,7 @@ def run_selftest() -> Dict[str, Any]:
 
     return {
         "selftest": "pass",
-        "oracle_cases": len(oracle["cases"]),
+        "oracle_cases": len(cases),
         "v1_fingerprint": V1_FINGERPRINT,
         "c16_verified": True,
     }

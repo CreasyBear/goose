@@ -3,19 +3,19 @@ import Foundation
 /// The one text normalisation the food search uses, for the index and for the query alike, so a word typed
 /// matches the word stored on both platforms. Deliberately not `folding(options:)`: Foundation on Android is
 /// not guaranteed to fold the same way, and a fold table written out here is.
-public enum FoodSearchText {
+package enum FoodSearchText {
     /// Shortest token kept. One letter matches too much to be a useful search.
-    public static let minTokenLength = 2
+    package static let minTokenLength = 2
     /// Shortest compound tail indexed ("brot" in "vollkornbrot").
-    public static let minSuffixLength = 4
+    package static let minSuffixLength = 4
 
     /// Common English connector/article stopwords stripped from queries when at least one content word remains.
-    public static let englishStopwords: Set<String> = [
+    package static let englishStopwords: Set<String> = [
         "on", "with", "and", "in", "of", "a", "an", "the", "for", "to", "at", "by", "from", "my", "some", "over",
     ]
 
     /// Lower case, accents removed, ß as ss, everything that is not a letter or digit a separator.
-    public static func normalised(_ text: String) -> String {
+    package static func normalised(_ text: String) -> String {
         var out = ""
         out.reserveCapacity(text.utf8.count)
         for scalar in text.lowercased().unicodeScalars {
@@ -31,7 +31,7 @@ public enum FoodSearchText {
     }
 
     /// The words of a text, in order, duplicates removed.
-    public static func tokens(_ text: String) -> [String] {
+    package static func tokens(_ text: String) -> [String] {
         var seen = Set<String>()
         return normalised(text).split(separator: " ").map(String.init).filter {
             $0.count >= minTokenLength && seen.insert($0).inserted
@@ -39,7 +39,7 @@ public enum FoodSearchText {
     }
 
     /// Search query tokens with English stopword stripping and singularisation when `language != "de"`.
-    public static func searchTokens(_ text: String, language: String = "en") -> [String] {
+    package static func searchTokens(_ text: String, language: String = "en") -> [String] {
         let raw = tokens(text)
         guard !raw.isEmpty else { return [] }
         guard language != "de" else { return raw }
@@ -50,7 +50,7 @@ public enum FoodSearchText {
     }
 
     /// Lightweight deterministic English singulariser (zero external dependencies, identical on iOS & Android).
-    public static func singularize(_ token: String) -> String {
+    package static func singularize(_ token: String) -> String {
         if let mapped = irregularSingulars[token] { return mapped }
         if preserveFinalS.contains(token) { return token }
         if token.count > 4, token.hasSuffix("ies") {
@@ -70,7 +70,7 @@ public enum FoodSearchText {
 
     /// Weighted expansion terms for a single already-singularised English query token.
     /// Weight 1.0 = exact/dialect equivalent; lower weight = broader culinary synonym.
-    public static func expandEnglishToken(_ token: String) -> [(term: String, weight: Double)] {
+    package static func expandEnglishToken(_ token: String) -> [(term: String, weight: Double)] {
         var out: [(String, Double)] = [(token, 1.0)]
         var seen: Set<String> = [token]
         if let synonyms = englishTokenSynonyms[token] {
@@ -83,7 +83,7 @@ public enum FoodSearchText {
 
     /// Splits a multi-food English phrase (e.g. `"eggs on toast"`, `"salmon with broccoli"`, `"yogurt and berries"`)
     /// into 2–3 sub-queries for combo logging. Returns `nil` when no meal separator is present or parts are invalid.
-    public static func splitComboQuery(_ query: String) -> [String]? {
+    package static func splitComboQuery(_ query: String) -> [String]? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         // First split on explicit punctuation separators (`&`, `+`, `,`), then on word separators.
@@ -115,14 +115,14 @@ public enum FoodSearchText {
 
     /// Neighbouring words written together ("hafer flocken" also as "haferflocken"), because a catalogue may
     /// spell a compound apart that the wearer types as one word, or the other way round.
-    public static func joinedPairs(_ text: String) -> [String] {
+    package static func joinedPairs(_ text: String) -> [String] {
         let words = normalised(text).split(separator: " ").map(String.init).filter { $0.count >= minTokenLength }
         guard words.count > 1 else { return [] }
         return (0..<(words.count - 1)).map { words[$0] + words[$0 + 1] }
     }
 
     /// The tails of a word worth indexing for compounds, longest first, the word itself excluded.
-    public static func suffixes(_ token: String) -> [String] {
+    package static func suffixes(_ token: String) -> [String] {
         let chars = Array(token)
         guard chars.count > minSuffixLength else { return [] }
         return (1...(chars.count - minSuffixLength)).map { String(chars[$0...]) }

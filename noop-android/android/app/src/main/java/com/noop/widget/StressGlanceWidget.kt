@@ -1,10 +1,10 @@
 package com.noop.widget
 
+import androidx.compose.ui.unit.DpSize
+import com.noop.design.WidgetRenderer
+
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -49,7 +49,7 @@ import java.util.Date
  * draw time and survives process death. Tapping opens Stress.
  *
  * The curve is an IMAGE for the same reason the heart-rate trace is: Glance compiles to RemoteViews,
- * which cannot draw. [StressTrace] decides where the ink goes and [StressTraceRenderer] puts it on a
+ * which cannot draw. [WidgetRenderer] puts the measured scores on a
  * Bitmap; the labels stay Glance `Text` so they remain crisp, themed and readable to TalkBack.
  *
  * Honest-blank throughout. An unscored hour is a GAP in the line rather than an interpolation across
@@ -59,10 +59,8 @@ import java.util.Date
 class StressGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val dark = WidgetTheme.isDark(context)
         provideContent {
-            val snap = WidgetRevision.read { runCatching { WidgetSnapshotStore.load(context) }.getOrDefault(WidgetSnapshot()) }
-            StressWidgetContent(snap, dark)
+            StressWidgetBody(WidgetRevision.read { WidgetState.read(context) }, LocalSize.current)
         }
     }
 
@@ -87,8 +85,6 @@ private fun stressSurface(dark: Boolean) = ColorProvider(stressSurfaceColor(dark
 private fun stressTextPrimary(dark: Boolean) = ColorProvider(WidgetTheme.textPrimaryColor(dark))
 private fun stressTextSecondary(dark: Boolean) = ColorProvider(WidgetTheme.textSecondaryColor(dark))
 
-private fun stressCalm(dark: Boolean) = WidgetTheme.stressCalmColor(dark)
-private fun stressSteady(dark: Boolean) = WidgetTheme.stressSteadyColor(dark)
 private fun stressTense(dark: Boolean) = WidgetTheme.warningColor(dark)
 
 /** Card padding, both sides. The chart and the axis under it must subtract the SAME figure or the
@@ -109,8 +105,10 @@ private fun stressChartWidthDp(widthDp: Float): Float =
     (widthDp - STRESS_CARD_PADDING_DP - STRESS_SCALE_COLUMN_DP).coerceAtLeast(24f)
 
 @Composable
-private fun StressWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
-    val size = LocalSize.current
+internal fun StressWidgetBody(state: WidgetState, size: DpSize) {
+    val snap = state.snapshot
+    val dark = state.dark
+    val hourNow = state.hour
     val stats = StressTrace.stats(snap.stressSeries)
 
     Column(
@@ -119,7 +117,7 @@ private fun StressWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
             .background(stressSurface(dark))
             .cornerRadius(16.dp)
             .padding(14.dp)
-            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.stress)),
+            .clickable(GooseWidgetDeepLinks.action(androidx.glance.LocalContext.current, GooseWidgetDeepLinks.stress, state.generation)),
     ) {
         Text(
             text = uiString(R.string.l10n_stress_screen_stress_bad33342),
@@ -139,7 +137,6 @@ private fun StressWidgetContent(snap: WidgetSnapshot, dark: Boolean) {
         // nothing is coming until morning, whereas inside it the day simply has not produced a scorable
         // hour yet. The Apple sheet already says "Calibrating" for the second; this says which is which.
         // Built OUT here for the same reason `ofThree` is (#571).
-        val hourNow = java.time.LocalTime.now().hour
         val outsideScoredWindow = !DaytimeStress.isWakingHourOfDay(hourNow)
         val emptyReason = if (outsideScoredWindow) {
             uiString(R.string.l10n_stress_glance_widget_resumes_in_the_morning_a640b49f)
@@ -247,33 +244,15 @@ private fun StressTraceImage(
     // Measured for the same reason the heart-rate trace is: this is a BITMAP rather than a few KB of
     // text, and the widget cost counters are what make "the widget drains the battery" decidable.
     val startedNs = System.nanoTime()
-    val bmp = runCatching {
-        StressTraceRenderer.render(
-            segments = StressTrace.segments(snap.stressSeries, wPx.toFloat(), hPx.toFloat()),
-            movingSpans = StressTrace.movingSpans(snap.stressSeries, wPx.toFloat()),
-            highPoints = StressTrace.highPoints(snap.stressSeries, wPx.toFloat(), hPx.toFloat()),
-            widthPx = wPx,
-            heightPx = hPx,
-            calmColor = stressCalm(dark).toArgb(),
-            steadyColor = stressSteady(dark).toArgb(),
-            tenseColor = stressTense(dark).toArgb(),
-            backgroundColor = stressSurfaceColor(dark).toArgb(),
-            // Composited for the same reason the marks are: the bitmap has no alpha channel, so the
-            // translucency has to be resolved against the card before it is handed over.
-            fillTopColor = stressSteady(dark).copy(alpha = 0.35f)
-                .compositeOver(stressSurfaceColor(dark)).toArgb(),
-            // Composited against the card rather than passed as a translucent colour: the bitmap is
-            // RGB_565 and has no alpha to fade into, so an alpha here would have drawn solid.
-            markColor = stressTextSecondary(dark).getColor(context)
-                .copy(alpha = 0.5f).compositeOver(stressSurfaceColor(dark)).toArgb(),
-            strokePx = 2f * density,
-        )
+    val rendered = runCatching {
+        val plot = StressTrace.stressPlot(snap.stressSeries, "Daytime stress trace") ?: return@runCatching null
+        val spec = WidgetTheme.spec(context, com.noop.ui.designsystem.WidgetSpec.Family.Medium,
+            com.noop.ui.designsystem.WidgetSpec.Snapshot("Daytime stress", value = "", spoken = plot.spoken, plot = plot))
+        WidgetRenderer.render(spec, wPx, hPx, density, context.resources.configuration.fontScale)
     }.getOrNull()
-    if (bmp != null) {
-        WidgetTelemetry.noteRender(
-            bytes = wPx * hPx * HrTrace.BYTES_PER_PIXEL,
-            elapsedMs = (System.nanoTime() - startedNs) / 1_000_000,
-        )
+    val bmp = rendered?.first
+    rendered?.let { (_, bytes) ->
+        WidgetTelemetry.noteRender(bytes = bytes, elapsedMs = (System.nanoTime() - startedNs) / 1_000_000)
     }
 
     // Scale FIRST, then the chart: the Stress screen puts the 0-3 labels down the left edge, and a

@@ -177,4 +177,25 @@ final class BackupArchiveTests: XCTestCase {
         )
         XCTAssertNil(DatabaseIntegrity.quickCheckFailure(atPath: dstURL.path))
     }
+
+    func testDuplicateZipBasenamesAreRejected() async throws {
+        let live = try await store(at: "live-dup.sqlite", day: "2026-09-01")
+        let src = try await store(at: "src-dup.sqlite", day: "2026-09-02")
+        let dupZip = dir.appendingPathComponent("dup.noopbak")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [
+            "-c",
+            "import zipfile, sys; z = zipfile.ZipFile(sys.argv[1], 'w'); z.write(sys.argv[2], sys.argv[3]); z.write(sys.argv[2], 'nested/' + sys.argv[3]); z.close()",
+            dupZip.path, src.path, BackupArchive.entryName
+        ]
+        try proc.run()
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0)
+        let outcome = BackupArchive.restore(from: dupZip, toDatabaseAt: live.path, scratchRoot: dir, applySettings: { _ in })
+        guard case .failure(.archiveUnreadable(let detail)) = outcome else {
+            return XCTFail("expected archiveUnreadable for duplicate basename, got \(outcome)")
+        }
+        XCTAssertTrue(detail.contains("Duplicate"), detail)
+    }
 }

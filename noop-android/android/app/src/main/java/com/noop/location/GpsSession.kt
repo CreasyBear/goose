@@ -5,6 +5,7 @@ import com.noop.analytics.RouteMath.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Process-level holder for the in-flight GPS workout's route, owned by [com.noop.NoopApplication]
@@ -38,7 +39,19 @@ object GpsSession {
         val pausedDurationMs: Long = 0L,
         /** Set by [resume]: the next fix is marked [RoutePoint.resumed] so splits skip the paused stretch. */
         val resumePending: Boolean = false,
+        /** Why no place comes in, for the page of the workout. Null while nothing stands in the way. */
+        val noRoute: NoRoute? = null,
     )
+
+    /** What keeps the phone from telling where it is. The heart rate of the workout goes on without it. */
+    enum class NoRoute(val line: String) {
+        NOT_ALLOWED("No route is recorded. Goose may not use this phone's precise location."),
+        SWITCHED_OFF("No route is recorded. Location is switched off on this phone."),
+        STOPPED("No route is recorded. The phone gives Goose no location."),
+    }
+
+    /** The phone gives no location to the workout that runs. */
+    fun noRoute(why: NoRoute) = _state.update { if (it.active) it.copy(noRoute = why) else it }
 
     private val _state = MutableStateFlow(State())
     /** The live route, observed by the UI (via AppViewModel) and the service's collect-gate. */
@@ -80,7 +93,7 @@ object GpsSession {
         val secs = (System.currentTimeMillis() - s.startMs - s.pausedDurationMs) / 1000.0
         val stored = if (s.resumePending && s.points.isNotEmpty()) point.copy(resumed = true) else point
         _state.value = s.copy(track = track, points = s.points + stored, distanceM = dist,
-            paceSecPerKm = RouteMath.paceSecPerKm(dist, secs), resumePending = false)
+            paceSecPerKm = RouteMath.paceSecPerKm(dist, secs), resumePending = false, noRoute = null)
         // Workouts & GPS test mode: one GPS-fix-progress line per accepted fix, only when the service wired a
         // sink (the WORKOUTS gate was on). The LocationTracker pre-filters UPSTREAM, so the raw pre-filter
         // count is not available at this seam (every fix here is already accepted). Pass rawFixes = null so

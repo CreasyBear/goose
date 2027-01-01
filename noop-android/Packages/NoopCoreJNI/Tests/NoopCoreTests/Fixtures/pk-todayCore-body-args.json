@@ -1,0 +1,54 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "nowEpochSec": 1773003600,
+  "dayIso": "2026-03-08",
+  "plannedBedtimeEpochSec": 1773007200,
+  "doses": [
+    {
+      "id": "c0",
+      "compoundId": "caffeine",
+      "amount": 100.0,
+      "unit": "MG",
+      "takenAtEpochSec": 1772978400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "e1",
+      "compoundId": "ethanol",
+      "amount": 14.0,
+      "unit": "G",
+      "takenAtEpochSec": 1772996400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "e2",
+      "compoundId": "ethanol",
+      "amount": 14.0,
+      "unit": "G",
+      "takenAtEpochSec": 1773001800,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    }
+  ],
+  "mealEpochsSec": [],
+  "schedules": [],
+  "metrics": {
+    "source": "PRIMARY_STRAP"
+  },
+  "momentumDays": [],
+  "archive": [],
+  "activeStackCount": 0,
+  "compoundOverrides": [],
+  "bodyWeightKg": 92.0,
+  "bodySex": "male"
+}

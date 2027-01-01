@@ -82,33 +82,34 @@ final class RecoveryOptionalBaselineUsableTests: XCTestCase {
             }
         }
         XCTAssertEqual(cases, 625)
-        // Compiled original Swift output with only eligible states supplied, copied verbatim to Kotlin.
+        // Bits of the Phase B recipe (0.50/0.20/0.05/0.20/0.05 weights, 2.5·tanh(z/2.5), k 1.6, z0 -0.2) worked out by a
+        // separate program from that formula, not copied from the scorer.
         XCTAssertEqual(oracleLines.joined(separator: "\n"), """
-        nil/nil|4051b9be0a68921e
-        nil/calibrating|4051b9be0a68921e
-        nil/provisional|405119a83eb9de93
-        nil/trusted|405119a83eb9de93
-        nil/stale|4051b9be0a68921e
-        calibrating/nil|4051b9be0a68921e
-        calibrating/calibrating|4051b9be0a68921e
-        calibrating/provisional|405119a83eb9de93
-        calibrating/trusted|405119a83eb9de93
-        calibrating/stale|4051b9be0a68921e
-        provisional/nil|4051e5d635c94772
-        provisional/calibrating|4051e5d635c94772
-        provisional/provisional|40514d26488c9eb1
-        provisional/trusted|40514d26488c9eb1
-        provisional/stale|4051e5d635c94772
-        trusted/nil|4051e5d635c94772
-        trusted/calibrating|4051e5d635c94772
-        trusted/provisional|40514d26488c9eb1
-        trusted/trusted|40514d26488c9eb1
-        trusted/stale|4051e5d635c94772
-        stale/nil|4051b9be0a68921e
-        stale/calibrating|4051b9be0a68921e
-        stale/provisional|405119a83eb9de93
-        stale/trusted|405119a83eb9de93
-        stale/stale|4051b9be0a68921e
+        nil/nil|40517c2084ba56a4
+        nil/calibrating|40517c2084ba56a4
+        nil/provisional|4050e53d73f0ad37
+        nil/trusted|4050e53d73f0ad37
+        nil/stale|40517c2084ba56a4
+        calibrating/nil|40517c2084ba56a4
+        calibrating/calibrating|40517c2084ba56a4
+        calibrating/provisional|4050e53d73f0ad37
+        calibrating/trusted|4050e53d73f0ad37
+        calibrating/stale|40517c2084ba56a4
+        provisional/nil|4051a95d06f084e7
+        provisional/calibrating|4051a95d06f084e7
+        provisional/provisional|40511932316962a5
+        provisional/trusted|40511932316962a5
+        provisional/stale|4051a95d06f084e7
+        trusted/nil|4051a95d06f084e7
+        trusted/calibrating|4051a95d06f084e7
+        trusted/provisional|40511932316962a5
+        trusted/trusted|40511932316962a5
+        trusted/stale|4051a95d06f084e7
+        stale/nil|40517c2084ba56a4
+        stale/calibrating|40517c2084ba56a4
+        stale/provisional|4050e53d73f0ad37
+        stale/trusted|4050e53d73f0ad37
+        stale/stale|40517c2084ba56a4
         """)
         XCTAssertNotEqual(optionalChargeFixture(respBase: nil)?.bitPattern,
                           optionalChargeFixture(respBase: optionalBaselineFixture(16, 2))?.bitPattern)

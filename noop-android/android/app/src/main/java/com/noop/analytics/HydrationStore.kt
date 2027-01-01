@@ -50,14 +50,14 @@ object HydrationStore {
      */
     const val KEY_IMPORTED: String = "hydrationImported"
 
-    /** Seconds EAST of UTC for the device's current zone — the offset [AnalyticsEngine.dayString] needs
+    /** Seconds EAST of UTC for the device's current zone — the offset [DayTimeCodec.dayString] needs
      *  to bucket a timestamp on the LOCAL calendar day (matches the dashboard's local "today" read). */
     private fun localOffsetSec(atMillis: Long = System.currentTimeMillis()): Long =
         (TimeZone.getDefault().getOffset(atMillis) / 1000).toLong()
 
     /** The LOCAL yyyy-MM-dd day key for a unix-seconds [ts] (defaults to now). */
     fun dayKey(ts: Long = System.currentTimeMillis() / 1000L): String =
-        AnalyticsEngine.dayString(ts, localOffsetSec(ts * 1000L))
+        DayTimeCodec.dayString(ts, localOffsetSec(ts * 1000L))
 
     /**
      * Log [amountMl] of fluid for the local day containing [ts] (defaults to now). Reads the day's

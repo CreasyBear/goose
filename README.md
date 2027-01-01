@@ -1,22 +1,23 @@
 <p align="center">
-  <img src="docs/screenshots/goose-logo.png" width="84" alt="goose: a goose head across a full moon">
+  <img src="assets_src/brand/goose-logo.png" width="84" alt="goose: a goose head across a full moon">
 </p>
 
 <h1 align="center">goose</h1>
 
 <p align="center"><strong>The pharmacokinetic fork of NOOP Forge. Watch your WHOOP numbers change with what you take and eat.</strong></p>
 <p align="center">
-  <a href="#download"><img src="https://img.shields.io/badge/Android%20only%20at%20this%20stage-1F6A50?style=flat-square" alt="Android only at this stage"></a>
+  <a href="#download"><img src="https://img.shields.io/badge/Android%20%26%20iOS%20(v0.3.0)-1F6A50?style=flat-square" alt="Android and iOS (v0.3.0)"></a>
   <br>
-  <sub>Pair a strap over Bluetooth, or explore the demo with synthetic data.</sub>
+  <sub>Pair a WHOOP strap directly over Bluetooth, or explore offline with the built-in Sample Data sandbox.</sub>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Android%20Only%20%28API%2026%2B%29-334155?style=flat-square" alt="Android Only (API 26+)">
+  <img src="https://img.shields.io/badge/Android%208.0%2B%20(arm64--v8a)-334155?style=flat-square" alt="Android 8.0+ (arm64-v8a)">
+  <img src="https://img.shields.io/badge/iOS%2017%2B%20(AltStore%20%2F%20SideStore)-334155?style=flat-square" alt="iOS 17+ (AltStore / SideStore)">
   <img src="https://img.shields.io/badge/Local--First-1F6A50?style=flat-square" alt="Local-First">
   <img src="https://img.shields.io/badge/Zero%20Default%20Network-1F6A50?style=flat-square" alt="Zero Default Network">
   <img src="https://img.shields.io/badge/WHOOP%204.0%20%C2%B7%205.0%20%C2%B7%20MG-334155?style=flat-square" alt="WHOOP 4.0 · 5.0 · MG">
-  <a href="#verification"><img src="https://img.shields.io/badge/8%2C876%20Tests-334155?style=flat-square" alt="8,876 Tests"></a>
+  <a href="#verification"><img src="https://img.shields.io/badge/16%2C319%20Passing%20Tests-334155?style=flat-square" alt="16,319 Passing Tests"></a>
   <a href="#license"><img src="https://img.shields.io/badge/PolyForm%20Noncommercial%201.0.0-334155?style=flat-square" alt="PolyForm Noncommercial 1.0.0"></a>
 </p>
 
@@ -27,168 +28,188 @@
   <a href="#hardware-and-safety">Hardware &amp; Safety</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#architecture">Architecture</a> ·
+  <a href="#verification">Verification</a> ·
   <a href="#license">Attribution &amp; License</a>
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/goose_github_showcase.png" width="100%" alt="goose on Android, showing Today, Doses, Food, Sleep, Trends, and Pocket Pond">
-  <br>
-  <sub>goose 0.2.2 on Android. Every screen uses synthetic demo data.</sub>
-</p>
-
-### Walkthrough
-
-https://github.com/user-attachments/assets/1db07b00-da68-4657-8850-bdb380bae96e
-
-<sub>22-second walkthrough of Today, the pharmacokinetic waterfall, What-If dose preview, and overnight comparison. Every screen uses synthetic demo data.</sub>
-
 ## Download
 
-[v0.2.2](https://github.com/CreasyBear/goose/releases/tag/v0.2.2) is the current signed release build. Both APKs are R8-minified release builds for **64-bit ARM (`arm64-v8a`) devices running Android 8.0 (API 26) or later**.
+[v0.3.0](https://github.com/CreasyBear/goose/releases/tag/v0.3.0) ships both **Android** (R8-minified signed Release APK for 64-bit ARM `arm64-v8a` devices running Android 8.0 / API 26 or later) and **iOS** (unsigned Release IPA for iOS 17+ via AltStore or SideStore).
 
-| Download | App | Use it for |
+| Download | Platform &amp; ID | Use it for |
 | --- | --- | --- |
-| [goose-v0.2.2-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.2/goose-v0.2.2-arm64.apk) | **goose** (`io.github.creasybear.goose`) | Pair a WHOOP 4.0, 5.0, or MG and keep your data on your phone. |
-| [goose-v0.2.2-demo-arm64.apk](https://github.com/CreasyBear/goose/releases/download/v0.2.2/goose-v0.2.2-demo-arm64.apk) | **goose Demo** (`io.github.creasybear.goose.demo`) | Explore with preloaded synthetic data. No strap required. |
-| [SHA256SUMS.txt](https://github.com/CreasyBear/goose/releases/download/v0.2.2/SHA256SUMS.txt) | | Verify each APK against its published SHA-256 digest. |
+| [goose-0.3.0-android.apk](https://github.com/CreasyBear/goose/releases/download/v0.3.0/goose-0.3.0-android.apk) | **Android** (`io.github.creasybear.goose`) | Signed Release APK for `arm64-v8a` Android 8.0+. Installs directly over `v0.2.0`–`v0.2.2`. |
+| [goose-0.3.0-ios-unsigned.ipa](https://github.com/CreasyBear/goose/releases/download/v0.3.0/goose-0.3.0-ios-unsigned.ipa) | **iOS 17+** (`io.github.creasybear.goose`) | Unsigned Release IPA for AltStore / SideStore. Keeps 1 extension (`GooseiOSWidgets.appex`, within SideStore's free 2 App ID limit). |
+| [SHA256SUMS.txt](https://github.com/CreasyBear/goose/releases/download/v0.3.0/SHA256SUMS.txt) | Checksums | Verify the APK and IPA against their published SHA-256 digests. |
 
-### Verify and install
+**AltStore / SideStore source URL (iOS):**
 
-1. Download one APK and `SHA256SUMS.txt`. On macOS or Linux, open a terminal in the download folder and run the command for your APK.
+```text
+https://raw.githubusercontent.com/CreasyBear/goose/main/altstore-source.json
+```
 
-   ```bash
-   # goose
-   grep -F 'goose-v0.2.2-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
+**Sample Data sandbox (replaces the separate Demo APK):** The separate `goose Demo` APK is retired in `v0.3.0`. Both the Android and iOS apps now include an isolated **in-app Sample Data sandbox** backed by a synthetic profile (`Try Sample Data` on first launch, or **More → Your data → Sample data**). Turning Sample Data on never writes to your live databases, preferences, notifications, or widgets.
 
-   # goose Demo
-   grep -F 'goose-v0.2.2-demo-arm64.apk' SHA256SUMS.txt | shasum -a 256 -c
-   ```
+### Verify downloads
 
-   Continue when your APK shows `OK`. On Windows, run `Get-FileHash -Algorithm SHA256 .\goose-v0.2.2-arm64.apk` in PowerShell (or `.\goose-v0.2.2-demo-arm64.apk` for the demo) and compare the result with the matching line in `SHA256SUMS.txt`.
+Download your package (`goose-0.3.0-android.apk` or `goose-0.3.0-ios-unsigned.ipa`) alongside `SHA256SUMS.txt`.
 
-2. Open the verified APK on your phone. If Android prompts for permission, tap **Settings** and enable **Allow from this source** for the browser or file manager that opened it. You can also find the setting under **Apps → Special app access → Install unknown apps**. The path varies by phone.
-3. Return to the installer and tap **Install**. If Play Protect offers to scan the APK, run the scan. If Android blocks installation, check the reason shown and keep Play Protect enabled. After installation, you can turn **Allow from this source** off again. [Google Play Protect help](https://support.google.com/googleplay/answer/2812853/)
-4. Open **goose** (or **goose Demo**) from the app list. In goose, grant the requested Bluetooth permissions and follow the pairing prompts. In the demo, start exploring Today.
+On macOS or Linux, run:
 
-**Overnight sync on Samsung One UI.** If the connection drops when the screen is off, open **Settings → Apps → goose → Battery → Unrestricted**. Keep the silent foreground-service notification enabled so you can see when goose is maintaining the Bluetooth connection.
+```bash
+# Android APK
+grep -F 'goose-0.3.0-android.apk' SHA256SUMS.txt | shasum -a 256 -c
 
-### Upgrading from v0.2.1
+# iOS unsigned IPA
+grep -F 'goose-0.3.0-ios-unsigned.ipa' SHA256SUMS.txt | shasum -a 256 -c
+```
 
-v0.2.2 uses the same `io.github.creasybear.goose` package ID and signing certificate as v0.2.1, so it installs directly over v0.2.1. No backup or restore is needed.
+Continue only when the file prints `OK`. On Windows PowerShell, run:
 
-On the first launch after updating, goose re-scores your history once with the new daily Strain recipe (`effort.curve2438.v2`), which counts waking heart rate below 50% HRR outside workouts at a 0.30 weight. Imported WHOOP rows are left untouched. Keep the app open briefly while it finishes.
+```powershell
+Get-FileHash -Algorithm SHA256 .\goose-0.3.0-android.apk
+# or:
+Get-FileHash -Algorithm SHA256 .\goose-0.3.0-ios-unsigned.ipa
+```
 
-### Upgrading from v0.2.0
+and compare the hash with the matching line in `SHA256SUMS.txt`.
 
-v0.2.1 uses the same `io.github.creasybear.goose` package ID and signing certificate as v0.2.0, so it installs directly over v0.2.0. No backup or restore is needed.
+### Install on Android
 
-On the first launch after updating, goose runs a one-time history re-score that repairs any days previously scored at 0.0 Strain. Keep the app open briefly while it finishes.
+1. Open the verified `goose-0.3.0-android.apk` on your phone. If Android prompts for permission, tap **Settings** and enable **Allow from this source** for your browser or file manager (also under **Apps → Special app access → Install unknown apps**).
+2. Return to the installer and tap **Install**. If Play Protect offers to scan the APK, run the scan and keep Play Protect enabled. You can turn **Allow from this source** back off afterwards. [Google Play Protect help](https://support.google.com/googleplay/answer/2812853/)
+3. Open **goose**. Pair a strap over Bluetooth, import a WHOOP/Health Connect history, or tap **Try Sample Data** to explore without a strap.
 
-### Upgrading from v0.1.0-rc-h15 (goose Staging)
+**Overnight sync on Samsung One UI.** If the connection drops when the screen is off, open **Settings → Apps → goose → Battery → Unrestricted**. Keep the silent foreground-service notification enabled so you can see when goose is maintaining the Bluetooth link.
 
-The v0.1.0-rc-h15 preview shipped as debug builds named **goose Staging**. v0.2.2 is a signed release build under a different package, `io.github.creasybear.goose`, so it installs side by side with goose Staging and does not take over its data automatically.
+### Install on iOS (AltStore / SideStore)
 
-1. In **goose Staging**, open **Settings → Local Backup & Export → Export Local Backup (.noopbak)** and save the file.
-2. Install **goose** v0.2.2, then open **Settings → Backup, exports & import → Restore encrypted local backup** and choose that `.noopbak` file. goose checks the file, restores it, and restarts.
-3. Once your data shows in goose, pair your strap there and uninstall goose Staging, so only one app talks to the strap.
+Goose for iOS ships as an **unsigned Release IPA** with no Apple Team ID and no embedded provisioning profile. AltStore or SideStore provisions your own Apple ID and re-signs both the app and its single widget extension (`GooseiOSWidgets.appex`, using 2 App IDs total — within SideStore's free Apple ID limit).
+
+1. **Via source (recommended for updates):** Add `https://raw.githubusercontent.com/CreasyBear/goose/main/altstore-source.json` in **AltStore** or **SideStore** (**Sources → +**) and install **Goose**.
+2. **Direct IPA:** Download and verify `goose-0.3.0-ios-unsigned.ipa`, then open it in AltStore or SideStore and choose **Keep App Extensions** so the Dose Widget and Live Activity remain active.
+3. Open **Goose**, grant Bluetooth permission when pairing a strap (or tap **Try Sample Data** to explore safely offline).
+
+### Upgrading on Android (`v0.2.0` – `v0.2.2` → `v0.3.0`)
+
+`v0.3.0` uses the exact same `io.github.creasybear.goose` package ID and v2+v3 release signing certificate (`e2261d1e9ae429f4d6f496fe4b43f5a29cad7944a62ac1f68aa76f6624d5f513`) as `v0.2.0`, `v0.2.1`, and `v0.2.2`. It installs directly over your existing app without requiring a manual backup and restore. Exporting a `.noopbak` backup beforehand is still good practice before any major version upgrade.
+
+If you are still on the older `v0.1.0-rc-h15` debug preview (**goose Staging**), export an encrypted `.noopbak` backup from goose Staging first, install `goose-0.3.0-android.apk`, restore the `.noopbak` file under **More → Backup, exports & import**, then pair your strap in goose and uninstall goose Staging so only one app talks to the strap.
 
 ## Why Goose
 
-I wore a WHOOP for about 1,400 days. I loved what the strap could measure overnight, but the official app still left me wanting more detail for a subscription that cost me around $600 a year.
+NOOP and NOOP Forge proved that a local-first WHOOP companion built around a shared Swift core could work without a cloud account. Goose builds on that foundation with pharmacokinetic dosing, offline food logging, causal N-of-1 analytics, and native Android and iOS clients sharing the same unified Swift core so physiology, scores, and compound curves agree across platforms. [NOOP](https://github.com/ryanbr/noop) · [NOOP Forge](https://github.com/DX23876/noop_forge)
 
-NOOP and NOOP Forge showed me that a shared, local-first core could work. With Gemini Carbon and Neon, Claude, and Codex, I built the Android app I wanted to use. Food and dose logging sit alongside the charts they affect, so I can see how a day fits together without opening a separate tool. [NOOP](https://github.com/ryanbr/noop) · [NOOP Forge](https://github.com/DX23876/noop_forge)
-
-If you're coming from NOOP or trying a local WHOOP companion for the first time, the demo is the quickest way to get a feel for goose.
+If you want to explore the interface before pairing a strap, tap **Try Sample Data** on first launch.
 
 ## Features
 
-goose 0.2.2 uses a Space Grotesk type system on an OLED black (`#030406`) canvas. A persistent five-door dock (**Today · Doses · Food · Trends · More**) keeps every main page one tap away.
+Goose `v0.3.0` runs on an OLED black (`#030406`) canvas with a unified **4-tab navigation shell (`Today · Journal · Trends · More`)** plus a **Quick-Log FAB** across Android and iOS, powered by the shared Swift `GooseCore` engine.
 
-### Today: midnight to midnight
+### Today: unified 24-hour timeline &amp; live physiology
 
-Today runs as one continuous timeline from **12 AM to 12 AM**, with heart rate, sleep, meals, and estimated dose exposure on the same time axis. Drag a what-if dose onto the timeline to preview its estimated effect before you log it, and log a due dose with one tap. Recovery, sleep, and day strain sit underneath with changes against your prior seven days. [Today screenshot](docs/screenshots/01-today.png) · [Today timeline screenshot](docs/screenshots/07-today-timeline.png)
+- Continuous midnight-to-midnight timeline combining heart rate, sleep, meals, workouts, and estimated pharmacokinetic dose exposure on one time axis, with synchronized cross-chart scrubbing and **What-If** dose previews.
+- Recovery (Charge), Sleep, Day Strain, and daytime autonomic stress cards with 7-day baseline comparisons, Sleep Planner bed-by tiers, Smart Wake, and Rest Mode.
+- **Silly Goose** lives inside Today's dial and opens the full-screen Pocket Pond on long-press.
 
-**Silly Goose** lives in Today's 24-hour dial and is on by default. It reacts to your physiology through the day. Long-press it to open the full-screen Pocket Pond. [Pocket Pond screenshot](docs/screenshots/08-pocket-pond.png)
+### Journal: doses, pharmacokinetics &amp; offline food
 
-### Doses and pharmacokinetics
+- **Pharmacokinetic dosing:** 36-hour exposure timelines, active-now and at-bedtime estimates, schedule and vial/supply management, one-tap logging from notifications or widgets, and **15-minute undo** for deleted doses, meals, workouts, nights, naps, recordings, journal entries, and custom foods.
+- **Offline compound catalog:** **20 curated clinical PK compounds** modeled from public reference literature plus **423 CC0 1.0 dose.wiki entries** (**439** entries shown in All Compounds). PK curves are personal journal estimates, not clinical guidance. [PK models](docs/architecture/PK_MODELS.md) · [PK design decision](docs/architecture/ADR-001-clean-room-pharmacokinetics.md)
+- **Offline food &amp; energy balance:** Search **11,842 CC0 USDA FoodData Central** foods and **7,140 German BLS** foods completely offline, with intake plotted against strap-measured burn and macro targets.
 
-The Doses page shows a vertical and horizontal pharmacokinetic waterfall of what is estimated to be active in you now and at bedtime, a countdown to the next due dose, and how past doses lined up with your overnight numbers. Mark a dose **Taken** from the dose notification or the home-screen widget without opening the app.
+### Trends, diagnostics &amp; N-of-1 Lab
 
-The **443-compound offline catalog** includes 20 modeled clinical profiles that draw on sources such as FDA DailyMed and PubChem, plus 423 CC0 1.0 dose.wiki reference entries. Model outputs are estimates for your journal. Piru inspired the vertical timeline UX; Goose contains zero Piru GPL code. [Doses screenshot](docs/screenshots/03-doses-pk.png) · [PK models](docs/architecture/PK_MODELS.md) · [PK design decision](docs/architecture/ADR-001-clean-room-pharmacokinetics.md)
+- Longitudinal physiology trends, dose-response and **N-of-1** experiment tracking, and workout detail with heart-rate zones, splits, and strain.
+- **Opt-in Clasp ECG** capture (WHOOP MG) with a durable ECG archive, Poincaré plot, and **A4 PDF export** (`25 mm/s · 10 mm/mV`). Non-diagnostic and for personal records only.
+- **Opt-in Raw IMU / Motion** capture for personal research and offline export.
 
-### Food and energy balance
+### Widgets &amp; Live Activity
 
-Search **11,842 CC0 USDA FoodData Central foods** offline. Log a meal from the **Snap · Speak · Repeat** dock: scan a barcode or read a label with on-device optical character recognition, describe it by voice, or repeat a recent meal. The energy field shows intake against the burn measured by your strap, and **Plan** sets your macro targets. [Food screenshot](docs/screenshots/04-food-logger.png)
+- **Android (5 Glance widgets):** `Noop`, `NoopCompact`, `Hr`, `Doses` (one-tap dose logging), and `Stress`.
+- **iOS (1 extension, `GooseiOSWidgets.appex`):** Home/Lock Screen Dose Widget with one-tap AppIntent logging, plus Lock Screen &amp; Dynamic Island **Live Activity**.
+- Compound names and amounts stay private by default on widgets and lock screens.
 
-### Sleep, recovery, and planning
+### Security, backup &amp; platform health integration
 
-The Sleep page breaks down a night by stage, need, and debt. The **Sleep Planner** offers three bed-by tiers built from your sleep need and debt, and **Smart Wake** rings inside the wake window you choose. Recovery, the Physiological Deviation view, and Rest Mode flag changes from your own baseline. [Sleep screenshot](docs/screenshots/02-sleep.png)
-
-### Training, goals, and trends
-
-Workout detail shows heart-rate zones, splits, and strain. Goals (**AgeLess**, **Rhythm**, and **Momentum**) and Healthspan track where you are heading. Trends and Diagnostics hold the long view, including the N-of-1 Lab and the non-diagnostic Lead I ECG journal with a Poincaré plot and an A4 PDF export at **25 mm/s · 10 mm/mV**. [Workout screenshot](docs/screenshots/05-workout-detail.png) · [Trends screenshot](docs/screenshots/06-trends.png)
-
-### Widgets
-
-**Seven Glance home-screen widgets** bring key readings to the home screen, including a doses widget that logs a dose in one tap. By default, compound names and amounts stay hidden on the widget, in the notification shade, and on the lock screen.
+- **Transactional `.noopbak` encrypted backup &amp; restore:** All-or-nothing restore with integrity verification and automatic rollback on failure, plus WHOOP and Apple Health export archive import.
+- **Opt-in Face ID / biometric App Lock** on-device.
+- **Opt-in Apple Health (iOS) / Health Connect (Android):** Read and writeback stay off until explicitly authorized and happen strictly on-device.
 
 ## Hardware and safety
 
-WHOOP 4.0 syncs end to end over Bluetooth. On WHOOP 5.0 and MG, live heart rate works today, while deeper metrics and opt-in Clasp ECG capture are still experimental and maturing.
-
-| Strap | Status in 0.2.2 | Health data boundaries |
+| Strap | Status in v0.3.0 | Health data boundaries |
 | --- | --- | --- |
-| **WHOOP 4.0** | Direct BLE pairing, heart rate, R–R intervals, battery, and history sync end to end. | Optical channels are raw signals. Goose requires a calibrated source for a percentage SpO₂ reading. |
-| **WHOOP 5.0** | Direct BLE pairing and live heart rate. History and deeper metrics are experimental. | The candidate SpO₂ field stays outside the default vitals view. |
-| **WHOOP MG** | Direct BLE pairing and live heart rate on the 5.0 family path. History, deeper metrics, and Clasp ECG are experimental, and Clasp ECG is separately gated. | Calibrated SpO₂ is still unavailable from the MG wire decode. When available and authorised, Health Connect supplies an `HC`-badged reading. |
+| **WHOOP 4.0** | Direct BLE pairing, live heart rate, R–R intervals, battery, and end-to-end history sync. | Optical channels are raw signals; percentage SpO₂ requires an authorized calibrated source. |
+| **WHOOP 5.0** | Direct BLE pairing, live heart rate, R–R intervals, battery, and hardened Puffin `DATA_05` history sync. | Candidate wire SpO₂ fields remain quarantined outside default vitals. |
+| **WHOOP MG** | Direct BLE pairing, live heart rate, hardened Puffin `DATA_05` history sync (verified on WHOOP MG firmware `50.38.1.0` full history drain on Android), plus opt-in Clasp ECG and opt-in Raw IMU capture. | Calibrated SpO₂ comes from **Health Connect / Apple Health** when authorized, not from unvalidated MG wire candidates. |
 
-The BLE send policy blocks opcodes `29`, `32`, `33`, and `155–159`, along with firmware update (DFU), erase, and reset commands. The block applies even when you enable experimental features. [BLE send policy](noop-android/android/app/src/main/java/com/noop/protocol/CommandSendPolicy.kt)
+### Hard-blocked BLE opcodes &amp; opt-in gates
 
-### Firmware: read this before you cancel
+Both Android and iOS enforce the same single-owner BLE send policy before any frame can reach Bluetooth:
 
-Goose was developed and tested on a WHOOP MG running firmware **50.38.1.0**. Community captures on firmware **50.43.x** report that the strap stops releasing history and live heart rate unless a WHOOP-signed membership token is on the band. The token is reportedly valid for about 45 days after your membership lapses. Goose has not been verified on 50.43.x. [OpenStrap edge #673](https://github.com/OpenStrap/edge/issues/673) · [NOOP #2890](https://github.com/ryanbr/noop/issues/2890)
+- **Unconditionally blocked opcodes** (`25`, `29`, `32`, `33`, `36–38`, `45`, `83`, `99`, `142–144`, `155–159`): force-trim, reboot, power-cycle, set-read-pointer, firmware load / DFU, fuel-gauge reset, and undocumented opcodes `155–159` are hard-blocked even when experimental toggles are enabled. [Android send policy](noop-android/android/app/src/main/java/com/noop/protocol/CommandSendPolicy.kt) · [iOS send policy](noop-android/GooseiOS/Transport/GooseTransportAdapters.swift)
+- **Off by default (explicit opt-in required):** History acknowledgement (**ACK `23`** — with ACK off, Goose peeks at history without draining it from the strap), persistent strap setting writes (`77`, `119`, `120`, `140`), **Clasp ECG**, and **Raw IMU** capture all ship disabled and require explicit confirmation.
 
-- If you are still on 50.38.x or earlier, don't open the official WHOOP app again. It can push a firmware update silently.
-- Goose never sends firmware, DFU, erase, or reset commands. It can't update your strap or roll it back.
+### Firmware `50.43.x` warning — read before opening the official app
 
-Persistent strap setting writes, history acknowledgement (ACK `23`), Clasp ECG, and Raw IMU capture are **off by default** and each requires an explicit opt-in. With history ACK off, Goose can peek at history without draining it from the strap.
+Goose is developed and tested on WHOOP MG firmware **`50.38.1.0`** / **`50.39.1.0`**. Community reports on firmware **`50.43.x`** indicate that the strap restricts history and live heart rate unless a WHOOP-signed membership token is present on the band. Goose has **not** been verified on `50.43.x`. [OpenStrap edge #673](https://github.com/OpenStrap/edge/issues/673) · [NOOP #2890](https://github.com/ryanbr/noop/issues/2890)
+
+- If your strap is on **`50.38.x` or earlier**, **do not open the official WHOOP app** — it can push a firmware update silently.
+- Goose never sends firmware, DFU, erase, or reset commands. It cannot update your strap or roll firmware back.
 
 ## Privacy
 
-**Zero outbound network by default.** The v0.2.2 release gate recorded `0 0 0 0` for received bytes, received packets, transmitted bytes, and transmitted packets during normal use of the rebuilt demo. [v0.2.2 release](https://github.com/CreasyBear/goose/releases/tag/v0.2.2) · [Network gate](scripts/release_rc.sh)
-
-Strap telemetry moves over Bluetooth to your phone. Goose stores core data in `noop-core.sqlite` and biohacking logs in `goose_biohack.sqlite`. USDA food search, dose.wiki reference data and PK estimates, and ECG PDF rendering all run on-device. The release APK disables Android cloud backup (`allowBackup=false`); use the local `.noopbak` backup instead.
-
-Health Connect sync requires your opt-in and Android permissions. The optional AI Coach uses a provider you configure with your own key or a server on your local network. Experimental self-hosted push also requires configuration. [Data system](docs/architecture/DATA_SYSTEM.md)
+- **Zero outbound network by default.** No accounts, no telemetry, no crash reporters, no update checks, and no cloud sync. The `v0.3.0` Build 11 dual-observer release gate recorded `0 0 0 0` (`0` received bytes, `0` received packets, `0` transmitted bytes, `0` transmitted packets) and `0` non-loopback `/proc/net` sockets across first-run onboarding, the Sample Data sandbox, and all four main tabs (`Today · Journal · Trends · More`), while a `192.0.2.1` negative-control probe moved the same counters `0 0 0 0 -> 0 0 1440 24`.
+- **All storage stays on-device.** Strap telemetry moves directly from strap to phone over Bluetooth and is stored locally in SQLite (`noop-core.sqlite` and `goose_biohack.sqlite`). Food search (USDA + BLS), compound reference lookups, pharmacokinetic modeling, and ECG PDF rendering all run offline on your phone.
+- **No cloud backups.** Android release builds set `allowBackup="false"` and `fullBackupContent="false"`; use local encrypted `.noopbak` exports instead.
+- **Optional integrations require explicit opt-in:** Apple Health / Health Connect, optional local-network or bring-your-own-key AI Coach, and experimental self-hosted push are all off by default. [Data system](docs/architecture/DATA_SYSTEM.md)
 
 ## Architecture
 
-The Kotlin and Jetpack Compose app uses seven `:ble-*` modules for Bluetooth transport, link control, and offload. `:mg-core` holds MG-specific logic, `:biohack-core` contains the local biohacking engines, and `:app` owns the Android UI and services. NOOP Forge's shared SwiftCore runs on Android as `libNoopCore.so`. Kotlin calls it through the Java Native Interface (JNI) to score, analyse, and persist core data. [Gradle modules](noop-android/android/settings.gradle.kts) · [Data system](docs/architecture/DATA_SYSTEM.md) · [Design](docs/architecture/DESIGN.md)
+Goose shares one unified Swift core across Android and iOS:
 
-### Build the APKs
+- **Shared Swift Core (`noop-android/Packages/`):** `WhoopProtocol`, `WhoopStore`, `StrandAnalytics`, `StrandCore`, `StrandImport`, `GooseBiohack`, `GooseAppState`, `GoosePresentation`, and `NoopCoreJNI`.
+- **Android (`noop-android/android/`, 16 Gradle modules):** Kotlin + Jetpack Compose + Glance app (`:app`, `:biohack-core`, `:mg-core`, seven `:ble-*` modules, `:readmodel`, `:design`, `:core-bridge`, `:data`, `:ui`, `:screen-probe`) calling the compiled Swift core (`libgoose_core.so`) over JNI. [Gradle modules](noop-android/android/settings.gradle.kts) · [SwiftCore build script](noop-android/android/swift-core/build-swift-core.sh)
+- **iOS (`noop-android/GooseiOS*/`):** Native SwiftUI app (`GooseiOS`), shared helpers (`GooseiOSShared`), and one widget/Live Activity extension (`GooseiOSWidgets`), generated from [GooseiOS.yml](noop-android/GooseiOS.yml) and packaged unsigned by [ios_package_unsigned.sh](scripts/ios_package_unsigned.sh).
+- **Architecture docs:** [Data system](docs/architecture/DATA_SYSTEM.md) · [Design](docs/architecture/DESIGN.md) · [PK models](docs/architecture/PK_MODELS.md)
 
-Install JDK 17 or 21, Android SDK Platform 36, Android NDK r30, and the Swift 6.4.1 toolchain with its matching Swift SDK for Android. Set `ANDROID_HOME` to your Android SDK directory. The SwiftCore build script documents the native toolchain and environment overrides. [SwiftCore build script](noop-android/android/swift-core/build-swift-core.sh)
+### Building from source
+
+**Android:** Install JDK 17 or 21, Android SDK Platform 36, Android NDK r30, and Swift 6.4.1 with the matching Swift SDK for Android (`ANDROID_HOME` set). See [build-swift-core.sh](noop-android/android/swift-core/build-swift-core.sh) for toolchain overrides.
 
 ```bash
 cd noop-android/android
-./gradlew :app:assembleFullDebug :app:assembleDemoDebug
+./gradlew :app:assembleFullDebug
 ```
 
-Find the APKs under `noop-android/android/app/build/outputs/apk/`. The Gradle `full` flavor is the live app.
+**iOS:** On macOS with Xcode and XcodeGen installed:
 
-### Verification
+```bash
+cd noop-android && xcodegen generate --spec GooseiOS.yml
+cd .. && scripts/ios_package_unsigned.sh /tmp/goose-ios-out
+```
 
-The v0.2.2 release run reported **8,876 JUnit cases** across 11 Gradle modules (8,307 in `:app`), with zero failures. Run `./scripts/check unit` for the Android unit gate and `./scripts/check swift-core` for the host `NoopCoreCheck`. With the release toolchain and an ARM64 Android emulator configured, `./scripts/release_rc.sh --release` runs the nine release gates and stages both release APKs, checksums, and a gate receipt. [Release certification script](scripts/release_rc.sh)
+## Verification
+
+Goose `v0.3.0` (Build 11) was verified across four automated test suites (**16,319 passing unit tests**, **61/61** host core parity checks, **1,000/1,000** biohack parity traces, and **6/6** native SQLite JNI device instrumentation tests), binary path-hygiene scans, and the dual-observer zero-network gate:
+
+- **Static &amp; distribution guards (`./scripts/check`):** Provenance integrity (`scripts/sync_provenance.py --check` across all 3 vendored trees), iOS source guard (`tools/perf/ios_source_guard.py`: `2,149` files scanned, `0` violations, `96/96` self-tests), distribution &amp; AltStore self-tests (`./scripts/check distribution`: `34/34` in `test_export_and_altstore.py` and `28/28` in `test_ios_ci_scripts.py`), licence &amp; FTO checks, public export leak gate (`scripts/export_public.sh`), and binary path-hygiene scan (`0` local `/Users/` home or workspace paths across all `1,525` Android APK entries and `79` iOS IPA entries).
+- **Shared Swift Core (`./scripts/check swift-core` and `./scripts/check swift-test`):** Host `NoopCoreCheck` (`61/61` passed, `0` failed) plus the `1,000/1,000`-trace (`411,110`-value) Kotlin-to-Swift biohack parity pack (`0` mismatches), and **7,673 passing SwiftPM tests** (`7,678` executed, `5` skipped across `GooseCore` and `NoopLocalAccess`, with `NoopCoreTests` temp-directory suites verified isolated).
+- **Android (`./scripts/check unit`, `./scripts/check network`, `OneWriterForABlockTest`):** **7,663 passing JUnit tests** across 10 test-bearing Gradle modules (**318/318** passed with `0` failures across `:biohack-core`, `:mg-core`, and the seven `:ble-*` modules, plus **7,345** passing tests in `:app`), **6/6 passing** `OneWriterForABlockTest` native SQLite JNI tests on ARM64 Android 15, R8 release cold-launch smoke (`0` crashes), 16 KB ELF LOAD alignment on `libgoose_core.so` and `libsqlite3.so`, and the dual-observer zero-outbound-network gate (**`0 0 0 0`** `rxBytes rxPackets txBytes txPackets` and **`0`** non-loopback sockets across `Today · Journal · Trends · More`, with the `192.0.2.1` negative-control probe verified by both observers at `0 0 0 0 -> 0 0 1440 24`).
+- **iOS (`./scripts/check ios-unit` and `scripts/ios_package_unsigned.sh`):** **983 passing `GooseiOSTests` Simulator tests** (`988` executed, `1` skipped) and Release unsigned IPA verification (`adhoc`, `TeamIdentifier=not set`, `0` provisioning profiles, `0` `get-task-allow`, HealthKit + App Group entitlements intact, lowercase SideStore identifiers).
+
+Published binary sizes and SHA-256 digests are listed alongside the release assets in the [v0.3.0 GitHub Release](https://github.com/CreasyBear/goose/releases/tag/v0.3.0) and `SHA256SUMS.txt`.
 
 ## License
 
-Goose is source-available under the **PolyForm Noncommercial License 1.0.0**. Bundled components retain their own terms. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [ATTRIBUTION.md](noop-android/ATTRIBUTION.md)
+Goose is source-available under the **PolyForm Noncommercial License 1.0.0**. Bundled third-party components retain their own licences. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [ATTRIBUTION.md](noop-android/ATTRIBUTION.md)
 
-- **NOOP and NOOP Forge** provided the local-first foundation and the shared SwiftCore Android uses. Both are licensed under PolyForm Noncommercial 1.0.0. [ryanbr/noop](https://github.com/ryanbr/noop) · [DX23876/noop_forge](https://github.com/DX23876/noop_forge)
-- **USDA FoodData Central** supplies the bundled food and nutrient data under CC0 1.0. [USDA data terms](https://fdc.nal.usda.gov/faq/)
+- **NOOP and NOOP Forge** provided the local-first foundation and shared Swift core, licensed under PolyForm Noncommercial 1.0.0 (`Copyright 2026 NoopApp`; `Copyright 2026 DX23876 (NOOP Forge)`). [ryanbr/noop](https://github.com/ryanbr/noop) · [DX23876/noop_forge](https://github.com/DX23876/noop_forge)
+- **USDA FoodData Central** (CC0 1.0) and **German BLS** supply the offline food and nutrient reference databases. [USDA data terms](https://fdc.nal.usda.gov/faq/)
 - **dose.wiki** supplies CC0 1.0 compound reference fields for the offline catalog. [dose.wiki reuse terms](https://dose.wiki/docs/license)
 - **Piru** inspired the vertical timeline UX; Goose contains zero Piru GPL code. [Piru](https://github.com/kageroumado/piru) · [PK design decision](docs/architecture/ADR-001-clean-room-pharmacokinetics.md)
 
-**Not affiliated with WHOOP, Inc.** Goose uses the WHOOP name to identify compatible hardware.
+**Not affiliated with WHOOP, Inc.** Goose uses the WHOOP name solely to identify compatible hardware.
 
-**Not a medical device.** ECGs, vitals, and PK estimates are non-diagnostic and for personal records. [DISCLAIMER.md](noop-android/DISCLAIMER.md)
+**Not a medical device.** ECG recordings, vitals, scores, and pharmacokinetic estimates are non-diagnostic and for personal records only. [DISCLAIMER.md](noop-android/DISCLAIMER.md)

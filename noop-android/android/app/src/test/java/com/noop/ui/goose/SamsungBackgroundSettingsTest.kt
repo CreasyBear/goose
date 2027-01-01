@@ -5,7 +5,9 @@ import com.noop.ui.device.SamsungBackgroundSettings
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.os.Looper
 import android.provider.Settings
+import androidx.compose.runtime.snapshots.Snapshot
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,11 +20,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 class SamsungBackgroundSettingsTest {
     @Test fun absentDeviceCareOpensThisAppsDetails() {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        SamsungBackgroundSettings.open(activity)
-        val launched = shadowOf(activity).nextStartedActivity
-        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, launched.action)
-        assertEquals("package:" + activity.packageName, launched.dataString)
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            SamsungBackgroundSettings.open(activity)
+            val launched = shadowOf(activity).nextStartedActivity
+            assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, launched.action)
+            assertEquals("package:" + activity.packageName, launched.dataString)
+        } finally {
+            controller.pause().stop().destroy()
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     @Test fun samsungOnlyAndExportedTarget() {

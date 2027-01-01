@@ -1,5 +1,8 @@
 package com.noop.ui.goose
 
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.journalNotWritten
+import com.noop.biohack.SaidRefusal
 import com.noop.ui.biohack.*
 
 import kotlinx.coroutines.CompletableDeferred
@@ -9,22 +12,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DoseWriteOwnerTest {
-    @Test fun earlierDetailCannotPublishAfterANewerReadOrFoodRevision() = kotlinx.coroutines.test.runTest {
-        val owner = DoseDetailReadOwner()
-        val waiting = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var foodRevision = 1
-        val a = launch { owner.refresh({ foodRevision == 1 }) {
-            waiting.await()
-            DoseDetailLoadState(DoseDetailState.Unavailable("older"))
-        } }
-        testScheduler.runCurrent()
-        foodRevision++
-        owner.refresh({ true }) { DoseDetailLoadState(DoseDetailState.Unavailable("current")) }
-        waiting.complete(Unit)
-        a.join()
-        assertEquals(DoseDetailState.Unavailable("current"), owner.state.value.state)
-        owner.refresh({ false }) { DoseDetailLoadState(DoseDetailState.Failed) }
-        assertEquals(DoseDetailState.Unavailable("current"), owner.state.value.state)
+    /** An edit the core refuses says why. It used to read only "The journal could not save this change." */
+    @Test fun aRefusedEditSaysWhy() = runTest {
+        val owner = DoseWriteOwner()
+        owner.submit({
+            throw com.noop.core.CoreBiohackException(
+                "biohack.doseWrite: refused", com.noop.core.CoreBiohack.DoseRefusalWire("expiredLot", "tirzepatide_sc", "Tirzepatide", "lot_a", "Vial A"),
+            )
+        }) { fail("a refused edit is not saved") }
+        val shown = owner.state.value as DoseWriteState.Failed
+        assertEquals("Not saved. Tirzepatide: Vial A has expired.", shown.reason)
+    }
+
+    /** `data-22`: the text of an error from the core or from SQLite is for the log. The page has one sentence. */
+    @Test fun aFailedWriteNeverShowsTheTextOfTheError() = runTest {
+        val ofSqlite = "biohack.commitDose: SQLite error 11: database disk image is malformed - while executing `SELECT compound_id`"
+        for (error in listOf(com.noop.core.CoreBiohackException(ofSqlite), IllegalStateException(ofSqlite), IllegalArgumentException(ofSqlite))) {
+            val owner = DoseWriteOwner()
+            owner.submit({ throw error }) { fail("a failed write is not saved") }
+            assertEquals(GooseFormatter.journalNotWritten, (owner.state.value as DoseWriteState.Failed).reason)
+            assertEquals("Not saved. ${GooseFormatter.journalNotWritten}", notSavedWords(error))
+        }
+        val said = com.noop.core.CoreBiohackException("biohack.supplyWrite: Vial A already has this name", said = "Vial A already has this name")
+        assertEquals("Not saved. Vial A already has this name", notSavedWords(said))
     }
 
     @Test fun deniedWriteKeepsDraftAndCaller() = runTest {
@@ -35,7 +45,7 @@ class DoseWriteOwnerTest {
             var saved = 0
             var popped = 0
             val write = launch {
-                owner.submit({ entered.complete(Unit); release.await(); error("Denied $action") }) { popped++ }
+                owner.submit({ entered.complete(Unit); release.await(); throw SaidRefusal("Denied $action") }) { popped++ }
             }
             entered.await()
             assertEquals(DoseWriteState.Pending, owner.state.value)

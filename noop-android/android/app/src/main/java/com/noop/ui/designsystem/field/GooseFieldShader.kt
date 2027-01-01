@@ -3,14 +3,14 @@ package com.noop.ui.designsystem.field
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.levelUnitLabel
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.KineticModel
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCompoundSpec
-import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkDoseInput
-import com.noop.biohack.pk.PkEngine
-import com.noop.biohack.pk.PkSolver
+import com.noop.biohack.pk.PkEpochSeries
 import com.noop.biohack.pk.Route
 import com.noop.ui.designsystem.GooseCompoundColors
 import com.noop.ui.designsystem.GooseTokens
@@ -110,7 +110,6 @@ data class PkFieldDoseJewel(
     val yNormalized: Float,
     val label: String,
     val color: Color,
-    val isPlanned: Boolean = false,
     val isGhost: Boolean = false,
 )
 
@@ -132,6 +131,8 @@ data class PkFieldSeries(
     val measuredHr: List<Pair<Float, Float>> = emptyList(),
     val sleepArc: PkFieldSleepArc? = null,
     val ambientColor: Color = Color.Unspecified,
+    /** Every compound with a level today, in rank order. [channels] is the first [FIELD_MAX_CHANNELS], all that is drawn. */
+    val rankedChannels: List<PkFieldChannel> = channels,
 ) {
     init {
         require(sampleEpochsSec.size == FIELD_SAMPLE_COUNT) {
@@ -284,10 +285,23 @@ data class PkFieldSeries(
     }
 }
 
+/**
+ * One compound's day stream before presentation: its raw levels, the shader's second row (the frozen AGSL/Metal ABI's
+ * planned-dose deltas, empty in this build), and the peak the two are normalised against.
+ */
+internal class PkFieldRawChannel(
+    val spec: PkCompoundSpec,
+    val rawActive: DoubleArray,
+    val rawGhostDelta: DoubleArray,
+    val peakInHistory: Double,
+    val weight: Float,
+)
+
 object PkFieldBuilder {
 
     fun buildDayWindowSeries(
         windowStartEpochSec: Long,
+        windowEndEpochSec: Long = windowStartEpochSec + DAY_SECONDS,
         doses: List<PkDoseInput>,
         ghostDoses: List<PkDoseInput> = emptyList(),
         mealEpochsSec: List<Long> = emptyList(),
@@ -296,27 +310,46 @@ object PkFieldBuilder {
         milestones: List<PkFieldMilestone> = emptyList(),
         measuredHr: List<Pair<Float, Float>> = emptyList(),
         sleepArc: PkFieldSleepArc? = null,
-    ): PkFieldSeries {
-        val windowEndEpochSec = windowStartEpochSec + DAY_SECONDS
-        val sampleEpochsSec = LongArray(FIELD_SAMPLE_COUNT) { idx ->
-            windowStartEpochSec + (idx.toLong() * DAY_SECONDS) / (FIELD_SAMPLE_COUNT - 1)
-        }
-        val historyStartEpochSec = windowStartEpochSec - HISTORY_LOOKBACK_DAYS * DAY_SECONDS
+    ): PkFieldSeries = assembleDayWindowSeries(
+        windowStartEpochSec = windowStartEpochSec,
+        windowEndEpochSec = windowEndEpochSec,
+        rawChannels = buildDayWindowRawChannels(windowStartEpochSec, windowEndEpochSec, doses, ghostDoses, mealEpochsSec, historyDoses),
+        doses = doses,
+        ghostDoses = ghostDoses,
+        mealEpochsSec = mealEpochsSec,
+        tokens = tokens,
+        milestones = milestones,
+        measuredHr = measuredHr,
+        sleepArc = sleepArc,
+    )
+
+    /**
+     * The numbers half of [buildDayWindowSeries]: each drawn compound's raw levels at the 512 day epochs, the ghost's
+     * added levels, and the 8-day peak it is normalised against. Kotlin's engine; Swift's rivers stand in for it.
+     */
+    internal fun buildDayWindowRawChannels(
+        windowStartEpochSec: Long,
+        windowEndEpochSec: Long,
+        doses: List<PkDoseInput>,
+        ghostDoses: List<PkDoseInput> = emptyList(),
+        mealEpochsSec: List<Long> = emptyList(),
+        historyDoses: List<PkDoseInput> = doses,
+    ): List<PkFieldRawChannel> {
+        val sampleEpochsSec = dayWindowSampleEpochs(windowStartEpochSec, windowEndEpochSec)
 
         val activeById = groupDosesByCanonicalId(doses)
         val ghostById = groupDosesByCanonicalId(ghostDoses)
         val historyById = groupDosesByCanonicalId(historyDoses)
         val candidateIds = (activeById.keys + ghostById.keys).distinct()
 
-        val candidates = ArrayList<Pair<Double, PkFieldChannel>>(candidateIds.size)
+        val rawChannels = ArrayList<PkFieldRawChannel>(candidateIds.size)
         for (compoundId in candidateIds) {
-            val spec = PkCompoundCatalog.findByIdOrAlias(compoundId) ?: continue
+            val spec = ClinicalCatalog.findByIdOrAlias(compoundId) ?: continue
             if (!isKineticModelSupported(spec.model)) continue
 
             val activeDoses = activeById[compoundId].orEmpty()
             val ghostCompoundDoses = ghostById[compoundId].orEmpty()
             val combinedDoses = activeDoses + ghostCompoundDoses
-            val histCompoundDoses = historyById[compoundId].orEmpty()
 
             val rawActive = evaluateOnEpochs(spec, activeDoses, sampleEpochsSec, mealEpochsSec)
             val rawCombined = if (ghostCompoundDoses.isEmpty()) {
@@ -332,23 +365,84 @@ object PkFieldBuilder {
             val ghostTodayPeak = rawGhostDelta.maxOrNull() ?: 0.0
             if (todayPeak <= 0.0 && ghostTodayPeak <= 0.0) continue
 
-            val historyPeak = evaluateHistoryPeak(
-                spec = spec,
-                doses = histCompoundDoses,
-                startEpochSec = historyStartEpochSec,
-                endEpochSec = windowEndEpochSec,
-                mealEpochsSec = mealEpochsSec,
+            val historyPeak = dayWindowHistoryPeak(spec, historyById[compoundId].orEmpty(), windowStartEpochSec, windowEndEpochSec, mealEpochsSec)
+            rawChannels.add(
+                PkFieldRawChannel(
+                    spec = spec,
+                    rawActive = rawActive,
+                    rawGhostDelta = rawGhostDelta,
+                    peakInHistory = resolvePeakInHistory(historyPeak, todayPeak, ghostTodayPeak),
+                    weight = channelWeight(spec),
+                ),
             )
-            val peakInHistory = when {
-                historyPeak > 0.0 -> historyPeak
-                todayPeak > 0.0 -> todayPeak
-                ghostTodayPeak > 0.0 -> ghostTodayPeak
-                else -> 1.0
-            }
+        }
+        return rawChannels
+    }
+
+    /** A day channel's history peak: [doses] evaluated over the 8 days before the window through its end. */
+    internal fun dayWindowHistoryPeak(
+        spec: PkCompoundSpec,
+        doses: List<PkDoseInput>,
+        windowStartEpochSec: Long,
+        windowEndEpochSec: Long,
+        mealEpochsSec: List<Long>,
+    ): Double = evaluateHistoryPeak(
+        spec = spec,
+        doses = doses,
+        startEpochSec = windowStartEpochSec - HISTORY_LOOKBACK_DAYS * DAY_SECONDS,
+        endEpochSec = windowEndEpochSec,
+        mealEpochsSec = mealEpochsSec,
+    )
+
+    /** The 512 whole-second epochs of a day stream (169 or 170 s apart on a 24 h day; the true span on a DST one). */
+    fun dayWindowSampleEpochs(windowStartEpochSec: Long, windowEndEpochSec: Long = windowStartEpochSec + DAY_SECONDS): LongArray =
+        LongArray(FIELD_SAMPLE_COUNT) { idx ->
+            windowStartEpochSec + (idx.toLong() * (windowEndEpochSec - windowStartEpochSec)) / (FIELD_SAMPLE_COUNT - 1)
+        }
+
+    /** The peak a channel is normalised against: the 8-day history peak, else today's, else the ghost's, else 1. */
+    internal fun resolvePeakInHistory(historyPeak: Double, todayPeak: Double, ghostTodayPeak: Double): Double = when {
+        historyPeak > 0.0 -> historyPeak
+        todayPeak > 0.0 -> todayPeak
+        ghostTodayPeak > 0.0 -> ghostTodayPeak
+        else -> 1.0
+    }
+
+    internal fun channelWeight(spec: PkCompoundSpec): Float =
+        if ((spec.halfLifeHours ?: 0.0) > FIELD_WEEKLY_HALF_LIFE_HOURS) FIELD_WEEKLY_WEIGHT else 1.0f
+
+    /**
+     * The presentation half of [buildDayWindowSeries]: visual onset easing, normalisation, colour, ranking (share of the
+     * history peak, then raw peak, then id; at most [FIELD_MAX_CHANNELS]), milestones and jewels. Whoever computed the
+     * numbers ([buildDayWindowSeries] in Kotlin, or the Swift `goose.todayCore` snapshot), the drawing is this code.
+     */
+    internal fun assembleDayWindowSeries(
+        windowStartEpochSec: Long,
+        windowEndEpochSec: Long,
+        rawChannels: List<PkFieldRawChannel>,
+        doses: List<PkDoseInput>,
+        ghostDoses: List<PkDoseInput>,
+        mealEpochsSec: List<Long>,
+        tokens: GooseTokens,
+        milestones: List<PkFieldMilestone>,
+        measuredHr: List<Pair<Float, Float>>,
+        sleepArc: PkFieldSleepArc?,
+    ): PkFieldSeries {
+        val spanSec = (windowEndEpochSec - windowStartEpochSec).coerceAtLeast(1L)
+        val sampleEpochsSec = dayWindowSampleEpochs(windowStartEpochSec, windowEndEpochSec)
+        val candidates = ArrayList<Pair<Double, PkFieldChannel>>(rawChannels.size)
+        for (raw in rawChannels) {
+            val spec = raw.spec
+            val rawActive = raw.rawActive
+            val rawGhostDelta = raw.rawGhostDelta
+            val todayPeak = rawActive.maxOrNull() ?: 0.0
+            val ghostTodayPeak = rawGhostDelta.maxOrNull() ?: 0.0
+            if (todayPeak <= 0.0 && ghostTodayPeak <= 0.0) continue
+            val peakInHistory = raw.peakInHistory
             val peakShareToday = maxOf(todayPeak, ghostTodayPeak) / peakInHistory
             val denom = peakInHistory.coerceAtLeast(1e-12)
             // Drawn samples ease an instantaneous onset (ethanol) in; raw samples and every printed number do not.
-            val stepSec = DAY_SECONDS / (FIELD_SAMPLE_COUNT - 1)
+            val stepSec = spanSec / (FIELD_SAMPLE_COUNT - 1)
             val shownActive = easeVisualOnsets(rawActive, stepSec)
             val shownGhost = easeVisualOnsets(rawGhostDelta, stepSec)
             val normSamples = FloatArray(FIELD_SAMPLE_COUNT) { i ->
@@ -357,19 +451,14 @@ object PkFieldBuilder {
             val normGhost = FloatArray(FIELD_SAMPLE_COUNT) { i ->
                 (shownGhost[i] / denom).toFloat().coerceIn(0f, FIELD_NORMALIZE_CLAMP)
             }
-            val weight = if ((spec.halfLifeHours ?: 0.0) > FIELD_WEEKLY_HALF_LIFE_HOURS) {
-                FIELD_WEEKLY_WEIGHT
-            } else {
-                1.0f
-            }
             val channel = PkFieldChannel(
                 compoundId = spec.id,
                 label = GooseGlossary.formatCompoundName(spec.id, spec.name),
                 color = GooseCompoundColors.forCompound(spec.id, tokens),
                 causticPhase = stableCausticPhase(spec.id),
-                weight = weight,
+                weight = raw.weight,
                 peakInHistoryCanonical = peakInHistory,
-                displayUnitLabel = displayUnitLabelFor(spec),
+                displayUnitLabel = spec.levelUnitLabel(),
                 samples = normSamples,
                 ghostSamples = normGhost,
                 rawCanonicalSamples = rawActive,
@@ -378,14 +467,14 @@ object PkFieldBuilder {
             candidates.add(peakShareToday to channel)
         }
 
-        val channels = candidates
+        val ranked = candidates
             .sortedWith(
                 compareByDescending<Pair<Double, PkFieldChannel>> { it.first }
                     .thenByDescending { it.second.rawCanonicalSamples.maxOrNull() ?: 0.0 }
                     .thenBy { it.second.compoundId },
             )
-            .take(FIELD_MAX_CHANNELS)
             .map { it.second }
+        val channels = ranked.take(FIELD_MAX_CHANNELS)
 
         val channelById = channels.associateBy { it.compoundId }
         val builtMilestones = buildMilestones(
@@ -418,22 +507,23 @@ object PkFieldBuilder {
             measuredHr = measuredHr,
             sleepArc = sleepArc,
             ambientColor = ambient,
+            rankedChannels = ranked,
         )
     }
 
-    private fun groupDosesByCanonicalId(doses: List<PkDoseInput>): Map<String, List<PkDoseInput>> {
+    internal fun groupDosesByCanonicalId(doses: List<PkDoseInput>): Map<String, List<PkDoseInput>> {
         if (doses.isEmpty()) return emptyMap()
         val map = LinkedHashMap<String, MutableList<PkDoseInput>>()
         for (dose in doses) {
             if (dose.doseUnknown) continue
-            val spec = PkCompoundCatalog.findByIdOrAlias(dose.compoundId) ?: continue
+            val spec = ClinicalCatalog.findByIdOrAlias(dose.compoundId) ?: continue
             if (dose.quantity.family != spec.unitFamily || dose.quantity.toCanonical() <= 0.0) continue
             map.getOrPut(spec.id) { ArrayList() }.add(dose)
         }
         return map
     }
 
-    private fun isKineticModelSupported(model: KineticModel): Boolean = when (model) {
+    internal fun isKineticModelSupported(model: KineticModel): Boolean = when (model) {
         is KineticModel.Bateman1Comp,
         is KineticModel.BimodalRelease,
         is KineticModel.SaturableEthanol,
@@ -445,152 +535,25 @@ object PkFieldBuilder {
         -> false
     }
 
-    private fun displayUnitLabelFor(spec: PkCompoundSpec): String = when (spec.model) {
-        is KineticModel.SaturableEthanol -> "g/dL"
-        is KineticModel.PhaseEnvelope -> "%"
-        else -> spec.defaultDose.unit.symbol
-    }
-
-    private fun evaluateOnEpochs(
+    /**
+     * The field's curve, solved by the engine layer (`PkEpochSeries`), never by this file. The Bateman and bimodal
+     * superpositions, the fed-state branch and the curve interpolation all lived here until Gate 1 P0-1; the design
+     * system packs what the engine returns into a bitmap and nothing more.
+     */
+    internal fun evaluateOnEpochs(
         spec: PkCompoundSpec,
         doses: List<PkDoseInput>,
         epochsSec: LongArray,
         mealEpochsSec: List<Long>,
-    ): DoubleArray {
-        val out = DoubleArray(epochsSec.size)
-        if (doses.isEmpty() || epochsSec.isEmpty()) return out
-        return when (val m = spec.model) {
-            is KineticModel.Bateman1Comp -> evaluateBatemanOnEpochs(m, doses, epochsSec, mealEpochsSec)
-            is KineticModel.BimodalRelease -> evaluateBimodalOnEpochs(m, doses, epochsSec)
-            is KineticModel.SaturableEthanol,
-            is KineticModel.PhaseEnvelope,
-            -> interpolateEngineCurve(spec, doses, epochsSec, mealEpochsSec)
-            else -> out
-        }
-    }
+    ): DoubleArray = PkEpochSeries.levels(spec, doses, epochsSec, mealEpochsSec)
 
-    private fun evaluateBatemanOnEpochs(
-        model: KineticModel.Bateman1Comp,
-        doses: List<PkDoseInput>,
-        epochsSec: LongArray,
-        mealEpochsSec: List<Long>,
-    ): DoubleArray {
-        val out = DoubleArray(epochsSec.size)
-        for (dose in doses) {
-            val canonical = dose.quantity.toCanonical()
-            if (canonical <= 0.0) continue
-            val effectiveHalfLife = dose.overrideHalfLifeHours ?: model.halfLifeHours
-            val fedActive = model.fedEffect != null && PkSolver.isDoseFed(dose, mealEpochsSec)
-            val effectiveTmax = when {
-                dose.route == Route.IV_BOLUS -> 0.0
-                fedActive -> model.timeToPeakHours * model.fedEffect!!.tmaxMultiplier
-                else -> model.timeToPeakHours
-            }
-            val lagHours = if (dose.route == Route.IV_BOLUS || !fedActive) 0.0 else model.fedEffect!!.lagHours
-            val solved = PkSolver.solveAbsorptionRateKa(effectiveTmax, effectiveHalfLife)
-            for (i in epochsSec.indices) {
-                val t = epochsSec[i]
-                if (t < dose.takenAtEpochSec) continue
-                val elapsedHours = (t - dose.takenAtEpochSec) / 3600.0
-                out[i] += PkSolver.batemanCentral(
-                    doseCanonical = canonical,
-                    bioavailability = model.bioavailability,
-                    kaPerHour = solved.kaPerHour,
-                    kePerHour = solved.kePerHour,
-                    elapsedHours = elapsedHours,
-                    lagHours = lagHours,
-                )
-            }
-        }
-        return out
-    }
-
-    private fun evaluateBimodalOnEpochs(
-        model: KineticModel.BimodalRelease,
-        doses: List<PkDoseInput>,
-        epochsSec: LongArray,
-    ): DoubleArray {
-        val out = DoubleArray(epochsSec.size)
-        for (dose in doses) {
-            val canonical = dose.quantity.toCanonical()
-            if (canonical <= 0.0) continue
-            val effectiveHalfLife = dose.overrideHalfLifeHours ?: model.halfLifeHours
-            val effectiveModel = if (effectiveHalfLife == model.halfLifeHours) {
-                model
-            } else {
-                model.copy(halfLifeHours = effectiveHalfLife)
-            }
-            for (i in epochsSec.indices) {
-                val t = epochsSec[i]
-                if (t < dose.takenAtEpochSec) continue
-                val elapsedHours = (t - dose.takenAtEpochSec) / 3600.0
-                out[i] += PkSolver.bimodalCentral(canonical, effectiveModel, elapsedHours)
-            }
-        }
-        return out
-    }
-
-    private fun interpolateEngineCurve(
-        spec: PkCompoundSpec,
-        doses: List<PkDoseInput>,
-        epochsSec: LongArray,
-        mealEpochsSec: List<Long>,
-    ): DoubleArray {
-        val out = DoubleArray(epochsSec.size)
-        val result = PkEngine.evaluateCurve(
-            compound = spec,
-            doses = doses,
-            startEpochSec = epochsSec.first(),
-            endEpochSec = epochsSec.last(),
-            stepSec = 300L,
-            mealEpochsSec = mealEpochsSec,
-        )
-        val rawPts: List<Pair<Long, Double>> = when (result) {
-            is PkCurveResult.EthanolBacCurve -> result.points.map { it.epochSec to it.michaelisMentenGdL }
-            is PkCurveResult.PhaseEnvelopeCurve -> result.points.map { it.epochSec to it.centralCanonical * 100.0 }
-            is PkCurveResult.SystemicMassCurve -> result.points.map { it.epochSec to it.centralCanonical }
-            else -> emptyList()
-        }
-        if (rawPts.isEmpty()) return out
-        var ptr = 0
-        for (i in epochsSec.indices) {
-            val t = epochsSec[i]
-            while (ptr + 1 < rawPts.size && rawPts[ptr + 1].first < t) ptr++
-            val p0 = rawPts[ptr]
-            val p1 = rawPts.getOrNull(ptr + 1)
-            out[i] = if (p1 == null || p1.first <= p0.first) {
-                p0.second
-            } else {
-                val frac = ((t - p0.first).toDouble() / (p1.first - p0.first)).coerceIn(0.0, 1.0)
-                p0.second + (p1.second - p0.second) * frac
-            }
-        }
-        return out
-    }
-
-    private fun evaluateHistoryPeak(
+    internal fun evaluateHistoryPeak(
         spec: PkCompoundSpec,
         doses: List<PkDoseInput>,
         startEpochSec: Long,
         endEpochSec: Long,
         mealEpochsSec: List<Long>,
-    ): Double {
-        if (doses.isEmpty() || endEpochSec < startEpochSec) return 0.0
-        val result = PkEngine.evaluateCurve(
-            compound = spec,
-            doses = doses,
-            startEpochSec = startEpochSec,
-            endEpochSec = endEpochSec,
-            stepSec = 900L,
-            mealEpochsSec = mealEpochsSec,
-        )
-        return when (result) {
-            is PkCurveResult.SystemicMassCurve -> result.peakCanonical
-            is PkCurveResult.EthanolBacCurve -> result.peakMichaelisMentenBacGdL
-            is PkCurveResult.PhaseEnvelopeCurve -> result.peakIntensity * 100.0
-            else -> 0.0
-        }
-    }
+    ): Double = PkEpochSeries.historyPeak(spec, doses, startEpochSec, endEpochSec, mealEpochsSec)
 
     private fun buildMilestones(
         windowStartEpochSec: Long,
@@ -611,9 +574,9 @@ object PkFieldBuilder {
                 it.id == dose.id || (it.kind == PkMilestoneKind.DOSE && abs(it.epochSec - dose.takenAtEpochSec) <= 60L)
             }
             if (!hasNearDose && existingIds.add("dose_${dose.id}")) {
-                val spec = PkCompoundCatalog.findByIdOrAlias(dose.compoundId)
+                val spec = ClinicalCatalog.findByIdOrAlias(dose.compoundId)
                 val name = GooseGlossary.formatCompoundName(spec?.id ?: dose.compoundId, spec?.name ?: dose.compoundId)
-                val xFrac = ((dose.takenAtEpochSec - windowStartEpochSec).toDouble() / DAY_SECONDS).toFloat().coerceIn(0f, 1f)
+                val xFrac = ((dose.takenAtEpochSec - windowStartEpochSec).toDouble() / (windowEndEpochSec - windowStartEpochSec)).toFloat().coerceIn(0f, 1f)
                 out.add(
                     PkFieldMilestone(
                         id = "dose_${dose.id}",
@@ -621,7 +584,7 @@ object PkFieldBuilder {
                         epochSec = dose.takenAtEpochSec,
                         xFraction = xFrac,
                         label = name,
-                        detail = if (dose.doseUnknown) null else dose.quantity.formatCompact(),
+                        detail = if (dose.doseUnknown) null else GooseFormatter.amount(dose.quantity.amount, dose.quantity.unit).text,
                         color = GooseCompoundColors.forCompound(spec?.id ?: dose.compoundId, tokens),
                         isFuture = false,
                     ),
@@ -633,7 +596,7 @@ object PkFieldBuilder {
             if (mealSec !in windowStartEpochSec..windowEndEpochSec) continue
             val hasNearMeal = out.any { it.kind == PkMilestoneKind.MEAL && abs(it.epochSec - mealSec) <= 60L }
             if (!hasNearMeal && existingIds.add("meal_$mealSec")) {
-                val xFrac = ((mealSec - windowStartEpochSec).toDouble() / DAY_SECONDS).toFloat().coerceIn(0f, 1f)
+                val xFrac = ((mealSec - windowStartEpochSec).toDouble() / (windowEndEpochSec - windowStartEpochSec)).toFloat().coerceIn(0f, 1f)
                 out.add(
                     PkFieldMilestone(
                         id = "meal_$mealSec",
@@ -648,7 +611,7 @@ object PkFieldBuilder {
         }
 
         val hasCaffeinePeak = out.any { it.kind == PkMilestoneKind.CAFFEINE_PEAK }
-        val caffeineChannel = channels.firstOrNull { it.compoundId == PkCompoundCatalog.CAFFEINE.id }
+        val caffeineChannel = channels.firstOrNull { it.compoundId == ClinicalCatalog.CAFFEINE.id }
         if (!hasCaffeinePeak && caffeineChannel != null) {
             val activePeakIdx = caffeineChannel.rawCanonicalSamples.indices
                 .maxByOrNull { caffeineChannel.rawCanonicalSamples[it] }
@@ -694,9 +657,9 @@ object PkFieldBuilder {
         val jewels = ArrayList<PkFieldDoseJewel>(doses.size + ghostDoses.size)
         fun appendDose(dose: PkDoseInput, isGhost: Boolean) {
             if (dose.takenAtEpochSec !in windowStartEpochSec..windowEndEpochSec) return
-            val spec = PkCompoundCatalog.findByIdOrAlias(dose.compoundId)
+            val spec = ClinicalCatalog.findByIdOrAlias(dose.compoundId)
             val cid = spec?.id ?: dose.compoundId
-            val xFrac = ((dose.takenAtEpochSec - windowStartEpochSec).toDouble() / DAY_SECONDS).toFloat().coerceIn(0f, 1f)
+            val xFrac = ((dose.takenAtEpochSec - windowStartEpochSec).toDouble() / (windowEndEpochSec - windowStartEpochSec)).toFloat().coerceIn(0f, 1f)
             val ch = channelById[cid]
             val idx = (xFrac * (FIELD_SAMPLE_COUNT - 1)).roundToInt().coerceIn(0, FIELD_SAMPLE_COUNT - 1)
             val yNorm = if (ch != null) {
@@ -707,7 +670,7 @@ object PkFieldBuilder {
                 0f
             }
             val name = GooseGlossary.formatCompoundName(cid, spec?.name ?: dose.compoundId)
-            val label = if (dose.doseUnknown) name else "$name ${dose.quantity.formatCompact()}"
+            val label = if (dose.doseUnknown) name else "$name ${GooseFormatter.amount(dose.quantity.amount, dose.quantity.unit).text}"
             jewels.add(
                 PkFieldDoseJewel(
                     id = if (isGhost) "ghost_${dose.id}" else dose.id,
@@ -717,7 +680,6 @@ object PkFieldBuilder {
                     yNormalized = yNorm,
                     label = label,
                     color = ch?.color ?: GooseCompoundColors.forCompound(cid, tokens),
-                    isPlanned = !isGhost && dose.scheduleId != null,
                     isGhost = isGhost,
                 ),
             )

@@ -105,6 +105,47 @@ final class StandardHRMappingTests: XCTestCase {
         XCTAssertEqual(recorded, 3)
     }
 
+    private func reading(_ second: Int, _ contact: StandardHRContact, afterMs: Int64 = 0) -> StandardHRReading {
+        StandardHRReading(recvMs: Int64(second) * 1000 + afterMs, bpm: 64, rr: [900, 940], contact: contact)
+    }
+
+    /// The numbers go on while the strap lies on the table. None of them is a heart rate or a beat.
+    func testAStrapOnATableLeavesOnlyTheWordAboutContact() {
+        let worn = (100..<103).map { reading($0, .supportedDetected) }
+        let table = (103..<200).map { reading($0, .supportedNotDetected) }
+        let again = (200..<203).map { reading($0, .supportedDetected) }
+        let (rows, last) = StandardHRMapping.rows(of: worn + table + again, channel: .whoop5Standard, before: nil)
+        XCTAssertEqual(rows.hr.map(\.ts), [100, 101, 102, 200, 201, 202])
+        XCTAssertEqual(rows.rr.count, 12)
+        XCTAssertEqual(rows.events.map(\.ts), [100, 103, 200])
+        XCTAssertEqual(rows.events.map(StandardHRMapping.contact(of:)),
+                       [.supportedDetected, .supportedNotDetected, .supportedDetected])
+        XCTAssertEqual(last, StandardHRContactSample(ts: 200, contact: .supportedDetected))
+    }
+
+    /// The store has one place per second for the word about contact. A second word in it would be lost, and the strap
+    /// would count as off the wrist from then on.
+    func testAWordThatChangesTwiceInOneSecondIsSaidAgainInTheNext() {
+        let (rows, last) = StandardHRMapping.rows(
+            of: [reading(100, .supportedNotDetected), reading(100, .supportedDetected, afterMs: 900),
+                 reading(101, .supportedDetected, afterMs: 900)], channel: nil, before: nil)
+        XCTAssertEqual(rows.events.map(\.ts), [100, 101])
+        XCTAssertEqual(last?.contact, .supportedDetected)
+    }
+
+    func testTheStoreKnowsTheLastWordAboutContact() async throws {
+        let store = try await WhoopStore.inMemory()
+        let rows = StandardHRMapping.rows(of: [reading(100, .supportedNotDetected), reading(150, .supportedDetected)],
+                                          channel: nil, before: nil).streams
+        _ = try await store.insert(rows, deviceId: "strap", clock: .phoneReceipt)
+        let before = try await store.lastStandardHRContact(deviceId: "strap", at: 99)
+        let between = try await store.lastStandardHRContact(deviceId: "strap", at: 149)
+        let after = try await store.lastStandardHRContact(deviceId: "strap", at: 900)
+        XCTAssertNil(before)
+        XCTAssertEqual(between, StandardHRContactSample(ts: 100, contact: .supportedNotDetected))
+        XCTAssertEqual(after, StandardHRContactSample(ts: 150, contact: .supportedDetected))
+    }
+
     /// The first reading always records, so a session never opens with an assumed state.
     func testTheFirstReadingAlwaysRecords() {
         XCTAssertTrue(StandardHRMapping.shouldRecordContact(previous: nil, current: .unsupported))

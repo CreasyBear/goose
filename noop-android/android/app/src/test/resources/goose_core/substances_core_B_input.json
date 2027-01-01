@@ -1,0 +1,169 @@
+{
+  "zone": {
+    "offsetSec": -18000,
+    "transitions": [
+      {
+        "epochSec": 1457852400,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1478412000,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1489302000,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1509861600,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1520751600,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1541311200,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1552201200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1572760800,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1583650800,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1604210400,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1615705200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1636264800,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1647154800,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1667714400,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1678604400,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1699164000,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1710054000,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1730613600,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1741503600,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1762063200,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1772953200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1793512800,
+        "offsetSec": -18000
+      }
+    ]
+  },
+  "riverStartEpochSec": 1772956800,
+  "riverEndEpochSec": 1773043200,
+  "nowEpochSec": 1772982000,
+  "bedtimeEpochSec": 1773025200,
+  "doses": [
+    {
+      "id": "B-1-caffeine",
+      "compoundId": "caffeine",
+      "amount": 100,
+      "unit": "MG",
+      "takenAtEpochSec": 1772969400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "B-0-caffeine",
+      "compoundId": "caffeine",
+      "amount": 150,
+      "unit": "MG",
+      "takenAtEpochSec": 1772938800,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "B-3-melatonin_ir",
+      "compoundId": "melatonin_ir",
+      "amount": 1,
+      "unit": "MG",
+      "takenAtEpochSec": 1772942400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "B-2-l_theanine",
+      "compoundId": "l_theanine",
+      "amount": 250,
+      "unit": "MG",
+      "takenAtEpochSec": 1772951400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    }
+  ],
+  "mealEpochsSec": [
+    1772971200
+  ],
+  "schedules": [
+    {
+      "id": "mel-nightly",
+      "compoundId": "melatonin_ir",
+      "startEpochSec": 1770003000,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 1,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 56,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    }
+  ],
+  "forecastDays": 7
+}

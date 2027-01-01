@@ -6,10 +6,10 @@ import org.junit.Test
 
 class SuccessfulOffloadHookTest {
     @Test fun completeOrProductiveTimeoutNotifiesDownstream() {
-        assertTrue(WhoopBleClient.shouldNotifySuccessfulOffload("HISTORY_COMPLETE", bankedRows = true))
-        assertTrue(WhoopBleClient.shouldNotifySuccessfulOffload("timeout", bankedRows = true))
-        assertFalse(WhoopBleClient.shouldNotifySuccessfulOffload("timeout", bankedRows = false))
-        assertFalse(WhoopBleClient.shouldNotifySuccessfulOffload("aborted by user", bankedRows = true))
-        assertFalse(WhoopBleClient.shouldNotifySuccessfulOffload("disconnect", bankedRows = true))
+        assertTrue(shouldNotifySuccessfulOffload("HISTORY_COMPLETE", bankedRows = true))
+        assertTrue(shouldNotifySuccessfulOffload("timeout", bankedRows = true))
+        assertFalse(shouldNotifySuccessfulOffload("timeout", bankedRows = false))
+        assertFalse(shouldNotifySuccessfulOffload("aborted by user", bankedRows = true))
+        assertFalse(shouldNotifySuccessfulOffload("disconnect", bankedRows = true))
     }
 }

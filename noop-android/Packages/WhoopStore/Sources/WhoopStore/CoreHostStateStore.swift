@@ -13,6 +13,8 @@ extension WhoopStore {
         )
         """
 
+    static func makeHostState(_ db: Database) throws { try db.execute(sql: coreHostStateTableSQL) }
+
     // Existing windows predate the independent marker. Adopt their opaque owners on writable open.
     static func adoptRestModeMarkers(_ db: Database) throws {
         guard try db.tableExists("coreHostState") else { return }
@@ -28,7 +30,8 @@ extension WhoopStore {
     }
 
     public nonisolated func coreHostStateAll() -> [String: String] {
-        (try? dbWriter.read { db in
+        guard (try? checkAdmissible()) != nil else { return [:] }
+        return (try? dbWriter.read { db in
             guard try db.tableExists("coreHostState") else { return [:] }
             var out: [String: String] = [:]
             let rows = try Row.fetchAll(db, sql: "SELECT key, value FROM coreHostState")
@@ -41,35 +44,38 @@ extension WhoopStore {
         }) ?? [:]
     }
 
-    public static func get(db: Database, key: String) throws -> String? {
+    package static func get(db: Database, key: String) throws -> String? {
         guard try db.tableExists("coreHostState") else { return nil }
         return try String.fetchOne(db, sql: "SELECT value FROM coreHostState WHERE key = ?", arguments: [key])
     }
 
-    public static func set(db: Database, key: String, value: String) throws {
-        try db.execute(sql: coreHostStateTableSQL)
+    package static func set(db: Database, key: String, value: String) throws {
+        try makeHostState(db)
         try db.execute(sql: """
             INSERT INTO coreHostState (key, value) VALUES (?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """, arguments: [key, value])
     }
 
-    public static func delete(db: Database, key: String) throws -> Int {
+    package static func delete(db: Database, key: String) throws -> Int {
         guard try db.tableExists("coreHostState") else { return 0 }
         try db.execute(sql: "DELETE FROM coreHostState WHERE key = ?", arguments: [key])
         return db.changesCount
     }
 
     public nonisolated func getThrowing(_ key: String) throws -> String? {
-        try dbWriter.read { try Self.get(db: $0, key: key) }
+        try checkAdmissible()
+        return try dbWriter.read { try Self.get(db: $0, key: key) }
     }
 
     public nonisolated func setThrowing(_ key: String, value: String) throws {
+        try checkAdmissible()
         try dbWriter.write { try Self.set(db: $0, key: key, value: value) }
     }
 
     public nonisolated func deleteThrowing(_ key: String) throws -> Int {
-        try dbWriter.write { try Self.delete(db: $0, key: key) }
+        try checkAdmissible()
+        return try dbWriter.write { try Self.delete(db: $0, key: key) }
     }
 
     public nonisolated func coreHostStateString(forKey key: String) -> String? {
@@ -91,10 +97,10 @@ extension WhoopStore {
 }
 
 /// The privacy boundary shared by action storage and device deletion.
-public struct SleepOverrideDevice {
-    public enum Kind: String, CaseIterable { case wakeConfirm, splitMerge, restMode }
+public struct SleepOverrideDevice: Sendable {
+    public enum Kind: String, CaseIterable, Sendable { case wakeConfirm, splitMerge, restMode }
 
-    public struct RestWindow: Codable {
+    public struct RestWindow: Codable, Sendable {
         public let version: Int
         public var deviceToken: String
         public let startDay: String
@@ -109,7 +115,58 @@ public struct SleepOverrideDevice {
         }
     }
 
-    public struct StoredWake: Codable {
+    /// One cancelled reactivation can reveal the previous closed interval. The pair inherits
+    /// the row's owner and civil day, and is never part of the public RestWindow payload.
+    struct StoredRestWindow: Codable {
+        var window: RestWindow
+        private let priorClosedMs: [Int]?
+        private enum CodingKeys: String, CodingKey { case priorClosedMs }
+
+        init(_ window: RestWindow, replacing previous: StoredRestWindow? = nil) {
+            self.window = window
+            guard let previous, window.endDay == nil, let activation = window.activatedAtEpochMs,
+                  previous.window.startDay == window.startDay, previous.window.deviceToken == window.deviceToken,
+                  let prior = previous.window.endDay == nil ? previous.preceding : previous.window,
+                  prior.endDay == window.startDay, let start = prior.activatedAtEpochMs,
+                  let end = prior.expiresAtEpochMs, end <= activation else {
+                priorClosedMs = nil
+                return
+            }
+            priorClosedMs = [start, end]
+        }
+
+        var preceding: RestWindow? {
+            guard let pair = priorClosedMs else { return nil }
+            var prior = RestWindow(deviceToken: window.deviceToken, startDay: window.startDay, endDay: window.startDay)
+            prior.activatedAtEpochMs = pair[0]
+            prior.expiresAtEpochMs = pair[1]
+            return prior
+        }
+
+        init(from decoder: Decoder) throws {
+            window = try RestWindow(from: decoder)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            priorClosedMs = try fields.decodeIfPresent([Int].self, forKey: .priorClosedMs)
+            if let pair = priorClosedMs {
+                guard window.endDay == nil, let activation = window.activatedAtEpochMs,
+                      pair.count == 2, pair[0] < pair[1], pair[1] <= activation else { throw PolicyError.corruptRestWindow }
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try window.encode(to: encoder)
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encodeIfPresent(priorClosedMs, forKey: .priorClosedMs)
+        }
+
+        func encoded() throws -> String {
+            let data = try JSONEncoder().encode(self)
+            guard data.count <= 512 else { throw PolicyError.corruptRestWindow }
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    public struct StoredWake: Codable, Equatable, Sendable {
         public let version: Int
         public fileprivate(set) var deviceToken: String
         public let nightDate: String
@@ -125,7 +182,7 @@ public struct SleepOverrideDevice {
         }
     }
 
-    public struct StoredSplit: Codable {
+    public struct StoredSplit: Codable, Equatable, Sendable {
         public let version: Int
         public fileprivate(set) var deviceToken: String
         public let nightDate: String
@@ -141,9 +198,13 @@ public struct SleepOverrideDevice {
         }
     }
 
-    public enum PolicyError: Error { case corruptRestWindow, corruptSleepOverride }
+    public enum PolicyError: Error, Equatable, Sendable { case corruptRestWindow, corruptSleepOverride }
 
-    public func restWindows(in db: Database) throws -> [RestWindow] {
+    package func restWindows(in db: Database) throws -> [RestWindow] {
+        try storedRestWindows(in: db).map(\.window)
+    }
+
+    func storedRestWindows(in db: Database) throws -> [StoredRestWindow] {
         let rows = try rows(in: db, kind: .restMode)
         if rows.isEmpty, try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM hostInputOwnership WHERE key = ?)",
                                            arguments: [restModeMarker]) == true {
@@ -152,7 +213,7 @@ public struct SleepOverrideDevice {
         return try rows.map(restWindow(from:))
     }
 
-    public func refreshRestModeMarker(in db: Database) throws {
+    package func refreshRestModeMarker(in db: Database) throws {
         let prefix = Data(prefix(.restMode).utf8)
         if try db.tableExists("coreHostState"), try Bool.fetchOne(db, sql: """
             SELECT EXISTS(SELECT 1 FROM coreHostState WHERE substr(CAST(key AS BLOB), 1, ?) = ?)
@@ -178,12 +239,12 @@ public struct SleepOverrideDevice {
         else { throw PolicyError.corruptRestWindow }
     }
 
-    private func restWindow(from row: Row) throws -> RestWindow {
+    private func restWindow(from row: Row) throws -> StoredRestWindow {
         try requireTextStorage(row)
-        let window = try decodeRestWindow(row["valBlob"])
-        guard (row["keyBlob"] as Data) == Data((prefix(.restMode) + window.startDay).utf8)
+        let stored = try decodeStoredRestWindow(row["valBlob"])
+        guard (row["keyBlob"] as Data) == Data((prefix(.restMode) + stored.window.startDay).utf8)
         else { throw PolicyError.corruptRestWindow }
-        return window
+        return stored
     }
 
     private static func validCivilDay(_ day: String) -> Bool {
@@ -198,9 +259,16 @@ public struct SleepOverrideDevice {
     }
 
     public func decodeRestWindow(_ data: Data) throws -> RestWindow {
+        let stored = try decodeStoredRestWindow(data)
+        guard stored.preceding == nil else { throw PolicyError.corruptRestWindow }
+        return stored.window
+    }
+
+    func decodeStoredRestWindow(_ data: Data) throws -> StoredRestWindow {
         guard data.count <= 512 else { throw PolicyError.corruptRestWindow }
         do {
-            let w = try StoredOverrideJSON.decode(RestWindow.self, data: data, kind: .restMode)
+            let stored = try StoredOverrideJSON.decode(StoredRestWindow.self, data: data, kind: .restMode)
+            let w = stored.window
             guard w.deviceToken == token,
                   Self.validCivilDay(w.startDay),
                   w.endDay.map({ Self.validCivilDay($0) && $0 >= w.startDay }) ?? true,
@@ -209,7 +277,7 @@ public struct SleepOverrideDevice {
                   }) ?? true,
                   w.activatedAtEpochMs == nil || (w.endDay == nil) == (w.expiresAtEpochMs == nil)
             else { throw PolicyError.corruptRestWindow }
-            return w
+            return stored
         } catch { throw PolicyError.corruptRestWindow }
     }
 
@@ -225,32 +293,92 @@ public struct SleepOverrideDevice {
         return split
     }
 
-    func rebound(_ row: Row, kind: Kind, to destination: SleepOverrideDevice?, moved: Set<Int>) throws -> (String, String)? {
-        if kind == .restMode {
-            var window = try restWindow(from: row)
-            guard let destination else { return nil }
-            window.deviceToken = destination.token
-            let value = String(decoding: try JSONEncoder().encode(window), as: UTF8.self)
-            return (destination.prefix(kind) + window.startDay, value)
-        }
-        let prefix = Data(prefix(kind).utf8)
+    enum SourceSleepDecision: Equatable, Sendable {
+        case discard
+        case wake(day: String, record: StoredWake)
+        case split(day: String, record: StoredSplit)
+    }
+
+    func reboundRestWindow(_ row: Row, to destination: SleepOverrideDevice?) throws -> (key: String, value: String)? {
+        var stored = try restWindow(from: row)
+        guard let destination else { return nil }
+        stored.window.deviceToken = destination.token
+        return (destination.prefix(.restMode) + stored.window.startDay, try stored.encoded())
+    }
+
+    func decodeSourceSleepDecision(_ row: Row, kind: Kind) throws -> SourceSleepDecision {
+        precondition(kind == .wakeConfirm || kind == .splitMerge)
         try requireTextStorage(row)
-        guard let destination, let day = String(data: (row["keyBlob"] as Data).dropFirst(prefix.count), encoding: .utf8),
-              day.utf8.count == 10, day.utf8.enumerated().allSatisfy({ offset, byte in
+        let prefixBytes = Data(prefix(kind).utf8)
+        guard let day = String(data: (row["keyBlob"] as Data).dropFirst(prefixBytes.count), encoding: .utf8),
+              day.utf8.count == 10,
+              day.utf8.enumerated().allSatisfy({ offset, byte in
                   offset == 4 || offset == 7 ? byte == 45 : (48...57).contains(byte)
-              }) else { return nil }
-        let data: Data = row["valBlob"]
-        let encoded: Data
-        if kind == .wakeConfirm {
-            guard var wake = try decodeWake(data, nightDate: day), moved.contains(wake.startTs) else { return nil }
-            wake.deviceToken = destination.token
-            encoded = try JSONEncoder().encode(wake)
-        } else {
-            guard var split = try decodeSplit(data, nightDate: day), moved.isSuperset(of: split.starts) else { return nil }
-            split.deviceToken = destination.token
-            encoded = try JSONEncoder().encode(split)
+              }) else {
+            return .discard
         }
-        return (destination.prefix(kind) + day, String(decoding: encoded, as: UTF8.self))
+        let data: Data = row["valBlob"]
+        if kind == .wakeConfirm {
+            guard let wake = try decodeWake(data, nightDate: day), Self.validCivilDay(day) else { return .discard }
+            return .wake(day: day, record: wake)
+        } else {
+            guard let split = try decodeSplit(data, nightDate: day), Self.validCivilDay(day) else { return .discard }
+            return .split(day: day, record: split)
+        }
+    }
+
+    func existingWake(in db: Database, nightDate: String) throws -> StoredWake? {
+        guard try db.tableExists("coreHostState") else { return nil }
+        let keyBlob = Data((prefix(.wakeConfirm) + nightDate).utf8)
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+                SELECT typeof(key) AS keyType, typeof(value) AS valType, CAST(value AS BLOB) AS valBlob
+                FROM coreHostState WHERE CAST(key AS BLOB) = ?
+                """,
+            arguments: [keyBlob]
+        ) else {
+            return nil
+        }
+        try requireTextStorage(row)
+        guard let wake = try decodeWake(row["valBlob"], nightDate: nightDate) else {
+            throw PolicyError.corruptSleepOverride
+        }
+        return wake
+    }
+
+    func existingSplit(in db: Database, nightDate: String) throws -> StoredSplit? {
+        guard try db.tableExists("coreHostState") else { return nil }
+        let keyBlob = Data((prefix(.splitMerge) + nightDate).utf8)
+        guard let row = try Row.fetchOne(
+            db,
+            sql: """
+                SELECT typeof(key) AS keyType, typeof(value) AS valType, CAST(value AS BLOB) AS valBlob
+                FROM coreHostState WHERE CAST(key AS BLOB) = ?
+                """,
+            arguments: [keyBlob]
+        ) else {
+            return nil
+        }
+        try requireTextStorage(row)
+        guard let split = try decodeSplit(row["valBlob"], nightDate: nightDate) else {
+            throw PolicyError.corruptSleepOverride
+        }
+        return split
+    }
+
+    func rebindWake(_ wake: StoredWake, to destination: SleepOverrideDevice) throws -> (key: String, value: String) {
+        var copy = wake
+        copy.deviceToken = destination.token
+        let encoded = try JSONEncoder().encode(copy)
+        return (destination.prefix(.wakeConfirm) + wake.nightDate, String(decoding: encoded, as: UTF8.self))
+    }
+
+    func rebindSplit(_ split: StoredSplit, to destination: SleepOverrideDevice) throws -> (key: String, value: String) {
+        var copy = split
+        copy.deviceToken = destination.token
+        let encoded = try JSONEncoder().encode(copy)
+        return (destination.prefix(.splitMerge) + split.nightDate, String(decoding: encoded, as: UTF8.self))
     }
 
     public let token: String
@@ -469,13 +597,13 @@ private struct StoredOverrideJSON {
         }
     }
 
-    private mutating func array(depth: Int, sessionStarts: Bool = false) throws {
+    private mutating func array(depth: Int, integerBounds: ClosedRange<Int64>? = nil) throws {
         guard take("[") else { throw invalid }
         whitespace()
         if take("]") { return }
         repeat {
             whitespace()
-            if sessionStarts { try integer(in: 0...253402300799) }
+            if let integerBounds { try integer(in: integerBounds) }
             else { try value(depth: depth + 1) }
             whitespace()
         } while take(",")
@@ -494,7 +622,8 @@ private struct StoredOverrideJSON {
         switch (kind, String(decoding: key, as: UTF8.self)) {
         case (_, "version"): try integer(in: 1...1)
         case (.wakeConfirm, "startTs"): try integer(in: 0...253402300799)
-        case (.splitMerge, "starts"): try array(depth: 1, sessionStarts: true)
+        case (.splitMerge, "starts"): try array(depth: 1, integerBounds: 0...253402300799)
+        case (.restMode, "priorClosedMs"): try array(depth: 1, integerBounds: 1...253402300799999)
         case (.wakeConfirm, "confirmedEndEpochMs"), (.wakeConfirm, "confirmedAtEpochMs"),
              (.splitMerge, "createdAtEpochMs"), (.restMode, "activatedAtEpochMs"),
              (.restMode, "expiresAtEpochMs"), (.restMode, "endEpochMs"):

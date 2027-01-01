@@ -13,6 +13,9 @@ NOOP builds on prior community reverse-engineering and interoperability work:
   See `DISCLAIMER.md` (carried over from that project).
 
 ## WHOOP 5.0 / MG protocol
+- **[59n/gosling](https://github.com/59n/gosling)** corroborated the fw 50.44 rev-3 hello,
+  Live Steps, stored ECG v17, historical v22 and EVENT wire facts. Goose re-derived its decoders
+  and synthetic test vectors independently, with zero code or fixture text copied.
 - **`b-nnett/goose`** — the WHOOP 5.0 BLE reverse-engineering (service UUID family
   `fd4b0001-…`, CRC16-Modbus header, CLIENT_HELLO, and the "puffin" packet types)
   that NOOP's `DeviceFamily` Whoop-5 path and `whoop5_protocol.json` are ported from.
@@ -80,7 +83,7 @@ And the line held from the other side:
   copy is NOOP's own — NOT WHOOP's decompiled strings."* Behaviour re-derived; the user-facing text
   written fresh.
 - **The `LINK_VALID` handshake**, rejected in
-  [`docs/BLE_REVERSE_ENGINEERING.md`](docs/BLE_REVERSE_ENGINEERING.md) — its reply payload is a
+  the upstream `docs/BLE_REVERSE_ENGINEERING.md` (not in this repository) — its reply payload is a
   literal string lifted from the app. Expression, not a fact about the wire, so it stays out
   regardless of whether the handshake turns out to be real.
 
@@ -147,7 +150,7 @@ source and carries a `Co-authored-by` line where the work was taken as code.
 
 Bundled third-party content is credited separately: the body geometry (MuscleMap,
 react-native-body-highlighter) and the ExerciseDB exercise data in
-[docs/fork/THIRD_PARTY_NOTICES.md](docs/fork/THIRD_PARTY_NOTICES.md) and the app's Acknowledgements screen,
+the app's Acknowledgements screen,
 llama.cpp and the nomic embedding model in [NOTICE](NOTICE). The app's Acknowledgements screen also lists
 the people above.
 
@@ -169,7 +172,7 @@ the people above.
 ## Typefaces (Android app)
 - **Space Grotesk** (The Space Grotesk Project Authors, **SIL Open Font License 1.1**) — display monuments, headlines, and titles (`GooseSpaceGroteskFamily`); `android/app/src/main/res/font/space_grotesk_light.ttf` (static 300, sha256 `2f29b31d803a928d21f96dbe7a5f8bfa5c5c98917736c2d195bc7c737bc906ba`) and `android/app/src/main/res/font/space_grotesk_regular.ttf` (static 400, sha256 `ec926d5065eaca49a48f96e312bbae0bbc5733c24215cf5dfabbdccee926fef7`), licence `android/app/src/main/assets/licenses/SpaceGrotesk-OFL.txt`.
 - **Plus Jakarta Sans** (The Plus Jakarta Sans Project Authors, **SIL Open Font License 1.1**) — body copy and primary labels (`GoosePlusJakartaFamily`); `android/app/src/main/res/font/plus_jakarta_sans_regular.ttf` (static 400, sha256 `076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852`) and `android/app/src/main/res/font/plus_jakarta_sans_medium.ttf` (static 500, sha256 `b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791`), licence `android/app/src/main/assets/licenses/PlusJakartaSans-OFL.txt`.
-- **Inter** (The Inter Project Authors, **SIL Open Font License 1.1**) — coordinate metadata, overlines, and legacy compatibility roles; `android/app/src/main/res/font/inter.ttf`, licence `android/app/src/main/assets/licenses/Inter-OFL.txt`.
+- **Inter** (The Inter Project Authors, **SIL Open Font License 1.1**) — coordinate metadata, overlines, and legacy compatibility roles; `android/app/src/main/res/font/inter.ttf` (variable, sha256 `29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031`), licence `android/app/src/main/assets/licenses/Inter-OFL.txt`.
 - **Roboto Mono** (The Roboto Mono Project Authors, **SIL Open Font License 1.1**) — diagnostics and legacy mono figures behind `GooseMonoFamily`; `android/app/src/main/res/font/roboto_mono.ttf` (variable weight 100–700, google/fonts@4662aa0, sha256 `66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b`), licence `android/app/src/main/assets/licenses/RobotoMono-OFL.txt`. Chosen by a blind specimen pick.
 - Nunito was removed (unused).
 

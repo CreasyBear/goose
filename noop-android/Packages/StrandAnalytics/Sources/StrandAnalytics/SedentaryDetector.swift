@@ -68,7 +68,7 @@ public struct SedentaryDecision: Equatable, Sendable {
     /// True if the wrist should buzz on this offload.
     public let shouldBuzz: Bool
     /// How many buzz loops to play (strength) when `shouldBuzz` — mirrors `config.buzzLoops`.
-    public let buzzLoops: Int
+    let buzzLoops: Int
     /// The current sedentary bout that drove the decision, or nil if none qualified.
     public let bout: InactivityPeriod?
     /// The state to persist for the next offload (always advance `lastProcessedGravityTs`).
@@ -88,41 +88,41 @@ public struct SedentaryConfig: Equatable, Sendable {
     /// Inactivity reminder feature toggle (InactivityPrefs.enabled, default OFF).
     public var enabled: Bool
     /// Global notification master switch (NotifPrefs.MASTER, default OFF). Buzz is inert if off.
-    public var notificationsMasterOn: Bool
+    var notificationsMasterOn: Bool
 
     // ── Detector tunables (ActivityDetector) ─────────────────────────────────
     /// Smoothed wrist-motion above this (g) counts as "walking around", ending a sedentary bout.
-    public var moveThresholdG: Double
+    var moveThresholdG: Double
     /// Minimum sedentary-bout length (minutes) before the first nudge (InactivityPrefs threshold).
     public var thresholdMinutes: Int
     /// Rolling-mean window (seconds) for the movement signal.
-    public var smoothWindowSeconds: Double
+    var smoothWindowSeconds: Double
 
     // ── Cadence + strength ───────────────────────────────────────────────────
     /// If still seated, re-buzz this often (minutes). InactivityPrefs re-nudge, default 30.
     public var reNudgeMinutes: Int
     /// Buzz strength (loops). InactivityPrefs buzz loops, default 2.
-    public var buzzLoops: Int
+    var buzzLoops: Int
 
     // ── Active-hours window (InactivityPrefs) ────────────────────────────────
     /// Only nudge during the active-hours window (default ON).
-    public var activeHoursEnabled: Bool
+    var activeHoursEnabled: Bool
     /// Active-hours window start, local minute-of-day [0,1440) (default 9:00 = 540).
-    public var activeStartMinutes: Int
+    var activeStartMinutes: Int
     /// Active-hours window end, local minute-of-day [0,1440) (default 17:00 = 1020).
-    public var activeEndMinutes: Int
+    var activeEndMinutes: Int
 
     // ── Quiet-hours window (reused from NotifPrefs) ──────────────────────────
     /// Suppress during quiet hours (NotifPrefs.QUIET, default OFF).
-    public var quietHoursEnabled: Bool
+    var quietHoursEnabled: Bool
     /// Quiet-hours start, local minute-of-day (default 22:00 = 1320).
-    public var quietStartMinutes: Int
+    var quietStartMinutes: Int
     /// Quiet-hours end, local minute-of-day (default 7:00 = 420).
-    public var quietEndMinutes: Int
+    var quietEndMinutes: Int
 
     // ── Only-when-worn gate (reused from NotifPrefs) ─────────────────────────
     /// Require the strap to be worn (NotifPrefs.WORN, default ON).
-    public var onlyWhenWorn: Bool
+    var onlyWhenWorn: Bool
 
     public init(enabled: Bool = false,
                 notificationsMasterOn: Bool = false,
@@ -202,14 +202,17 @@ public enum SedentaryDetector {
         let minS = minMinutes * 60
 
         var out: [InactivityPeriod] = []
+        let observedSampleGapCapS = 60
         var runStart = -1
+        var observedSeatedSec = 0
         func closeRun(_ endIdx: Int) {
             if runStart >= 0 && runStart <= endIdx {
                 let s = ts[runStart]
                 let e = ts[endIdx]
-                if e - s >= minS { out.append(InactivityPeriod(start: s, end: e, durationS: Double(e - s))) }
+                if observedSeatedSec >= minS { out.append(InactivityPeriod(start: s, end: e, durationS: Double(observedSeatedSec))) }
             }
             runStart = -1
+            observedSeatedSec = 0
         }
         for i in 0..<n {
             if i > 0 && ts[i] - ts[i - 1] > maxGapS { closeRun(i - 1) } // data gap ends the run
@@ -217,6 +220,9 @@ public enum SedentaryDetector {
                 closeRun(i - 1) // walking-level motion ends the sedentary run
             } else if runStart < 0 {
                 runStart = i
+            } else {
+                let interval = ts[i] - ts[i - 1]
+                if (1...observedSampleGapCapS).contains(interval) { observedSeatedSec += interval }
             }
         }
         closeRun(n - 1)
@@ -226,13 +232,13 @@ public enum SedentaryDetector {
     // MARK: - Pure time helpers (InactivityPrefs parity)
 
     /// Local minute-of-day [0,1440) for a unix-seconds instant given a tz offset (seconds east of UTC).
-    public static func localMinuteOfDay(_ epochSec: Int, tzOffsetSec: Int) -> Int {
+    static func localMinuteOfDay(_ epochSec: Int, tzOffsetSec: Int) -> Int {
         let mod = ((epochSec + tzOffsetSec) % 86_400 + 86_400) % 86_400
         return mod / 60
     }
 
     /// Wrap-aware membership: is `minuteOfDay` inside `[startMin, endMin)` (window may cross midnight)?
-    public static func windowContains(_ minuteOfDay: Int, startMin: Int, endMin: Int) -> Bool {
+    static func windowContains(_ minuteOfDay: Int, startMin: Int, endMin: Int) -> Bool {
         if startMin <= endMin { return minuteOfDay >= startMin && minuteOfDay < endMin }
         return minuteOfDay >= startMin || minuteOfDay < endMin
     }

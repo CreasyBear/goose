@@ -39,29 +39,29 @@ public enum LabMarkerCategory: String, Sendable, Codable, Equatable, CaseIterabl
 /// (a day can hold more than one), and the daily projection derives its `yyyy-MM-dd`
 /// day key from it. `source` is the provenance id (manual entry, a CSV import, …);
 /// the projection device-id is the constant `"lab-book"` regardless of `source`.
-public struct LabMarker: Sendable, Equatable, Codable {
+struct LabMarker: Sendable, Equatable, Codable {
     /// Catalog/custom marker identifier, e.g. `"ldl"`, `"bp_systolic"`, `"ferritin"`.
-    public var markerKey: String
+    var markerKey: String
     /// Organisational category for grouping.
-    public var category: LabMarkerCategory
+    var category: LabMarkerCategory
     /// Numeric reading. `nil` for a qualitative entry (see `valueText`).
-    public var value: Double?
+    var value: Double?
     /// Raw textual reading for non-numeric / qualitative results (e.g. "negative",
     /// "trace"). Always populated when `value` is nil; may also annotate a numeric one.
-    public var valueText: String?
+    var valueText: String?
     /// Unit string as the user entered it (e.g. `"mmol/L"`, `"mg/dL"`, `"mmHg"`).
-    public var unit: String
+    var unit: String
     /// The instant the reading was taken (not merely a day — a day can hold several).
-    public var takenAt: Date
+    var takenAt: Date
     /// Provenance id of this reading (`"manual"`, a CSV file tag, …).
-    public var source: String
+    var source: String
     /// Optional user-entered free-text note for this reading.
-    public var note: String?
+    var note: String?
     /// Optional reference range, shown back VERBATIM as the user typed it from their
     /// own report. `LabReferenceRanges` reads it before its own general figures.
-    public var referenceText: String?
+    var referenceText: String?
 
-    public init(
+    init(
         markerKey: String,
         category: LabMarkerCategory,
         value: Double?,

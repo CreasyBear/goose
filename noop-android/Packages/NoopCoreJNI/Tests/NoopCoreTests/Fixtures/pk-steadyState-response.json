@@ -1,0 +1,13 @@
+{
+  "compoundId": "semaglutide",
+  "intervalHours": 168.0,
+  "accumulationRatio": 2.0,
+  "steadyStateTmaxHours": 36.0,
+  "steadyStateTroughCanonical": 0.2225,
+  "steadyStatePeakCanonical": 0.445,
+  "hoursTo90Pct": 548.0,
+  "hoursTo95Pct": 713.0,
+  "hoursTo97Pct": 835.0,
+  "exactWashoutHoursTo3Pct": 835.0,
+  "currentFractionOfSteadyStatePeak": 0.6741573033707865
+}

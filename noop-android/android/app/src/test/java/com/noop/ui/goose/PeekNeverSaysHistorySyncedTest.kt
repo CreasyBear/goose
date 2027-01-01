@@ -2,8 +2,6 @@ package com.noop.ui.goose
 
 
 import com.noop.ui.device.GooseStrapHistory
-import com.noop.ble.Backfiller
-import com.noop.ble.WhoopBleClient
 import com.noop.ble.offload.OffloadAttempt
 import com.noop.ble.offload.OffloadEnd
 import com.noop.ble.offload.OffloadMode
@@ -19,8 +17,8 @@ import org.junit.Test
 
 /**
  * Guarantees that across every peek-mode surface (summary text, Strap Hub LAST PEEK row,
- * empty/stale/future banners, and System Health), a peek session NEVER displays "History synced"
- * or "Synced...".
+ * the future banner, and System Health), a peek session NEVER displays "History synced"
+ * or "Synced...". The texts about a strap that hands over nothing are the core's (`history.aboutNothing`, `StrapSyncTests.swift`).
  */
 class PeekNeverSaysHistorySyncedTest {
 
@@ -61,10 +59,7 @@ class PeekNeverSaysHistorySyncedTest {
 
         val readout = GooseStrapHistory.readout(peekAttempt, null)
         val banners = listOfNotNull(
-            Backfiller.staleRecordBanner(nowSec - 10L * 86_400L, nowSec, ackMode = false),
-            Backfiller.noFlashCursorBanner(ackMode = false),
-            Backfiller.noSensorRecordsBanner(ackMode = false),
-            WhoopBleClient.futureDatedStrapBanner(nowSec + 10L * 86_400L, nowSec, ackMode = false),
+            com.noop.ble.futureDatedRecordsBanner(nowSec + 10L * 86_400L, nowSec),
             readout.peekFooter,
             row.key,
             row.value,
@@ -74,7 +69,7 @@ class PeekNeverSaysHistorySyncedTest {
             assertFalse("Peek copy must never say 'Synced': $text", text.contains("Synced", ignoreCase = true))
         }
 
-        // SystemHealthEvaluator with ACK off reports OK "Peek only (ACK off)", never stale or "Synced".
+        // A recent peek confirms contact while the history drain still needs acknowledgement.
         val report = SystemHealthEvaluator.evaluate(
             SystemHealthInput(
                 nowMs = nowSec * 1000L,
@@ -97,8 +92,8 @@ class PeekNeverSaysHistorySyncedTest {
             ),
         )
         val syncItem = report.checks.first { it.id == HealthCheckId.SYNC_FRESHNESS }
-        assertEquals(HealthStatus.OK, syncItem.status)
-        assertEquals("Peek only (ACK off)", syncItem.summary)
+        assertEquals(HealthStatus.WARN, syncItem.status)
+        assertEquals("Peek only (not draining)", syncItem.summary)
         assertFalse(syncItem.summary.contains("Synced", ignoreCase = true))
         assertFalse(syncItem.detail.contains("History synced", ignoreCase = true))
     }

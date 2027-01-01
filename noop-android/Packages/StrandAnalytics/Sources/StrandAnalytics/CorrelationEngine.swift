@@ -29,13 +29,13 @@ public struct Correlation: Equatable, Sendable {
     /// Pearson correlation coefficient in [-1, 1].
     public let r: Double
     /// Number of paired observations used.
-    public let n: Int
+    package let n: Int
     /// Approximate two-sided p-value for H0: r = 0 (normal approx of the t-test).
-    public let pApprox: Double
+    let pApprox: Double
     /// OLS slope of y on x.
-    public let slope: Double
+    let slope: Double
     /// OLS intercept of y on x.
-    public let intercept: Double
+    let intercept: Double
 
     public init(r: Double, n: Int, pApprox: Double, slope: Double, intercept: Double) {
         self.r = r
@@ -46,14 +46,14 @@ public struct Correlation: Equatable, Sendable {
     }
 }
 
-public enum CorrelationEngine {
+enum CorrelationEngine {
 
     // MARK: - Pearson + regression
 
     /// Pearson r plus an OLS regression line and approximate p-value for the pairs.
     /// Returns nil when fewer than 3 pairs, or when either variable has zero
     /// variance (r undefined).
-    public static func pearson(_ xy: [(Double, Double)]) -> Correlation? {
+    static func pearson(_ xy: [(Double, Double)]) -> Correlation? {
         let n = xy.count
         guard n >= 3 else { return nil }
         let nD = Double(n)
@@ -92,7 +92,7 @@ public enum CorrelationEngine {
     /// Inner-join two "yyyy-MM-dd"-keyed series on the day key, returning the (x, y)
     /// value pairs for days present in BOTH, sorted ascending by day. Later entries
     /// for a duplicated day in either series win (last-write).
-    public static func alignByDay(_ a: [(day: String, value: Double)],
+    static func alignByDay(_ a: [(day: String, value: Double)],
                                   _ b: [(day: String, value: Double)]) -> [(Double, Double)] {
         var mapA: [String: Double] = [:]
         for row in a { mapA[row.day] = row.value }
@@ -111,7 +111,7 @@ public enum CorrelationEngine {
     ///
     /// Returns nil when fewer than 3 lag-matched pairs survive or when `pearson`
     /// rejects them (zero variance).
-    public static func lagged(x: [(day: String, value: Double)],
+    static func lagged(x: [(day: String, value: Double)],
                               y: [(day: String, value: Double)],
                               lagDays: Int) -> Correlation? {
         var mapY: [String: Double] = [:]

@@ -6,7 +6,7 @@ import WhoopStore
 /// passes it serializes (energy, cardio ledger), and the reload of its screens. The Apple apps implement it with
 /// `Repository`; Android implements it over `StoreReader` and the core functions (Android plan B3 step 5).
 @MainActor
-public protocol AnalysisDataServices: AnyObject {
+package protocol AnalysisDataServices: AnyObject, Sendable {
     func storeHandle() async -> WhoopStore?
     /// Reloads the screens' caches over the last `nDays` days.
     func refresh(days nDays: Int) async
@@ -22,19 +22,21 @@ public protocol AnalysisDataServices: AnyObject {
                               tzOffsetSeconds: Int) async -> [CachedSleepSession]
     func resolvedSteps(from: String, to: String) async -> MetricSeriesResolution
     func refreshWhoopEnergyModel(days: Int, profile: UserProfile) async -> Bool
-    func noteEnergyInputsRederived(dayStartTs: Int) async
+    func noteEnergyInputsRederived(midnight: Int) async
     @discardableResult
     func fillRecordedWorkoutHeartRate(from: Int, to: Int) async throws -> Int
     @discardableResult
     func fillAppleWorkoutHeartRate(from: Int, to: Int) async throws -> Int
-    func ensureEnergyHistoryCurrent(profile: UserProfile, waitIfRunning: Bool) async
     func dismissedSleepWindows() -> [(start: Int, end: Int)]
+    var sleepAnalysisDeviceIds: [String] { get }
     /// The workout rows the Workouts list reads in `[lo, hi]` (`StoreReader.rawWorkoutRows`, dismissed detected
     /// rows left out). Effort's workout time (`DailyAnalysis.effortWorkoutSpans`) and the workout peaks read it.
     func rawWorkoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow]
     /// The detected bouts the wearer dismissed, as `[start, end)` (`WorkoutSource.dismissedDefaultsKey`).
     func dismissedDetectedWorkoutWindows() -> [Range<Int>]
-    func correctLegacyWorkoutEnergy(profile base: UserProfile) async throws -> Int?
+    /// The energy that older builds stored with a workout, worked out again (`EnergyCorrections`). False when `deadline`
+    /// came first.
+    func workOutStoredEnergyAgain(target: Int, until deadline: TimeInterval) async throws -> Bool
     func bodyMetrics(days: Int) async -> BodyMetrics
     func weightSeries(days: Int) async -> [WeightPoint]
     func agelessLongSessions(days: Int) async -> [HealthspanVO2.LongSession]
@@ -42,10 +44,14 @@ public protocol AnalysisDataServices: AnyObject {
     func trainingSessions(from lo: Int, to hi: Int) async -> TrainingSessionFusionResult
 }
 
+extension AnalysisDataServices {
+    package var sleepAnalysisDeviceIds: [String] { [] }
+}
+
 /// The wearer's profile as the daily analysis reads it, and the step calibration it writes back. The Apple apps
 /// implement it with `ProfileStore`.
 @MainActor
-public protocol AnalysisProfileSource: AnyObject {
+package protocol AnalysisProfileSource: AnyObject, Sendable {
     var age: Int { get }
     var sex: String { get }
     var weightKg: Double { get }
@@ -67,7 +73,7 @@ public protocol AnalysisProfileSource: AnyObject {
 }
 
 /// User-facing text the analysis needs and the platform translates.
-public enum AnalysisMessage: Sendable {
+package enum AnalysisMessage: Sendable {
     /// No on-device store is open yet.
     case noStore
     /// A manual current-day refresh found no activity data.
@@ -79,26 +85,32 @@ public enum AnalysisMessage: Sendable {
 /// Lets the platform observe the analysis's published state without the core depending on Combine: every change
 /// to a published property calls `willChange()` first, and the platform's handler forwards it (SwiftUI's
 /// `objectWillChange` on Apple).
-public final class AnalysisObservation: @unchecked Sendable {
+package final class AnalysisObservation: @unchecked Sendable {
     private let lock = NSLock()
     private var token: AnyObject?
     private var handler: (@Sendable () -> Void)?
 
-    public init() {}
+    package init() {}
+
+    private final class WeakRef<T: AnyObject>: @unchecked Sendable {
+        weak var value: T?
+        init(_ value: T) { self.value = value }
+    }
 
     /// The platform's observation object, created on first use; `onChange` is called before each change.
-    public func token<T: AnyObject>(_ make: () -> T, onChange: @escaping @Sendable (T) -> Void) -> T {
+    package func token<T: AnyObject>(_ make: () -> T, onChange: @escaping @Sendable (T) -> Void) -> T {
         lock.lock()
         defer { lock.unlock() }
         if let existing = token as? T { return existing }
         let made = make()
+        let ref = WeakRef(made)
         token = made
-        handler = { [weak made] in if let made { onChange(made) } }
+        handler = { if let current = ref.value { onChange(current) } }
         return made
     }
 
     /// Called by the analysis before a published property changes.
-    public func willChange() {
+    package func willChange() {
         lock.lock()
         let handler = self.handler
         lock.unlock()

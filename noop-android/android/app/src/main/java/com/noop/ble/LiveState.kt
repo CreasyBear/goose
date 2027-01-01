@@ -32,7 +32,8 @@ data class LiveState(
     val historyCaptureBlocked: Boolean = false,
     val subscriptionsReady: Boolean = false,
     val writeStalled: Boolean = false,
-    /** True ONLY when a non-WHOOP live source (currently the Oura ring) is actively streaming live HR.
+    /** True ONLY once a non-WHOOP live source (the Oura ring, a heart-rate strap) has streamed on this link. It stays until
+     *  the link ends, so it does not say that a heart rate is live now: the core says that.
      *  This is the green "streaming" signal for sources with no WHOOP-style encrypted bond: it is
      *  DELIBERATELY separate from [bonded], which carries WHOOP encrypted-bond + buzz semantics (it gates
      *  haptics) and must NOT be set by the Oura path. The owning source sets it true in its streaming
@@ -43,18 +44,14 @@ data class LiveState(
     /** 5/MG only: standard-profile HR has flowed on this link. Data flow, not a bond: [bonded] stays with the OS
      *  bond state and the encrypted result. Read through [linkEstablished]; cleared at every teardown. */
     val hrLinked: Boolean = false,
-    val heartRate: Int? = null,
     val rr: List<Int> = emptyList(),
     /** Monotonic count of R-R packet arrivals, bumped by every [withRRIntervals] call. Consume
      *  packets via `Flow<LiveState>.rrPackets()` (keyed on this), never by watching [rr] — see
      *  LiveRrPackets.kt. Twin of macOS LiveState.rrSeq. */
     val rrSeq: Long = 0,
-    /** Rolling UI buffer of recent R-R intervals (capped, oldest dropped first). The standard BLE HR
-     *  notification usually carries only one or two intervals per packet, so the Live console needs a
-     *  short history to render a moving R-R strip / rolling RMSSD. Appended (never replaced) via
-     *  [withRRIntervals]; emptied by [clearedBiometrics]. Twin of macOS LiveState.rrRecent (PR#191). */
-    val rrRecent: List<Int> = emptyList(),
     val batteryPct: Double? = null,
+    /** The link that brought [batteryPct] has ended, and nothing has said a level since. */
+    val batteryIsOld: Boolean = false,
     /** Strap battery pack VOLTAGE (mV), decoded from the ~8-min BATTERY_LEVEL event (mv@21/@25) and the
      *  GET_EXTENDED_BATTERY_INFO response (#592). Shown on the Devices card as a "x.xx V" readout beside
      *  the percent. null until the first battery event lands. */
@@ -156,10 +153,17 @@ data class LiveState(
     val lastSyncAt: Long? = null,
     /** Wall-clock (unix seconds) of the last peek-mode offload session (ACK 23 off), or null. */
     val lastPeekAt: Long? = null,
+    /** False until the two above were read for this strap. Until then null does not mean "never". */
+    val syncStampsRead: Boolean = false,
     val peekingHistory: Boolean = false,
     /** Set when an offload ended abnormally (strap went quiet mid-sync / idle-watchdog fired), so a
      *  stalled history download isn't silent. Cleared on the next successful HISTORY_COMPLETE. (PR #85) */
     val lastSyncError: String? = null,
+    /**
+     * What the core says about the last sync beside that, and no fault of it: that old high-rate records gave way for newer ones
+     * (`Backfiller.aboutHighRate`). It stays until the next sync begins.
+     */
+    val historyNote: String? = null,
     /** True once this strap can actually hand over history — the UI mirror of the client's
      *  `connectHandshakeDone`, which [beginBackfill] already requires before it will request an offload.
      *
@@ -189,13 +193,6 @@ data class LiveState(
      *  channel), NOT a separate live R22 stream — type-0x2F is only ever the historical offload. Kept as a
      *  diagnostic counter, not a "deep stream unlocked" signal. Twin of macOS LiveState.deepPacketsThisSession. (#174) */
     val deepPacketsThisSession: Int = 0,
-    /** #580: TRUE when a connected WHOOP 5/MG is streaming live HR fine but its firmware hands over NO
-     *  history offload (it acks SEND_HISTORICAL_DATA but emits zero type-0x2F frames). The home/Settings
-     *  surface then reads "connected, history sync experimental on 5.0" instead of a sync error, and the
-     *  120s liveness bounce backs off so a healthy link isn't disconnected/rescanned every ~2 min. Set
-     *  once empty offloads are SUSTAINED; cleared on connect or once the strap banks real records. Twin of
-     *  macOS LiveState.historySyncExperimental. */
-    val historySyncExperimental: Boolean = false,
     /** #689/#815: the strap's ring-buffer page backlog, sampled ONCE from the connect-time
      *  GET_DATA_RANGE reply and never re-polled mid-offload — the link is already firmware-paced, and
      *  #377 rules out re-polling for a readout. So this is a figure AT CONNECT, not a live one, and the
@@ -233,20 +230,16 @@ data class LiveState(
      *  connected display (the strap-alarm reconcile waits for [bonded]). True when bonded or when 5/MG HR is flowing. Send gates keep reading [bonded]. */
     val linkEstablished: Boolean get() = bonded || hrLinked
 
-    /** Set the fresh-packet [rr] AND append the valid intervals onto the bounded [rrRecent] rolling
-     *  buffer (oldest fall off first). Non-positive sentinels are dropped from the rolling buffer.
-     *  Twin of macOS LiveState.setRRIntervals (PR#191). */
-    fun withRRIntervals(intervals: List<Int>, recentLimit: Int = 60): LiveState {
-        val valid = intervals.filter { it > 0 }
-        if (valid.isEmpty()) return copy(rr = intervals, rrSeq = rrSeq + 1)
-        val merged = rrRecent + valid
-        val capped = if (merged.size > recentLimit) merged.takeLast(recentLimit) else merged
-        return copy(rr = intervals, rrSeq = rrSeq + 1, rrRecent = capped)
-    }
+    /** A packet brought [intervals]. Recent beats are not kept here but with their time, in `LiveHeartReadings`. */
+    fun withRRIntervals(intervals: List<Int>): LiveState = copy(rr = intervals, rrSeq = rrSeq + 1)
 
-    /** Blank all live biometric readouts (HR + R-R + the rolling buffer) so a stale heart rate or R-R
-     *  strip can't outlive the link. Applied on disconnect alongside the charging/bond clears. Twin of
-     *  macOS LiveState.clearBiometrics (PR#191). */
-    fun clearedBiometrics(): LiveState = copy(heartRate = null, rr = emptyList(), rrRecent = emptyList(),
-                                              streamingLiveHR = false)   // #56: a dropped link is no longer streaming
+    /** Blank what a live stream left here. Applied on disconnect alongside the charging/bond clears; the heart rate and the
+     *  beats end with `WhoopLiveProjectionState.endHeart`. Twin of macOS LiveState.clearBiometrics (PR#191). */
+    fun clearedBiometrics(): LiveState = copy(rr = emptyList(), streamingLiveHR = false)   // #56: a dropped link is no longer streaming
+
+    /** The link has ended. The battery level stays, for a page that says how old it is. */
+    fun linkEnded(): LiveState = clearedBiometrics().copy(connected = false, batteryIsOld = batteryPct != null)
+
+    /** The level as this link said it, for places that show it without its time. A page that shows an old one says how old. */
+    val batteryNow: Double? get() = batteryPct.takeUnless { batteryIsOld }
 }

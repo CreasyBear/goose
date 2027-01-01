@@ -78,7 +78,7 @@ final class EnergyBurnRateTests: XCTestCase {
 
     func testBasalIsAddedAsAFlatSockelSoBothCurvesMeasureTheSameQuantity() {
         let reference = EnergyBurnRate.reference(days: [day("d1", hourly: 6), day("d2", hourly: 6),
-                                                        day("d3", hourly: 6)],
+                                                        day("d3", hourly: 6), day("d4", hourly: 6)],
                                                  windowDays: 7, basalKcalPerDay: 2_400)
         // 6 kcal active + 100 kcal basal in the hour = 106/60 kcal/min, in every hour.
         XCTAssertEqual(reference?.points.map(\.kcalPerMinute).min() ?? 0, 106.0 / 60, accuracy: 0.0001)
@@ -86,10 +86,18 @@ final class EnergyBurnRateTests: XCTestCase {
     }
 
     func testTooFewDaysProducesNoCurveAtAllRatherThanAThinOne() {
-        let two = [day("d1", hourly: 10), day("d2", hourly: 10)]
-        XCTAssertNil(EnergyBurnRate.reference(days: two, windowDays: 7, basalKcalPerDay: nil))
-        XCTAssertNotNil(EnergyBurnRate.reference(days: two + [day("d3", hourly: 10)],
+        let three = [day("d1", hourly: 10), day("d2", hourly: 10), day("d3", hourly: 10)]
+        XCTAssertNil(EnergyBurnRate.reference(days: three, windowDays: 7, basalKcalPerDay: nil))
+        XCTAssertNotNil(EnergyBurnRate.reference(days: three + [day("d4", hourly: 10)],
                                                  windowDays: 7, basalKcalPerDay: nil))
+    }
+
+    func testAThirtyDayCurveNeedsFourteenDays() {
+        let fourteen = (1...14).map { day("d\($0)", hourly: 10) }
+        XCTAssertNil(EnergyBurnRate.reference(days: Array(fourteen.dropLast()), windowDays: 30, basalKcalPerDay: nil))
+        XCTAssertEqual(EnergyBurnRate.reference(days: fourteen, windowDays: 30, basalKcalPerDay: nil)?.sampleDays, 14)
+        XCTAssertEqual([1, 7, 8, 14, 21, 27, 30, 90, 365].map { MeanStretch(days: $0).daysNeeded }, [4, 4, 4, 7, 11, 14, 14, 14, 14])
+        XCTAssertEqual([MeanStretch.byHand(days: 90), .doseNights, .nightAroundDoses, .weeklyStep, .weeklyStepLastWeek].map(\.daysNeeded), [2, 3, 2, 5, 3])
     }
 
     func testTheCurveReportsHowManyDaysItActuallyHadAndHowManyWereAskedFor() {
@@ -102,7 +110,7 @@ final class EnergyBurnRateTests: XCTestCase {
 
     func testAShortHourRowIsDroppedRatherThanPaddedWithIdleHours() {
         let broken = EnergyBurnRate.DayHours(day: "d4", activeKcalByHour: Array(repeating: 10, count: 20))
-        let days = [day("d1", hourly: 10), day("d2", hourly: 10), broken]
+        let days = [day("d1", hourly: 10), day("d2", hourly: 10), day("d3", hourly: 10), broken]
         XCTAssertNil(EnergyBurnRate.reference(days: days, windowDays: 7, basalKcalPerDay: nil))
     }
 

@@ -9,11 +9,11 @@ import WhoopStore
 // Reads only DailyMetric fields that already live on-device; no new egress, no telemetry.
 
 /// Contextual suggestion chips for the Coach composer, derived from today's bands.
-public enum CoachSuggestions {
+enum CoachSuggestions {
 
     /// The stable generic set used when there is no usable data for today. Byte-identical to the
     /// Android `FALLBACK` list.
-    public static let fallback: [String] = [
+    static let fallback: [String] = [
         "How's my recovery trending this week?",
         "What should today's training look like?",
         "Analyse my sleep",
@@ -24,9 +24,6 @@ public enum CoachSuggestions {
     /// even when the contextual chips already cover the user's situation.
     private static let stableGeneric = "Analyse my sleep"
 
-    /// Charge band cutoffs (mirrors the autoregulation bands in `AICoachEngine.defaultSystemPrompt`).
-    private static let chargeRedCutoff: Double = 34
-    private static let chargeGreenCutoff: Double = 67
     /// HRV "trending down" threshold: today's HRV below 85% of the trailing-30-day baseline (excluding
     /// today) flags a downward nudge. Matches the Android twin.
     private static let hrvDownRatio: Double = 0.85
@@ -46,7 +43,7 @@ public enum CoachSuggestions {
     ///   - today: today's (or the newest scored) `DailyMetric`; nil when no data is available.
     ///   - recent: recent days oldest→newest, for the HRV baseline. May be empty or may include today.
     /// - Returns: 2–4 chip strings (contextual) or the 4-string `fallback`.
-    public static func suggestions(for today: DailyMetric?, recent: [DailyMetric]) -> [String] {
+    static func suggestions(for today: DailyMetric?, recent: [DailyMetric]) -> [String] {
         guard let today else { return fallback }
         let charge = today.recovery
         let hrv = today.avgHrv
@@ -58,13 +55,11 @@ public enum CoachSuggestions {
         var chips: [String] = []
 
         // 1. Charge band → one readiness prescription chip.
-        if let c = charge {
-            if c < chargeRedCutoff {
-                chips.append("Active recovery only today — what should I do?")
-            } else if c < chargeGreenCutoff {
-                chips.append("Quality over volume today — plan my session")
-            } else {
-                chips.append("Green light — how hard can I push today?")
+        if let band = RecoveryScorer.band(charge) {
+            switch band {
+            case .red: chips.append("Active recovery only today — what should I do?")
+            case .yellow: chips.append("Quality over volume today — plan my session")
+            case .green: chips.append("Green light — how hard can I push today?")
             }
         }
 

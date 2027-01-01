@@ -31,29 +31,29 @@ public enum DataSourceKind: String, Sendable, Codable, Equatable, CaseIterable {
 /// Timestamps are normalized to UTC `Date`s while the original UTC offset (in
 /// minutes) is preserved in `tzOffsetMin`, matching the `hkSample` table shape
 /// in the design spec (§5).
-public struct HealthSample: Sendable, Equatable, Hashable {
+struct HealthSample: Sendable, Equatable, Hashable {
     /// HealthKit type identifier, stripped of the `HKQuantityTypeIdentifier` /
     /// `HKCategoryTypeIdentifier` prefix (e.g. `HeartRate`, `SleepAnalysis`).
-    public var type: String
+    var type: String
     /// Numeric value, when the record is quantitative. `nil` for pure category
     /// records whose meaning lives in `valueString`.
-    public var value: Double?
+    var value: Double?
     /// Raw string value as it appeared in the export (category enum strings,
     /// or the textual numeric value). Always populated when present.
-    public var valueString: String?
+    var valueString: String?
     /// Unit string from the record (e.g. `count/min`, `%`, `degC`). May be nil.
-    public var unit: String?
+    var unit: String?
     /// Start of the sample, normalized to UTC.
-    public var start: Date
+    var start: Date
     /// End of the sample, normalized to UTC.
-    public var end: Date
+    var end: Date
     /// Original UTC offset of the source timestamp, in minutes (e.g. `60` for
     /// `+0100`, `-300` for `-0500`).
-    public var tzOffsetMin: Int
+    var tzOffsetMin: Int
     /// `sourceName` attribute (the device/app that produced the record).
-    public var sourceName: String?
+    var sourceName: String?
 
-    public init(
+    init(
         type: String,
         value: Double?,
         valueString: String?,
@@ -76,7 +76,7 @@ public struct HealthSample: Sendable, Equatable, Hashable {
     /// Dedupe key per the spec: `type+startDate+endDate+sourceName+value`.
     /// Records nested in a `<Correlation>` also appear at top level; collapsing
     /// on this key removes the duplicates.
-    public var dedupeKey: String {
+    var dedupeKey: String {
         let v = valueString ?? value.map { String($0) } ?? ""
         return "\(type)|\(start.timeIntervalSince1970)|\(end.timeIntervalSince1970)|\(sourceName ?? "")|\(v)"
     }
@@ -101,10 +101,10 @@ public struct HealthWorkout: Sendable, Equatable {
     public var maxHr: Double?
     public var start: Date
     public var end: Date
-    public var tzOffsetMin: Int
-    public var sourceName: String?
+    var tzOffsetMin: Int
+    var sourceName: String?
 
-    public init(
+    init(
         activityType: String,
         durationS: Double?,
         distanceM: Double?,
@@ -133,7 +133,7 @@ public struct HealthWorkout: Sendable, Equatable {
 
 /// The canonical sleep stages Strand recognises from Apple Health
 /// `HKCategoryValueSleepAnalysis*` values.
-public enum SleepStage: String, Sendable, Equatable, CaseIterable {
+enum SleepStage: String, Sendable, Equatable, CaseIterable {
     case inBed
     case asleepUnspecified   // legacy "Asleep"
     case asleepCore
@@ -145,7 +145,7 @@ public enum SleepStage: String, Sendable, Equatable, CaseIterable {
     /// Map a raw HealthKit `SleepAnalysis` category value string to a stage.
     /// Accepts both the modern `HKCategoryValueSleepAnalysis…` form and the
     /// legacy numeric/short forms.
-    public static func from(rawValue raw: String) -> SleepStage {
+    static func from(rawValue raw: String) -> SleepStage {
         switch raw {
         case "HKCategoryValueSleepAnalysisInBed", "InBed", "0":
             return .inBed
@@ -166,14 +166,14 @@ public enum SleepStage: String, Sendable, Equatable, CaseIterable {
 }
 
 /// A single contiguous sleep-stage interval from Apple Health.
-public struct SleepStageInterval: Sendable, Equatable {
-    public var stage: SleepStage
-    public var start: Date
-    public var end: Date
-    public var tzOffsetMin: Int
-    public var sourceName: String?
+struct SleepStageInterval: Sendable, Equatable {
+    var stage: SleepStage
+    var start: Date
+    var end: Date
+    var tzOffsetMin: Int
+    var sourceName: String?
 
-    public init(
+    init(
         stage: SleepStage,
         start: Date,
         end: Date,
@@ -203,32 +203,32 @@ public struct WhoopCycleRow: Sendable, Equatable {
     /// Original `Cycle timezone` offset in minutes (e.g. `+01:00` → 60).
     public var tzOffsetMin: Int
 
-    public var recoveryScore: Double?
+    package var recoveryScore: Double?
     public var restingHeartRate: Double?
-    public var hrvMs: Double?
-    public var skinTempCelsius: Double?
-    public var bloodOxygenPct: Double?
-    public var dayStrain: Double?
-    public var energyKcal: Double?
-    public var avgHeartRate: Double?
-    public var maxHeartRate: Double?
+    package var hrvMs: Double?
+    package var skinTempCelsius: Double?
+    package var bloodOxygenPct: Double?
+    package var dayStrain: Double?
+    package var energyKcal: Double?
+    package var avgHeartRate: Double?
+    package var maxHeartRate: Double?
 
-    public var sleepOnset: Date?
+    var sleepOnset: Date?
     public var wakeOnset: Date?
-    public var sleepPerformancePct: Double?
-    public var respiratoryRate: Double?
-    public var asleepDurationMin: Double?
-    public var inBedDurationMin: Double?
-    public var lightSleepDurationMin: Double?
-    public var deepSleepDurationMin: Double?
-    public var remDurationMin: Double?
-    public var awakeDurationMin: Double?
-    public var sleepEfficiencyPct: Double?
-    public var sleepConsistencyPct: Double?
-    public var sleepNeedMin: Double?
-    public var sleepDebtMin: Double?
+    package var sleepPerformancePct: Double?
+    package var respiratoryRate: Double?
+    package var asleepDurationMin: Double?
+    package var inBedDurationMin: Double?
+    package var lightSleepDurationMin: Double?
+    package var deepSleepDurationMin: Double?
+    package var remDurationMin: Double?
+    package var awakeDurationMin: Double?
+    package var sleepEfficiencyPct: Double?
+    package var sleepConsistencyPct: Double?
+    package var sleepNeedMin: Double?
+    package var sleepDebtMin: Double?
 
-    public init() {
+    init() {
         self.cycleStart = nil
         self.cycleEnd = nil
         self.tzOffsetMin = 0
@@ -240,26 +240,26 @@ public struct WhoopCycleRow: Sendable, Equatable {
 /// One row of `sleeps.csv` — per sleep or nap. Adds the `Nap` boolean over the
 /// daily cycle summary.
 public struct WhoopSleepRow: Sendable, Equatable {
-    public var cycleStart: Date?
+    var cycleStart: Date?
     public var sleepOnset: Date?
     public var wakeOnset: Date?
-    public var tzOffsetMin: Int
-    public var isNap: Bool
+    var tzOffsetMin: Int
+    package var isNap: Bool
 
-    public var sleepPerformancePct: Double?
-    public var respiratoryRate: Double?
-    public var asleepDurationMin: Double?
-    public var inBedDurationMin: Double?
-    public var lightSleepDurationMin: Double?
-    public var deepSleepDurationMin: Double?
-    public var remDurationMin: Double?
-    public var awakeDurationMin: Double?
-    public var sleepEfficiencyPct: Double?
-    public var sleepConsistencyPct: Double?
-    public var sleepNeedMin: Double?
-    public var sleepDebtMin: Double?
+    var sleepPerformancePct: Double?
+    var respiratoryRate: Double?
+    var asleepDurationMin: Double?
+    var inBedDurationMin: Double?
+    package var lightSleepDurationMin: Double?
+    package var deepSleepDurationMin: Double?
+    package var remDurationMin: Double?
+    package var awakeDurationMin: Double?
+    package var sleepEfficiencyPct: Double?
+    var sleepConsistencyPct: Double?
+    var sleepNeedMin: Double?
+    var sleepDebtMin: Double?
 
-    public init() {
+    init() {
         self.cycleStart = nil
         self.sleepOnset = nil
         self.wakeOnset = nil
@@ -272,29 +272,29 @@ public struct WhoopSleepRow: Sendable, Equatable {
 
 /// One row of `workouts.csv`. GPS / distance / altitude columns are optional.
 public struct WhoopWorkoutRow: Sendable, Equatable {
-    public var cycleStart: Date?
+    var cycleStart: Date?
     public var workoutStart: Date?
     public var workoutEnd: Date?
-    public var tzOffsetMin: Int
+    package var tzOffsetMin: Int
 
     public var activityName: String?
-    public var activityStrain: Double?
-    public var energyKcal: Double?
+    package var activityStrain: Double?
+    package var energyKcal: Double?
     public var avgHeartRate: Double?
     public var maxHeartRate: Double?
 
-    public var hrZone1Pct: Double?
-    public var hrZone2Pct: Double?
-    public var hrZone3Pct: Double?
-    public var hrZone4Pct: Double?
-    public var hrZone5Pct: Double?
+    package var hrZone1Pct: Double?
+    package var hrZone2Pct: Double?
+    package var hrZone3Pct: Double?
+    package var hrZone4Pct: Double?
+    package var hrZone5Pct: Double?
 
     // Optional GPS / distance / altitude columns (may be absent entirely).
-    public var distanceMeters: Double?
-    public var altitudeGainMeters: Double?
-    public var altitudeChangeMeters: Double?
+    package var distanceMeters: Double?
+    var altitudeGainMeters: Double?
+    var altitudeChangeMeters: Double?
 
-    public init() {
+    init() {
         self.cycleStart = nil
         self.workoutStart = nil
         self.workoutEnd = nil
@@ -308,12 +308,12 @@ public struct WhoopWorkoutRow: Sendable, Equatable {
 /// (with optional notes) per cycle.
 public struct WhoopJournalRow: Sendable, Equatable {
     public var cycleStart: Date?
-    public var tzOffsetMin: Int
+    package var tzOffsetMin: Int
     public var question: String?
-    public var answer: String?
-    public var notes: String?
+    package var answer: String?
+    package var notes: String?
 
-    public init() {
+    init() {
         self.cycleStart = nil
         self.tzOffsetMin = 0
     }
@@ -324,7 +324,7 @@ public struct WhoopJournalRow: Sendable, Equatable {
 /// The canonical sleep stages NOOP recognises from the Mi Fitness `sleep` table's
 /// per-segment `state` codes. Verified against a real Mi Band 10 export:
 /// `1 = awake, 2 = light, 3 = deep, 4 = REM, 5 = awake-in-bed`.
-public enum XiaomiSleepStage: String, Sendable, Equatable, CaseIterable {
+enum XiaomiSleepStage: String, Sendable, Equatable, CaseIterable {
     case awake
     case light
     case deep
@@ -332,7 +332,7 @@ public enum XiaomiSleepStage: String, Sendable, Equatable, CaseIterable {
     case awakeInBed
     case unknown
 
-    public static func from(state: Int) -> XiaomiSleepStage {
+    static func from(state: Int) -> XiaomiSleepStage {
         switch state {
         case 1: return .awake
         case 2: return .light
@@ -345,12 +345,12 @@ public enum XiaomiSleepStage: String, Sendable, Equatable, CaseIterable {
 }
 
 /// One contiguous sleep-stage interval (`items[]` entry) from a Mi Fitness `sleep` row.
-public struct XiaomiSleepStageInterval: Sendable, Equatable {
-    public var stage: XiaomiSleepStage
-    public var start: Date
-    public var end: Date
+struct XiaomiSleepStageInterval: Sendable, Equatable {
+    var stage: XiaomiSleepStage
+    var start: Date
+    var end: Date
 
-    public init(stage: XiaomiSleepStage, start: Date, end: Date) {
+    init(stage: XiaomiSleepStage, start: Date, end: Date) {
         self.stage = stage
         self.start = start
         self.end = end
@@ -359,21 +359,21 @@ public struct XiaomiSleepStageInterval: Sendable, Equatable {
 
 /// One sleep session reconstructed from a Mi Fitness `sleep` interval row, including
 /// its full hypnogram (`stages`). Durations are minutes, as the band reports them.
-public struct XiaomiSleepSession: Sendable, Equatable {
-    public var bedtime: Date
-    public var wakeTime: Date
-    public var deepMin: Double?
-    public var lightMin: Double?
-    public var remMin: Double?
-    public var awakeMin: Double?
-    public var avgHr: Int?
-    public var minHr: Int?
-    public var maxHr: Int?
-    public var awakeCount: Int?
-    public var sleepScore: Int?
-    public var stages: [XiaomiSleepStageInterval]
+struct XiaomiSleepSession: Sendable, Equatable {
+    var bedtime: Date
+    var wakeTime: Date
+    var deepMin: Double?
+    var lightMin: Double?
+    var remMin: Double?
+    var awakeMin: Double?
+    var avgHr: Int?
+    var minHr: Int?
+    var maxHr: Int?
+    var awakeCount: Int?
+    var sleepScore: Int?
+    var stages: [XiaomiSleepStageInterval]
 
-    public init(
+    init(
         bedtime: Date,
         wakeTime: Date,
         deepMin: Double? = nil,
@@ -405,37 +405,37 @@ public struct XiaomiSleepSession: Sendable, Equatable {
 /// One calendar day rolled up from the Mi Fitness `*_day` tables. `day` is the
 /// band's local calendar day (`YYYY-MM-DD`, derived from the row's `zone_offset`).
 /// All metric fields are optional — a given day only carries what the band recorded.
-public struct XiaomiDailyRow: Sendable, Equatable {
-    public var day: String
-    public var dayStart: Date
+struct XiaomiDailyRow: Sendable, Equatable {
+    var day: String
+    var dayStart: Date
 
     // Activity (steps_day / calories_day / intensity_day / valid_stand_day)
-    public var steps: Int?
-    public var distanceM: Double?
-    public var activeKcal: Double?
-    public var intensityMin: Double?
-    public var standCount: Int?
+    var steps: Int?
+    var distanceM: Double?
+    var activeKcal: Double?
+    var intensityMin: Double?
+    var standCount: Int?
 
     // Heart rate (heart_rate_day)
-    public var restingHr: Int?
-    public var avgHr: Int?
-    public var minHr: Int?
-    public var maxHr: Int?
+    var restingHr: Int?
+    var avgHr: Int?
+    var minHr: Int?
+    var maxHr: Int?
 
     // Sleep rollup (sleep_day)
-    public var totalSleepMin: Double?
-    public var deepMin: Double?
-    public var lightMin: Double?
-    public var remMin: Double?
-    public var awakeMin: Double?
-    public var sleepScore: Int?
+    var totalSleepMin: Double?
+    var deepMin: Double?
+    var lightMin: Double?
+    var remMin: Double?
+    var awakeMin: Double?
+    var sleepScore: Int?
 
     // Wellbeing (stress_day / spo2_day / vitality)
-    public var avgStress: Int?
-    public var avgSpo2: Double?
-    public var vitality: Int?
+    var avgStress: Int?
+    var avgSpo2: Double?
+    var vitality: Int?
 
-    public init(day: String, dayStart: Date) {
+    init(day: String, dayStart: Date) {
         self.day = day
         self.dayStart = dayStart
     }
@@ -443,12 +443,12 @@ public struct XiaomiDailyRow: Sendable, Equatable {
 
 /// Normalized output of parsing a Mi Fitness export (the iOS app sandbox folder,
 /// a zip of it, or the bare `<user_id>.db`).
-public struct XiaomiImportResult: Sendable, Equatable {
-    public var days: [XiaomiDailyRow]
-    public var sleeps: [XiaomiSleepSession]
-    public var summary: ImportSummary
+struct XiaomiImportResult: Sendable, Equatable {
+    var days: [XiaomiDailyRow]
+    var sleeps: [XiaomiSleepSession]
+    var summary: ImportSummary
 
-    public init(days: [XiaomiDailyRow], sleeps: [XiaomiSleepSession], summary: ImportSummary) {
+    init(days: [XiaomiDailyRow], sleeps: [XiaomiSleepSession], summary: ImportSummary) {
         self.days = days
         self.sleeps = sleeps
         self.summary = summary
@@ -460,14 +460,14 @@ public struct XiaomiImportResult: Sendable, Equatable {
 /// Which third-party wearable an export came from. Used to pick the right parser and to
 /// tag every imported row with an honest per-source label (`oura-import` / `fitbit-import` /
 /// `garmin-import`), so the UI never confuses Oura/Fitbit/Garmin data with WHOOP's.
-public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
+package enum WearableBrand: String, Sendable, Equatable, CaseIterable {
     case oura
     case fitbit
     case garmin
 
     /// The per-source partition / provenance id written as the Data Source device id (mirrors
     /// `"my-whoop"` / `"apple-health"` / `"xiaomi-band"`). Honest: imported, not live.
-    public var sourceId: String {
+    package var sourceId: String {
         switch self {
         case .oura:   return "oura-import"
         case .fitbit: return "fitbit-import"
@@ -476,7 +476,7 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
     }
 
     /// Human label for the import summary / Data Source card.
-    public var displayName: String {
+    var displayName: String {
         switch self {
         case .oura:   return "Oura"
         case .fitbit: return "Fitbit"
@@ -484,7 +484,7 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
         }
     }
 
-    public var dataSourceKind: DataSourceKind {
+    package var dataSourceKind: DataSourceKind {
         switch self {
         case .oura:   return .ouraImport
         case .fitbit: return .fitbitImport
@@ -497,13 +497,13 @@ public enum WearableBrand: String, Sendable, Equatable, CaseIterable {
 /// the export carried per-segment staging (Fitbit `levels.data`, Garmin `sleepLevels`). Oura's
 /// account export gives stage DURATIONS but not a per-segment timeline, so its sessions carry the
 /// duration breakdown without a stage list — honest: we never synthesize a fake hypnogram.
-public struct WearableSleepStageInterval: Sendable, Equatable {
+package struct WearableSleepStageInterval: Sendable, Equatable {
     /// Normalized stage name written into the stage JSON: "deep" / "light" / "rem" / "wake".
-    public var stage: String
-    public var start: Date
-    public var end: Date
+    package var stage: String
+    package var start: Date
+    package var end: Date
 
-    public init(stage: String, start: Date, end: Date) {
+    init(stage: String, start: Date, end: Date) {
         self.stage = stage
         self.start = start
         self.end = end
@@ -513,23 +513,23 @@ public struct WearableSleepStageInterval: Sendable, Equatable {
 /// One sleep session imported from a wearable export. Durations are MINUTES (as NOOP's
 /// `DailyMetric` / sleep model use). A field is nil when the export didn't carry it — never
 /// fabricated. `stages` is empty when the export gave only a duration breakdown (Oura).
-public struct WearableSleepSession: Sendable, Equatable {
-    public var start: Date          // bedtime / sleep onset (UTC)
-    public var end: Date            // wake (UTC)
-    public var deepMin: Double?
-    public var lightMin: Double?
-    public var remMin: Double?
-    public var awakeMin: Double?
-    public var totalSleepMin: Double?
-    public var efficiencyPct: Double?
-    public var avgHr: Int?
-    public var lowestHr: Int?       // Oura/Garmin lowest sleeping HR ≈ resting
-    public var avgHrvMs: Double?    // Oura "average_hrv" (rMSSD ms); others nil
-    public var respRateBpm: Double? // Oura "average_breath"; others nil
-    public var sleepScore: Int?     // the brand's OWN score — stored as reference only, never Charge
-    public var stages: [WearableSleepStageInterval]
+package struct WearableSleepSession: Sendable, Equatable {
+    package var start: Date          // bedtime / sleep onset (UTC)
+    package var end: Date            // wake (UTC)
+    var deepMin: Double?
+    var lightMin: Double?
+    var remMin: Double?
+    var awakeMin: Double?
+    var totalSleepMin: Double?
+    package var efficiencyPct: Double?
+    package var avgHr: Int?
+    package var lowestHr: Int?       // Oura/Garmin lowest sleeping HR ≈ resting
+    package var avgHrvMs: Double?    // Oura "average_hrv" (rMSSD ms); others nil
+    var respRateBpm: Double? // Oura "average_breath"; others nil
+    var sleepScore: Int?     // the brand's OWN score — stored as reference only, never Charge
+    package var stages: [WearableSleepStageInterval]
 
-    public init(
+    init(
         start: Date,
         end: Date,
         deepMin: Double? = nil,
@@ -568,49 +568,49 @@ public struct WearableSleepSession: Sendable, Equatable {
 /// HONEST DATA: `readinessScore` (Oura) is THEIR score, kept for reference only — it is NEVER shown
 /// as NOOP's Charge. NOOP recomputes its own scores downstream from the raw inputs (RHR / HRV /
 /// sleep) that are present, exactly as it does for any imported source.
-public struct WearableDailyRow: Sendable, Equatable {
-    public var day: String
+package struct WearableDailyRow: Sendable, Equatable {
+    package var day: String
 
     // Activity
-    public var steps: Int?
-    public var distanceM: Double?
-    public var activeKcal: Double?
-    public var totalKcal: Double?
+    package var steps: Int?
+    package var distanceM: Double?
+    package var activeKcal: Double?
+    package var totalKcal: Double?
 
     // Heart / recovery inputs
-    public var restingHr: Int?
-    public var avgHrvMs: Double?
-    public var respRateBpm: Double?   // night respiration (breaths/min) folded from the session, so it reaches the day rollup (#17)
-    public var skinTempDevC: Double?  // Oura "temperature_deviation" (°C from baseline)
-    public var spo2Pct: Double?
-    public var avgStress: Int?        // Garmin daily average stress (0..100), reference
-    public var vo2max: Double?        // Oura "vo2_max" (mL/kg/min); feeds Fitness Age, same as Apple Health VO2max
+    package var restingHr: Int?
+    package var avgHrvMs: Double?
+    package var respRateBpm: Double?   // night respiration (breaths/min) folded from the session, so it reaches the day rollup (#17)
+    package var skinTempDevC: Double?  // Oura "temperature_deviation" (°C from baseline)
+    package var spo2Pct: Double?
+    package var avgStress: Int?        // Garmin daily average stress (0..100), reference
+    package var vo2max: Double?        // Oura "vo2_max" (mL/kg/min); feeds Fitness Age, same as Apple Health VO2max
 
     // Sleep rollup (mirrors the night's session, for the daily metric)
-    public var totalSleepMin: Double?
-    public var deepMin: Double?
-    public var lightMin: Double?
-    public var remMin: Double?
-    public var awakeMin: Double?
-    public var efficiencyPct: Double?
+    package var totalSleepMin: Double?
+    package var deepMin: Double?
+    package var lightMin: Double?
+    package var remMin: Double?
+    package var awakeMin: Double?
+    package var efficiencyPct: Double?
 
     // The brand's OWN reference scores — stored under reference keys, never NOOP Charge/Effort/Rest.
-    public var readinessScore: Int?   // Oura daily readiness (reference)
-    public var sleepScore: Int?       // brand sleep score (reference)
+    package var readinessScore: Int?   // Oura daily readiness (reference)
+    package var sleepScore: Int?       // brand sleep score (reference)
 
-    public init(day: String) {
+    init(day: String) {
         self.day = day
     }
 }
 
 /// Normalized output of parsing a wearable export (Oura / Fitbit / Garmin own-data export).
 public struct WearableImportResult: Sendable, Equatable {
-    public var brand: WearableBrand
-    public var days: [WearableDailyRow]
-    public var sleeps: [WearableSleepSession]
+    package var brand: WearableBrand
+    package var days: [WearableDailyRow]
+    package var sleeps: [WearableSleepSession]
     public var summary: ImportSummary
 
-    public init(brand: WearableBrand, days: [WearableDailyRow], sleeps: [WearableSleepSession], summary: ImportSummary) {
+    init(brand: WearableBrand, days: [WearableDailyRow], sleeps: [WearableSleepSession], summary: ImportSummary) {
         self.brand = brand
         self.days = days
         self.sleeps = sleeps
@@ -619,6 +619,12 @@ public struct WearableImportResult: Sendable, Equatable {
 }
 
 // MARK: - Import results & summary
+
+/// Counts what is in an export and cannot be kept, while its files are read. Whoever passes one over adds to it, and the summary
+/// says it (`ImportSummary.leftOut`).
+final class ImportCount {
+    var files = 0, records = 0
+}
 
 /// Lightweight summary of an import: how many normalized rows were produced and
 /// the overall date span they cover.
@@ -637,6 +643,21 @@ public struct ImportSummary: Sendable, Equatable {
     /// `0` for a fully clean import. Defaulted so other sources (Whoop) and older
     /// call sites stay source-compatible.
     public var skippedSpans: Int
+    /// Whole files of the export that could not be read.
+    package var leftOutFiles = 0
+    /// Records of a kind that is imported whose time or value cannot be read. They are not in the store and not in `recordCount`.
+    package var leftOutRecords = 0
+
+    /// The one sentence for what is not in the store, on both phones: `2 files and 5 records could not be read, so they are not in it`. Nil
+    /// when all of the export is. Whoever says how much came in says this beside it.
+    public var leftOut: String? {
+        let counts = [(leftOutFiles, "file"), (leftOutRecords, "record"), (skippedSpans, "damaged part")].filter { $0.0 > 0 }
+        guard !counts.isEmpty else { return nil }
+        let named = counts.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }
+        let isOne = counts.map(\.0).reduce(0, +) == 1
+        return named.dropLast().joined(separator: ", ") + (named.count > 1 ? " and " : "") + (named.last ?? "")
+            + " could not be read, so \(isOne ? "it is" : "they are") not in it"
+    }
 
     public init(
         sourceKind: DataSourceKind,
@@ -657,9 +678,9 @@ public struct ImportSummary: Sendable, Equatable {
 
 /// Normalized output of parsing an Apple Health export.
 public struct AppleHealthImportResult: Sendable, Equatable {
-    public var samples: [HealthSample]
+    var samples: [HealthSample]
     public var workouts: [HealthWorkout]
-    public var sleepIntervals: [SleepStageInterval]
+    var sleepIntervals: [SleepStageInterval]
     public var summary: ImportSummary
     /// Pre-aggregated per-day sample rows, folded incrementally by the importer
     /// so a multi-year export never has to retain the raw `samples` array in RAM
@@ -668,9 +689,9 @@ public struct AppleHealthImportResult: Sendable, Equatable {
     /// `samples`; when it dropped them (the app path) this carries the folded
     /// result and `samples` is empty. Defaulted to `[]` for source-compatibility
     /// with existing call sites that build a result from raw `samples`.
-    public var sampleDailies: [AppleDailyAggregate]
+    var sampleDailies: [AppleDailyAggregate]
 
-    public init(
+    init(
         samples: [HealthSample],
         workouts: [HealthWorkout],
         sleepIntervals: [SleepStageInterval],
@@ -693,7 +714,7 @@ public struct WhoopImportResult: Sendable, Equatable {
     public var journal: [WhoopJournalRow]
     public var summary: ImportSummary
 
-    public init(
+    init(
         cycles: [WhoopCycleRow],
         sleeps: [WhoopSleepRow],
         workouts: [WhoopWorkoutRow],

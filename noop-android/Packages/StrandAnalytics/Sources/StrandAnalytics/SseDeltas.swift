@@ -13,17 +13,17 @@ import Foundation
 
 /// Pure SSE delta extraction for the three provider wire shapes the coach speaks.
 /// Byte-twin of Android `com.noop.analytics.SseDeltas`.
-public enum SseDeltas {
+enum SseDeltas {
 
     /// The SSE stream terminator sent by OpenAI-compatible servers.
-    public static let doneMarker = "[DONE]"
+    static let doneMarker = "[DONE]"
 
     // MARK: - SSE line splitting
 
     /// Strip the `data: ` prefix from one SSE line and return the raw payload, or nil for blank
     /// lines (event separators), comments (`: …`), or non-data fields (`event:`, `id:`, etc.).
     /// Pure; byte-twin of Android `dataPayload(fromLine:)`.
-    public static func dataPayload(fromLine line: String) -> String? {
+    static func dataPayload(fromLine line: String) -> String? {
         // SSE lines are terminated by \n; the caller splits on \n. A trailing \r (CRLF streams)
         // must be stripped — Kotlin's trim() removes \r, so .whitespacesAndNewlines keeps parity.
         // A blank line is an event separator — no payload. A line starting with ":" is a comment.
@@ -42,7 +42,7 @@ public enum SseDeltas {
     }
 
     /// True when a data payload is the `[DONE]` terminator (OpenAI-compatible). Pure.
-    public static func isDone(_ payload: String) -> Bool {
+    static func isDone(_ payload: String) -> Bool {
         payload.trimmingCharacters(in: .whitespacesAndNewlines) == doneMarker
     }
 
@@ -52,7 +52,7 @@ public enum SseDeltas {
     /// Shape: `{"choices":[{"delta":{"content":"hello"}}]}` → `"hello"`.
     /// Returns nil for a `[DONE]` line, a payload with no choices, or a non-content delta (e.g.
     /// the `role` delta on the first chunk). Pure; byte-twin of Android `openAiDelta`.
-    public static func openAiDelta(_ payload: String) -> String? {
+    static func openAiDelta(_ payload: String) -> String? {
         if isDone(payload) { return nil }
         guard let data = payload.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -71,7 +71,7 @@ public enum SseDeltas {
     /// Gemini streams full candidate objects per chunk; each may carry multiple parts. Returns nil
     /// for a chunk with no text parts (e.g. the final `finishReason` chunk). Pure; byte-twin of
     /// Android `geminiDelta`.
-    public static func geminiDelta(_ payload: String) -> String? {
+    static func geminiDelta(_ payload: String) -> String? {
         guard let data = payload.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let candidates = obj["candidates"] as? [[String: Any]],
@@ -86,7 +86,7 @@ public enum SseDeltas {
     /// Shape: `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`
     /// → `"hello"`. Returns nil for non-text-delta events (`message_start`, `ping`, `message_stop`,
     /// `content_block_start`, etc.). Pure; byte-twin of Android `anthropicDelta`.
-    public static func anthropicDelta(_ payload: String) -> String? {
+    static func anthropicDelta(_ payload: String) -> String? {
         guard let data = payload.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String,
@@ -104,7 +104,7 @@ public enum SseDeltas {
     /// Reassemble the full reply text from a complete SSE stream (all lines, in order) for the
     /// given provider shape. Pure; used by tests to assert the streamed text equals the non-streamed
     /// reply. Byte-twin of Android `reassemble`.
-    public static func reassemble(lines: [String], provider: SseProvider) -> String {
+    static func reassemble(lines: [String], provider: SseProvider) -> String {
         var out = ""
         for line in lines {
             guard let payload = dataPayload(fromLine: line) else { continue }
@@ -121,6 +121,6 @@ public enum SseDeltas {
 }
 
 /// The provider wire shape to use for delta extraction. `.custom` shares the OpenAI shape.
-public enum SseProvider {
+enum SseProvider {
     case openAi, custom, gemini, anthropic
 }

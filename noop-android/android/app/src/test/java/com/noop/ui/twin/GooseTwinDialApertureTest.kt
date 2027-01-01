@@ -1,5 +1,8 @@
 package com.noop.ui.twin
 
+import androidx.compose.ui.graphics.Color
+import com.noop.ui.designsystem.GooseDarkTokens
+
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.SnapSpec
@@ -32,7 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.noop.biohack.ProtocolState
 import com.noop.biohack.pk.DoseQuantity
 import com.noop.biohack.pk.DoseUnit
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkDoseInput
 import com.noop.biohack.twin.CoreLoopId
 import com.noop.biohack.twin.GooseTwinAtlasLut
@@ -57,7 +60,6 @@ import com.noop.ui.designsystem.field.PkFieldBuilder
 import com.noop.ui.designsystem.field.PkFieldMilestone
 import com.noop.ui.designsystem.field.PkFieldSleepArc
 import com.noop.ui.designsystem.field.PkMilestoneKind
-import com.noop.ui.goose.GooseDarkTokens
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -94,7 +96,7 @@ class GooseTwinDialApertureTest {
     )
 
     @Test
-    fun physiologicalAndWhatIfStateResolverCoversAllSixStates() {
+    fun physiologicalStateResolverCoversAllSixStates() {
         val tokens = GooseDarkTokens
         val baseSnap = calmMorningSnapshot()
         val windowStart = baseSnap.wallEpochSec - 3 * 3_600L // 06:00
@@ -104,7 +106,6 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.IDLE_PERCH, calmState.anim)
@@ -116,23 +117,21 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = 49.0,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.IDLE_PERCH, subThreshold.anim)
         assertEquals(tokens.signalNeutralSilver, subThreshold.rimColor)
 
-        // 2. Bedtime caffeine >= 50 mg est. What-If override -> Electric Lime + BATEMAN_WIRED_EYE + MOKA_ESPRESSO_POT
-        val whatIfCaffeine = resolveTwinLiveVisualState(
-            snapshot = baseSnap,
+        // 2. A measured bedtime caffeine >= 50 mg est. -> the goose's own blue + BATEMAN_WIRED_EYE + MOKA_ESPRESSO_POT
+        val wiredCaffeine = resolveTwinLiveVisualState(
+            snapshot = baseSnap.copy(caffeineAtBedtimeMg = 64.0),
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = 64.0,
             tokens = tokens,
         )
-        assertEquals(CoreLoopId.BATEMAN_WIRED_EYE, whatIfCaffeine.anim)
-        assertEquals(TwinPropId.MOKA_ESPRESSO_POT, whatIfCaffeine.prop)
-        assertEquals(tokens.compoundPalette[1], whatIfCaffeine.rimColor)
+        assertEquals(CoreLoopId.BATEMAN_WIRED_EYE, wiredCaffeine.anim)
+        assertEquals(TwinPropId.MOKA_ESPRESSO_POT, wiredCaffeine.prop)
+        assertEquals("the goose's own blue, whatever the compound palette holds", Color(0xFF5469F2), wiredCaffeine.rimColor)
 
         // 3. Scrubbing inside sleep window -> Lunar Indigo + SLEEP_LOAF + SLEEP_CAP
         val sleepSeries = PkFieldBuilder.buildDayWindowSeries(
@@ -154,7 +153,6 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = sleepSeries,
             fieldFocus = FieldFocusState(active = true, xFraction = 0.06f, strength = 1f),
-            bedtimeCaffeineOverrideMg = 64.0,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.SLEEP_LOAF, sleepScrub.anim)
@@ -165,7 +163,6 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap.copy(inSleepWindow = true),
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.SLEEP_LOAF, sleepModeRest.anim)
@@ -190,7 +187,6 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = splitStageSeries,
             fieldFocus = FieldFocusState(active = true, xFraction = 0.40f, strength = 1f),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.IDLE_PERCH, daytimeGapScrub.anim)
@@ -199,7 +195,6 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = splitStageSeries,
             fieldFocus = FieldFocusState(active = true, xFraction = 0.85f, strength = 1f),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.SLEEP_LOAF, deepStageScrub.anim)
@@ -222,7 +217,6 @@ class GooseTwinDialApertureTest {
                 strength = 1f,
                 snappedMilestone = mealMilestone,
             ),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.POST_MEAL_PECK_GULP, mealScrub.anim)
@@ -232,13 +226,13 @@ class GooseTwinDialApertureTest {
         // 5. Z4/Z5 or strain sprint active -> Strain/Burn tint + Z4_Z5_SPRINT + workout prop
         val sprintState = resolveTwinLiveVisualState(
             snapshot = baseSnap.copy(
+                z4ThresholdBpm = 152,
                 activeWorkoutZone = 4,
                 activeWorkoutModality = TwinModality.RUNNING,
                 liveBpm = 166,
             ),
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.Z4_Z5_SPRINT, sprintState.anim)
@@ -247,22 +241,31 @@ class GooseTwinDialApertureTest {
 
         val strengthSprint = resolveTwinLiveVisualState(
             snapshot = baseSnap.copy(
+                z4ThresholdBpm = 152,
                 activeWorkoutZone = 5,
                 activeWorkoutModality = TwinModality.STRENGTH,
             ),
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.Z4_Z5_SPRINT, strengthSprint.anim)
         assertEquals(TwinPropId.TINY_KETTLEBELL, strengthSprint.prop)
         assertEquals(tokens.signalBurnCool, strengthSprint.rimColor)
 
+        // Without a zone limit there is no sprint, whatever the target zone or the heart rate.
+        val noZones = resolveTwinLiveVisualState(
+            snapshot = baseSnap.copy(z4ThresholdBpm = null, activeWorkoutZone = 5, liveBpm = 200),
+            fieldSeries = null,
+            fieldFocus = FieldFocusState(),
+            tokens = tokens,
+        )
+        assertTrue(noZones.anim != CoreLoopId.Z4_Z5_SPRINT)
+
         // 6. Peptide / nootropic compound active or focused -> GooseCompoundColors.forCompound(...) + LAB_GOGGLES
         val theanineDose = PkDoseInput(
             id = "d-theanine",
-            compoundId = PkCompoundCatalog.L_THEANINE.id,
+            compoundId = ClinicalCatalog.L_THEANINE.id,
             quantity = DoseQuantity(200.0, DoseUnit.MG),
             takenAtEpochSec = windowStart + 4 * 3_600L,
         )
@@ -275,28 +278,26 @@ class GooseTwinDialApertureTest {
             snapshot = baseSnap,
             fieldSeries = peptideSeries,
             fieldFocus = FieldFocusState(active = true, xFraction = 0.20f, strength = 1f),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(TwinPropId.LAB_GOGGLES, theanineFocus.prop)
-        assertEquals(GooseCompoundColors.forCompound(PkCompoundCatalog.L_THEANINE.id, tokens), theanineFocus.rimColor)
+        assertEquals(GooseCompoundColors.forCompound(ClinicalCatalog.L_THEANINE.id, tokens), theanineFocus.rimColor)
 
         val trialActive = resolveTwinLiveVisualState(
             snapshot = baseSnap.copy(
                 activeTrial = TwinTrialContext(
                     trialId = "T-12",
-                    compoundName = PkCompoundCatalog.TIRZEPATIDE_SC.id,
+                    compoundName = ClinicalCatalog.TIRZEPATIDE_SC.id,
                     state = ProtocolState.ACTIVE_STACK,
                     activeDayNumber = 4,
                 ),
             ),
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(TwinPropId.LAB_GOGGLES, trialActive.prop)
-        assertEquals(GooseCompoundColors.forCompound(PkCompoundCatalog.TIRZEPATIDE_SC.id, tokens), trialActive.rimColor)
+        assertEquals(GooseCompoundColors.forCompound(ClinicalCatalog.TIRZEPATIDE_SC.id, tokens), trialActive.rimColor)
     }
 
     @Test
@@ -388,49 +389,53 @@ class GooseTwinDialApertureTest {
         var forceWhisper by mutableStateOf(false)
 
         compose.mainClock.autoAdvance = false
-        compose.setContent {
-            GooseTheme {
-                Box(Modifier.size(TWIN_DIAL_OUTER_DP.dp)) {
-                    GooseTwinDialAperture(
-                        plan = plan,
-                        kicker = "",
-                        valueText = "",
-                        compactTierText = "",
-                        monoLeica1Bit = false,
-                        honkSeq = honkCount,
-                        honkBurstActive = false,
-                        listState = rememberLazyListState(),
-                        onHonkTap = { honkCount++ },
-                        onScoreTap = {},
-                        showHonkWhisper = forceWhisper,
-                    )
+        try {
+            compose.setContent {
+                GooseTheme {
+                    Box(Modifier.size(TWIN_DIAL_OUTER_DP.dp)) {
+                        GooseTwinDialAperture(
+                            plan = plan,
+                            kicker = "",
+                            valueText = "",
+                            compactTierText = "",
+                            monoLeica1Bit = false,
+                            honkSeq = honkCount,
+                            honkBurstActive = false,
+                            listState = rememberLazyListState(),
+                            onHonkTap = { honkCount++ },
+                            onScoreTap = {},
+                            showHonkWhisper = forceWhisper,
+                        )
+                    }
                 }
             }
+            compose.mainClock.advanceTimeBy(100L)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText(HONK_WHISPER_TEXT).assertDoesNotExist()
+
+            compose.onNodeWithTag(TWIN_SPRITE_HIT_TAG, useUnmergedTree = true)
+                .performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(100L)
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(1, honkCount)
+            compose.onNodeWithText(HONK_WHISPER_TEXT).assertExists()
+
+            // Advance past 1.6s auto-dismiss window
+            compose.mainClock.advanceTimeBy(HONK_WHISPER_DURATION_MS + 100L)
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText(HONK_WHISPER_TEXT).assertDoesNotExist()
+
+            // Explicit showHonkWhisper=true renders whisper deterministically with zero pill chrome
+            compose.runOnUiThread {
+                Snapshot.withMutableSnapshot { forceWhisper = true }
+            }
+            compose.mainClock.advanceTimeByFrame()
+            val whisperNode = compose.onNodeWithText(HONK_WHISPER_TEXT).fetchSemanticsNode()
+            val role = whisperNode.config.getOrNull(SemanticsProperties.Role)
+            assertNull("Whisper must remain unpilled non-button text", role)
+        } finally {
+            compose.mainClock.autoAdvance = true
         }
-        compose.mainClock.advanceTimeBy(100L)
-        compose.mainClock.advanceTimeByFrame()
-        compose.onNodeWithText(HONK_WHISPER_TEXT).assertDoesNotExist()
-
-        compose.onNodeWithTag(TWIN_SPRITE_HIT_TAG, useUnmergedTree = true)
-            .performTouchInput { click() }
-        compose.mainClock.advanceTimeBy(100L)
-        compose.mainClock.advanceTimeByFrame()
-        assertEquals(1, honkCount)
-        compose.onNodeWithText(HONK_WHISPER_TEXT).assertExists()
-
-        // Advance past 1.6s auto-dismiss window
-        compose.mainClock.advanceTimeBy(HONK_WHISPER_DURATION_MS + 100L)
-        compose.mainClock.advanceTimeByFrame()
-        compose.onNodeWithText(HONK_WHISPER_TEXT).assertDoesNotExist()
-
-        // Explicit showHonkWhisper=true renders whisper deterministically with zero pill chrome
-        compose.runOnUiThread {
-            Snapshot.withMutableSnapshot { forceWhisper = true }
-        }
-        compose.mainClock.advanceTimeByFrame()
-        val whisperNode = compose.onNodeWithText(HONK_WHISPER_TEXT).fetchSemanticsNode()
-        val role = whisperNode.config.getOrNull(SemanticsProperties.Role)
-        assertNull("Whisper must remain unpilled non-button text", role)
     }
 
     @Test
@@ -482,15 +487,17 @@ class GooseTwinDialApertureTest {
     }
 
     @Test
-    fun pocketPondDoorHintIsAQuietWaterlineUnderTheGooseInsideThePorthole() {
-        val porthole = androidx.compose.ui.geometry.Size(168f * 3.5f, 168f * 3.5f)
-        val stage = 96f * 3.5f
-        val line = pondDoorWaterline(porthole, stage)
-        assertEquals(porthole.width / 2f, line.center.x, 0.01f)
-        assertTrue("sits below the goose's centre", line.center.y > porthole.height / 2f)
-        assertTrue("inside the sprite stage width", line.width < stage)
-        assertTrue("inside the porthole", line.left > 0f && line.right < porthole.width && line.bottom < porthole.height)
-        assertTrue("a flat waterline, not a badge", line.height < line.width / 3f)
+    fun thePondBehindTheGooseStandsRoundTheMiddleOfTheDial() {
+        val dp = 3.5f
+        val square = androidx.compose.ui.geometry.Size(168f * dp, 168f * dp)
+        val (picture, seen) = dialPond(square, toMiddle = 57f * dp, dp = dp)
+        val middle = square.height / 2f + 57f * dp
+        assertEquals("twice its size in the atlas", 192f * dp, picture.width, 0.01f)
+        assertEquals(picture.width, picture.height, 0.01f)
+        assertEquals(square.width / 2f, picture.center.x, 0.01f)
+        assertEquals("36 above the middle of the dial", middle - 36f * dp, picture.center.y, 0.01f)
+        assertEquals(105f * 2 * dp, seen.width, 0.01f)
+        assertEquals(middle, seen.center.y, 0.01f)
     }
 
     @Test
@@ -507,7 +514,6 @@ class GooseTwinDialApertureTest {
             snapshot = nightSnap,
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertTrue(liveVisual.anim != CoreLoopId.Z4_Z5_SPRINT)
@@ -520,6 +526,7 @@ class GooseTwinDialApertureTest {
     fun activeZone4WorkoutActivatesSprintVisualAndSpeedLinesAura() {
         val tokens = GooseDarkTokens
         val highStrainSnap = calmMorningSnapshot().copy(
+            z4ThresholdBpm = 152,
             activeWorkoutZone = 4,
             verifiedTodayModalities = setOf(TwinModality.RUNNING),
         )
@@ -527,7 +534,6 @@ class GooseTwinDialApertureTest {
             snapshot = highStrainSnap,
             fieldSeries = null,
             fieldFocus = FieldFocusState(),
-            bedtimeCaffeineOverrideMg = null,
             tokens = tokens,
         )
         assertEquals(CoreLoopId.Z4_Z5_SPRINT, liveVisual.anim)
@@ -623,13 +629,11 @@ class GooseTwinDialApertureTest {
         )
         val plan = GooseTwinStateMachine.evaluate(TwinMachineMemory(), baseSnap).plan
 
-        assertEquals(IntOffset.Zero, resolveTwinFocusGaze(FieldFocusState(), null, whatIfActive = false))
-        val whatIfGaze = resolveTwinFocusGaze(FieldFocusState(), null, whatIfActive = true)
-        assertTrue(whatIfGaze != IntOffset.Zero)
-        assertTrue(whatIfGaze.x in -2..2 && whatIfGaze.y in -1..1)
+        // At rest the twin looks straight ahead: nothing but a real scrub moves its gaze.
+        assertEquals(IntOffset.Zero, resolveTwinFocusGaze(FieldFocusState(), null))
 
-        val leftGaze = resolveTwinFocusGaze(FieldFocusState(active = true, xFraction = 0.05f), null, false)
-        val rightGaze = resolveTwinFocusGaze(FieldFocusState(active = true, xFraction = 0.95f), null, false)
+        val leftGaze = resolveTwinFocusGaze(FieldFocusState(active = true, xFraction = 0.05f), null)
+        val rightGaze = resolveTwinFocusGaze(FieldFocusState(active = true, xFraction = 0.95f), null)
         assertEquals(-2, leftGaze.x)
         assertEquals(2, rightGaze.x)
         assertTrue(leftGaze.y in -1..1 && rightGaze.y in -1..1)
@@ -663,9 +667,9 @@ class GooseTwinDialApertureTest {
         val caffWhisper = compileDeadpanComboWhisper(
             baseSnap.copy(caffeineActiveNowMg = 110.0),
             plan.copy(state = TwinStateId.BATEMAN_WIRED_EYE),
-            bedtimeCaffeineOverrideMg = 64.0,
         )
-        assertTrue(caffWhisper.contains("64 mg"))
+        assertTrue("the whisper reports the measured caffeine, not a simulated one: $caffWhisper",
+            caffWhisper.contains("110 mg"))
         for (sample in listOf(scoredWhisper, honestEmptyWhisper, caffWhisper)) {
             for (banned in listOf("tap to", "CHARGE", "Charge", "PK", "Bateman", "Body Load", "Effort")) {
                 assertFalse("Whisper must avoid banned term '$banned': $sample", sample.contains(banned))
@@ -789,6 +793,7 @@ class GooseTwinDialApertureTest {
             compose.waitForIdle()
             assertEquals(1, openPondCount)
         } finally {
+            compose.mainClock.autoAdvance = true
             RuntimeEnvironment.setFontScale(1.0f)
         }
     }

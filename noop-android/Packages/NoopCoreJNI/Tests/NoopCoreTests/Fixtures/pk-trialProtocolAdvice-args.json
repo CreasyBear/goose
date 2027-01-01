@@ -1,0 +1,5 @@
+{
+  "compoundId": "semaglutide",
+  "overrideHalfLifeHours": 165.0,
+  "defaultWashoutDays": 7
+}

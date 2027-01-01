@@ -79,10 +79,10 @@ class PacketInventoryClientTest {
         init {
             com.noop.prefs.NoopPrefs.of(RuntimeEnvironment.getApplication()).edit().clear().commit()
             client.diagnosticLinkLedger = ledger
-            client.firmwareCapabilityStore =
+            client.assembly.diagnostics.firmwareCapabilityStore =
                 if (sqliteCaps) SqliteFirmwareCapabilityStore(ledger as SqliteLinkLedger) else InMemoryFirmwareCapabilityStore(ledger)
-            client.diagnosticWallClock = { wall }
-            client.diagnosticElapsedClock = { elapsed }
+            client.assembly.diagnostics.diagnosticWallClock = { wall }
+            client.assembly.diagnostics.diagnosticElapsedClock = { elapsed }
         }
 
         fun field(name: String): Any? = BleTestAccess.getField<Any?>(client, name)
@@ -91,7 +91,7 @@ class PacketInventoryClientTest {
         /** A connected 5/MG link. With [commandChar] the client is able to write; without, it cannot. */
         fun connect(address: String = addrA, commandChar: Boolean = false): BluetoothGatt {
             val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(address)
-            client.platformGatt = { remote, _ ->
+            client.assembly.link.platformGatt = { remote, _ ->
                 Shadow.newInstanceOf(BluetoothGatt::class.java).also {
                     BluetoothGatt::class.java.getDeclaredField("mDevice").apply { isAccessible = true }.set(it, remote)
                 }
@@ -103,7 +103,6 @@ class PacketInventoryClientTest {
             callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
             ShadowLooper.idleMainLooper(1500, TimeUnit.MILLISECONDS)
             set("connectedFamily", DeviceFamily.WHOOP5)
-            set("reassembler", Reassembler(DeviceFamily.WHOOP5))
             if (commandChar) set("cmdCharacteristic", chars.getValue(SyntheticStrap.WHOOP5_CMD_CHAR))
             return gatt
         }
@@ -221,6 +220,29 @@ class PacketInventoryClientTest {
 
     /** F03: only a complete, integrity-verified frame is counted, once, when its last byte arrives. */
     @Test
+    fun `interleaved history and event notifications keep their framing`() {
+        val history = SyntheticStrap.sealInner(byteArrayOf(0x2F, 18) + ByteArray(110) { 0x55 })
+        val event = SyntheticStrap.sealInner(byteArrayOf(0x30, 7, 3) + ByteArray(21))
+        val first = history.copyOfRange(0, 64)
+        val second = history.copyOfRange(64, history.size)
+
+        val shared = Reassembler(DeviceFamily.WHOOP5)
+        val spliced = (shared.feed(first) + shared.feed(event) + shared.feed(second))
+        assertTrue(spliced.any { !com.noop.protocol.Framing.verifyFrame(it, DeviceFamily.WHOOP5).ok })
+        assertTrue(spliced.none { it.contentEquals(history) || it.contentEquals(event) })
+
+        val rig = Rig()
+        rig.connect()
+        rig.notify(SyntheticStrap.WHOOP5_DATA_CHAR, first)
+        rig.notify(SyntheticStrap.WHOOP5_EVENT_CHAR, event)
+        assertEquals(setOf(0x30), rig.inventory().types.keys)
+        rig.notify(SyntheticStrap.WHOOP5_DATA_CHAR, second)
+        assertEquals(setOf(0x2F, 0x30), rig.inventory().types.keys)
+        assertEquals(2L, rig.inventory().totalFrames)
+        assertEquals(0, rig.rejects(FrameRejectReason.PAYLOAD_CRC_MISMATCH))
+    }
+
+    @Test
     fun `fragments coalesced frames and every kind of broken frame`() {
         val rig = Rig()
         rig.connect()
@@ -249,7 +271,7 @@ class PacketInventoryClientTest {
         assertEquals(settled, rig.inventory())
 
         // Declared total of 12 bytes: under the 13-byte floor.
-        rig.set("reassembler", Reassembler(DeviceFamily.WHOOP5))
+        (rig.field("reassemblers") as Map<*, *>).values.forEach { (it as Reassembler).reset() }
         val tiny = byteArrayOf(0xAA.toByte(), 1, 4, 0, 0, 1).let { head ->
             val c = com.noop.protocol.Crc.crc16Modbus(head)
             head + byteArrayOf((c and 0xFF).toByte(), (c ushr 8).toByte()) + ByteArray(4)
@@ -258,7 +280,7 @@ class PacketInventoryClientTest {
         assertTrue(rig.rejects(FrameRejectReason.BELOW_MINIMUM_LENGTH) >= 1)
         assertEquals(settled, rig.inventory())
 
-        rig.set("reassembler", Reassembler(DeviceFamily.WHOOP5))
+        (rig.field("reassemblers") as Map<*, *>).values.forEach { (it as Reassembler).reset() }
         rig.notify(SyntheticStrap.WHOOP5_RESPONSE_CHAR, ByteArray(40) { 0x55 })
         assertEquals(1, rig.rejects(FrameRejectReason.NO_START_OF_FRAME))
         assertEquals(settled, rig.inventory())
@@ -346,7 +368,7 @@ class PacketInventoryClientTest {
         val ctx = RuntimeEnvironment.getApplication()
         val (dbName, sqlite) = freshSqlite()
         val rig = Rig(sqlite, sqliteCaps = true)
-        rig.client.diagnosticInventoryCheckpointMs = 500L
+        rig.client.assembly.diagnostics.diagnosticInventoryCheckpointMs = 500L
         rig.connect()
         rig.frame(40, atElapsed = 1_100L)
         rig.frame(40, atElapsed = 1_499L)
@@ -485,9 +507,9 @@ class PacketInventoryClientTest {
         val inv = rig.inventory()
         assertTrue(inv.types.keys.containsAll(PacketSensorMap.KNOWN_TYPES))
         assertEquals(PacketInventory.MAX_UNKNOWN_TYPES, inv.unknownTypes.size)
-        assertEquals(48, inv.types.size)
+        assertEquals(49, inv.types.size)
         assertTrue(inv.types.keys.all { it in 0..255 })
-        assertEquals(2L * (256 - 48), inv.overflow!!.count)
+        assertEquals(2L * (256 - 49), inv.overflow!!.count)
         assertEquals(512L, inv.totalFrames)
         rig.disconnect()
         assertTrue("writes follow checkpoints, not frames: ${ledger.upserts.size}", ledger.upserts.size <= 2 + 33)

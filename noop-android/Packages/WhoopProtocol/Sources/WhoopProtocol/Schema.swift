@@ -1,7 +1,7 @@
 import Foundation
 
 /// One static field entry from a packet spec's "fields" array.
-public struct FieldSpec: Codable, Equatable {
+public struct FieldSpec: Codable, Equatable, Sendable {
     public let off: Int
     public let len: Int
     public let dtype: String?
@@ -12,14 +12,14 @@ public struct FieldSpec: Codable, Equatable {
 }
 
 /// One IMU axis: [name, off, cat] in the JSON (a heterogeneous 3-element array).
-public struct AxisSpec: Equatable {
+public struct AxisSpec: Equatable, Sendable {
     public let name: String
     public let off: Int
     public let cat: String
 }
 
 /// A REALTIME_RAW_DATA variant keyed by payload data_len ("1917" = IMU, "1921" = optical).
-public struct VariantSpec: Equatable {
+public struct VariantSpec: Equatable, Sendable {
     public let kind: String
     public let note: String
     // imu-only
@@ -38,14 +38,14 @@ public struct VariantSpec: Equatable {
 }
 
 /// One type-47 HISTORICAL_DATA version layout (keyed by the version byte = seq).
-public struct VersionSpec: Equatable {
+public struct VersionSpec: Equatable, Sendable {
     public let kind: String?
     public let fields: [FieldSpec]
     public let rrFirstOff: Int?
     public let ref: String?
 }
 
-public struct PacketSpec: Equatable {
+public struct PacketSpec: Equatable, Sendable {
     public let name: String
     public let type: Int
     public let aliases: [Int]
@@ -55,7 +55,7 @@ public struct PacketSpec: Equatable {
     public let versions: [String: VersionSpec]
 }
 
-public struct Schema {
+public struct Schema: Sendable {
     public var enums: [String: [String: String]]
     public var envelope: [FieldSpec]
     public var packets: [String: PacketSpec]
@@ -171,41 +171,60 @@ private struct RawSchema: Decodable {
     let packets: [String: RawPacket]
 }
 
-private var _cachedSchema: Schema?
-private let schemaLoadLock = NSLock()
+private final class SchemaCacheBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: Schema?
+
+    func get() -> Schema? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cached
+    }
+
+    func set(_ schema: Schema) {
+        lock.lock()
+        cached = schema
+        lock.unlock()
+    }
+
+    func getOrLoad(_ build: () -> Schema) -> Schema {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached { return cached }
+        let built = build()
+        cached = built
+        return built
+    }
+}
+
+private let schemaCache = SchemaCacheBox()
 
 /// Installs the packaged schema before decoding starts on hosts such as Android, where SwiftPM's resource
 /// bundle is not beside the executable. A missing or invalid file throws before replacing a loaded schema.
 public func installSchema(from url: URL) throws {
     let schema = try decodeSchema(Data(contentsOf: url))
-    schemaLoadLock.lock(); defer { schemaLoadLock.unlock() }
-    if _cachedSchema == nil { registerPostHooks() }
-    _cachedSchema = schema
+    schemaCache.set(schema)
 }
 
 public func loadSchema() -> Schema {
-    schemaLoadLock.lock(); defer { schemaLoadLock.unlock() }
-    if let cached = _cachedSchema { return cached }
-    // SwiftPM executables and tests keep their ordinary bundle lookup on every platform. The Android app
-    // installs its validated asset before starting a session and therefore reaches the cache above instead.
-    guard let url = Bundle.module.url(forResource: "whoop_protocol", withExtension: "json") else {
-        fatalError("whoop_protocol.json missing from Bundle.module resources")
+    schemaCache.getOrLoad {
+        // SwiftPM executables and tests keep their ordinary bundle lookup on every platform. The Android app
+        // installs its validated asset before starting a session and therefore reaches the cache above instead.
+        guard let url = Bundle.module.url(forResource: "whoop_protocol", withExtension: "json") else {
+            fatalError("whoop_protocol.json missing from Bundle.module resources")
+        }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            fatalError("failed to read whoop_protocol.json: \(error)")
+        }
+        do {
+            return try decodeSchema(data)
+        } catch {
+            fatalError("failed to decode whoop_protocol.json: \(error)")
+        }
     }
-    let data: Data
-    do {
-        data = try Data(contentsOf: url)
-    } catch {
-        fatalError("failed to read whoop_protocol.json: \(error)")
-    }
-    let schema: Schema
-    do {
-        schema = try decodeSchema(data)
-    } catch {
-        fatalError("failed to decode whoop_protocol.json: \(error)")
-    }
-    registerPostHooks()
-    _cachedSchema = schema
-    return schema
 }
 
 private func decodeSchema(_ data: Data) throws -> Schema {

@@ -13,16 +13,6 @@ import org.json.JSONObject
  */
 class BackupProvenanceTest {
 
-    @Test fun manifest_json_is_sorted_and_parity_with_swift() {
-        assertEquals(
-            """{"appBuild":"221","appVersion":"10.1.1","exportedAt":1723900000000,"platform":"android","schemaVersion":30}""",
-            BackupManifest.json(
-                appVersion = "10.1.1", appBuild = "221", platform = "android",
-                schemaVersion = 30, exportedAtMs = 1_723_900_000_000L,
-            ),
-        )
-    }
-
     @Test fun versionEvent_payload_is_sorted() {
         assertEquals(
             """{"from":"10.1.0","schemaVersion":30,"to":"10.1.1"}""",

@@ -6,16 +6,16 @@ import Foundation
 /// by it first. Protein and fat stay, the extra goes to carbohydrate. A fasting day keeps its own figure.
 ///
 /// One resolver for the plate, the week strip, the macro goals and the evening sentence; the clock is passed in.
-public enum DietActiveDay {
-    public static let share: Double = 0.5
-    public static let maxBonusKcal: Double = 600
+package enum DietActiveDay {
+    package static let share: Double = 0.5
+    package static let maxBonusKcal: Double = 600
     /// Below this the plate does not mention the extra.
-    public static let shownFromKcal: Double = 50
+    package static let shownFromKcal: Double = 50
 
     /// The extra calories for `day`. `burnedKcal` is what the strap and Health measured that day so far,
     /// `usualStrapKcal` the strap's usual burn for a whole day, `elapsedFraction` how much of the day has passed
     /// (1 for a past day), `realToStrap` the real burn divided by the strap's when it is known.
-    public static func bonusKcal(plan: DietPlan, day: String, burnedKcal: Double?, usualStrapKcal: Double,
+    package static func bonusKcal(plan: DietPlan, day: String, burnedKcal: Double?, usualStrapKcal: Double,
                                  elapsedFraction: Double, realToStrap: Double? = nil, training: DietTrainingDays = .init(),
                                  calendar: Calendar = HostTimeZone.calendar) -> Double {
         // A training day with the plan's shift already carries its extra; the same burn must not count twice.
@@ -31,7 +31,7 @@ public enum DietActiveDay {
     }
 
     /// How much of `day` has passed at `now`: 1 for a past day, 0 for a later one, the share of the clock today.
-    public static func elapsedFraction(day: String, now: Date, calendar: Calendar = HostTimeZone.calendar) -> Double {
+    package static func elapsedFraction(day: String, now: Date, calendar: Calendar = HostTimeZone.calendar) -> Double {
         guard let date = HostTimeZone.noon(forDayKey: day, calendar: calendar) else { return 1 }
         let start = calendar.startOfDay(for: date)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return 1 }

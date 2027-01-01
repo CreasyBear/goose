@@ -1,11 +1,12 @@
 package com.noop.ui.twin
 
+import com.noop.ui.designsystem.GooseDarkTokens
+
 import com.noop.biohack.twin.GoosePondBackdropRaster
 import com.noop.biohack.twin.GoosePondWorldEngine
 import com.noop.biohack.twin.PondLandmarkId
 import com.noop.biohack.twin.PondLandmarkStatus
 import com.noop.biohack.twin.PondSceneProjection
-import com.noop.ui.goose.GooseDarkTokens
 import java.io.File
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

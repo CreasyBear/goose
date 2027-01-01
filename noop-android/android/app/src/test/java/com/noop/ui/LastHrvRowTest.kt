@@ -1,12 +1,14 @@
 package com.noop.ui
 
+import com.noop.biohack.lastSpo2Row
+import com.noop.biohack.lastVitalsRow
 import com.noop.data.DailyMetric
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * #1842: per-field HRV / resting-HR carries, the twins of [lastSpo2Row] and [lastSkinTempRow].
+ * #1842: the shared vitals carry, beside the per-field [lastSpo2Row] and [lastSkinTempReadingRow].
  *
  * [lastVitalsRow]'s predicate is an OR across HRV / resting-HR / respiratory, so it selects the freshest
  * row having ANY of them — which can be a row whose `avgHrv` is null. The HRV card then read null and
@@ -27,32 +29,5 @@ class LastHrvRowTest {
         // The bug, pinned: lastVitalsRow selects the respiratory-only row and yields no HRV.
         assertEquals("2026-09-02", lastVitalsRow(days, todayKey = "2026-09-03")?.day)
         assertNull(lastVitalsRow(days, todayKey = "2026-09-03")?.avgHrv)
-
-        // The per-field resolvers find the row that actually holds each value.
-        assertEquals(35.0, lastHrvRow(days, todayKey = "2026-09-03")?.avgHrv)
-        assertEquals(58, lastRestingHrRow(days, todayKey = "2026-09-03")?.restingHr)
-    }
-
-    /** Freshest wins when several rows carry the field. */
-    @Test
-    fun theFreshestRowWithTheFieldIsChosen() {
-        val days = listOf(day("2026-09-01", hrv = 30.0), day("2026-09-02", hrv = 41.0))
-        assertEquals(41.0, lastHrvRow(days, todayKey = "2026-09-03")?.avgHrv)
-    }
-
-    /** Same future-clock guard as its siblings: strictly prior to today's key, never today or later. */
-    @Test
-    fun todayAndLaterRowsAreNeverCarried() {
-        val days = listOf(day("2026-09-03", hrv = 44.0), day("2026-09-04", hrv = 45.0))
-        assertNull(lastHrvRow(days, todayKey = "2026-09-03"))
-        assertNull(lastRestingHrRow(days, todayKey = "2026-09-03"))
-    }
-
-    /** Nothing anywhere stays "No data" — the carry must never invent a value. */
-    @Test
-    fun noRowWithTheFieldCarriesNothing() {
-        val days = listOf(day("2026-09-01", resp = 15.0), day("2026-09-02", resp = 14.0))
-        assertNull(lastHrvRow(days, todayKey = "2026-09-03"))
-        assertNull(lastRestingHrRow(days, todayKey = "2026-09-03"))
     }
 }

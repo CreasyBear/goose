@@ -44,11 +44,11 @@ class PassiveReconnectWaitTest {
         var root = java.io.File(System.getProperty("user.dir") ?: ".").canonicalFile
         val src = run {
             repeat(4) {
-                val f = java.io.File(root, "android/app/src/main/java/com/noop/ble/WhoopLinkConnection.kt")
+                val f = java.io.File(root, "android/app/src/main/java/com/noop/ble/BleKeepAliveAndReconnect.kt")
                 if (f.isFile) return@run f.readText()
                 root = root.parentFile ?: root
             }
-            error("WhoopLinkConnection.kt not found — this test must not pass by default")
+            error("BleKeepAliveAndReconnect.kt not found — this test must not pass by default")
         }
         val scheduled = src.indexOf("scheduleReconnect(directDelay) { connectToDevice(dev, autoConnect = passiveReconnect) }")
         val stamped = src.indexOf("if (passiveReconnect) link.passiveReconnectSinceMs = diagnostics.diagnosticElapsedClock()")

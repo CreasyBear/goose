@@ -1,16 +1,17 @@
 package com.noop.data.raw
 
+import com.noop.core.runCatchingCancellable
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteFullException
-import android.database.sqlite.SQLiteOpenHelper
 import com.noop.ble.ClockRef
 import com.noop.data.ArchivalGuardStatus
 import com.noop.data.ExportReceipt
 import com.noop.data.ExportReceiptSink
 import com.noop.data.LifecyclePruneResult
+import com.noop.data.OneStore
 import com.noop.data.PruneFaultHook
 import com.noop.data.PruneFaultPoint
 import com.noop.data.PruneOutcome
@@ -20,6 +21,7 @@ import com.noop.data.PruningStore
 import com.noop.data.SqliteStorageLifecycle
 import com.noop.data.StorageLifecycleConstants
 import com.noop.data.StorageLifecycleException
+import com.noop.data.StoreOpenHelper
 import com.noop.data.StoragePressureSnapshot
 import com.noop.stability.DbMaintenanceResult
 import com.noop.stability.SqliteMaintenance
@@ -380,9 +382,10 @@ private fun rawCoverageFor(
  * Dedicated Android SQLite implementation of [RawOutboxStore] with WAL + `PRAGMA synchronous=NORMAL`
  * + `PRAGMA wal_autocheckpoint=1000` (matching `noop-core.sqlite`).
  *
- * Raw chunks commit to the WAL inside `BEGIN IMMEDIATE` strictly BEFORE strap ACK 23 is eligible,
- * while relying on WAL auto-checkpointing + end-of-session [checkpointPassive] instead of per-chunk
- * `PRAGMA wal_checkpoint(FULL)` flash `fsync()` storms.
+ * Raw chunks commit to the WAL inside `BEGIN IMMEDIATE` strictly BEFORE strap ACK 23 is eligible, and that one
+ * commit is synced to the disk ([enqueueRawBatch]): once the strap is told, it may free the chunk, and a phone that
+ * dies must not take ours with it. Everything else relies on WAL auto-checkpointing + end-of-session
+ * [checkpointPassive].
  *
  * Stored in its own app-private SQLite database ([DEFAULT_DB_NAME]) so it has zero external
  * dependencies, works both on Android devices and in offline JVM/Robolectric tests, and never
@@ -394,8 +397,8 @@ class SqliteRawOutbox(
 ) : RawOutboxStore, AutoCloseable {
 
     private val dbFile = context.applicationContext.getDatabasePath(dbName)
-    private val helper = OpenHelper(context.applicationContext, dbName)
-    private val lock = Any()
+    private val helper = if (dbName == DEFAULT_DB_NAME) store.helper(context) else OpenHelper(context.applicationContext, dbName)
+    private val lock get() = helper.lock
     private val autoOpSeq = AtomicLong(0L)
     private val passiveCheckpointCalls = AtomicInteger(0)
 
@@ -478,7 +481,7 @@ class SqliteRawOutbox(
         synchronized(lock) {
             try {
                 val db = helper.writableDatabase
-                SqliteStorageLifecycle.inImmediateTransaction(db) {
+                inSyncedTransaction(db) {
                     val values = ContentValues().apply {
                         put("batchId", resolved.batchId)
                         put("deviceId", resolved.deviceId)
@@ -498,14 +501,26 @@ class SqliteRawOutbox(
                     // ON CONFLICT(batchId) DO NOTHING: matches RawOutbox.swift idempotency contract.
                     db.insertWithOnConflict(TABLE_RAW_BATCH, null, values, SQLiteDatabase.CONFLICT_IGNORE)
                 }
-                // Committed to WAL before returning (and strictly before strap ACK 23); rely on
-                // PRAGMA wal_autocheckpoint + end-of-session checkpointPassive() instead of per-chunk FULL fsync.
             } catch (full: SQLiteFullException) {
                 storageExhaustedAdmissionBlock = true
                 throw IOException("raw-outbox-storage-exhausted", full)
             }
         }
         return resolved
+    }
+
+    /**
+     * A commit that a phone which dies in the next instant cannot lose. FULL syncs the log at the end of it. The
+     * caller holds [lock], as every writer here does, so NORMAL is back before anyone else writes. SQLite refuses to
+     * change it inside a transaction. Twin of Swift `WhoopStore.durableWrite`.
+     */
+    private fun <T> inSyncedTransaction(db: SQLiteDatabase, block: () -> T): T {
+        db.execSQL("PRAGMA synchronous = FULL")
+        try {
+            return SqliteStorageLifecycle.inImmediateTransaction(db, block)
+        } finally {
+            db.execSQL(EVERYDAY_SYNC)
+        }
     }
 
     override suspend fun rawFrames(batchId: String): List<ByteArray> = synchronized(lock) {
@@ -719,7 +734,7 @@ class SqliteRawOutbox(
         }
         val refreshedFreeDiskBytes: Long? = if (shouldAttemptPreReclaim) {
             if (freeDiskBytesProvider != null) {
-                runCatching { freeDiskBytesProvider() }.getOrNull()?.coerceAtLeast(0L)
+                runCatchingCancellable { freeDiskBytesProvider() }.getOrNull()?.coerceAtLeast(0L)
             } else {
                 val reclaimedPhysical = (preStats.physicalFileBytes - postPreReclaimStats.physicalFileBytes).coerceAtLeast(0L)
                 if (reclaimedPhysical > 0L) {
@@ -875,7 +890,7 @@ class SqliteRawOutbox(
         // Best-effort bounded page reclamation AFTER durable commit + checkpoint so freed pages
         // return to the OS immediately without delaying or masking the committed outcome.
         if (committedOutcome.deletedCount > 0L && !committedOutcome.alreadyCommitted) {
-            val postCommitStats = runCatching {
+            val postCommitStats = runCatchingCancellable {
                 reclaimPagesLocked(
                     db = db,
                     maxPages = StorageLifecycleConstants.DEFAULT_RECLAIM_MAX_PAGES,
@@ -887,7 +902,7 @@ class SqliteRawOutbox(
                     postCommitStats.liveAllocatedBytes <= effectivePressure.hardRawCapBytes &&
                         postCommitStats.physicalFileBytes > effectivePressure.hardRawCapBytes
                 val postCommitFreeBytes = freeDiskBytesProvider?.let { provider ->
-                    runCatching { provider() }.getOrNull()?.coerceAtLeast(0L)
+                    runCatchingCancellable { provider() }.getOrNull()?.coerceAtLeast(0L)
                 } ?: effectivePressure.freeDiskBytes
                 val unshrinkableLowDisk =
                     (postCommitFreeBytes < effectivePressure.floorBytes || effectivePressure.storageExhaustedObserved) &&
@@ -1243,7 +1258,7 @@ class SqliteRawOutbox(
     }
 
     private class OpenHelper(context: Context, dbName: String) :
-        SQLiteOpenHelper(context, dbName, null, DB_VERSION) {
+        StoreOpenHelper(context, dbName, DB_VERSION) {
 
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
@@ -1263,9 +1278,9 @@ class SqliteRawOutbox(
                 }
             }
             db.enableWriteAheadLogging()
-            // NORMAL synchronous mode under WAL matches noop-core.sqlite: crash-safe against
-            // app/process death while cutting per-chunk flash fsync() barriers during offload.
-            db.execSQL("PRAGMA synchronous = NORMAL")
+            // NORMAL synchronous mode under WAL matches noop-core.sqlite: safe against app/process death. A phone
+            // that dies can lose the last commits, which is why [enqueueRawBatch] syncs its own.
+            db.execSQL(EVERYDAY_SYNC)
             db.rawQuery("PRAGMA wal_autocheckpoint = 1000", null).use { it.moveToFirst() }
         }
 
@@ -1322,8 +1337,10 @@ class SqliteRawOutbox(
         internal const val TABLE_RECOVERY_PROBE = "_storage_recovery_probe"
         internal val OWNED_STORES: Set<PruningStore> = setOf(PruningStore.RAW_OUTBOX)
         private const val DB_VERSION = 1
+        private const val EVERYDAY_SYNC = "PRAGMA synchronous = NORMAL"
         private const val SQLITE_BIND_CHUNK = 500
         private const val BOUNDED_VACUUM_MAX_BYTES: Long = 32L * 1024L * 1024L
+        private val store = OneStore(DEFAULT_DB_NAME, ::OpenHelper)
     }
 }
 

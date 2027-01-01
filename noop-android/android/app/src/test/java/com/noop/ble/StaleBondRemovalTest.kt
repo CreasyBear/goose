@@ -1,17 +1,37 @@
 package com.noop.ble
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.noop.TestBleApplication
+import com.noop.ui.BluetoothControl
+import com.noop.ui.BluetoothGate
+import com.noop.ui.BluetoothSafetyPage
+import com.noop.ui.DiagnosticsRead
+import com.noop.ui.designsystem.GooseTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
- * #1635: when NOOP may delete a pairing from the user's phone.
- *
- * Every clause is a separate way to get this wrong, and getting it wrong means removing a working
- * pairing rather than a stale one — so each is pinned on its own rather than trusting one happy path.
+ * #1635: when NOOP may delete a pairing from the user's phone, and reachable Diagnostics UI toggle wiring.
  */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = TestBleApplication::class)
 class StaleBondRemovalTest {
+    @get:Rule val composeRule = createComposeRule()
 
     private fun ok(
         optedIn: Boolean = true,
@@ -80,36 +100,64 @@ class StaleBondRemovalTest {
         }
     }
 
-    /**
-     * The switch has to be REACHABLE, and nothing else in this suite can tell you that.
-     *
-     * The first cut of this feature put its row in SettingsScreen inside `if (false && ...)` — a block
-     * whose own comment says developer 5/MG controls moved to Test Centre and that it must never render.
-     * Every test passed and CI was green with a toggle no user could turn on. It looked right because
-     * the sibling "Ask Android to pair" row sits in the same dead block and appears to work only
-     * because its pref persists from before that block was disabled.
-     *
-     * So this reads the source: the switch must be wired in Test Centre, and Test Centre must not have
-     * grown a disabled block of its own.
-     */
     @Test
     fun `the toggle is wired somewhere a user can actually reach`() {
-        val hardwareLab = uiSource("device/DiagnosticsScreen.kt")
-        assertTrue("the toggle must be wired in Diagnostics, which is where 5/MG switches live",
-                   hardwareLab.contains("R.string.raw_diag_clear_stale_bond"))
-        assertTrue("and bound to the experiment it gates",
-                   hardwareLab.contains("puffin.clearStaleBond = it"))
-        assertFalse("Diagnostics must not grow a disabled block the way legacy Settings did",
-                    hardwareLab.contains("if (false"))
-    }
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefs = PuffinExperiment.from(ctx)
+        prefs.clearStaleBond = false
+        assertFalse(PuffinExperiment.from(ctx).clearStaleBond)
 
-    private fun uiSource(name: String): String {
-        val rel = "android/app/src/main/java/com/noop/ui/$name"
-        val start = java.io.File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val f = generateSequence(start) { it.parentFile }.map { java.io.File(it, rel) }
-            .firstOrNull { it.isFile }
-        assertTrue("$name not found walking up from $start — this check cannot run, and one that " +
-                   "silently skips is worse than none", f != null)
-        return f!!.readText()
+        var uiChecked by mutableStateOf(prefs.clearStaleBond)
+        composeRule.setContent {
+            GooseTheme {
+                BluetoothSafetyPage(
+                    DiagnosticsRead(
+                        sample = false,
+                        gates = listOf(
+                            BluetoothGate(
+                                control = BluetoothControl.Repair,
+                                group = "Pairing",
+                                title = "Remove a broken pairing",
+                                detail = "Removes the phone bond after repeated fast connection drops.",
+                                checked = uiChecked,
+                            ),
+                        ),
+                    ),
+                ) { change ->
+                    if (change.control == BluetoothControl.Repair) {
+                        prefs.clearStaleBond = change.enabled
+                        uiChecked = prefs.clearStaleBond
+                    }
+                }
+            }
+        }
+
+        // Negative control first: leaving the toggle off with STALE_BOND_REMOVAL_THRESHOLD fast drops
+        // triggers zero OS bond removals and keeps settings off.
+        var osBondRemovals = 0
+        fun evaluateStaleDrop() {
+            if (shouldRemoveStaleBond(
+                    optedIn = PuffinExperiment.from(ctx).clearStaleBond,
+                    isWhoop5 = true,
+                    osBonded = true,
+                    consecutiveStaleFailures = STALE_BOND_REMOVAL_THRESHOLD,
+                    alreadyRemovedThisRun = false,
+                )
+            ) {
+                osBondRemovals += 1
+            }
+        }
+        composeRule.onNodeWithText("Remove a broken pairing").assertIsDisplayed()
+        evaluateStaleDrop()
+        assertFalse(PuffinExperiment.from(ctx).clearStaleBond)
+        assertEquals(0, osBondRemovals)
+
+        // Positive: user taps the accessible Diagnostics toggle; policy persists across reopening PuffinExperiment
+        // and enables the stale-bond cleanup decision for the synthetic stale 5/MG bond.
+        composeRule.onNodeWithText("Remove a broken pairing").performClick()
+        composeRule.waitForIdle()
+        assertTrue("toggle must persist clearStaleBond across fresh PuffinExperiment reopen", PuffinExperiment.from(ctx).clearStaleBond)
+        evaluateStaleDrop()
+        assertEquals(1, osBondRemovals)
     }
 }

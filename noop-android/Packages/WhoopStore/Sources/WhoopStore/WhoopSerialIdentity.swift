@@ -66,6 +66,16 @@ public enum WhoopSerialIdentity {
         return id == target
     }
 
+    /// The name that a person gave this entry, or nil when it is what a strap calls itself, `WHOOP 5AG0123456`. A strap that takes the
+    /// entry over or gets another id brings its own name, and that never replaces a person's. `WHOOP 2` is a person's: no serial is that short.
+    static func givenName(_ nickname: String?) -> String? {
+        guard let name = nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        let parts = name.uppercased().split(separator: " ")
+        let isTheStraps = parts.count == 2 && parts[0] == "WHOOP" && parts[1].contains(where: \.isNumber)
+            && adoptedId(serial: String(parts[1])) != nil
+        return isTheStraps ? nil : name
+    }
+
     /// What may be written to a SHAREABLE strap log. The serial identifies the device, so only its leading
     /// characters are ever logged — the same rule `noteWhoop5VariantFromDIS` already applies to the variant
     /// line. Never log `adoptedId`'s result directly.

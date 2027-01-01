@@ -1,8 +1,28 @@
 import Foundation
 import StrandAnalytics
-import StrandTraining
 import WhoopProtocol
 import WhoopStore
+
+package enum ReadScope: Sendable { case imported, raw, computed }
+
+package enum SourceIDError: Error, Sendable, Equatable {
+    case empty
+    case invalidCharacters
+}
+
+package struct SourceID: Hashable, Sendable {
+    package let value: String
+
+    package init(validating value: String) throws {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SourceIDError.empty }
+        guard trimmed == value,
+              !trimmed.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F }) else {
+            throw SourceIDError.invalidCharacters
+        }
+        self.value = trimmed
+    }
+}
 
 /// Reads over the union of source ids one wearer's history lives under (Android plan B3 step 4, moved from
 /// `Repository`). The active strap comes first so its live, measured rows win a day; every other registered
@@ -23,44 +43,172 @@ public struct StoreReader: Sendable {
         self.registeredWhoopIds = registeredWhoopIds
     }
 
+    /// The person who wears `deviceId`, with every strap they have worn (`CoreAnalysis.resolvedRegisteredWhoopIds`).
+    /// `known` are the straps the caller was told of beside the registry's.
+    static func wearer(of deviceId: String, in store: WhoopStore, known: [String] = []) -> StoreReader {
+        StoreReader(store: store, activeDeviceId: deviceId, registeredWhoopIds: CoreAnalysis.resolvedRegisteredWhoopIds(
+            store: store, activeDeviceId: deviceId, provided: known))
+    }
+
+    /// Source rows in dashboard precedence order. Keep device identity through metric resolution.
+    public func dashboardDailySources(from: String, to: String) async throws -> [(id: String, rows: [DailyMetric])] {
+        let computedIds = sourceIDs(for: .computed).map(\.value)
+        let importedIds = sourceIDs(for: .imported).map(\.value)
+        let known = computedIds + importedIds + [WorkoutSource.appleHealthSource]
+        let others = try await store.distinctDailyMetricDeviceIds()
+        var seen = Set<String>()
+        var sources: [(id: String, rows: [DailyMetric])] = []
+        for id in known + others where seen.insert(id).inserted {
+            sources.append((id: id, rows: try await store.dailyMetrics(deviceId: id, from: from, to: to)))
+        }
+        let computedSet = Set(computedIds)
+        let importedSet = Set(importedIds)
+        let superseded = try await supersededHrOnlySleepDays(
+            from: from, to: to,
+            imported: sources.filter { importedSet.contains($0.id) }.flatMap(\.rows),
+            computed: sources.filter { computedSet.contains($0.id) }.flatMap(\.rows))
+        guard !superseded.isEmpty else { return sources }
+        return sources.map { source in
+            guard computedSet.contains(source.id) else { return source }
+            return (id: source.id, rows: source.rows.map {
+                $0.sleepHrOnly == true && superseded.contains($0.day) ? $0.clearingSleepFields() : $0
+            })
+        }
+    }
+
+    /// Days in `[from, to]` where an unedited computed night was staged from heart rate alone (`sleepHrOnly == true`)
+    /// while the same wearer's imported daily row already records measured sleep (`totalSleepMin > 0`) that has not been
+    /// dismissed. On those days, an HR-only fallback (e.g. calm daytime heart rate on a totals-only imported day) does not
+    /// supersede the wearer's imported sleep or Rest score; legitimate HR-only nights without an import, real staged sleep,
+    /// user-edited nights, and dismissed nights remain untouched.
+    func supersededHrOnlySleepDays(from: String, to: String,
+                                   imported: [DailyMetric]? = nil,
+                                   computed: [DailyMetric]? = nil) async throws -> Set<String> {
+        let importedRows: [DailyMetric]
+        if let imported { importedRows = imported }
+        else { importedRows = try await unionDailyMetricsChecked(from: from, to: to) }
+        let importedSleepDays = Set(importedRows.filter { ($0.totalSleepMin ?? 0) > 0 && $0.sleepHrOnly != true }.map(\.day))
+        guard !importedSleepDays.isEmpty else { return [] }
+        let computedRows: [DailyMetric]
+        if let computed { computedRows = computed }
+        else { computedRows = try await unionComputedDailyMetricsChecked(from: from, to: to) }
+        let hrOnlyDays = Set(computedRows.filter { $0.sleepHrOnly == true }.map(\.day)).intersection(importedSleepDays)
+        guard !hrOnlyDays.isEmpty else { return [] }
+        let lo = (HostTimeZone.startOfDayEpoch(forDayKey: from) ?? 0) - 86_400
+        let hi = (HostTimeZone.startOfDayEpoch(forDayKey: to) ?? Int(Date().timeIntervalSince1970)) + 2 * 86_400
+        let editedDays = Self.userEditedDays(try await allSleepSessionsChecked(from: lo, to: hi))
+        let importedIds = Set(sourceIDs(for: .imported).map(\.value))
+        let dismissedImportDays = try await store.withSleepUndoRead { ctx -> Set<String> in
+            var days = Set<String>()
+            for id in importedIds {
+                for span in try SleepAnalysisInputs.laneSleepDismissals(ctx: ctx, owner: id, includeCanonicalDismissals: false)
+                where span.end >= lo && span.start <= hi {
+                    days.insert(Self.sleepEndDayKey(span.end))
+                }
+            }
+            return days
+        }
+        return hrOnlyDays.subtracting(editedDays).subtracting(dismissedImportDays)
+    }
+
+    public struct RrRead: Sendable {
+        public let intervals: [RRInterval]
+        public let sources: [RrSourceRead]
+        public var truncated: Bool { sources.contains(where: \.truncated) }
+    }
+
+    /// Complete, half-open read for interactive playback. The locked scoring path uses rrIntervals.
+    public func rrWithProvenance(from: Int, to: Int, pageSize: Int = 4096, maxRowsPerSource: Int? = nil) async -> RrRead {
+        let activeWhoop5 = (try? await store.isWhoop5RRSource(deviceId: activeDeviceId)) == true
+        var sources: [RrSourceRead] = []
+        for id in sourceIDs(for: .raw) {
+            sources.append(await store.rrWithProvenance(deviceId: id.value, from: from, to: to, pageSize: pageSize,
+                                                        maxRows: maxRowsPerSource,
+                                                        unlabelledAliasOfWhoop5: activeWhoop5 && id.value == MetricResolver.whoopSource))
+        }
+        let lists = sources.map(\.intervals)
+        return RrRead(intervals: lists.count == 1 ? lists[0] : Self.mergeRRByIdentity(lists), sources: sources)
+    }
+
+    private static func normalizedPhysicalSourceID(_ raw: String) -> SourceID? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("-noop"), trimmed.count > 5 {
+            trimmed.removeLast(5)
+        }
+        return try? SourceID(validating: trimmed)
+    }
+
+    /// Single typed source-ID resolver (`DC-OWN-045`):
+    /// - `.imported`: distinct active strap first, then canonical `"my-whoop"`.
+    /// - `.raw`: distinct active strap first, other registered WHOOP straps in stable registry order, canonical `"my-whoop"` last.
+    /// - `.computed`: `.raw` order mapped with exactly one `"-noop"` suffix.
+    package static func resolveSourceIDs(for scope: ReadScope,
+                                         activeDeviceId: String,
+                                         registeredWhoopIds: [String]) -> [SourceID] {
+        guard let canonical = try? SourceID(validating: MetricResolver.whoopSource) else { return [] }
+        var ordered: [SourceID] = []
+        var seen = Set<SourceID>()
+        func appendUnique(_ candidate: SourceID?) {
+            guard let candidate, seen.insert(candidate).inserted else { return }
+            ordered.append(candidate)
+        }
+
+        switch scope {
+        case .imported:
+            appendUnique(normalizedPhysicalSourceID(activeDeviceId))
+            appendUnique(canonical)
+            return ordered
+        case .raw:
+            appendUnique(normalizedPhysicalSourceID(activeDeviceId))
+            for id in registeredWhoopIds {
+                guard let candidate = normalizedPhysicalSourceID(id), candidate != canonical else { continue }
+                appendUnique(candidate)
+            }
+            appendUnique(canonical)
+            return ordered
+        case .computed:
+            return resolveSourceIDs(for: .raw, activeDeviceId: activeDeviceId, registeredWhoopIds: registeredWhoopIds)
+                .compactMap { try? SourceID(validating: $0.value + "-noop") }
+        }
+    }
+
+    package func sourceIDs(for scope: ReadScope) -> [SourceID] {
+        Self.resolveSourceIDs(for: scope, activeDeviceId: activeDeviceId, registeredWhoopIds: registeredWhoopIds)
+    }
+
     /// The distinct IMPORTED/MEASURED source ids to union for a dashboard read: the active strap (live raw,
     /// #814) and the canonical imported id. Active strap FIRST so per-day dedup lets the measured/live row
     /// win over the imported one. Deduped, so a single-device install (active id == canonical) reads one id.
     public static func importedReadIds(activeDeviceId: String) -> [String] {
-        let canonical = MetricResolver.whoopSource
-        return activeDeviceId == canonical ? [activeDeviceId] : [activeDeviceId, canonical]
-    }
-    /// The distinct COMPUTED ("-noop") source ids to union: the active strap's computed sibling and the
-    /// canonical computed sibling. Same dedup rule as `importedReadIds`.
-    public static func computedReadIds(activeDeviceId: String) -> [String] {
-        let computed = activeDeviceId + "-noop", canonical = MetricResolver.whoopSource + "-noop"
-        return computed == canonical ? [computed] : [computed, canonical]
+        resolveSourceIDs(for: .imported, activeDeviceId: activeDeviceId, registeredWhoopIds: []).map(\.value)
     }
     /// `yyyy-MM-dd` in the device's local zone, matching how `DailyMetric.day` is stored.
     public static func localDayKey(_ date: Date) -> String { HostTimeZone.dayKey(for: date) }
 
-    public var importedReadIds: [String] { Self.importedReadIds(activeDeviceId: activeDeviceId) }
-    public var computedReadIds: [String] { Self.computedReadIds(activeDeviceId: activeDeviceId) }
+    /// `yyyy-MM-dd` on the Gregorian calendar in `timeZone`, matching how `DailyMetric.day` is stored.
+    public static func localDayKey(_ date: Date, timeZone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        if let year = components.year, let month = components.month, let day = components.day {
+            return String(format: "%04d-%02d-%02d", year, month, day)
+        }
+        let ts = Int(floor(date.timeIntervalSince1970))
+        return AnalyticsEngine.dayString(ts, offsetSec: timeZone.secondsFromGMT(for: date))
+    }
+
+    public var importedReadIds: [String] { sourceIDs(for: .imported).map(\.value) }
+    /// The distinct COMPUTED ("-noop") source ids to union: the sibling of every strap of the wearer, the active one
+    /// first, the canonical one last. What is worked out from the nights belongs to the wearer. So a strap that gets a
+    /// new id, and a second strap, go on with the baselines, the usual ranges, the sleep debt and the load there are.
+    public var computedReadIds: [String] {
+        sourceIDs(for: .computed).map(\.value)
+    }
     /// Raw physiological streams are a worn timeline, not a property of whichever strap is active now:
     /// every registered physical WHOOP, active first, the canonical import namespace last. Archived devices
     /// remain, since archive means "stop connecting, keep data".
     public var rawPhysiologyReadIds: [String] {
-        Self.rawWhoopSourceIds(activeDeviceId: activeDeviceId, registeredWhoopIds: registeredWhoopIds)
-    }
-    /// The computed ("-noop") siblings of `rawPhysiologyReadIds`.
-    public var rawComputedReadIds: [String] {
-        rawPhysiologyReadIds.map { $0.hasSuffix("-noop") ? $0 : $0 + "-noop" }
-    }
-
-    /// Pure ordering contract shared with Android's parity guard: current active source first, every other
-    /// registered WHOOP in stable registry order, canonical history last; duplicates collapse.
-    public static func rawWhoopSourceIds(activeDeviceId: String,
-                                         registeredWhoopIds: [String]) -> [String] {
-        let canonical = MetricResolver.whoopSource
-        let middle = registeredWhoopIds.filter { $0 != activeDeviceId && $0 != canonical }
-        return ([activeDeviceId] + middle + [canonical]).reduce(into: [String]()) {
-            if !$0.contains($1) { $0.append($1) }
-        }
+        sourceIDs(for: .raw).map(\.value)
     }
 
     /// The subset of [workoutNamespaces] a DELETE may touch: the strap namespaces only.
@@ -78,10 +226,13 @@ public struct StoreReader: Sendable {
     /// A `.manual` row, the only class the delete button is offered for, is written under a strap id, so
     /// this set is what a delete actually needs.
     public static func deletableWorkoutNamespaces(rawIds: [String]) -> [String] {
-        (rawIds + rawIds.map { $0.hasSuffix("-noop") ? $0 : $0 + "-noop" })
-            .reduce(into: [String]()) { acc, id in
-                if !acc.contains(id) { acc.append(id) }
-            }
+        let bases = rawIds.compactMap(normalizedPhysicalSourceID)
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for id in bases.map(\.value) + bases.map({ $0.value + "-noop" }) where seen.insert(id).inserted {
+            ordered.append(id)
+        }
+        return ordered
     }
 
     /// Every namespace the Workouts list reads a row out of, in read order, duplicates collapsed.
@@ -105,22 +256,43 @@ public struct StoreReader: Sendable {
     /// winning over the canonical import (a live/measured row beats an imported one for the same day). The
     /// single returned row per day feeds the existing imported-vs-computed `mergeDaily` unchanged.
     public func unionDailyMetrics(from: String, to: String) async -> [DailyMetric] {
+        (try? await unionDailyMetricsChecked(from: from, to: to)) ?? []
+    }
+
+    /// `unionDailyMetrics`, throwing when a row could not be read, so a failed read is never an empty history.
+    public func unionDailyMetricsChecked(from: String, to: String) async throws -> [DailyMetric] {
+        try await union(of: sourceIDs(for: .imported), from: from, to: to)
+    }
+
+    /// Daily rows of `ids`, one per day. The first id claims each column and the next ones fill its gaps.
+    private func union(of ids: [SourceID], from: String, to: String) async throws -> [DailyMetric] {
         var byDay: [String: DailyMetric] = [:]
-        for id in importedReadIds {   // active strap FIRST → it claims each column, canonical fills its gaps
-            for m in (try? await store.dailyMetrics(deviceId: id, from: from, to: to)) ?? [] {
+        for id in ids {
+            for m in try await store.dailyMetrics(deviceId: id.value, from: from, to: to) {
                 byDay[m.day] = byDay[m.day].map { Self.coalesceDay($0, m) } ?? m
             }
         }
         return byDay.values.sorted { $0.day < $1.day }
     }
 
-    /// Computed ("-noop") daily-metric rows across the computed union, DEDUPED per day (active strap's
-    /// computed sibling wins over the canonical computed sibling).
+    /// Computed ("-noop") daily-metric rows of every strap (`computedReadIds`), DEDUPED per day: the active strap's
+    /// own claim each column and the others fill its gaps.
     public func unionComputedDailyMetrics(from: String, to: String) async -> [DailyMetric] {
-        var byDay: [String: DailyMetric] = [:]
-        for id in computedReadIds {
-            for m in (try? await store.dailyMetrics(deviceId: id, from: from, to: to)) ?? [] {
-                byDay[m.day] = byDay[m.day].map { Self.coalesceDay($0, m) } ?? m
+        (try? await unionComputedDailyMetricsChecked(from: from, to: to)) ?? []
+    }
+
+    /// `unionComputedDailyMetrics`, throwing when a row could not be read.
+    public func unionComputedDailyMetricsChecked(from: String, to: String) async throws -> [DailyMetric] {
+        try await union(of: sourceIDs(for: .computed), from: from, to: to)
+    }
+
+    /// The values of `key` the core worked out itself, one per day, from every strap (`computedReadIds`). The active
+    /// strap's own goes first. Throws when a strap could not be read.
+    public func computedSeriesChecked(key: String, from: String, to: String) async throws -> [MetricPoint] {
+        var byDay: [String: MetricPoint] = [:]
+        for id in sourceIDs(for: .computed) {
+            for point in try await store.metricSeries(deviceId: id.value, key: key, from: from, to: to) where byDay[point.day] == nil {
+                byDay[point.day] = point
             }
         }
         return byDay.values.sorted { $0.day < $1.day }
@@ -130,8 +302,8 @@ public struct StoreReader: Sendable {
     /// strap winning (same precedence as `unionDailyMetrics`).
     public func unionMetricSeries(key: String, from: String, to: String) async -> [MetricPoint] {
         var byDay: [String: MetricPoint] = [:]
-        for id in importedReadIds {
-            for p in (try? await store.metricSeries(deviceId: id, key: key, from: from, to: to)) ?? [] where byDay[p.day] == nil {
+        for id in sourceIDs(for: .imported) {
+            for p in (try? await store.metricSeries(deviceId: id.value, key: key, from: from, to: to)) ?? [] where byDay[p.day] == nil {
                 byDay[p.day] = p
             }
         }
@@ -145,7 +317,7 @@ public struct StoreReader: Sendable {
     public func series(key: String, source: String, from: String, to: String,
                        suppressedSleepWakeDays: Set<String>) async -> [(day: String, value: Double)] {
         let pts: [MetricPoint]
-        if source == MetricResolver.whoopSource {
+        if sourceIDs(for: .imported).contains(where: { $0.value == source }) {
             pts = await unionMetricSeries(key: key, from: from, to: to)
         } else {
             pts = (try? await store.metricSeries(deviceId: source, key: key, from: from, to: to)) ?? []
@@ -158,13 +330,13 @@ public struct StoreReader: Sendable {
     /// night both survive) and collapsing near-identical nights recorded under different union ids.
     /// The downstream `mergeSleep`/`userEditedDays` do the per-day collapse, exactly as before.
     public func unionSleepSessions(from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
-        Self.dedupBlocks(await unionRawSleepBlocks(ids: rawPhysiologyReadIds, from: from, to: to, limit: limit))
+        Self.dedupBlocks(await unionRawSleepBlocks(ids: sourceIDs(for: .raw).map(\.value), from: from, to: to, limit: limit))
     }
 
     /// Computed ("-noop") sleep sessions across every registered WHOOP source, keeping ALL sessions per day
     /// and collapsing near-identical nights recorded under different computed siblings.
     public func unionComputedSleepSessions(from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
-        Self.dedupBlocks(await unionRawSleepBlocks(ids: rawComputedReadIds, from: from, to: to, limit: limit))
+        Self.dedupBlocks(await unionRawSleepBlocks(ids: sourceIDs(for: .computed).map(\.value), from: from, to: to, limit: limit))
     }
 
     /// Every sleep block the Sleep screens browse between `from` and `to` (unix seconds), oldest to newest by
@@ -172,21 +344,33 @@ public struct StoreReader: Sendable {
     /// with near-identical cross-source copies collapsed. All blocks of a day stay (a split night and a nap
     /// both), and days the wearer deleted (`suppressedWakeDays`, local end-day keys) are left out.
     public func allSleepSessions(from: Int, to: Int, suppressedWakeDays: Set<String> = []) async -> [CachedSleepSession] {
-        let imported = await unionRawSleepBlocks(ids: rawPhysiologyReadIds, from: from, to: to)
-        let computed = await unionRawSleepBlocks(ids: rawComputedReadIds, from: from, to: to)
-        return Self.mergedSleepSessions(imported: imported, computed: computed, suppressedWakeDays: suppressedWakeDays)
+        (try? await allSleepSessionsChecked(from: from, to: to, suppressedWakeDays: suppressedWakeDays)) ?? []
     }
 
-    /// Export and audit reads must not mistake a failed source query for an empty source.
-    public func allSleepSessionsChecked(from: Int, to: Int) async throws -> [CachedSleepSession] {
-        var imported: [CachedSleepSession] = [], computed: [CachedSleepSession] = []
-        for id in rawPhysiologyReadIds {
-            imported += try await store.sleepSessions(deviceId: id, from: from, to: to, limit: 4000)
+    /// `allSleepSessions`, throwing when a source could not be read, so a failed read is never an empty source.
+    public func allSleepSessionsChecked(from: Int, to: Int,
+                                        suppressedWakeDays: Set<String> = []) async throws -> [CachedSleepSession] {
+        let imported = try await unionRawSleepBlocksChecked(ids: sourceIDs(for: .raw).map(\.value), from: from, to: to)
+        let computed = try await unionRawSleepBlocksChecked(ids: sourceIDs(for: .computed).map(\.value), from: from, to: to)
+        let windows = try await sleepDismissalWindows()
+        return Self.mergedSleepSessions(imported: Self.keepingSleep(imported, windows: windows),
+                                        computed: Self.keepingSleep(computed, windows: windows),
+                                        suppressedWakeDays: suppressedWakeDays)
+    }
+
+    private func sleepDismissalWindows() async throws -> [(start: Int, end: Int)] {
+        let ids = sourceIDs(for: .raw).map(\.value)
+        return try await store.withSleepUndoRead { ctx in
+            try SleepAnalysisInputs.sleepDismissals(ctx: ctx, deviceIds: ids).map { ($0.start, $0.end) }
         }
-        for id in rawComputedReadIds {
-            computed += try await store.sleepSessions(deviceId: id, from: from, to: to, limit: 4000)
+    }
+
+    private static func keepingSleep(_ rows: [CachedSleepSession], windows: [(start: Int, end: Int)])
+        -> [CachedSleepSession] {
+        guard !windows.isEmpty else { return rows }
+        return rows.filter {
+            !DismissedSleepSpans.isSuppressed(sessionStart: $0.effectiveStartTs, sessionEnd: $0.endTs, windows: windows)
         }
-        return Self.mergedSleepSessions(imported: imported, computed: computed, suppressedWakeDays: [])
     }
 
     static func mergedSleepSessions(imported: [CachedSleepSession], computed: [CachedSleepSession],
@@ -194,7 +378,8 @@ public struct StoreReader: Sendable {
         func endDayKey(_ row: CachedSleepSession) -> String { HostTimeZone.dayKey(forEpoch: row.endTs) }
         let imported = dedupBlocks(imported).filter { !suppressedWakeDays.contains(endDayKey($0)) }
         let computed = dedupBlocks(computed).filter { !suppressedWakeDays.contains(endDayKey($0)) }
-        let importedDays = Set(imported.map(endDayKey))
+        // A nap the wearer added is no import of the day: it does not hide the night the strap found.
+        let importedDays = Set(imported.filter { !SleepNight.isBinaryNap($0) }.map(endDayKey))
         let computedKept = computed.filter { !importedDays.contains(endDayKey($0)) || SleepNight.isBinaryNap($0) }
         return (imported + computedKept).sorted { $0.effectiveStartTs < $1.effectiveStartTs }
     }
@@ -203,16 +388,30 @@ public struct StoreReader: Sendable {
     /// and `to`, the imported and computed unions each de-duplicated, keyed by the local day of each block's
     /// midpoint (`SleepStageTotals.habitualMidsleepSec`). nil during the cold start. (#547)
     public func habitualMidsleepSec(from: Int, to: Int, offsetSec: Int) async -> Int? {
-        SleepStageTotals.habitualMidsleepSec(await sleepHistoryBlocks(from: from, to: to, offsetSec: offsetSec),
-                                             offsetSec: offsetSec)
+        try? await habitualMidsleepSecChecked(from: from, to: to, offsetSec: offsetSec)
+    }
+
+    /// `habitualMidsleepSec`, throwing when the blocks could not be read.
+    public func habitualMidsleepSecChecked(from: Int, to: Int, offsetSec: Int) async throws -> Int? {
+        SleepStageTotals.habitualMidsleepSec(
+            try await sleepHistoryBlocksChecked(from: from, to: to, offsetSec: offsetSec), offsetSec: offsetSec)
     }
 
     /// The sleep history the habitual learners read, as `HistoryBlock`s keyed by the local day of each block's
     /// midpoint: the imported and the computed union, each de-duplicated.
     public func sleepHistoryBlocks(from: Int, to: Int, offsetSec: Int) async -> [SleepStageTotals.HistoryBlock] {
-        let imported = Self.dedupBlocks(await unionRawSleepBlocks(ids: rawPhysiologyReadIds, from: from, to: to))
-        let computed = Self.dedupBlocks(await unionRawSleepBlocks(ids: rawComputedReadIds, from: from, to: to))
-        return (imported + computed).compactMap { s -> SleepStageTotals.HistoryBlock? in
+        (try? await sleepHistoryBlocksChecked(from: from, to: to, offsetSec: offsetSec)) ?? []
+    }
+
+    /// `sleepHistoryBlocks`, throwing when a source could not be read.
+    public func sleepHistoryBlocksChecked(from: Int, to: Int,
+                                          offsetSec: Int) async throws -> [SleepStageTotals.HistoryBlock] {
+        let windows = try await sleepDismissalWindows()
+        let imported = try await unionRawSleepBlocksChecked(ids: sourceIDs(for: .raw).map(\.value), from: from, to: to)
+        let computed = try await unionRawSleepBlocksChecked(ids: sourceIDs(for: .computed).map(\.value), from: from, to: to)
+        let sessions = Self.dedupBlocks(Self.keepingSleep(imported, windows: windows))
+            + Self.dedupBlocks(Self.keepingSleep(computed, windows: windows))
+        return sessions.compactMap { s -> SleepStageTotals.HistoryBlock? in
             let start = s.effectiveStartTs, end = s.endTs
             guard end > start else { return nil }
             let mid = start + (end - start) / 2
@@ -224,23 +423,72 @@ public struct StoreReader: Sendable {
     /// ALL sleep blocks across `ids` for a ts range, concatenated (NOT collapsed to one per day, used by
     /// `allSleepSessions`, which expands split sleeps). Active strap first.
     public func unionRawSleepBlocks(ids: [String], from: Int, to: Int, limit: Int = 4000) async -> [CachedSleepSession] {
+        (try? await unionRawSleepBlocksChecked(ids: ids, from: from, to: to, limit: limit)) ?? []
+    }
+
+    /// `unionRawSleepBlocks`, throwing when a source could not be read.
+    public func unionRawSleepBlocksChecked(ids: [String], from: Int, to: Int,
+                                           limit: Int = 4000) async throws -> [CachedSleepSession] {
         var blocks: [CachedSleepSession] = []
         for id in ids {
-            blocks += (try? await store.sleepSessions(deviceId: id, from: from, to: to, limit: limit)) ?? []
+            blocks += try await store.sleepSessions(deviceId: id, from: from, to: to, limit: limit)
         }
         return blocks
     }
 
     /// Latest HR-sample ts across the imported union, or nil. The auto-land Today anchor (#597) uses this,
     /// so a re-added strap's live raw AND the canonical history both count toward "the most recent data day".
-    public func unionLatestHRSampleTs() async -> Int? {
+    public func unionLatestHRSampleTs() async -> Int? { try? await unionLatestHRSampleTsChecked() }
+
+    /// `unionLatestHRSampleTs`, throwing when a source could not be read.
+    public func unionLatestHRSampleTsChecked() async throws -> Int? {
         var latest: Int?
-        for id in importedReadIds {
-            if let ts = (try? await store.latestHRSampleTs(deviceId: id)) ?? nil {
+        for id in sourceIDs(for: .imported) {
+            if let ts = try await store.latestHRSampleTs(deviceId: id.value) {
                 latest = max(latest ?? ts, ts)
             }
         }
         return latest
+    }
+
+    /// The parts of `gap`, between two blocks of a night, in which the strap that found them read nothing. Empty for an import: no
+    /// strap was asked. Throws when the readings could not be read.
+    public func unreadParts(of gap: Range<Int>, owner: String?) async throws -> [Range<Int>] {
+        guard let owner, owner.hasSuffix("-noop"), !gap.isEmpty else { return [] }
+        let strap = String(owner.dropLast(5))
+        return SleepEpochConfidence.unread(
+            in: gap,
+            hr: try await store.hrSamples(deviceId: strap, from: gap.lowerBound, to: gap.upperBound - 1, limit: gap.count),
+            gravity: try await store.gravitySamples(deviceId: strap, from: gap.lowerBound, to: gap.upperBound - 1, limit: gap.count))
+    }
+
+    /// `unreadParts(of:owner:)` between the blocks of each day, where they can be one night. `strap` is the one that read them, when
+    /// the caller knows it; else each block belongs to the id it is stored under.
+    public func unreadParts(betweenBlocksOf sessions: [CachedSleepSession], strap: String? = nil) async throws -> [Range<Int>] {
+        var unread: [Range<Int>] = []
+        for day in SleepNight.days(sessions) {
+            for blocks in Dictionary(grouping: day.filter { !SleepNight.isBinaryNap($0) },
+                                     by: { strap.map { $0 + "-noop" } ?? $0.deviceId }) {
+                let gaps = SleepNightOverrides.wakeGaps(in: blocks.value.sorted { $0.effectiveStartTs < $1.effectiveStartTs })
+                for gap in gaps where gap.count < SleepStageTotals.nightTailBridgeMaxMin * 60 {
+                    unread += try await unreadParts(of: gap, owner: blocks.key)
+                }
+            }
+        }
+        return unread
+    }
+
+    /// The same for the days that have a sleep the wearer edited: what `applyingEditedSleepSessions` needs.
+    func unreadPartsOfEditedNights(_ sessions: [CachedSleepSession]) async throws -> [Range<Int>] {
+        try await unreadParts(betweenBlocksOf: SleepNight.days(sessions).filter { $0.contains(where: \.userEdited) }.flatMap { $0 })
+    }
+
+    /// Whether any strap has a heart rate between `from` and `to` (unix seconds, both included).
+    public func hasHeartRate(from: Int, to: Int) async throws -> Bool {
+        for id in sourceIDs(for: .raw) {
+            if try await store.hrFingerprint(deviceId: id.value, from: from, to: to).count > 0 { return true }
+        }
+        return false
     }
 
     /// Resting heart rate per local day, for pricing a session whose energy nobody recorded.
@@ -251,15 +499,24 @@ public struct StoreReader: Sendable {
     /// average of 103 bpm prices at 649 kcal against a resting rate of 45 and at 99 kcal against 70,
     /// where the average falls below the gate entirely. A default would not be an approximation.
     ///
-    /// The rate is the one the dashboard shows for the day: imported rows first, NOOP's computed rows
-    /// filling the days they lack (`mergeDaily`). Reading the imported rows alone left every day after
-    /// the last WHOOP export without a resting rate, so sessions were priced with none at all.
+    /// The nights are `measuredResting`'s: every score takes its resting rate from the same ones. Which of them a day
+    /// uses is `RestingHeartRate`'s to say.
     public func restingHrByDay(fromDay: String, toDay: String) async -> [String: Double] {
-        let imported = await unionDailyMetrics(from: fromDay, to: toDay)
-        let computed = await unionComputedDailyMetrics(from: fromDay, to: toDay)
+        (try? await restingHrByDayChecked(fromDay: fromDay, toDay: toDay)) ?? [:]
+    }
+
+    /// `restingHrByDay`, throwing when the nights could not be read.
+    public func restingHrByDayChecked(fromDay: String, toDay: String) async throws -> [String: Double] {
+        Self.measuredResting(imported: try await unionDailyMetricsChecked(from: fromDay, to: toDay),
+                             computed: try await unionComputedDailyMetricsChecked(from: fromDay, to: toDay))
+    }
+
+    /// The measured resting rate of each night. Where a night has both, the strap's own goes before the import's: it
+    /// belongs to the heart rate the scores are worked out from.
+    public static func measuredResting(imported: [DailyMetric], computed: [DailyMetric]) -> [String: Double] {
         var byDay: [String: Double] = [:]
-        for metric in Self.mergeDaily(imported: imported, computed: computed) {
-            if let resting = metric.restingHr, resting > 0 { byDay[metric.day] = Double(resting) }
+        for row in imported + computed {
+            if let resting = row.restingHr, resting > 0 { byDay[row.day] = Double(resting) }
         }
         return byDay
     }
@@ -267,32 +524,24 @@ public struct StoreReader: Sendable {
     /// #856: the same dedup over an EXPLICIT id list, so a workout's zone minutes bin the rows its own
     /// recording strap banked rather than the day-level active ∪ canonical. Order is precedence.
     public func hrSamples(deviceIds: [String], from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
-        guard !deviceIds.isEmpty else { return [] }
-        guard deviceIds.count > 1 else {
-            return (try? await store.hrSamples(deviceId: deviceIds[0], from: from, to: to,
-                                               limit: limit)) ?? []
-        }
-        var byTs: [Int: HRSample] = [:]
-        for id in deviceIds {
-            for s in (try? await store.hrSamples(deviceId: id, from: from, to: to,
-                                                 limit: limit)) ?? [] where byTs[s.ts] == nil {
-                byTs[s.ts] = s
-            }
-        }
-        return byTs.values.sorted { $0.ts < $1.ts }
+        (try? await hrSamplesChecked(deviceIds: deviceIds, from: from, to: to, limit: limit)) ?? []
     }
 
     public func hrSamples(from: Int, to: Int, limit: Int = 8000) async -> [HRSample] {
-        // UNION the active strap + canonical so the HR trend renders whether the landed day's raw sits under
-        // the re-added strap (live) or the canonical history. Deduped by ts (active strap wins) so an overlap
-        // never double-counts; sorted ascending. Single-device install reads one id (byte-identical).
-        let ids = rawPhysiologyReadIds
-        guard ids.count != 1 else {
-            return (try? await store.hrSamples(deviceId: activeDeviceId, from: from, to: to, limit: limit)) ?? []
-        }
+        await hrSamples(deviceIds: sourceIDs(for: .raw).map(\.value), from: from, to: to, limit: limit)
+    }
+
+    /// `hrSamples`, throwing when a strap could not be read. Without `deviceIds` it reads every strap the wearer has,
+    /// so the trend shows whether the day's heart rate sits under the re-added strap or the canonical history.
+    /// One sample per second, the first id's; oldest first.
+    public func hrSamplesChecked(deviceIds: [String]? = nil, from: Int, to: Int,
+                                 limit: Int = 8000) async throws -> [HRSample] {
+        let ids = deviceIds ?? sourceIDs(for: .raw).map(\.value)
+        guard let first = ids.first else { return [] }
+        guard ids.count > 1 else { return try await store.hrSamples(deviceId: first, from: from, to: to, limit: limit) }
         var byTs: [Int: HRSample] = [:]
         for id in ids {
-            for s in (try? await store.hrSamples(deviceId: id, from: from, to: to, limit: limit)) ?? [] where byTs[s.ts] == nil {
+            for s in try await store.hrSamples(deviceId: id, from: from, to: to, limit: limit) where byTs[s.ts] == nil {
                 byTs[s.ts] = s
             }
         }
@@ -305,9 +554,9 @@ public struct StoreReader: Sendable {
     /// Compared only to itself in memory; empty when nothing could be read ("cannot tell", never "unchanged").
     public func hrFingerprintUnion(from: Int, to: Int) async -> String {
         var parts: [String] = []
-        for id in rawPhysiologyReadIds {
-            let fp = (try? await store.hrFingerprint(deviceId: id, from: from, to: to)) ?? (count: 0, maxTs: 0)
-            parts.append("\(id):\(fp.count):\(fp.maxTs)")
+        for id in sourceIDs(for: .raw) {
+            guard let fp = try? await store.hrFingerprint(deviceId: id.value, from: from, to: to) else { return "" }
+            parts.append("\(id.value):\(fp.count):\(fp.maxTs)")
         }
         return parts.joined(separator: "|")
     }
@@ -317,14 +566,15 @@ public struct StoreReader: Sendable {
     /// inherits WHOOP 5's unit guard; a confirmed WHOOP 4 keeps its policy.
     public func rrIntervals(from: Int, to: Int, limit: Int = 8000) async -> [RRInterval] {
         let activeWhoop5 = (try? await store.isWhoop5RRSource(deviceId: activeDeviceId)) == true
-        let ids = rawPhysiologyReadIds
+        let ids = sourceIDs(for: .raw)
         guard ids.count != 1 else {
-            return (try? await store.rrIntervals(deviceId: activeDeviceId, from: from, to: to, limit: limit)) ?? []
+            let primary = ids.first?.value ?? activeDeviceId
+            return (try? await store.rrIntervals(deviceId: primary, from: from, to: to, limit: limit)) ?? []
         }
         var lists: [[RRInterval]] = []
         for id in ids {
-            lists.append((try? await store.rrIntervals(deviceId: id, from: from, to: to, limit: limit,
-                unlabelledAliasOfWhoop5: activeWhoop5 && id == MetricResolver.whoopSource)) ?? [])
+            lists.append((try? await store.rrIntervals(deviceId: id.value, from: from, to: to, limit: limit,
+                unlabelledAliasOfWhoop5: activeWhoop5 && id.value == MetricResolver.whoopSource)) ?? [])
         }
         return Self.mergeRRByIdentity(lists)
     }
@@ -332,22 +582,28 @@ public struct StoreReader: Sendable {
     /// Wrist gravity across the raw ids, active strap first so it wins any shared timestamp.
     public func gravitySamplesUnion(from: Int, to: Int, limit: Int = 200_000) async -> [GravitySample] {
         var lists: [[GravitySample]] = []
-        for id in rawPhysiologyReadIds {
-            lists.append((try? await store.gravitySamples(deviceId: id, from: from, to: to, limit: limit)) ?? [])
+        for id in sourceIDs(for: .raw) {
+            lists.append((try? await store.gravitySamples(deviceId: id.value, from: from, to: to, limit: limit)) ?? [])
         }
         return Self.mergeGravityByTs(lists)
     }
 
     public func hrBuckets(deviceIds: [String], from: Int, to: Int, bucketSeconds: Int = 300) async -> [HRBucket] {
-        guard !deviceIds.isEmpty else { return [] }
-        guard deviceIds.count > 1 else {
-            return (try? await store.hrBuckets(deviceId: deviceIds[0], from: from, to: to,
-                                               bucketSeconds: bucketSeconds)) ?? []
+        (try? await hrBucketsChecked(deviceIds: deviceIds, from: from, to: to, bucketSeconds: bucketSeconds)) ?? []
+    }
+
+    /// `hrBuckets`, throwing when a strap could not be read. Without `deviceIds` it reads every strap the wearer has.
+    public func hrBucketsChecked(deviceIds: [String]? = nil, from: Int, to: Int,
+                                 bucketSeconds: Int = 300) async throws -> [HRBucket] {
+        let ids = deviceIds ?? sourceIDs(for: .raw).map(\.value)
+        guard let first = ids.first else { return [] }
+        guard ids.count > 1 else {
+            return try await store.hrBuckets(deviceId: first, from: from, to: to, bucketSeconds: bucketSeconds)
         }
         var byStart: [Int: HRBucket] = [:]
-        for id in deviceIds {
-            for b in (try? await store.hrBuckets(deviceId: id, from: from, to: to,
-                                                 bucketSeconds: bucketSeconds)) ?? [] where byStart[b.ts] == nil {
+        for id in ids {
+            for b in try await store.hrBuckets(deviceId: id, from: from, to: to, bucketSeconds: bucketSeconds)
+            where byStart[b.ts] == nil {
                 byStart[b.ts] = b
             }
         }
@@ -358,7 +614,7 @@ public struct StoreReader: Sendable {
         // UNION all registered WHOOP straps + canonical for the trend chart. Per bucket-start the active strap wins; a
         // raw HR window almost never overlaps between the two namespaces (different time periods), so the
         // per-bucket mean stays faithful. Single-device install reads one id (byte-identical).
-        return await hrBuckets(deviceIds: rawPhysiologyReadIds, from: from, to: to,
+        return await hrBuckets(deviceIds: sourceIDs(for: .raw).map(\.value), from: from, to: to,
                                bucketSeconds: bucketSeconds)
     }
 
@@ -367,6 +623,12 @@ public struct StoreReader: Sendable {
     /// quadratic in the rows it is handed, so "which session is this?" must not cost a full-history pass.
     public func rawWorkoutRows(from lo: Int, to hi: Int,
                                dismissedDetectedSpans: [String]) async -> [WorkoutRow] {
+        (try? await rawWorkoutRowsChecked(from: lo, to: hi, dismissedDetectedSpans: dismissedDetectedSpans)) ?? []
+    }
+
+    /// `rawWorkoutRows`, throwing when a source could not be read.
+    public func rawWorkoutRowsChecked(from lo: Int, to hi: Int,
+                                      dismissedDetectedSpans: [String]) async throws -> [WorkoutRow] {
         // UNION every registered WHOOP + canonical (and computed siblings) so workouts banked before a
         // re-add remain visible alongside every retained strap's live workouts.
         // De-dup identical same-source rows that appear under both union ids by natural key (the cross-SOURCE
@@ -377,43 +639,37 @@ public struct StoreReader: Sendable {
         // API-synced Hevy sessions deliberately use their own source so an export and its API twin can be
         // fused instead of one silently overwriting the other. #29: imported activity FILES (FIT / GPX /
         // TCX) live under "activity-file", or a successful file import never appears here at all.
-        for id in Self.workoutNamespaces(rawIds: rawPhysiologyReadIds) {
-            let page = await pagedWorkoutRows(deviceId: id, from: lo, to: hi)
+        for id in Self.workoutNamespaces(rawIds: sourceIDs(for: .raw).map(\.value)) {
+            let page = try await pagedWorkoutRows(deviceId: id, from: lo, to: hi)
             rows += id == WorkoutSource.ouraSource ? page.map(WorkoutSource.normalizedOuraRow) : page
         }
         // Native sessions remain normalized in the training tables. Their read-time envelope makes
         // them visible to Workouts and session fusion without persisting a duplicate workout row.
-        let native = await pagedNativeWorkoutRows(from: lo, to: hi)
-        rows += native.map(NativeTrainingProjection.workoutRow)
+        rows += try await store.nativeWorkoutSummaryRows(from: lo, to: hi).get()
         rows = Self.dedupWorkoutsByNaturalKey(rows)
-        let lifecycleLinks = ((try? await store.trainingSessionLinks()) ?? []).filter { $0.origin == "native-lifecycle" }
+        let lifecycleLinks = try await store.trainingSessionLinks().filter { $0.origin == "native-lifecycle" }
         rows = Self.hidingLegacyStrengthRecordings(rows, links: lifecycleLinks)
         let spans = WorkoutSource.parseDismissedSpans(dismissedDetectedSpans)
         let filtered = rows.filter { !WorkoutSource.isDismissed($0, spans: spans) }
         return filtered.sorted { $0.startTs > $1.startTs }
     }
 
-    private func pagedWorkoutRows(deviceId: String, from: Int, to: Int) async -> [WorkoutRow] {
+    /// The workouts under the ids of the straps: recorded, typed, or from a WHOOP export. For what goes to a health app, which has those of
+    /// other apps already. One for each start and sport, and that of the active strap goes first.
+    public func strapWorkoutsChecked(from lo: Int, to hi: Int) async throws -> [WorkoutRow] {
+        var seen = Set<String>(), rows: [WorkoutRow] = []
+        for id in Self.deletableWorkoutNamespaces(rawIds: sourceIDs(for: .raw).map(\.value)) {
+            rows += try await pagedWorkoutRows(deviceId: id, from: lo, to: hi).filter { seen.insert("\($0.startTs) \($0.sport)").inserted }
+        }
+        return rows.sorted { $0.startTs < $1.startTs }
+    }
+
+    private func pagedWorkoutRows(deviceId: String, from: Int, to: Int) async throws -> [WorkoutRow] {
         let pageSize = 500
         var offset = 0
         var values: [WorkoutRow] = []
         while true {
-            let page = (try? await store.workouts(deviceId: deviceId, from: from, to: to,
-                                                  limit: pageSize, offset: offset)) ?? []
-            values.append(contentsOf: page)
-            guard page.count == pageSize else { break }
-            offset += pageSize
-        }
-        return values
-    }
-
-    private func pagedNativeWorkoutRows(from: Int, to: Int) async -> [NativeWorkout] {
-        let pageSize = 500
-        var offset = 0
-        var values: [NativeWorkout] = []
-        while true {
-            let page = (try? await store.nativeWorkouts(from: from, to: to,
-                                                        limit: pageSize, offset: offset)) ?? []
+            let page = try await store.workouts(deviceId: deviceId, from: from, to: to, limit: pageSize, offset: offset)
             values.append(contentsOf: page)
             guard page.count == pageSize else { break }
             offset += pageSize
@@ -562,8 +818,9 @@ public struct StoreReader: Sendable {
     /// Rebuild the sleep-only fields for days with a manually corrected session. Historical imports have no
     /// raw streams, so `IntelligenceEngine` cannot always create a computed daily row after an edit; deriving
     /// this overlay from the stored, re-clipped stages makes the edited duration immediately authoritative.
-    public static func applyingEditedSleepSessions(_ sessions: [CachedSleepSession],
-                                                        to days: [DailyMetric]) -> [DailyMetric] {
+    /// `unread` is `unreadPartsOfEditedNights` of the same sessions.
+    public static func applyingEditedSleepSessions(_ sessions: [CachedSleepSession], to days: [DailyMetric],
+                                                   unread: [Range<Int>] = []) -> [DailyMetric] {
         let sessions = sessions.filter { !SleepNight.isBinaryNap($0) }
         guard sessions.contains(where: \.userEdited) else { return days }
         let habitualBlocks = sessions.compactMap { session -> SleepStageTotals.HistoryBlock? in
@@ -600,7 +857,9 @@ public struct StoreReader: Sendable {
                 edited: editedStages,
                 onsetByStart: onsets,
                 offsetSec: HostTimeZone.offsetSec(forEpoch: daySessions[0].endTs),
-                habitualMidsleepSec: habitualMidsleepSec
+                habitualMidsleepSec: habitualMidsleepSec,
+                endByStart: Dictionary(daySessions.map { ($0.startTs, $0.endTs) }, uniquingKeysWith: { first, _ in first }),
+                unread: unread
             ), aggregate.editApplied else {
                 return daily
             }
@@ -612,18 +871,20 @@ public struct StoreReader: Sendable {
     /// This preserves official export/import values while allowing fresh local analysis to populate
     /// Charge, skin temperature deviation, activity totals, or other fields missing from that row.
     ///
+    /// The scores are the exception: `CoreRead.shownLane` chooses Recovery and Strain, for a row as for a page.
+    ///
     /// H5 (#509): a day in `userEditedDays` is one the user hand-edited the sleep of (a corrected
     /// bed/wake time, an added nap, a deleted night). For those days the COMPUTED row's SLEEP fields
     /// take precedence over the import , otherwise a re-imported WHOOP/Apple night would silently mask
-    /// the user's correction. Non-sleep fields (recovery/strain/HRV/RHR/activity…) still follow the
-    /// normal imports-win merge, and every NON-edited day is unchanged.
+    /// the user's correction. Non-sleep fields (HRV/RHR/activity…) still follow the normal imports-win
+    /// merge, and every NON-edited day is unchanged.
     public static func mergeDaily(imported: [DailyMetric], computed: [DailyMetric],
                                        userEditedDays: Set<String> = []) -> [DailyMetric] {
         var byDay: [String: DailyMetric] = [:]
-        for d in computed { byDay[d.day] = d }
+        for d in computed { byDay[d.day] = d.withoutDailySpO2() }
         for d in imported {
             if let existing = byDay[d.day] {
-                let merged = d.fillingNilFields(from: existing)
+                let merged = d.fillingNilFields(from: existing).takingScores(from: existing)
                 byDay[d.day] = userEditedDays.contains(d.day)
                     ? merged.takingSleepFields(from: existing)   // edited night: computed sleep wins
                     : merged
@@ -661,7 +922,7 @@ public struct StoreReader: Sendable {
             guard seen.insert(key).inserted else { continue }
             let overlapsOtherSource = out.contains { kept in
                 guard let source = b.deviceId, let keptSource = kept.deviceId,
-                      source != keptSource else { return false }
+                      source != keptSource, b.isAddedByHand == kept.isAddedByHand else { return false }
                 let start = max(b.effectiveStartTs, kept.effectiveStartTs)
                 let end = min(b.endTs, kept.endTs)
                 let bDuration = b.endTs - b.effectiveStartTs
@@ -737,6 +998,14 @@ public extension DailyMetric {
     /// daily merge so an imported export keeps its own values while a computed row fills the gaps it
     /// doesn't carry (e.g. on-device Charge / skin-temp deviation / activity totals).
     func fillingNilFields(from fallback: DailyMetric) -> DailyMetric {
+        fillingNilFields(from: fallback, spo2Pct: spo2Pct)
+    }
+
+    fileprivate func withoutDailySpO2() -> DailyMetric {
+        spo2Pct == nil ? self : fillingNilFields(from: self, spo2Pct: nil)
+    }
+
+    private func fillingNilFields(from fallback: DailyMetric, spo2Pct: Double?) -> DailyMetric {
         DailyMetric(
             day: day,
             totalSleepMin: totalSleepMin ?? fallback.totalSleepMin,
@@ -750,7 +1019,8 @@ public extension DailyMetric {
             recovery: recovery ?? fallback.recovery,
             strain: strain ?? fallback.strain,
             exerciseCount: exerciseCount ?? fallback.exerciseCount,
-            spo2Pct: spo2Pct ?? fallback.spo2Pct,
+            // Computed blood oxygen percentages have no calibration provenance.
+            spo2Pct: spo2Pct,
             skinTempDevC: skinTempDevC ?? fallback.skinTempDevC,
             respRateBpm: respRateBpm ?? fallback.respRateBpm,
             steps: steps ?? fallback.steps,
@@ -768,6 +1038,19 @@ public extension DailyMetric {
             // imported row's nil takes the computed answer rather than erasing it.
             sleepHrOnly: sleepHrOnly ?? fallback.sleepHrOnly
         )
+    }
+
+    /// A copy of this imported row with the scores that the day shows, `source` being the row Goose worked out.
+    fileprivate func takingScores(from source: DailyMetric) -> DailyMetric {
+        let recovery = CoreRead.shownLane(own: source.recovery, imported: self.recovery)?.value
+        let strain = CoreRead.shownLane(own: source.strain, imported: self.strain)?.value
+        return DailyMetric(
+            day: day, totalSleepMin: totalSleepMin, efficiency: efficiency, deepMin: deepMin, remMin: remMin,
+            lightMin: lightMin, disturbances: disturbances, restingHr: restingHr, avgHrv: avgHrv,
+            recovery: recovery, strain: strain, exerciseCount: exerciseCount,
+            spo2Pct: spo2Pct, skinTempDevC: skinTempDevC, respRateBpm: respRateBpm, steps: steps,
+            activeKcalEst: activeKcalEst, spo2Red: spo2Red, spo2Ir: spo2Ir, avgSdnn: avgSdnn,
+            energyCoverageSeconds: energyCoverageSeconds, skinTempC: skinTempC, sleepHrOnly: sleepHrOnly)
     }
 
     /// A copy of self where the SLEEP fields are overridden by `source` , used by the H5 edit-merge so a

@@ -34,11 +34,95 @@ final class FoodScoreTests: XCTestCase {
 
     // MARK: Week
 
+    func testQualityWithholdsUnsupportedFigureAndPreservesZeroEnergyEvidence() throws {
+        let meals = days.prefix(5).map { day -> FoodLogEntry in
+            var item = entry(nil, "Quick meal", day: day)
+            item.grams = nil
+            return item
+        }
+        let unsupported = FoodScore.qualityWeek(entries: meals, lastDay: days[6], male: true)
+        XCTAssertEqual(unsupported.loggedDays, 5)
+        XCTAssertNil(unsupported.figure)
+        XCTAssertFalse(unsupported.usesDefaults)
+        XCTAssertTrue(unsupported.parts.allSatisfy { $0.evidence == .missing && $0.points == nil && $0.amountPerDay == nil })
+
+        let water = entry("bls:N000000", "Water", day: days[0], totals: [
+            "energy_kcal": 0, "sugar_g": 0, "alcohol_g": 0, "sodium_mg": 0
+        ])
+        let entries = meals + [water]
+        let result = FoodScore.qualityWeek(entries: entries, lastDay: days[6], male: true)
+        XCTAssertNotNil(result.figure)
+        XCTAssertTrue(result.usesDefaults)
+        let alcohol = try XCTUnwrap(result.parts.first { $0.component == .alcohol })
+        XCTAssertEqual(alcohol.evidence, .partial)
+        XCTAssertEqual(alcohol.amountPerDay, 0)
+        XCTAssertEqual(alcohol.points, 10)
+        let report = FoodNutrientReport.report(entries: entries, from: days[0], to: days[6], references: [:])
+        let sodium = try XCTUnwrap(report.rows.first { $0.nutrient == .sodiumMg })
+        XCTAssertEqual(sodium.coverage, 0)
+        XCTAssertEqual(sodium.average, 0)
+        XCTAssertTrue(sodium.known && sodium.partial)
+        XCTAssertEqual(report.rows.first { $0.nutrient == .fiberG }?.known, false)
+    }
+
+    func testQualityPreservesEPAOnlyAndWithholdsUnknownDrinkSugar() throws {
+        let entries = days.prefix(5).map {
+            entry("bls:N000000", "Drink", day: $0, totals: ["energy_kcal": 100, "epa_g": 0.125])
+        } + [entry("bls:G000000", "Vegetable", day: days[0])]
+        let quality = FoodScore.qualityWeek(entries: entries, lastDay: days[6], male: false)
+        XCTAssertEqual(quality.figure, FoodScore.week(entries: entries, lastDay: days[6], male: false)?.score)
+        XCTAssertTrue(quality.usesDefaults)
+        let omega = try XCTUnwrap(quality.parts.first { $0.component == .fishOmega3 })
+        XCTAssertEqual(omega.evidence, .partial)
+        XCTAssertEqual(omega.amountPerDay, 125)
+        XCTAssertEqual(omega.points, 5)
+        let drinks = try XCTUnwrap(quality.parts.first { $0.component == .sugaryDrinks })
+        XCTAssertEqual(drinks.evidence, .missing)
+        XCTAssertNil(drinks.amountPerDay)
+        XCTAssertNil(drinks.points)
+    }
+
+    func testCompleteQualityMatchesTheFiveDayScoreAndItsOrder() throws {
+        let entries = days.prefix(5).map {
+            entry("bls:N000000", "Drink", day: $0, totals: [
+                "energy_kcal": 100, "sugar_g": 0, "alcohol_g": 0, "epa_g": 0.125,
+                "dha_g": 0.125, "poly_fat_g": 1, "salt_g": 1
+            ])
+        }
+        let raw = try XCTUnwrap(FoodScore.week(entries: entries, lastDay: days[6], male: true))
+        let result = FoodScore.qualityWeek(entries: entries, lastDay: days[6], male: true)
+        XCTAssertEqual(result.figure, raw.score)
+        XCTAssertFalse(result.usesDefaults)
+        XCTAssertEqual(result.parts.map(\.component), FoodScore.Component.allCases)
+        XCTAssertTrue(result.parts.allSatisfy { $0.evidence == .complete })
+        XCTAssertEqual(result.parts.compactMap(\.points), raw.parts.map(\.points))
+        XCTAssertEqual(result.parts.compactMap(\.amountPerDay), raw.parts.map(\.amountPerDay))
+        let four = FoodScore.qualityWeek(entries: Array(entries.prefix(4)), lastDay: days[6], male: true)
+        XCTAssertNil(four.figure)
+        XCTAssertTrue(four.parts.allSatisfy { $0.points == nil })
+    }
+
     func testNoScoreBelowFiveLoggedDays() {
         let four = days.prefix(4).map { entry("bls:G100000", "Brokkoli", day: $0) }
         XCTAssertNil(FoodScore.week(entries: four, lastDay: "2026-11-08", male: true))
         let five = days.prefix(5).map { entry("bls:G100000", "Brokkoli", day: $0) }
         XCTAssertEqual(FoodScore.week(entries: five, lastDay: "2026-11-08", male: true)?.loggedDays, 5)
+
+        // DC-P3FBW-544: 4 distinct days inside [2026-11-02..2026-11-08] + 1 outside (2026-11-01) stays nil (distinct from score 0);
+        // 5 distinct days inside + 1 outside produces a valid non-nil score with loggedDays == 5.
+        let outside = entry("bls:G100000", "Brokkoli", day: "2026-11-01")
+        let fourInOneOut = four + [outside]
+        let evalFour = FoodScore.evaluateWeek(entries: fourInOneOut, lastDay: "2026-11-08", male: true)
+        XCTAssertEqual(evalFour.loggedDays, 4)
+        XCTAssertNil(evalFour.result, "4 in-window days + 1 out-of-window day must stay missing (nil), never 0")
+        XCTAssertTrue(evalFour.missingReasons.contains("too_few_days:4:5"))
+
+        let fiveInOneOut = five + [outside]
+        let evalFive = FoodScore.evaluateWeek(entries: fiveInOneOut, lastDay: "2026-11-08", male: true)
+        XCTAssertEqual(evalFive.loggedDays, 5)
+        XCTAssertNotNil(evalFive.result)
+        XCTAssertEqual(evalFive.result?.loggedDays, 5)
+        XCTAssertTrue(evalFive.missingReasons.isEmpty)
     }
 
     func testDaysOutsideTheWeekDoNotCount() {
@@ -164,5 +248,17 @@ final class FoodScoreTests: XCTestCase {
         XCTAssertEqual(points.map(\.watch), [false, true])
         XCTAssertTrue(FoodDaySentence.points(totals: NutrientAmounts([.energyKcal: 300, .proteinG: 200]),
                                              proteinGoalG: 140, references: refs).isEmpty)
+    }
+
+    func testWeekWindowUsesInjectedCalendarAcrossTimezones() throws {
+        HostTimeZone.configure(tzId: "Pacific/Honolulu")
+        defer { HostTimeZone.reset() }
+        var tokyoCal = Calendar(identifier: .gregorian)
+        tokyoCal.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        // 5 days inside the 7-day Tokyo window [2026-11-02..2026-11-08].
+        let windowDays = ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-08"]
+        let entries = windowDays.map { entry("bls:G100000", "Brokkoli", day: $0, grams: 200) }
+        let res = FoodScore.week(entries: entries, lastDay: "2026-11-08", male: true, calendar: tokyoCal)
+        XCTAssertEqual(res?.loggedDays, 5)
     }
 }

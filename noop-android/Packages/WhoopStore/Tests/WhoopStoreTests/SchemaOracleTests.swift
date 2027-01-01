@@ -270,32 +270,6 @@ final class SchemaOracleTests: XCTestCase {
             }
         }
     }
-
-    /// The Swift and Android copies of the oracle MUST be byte-identical, so neither platform can edit
-    /// its fixture without the other. Skips gracefully if the Android tree isn't present.
-    ///
-    /// Fork (DX23876): skipped. The Kotlin twin this guarded is retired here (docs/fork/AGENT_RULES.md,
-    /// 2026-07-23); android/ holds ryanbr's Room schema until the deep core replaces it (Android plan D-5), so the
-    /// two copies differ on purpose. Its Kotlin side is excluded in android/app/build.gradle.kts for the same reason.
-    func testOracleCopiesAreIdentical() throws {
-        throw XCTSkip("the cross-platform schema parity is retired in this fork; see the doc comment")
-        let swiftURL = try XCTUnwrap(Bundle.module.url(forResource: "schema_oracle", withExtension: "json"))
-        let swiftData = try Data(contentsOf: swiftURL)
-
-        // .../Packages/WhoopStore/Tests/WhoopStoreTests/SchemaOracleTests.swift -> repo root
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()  // WhoopStoreTests
-            .deletingLastPathComponent()  // Tests
-            .deletingLastPathComponent()  // WhoopStore
-            .deletingLastPathComponent()  // Packages
-            .deletingLastPathComponent()  // repo root
-        let androidURL = repoRoot.appendingPathComponent("android/app/src/test/resources/schema_oracle.json")
-        guard FileManager.default.fileExists(atPath: androidURL.path) else {
-            throw XCTSkip("android oracle copy not present at \(androidURL.path)")
-        }
-        XCTAssertEqual(swiftData, try Data(contentsOf: androidURL),
-                       "schema_oracle.json copies differ — keep the Swift and Android copies in lockstep")
-    }
 }
 
 /// One column as `PRAGMA table_info` reports it, normalised to SQLite's type **affinity** so the

@@ -104,17 +104,14 @@ final class ActivitySuggestionsTests: XCTestCase {
     }
 
     func testARefreshRecordsTheNewestMinuteItSawForThatDevice() async throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
         let store = try await WhoopStore.inMemory()
         let now = 1_793_900_000
         let steps = (0..<120).map { StepSample(ts: now - 7_200 + $0, counter: $0, activityClass: 1) }
         try await store.insert(Streams(steps: steps), deviceId: "my-whoop")
-        try await S.refresh(store: store, deviceId: "my-whoop", computedId: "my-whoop-noop", hrMax: 180, now: now,
-                            calendar: calendar)
+        try await S.refresh(store: store, deviceId: "my-whoop", computedId: "my-whoop-noop", hrMax: 180, now: now)
         let expected = ((now - 7_200 + 119) / 60) * 60
-        let seen = await S.dataThrough(store: store, deviceId: "my-whoop")
-        let other = await S.dataThrough(store: store, deviceId: "whoop-b")
+        let seen = try await S.dataThrough(store: store, deviceId: "my-whoop")
+        let other = try await S.dataThrough(store: store, deviceId: "whoop-b")
         XCTAssertEqual(seen, expected)
         XCTAssertNil(other)
     }
@@ -133,6 +130,8 @@ final class ActivitySuggestionsTests: XCTestCase {
     func testTheRefreshReachesTodayAcrossAClockChange() async throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        HostTimeZone.configure(tzId: "Europe/Berlin")
+        defer { HostTimeZone.reset() }
         let store = try await WhoopStore.inMemory()
         let todayStart = Int(calendar.date(from: DateComponents(year: 2026, month: 10, day: 31))!.timeIntervalSince1970)
         let lift = todayStart + 15 * 3_600
@@ -143,7 +142,7 @@ final class ActivitySuggestionsTests: XCTestCase {
         try await store.insert(Streams(hr: hr), deviceId: "my-whoop")
         try await store.upsertDailyMetrics([DailyMetric(day: "2026-10-31", totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil, disturbances: nil, restingHr: 55, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)], deviceId: "my-whoop")
         let found = try await S.refresh(store: store, deviceId: "my-whoop", computedId: "my-whoop-noop", hrMax: 185,
-                                        now: lift + 2 * 3_600, calendar: calendar)
+                                        now: lift + 2 * 3_600)
         XCTAssertEqual(found.map(\.start), [lift])
         XCTAssertEqual(found.first?.durationMinutes, 50)
     }

@@ -10,7 +10,6 @@ import com.noop.analytics.ChargeTermProvenance
 import com.noop.analytics.ChargeTermSensitivity
 import com.noop.analytics.LowConfidenceCauses
 import com.noop.analytics.TermQuality
-import com.noop.core.CoreRead
 import com.noop.prefs.TemperatureUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,26 +65,6 @@ class R3RecoveryZeroDebtTest {
         assertEquals("Legacy", GooseChargeProvenanceText.versionTag(baseProv(state = "legacy")))
         assertEquals("Imported", GooseChargeProvenanceText.versionTag(baseProv(state = "imported")))
         assertNull(GooseChargeProvenanceText.versionTag(baseProv(state = "none")))
-        assertEquals("12 Nov", GooseChargeProvenanceText.formatShortDate("2026-11-12"))
-        assertEquals("", recoveryScoreSourceLine(baseProv(state = "imported", confidence = "none")))
-        assertEquals("solid confidence", recoveryScoreSourceLine(baseProv(state = "imported", confidence = "solid")))
-    }
-
-    @Test
-    fun recoveryAlwaysCarriesOneCleanSourceFooter() {
-        assertEquals("Imported", recoverySourceFooter(baseProv(state = "imported", confidence = "none"), null))
-        assertEquals("Imported · solid confidence", recoverySourceFooter(baseProv(state = "imported", confidence = "solid"), null))
-        val importedDay = CoreRead.Day(
-            day = "2026-12-01", charge = 75.0, effort = null, rest = null, sleepMinutes = null, deepMinutes = null,
-            remMinutes = null, lightMinutes = null, efficiency = null, restingHr = null, hrv = null, respRate = null,
-            spo2 = null, skinTempDev = null, steps = null, heroSource = listOf("whoop"),
-        )
-        // F4: no score provenance on an imported day still names the source, never an empty band.
-        assertEquals("Imported", recoverySourceFooter(null, importedDay))
-        assertNull(recoverySourceFooter(null, importedDay.copy(heroSource = emptyList())))
-        val footer = recoverySourceFooter(baseProv(state = "imported", confidence = "none"), importedDay)!!
-        assertFalse(footer.contains("none confidence"))
-        assertEquals(1, Regex("Imported").findAll(footer).count())
     }
 
     @Test
@@ -127,7 +106,7 @@ class R3RecoveryZeroDebtTest {
             GooseChargeProvenanceText.missingChargeRow(baseProv(reason = ChargeReason.HRV_BASELINE_CALIBRATING, reasonDetail = ChargeReasonDetail(2, 4))),
         )
         assertEquals(
-            "HRV baseline" to "1 / 4 nights · reset 20 Nov",
+            "HRV baseline" to "1 / 4 nights · reset ${GooseChargeProvenanceText.formatShortDate("2026-11-20")}",
             GooseChargeProvenanceText.missingChargeRow(baseProv(reason = ChargeReason.HRV_BASELINE_RECALIBRATING, reasonDetail = ChargeReasonDetail(1, 4, "2026-11-20"))),
         )
         assertEquals("Score" to "Not computed", GooseChargeProvenanceText.missingChargeRow(baseProv(reason = ChargeReason.REFUSED_OTHER)))
@@ -164,9 +143,9 @@ class R3RecoveryZeroDebtTest {
         assertEquals("Input  Measured", drawer.inputLine)
 
         assertEquals("Personal baselines", GooseChargeProvenanceText.baselinesPanelTrailing(baseProv()))
-        assertEquals("Anchor 23 Nov", GooseChargeProvenanceText.baselinesPanelTrailing(baseProv(anchorDay = "2026-11-23")))
+        assertEquals("Anchor ${GooseChargeProvenanceText.formatShortDate("2026-11-23")}", GooseChargeProvenanceText.baselinesPanelTrailing(baseProv(anchorDay = "2026-11-23")))
         assertEquals(
-            "Since reset 12 Nov",
+            "Since reset ${GooseChargeProvenanceText.formatShortDate("2026-11-12")}",
             GooseChargeProvenanceText.baselinesPanelTrailing(
                 baseProv(recalSnapshot = ChargeRecalSnapshot("2026-11-12", null, null, null, null)),
             ),

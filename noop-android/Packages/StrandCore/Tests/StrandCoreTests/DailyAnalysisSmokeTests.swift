@@ -47,17 +47,16 @@ final class DailyAnalysisSmokeTests: XCTestCase {
             energyRefreshDays.append(days)
             return true
         }
-        func noteEnergyInputsRederived(dayStartTs: Int) async {}
+        func noteEnergyInputsRederived(midnight: Int) async {}
         func fillRecordedWorkoutHeartRate(from: Int, to: Int) async throws -> Int { 0 }
         func fillAppleWorkoutHeartRate(from: Int, to: Int) async throws -> Int { 0 }
-        func ensureEnergyHistoryCurrent(profile: UserProfile, waitIfRunning: Bool) async {}
         func dismissedSleepWindows() -> [(start: Int, end: Int)] { [] }
         var dismissedWorkoutSpans: [String] = []
         func rawWorkoutRows(from lo: Int, to hi: Int) async -> [WorkoutRow] {
             await reader.rawWorkoutRows(from: lo, to: hi, dismissedDetectedSpans: dismissedWorkoutSpans)
         }
         func dismissedDetectedWorkoutWindows() -> [Range<Int>] { WorkoutSource.dismissedWindows(dismissedWorkoutSpans) }
-        func correctLegacyWorkoutEnergy(profile base: UserProfile) async throws -> Int? { nil }
+        func workOutStoredEnergyAgain(target: Int, until deadline: TimeInterval) async throws -> Bool { true }
         func bodyMetrics(days: Int) async -> BodyMetrics {
             await BodyMetricsReader.read(reader: reader, activeDeviceId: reader.activeDeviceId, days: days)
         }
@@ -96,14 +95,13 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         var lines: [String] = []
         var bools: [String: Bool] = [:]
         var strings: [String: String] = [:]
-        var sleepStagerMethod: SleepStager.Method = .v1
-        var dayCycleMode: DayCycleMode = .persisted(nil)
+        var sleepStagerMethod: SleepStager.Method = .v2
         var traces: Set<TestDomain> = []
         func analysisSettings() -> AnalysisSettings {
-            AnalysisSettings(spo2CandidateDisplay: false, sleepStagerV2: false,
-                             motionAwareWake: false, deepHrvWindow: false, dayCycleMode: dayCycleMode,
+            AnalysisSettings(spo2CandidateDisplay: false, sleepStagerMethod: sleepStagerMethod,
+                             motionAwareWake: false, deepHrvWindow: false,
                              rhythmAge: false, healthspan: false, hrvBaselineEpoch: 0, recoveryBaselineEpoch: 0,
-                             traces: traces, sleepStagerMethod: sleepStagerMethod)
+                             traces: traces)
         }
         func diagnostic(_ line: String, domain: TestDomain?) { lines.append(line) }
         func storedBool(_ key: String) -> Bool { bools[key] ?? false }
@@ -121,7 +119,7 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         func costReading() -> (cpuSeconds: Double?, batteryPercent: Int?) { (nil, nil) }
     }
 
-    func testAPassOverAStoreWithNoHeartRateFinishesWithNothingScored() async throws {
+    func testEmptyPassShowsNoScoresNoteAndScoringClearsIt() async throws {
         let store = try await WhoopStore.inMemory()
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
@@ -134,7 +132,17 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         XCTAssertTrue(engine.results.isEmpty)
         XCTAssertFalse(engine.computing)
         XCTAssertNil(engine.analysisProgress, "progress is cleared on every exit")
-        XCTAssertNotNil(engine.note, "a pass with nothing to score says so")
+        XCTAssertTrue(engine.note?.hasPrefix("No scored nights yet.") == true, "a pass with nothing to score says so")
+
+        let yesterday = dayStart(1)
+        let start = Int(yesterday.timeIntervalSince1970) + 3600
+        let hr = (0..<300).map { HRSample(ts: start + $0, bpm: 60) }
+        try await store.insert(Streams(hr: hr), deviceId: "my-whoop")
+
+        await engine.analyzeRecent(maxDays: 3, force: true, allowDayReuse: false)
+
+        XCTAssertTrue(engine.results.contains { $0.day == StoreReader.localDayKey(yesterday) })
+        XCTAssertNil(engine.note, "scoring a day clears the empty-pass note")
     }
 
     /// A data delete landing while a pass reads must not be undone by that pass's writes. The pass is
@@ -208,8 +216,12 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let bounds = try XCTUnwrap(DailyAnalysis.sleepReadWindow(forDay: day, now: Int(Date().timeIntervalSince1970)))
 
         func run(reuse: Bool) async throws -> [[Row]] {
-            let store = try await WhoopStore.inMemory()
-            let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("skin-anchor-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let dbPath = dir.appendingPathComponent("store.sqlite").path
+            let store = try await WhoopStore(path: dbPath)
+            let registry = store.deviceRegistry
             try registry.add(PairedDevice(id: owner, brand: "WHOOP", model: "4.0", sourceKind: .liveBLE,
                                           capabilities: [.hr], status: .paired, addedAt: 1, lastSeenAt: 1))
             try registry.setActive(owner)
@@ -243,7 +255,17 @@ final class DailyAnalysisSmokeTests: XCTestCase {
             let after = try await store.dailyMetrics(deviceId: computed, from: day, to: day)
             XCTAssertEqual(after.count, 1)
             XCTAssertNil(after.first?.skinTempC, "older local revision \(revision.inputRevision), got \(String(describing: after.first?.skinTempC))")
-            let snapshot = try await store.registryWriter.read { db in
+            if reuse {
+                host.lines.removeAll()
+                await engine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: true)
+                XCTAssertTrue(host.lines.contains { $0.hasPrefix("re-score: scanned 0 day(s), reused 4 ") })
+            }
+            try store.close()
+            var readConfig = Configuration()
+            readConfig.readonly = true
+            let inspector: any DatabaseReader = try DatabaseQueue(path: dbPath, configuration: readConfig)
+            defer { try? inspector.close() }
+            let snapshot = try await inspector.read { db in
                 try ["SELECT * FROM dailyMetric ORDER BY deviceId,day",
                      "SELECT * FROM dayScanFingerprint ORDER BY deviceId,day",
                      "SELECT * FROM sleepSession ORDER BY deviceId,startTs",
@@ -253,11 +275,6 @@ final class DailyAnalysisSmokeTests: XCTestCase {
                     try Row.fetchAll(db, sql: $0)
                 }
             }
-            if reuse {
-                host.lines.removeAll()
-                await engine.analyzeRecent(maxDays: 8, force: true, allowDayReuse: true)
-                XCTAssertTrue(host.lines.contains { $0.hasPrefix("re-score: scanned 0 day(s), reused 4 ") })
-            }
             return snapshot
         }
         let reference = try await run(reuse: false)
@@ -266,16 +283,25 @@ final class DailyAnalysisSmokeTests: XCTestCase {
     }
 
     func testMGPolicyUpgradeReplacesStoredDayOnceWithoutNewRawRows() async throws {
-        let store = try await WhoopStore.inMemory()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mg-upgrade-1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("store.sqlite").path
+        var store = try await WhoopStore(path: dbPath)
+        defer {
+            try? store.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
         let owner = "synthetic-strap", computed = owner + "-noop"
         let start = Int(dayStart(1).timeIntervalSince1970) + 3600
         let day = dayKey(1)
         let hr = (0..<7200).map { HRSample(ts: start + $0, bpm: 55) }
         let gravity = hr.map { GravitySample(ts: $0.ts, x: 0, y: 0, z: 1) }
         try await store.insert(Streams(hr: hr, gravity: gravity), deviceId: owner)
-        let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner]))
         let host = Host()
-        let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" })
+        var engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
         await engine.analyzeRecent(maxDays: 2, force: true, allowDayReuse: true)
         let watermark = try XCTUnwrap(host.strings["noop.analyzeWatermark"])
         let nights = try await store.sleepSessions(deviceId: computed, from: start, to: start + 7200, limit: 2)
@@ -284,11 +310,21 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let expected = try XCTUnwrap(store.getThrowing(key))
         let before = try await store.dayScanFingerprints(deviceId: computed, from: day, to: day)
         host.strings["noop.analyzeWatermark"] = watermark.replacingOccurrences(of: "sleep-policy-2", with: "w52-v1")
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
-            try db.execute(sql: "UPDATE dailyMetric SET totalSleepMin = 0.5 WHERE deviceId = ?", arguments: [computed])
-        }
         try store.setThrowing(key, value: "old-sidecar")
+        try store.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
+                try db.execute(sql: "UPDATE dailyMetric SET totalSleepMin = 0.5 WHERE deviceId = ?", arguments: [computed])
+            }
+        }
+        store = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
         for pass in 0..<2 {
             host.lines.removeAll()
             await engine.analyzeRecent(maxDays: 2, force: false, allowDayReuse: true)
@@ -314,7 +350,8 @@ final class DailyAnalysisSmokeTests: XCTestCase {
                      (midnight + 32400, midnight + 36000)]
         let day = HostTimeZone.dayKey(forEpoch: midnight + 10800)
         let actions = try SleepNightOverrides(deviceId: computed, nightDate: day)
-        let source = try await WhoopStore(path: path)
+        var source = try await WhoopStore(path: path)
+        defer { try? source.close() }
         for (start, end) in spans {
             let stages = AnalyticsEngine.encodeStages([StageSegment(start: start, end: end, stage: "light")])
             let night = CachedSleepSession(startTs: start, endTs: end, efficiency: 1, restingHr: 55,
@@ -323,13 +360,18 @@ final class DailyAnalysisSmokeTests: XCTestCase {
             let hr = stride(from: start, to: end, by: 5).map { HRSample(ts: $0, bpm: 55) }
             try await source.insert(Streams(hr: hr), deviceId: owner)
         }
-        func scan(reuse: Bool) async throws -> ([MetricPoint], [String: String]) {
+        func scan(reuse: Bool, expectSteady: Bool = false) async throws -> ([MetricPoint], [String: String]) {
             // An independent connection and host model a restart between durable action and scoring.
             let store = try await WhoopStore(path: path)
+            defer { try? store.close() }
             let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner]))
-            let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: owner, host: Host(),
+            let host = Host()
+            let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: owner, host: host,
                                        messages: { "\($0)" })
             await engine.analyzeRecent(maxDays: 4, force: true, allowDayReuse: reuse)
+            if expectSteady {
+                XCTAssertTrue(host.lines.contains { $0.hasPrefix("re-score: scanned 0 day(s), reused ") }, "\(host.lines)")
+            }
             var points: [MetricPoint] = []
             for key in SleepProvenanceKeys.all.sorted() {
                 points += try await store.metricSeries(deviceId: computed, key: key, from: day, to: day)
@@ -343,18 +385,33 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         _ = try await actions.mergeSplit(store: source, sessionIds: ids, nowEpochMs: spans[2].1 * 1000)
         try await actions.confirmWake(store: source, sessionId: ids[1], endEpochMs: spans[2].1 * 1000,
                                       nowEpochMs: spans[2].1 * 1000)
-        try await source.registryWriter.write { db in
-            try db.execute(sql: """
-                CREATE TRIGGER fail_epoch_write BEFORE INSERT ON coreHostState
-                WHEN NEW.key GLOB 'sleep.epochs.v1:*'
-                BEGIN SELECT RAISE(ABORT, 'synthetic interrupted edit'); END
-                """)
+        try source.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: path)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: """
+                    CREATE TRIGGER fail_epoch_write BEFORE INSERT ON coreHostState
+                    WHEN NEW.key GLOB 'sleep.epochs.v1:*'
+                    BEGIN SELECT RAISE(ABORT, 'synthetic interrupted edit'); END
+                    """)
+            }
         }
         _ = try await scan(reuse: true)
+        source = try await WhoopStore(path: path, pruneUndoOnOpen: false)
         let failed = try await source.dayScanFingerprints(deviceId: computed, from: day, to: day)
         XCTAssertNil(failed[day], "a failed sidecar cannot certify an edit")
-        try await source.registryWriter.write { db in try db.execute(sql: "DROP TRIGGER fail_epoch_write") }
+        try source.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: path)
+            defer { try? fixture.close() }
+            try await fixture.write { db in try db.execute(sql: "DROP TRIGGER fail_epoch_write") }
+        }
+        source = try await WhoopStore(path: path, pruneUndoOnOpen: false)
         let changed = try await scan(reuse: true)
+        let steady = try await scan(reuse: true, expectSteady: true)
+        XCTAssertEqual(steady.0, changed.0)
+        XCTAssertEqual(steady.1, changed.1)
         let full = try await scan(reuse: false)
         XCTAssertEqual(changed.0, full.0)
         XCTAssertEqual(changed.1, full.1)
@@ -378,15 +435,28 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let civilMidnight = try XCTUnwrap(HostTimeZone.startOfDayEpoch(forDayKey: day))
         let now = civilMidnight + 2 * 86_400
         let bounds = try XCTUnwrap(DailyAnalysis.sleepReadWindow(forDay: day, now: now))
-        // On fall-back day, ordinary scoring selects the noon offset and its fixed 24-hour window.
-        XCTAssertEqual(bounds.from, civilMidnight + 3600 - StreamReadCap.lookbackSeconds)
-        XCTAssertEqual(bounds.to, civilMidnight + 3600 + 86_400)
+        // New York's fall-back day spans 25 hours between consecutive local midnights.
+        XCTAssertEqual(bounds.from, civilMidnight - StreamReadCap.lookbackSeconds)
+        XCTAssertEqual(bounds.to, civilMidnight + 25 * 3600)
+        let today = HostTimeZone.startOfDayEpoch(for: Date(timeIntervalSince1970: TimeInterval(now)))
+        let offset = HostTimeZone.offsetSec(forEpoch: now)
+        XCTAssertEqual(DailyAnalysis.localDay(daysBefore: 1, nowLocalMidnight: today, nowOffset: offset).start,
+                       bounds.from + StreamReadCap.lookbackSeconds)
+        XCTAssertEqual(DailyAnalysis.localDay(daysBefore: 0, nowLocalMidnight: today, nowOffset: offset).start,
+                       bounds.to)
     }
 
     func testMGPolicyUpgradeProtectsPerthOverlapOverrides() async throws {
         HostTimeZone.configure(tzId: "Australia/Perth", tzOffsetSec: 8 * 3600, transitions: nil)
         defer { HostTimeZone.reset() }
-        let store = try await WhoopStore.inMemory()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mg-upgrade-2-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("store.sqlite").path
+        var store = try await WhoopStore(path: dbPath)
+        defer {
+            try? store.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
         let owner = "perth-strap", computed = owner + "-noop"
         let start = HostTimeZone.startOfDayEpoch(for: Date()) - 86400 - 3600
         let day = HostTimeZone.dayKey(forEpoch: start + 7199)
@@ -394,9 +464,11 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let gravity = hr.map { GravitySample(ts: $0.ts, x: 0, y: 0, z: 1) }
         let aux = hr.map { V18AuxSample(ts: $0.ts, hrQualityFlags: 128, opticalBaselineA: 128, opticalBaselineB: 80) }
         try await store.insert(Streams(hr: hr, gravity: gravity, v18Aux: aux), deviceId: owner)
-        let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner]))
         let host = Host()
-        let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" })
+        var engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
         await engine.analyzeRecent(maxDays: 3, force: true, allowDayReuse: true)
         let watermark = try XCTUnwrap(host.strings["noop.analyzeWatermark"])
         let before = try await store.dayScanFingerprints(deviceId: computed, from: day, to: day)
@@ -423,9 +495,20 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let keys = oldKeys + [prefix + String(night.startTs)]
         try store.setThrowing("sleep.epochs.index.v1", value: String(decoding: try JSONEncoder().encode(keys), as: UTF8.self))
         host.strings["noop.analyzeWatermark"] = watermark.replacingOccurrences(of: "sleep-policy-2", with: "w52-v1")
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
+        try store.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ?", arguments: [computed])
+            }
         }
+        store = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
+        var upgradedWatermark: String?
         for pass in 0..<2 {
             host.lines.removeAll()
             await engine.analyzeRecent(maxDays: 3, force: false, allowDayReuse: true)
@@ -440,13 +523,22 @@ final class DailyAnalysisSmokeTests: XCTestCase {
             let fingerprints = try await store.dayScanFingerprints(deviceId: computed, from: day, to: day)
             XCTAssertEqual(fingerprints[day]?.scoringVersion, 2)
             XCTAssertEqual(fingerprints[day]?.inputRevision, revision)
-            XCTAssertEqual(host.strings["noop.analyzeWatermark"], watermark)
+            let current = try XCTUnwrap(host.strings["noop.analyzeWatermark"])
+            XCTAssertNotEqual(current, watermark, "the durable override is part of the watermark")
+            if pass == 0 { upgradedWatermark = current } else { XCTAssertEqual(current, upgradedWatermark) }
             XCTAssertEqual(host.lines.contains { $0.hasPrefix("reuse day=\(day) reuse=false") }, pass == 0)
         }
     }
 
     func testMGPolicyUpgradeRetiresRejectedDeskNightOnce() async throws {
-        let store = try await WhoopStore.inMemory()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mg-upgrade-3-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dbPath = dir.appendingPathComponent("store.sqlite").path
+        var store = try await WhoopStore(path: dbPath)
+        defer {
+            try? store.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
         let owner = "synthetic-desk", computed = owner + "-noop"
         let start = Int(dayStart(1).timeIntervalSince1970) + 3600
         let day = dayKey(1)
@@ -455,9 +547,11 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let band = hr.map { SleepStateSample(ts: $0.ts, state: 2, rawByte: 0x21) }
         let aux = hr.map { V18AuxSample(ts: $0.ts, hrQualityFlags: 128, opticalBaselineA: 0, opticalBaselineB: 0) }
         try await store.insert(Streams(hr: hr, gravity: gravity, sleepState: band, v18Aux: aux), deviceId: owner)
-        let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner]))
         let host = Host()
-        let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" })
+        var engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
         let desk = CachedSleepSession(startTs: start, endTs: start + 7200, efficiency: nil,
                                       restingHr: 55, avgHrv: nil, stagesJSON: nil)
         let preserved = CachedSleepSession(startTs: start + 86400, endTs: start + 86400 + 3600,
@@ -481,10 +575,21 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         try store.setThrowing(key, value: "old-sidecar")
         try store.setThrowing("sleep.epochs.index.v1", value: "[\"\(key)\"]")
         host.strings["noop.analyzeWatermark"] = watermark.replacingOccurrences(of: "sleep-policy-2", with: "w52-v1")
-        try await store.registryWriter.write { db in
-            try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ? AND day = ?", arguments: [computed, day])
-            try db.execute(sql: "UPDATE dailyMetric SET totalSleepMin = 120 WHERE deviceId = ? AND day = ?", arguments: [computed, day])
+        try store.close()
+        do {
+            let fixture: any DatabaseWriter = try DatabaseQueue(path: dbPath)
+            defer { try? fixture.close() }
+            try await fixture.write { db in
+                try db.execute(sql: "UPDATE dayScanFingerprint SET scoringVersion = 1 WHERE deviceId = ? AND day = ?", arguments: [computed, day])
+                try db.execute(sql: "UPDATE dailyMetric SET totalSleepMin = 120 WHERE deviceId = ? AND day = ?", arguments: [computed, day])
+            }
         }
+        store = try await WhoopStore(path: dbPath, pruneUndoOnOpen: false)
+        engine = DailyAnalysis(
+            services: StoreServices(reader: StoreReader(store: store, activeDeviceId: owner, registeredWhoopIds: [owner])),
+            profile: Profile(), deviceId: owner, host: host, messages: { "\($0)" }
+        )
+        var upgradedWatermark: String?
         for pass in 0..<2 {
             host.lines.removeAll()
             await engine.analyzeRecent(maxDays: 2, force: false, allowDayReuse: true)
@@ -501,7 +606,9 @@ final class DailyAnalysisSmokeTests: XCTestCase {
             XCTAssertFalse(try store.getThrowing("sleep.epochs.index.v1")?.contains(key) == true)
             XCTAssertEqual(after[day]?.scoringVersion, 2)
             XCTAssertEqual(after[day]?.inputRevision, revision)
-            XCTAssertEqual(host.strings["noop.analyzeWatermark"], watermark)
+            let current = try XCTUnwrap(host.strings["noop.analyzeWatermark"])
+            XCTAssertNotEqual(current, watermark, "the durable override is part of the watermark")
+            if pass == 0 { upgradedWatermark = current } else { XCTAssertEqual(current, upgradedWatermark) }
             XCTAssertEqual(host.lines.contains { $0.hasPrefix("reuse day=") && $0.contains("reuse=false") }, pass == 0)
         }
     }
@@ -604,22 +711,26 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         var expected: [String] = []
         var saturday = DailyAnalysis.saturdayKey(onOrBefore: dayKey(20))
         while saturday <= dayKey(0) {
-            expected.append(saturday)
+            // A week needs four of its days (`MeanStretch.week`). Until then one night was enough for a Vitality.
+            let through = min(WeeklyDigestEngine.addDays(saturday, 6), dayKey(0))
+            if rows.filter({ $0.day <= through }).count >= MeanStretch.week.daysNeeded { expected.append(saturday) }
             saturday = WeeklyDigestEngine.addDays(saturday, 7)
         }
-        XCTAssertEqual(vitality.map(\.day), expected, "one weekly row per week the raw history covers")
+        XCTAssertGreaterThanOrEqual(expected.count, 3)
+        XCTAssertEqual(vitality.map(\.day), expected, "one weekly row per week the raw history covers with days enough")
         let stress = try await store.metricSeries(deviceId: MetricResolver.whoopSource, key: "stress",
                                                   from: "0000-01-01", to: "9999-12-31")
-        XCTAssertEqual(stress.count, rows.count - 1, "every day after the first has a stress reading")
+        // Two nights before it were enough for a day's stress. It takes as many as any baseline now.
+        XCTAssertEqual(stress.count, rows.count - Baselines.minNightsSeed, "every day with a baseline has a stress reading")
     }
 
-    /// A rebuild interrupted after its energy step resumes with the one step still owed.
+    /// A rebuild interrupted after its workout step resumes with the one step still owed.
     func testAnInterruptedRebuildRunsOnlyTheStepsStillOwed() async throws {
         let store = try await WhoopStore.inMemory()
         let target = AnalysisRecipe.currentVersion
         try await store.setCursor(AnalysisRecipe.cursor, target - 1)
         try await store.setCursor(AnalysisRecipe.rebuildCursor,
-                                  AnalysisRecipe.rebuildPosition(target: target, after: .energyHistory))
+                                  AnalysisRecipe.rebuildPosition(target: target, after: .workoutEnergy))
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
         let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: Host(),
@@ -702,14 +813,18 @@ final class DailyAnalysisSmokeTests: XCTestCase {
 
     /// A workout imported after its day was scored reaches that day's stored Effort: the pass reads it
     /// (the activity-file namespace was never read for the stored day) and the day's signature sees it, so a
-    /// pass allowed to reuse days re-derives this one instead of keeping the old Effort.
+    /// pass allowed to reuse days re-derives this one instead of keeping the old Effort. The day has a measured resting
+    /// rate, from an import: without one it has no Effort before or after.
     func testAWorkoutImportedLaterReachesTheStoredDay() async throws {
         let store = try await WhoopStore.inMemory()
         let (start, day) = try await seedYesterday(store, walk: false, lowHour: true)
+        _ = try await store.upsertDailyMetrics([
+            DailyMetric(day: day, totalSleepMin: nil, efficiency: nil, deepMin: nil, remMin: nil, lightMin: nil,
+                        disturbances: nil, restingHr: 50, avgHrv: nil, recovery: nil, strain: nil, exerciseCount: nil)],
+            deviceId: "my-whoop")
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
         let host = Host()
-        host.dayCycleMode = .midnight
         let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: host,
                                    messages: { "\($0)" })
         await engine.analyzeRecent(maxDays: 2, force: true, allowDayReuse: true)
@@ -737,7 +852,6 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
         let host = Host()
-        host.dayCycleMode = .midnight
         let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: host,
                                    messages: { "\($0)" })
         let walkStart = start + 15 * 3_600
@@ -765,7 +879,6 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
         let host = Host()
-        host.dayCycleMode = .midnight
         let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: host,
                                    messages: { "\($0)" })
         let walkStart = start + 15 * 3_600
@@ -791,42 +904,62 @@ final class DailyAnalysisSmokeTests: XCTestCase {
         XCTAssertTrue(shadow().contains { $0.hasSuffix("result=matched kind=walk") }, "got \(shadow())")
     }
 
-    /// The activity refresh stores what the full pass stores from the same streams, detected bout included,
-    /// and a dismissed bout leaves both. It never lowers the value already stored for the day.
-    func testTheActivityRefreshScoresTheDayAsTheFullPassDoes() async throws {
+    /// A dismissed bout is no workout time, so its warm-up leaves the stored day.
+    func testADismissedBoutLeavesTheStoredDay() async throws {
         let store = try await WhoopStore.inMemory()
         let (start, day) = try await seedYesterday(store, walk: true, lowHour: false)
         let services = StoreServices(reader: StoreReader(store: store, activeDeviceId: "my-whoop",
                                                          registeredWhoopIds: []))
-        let host = Host()
-        host.dayCycleMode = .midnight
-        let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: host,
+        let engine = DailyAnalysis(services: services, profile: Profile(), deviceId: "my-whoop", host: Host(),
                                    messages: { "\($0)" })
-        let lateThatDay = Date(timeIntervalSince1970: TimeInterval(start + 23 * 3_600))
-
         await engine.analyzeRecent(maxDays: 2, force: true, allowDayReuse: false)
         let passed = try await storedEffort(store, day)
-        // Clear the stored value so the refresh's own score is what lands.
-        _ = try await store.updateDailyStrains([(day: day, strain: 0)], deviceId: "my-whoop-noop")
-        _ = await engine.refreshCurrentDayActivity(now: lateThatDay)
-        let refreshed = try await storedEffort(store, day)
-        XCTAssertEqual(refreshed, passed, accuracy: 1e-9,
-                       "the refresh counts the warm-up inside the detected bout, as the pass does")
+        let passedRows = try await store.dailyMetrics(deviceId: "my-whoop-noop", from: day, to: day)
+        let passedRow = try XCTUnwrap(passedRows.first)
+        let passedRestingHr = try XCTUnwrap(passedRow.restingHr)
+        let unmeasuredRow = DailyMetric(day: day, totalSleepMin: passedRow.totalSleepMin,
+                                        efficiency: passedRow.efficiency, deepMin: passedRow.deepMin,
+                                        remMin: passedRow.remMin, lightMin: passedRow.lightMin,
+                                        disturbances: passedRow.disturbances, restingHr: passedRestingHr,
+                                        avgHrv: passedRow.avgHrv, recovery: passedRow.recovery,
+                                        strain: nil, exerciseCount: nil)
+        let workerInputs = DayActivityWorker.Inputs(
+            straps: [(owner: "my-whoop", priority: 0)], heartRateOwners: ["my-whoop"],
+            workouts: [], effortWorkoutSpans: [], profile: Profile().analyticsProfile(),
+            maxHRByDay: [day: MaxHeartRate.resolve(overrideBpm: 0, age: 35, measured: nil)],
+            now: start + 23 * 3_600)
+        let workerPassedByDay = try await DayActivityWorker().measure(
+            [.init(row: unmeasuredRow, sleeps: nil, owner: "my-whoop", isRead: true)],
+            with: workerInputs, store: store)
+        let workerPassed = try XCTUnwrap(workerPassedByDay[day]?.strain)
+        XCTAssertEqual(workerPassed, passed, accuracy: 1e-9,
+                       "DayActivityWorker refresh entry and full DailyAnalysis pass must score detected-bout warm-up identically")
 
         services.dismissedWorkoutSpans = ["\(start + 15 * 3_600):\(start + 15 * 3_600 + 60)"]
         await engine.analyzeRecent(maxDays: 2, force: true, allowDayReuse: false)
         let dismissed = try await storedEffort(store, day)
-        XCTAssertLessThan(dismissed, passed, "a dismissed bout's warm-up is not workout time")
-        _ = try await store.updateDailyStrains([(day: day, strain: 0)], deviceId: "my-whoop-noop")
-        _ = await engine.refreshCurrentDayActivity(now: lateThatDay)
-        let refreshedDismissed = try await storedEffort(store, day)
-        XCTAssertEqual(refreshedDismissed, dismissed, accuracy: 1e-9)
-
-        _ = try await store.updateDailyStrains([(day: day, strain: dismissed + 5)], deviceId: "my-whoop-noop")
-        _ = await engine.refreshCurrentDayActivity(now: lateThatDay)
-        let floored = try await storedEffort(store, day)
-        XCTAssertEqual(floored, dismissed + 5, accuracy: 1e-9,
-                       "the refresh never lowers the stored value; the next full pass decides")
+        XCTAssertLessThan(dismissed, passed)
+        XCTAssertLessThan(dismissed, passed - 1e-6,
+                          "dismissing a detected bout must exclude its 15-minute sub-50%-HRR warm-up from workout time")
+        let dismissedRows = try await store.dailyMetrics(deviceId: "my-whoop-noop", from: day, to: day)
+        let dismissedRow = try XCTUnwrap(dismissedRows.first)
+        let dismissedRestingHr = try XCTUnwrap(dismissedRow.restingHr)
+        XCTAssertEqual(dismissedRestingHr, passedRestingHr)
+        let unmeasuredDismissedRow = DailyMetric(day: day, totalSleepMin: dismissedRow.totalSleepMin,
+                                                 efficiency: dismissedRow.efficiency, deepMin: dismissedRow.deepMin,
+                                                 remMin: dismissedRow.remMin, lightMin: dismissedRow.lightMin,
+                                                 disturbances: dismissedRow.disturbances, restingHr: dismissedRestingHr,
+                                                 avgHrv: dismissedRow.avgHrv, recovery: dismissedRow.recovery,
+                                                 strain: nil, exerciseCount: nil)
+        var dismissedInputs = workerInputs
+        dismissedInputs.dismissedBouts = services.dismissedDetectedWorkoutWindows()
+        XCTAssertFalse(dismissedInputs.dismissedBouts.isEmpty)
+        let workerDismissedByDay = try await DayActivityWorker().measure(
+            [.init(row: unmeasuredDismissedRow, sleeps: nil, owner: "my-whoop", isRead: true)],
+            with: dismissedInputs, store: store)
+        let workerDismissed = try XCTUnwrap(workerDismissedByDay[day]?.strain)
+        XCTAssertEqual(workerDismissed, dismissed, accuracy: 1e-9,
+                       "DayActivityWorker dismissed-bout strain must match full-pass dismissed strain to 1e-9")
     }
 
     // MARK: - Rebuild

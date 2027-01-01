@@ -9,6 +9,7 @@ import com.noop.ble.gatt.GattOps
 import com.noop.ble.link.LinkInput
 import com.noop.core.CoreRuntime
 import com.noop.core.StrapNativeSession
+import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
 import com.noop.protocol.Whoop5Ecg
@@ -72,7 +73,6 @@ class EcgProbeReportCopyTest {
         client.assembly.linkEvent(LinkInput.DirectConnect(false))
         client.assembly.linkEvent(LinkInput.GattConnected)
         client.assembly.link.lastDevice = device
-        client.assembly.link.reassembler = com.noop.protocol.Reassembler(DeviceFamily.WHOOP5)
         client.assembly.diagnostics.disModelNumber = "MG"
         client.assembly.diagnostics.disSerial = "5AM000420"
         val state = client.assembly.projection._state
@@ -107,6 +107,58 @@ class EcgProbeReportCopyTest {
             payload = inner.copyOfRange(3, inner.size),
             type = inner[0].toInt() and 0xFF,
         )
+    }
+
+    @Test fun whoop5HrProfileRefusesWithoutExistingGrantAndRechecksQueuedOn() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = PuffinExperiment.from(app)
+        val writes = mutableListOf<ByteArray>()
+        val (client, _) = newConnectedMgClient(writes)
+        val a = client.assembly
+        prefs.broadcastHr = false
+        prefs.standardHrService = true
+        a.setStandardHrService(true)
+        assertTrue(a.strapLog.logBuffer.any { it.contains("REFUSED — no command queued") })
+        assertTrue(writes.isEmpty())
+
+        a.commands.writeInFlight = true
+        prefs.broadcastHr = true
+        assertTrue(a.send(CommandNumber.TOGGLE_GENERIC_HR_PROFILE, byteArrayOf(1)))
+        prefs.broadcastHr = false
+        a.commands.writeInFlight = false
+        a.drainWriteQueue()
+        assertTrue(writes.isEmpty())
+        assertTrue(a.strapLog.logBuffer.any { it.contains("HR profile opt-in revoked") })
+
+        assertTrue(a.send(CommandNumber.TOGGLE_GENERIC_HR_PROFILE, byteArrayOf(0)))
+        val off = writes.single()
+        assertEquals(14, off[10].toInt())
+        assertEquals(0, off[11].toInt())
+    }
+
+    @Test fun senderSkipsWrappedEcgSequenceAndSendsUnverifiedOffAtExhaustion() {
+        val writes = mutableListOf<ByteArray>()
+        val (client, _) = newConnectedMgClient(writes)
+        val a = client.assembly
+        val gen = a.history.connectGeneration
+        val cmd = CommandNumber.TOGGLE_LABRADOR_RAW_SAVE
+        val on = byteArrayOf(1, 1)
+        val off = byteArrayOf(1, 0)
+        val first = a.allocateMgSequence(cmd, on, gen)
+        a.link.seq.addAndGet(255)
+        val attempt = a.probes.ecgCaptureStopLatch.onStopRequested(a.deviceId, gen)
+        val wrapped = a.allocateMgSequence(cmd, off, gen, attempt)
+        assertTrue(first != wrapped)
+        while (a.allocateMgSequence(cmd, on, gen) != null) Unit
+        val last = a.allocateMgSequence(cmd, off, gen, attempt)
+        assertTrue(last != null && last != EcgCaptureStopLatch.UNVERIFIED_OFF_SEQ)
+        a.probes.ecgProbeArmed = true
+        assertTrue(a.sendCommand(cmd, off, withResponse = false, ecgStopAttemptId = attempt))
+        val sent = writes.single()
+        assertEquals(cmd.rawValue, sent[10].toInt() and 0xff)
+        assertEquals(EcgCaptureStopLatch.UNVERIFIED_OFF_SEQ, sent[9].toInt() and 0xff)
+        a.handleFrame(commandResponseFrame(cmd.rawValue, echoedSeq = 255, status = 1))
+        assertTrue(a.probes.ecgCaptureStopLatch.ackedOffOpcodesFor(a.deviceId).isEmpty())
     }
 
     @Test

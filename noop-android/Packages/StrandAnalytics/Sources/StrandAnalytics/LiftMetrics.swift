@@ -26,7 +26,7 @@ import WhoopStore
 //    validity is actively disputed, and a health warning from a non-medical app is either ignored
 //    or believed — both bad.
 
-public enum LiftMetrics {
+enum LiftMetrics {
 
     // MARK: - Performed or not
 
@@ -38,7 +38,7 @@ public enum LiftMetrics {
     /// in SQL. One function per platform, so the parity ledger pairs the twins unambiguously.
     ///
     /// The Kotlin twin is `LiftMetrics.isPerformed`.
-    public static func isPerformed(reps: Int?) -> Bool {
+    static func isPerformed(reps: Int?) -> Bool {
         reps != 0
     }
 
@@ -54,7 +54,7 @@ public enum LiftMetrics {
     /// exercises — 100 kg of leg press is not 100 kg of squat — and not comparable between people.
     ///
     /// The Kotlin twin is `LiftMetrics.volumeLoadKg`.
-    public static func volumeLoadKg(_ sets: [LiftSetRow]) -> Double? {
+    static func volumeLoadKg(_ sets: [LiftSetRow]) -> Double? {
         let total = sets.reduce(into: 0.0) { sum, s in
             guard !s.isWarmup, let w = s.weightKg, let r = s.reps, w > 0, r > 0 else { return }
             sum += w * Double(r)
@@ -73,7 +73,7 @@ public enum LiftMetrics {
     /// Nil when the session was not rated — a skipped rating must never be read as an effortless 0.
     ///
     /// The Kotlin twin is `LiftMetrics.sessionLoad`.
-    public static func sessionLoad(sessionRpe: Double?, durationSec: Int) -> Double? {
+    static func sessionLoad(sessionRpe: Double?, durationSec: Int) -> Double? {
         guard let rpe = sessionRpe, rpe > 0, durationSec > 0 else { return nil }
         return rpe * (Double(durationSec) / 60.0)
     }
@@ -85,7 +85,7 @@ public enum LiftMetrics {
     /// Every 1RM formula is a straight-line fit to a curved relationship, and the error grows with
     /// reps: a 20-rep set says far more about endurance than about maximal strength. Twelve is the
     /// conventional upper bound where the formulas are least unreliable.
-    public static let oneRepMaxRepCeiling = 12
+    static let oneRepMaxRepCeiling = 12
 
     /// Epley: `w × (1 + reps/30)`. Nil for a set that cannot support an estimate.
     ///
@@ -93,7 +93,7 @@ public enum LiftMetrics {
     /// the fit, not a claim that a single you just completed was really 3% heavier.
     ///
     /// The Kotlin twin is `LiftMetrics.estimatedOneRepMaxKg`.
-    public static func estimatedOneRepMaxKg(weightKg: Double?, reps: Int?) -> Double? {
+    static func estimatedOneRepMaxKg(weightKg: Double?, reps: Int?) -> Double? {
         guard let w = weightKg, let r = reps, w > 0, r > 0, r <= oneRepMaxRepCeiling else { return nil }
         guard r > 1 else { return w }
         return w * (1.0 + Double(r) / 30.0)
@@ -101,20 +101,20 @@ public enum LiftMetrics {
 
     // MARK: - Per-exercise summary
 
-    public struct ExerciseSummary: Equatable {
-        public let exercise: String
+    struct ExerciseSummary: Equatable {
+        let exercise: String
         /// Working sets only — the tally the dose-response literature is built on.
-        public let workingSets: Int
-        public let warmupSets: Int
-        public let volumeKg: Double?
+        let workingSets: Int
+        let warmupSets: Int
+        let volumeKg: Double?
         /// The session's best set for this exercise, ranked by ESTIMATED 1RM rather than by raw
         /// weight: 90 kg × 10 is a better set than 100 kg × 5, and ranking by weight alone would
         /// hide that. Falls back to the heaviest set when no set supports an estimate.
-        public let bestWeightKg: Double?
-        public let bestReps: Int?
-        public let bestEstimatedOneRepMaxKg: Double?
+        let bestWeightKg: Double?
+        let bestReps: Int?
+        let bestEstimatedOneRepMaxKg: Double?
 
-        public init(exercise: String, workingSets: Int, warmupSets: Int, volumeKg: Double?,
+        init(exercise: String, workingSets: Int, warmupSets: Int, volumeKg: Double?,
                     bestWeightKg: Double?, bestReps: Int?, bestEstimatedOneRepMaxKg: Double?) {
             self.exercise = exercise
             self.workingSets = workingSets
@@ -131,7 +131,7 @@ public enum LiftMetrics {
     /// was not performed (`isPerformed`) appears nowhere, and neither does an exercise with only such sets.
     ///
     /// The Kotlin twin is `LiftMetrics.perExercise`.
-    public static func perExercise(_ sets: [LiftSetRow]) -> [ExerciseSummary] {
+    static func perExercise(_ sets: [LiftSetRow]) -> [ExerciseSummary] {
         var order: [String] = []
         var grouped: [String: [LiftSetRow]] = [:]
         for s in sets.sorted(by: { $0.ord < $1.ord }) where isPerformed(reps: s.reps) {
@@ -166,14 +166,14 @@ public enum LiftMetrics {
 
     // MARK: - RPE profile
 
-    public struct RpeProfile: Equatable {
-        public let mean: Double?
-        public let ratedSets: Int
-        public let unratedSets: Int
-        public let setsAtOrAboveThreshold: Int
-        public let threshold: Double
+    struct RpeProfile: Equatable {
+        let mean: Double?
+        let ratedSets: Int
+        let unratedSets: Int
+        let setsAtOrAboveThreshold: Int
+        let threshold: Double
 
-        public init(mean: Double?, ratedSets: Int, unratedSets: Int,
+        init(mean: Double?, ratedSets: Int, unratedSets: Int,
                     setsAtOrAboveThreshold: Int, threshold: Double) {
             self.mean = mean
             self.ratedSets = ratedSets
@@ -184,7 +184,7 @@ public enum LiftMetrics {
     }
 
     /// The default "this set was close to failure" line. Informational only.
-    public static let hardSetRpeThreshold = 8.0
+    static let hardSetRpeThreshold = 8.0
 
     /// How close to failure the working sets were.
     ///
@@ -195,7 +195,7 @@ public enum LiftMetrics {
     /// `unratedSets` is surfaced so a mean computed from three of twelve sets is visibly thin.
     ///
     /// The Kotlin twin is `LiftMetrics.rpeProfile`.
-    public static func rpeProfile(_ sets: [LiftSetRow],
+    static func rpeProfile(_ sets: [LiftSetRow],
                                   threshold: Double = hardSetRpeThreshold) -> RpeProfile {
         let working = sets.filter { !$0.isWarmup && isPerformed(reps: $0.reps) }
         let rated = working.compactMap(\.rpe)
@@ -209,13 +209,13 @@ public enum LiftMetrics {
 
     // MARK: - Sets per muscle
 
-    public struct MuscleCounts: Equatable {
+    struct MuscleCounts: Equatable {
         /// direct × 1.0 + indirect × 0.5 — the published fractional method.
-        public let fractional: [LiftMuscle: Double]
-        public let direct: [LiftMuscle: Int]
-        public let indirect: [LiftMuscle: Int]
+        let fractional: [LiftMuscle: Double]
+        let direct: [LiftMuscle: Int]
+        let indirect: [LiftMuscle: Int]
 
-        public init(fractional: [LiftMuscle: Double], direct: [LiftMuscle: Int],
+        init(fractional: [LiftMuscle: Double], direct: [LiftMuscle: Int],
                     indirect: [LiftMuscle: Int]) {
             self.fractional = fractional
             self.direct = direct
@@ -237,7 +237,7 @@ public enum LiftMetrics {
     /// assigned.
     ///
     /// The Kotlin twin is `LiftMetrics.muscleCounts`.
-    public static func muscleCounts(_ sets: [LiftSetRow]) -> MuscleCounts {
+    static func muscleCounts(_ sets: [LiftSetRow]) -> MuscleCounts {
         var fractional: [LiftMuscle: Double] = [:]
         var direct: [LiftMuscle: Int] = [:]
         var indirect: [LiftMuscle: Int] = [:]
@@ -262,14 +262,14 @@ public enum LiftMetrics {
     /// PRESENTED AS A BAND WITH ITS SOURCE NAMED, NEVER AS A PERSONAL PRESCRIPTION. NOOP is not a
     /// medical device and does not tell anyone what their body needs; it says what the research
     /// associates with growth and leaves the conclusion to the reader.
-    public enum ReferenceDose {
+    enum ReferenceDose {
         /// Below roughly this, hypertrophy is not reliably detectable.
-        public static let hypertrophyMinimumSetsPerWeek = 4.0
+        static let hypertrophyMinimumSetsPerWeek = 4.0
         /// Strength keeps improving from a single weekly set.
-        public static let strengthMinimumSetsPerWeek = 1.0
+        static let strengthMinimumSetsPerWeek = 1.0
         /// Beyond roughly this, added volume stops reliably beating the smallest detectable effect
         /// FOR STRENGTH. Hypertrophy has no identified ceiling — gains continue with strongly
         /// diminishing returns, and the uncertainty widens as volume rises.
-        public static let strengthPlateauSetsPerWeek = 4.0
+        static let strengthPlateauSetsPerWeek = 4.0
     }
 }

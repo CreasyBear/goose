@@ -12,12 +12,12 @@ import WhoopProtocol   // DeviceFamily (sleepMotionLine)
 /// previously-imported sleep row WON the daily merge over the on-device night, so the trace shows the
 /// import winning instead of silently replacing the measured number. The raw wire string is the contract
 /// shape `measured` / `imported:whoop` / `imported:apple`.
-public enum SleepProvenance: Equatable, Sendable {
+package enum SleepProvenance: Equatable, Sendable {
     case measured
     case imported(String)   // source tag, e.g. "whoop" / "apple"
 
     /// The verbatim provenance token for the trace line: "measured", or "imported:<source>".
-    public var wire: String {
+    package var wire: String {
         switch self {
         case .measured: return "measured"
         case .imported(let src): return "imported:\(src)"
@@ -32,7 +32,7 @@ extension AnalyticsEngine {
     /// visible in the export instead of silently substituting the measured night. `hoursAsleepMin` is the
     /// scored night's total sleep in MINUTES (the same `tstS/60` the daily rollup uses); `sourceRowId` is a
     /// stable id for the winning row (the measured main-night's start ts, or the imported row's id). PURE.
-    public static func sleepProvenanceLine(provenance: SleepProvenance,
+    static func sleepProvenanceLine(provenance: SleepProvenance,
                                            hoursAsleepMin: Double,
                                            sourceRowId: String) -> String {
         "sleepProvenance provenance=\(provenance.wire) "
@@ -54,32 +54,30 @@ extension AnalyticsEngine {
     /// against fallbacks was previously indistinguishable from one that scored against the real registry.
     ///
     /// PURE. Counts and an id only, same privacy class as the sibling `sleep day=` line.
-    public static func registryUnavailableLine(importedDeviceId: String) -> String {
+    package static func registryUnavailableLine(importedDeviceId: String) -> String {
         "analyzeRecent registry=unavailable owner->\(importedDeviceId) skinTempScale->whoop5"
     }
 
     /// #319 diagnostic (Sleep & Rest test mode): the motion-coverage + staging context behind the Rest
     /// number, so a high score on a poor night can be explained straight from an export. `grav`/`hr` are the
     /// night-window sample counts; `sparse` is the gravity-sparse gate (WHOOP 4.0 banks motion coarsely, so
-    /// most epochs default to sleep → over-counted duration → high Rest); `stager` says which engine ran;
+    /// most epochs default to sleep → over-counted duration → high Rest); `stager` is the method;
     /// `family` the day's owner. PURE; byte-identical to Android `AnalyticsEngine.sleepMotionLine`.
-    public static func sleepMotionLine(day: String, grav: Int, hr: Int, sparse: Bool,
-                                       useSleepStagerV2: Bool, family: DeviceFamily,
-                                       method: SleepStager.Method? = nil) -> String {
-        let method = method ?? (useSleepStagerV2 ? .v2 : .v1)
-        return "sleep-motion day=\(day) grav=\(grav) hr=\(hr) sparse=\(sparse) "
+    static func sleepMotionLine(day: String, grav: Int, hr: Int, sparse: Bool,
+                                       family: DeviceFamily, method: SleepStager.Method) -> String {
+        "sleep-motion day=\(day) grav=\(grav) hr=\(hr) sparse=\(sparse) "
             + "stager=\(method.rawValue.uppercased()) family=\(family.rawValue)"
     }
 
     /// How long AFTER the detected onset to sample HR for the #271 onset trace (seconds). The first
     /// several minutes of the window: if onset opened on a still-but-awake stretch, HR here is still near
     /// baseline; a real onset has already dipped. 10 min is long enough to average out beat noise.
-    public static let onsetTraceWindowSec: Int = 600
+    static let onsetTraceWindowSec: Int = 600
 
     /// Median of a bpm list — the deterministic "sorted, element at count/2" rule (upper-middle on an even
     /// count) so Swift and Kotlin agree byte-for-byte. nil on an empty list. Used to build the #271 onset
     /// trace's baseline + at-onset HR from the SAME rule on both platforms.
-    public static func medianBpm(_ bpms: [Int]) -> Int? {
+    static func medianBpm(_ bpms: [Int]) -> Int? {
         if bpms.isEmpty { return nil }
         let s = bpms.sorted()
         return s[s.count / 2]
@@ -91,7 +89,7 @@ extension AnalyticsEngine {
     /// near 1.0 means HR had NOT dipped when the window opened — the pre-onset-awake over-staging this issue
     /// tracks (sparse 4.0 motion classifies "lying still, awake" as sleep); a real onset dips well below
     /// baseline (cf. the wake-side `morningReonsetRestingHRMult` = 0.90). PURE; byte-identical to Android.
-    public static func sleepOnsetLine(onsetTs: Int, hrAtOnsetBpm: Int, baselineHrBpm: Int) -> String {
+    static func sleepOnsetLine(onsetTs: Int, hrAtOnsetBpm: Int, baselineHrBpm: Int) -> String {
         let ratio = baselineHrBpm > 0 ? Double(hrAtOnsetBpm) / Double(baselineHrBpm) : 0.0
         let r2 = (ratio * 100.0).rounded() / 100.0
         return "sleep-onset onsetTs=\(onsetTs) hrAtOnset=\(hrAtOnsetBpm) "
@@ -105,7 +103,7 @@ extension AnalyticsEngine.Rest {
     /// main-night GROUP composition (#525/#561): how many detected blocks were bridged into the
     /// scored night and their summed in-bed span. The four term scores mirror `composite`'s own
     /// math; the final `composite=` value is `Rest.composite` verbatim so they cannot diverge.
-    public static func subScoreLine(tstSeconds: Double, inBedSeconds: Double, efficiency: Double,
+    static func subScoreLine(tstSeconds: Double, inBedSeconds: Double, efficiency: Double,
                                     restorativeSeconds: Double, needHours: Double,
                                     consistency: Double?, deepSeconds: Double?,
                                     groupFragments: Int, groupInBedSeconds: Double) -> String {

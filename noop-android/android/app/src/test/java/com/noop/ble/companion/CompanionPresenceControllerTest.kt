@@ -32,6 +32,7 @@ class CompanionPresenceControllerTest {
         var currentAssociations: Set<String> = emptySet(),
         var associationsThrows: Throwable? = null,
         var startThrows: Throwable? = null,
+        var refusesToWatch: String? = null,
         var stopThrows: Throwable? = null,
         var disassociateThrows: Throwable? = null,
         var beforeAssociations: () -> Unit = {},
@@ -48,6 +49,7 @@ class CompanionPresenceControllerTest {
         override fun startObserving(address: String) {
             calls += "startObserving($address)"
             startThrows?.let { throw it }
+            check(address != refusesToWatch) { "not watched: $address" }
         }
 
         override fun stopObserving(address: String) {
@@ -98,7 +100,7 @@ class CompanionPresenceControllerTest {
     }
 
     @Test
-    fun reconcileEnabledWithEmptyOrThrowingAssociationsResetsSwitchToOff() {
+    fun reconcileEnabledWithNoAssociationSwitchesOffAndAnUnreadableOneLeavesTheChoice() {
         val emptyBackend = RecordingBackend(supported = true, currentAssociations = emptySet())
         val sw1 = FakeSwitch(true)
         val ctrl1 = CompanionPresenceController(emptyBackend, sw1, {})
@@ -116,10 +118,11 @@ class CompanionPresenceControllerTest {
         val logs = mutableListOf<String>()
         val ctrl2 = CompanionPresenceController(throwingBackend, sw2, {}, logs::add)
 
+        // The phone did not answer. That is not "no association", so what the user chose stands until the next start.
         ctrl2.reconcile()
         assertEquals(listOf("associations"), throwingBackend.calls)
-        assertFalse(sw2.enabled)
-        assertEquals(CompanionStatus.OFF, ctrl2.status.value)
+        assertTrue(sw2.enabled)
+        assertEquals(listOf(CompanionPresenceController.LOG_ASSOCIATIONS_UNREADABLE), logs)
         assertNoMacInLogs(logs)
     }
 
@@ -151,8 +154,54 @@ class CompanionPresenceControllerTest {
         ctrlFail.reconcile()
         assertTrue(swFail.enabled)
         assertEquals(CompanionStatus.ASSOCIATED, ctrlFail.status.value)
-        assertEquals(listOf(CompanionPresenceController.LOG_START_FAILED), failLogs)
+        assertTrue("the log says what went wrong: $failLogs", failLogs.single().startsWith("${CompanionPresenceController.LOG_START_FAILED} ("))
         assertNoMacInLogs(failLogs)
+    }
+
+    /** Two straps are linked, and the phone watches for the old one only. The page speaks of the one in use. */
+    @Test
+    fun theStatusIsThatOfTheStrapInUse() {
+        val backend = RecordingBackend(currentAssociations = linkedSetOf(macMixed, otherMac), refusesToWatch = macMixed)
+        val logs = mutableListOf<String>()
+        var inUse: String? = macUpper
+        val ctrl = CompanionPresenceController(backend, FakeSwitch(true), {}, logs::add, strapInUse = { inUse })
+        ctrl.reconcile()
+        assertEquals(CompanionStatus.ASSOCIATED, ctrl.status.value)
+        inUse = otherMac
+        ctrl.strapInUseChanged()
+        assertEquals(CompanionStatus.OBSERVING, ctrl.status.value)
+        inUse = macUpper
+        ctrl.strapInUseChanged()
+        assertEquals(CompanionStatus.ASSOCIATED, ctrl.status.value)
+        backend.refusesToWatch = null
+        assertEquals("a tap tries again", CompanionEnableStep.OBSERVING, ctrl.requestEnable(macUpper))
+        assertEquals(CompanionStatus.OBSERVING, ctrl.status.value)
+        assertNoMacInLogs(logs)
+    }
+
+    /** The strap is linked already. The phone cannot say so when the user taps again, and the chooser comes to nothing. */
+    @Test
+    fun aFailedReadOrAClosedChooserTakesBackNoEarlierChoice() {
+        for (end in listOf("failed", "closed", "approved, and not linked")) {
+            val backend = RecordingBackend(currentAssociations = setOf(macMixed), startThrows = IllegalStateException("busy"))
+            val sw = FakeSwitch(true)
+            val logs = mutableListOf<String>()
+            val ctrl = CompanionPresenceController(backend, sw, {}, logs::add, strapInUse = { macUpper })
+            ctrl.reconcile()
+            backend.associationsThrows = RuntimeException("err $macUpper")
+            assertEquals(CompanionEnableStep.NEEDS_CHOOSER, ctrl.requestEnable(macUpper))
+            assertTrue(end, CompanionPresenceController.LOG_ASSOCIATIONS_UNREADABLE in logs)
+            backend.associationsThrows = null
+            backend.currentAssociations = emptySet()
+            when (end) {
+                "failed" -> ctrl.onChooserFailed(macUpper, ctrl.currentPendingToken)
+                "closed" -> ctrl.onChooserResult(macUpper, granted = false, token = ctrl.currentPendingToken)
+                else -> ctrl.onChooserResult(macUpper, granted = true, token = ctrl.currentPendingToken)
+            }
+            assertTrue("$end: the choice is kept for the next start", sw.enabled)
+            assertEquals(end, CompanionStatus.ASSOCIATED, ctrl.status.value)
+            assertNoMacInLogs(logs)
+        }
     }
 
     @Test
@@ -194,7 +243,7 @@ class CompanionPresenceControllerTest {
         assertEquals(CompanionEnableStep.ASSOCIATED, ctrl2.requestEnable(macUpper))
         assertTrue(sw2.enabled)
         assertEquals(CompanionStatus.ASSOCIATED, ctrl2.status.value)
-        assertEquals(listOf(CompanionPresenceController.LOG_START_FAILED), logs2)
+        assertTrue("the log says what went wrong: $logs2", logs2.single().startsWith("${CompanionPresenceController.LOG_START_FAILED} ("))
         assertNoMacInLogs(logs2)
     }
 
@@ -250,7 +299,7 @@ class CompanionPresenceControllerTest {
         ctrlFail.onChooserResult(macUpper, granted = true, token = ctrlFail.currentPendingToken)
         assertTrue(swFail.enabled)
         assertEquals(CompanionStatus.ASSOCIATED, ctrlFail.status.value)
-        assertEquals(listOf(CompanionPresenceController.LOG_START_FAILED), logsFail)
+        assertTrue("the log says what went wrong: $logsFail", logsFail.single().startsWith("${CompanionPresenceController.LOG_START_FAILED} ("))
         assertNoMacInLogs(logsFail)
 
         // Refused (granted = false)

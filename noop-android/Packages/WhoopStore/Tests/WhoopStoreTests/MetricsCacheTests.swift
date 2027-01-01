@@ -16,7 +16,7 @@ final class MetricsCacheTests: XCTestCase {
     }
 
     func testSchemaVersionBumped() {
-        XCTAssertEqual(WhoopStoreInfo.schemaVersion, 26)
+        XCTAssertEqual(WhoopStoreInfo.schemaVersion, 97)
     }
 
     // MARK: - sleep sessions
@@ -357,7 +357,9 @@ final class MetricsCacheTests: XCTestCase {
         XCTAssertEqual(rows[0].startTsAdjusted, 1300, "onset edit survives re-sync")
         XCTAssertEqual(rows[0].endTs, 4200, "wake edit survives re-sync")
         XCTAssertEqual(rows[0].stagesJSON, "[\"restaged\"]")
-        XCTAssertEqual(rows[0].efficiency, 0.95, "vitals still refresh")
+        XCTAssertEqual(rows[0].efficiency, 0.90, "efficiency is preserved with the edited stages")
+        XCTAssertEqual(rows[0].restingHr, 49, "vitals still refresh")
+        XCTAssertEqual(rows[0].avgHrv, 71)
     }
 
     // MARK: - self-heal: re-derive stages for a night edited before its raw synced
@@ -410,7 +412,7 @@ final class MetricsCacheTests: XCTestCase {
     /// The crux of the feature: once a user has corrected a night's wake time, the next strap sync's
     /// recompute (which re-upserts the strap-detected session over the same natural key with
     /// `userEdited == false`) must NOT revert the corrected `endTs` or clear the flag — but it MAY still
-    /// refresh the derived vitals (efficiency / restingHr / avgHrv).
+    /// refresh resting HR and HRV. Efficiency stays with the preserved stage breakdown.
     func testRecomputeUpsertPreservesUserEditedBounds() async throws {
         let store = try await WhoopStore.inMemory()
         // Strap-detected session, then the user corrects the wake time 800s earlier.
@@ -432,8 +434,8 @@ final class MetricsCacheTests: XCTestCase {
         XCTAssertEqual(rows[0].endTs, 4200, "user-corrected wake time survives the re-sync")
         XCTAssertTrue(rows[0].userEdited, "the edit flag is not cleared by a recompute upsert")
         XCTAssertEqual(rows[0].stagesJSON, "[\"orig\"]", "edited session keeps its stage breakdown")
-        // Derived vitals are still allowed to refresh from the denser post-sync data.
-        XCTAssertEqual(rows[0].efficiency, 0.95)
+        XCTAssertEqual(rows[0].efficiency, 0.90, "efficiency is preserved with the edited stages")
+        // Vitals are still allowed to refresh from the denser post-sync data.
         XCTAssertEqual(rows[0].restingHr, 49)
         XCTAssertEqual(rows[0].avgHrv, 71)
     }
@@ -578,70 +580,6 @@ final class MetricsCacheTests: XCTestCase {
         ], deviceId: "devA")
         let rows = try await store.dailyMetrics(deviceId: "devA", from: "2026-05-10", to: "2026-05-31")
         XCTAssertEqual(rows.map { $0.day }, ["2026-05-20"])
-    }
-
-    func testDailyActivityUpsertPreservesSleepAndRecoveryFields() async throws {
-        let store = try await WhoopStore.inMemory()
-        let original = DailyMetric(
-            day: "2026-05-23", totalSleepMin: 447.5, efficiency: 0.93,
-            deepMin: 95, remMin: 105, lightMin: 247.5, disturbances: 4,
-            restingHr: 57, avgHrv: 40, recovery: 64, strain: 12,
-            exerciseCount: 2, spo2Pct: 96, skinTempDevC: 0.2,
-            respRateBpm: 13.2, steps: 5_400, activeKcalEst: 3_377,
-            energyCoverageSeconds: 50_000)
-        try await store.upsertDailyMetrics([original], deviceId: "devA-noop")
-
-        let changed = try await store.upsertDailyActivity(
-            day: original.day, strain: 63.5, steps: 9_861, deviceId: "devA-noop")
-        XCTAssertEqual(changed, 1)
-
-        let rows = try await store.dailyMetrics(
-            deviceId: "devA-noop", from: original.day, to: original.day)
-        let updated = try XCTUnwrap(rows.first)
-        XCTAssertEqual(updated.strain, 63.5)
-        XCTAssertEqual(updated.steps, 9_861)
-        XCTAssertEqual(updated.totalSleepMin, original.totalSleepMin)
-        XCTAssertEqual(updated.efficiency, original.efficiency)
-        XCTAssertEqual(updated.deepMin, original.deepMin)
-        XCTAssertEqual(updated.remMin, original.remMin)
-        XCTAssertEqual(updated.lightMin, original.lightMin)
-        XCTAssertEqual(updated.disturbances, original.disturbances)
-        XCTAssertEqual(updated.restingHr, original.restingHr)
-        XCTAssertEqual(updated.avgHrv, original.avgHrv)
-        XCTAssertEqual(updated.recovery, original.recovery)
-        XCTAssertEqual(updated.exerciseCount, original.exerciseCount)
-        XCTAssertEqual(updated.activeKcalEst, original.activeKcalEst)
-        XCTAssertEqual(updated.energyCoverageSeconds, original.energyCoverageSeconds)
-    }
-
-    func testDailyActivityNilInputsPreserveExistingValuesAndEmptyUpdateIsNoop() async throws {
-        let store = try await WhoopStore.inMemory()
-        let original = DailyMetric(
-            day: "2026-05-24", totalSleepMin: nil, efficiency: nil, deepMin: nil,
-            remMin: nil, lightMin: nil, disturbances: nil, restingHr: 60,
-            avgHrv: nil, recovery: nil, strain: 44, exerciseCount: nil,
-            steps: 7_000)
-        try await store.upsertDailyMetrics([original], deviceId: "devA-noop")
-
-        _ = try await store.upsertDailyActivity(
-            day: original.day, strain: 48, steps: nil, deviceId: "devA-noop")
-        var rows = try await store.dailyMetrics(
-            deviceId: "devA-noop", from: original.day, to: original.day)
-        var updated = try XCTUnwrap(rows.first)
-        XCTAssertEqual(updated.strain, 48)
-        XCTAssertEqual(updated.steps, 7_000)
-
-        _ = try await store.upsertDailyActivity(
-            day: original.day, strain: nil, steps: 7_500, deviceId: "devA-noop")
-        rows = try await store.dailyMetrics(
-            deviceId: "devA-noop", from: original.day, to: original.day)
-        updated = try XCTUnwrap(rows.first)
-        XCTAssertEqual(updated.strain, 48)
-        XCTAssertEqual(updated.steps, 7_500)
-
-        let noChange = try await store.upsertDailyActivity(
-            day: original.day, strain: nil, steps: nil, deviceId: "devA-noop")
-        XCTAssertEqual(noChange, 0)
     }
 
     // MARK: - windowed computed-daily delete (#277 local-day re-bucketing migration)

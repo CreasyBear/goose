@@ -123,35 +123,13 @@ final class LiftProgramSheetImporterTests: XCTestCase {
     }
 
     func testEveryMuscleInTheVocabularyIsReachableByItsEnglishName() {
-        // The shipped template's dropdown offers these; if a case were added to LiftMuscle without a
-        // name here, it would be offered and then rejected on import.
+        // If a case were added to LiftMuscle without a name here, a sheet naming it would be rejected on import.
         for m in LiftMuscle.allCases {
             XCTAssertEqual(LiftMuscle(sheetName: m.rawValue), m)
         }
     }
 
-    // MARK: - The shipped template itself
-
-    /// The empty template in `docs/` is the file users actually download. Parsing it must not throw
-    /// on its headers, and it must contain no programs — an unfilled template imports nothing.
-    func testTheShippedTemplateHasTheHeadersTheImporterExpects() throws {
-        let data = try templateData()
-
-        // The header row is what the importer matches on, so it is what must not drift. (`rows`
-        // is empty for an unfilled template by design — every data row is blank.)
-        let grid = try XlsxSheet.grids(from: data).first ?? []
-        let headers = grid.first.map { $0.map { HeaderNorm.normalize($0) } } ?? []
-        for expected in ["program", "program_note", "exercise", "primary_muscle",
-                         "secondary_muscles", "sets", "reps", "weight_kg", "target_max_rpe", "rest_sec", "note"] {
-            XCTAssertTrue(headers.contains(expected),
-                          "the shipped template lost the \"\(expected)\" column: \(headers)")
-        }
-
-        // And an UNFILLED template is empty, not a program of blank exercises.
-        XCTAssertThrowsError(try LiftProgramSheetImporter.parse(data: data)) { error in
-            XCTAssertEqual(error as? LiftProgramSheetImporter.ImportError, .empty)
-        }
-    }
+    // MARK: - Finding the data tab
 
     /// `xl/worksheets/sheet1.xml` is a stable id, not a position. This fixture puts the instructions
     /// sheet FIRST in tab order with the program data still in sheet1.xml — reading by filename would
@@ -161,27 +139,6 @@ final class LiftProgramSheetImporterTests: XCTestCase {
         XCTAssertEqual(r.programs.count, 1, "the instructions tab is first; the data must still be found")
         XCTAssertEqual(r.programs[0].lines.map(\.exercise), ["Back squat"])
         XCTAssertEqual(r.programs[0].lines[0].targetWeightKg, 100)
-    }
-
-    /// The template must not permit the one edit that breaks the import. In OOXML these
-    /// `sheetProtection` flags answer "is this PREVENTED" and default to true, so an attribute set to
-    /// "0" ALLOWS the thing it names — an earlier template shipped `insertColumns="0"`, permitting
-    /// exactly the change that shifts reps into the weight column.
-    func testTheShippedTemplateLocksColumnEditsAndAllowsRowEdits() throws {
-        let xml = try templateSheetXml()
-        XCTAssertTrue(xml.contains("sheet=\"1\""), "the sheet must actually be protected")
-        XCTAssertFalse(xml.contains("insertColumns=\"0\""), "inserting columns must stay prevented")
-        XCTAssertFalse(xml.contains("deleteColumns=\"0\""), "deleting columns must stay prevented")
-        XCTAssertTrue(xml.contains("insertRows=\"0\""), "a long routine needs more rows")
-        XCTAssertTrue(xml.contains("selectUnlockedCells=\"0\""), "the data cells must be typable")
-    }
-
-    /// The max RPE column only accepts the scale, so a typo is caught while filling the sheet rather
-    /// than surfacing as an import warning later.
-    func testTheShippedTemplateLimitsMaxRpeToTheScale() throws {
-        let xml = try templateSheetXml()
-        XCTAssertTrue(xml.contains("type=\"decimal\" operator=\"between\""), "max RPE must be validated")
-        XCTAssertTrue(xml.contains("<formula1>1</formula1><formula2>10</formula2>"), "and bounded to 1-10")
     }
 
     // MARK: - Refusals
@@ -264,27 +221,4 @@ final class LiftProgramSheetImporterTests: XCTestCase {
         XCTAssertEqual(r.warnings.count, LiftProgramSheetImporter.maxWarnings)
         XCTAssertEqual(r.programs[0].lines.count, rows, "every line still imports; only warnings are capped")
     }
-
-    // MARK: - Reaching the shipped template
-
-    /// `docs/lift-log-program-template.xlsx` — the file users actually download, read from the repo
-    /// rather than copied into the test bundle, so a stale copy cannot pass while the real one drifts.
-    private func templateData() throws -> Data {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("docs/lift-log-program-template.xlsx")
-        return try Data(contentsOf: url)
-    }
-
-    private func templateSheetXml() throws -> String {
-        let data = try templateData()
-        guard let part = XlsxSheet.rawPart(data, path: "xl/worksheets/sheet1.xml"),
-              let xml = String(data: part, encoding: .utf8) else {
-            XCTFail("the template has no first worksheet part")
-            return ""
-        }
-        return xml
-    }
 }
-

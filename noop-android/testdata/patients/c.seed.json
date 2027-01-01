@@ -1,0 +1,23 @@
+{
+  "patientId": "C",
+  "label": "Brand-new empty Day-1 user (Auckland)",
+  "zone": "Pacific/Auckland",
+  "utcOffsetSeconds": 43200,
+  "clockIso": "2027-05-04T07:20:00",
+  "clockEpochSec": 1809372000,
+  "profile": {
+    "sex": "UNSPECIFIED",
+    "weightKg": null,
+    "heightCm": null
+  },
+  "compounds": [],
+  "programs": [],
+  "lots": [],
+  "doses": [],
+  "biomarkers": [],
+  "workouts": [],
+  "food": null,
+  "priorNight": null,
+  "checkins": { "answered": 0, "total": 7 },
+  "strap": null
+}

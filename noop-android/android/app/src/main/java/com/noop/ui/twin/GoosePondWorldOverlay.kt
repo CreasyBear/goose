@@ -1,6 +1,17 @@
 package com.noop.ui.twin
 
+import com.noop.domain.GooseSessionClocks
+
+import com.noop.biohack.format.GooseStrapState
+import com.noop.data.CorePoint
+import com.noop.data.GooseStoreGateway
+
 import android.content.Context
+import com.noop.NoopApplication
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.components.GooseChip
+import com.noop.ui.designsystem.components.LocalGooseSampleData
+import com.noop.ui.today.GooseSampleSandbox
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -10,9 +21,13 @@ import android.view.WindowManager.LayoutParams.MATCH_PARENT
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.IntState
@@ -24,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -49,8 +65,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.noop.R
 import com.noop.biohack.BiohackStore
-import com.noop.biohack.BiohackStoreProvider
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.twin.ActivityUnlockLedger
 import com.noop.biohack.twin.ArchiveDayRecord
 import com.noop.biohack.twin.ArchiveWorkoutInput
@@ -72,12 +87,13 @@ import com.noop.biohack.twin.PondWorldState
 import com.noop.biohack.twin.QuipPortal
 import com.noop.biohack.twin.TwinRenderPlan
 import com.noop.biohack.twin.TwinStateId
-import com.noop.core.CoreRead
 import com.noop.data.WorkoutRow
 import com.noop.ui.designsystem.GooseCompoundColors
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseTokens
 import com.noop.ui.designsystem.LocalGooseReducedMotion
+import com.noop.ui.designsystem.GooseBatterySaverCadence
+import com.noop.ui.designsystem.rememberBatterySaverOn
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -877,9 +893,9 @@ internal fun assemblePondUnlockInputsPure(
     store: BiohackStore,
     selectedDate: LocalDate,
     workouts: List<WorkoutRow>,
-    sleepPoints: List<CoreRead.Point>,
-    chargePoints: List<CoreRead.Point>,
-    effortPoints: List<CoreRead.Point>,
+    sleepPoints: List<CorePoint>,
+    chargePoints: List<CorePoint>,
+    effortPoints: List<CorePoint>,
     zone: ZoneId,
 ): PondLandmarkUnlockInputs {
     val activeStacks = store.listStack().count { it.active }
@@ -887,7 +903,7 @@ internal fun assemblePondUnlockInputsPure(
     val evidence = store.listEvidence()
     val panels = store.listBiomarkerPanels()
     val sailingSessions = store.listSailingSessions()
-    val hasCustomHalfLife = store.getCompoundOverride(PkCompoundCatalog.CAFFEINE.id) != null
+    val hasCustomHalfLife = store.getCompoundOverride(ClinicalCatalog.CAFFEINE.id) != null
     val doses = store.listAllDoses()
 
     val pkDates = HashSet<String>()
@@ -921,7 +937,7 @@ internal fun assemblePondUnlockInputsPure(
                 durationSec = dur,
                 avgHr = w.avgHr,
                 maxHr = w.maxHr,
-                strain = w.strain,
+                strain = com.noop.domain.GooseLogic.resolveSessionStrain21(w),
                 distanceMeters = w.distanceM,
                 hasZonesJson = !w.zonesJSON.isNullOrBlank(),
                 hasRoutePolyline = !w.routePolyline.isNullOrBlank(),
@@ -998,16 +1014,16 @@ internal fun readPondUnlockInputsBlocking(
     workouts: List<WorkoutRow>,
     zone: ZoneId,
 ): PondLandmarkUnlockInputs {
-    var sleepPts: List<CoreRead.Point> = emptyList()
-    var chargePts: List<CoreRead.Point> = emptyList()
-    var effortPts: List<CoreRead.Point> = emptyList()
+    var sleepPts: List<CorePoint> = emptyList()
+    var chargePts: List<CorePoint> = emptyList()
+    var effortPts: List<CorePoint> = emptyList()
     val fromIso = selectedDate.minusDays(POND_HISTORY_LOOKBACK_DAYS).toString()
     val toIso = selectedDate.toString()
     try {
-        CoreRead.open(context)
-        sleepPts = CoreRead.series(CoreRead.Metric.SleepMinutes, fromIso, toIso)
-        chargePts = CoreRead.series(CoreRead.Metric.Charge, fromIso, toIso)
-        effortPts = CoreRead.series(CoreRead.Metric.Effort, fromIso, toIso)
+        val triplet = GooseStoreGateway.readPondSeriesTripletBlocking(context, fromIso, toIso)
+        sleepPts = triplet.first
+        chargePts = triplet.second
+        effortPts = triplet.third
     } catch (_: Throwable) {
         // Degrade gracefully when native SwiftCore JNI is absent in headless JVM unit tests
     }
@@ -1022,16 +1038,22 @@ internal fun readPondUnlockInputsBlocking(
             effortPoints = effortPts,
             zone = zone,
         )
-        recordPondVisitEnvelopeBlocking(store, toIso)
+        recordPondVisitEnvelopeBlocking(context, store, toIso)
         inputs
     } catch (_: Throwable) {
         PondLandmarkUnlockInputs(ledger = ActivityUnlockLedger.evaluate(emptyList()))
     }
 }
 
-private fun recordPondVisitEnvelopeBlocking(store: BiohackStore, dayIso: String) {
+private fun recordPondVisitEnvelopeBlocking(context: Context, store: BiohackStore, dayIso: String) {
     try {
-        val existingRaw = store.readTwinStateJson(POND_WORLD_STATE_KEY)
+        val sampleActive = GooseSampleSandbox.isSampleActive(context)
+        val admission = if (sampleActive) NoopApplication.writerAdmissionOrNull(context) else null
+        val existingRaw = if (sampleActive) {
+            admission?.readSampleTwinStateJson(POND_WORLD_STATE_KEY)
+        } else {
+            store.readTwinStateJson(POND_WORLD_STATE_KEY)
+        }
         var visits = 0
         var lastDay = ""
         if (!existingRaw.isNullOrBlank()) {
@@ -1045,12 +1067,16 @@ private fun recordPondVisitEnvelopeBlocking(store: BiohackStore, dayIso: String)
                 .put("lastDayIso", dayIso)
                 .put("visits", visits + 1)
                 .toString()
-            store.writeTwinStateJson(
-                payloadJson = next,
-                updatedEpochSec = System.currentTimeMillis() / 1000L,
-                schemaVersion = 1,
-                key = POND_WORLD_STATE_KEY,
-            )
+            if (sampleActive) {
+                admission?.writeSampleTwinStateJson(POND_WORLD_STATE_KEY, next)
+            } else {
+                store.writeTwinStateJson(
+                    payloadJson = next,
+                    updatedEpochSec = GooseSessionClocks.current().nowSec(),
+                    schemaVersion = 1,
+                    key = POND_WORLD_STATE_KEY,
+                )
+            }
         }
     } catch (_: Throwable) {
         // Non-critical sidecar memento counter
@@ -1069,10 +1095,11 @@ internal suspend fun runPondWorldTickerLoop(
     vaultSeed: Long,
     tickState: MutableIntState,
     reducedMotion: Boolean = false,
+    periodMs: Long = GoosePondWorldEngine.WORLD_TICK_PERIOD_MS,
 ) {
     if (!shouldRunPondWorldTicker(lifecycleResumed = true, reducedMotion = reducedMotion)) return
     while (true) {
-        delay(GoosePondWorldEngine.WORLD_TICK_PERIOD_MS)
+        delay(periodMs)
         holder.stepWorldTick(snapshot, plan, vaultSeed)
         tickState.intValue = (tickState.intValue + 1) and 0x7FFF
     }
@@ -1091,9 +1118,9 @@ internal fun resolvePondBioluminescentColor(
     val trialCompound = snapshot.activeTrial?.takeIf { it.isInActiveInterventionPhase }?.compoundName
     return when {
         snapshot.caffeineActiveNowMg >= 25.0 || snapshot.caffeineAtBedtimeMg >= 50.0 ->
-            GooseCompoundColors.forCompound(PkCompoundCatalog.CAFFEINE.id, tokens)
+            GooseCompoundColors.forCompound(ClinicalCatalog.CAFFEINE.id, tokens)
         snapshot.ethanolActiveDuringSleep ->
-            GooseCompoundColors.forCompound(PkCompoundCatalog.ETHANOL.id, tokens)
+            GooseCompoundColors.forCompound(ClinicalCatalog.ETHANOL.id, tokens)
         !trialCompound.isNullOrBlank() ->
             GooseCompoundColors.forCompound(trialCompound, tokens)
         snapshot.inSleepWindow ->
@@ -1167,13 +1194,12 @@ internal fun GoosePondWorldOverlay(
 
     LaunchedEffect(selectedDate, workouts.size) {
         val prevUnlocked = unlockedCount
-        val zone = ZoneId.systemDefault()
-        val loadedInputs = withContext(Dispatchers.IO) {
-            val store = BiohackStoreProvider.get(context)
+        val zone = GooseSessionClocks.current().zone
+        val loadedInputs = GooseStoreGateway.withBiohackStore(context, "the pond") { store ->
             readPondUnlockInputsBlocking(context, store, selectedDate, workouts, zone)
-        }
+        }.orNull()
         ensureActive()
-        val projected = GoosePondWorldEngine.projectLandmarks(loadedInputs, snapshot)
+        val projected = GoosePondWorldEngine.projectLandmarks(loadedInputs ?: return@LaunchedEffect, snapshot)
         inspectorCard = holder.applyLoadedUnlocks(projected, snapshot, plan, vaultSeed)
         val nextUnlocked = projected.values.count { it.isUnlocked }
         unlockedCount = nextUnlocked
@@ -1183,10 +1209,11 @@ internal fun GoosePondWorldOverlay(
         }
     }
 
-    LaunchedEffect(lifecycleOwner, holder, reducedMotion, snapshot, plan, vaultSeed) {
+    val batterySaverOn = rememberBatterySaverOn().value
+    LaunchedEffect(lifecycleOwner, holder, reducedMotion, snapshot, plan, vaultSeed, batterySaverOn) {
         if (reducedMotion) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            runPondWorldTickerLoop(holder, snapshot, plan, vaultSeed, tickState)
+            runPondWorldTickerLoop(holder, snapshot, plan, vaultSeed, tickState, periodMs = GooseBatterySaverCadence.pondTickPeriodMs(batterySaverOn))
         }
     }
     DisposableEffect(lifecycleOwner) {
@@ -1474,6 +1501,15 @@ internal fun GoosePondWindowContent(
             onDismiss = onDismiss,
             inspect = inspect,
         )
+        // This window covers the shell and its mark, so it has one of its own.
+        LocalGooseSampleData.current?.let { open ->
+            GooseChip(
+                GooseStrapState.Sample,
+                Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
+                    .padding(horizontal = GooseSpacing.PageMargin),
+                open = open,
+            )
+        }
     }
 }
 

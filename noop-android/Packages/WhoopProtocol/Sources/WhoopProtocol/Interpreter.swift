@@ -1,6 +1,6 @@
 import Foundation
 
-public struct DecodedField: Codable, Equatable {
+public struct DecodedField: Codable, Equatable, Sendable {
     public let off: Int
     public let len: Int
     public let name: String
@@ -10,7 +10,7 @@ public struct DecodedField: Codable, Equatable {
     public let note: String?
 }
 
-public struct ParsedFrame: Codable, Equatable {
+public struct ParsedFrame: Codable, Equatable, Sendable {
     /// The FULL integrity verdict of `verifyFrame` — header checksum, payload CRC32 and structural
     /// length together. It means "this frame is intact", NOT "this frame could be parsed": a frame
     /// with a broken header still carries its decoded `typeName` and `parsed` fields for inspection.
@@ -289,19 +289,23 @@ public func frameTypeName(_ frame: [UInt8], family: DeviceFamily) -> String? {
 ///
 /// `collectFields` follows `parseFrame(_:collectFields:)` exactly (D#742): default FALSE is the
 /// decode-only fast path with an identical `parsed` dict and an empty `fields` array.
-public func parseFrame(_ frame: [UInt8], family: DeviceFamily, collectFields: Bool = false) -> ParsedFrame {
+public func parseFrame(_ frame: [UInt8], family: DeviceFamily, collectFields: Bool = false,
+                       allowUnfamiliarHistoryWrapperRouting: Bool = false) -> ParsedFrame {
     switch family {
     case .whoop4:
         return parseFrame(frame, collectFields: collectFields)
     case .whoop5:
-        return parseFrameWhoop5(frame, collectFields: collectFields)
+        return parseFrameWhoop5(frame, collectFields: collectFields,
+                                allowUnfamiliarHistoryWrapperRouting: allowUnfamiliarHistoryWrapperRouting)
     }
 }
 
-private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool) -> ParsedFrame {
+private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool,
+                              allowUnfamiliarHistoryWrapperRouting: Bool = false) -> ParsedFrame {
     // D#969: gated identically to parseFrame — build the hex only when a consumer reads it.
     let rawHex = collectFields ? frame.map { String(format: "%02x", $0) }.joined() : ""
-    let check = verifyFrame(frame, family: .whoop5)
+    let check = verifyFrame(frame, family: .whoop5,
+                            allowUnfamiliarHistoryWrapperRouting: allowUnfamiliarHistoryWrapperRouting)
     // Minimum whoop5 frame: 8 header bytes + 1 payload byte + 4 CRC32 trailer. Below that, the type
     // byte at [8] would be the first byte of the frame's own CRC32 trailer, so nothing is decoded.
     if frame.count < FrameLimits.whoop5MinimumFrameBytes || frame[0] != 0xAA {
@@ -341,8 +345,28 @@ private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool) -> ParsedFr
     // matched the standard 2A37 profile to ~0.4 bpm). We reuse the 4.0 schema with that shift.
     let cmdByte = readU8(frame, innerStart + 2, limit) ?? 0
     let delta = innerStart - 4                       // = 4
-    let spec = schema.packet(forType: t)
-    if spec == nil {
+    let specType: Int
+    if t == PuffinPacketType.puffinCommandResponse {
+        specType = 36
+    } else if t == PuffinPacketType.puffinMetadata && check.ok {
+        // Strict-routing verified WHOOP 5/MG type-56 PUFFIN_METADATA uses the type-49 METADATA layout
+        // (meta_type @10, unix @11..14, trim_cursor @21..24). Unfamiliar-routing or CRC-failed type 56
+        // has check.ok == false and NEVER parses as METADATA.
+        specType = 49
+    } else {
+        specType = t
+    }
+    let spec = schema.packet(forType: specType)
+    if t == PuffinPacketType.liveSteps {
+        if check.ok, frame.count == 36 {
+            let steps = Whoop5LiveSteps.decodeVerified(frame: frame)
+            fb.add(10, 4, "packet_counter", "meta", value: .int(Int(steps.packetCounter)))
+            fb.add(14, 4, "unix", "time", value: .int(Int(steps.unixTime)))
+            fb.add(18, 2, "header_word", "meta", value: .int(Int(steps.headerWord)))
+            fb.add(20, 2, "step_count", "activity", value: .int(Int(steps.stepCount)))
+            fb.add(22, 1, "status", "meta", value: .int(Int(steps.status)))
+        }
+    } else if spec == nil {
         fb.add(innerStart + 2, 1, "cmd", "cmd",
                value: readU8(frame, innerStart + 2, limit).map { .int($0) })
         if let payloadEnd = payloadEnd, innerStart + 3 < payloadEnd, payloadEnd <= frame.count {
@@ -376,11 +400,11 @@ private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool) -> ParsedFr
             fb.parsed["rr_raw_ticks"] = .intArray(rawTicks)
             fb.parsed["rr_source_channel"] = .int(RRSourceChannel.whoop5Realtime.rawValue)
         } else if spec!.post == "historical_data" {
-            decodeWhoop5Historical(frame, fb: fb, payloadEnd: payloadEnd, limit: limit)
+            decodeWhoop5Historical(frame, fb: fb, limit: limit)
         } else if spec!.post == "metadata" {
             decodeWhoop5Metadata(frame, fb: fb, limit: limit)
         } else if spec!.post == "command_response" {
-            decodeWhoop5CommandResponse(frame, fb: fb, schema: schema, payloadEnd: payloadEnd,
+            decodeWhoop5CommandResponse(frame, verified: check.ok, fb: fb, schema: schema, payloadEnd: payloadEnd,
                                         limit: limit)
         } else if spec!.post == "event" {
             decodeWhoop5Event(frame, fb: fb, schema: schema, limit: limit)
@@ -421,14 +445,20 @@ private func parseFrameWhoop5(_ frame: [UInt8], collectFields: Bool) -> ParsedFr
 /// this replaced was a record from an unmapped layout that happened to decode a plausible `unix` and
 /// `gravity_x`/`heart_rate` slipping past the archive filter, so its bytes were kept nowhere at all.
 /// `Whoop5HistoricalLayoutMapTests` pins the set against the decoder's actual behaviour.
-public let mappedWhoop5HistoricalVersions: Set<Int> = [16, 18, 20, 21, 26]
+public let mappedWhoop5HistoricalVersions: Set<Int> = [16, 17, 18, 20, 21, 26]
 
 /// True when `frame` is a WHOOP 5/MG type-47 record whose layout version has NO field map — the
 /// records that reach the unmapped branch of `decodeWhoop5Historical` and are therefore never
 /// re-derivable from anything NOOP stores. Non-type-47 and too-short frames are false.
 public func isUnmappedWhoop5HistoricalRecord(_ frame: [UInt8]) -> Bool {
-    guard frame.count > 9, Int(frame[8]) == 47 else { return false }
-    return !mappedWhoop5HistoricalVersions.contains(Int(frame[9]))
+    guard let version = whoop5HistoricalVersion(frame) else { return false }
+    return !mappedWhoop5HistoricalVersions.contains(version)
+}
+
+func whoop5HistoricalVersion(_ frame: [UInt8]) -> Int? {
+    guard frame.count >= 14, frame[8] == 47 else { return nil }
+    let declared = Int(frame[2]) | (Int(frame[3]) << 8)
+    return readU8(frame, 9, min(frame.count - 4, declared + 4))
 }
 
 /// Decode a WHOOP 5.0 HISTORICAL_DATA (type 47) DSP biometric record.
@@ -447,8 +477,7 @@ public func isUnmappedWhoop5HistoricalRecord(_ frame: [UInt8]) -> Bool {
 /// PPG / SpO₂ / skin-temp live further in the 124-byte record but lack on-device ground truth, so
 /// they are left as a raw region rather than guessed (project rule: real captures, never invented
 /// offsets).
-private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, payloadEnd: Int?,
-                                    limit: Int) {
+private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, limit: Int) {
     // The layout version is the inner record's seq slot: a named inner field, so it is bounded like
     // any other. Out of bounds it stays -1, which routes the record to the unmapped branch below.
     let version = readU8(frame, 9, limit) ?? -1
@@ -464,18 +493,26 @@ private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, payloadE
     case 16:
         decodeWhoop5HistoricalV16(frame, fb: fb, limit: limit)
         return
+    case 17:
+        if let record = Whoop5Ecg.r17FromFrame(frame, allowStored: true) {
+            fb.parsed["unix"] = .int(Int(record.strapSeconds))
+            fb.parsed["ecg_sequence"] = .int(Int(record.sequence))
+            fb.parsed["ecg_sample_count"] = .int(Int(record.sampleCount))
+            fb.parsed["ecg_signal_quality"] = .int(Int(record.signalQualityRaw))
+            fb.parsed["ecg_progress"] = .int(Int(record.progress.raw))
+            fb.parsed["ecg_avg_hr"] = .int(Int(record.averageHR))
+            fb.parsed["ecg_samples"] = .intArray(record.samples.map(Int.init))
+        }
+        return
     case 20, 21:
-        decodeWhoop5HistoricalV2021(frame, fb: fb, version: version, payloadEnd: payloadEnd,
-                                    limit: limit)
+        decodeWhoop5HistoricalV2021(frame, fb: fb, version: version, limit: limit)
         return
     case 18:
         break   // falls through to the v18 field decode below
     default:
         // Unknown historical layout — describe it faithfully without inventing offsets. The bytes are
         // NOT lost: `rejectedHistoricalRecords` archives every record that lands here (#77 / #91).
-        if let payloadEnd = payloadEnd, 11 < payloadEnd, payloadEnd <= frame.count {
-            fb.region(11, payloadEnd, "HISTORICAL_DATA v\(version) (unmapped layout)", "unknown")
-        }
+        fb.region(11, limit, "HISTORICAL_DATA v\(version) (unmapped layout)", "unknown")
         return
     }
     if let idx = readDType(frame, 11, "u32", limit) {
@@ -699,9 +736,7 @@ private func decodeWhoop5Historical(_ frame: [UInt8], fb: FieldBuilder, payloadE
     // `frame`; the unmapped trailing bytes are preserved verbatim upstream (RawHistoryArchive for
     // undecodable records, the raw-capture batch when that toggle is on), so a future re-decode is
     // lossless. Kept in lockstep with the Android decodeWhoop5Historical provenance note.
-    if let payloadEnd = payloadEnd, 82 < payloadEnd, payloadEnd <= frame.count {
-        fb.region(82, payloadEnd, "optical/tail (mostly zero padding; see @106/@107/@108/@109/@113)", "unknown")
-    }
+    fb.region(82, limit, "optical/tail (mostly zero padding; see @106/@107/@108/@109/@113)", "unknown")
 }
 
 /// Decode a WHOOP 5.0/MG type-47 **version-16** record — the flash-banked raw ECG record (#2847).
@@ -753,7 +788,7 @@ private func decodeWhoop5HistoricalV16(_ frame: [UInt8], fb: FieldBuilder, limit
     // three bytes; `r16FromFrame` verifies both puffin CRCs over 1,584 of them. On an offload where most
     // records are some other layout, the cheap test is what keeps this out of the way.
     let base = Whoop5Ecg.rawTypeOffset
-    guard Whoop5Ecg.isR16Record(frame), base + Whoop5Ecg.r16InnerLength <= frame.count else { return }
+    guard base + Whoop5Ecg.r16InnerLength <= limit, Whoop5Ecg.isR16Record(frame) else { return }
     if let p = Whoop5Ecg.r16FromFrame(frame) {
         // The row's payload. `parseR16` refuses any other length, so this is always `r16InnerLength`
         // bytes and the store can assert that rather than trust it.
@@ -889,8 +924,7 @@ private func decodeWhoop5HistoricalV26(_ frame: [UInt8], fb: FieldBuilder, limit
 /// but its measurement wavelengths and channel geometry remain OPEN, so those channels stay neutrally
 /// named. This layer exposes raw i16 (v21) or sign-extended i32 (v20) arrays; `Whoop5RawImu.decode`
 /// applies the v21 physical scales.
-private func decodeWhoop5HistoricalV2021(_ frame: [UInt8], fb: FieldBuilder, version: Int,
-                                         payloadEnd: Int?, limit: Int) {
+private func decodeWhoop5HistoricalV2021(_ frame: [UInt8], fb: FieldBuilder, version: Int, limit: Int) {
     if let marker = readU8(frame, 10, limit) {
         fb.add(10, 1, "layout_marker", "meta", value: .int(marker))
     }
@@ -994,13 +1028,17 @@ public func whoop5HistoricalAckFrame(endData: [UInt8], seq: UInt8) -> [UInt8] {
 /// mapped from a real WHOOP 5 capture (firmware 50.38.1.0), not ported on faith. Commands that return
 /// a short stub on this firmware (REPORT_VERSION_INFO / GET_EXTENDED_BATTERY_INFO) or aren't served
 /// (GET_CLOCK — unneeded, since realtime + historical carry real unix) are intentionally left undecoded.
-private func decodeWhoop5CommandResponse(_ frame: [UInt8], fb: FieldBuilder, schema: Schema,
+private func decodeWhoop5CommandResponse(_ frame: [UInt8], verified: Bool, fb: FieldBuilder, schema: Schema,
                                          payloadEnd: Int?, limit: Int) {
     guard let payloadEnd = payloadEnd, 11 < payloadEnd, payloadEnd <= frame.count else { return }
     guard let respCmd = readU8(frame, 10, limit) else { return }
     let name = schema.enumName("CommandNumber", respCmd)   // e.g. "GET_BATTERY_LEVEL(26)"
     let pay = Array(frame[11..<payloadEnd])
-    fb.region(11, payloadEnd, "response payload", "cmd")
+    if respCmd == 145 {
+        fb.region(11, min(27, payloadEnd), "hello prefix", "cmd")
+    } else {
+        fb.region(11, payloadEnd, "response payload", "cmd")
+    }
     // Origin-seq echo + result code, the 4.0 offsets shifted by the usual +4 (#894). The Kotlin twin has
     // always published both here; this decoder published neither. Bounded by `pay` so a short reply
     // decodes nothing rather than reading the CRC32 trailer as a result.
@@ -1041,14 +1079,32 @@ private func decodeWhoop5CommandResponse(_ frame: [UInt8], fb: FieldBuilder, sch
             fb.parsed["history_oldest"] = .int(Int(oldest))
             fb.parsed["history_newest"] = .int(Int(newest))
         }
-    } else if respCmd == 145, pay.count >= 26 {
+    } else if respCmd == 145, verified, pay.count >= 2 {
+        let bodyLength = pay.count - 2
+        fb.parsed["hello_len"] = .int(bodyLength)
+        let recognised = bodyLength >= 107 && bodyLength != 109 && [1, 3].contains(pay[2])
+        if pay[1] == 2 || (recognised && pay[3..<16].allSatisfy { $0 == 0 }
+                          && pay[93...].allSatisfy { $0 == 0 }) {
+            fb.parsed["hello_state"] = .string("pending")
+            return
+        }
+        if recognised {
+            fb.parsed["hello_state"] = .string("decoded")
+            fb.parsed["hello_battery_pct"] = .double(Double(u32le(pay, 3)) / 10.0)
+            fb.parsed["hello_charging"] = .bool(pay[7] != 0)
+            fb.parsed["hello_on_wrist"] = .bool(pay[104] == 1)
+            if bodyLength >= 111 {
+                fb.parsed["hello_lock_state"] = .string(HelloLockState(byte: pay[105]).rawValue)
+                fb.parsed["hello_lock_counter"] = .int(Int(u32le(pay, 109)))
+            }
+        }
+        guard pay.count >= 26 else { return }
         // GET_HELLO info block: the strap SERIAL and the firmware VERSION; the session token (also in this
         // response) is deliberately never read. The printable ASCII at pay[16] was first read as a
         // model-style device name, but on a WHOOP MG (fw 50.41.1.0, 2026-10-31) it starts with "5AM", the
         // MG prefix of the DIS serial (`Whoop5Variant.mgSerialPrefix`), so it is published as
-        // `strap_serial` (#1303). Nothing logs it. The version is 4 bytes at pay[93], after the
-        // (fixed-width on this firmware) serial+token region. Re-verify the version offset across
-        // firmwares; the guards (printable serial / pay[93]==50 "5.0" generation) fail closed.
+        // `strap_serial` (#1303). The firmware at pay[93] follows the identity region. For older
+        // replies without a recognised revision, preserve the existing generation-byte guard.
         var serialBytes: [UInt8] = []
         var i = 16
         while i < pay.count, pay[i] != 0, (32...126).contains(pay[i]), serialBytes.count < 24 {
@@ -1057,14 +1113,14 @@ private func decodeWhoop5CommandResponse(_ frame: [UInt8], fb: FieldBuilder, sch
         if serialBytes.count >= 6 {
             fb.parsed["strap_serial"] = .string(String(decoding: serialBytes, as: UTF8.self))
         }
-        // Carried raw for comparison across straps: 0 on that MG capture. Meaning not established, so it
-        // keeps an offset name and nothing reads it.
-        if pay.count >= 93 {
+        // Preserve the original offset diagnostic for legacy replies.
+        if !recognised, pay.count >= 93 {
             let word = UInt32(pay[89]) | (UInt32(pay[90]) << 8) | (UInt32(pay[91]) << 16) | (UInt32(pay[92]) << 24)
             fb.parsed["hello_u32_89"] = .int(Int(word))
         }
-        if pay.count >= 97, pay[93] == 50 {
-            fb.parsed["fw_version"] = .string("\(pay[93]).\(pay[94]).\(pay[95]).\(pay[96])")
+        if pay.count >= 100, recognised || pay[93] == 50 {
+            let build = u32le(pay, 96)
+            fb.parsed["fw_version"] = .string("\(pay[93]).\(pay[94]).\(pay[95]).\(build)")
         } else {
             // The guards fail closed by design, which left a strap reporting no firmware with no way to
             // say WHY - a different generation byte and a MOVED offset look identical from a log. Carry
@@ -1156,5 +1212,4 @@ private func hexFrameSlice(_ f: [UInt8], _ start: Int, _ end: Int) -> String {
 
 // Post-hook registry (populated in PostHooks.swift by Task B7).
 // name -> (FieldBuilder, frame, length, schema) -> Void
-typealias PostHook = (FieldBuilder, [UInt8], Int?, Schema) -> Void
-var postHooks: [String: PostHook] = [:]
+typealias PostHook = @Sendable (FieldBuilder, [UInt8], Int?, Schema) -> Void

@@ -16,7 +16,7 @@ import Foundation
 /// The cache is in-memory and per-device — it never persists and never crosses the `.noopbak` boundary — so
 /// it only has to invalidate correctly on one platform; the Kotlin twin (`AnalyzeRecentDayCache`) mirrors
 /// the shape but the two key strings are NOT required to match byte-for-byte across platforms.
-public enum AnalyzeRecentDayCache {
+enum AnalyzeRecentDayCache {
 
     /// WHICH part of a day's cache key moved, for the miss reason on the reuse line (#2073).
     ///
@@ -29,7 +29,7 @@ public enum AnalyzeRecentDayCache {
     ///
     /// Keys are `owner|hrCount:hrMaxTs:anchor:detail|streams`, so the segment that differs names the
     /// cause. Pure, and pinned by the same table of cases as the Kotlin twin.
-    public static func missReason(cachedKey: String, freshKey: String) -> String {
+    static func missReason(cachedKey: String, freshKey: String) -> String {
         if cachedKey == freshKey { return "none" }
         let a = cachedKey.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
         let b = freshKey.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
@@ -67,7 +67,7 @@ public enum AnalyzeRecentDayCache {
     /// Inputs that feed `analyzeDay` but are pass-global rather than per-day (profile, baselines1, sleep
     /// need / consistency, habitual midsleep, tz, stager toggles) are NOT in this key — the engine drops the
     /// whole cache when its pass config signature changes, which covers them.
-    public static func cacheKey(owner: String, hrCount: Int, hrMaxTs: Int, skinAnchorRaw: Double?,
+    static func cacheKey(owner: String, hrCount: Int, hrMaxTs: Int, skinAnchorRaw: Double?,
                                 streams: String,
                                 // #1575: whether this day is the one that emits the PER-WINDOW HRV detail
                                 // (`dayStart == nowLocalMidnight`). Now that an active trace no longer

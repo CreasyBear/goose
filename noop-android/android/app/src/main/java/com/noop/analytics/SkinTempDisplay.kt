@@ -1,5 +1,9 @@
 package com.noop.analytics
 
+import com.noop.biohack.lastSkinTempReadingRow
+import com.noop.domain.UnitFormatter
+import com.noop.prefs.TemperatureUnit
+
 /**
  * How to present the bimodal `skinTempDevC` / `skin_temp` field (#622).
  *
@@ -95,7 +99,7 @@ object SkinTempDisplay {
 
     /** Trailing unit chip: `"°C"` / `"°F"` for absolute, `"Δ°C"` / `"Δ°F"` for deviation. */
     fun unitSymbol(kind: Kind, fahrenheit: Boolean): String {
-        val base = if (fahrenheit) "°F" else "°C"
+        val base = UnitFormatter.temperatureUnit(if (fahrenheit) TemperatureUnit.FAHRENHEIT else TemperatureUnit.CELSIUS)
         return if (kind == Kind.ABSOLUTE) base else "Δ$base"
     }
 
@@ -110,7 +114,7 @@ object SkinTempDisplay {
         decimals: Int = 1,
     ): String {
         val display = if (fahrenheit) {
-            if (kind == Kind.ABSOLUTE) value * 9.0 / 5.0 + 32.0 else value * 9.0 / 5.0
+            if (kind == Kind.ABSOLUTE) UnitFormatter.celsiusToFahrenheit(value) else UnitFormatter.celsiusDeltaToFahrenheit(value)
         } else {
             value
         }

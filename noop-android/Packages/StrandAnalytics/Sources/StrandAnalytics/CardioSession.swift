@@ -35,12 +35,12 @@ import WhoopStore
 /// `WorkoutCatalog`), lowercased and stripped of punctuation so "Treadmill run", "treadmill_run" and
 /// "TreadmillRun" all land together. Anything unrecognised is `.unknown` and gets the neutral readout:
 /// a sport this build has never seen must still show its duration and heart rate.
-public enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
+package enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
     case foot, cycling, swimming, rowing, other, strength, unknown
 
     /// Whether this modality belongs in the cardio lane at all. Strength sessions do not: they have
     /// their own screen, and folding them in is how "average pace" ends up printed on a bench day.
-    public var isCardio: Bool {
+    var isCardio: Bool {
         switch self {
         case .strength: return false
         default:        return true
@@ -48,9 +48,9 @@ public enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
     }
 
     /// How the sport's speed is conventionally read.
-    public enum Readout: Equatable, Sendable { case pace, speed, none }
+    package enum Readout: Equatable, Sendable { case pace, speed, none }
 
-    public var readout: Readout {
+    package var readout: Readout {
         switch self {
         case .foot, .swimming:      return .pace     // minutes per kilometre / per 100 m
         case .cycling, .rowing:     return .speed    // kilometres per hour
@@ -66,10 +66,10 @@ public enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
     /// Showing a swim as "4:37 /km" is technically the same number and is read by nobody — the header
     /// above already said as much, but only the comment knew. This is the property that lets the
     /// display layer act on it.
-    public var usesPerHundredMetres: Bool { self == .swimming }
+    var usesPerHundredMetres: Bool { self == .swimming }
 
     /// Locale-stable key; the display layer localizes.
-    public var label: String {
+    package var label: String {
         switch self {
         case .foot:      return "On foot"
         case .cycling:   return "Cycling"
@@ -82,7 +82,7 @@ public enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
     }
 
     /// Classify a stored sport label.
-    public static func of(sport: String) -> CardioModality {
+    package static func of(sport: String) -> CardioModality {
         let key = sport.lowercased().filter { $0.isLetter || $0.isNumber }
         func has(_ needle: String) -> Bool { key.contains(needle) }
 
@@ -102,25 +102,25 @@ public enum CardioModality: String, Equatable, Sendable, CaseIterable, Codable {
 }
 
 /// One cardio session, with everything derivable from the stored row already worked out.
-public struct CardioSessionMetrics: Equatable, Sendable {
-    public let startTs: Int
-    public let endTs: Int
-    public let day: String
-    public let sport: String
-    public let source: String
-    public let modality: CardioModality
-    public let durationS: Double?
-    public let distanceM: Double?
-    public let avgHr: Int?
-    public let maxHr: Int?
-    public let energyKcal: Double?
-    public let strain: Double?
-    public let steps: Int?
+package struct CardioSessionMetrics: Equatable, Sendable {
+    package let startTs: Int
+    package let endTs: Int
+    package let day: String
+    package let sport: String
+    package let source: String
+    package let modality: CardioModality
+    package let durationS: Double?
+    package let distanceM: Double?
+    package let avgHr: Int?
+    package let maxHr: Int?
+    package let energyKcal: Double?
+    package let strain: Double?
+    package let steps: Int?
     /// Additive cardiovascular load (raw TRIMP). Kept separate from `strain`, the compressed Effort
     /// presentation, because logarithmic Effort values cannot be summed across sessions.
-    public let cardioLoad: Double?
+    package let cardioLoad: Double?
 
-    public init(startTs: Int, endTs: Int, day: String, sport: String, source: String,
+    package init(startTs: Int, endTs: Int, day: String, sport: String, source: String,
                 modality: CardioModality, durationS: Double?, distanceM: Double?,
                 avgHr: Int?, maxHr: Int?, energyKcal: Double?, strain: Double?, steps: Int?,
                 cardioLoad: Double? = nil) {
@@ -142,25 +142,25 @@ public struct CardioSessionMetrics: Equatable, Sendable {
 
     /// Minimum distance before a pace or a speed is offered at all. Below 100 m the figure is dominated
     /// by where the GPS thought the session started.
-    public static let minimumDistanceM = 100.0
+    static let minimumDistanceM = 100.0
     /// Minimum duration, for the same reason from the other side.
-    public static let minimumDurationS = 60.0
+    static let minimumDurationS = 60.0
 
     /// Seconds per kilometre. Nil unless both measurements are present and large enough to mean
     /// something.
-    public var paceSecPerKm: Double? {
+    var paceSecPerKm: Double? {
         guard let d = distanceM, d >= Self.minimumDistanceM,
               let t = durationS, t >= Self.minimumDurationS else { return nil }
         return t / (d / 1000)
     }
 
     /// Seconds per 100 m — how swimming is read. Same guards.
-    public var paceSecPer100m: Double? {
+    var paceSecPer100m: Double? {
         paceSecPerKm.map { $0 / 10 }
     }
 
     /// Kilometres per hour.
-    public var speedKmh: Double? {
+    package var speedKmh: Double? {
         guard let d = distanceM, d >= Self.minimumDistanceM,
               let t = durationS, t >= Self.minimumDurationS else { return nil }
         return (d / 1000) / (t / 3600)
@@ -175,7 +175,7 @@ public struct CardioSessionMetrics: Equatable, Sendable {
     /// It is ALSO confounded by heat, hills, wind, altitude, sleep and how hard the session was meant
     /// to be. The caller must never present a single value as a verdict, and never compare it across
     /// sports.
-    public var beatsPerKm: Double? {
+    var beatsPerKm: Double? {
         guard let hr = avgHr, hr > 0,
               let d = distanceM, d >= Self.minimumDistanceM,
               let t = durationS, t >= Self.minimumDurationS else { return nil }
@@ -183,21 +183,21 @@ public struct CardioSessionMetrics: Equatable, Sendable {
     }
 
     /// Minutes of moving time, from the recorded duration and falling back to the session window.
-    public var minutes: Double {
+    package var minutes: Double {
         (durationS ?? Double(max(0, endTs - startTs))) / 60
     }
 }
 
 /// One sport's share of a window.
-public struct CardioSportTotal: Equatable, Sendable {
-    public let sport: String
-    public let modality: CardioModality
-    public let sessionCount: Int
-    public let minutes: Double
-    public let distanceM: Double
-    public let energyKcal: Double
+struct CardioSportTotal: Equatable, Sendable {
+    let sport: String
+    let modality: CardioModality
+    let sessionCount: Int
+    let minutes: Double
+    let distanceM: Double
+    let energyKcal: Double
 
-    public init(sport: String, modality: CardioModality, sessionCount: Int, minutes: Double,
+    init(sport: String, modality: CardioModality, sessionCount: Int, minutes: Double,
                 distanceM: Double, energyKcal: Double) {
         self.sport = sport
         self.modality = modality
@@ -209,22 +209,22 @@ public struct CardioSportTotal: Equatable, Sendable {
 }
 
 /// One Monday–Sunday week of cardio.
-public struct CardioWeekSummary: Equatable, Sendable {
-    public let mondayKey: String
-    public let sessionCount: Int
-    public let minutes: Double
-    public let distanceM: Double
-    public let energyKcal: Double
+struct CardioWeekSummary: Equatable, Sendable {
+    let mondayKey: String
+    let sessionCount: Int
+    let minutes: Double
+    let distanceM: Double
+    let energyKcal: Double
     /// Summed additive Cardio Load over the sessions that carry one, on ONE axis: raw TRIMP where the
     /// history has it, stored Effort where it has none (`CardioSession.totalsUseCardioLoad`). Nil means
     /// unmeasured rather than an easy week.
-    public let effort: Double?
+    let effort: Double?
     /// How many of the sessions carried a distance. Reported for the same reason `volumeSetCount` is:
     /// a weekly distance is a different claim when half the sessions had none.
-    public let sessionsWithDistance: Int
-    public let bySport: [CardioSportTotal]
+    let sessionsWithDistance: Int
+    let bySport: [CardioSportTotal]
 
-    public init(mondayKey: String, sessionCount: Int, minutes: Double, distanceM: Double,
+    init(mondayKey: String, sessionCount: Int, minutes: Double, distanceM: Double,
                 energyKcal: Double, effort: Double?, sessionsWithDistance: Int,
                 bySport: [CardioSportTotal]) {
         self.mondayKey = mondayKey
@@ -243,12 +243,12 @@ public struct CardioWeekSummary: Equatable, Sendable {
 /// A 5 km best and a marathon best are different achievements, and one average pace over a long session
 /// is not evidence about a short one. The bands are conventional distances for the modality; they group,
 /// they do not score.
-public enum CardioDistanceBand: String, Equatable, Sendable, CaseIterable, Codable {
+enum CardioDistanceBand: String, Equatable, Sendable, CaseIterable, Codable {
     case short, medium, long, veryLong
 
     /// Metres, per modality. Cycling distances are simply larger than running ones; using one set of
     /// cut points for both would put every ride in the top band.
-    public static func of(distanceM: Double, modality: CardioModality) -> CardioDistanceBand? {
+    static func of(distanceM: Double, modality: CardioModality) -> CardioDistanceBand? {
         guard distanceM >= CardioSessionMetrics.minimumDistanceM else { return nil }
         let km = distanceM / 1000
         switch modality {
@@ -279,7 +279,7 @@ public enum CardioDistanceBand: String, Equatable, Sendable, CaseIterable, Codab
 
     /// Locale-stable key. The display layer localizes AND appends the modality's own distances, which
     /// is why the label carries no numbers of its own.
-    public var label: String {
+    var label: String {
         switch self {
         case .short:    return "Short"
         case .medium:   return "Medium"
@@ -290,16 +290,16 @@ public enum CardioDistanceBand: String, Equatable, Sendable, CaseIterable, Codab
 }
 
 /// A measured cardio best.
-public struct CardioBest: Equatable, Sendable {
+struct CardioBest: Equatable, Sendable {
     /// Metres for a distance best, seconds for a duration best, seconds per kilometre for a pace best.
-    public let value: Double
-    public let day: String
-    public let startTs: Int
-    public let sport: String
-    public let distanceM: Double?
-    public let durationS: Double?
+    let value: Double
+    let day: String
+    let startTs: Int
+    let sport: String
+    let distanceM: Double?
+    let durationS: Double?
 
-    public init(value: Double, day: String, startTs: Int, sport: String,
+    init(value: Double, day: String, startTs: Int, sport: String,
                 distanceM: Double?, durationS: Double?) {
         self.value = value
         self.day = day
@@ -311,30 +311,30 @@ public struct CardioBest: Equatable, Sendable {
 }
 
 /// Every measured best for one sport.
-public struct CardioBests: Equatable, Sendable {
-    public let farthest: CardioBest?
-    public let longest: CardioBest?
+struct CardioBests: Equatable, Sendable {
+    let farthest: CardioBest?
+    let longest: CardioBest?
     /// Fastest AVERAGE pace within each band of session length. Never a split: this build has no
     /// per-kilometre data, so "your fastest 5 km" would be a claim the log cannot support.
-    public let fastestPaceByBand: [CardioDistanceBand: CardioBest]
+    let fastestPaceByBand: [CardioDistanceBand: CardioBest]
 
-    public init(farthest: CardioBest?, longest: CardioBest?,
+    init(farthest: CardioBest?, longest: CardioBest?,
                 fastestPaceByBand: [CardioDistanceBand: CardioBest]) {
         self.farthest = farthest
         self.longest = longest
         self.fastestPaceByBand = fastestPaceByBand
     }
 
-    public var isEmpty: Bool { farthest == nil && longest == nil && fastestPaceByBand.isEmpty }
+    var isEmpty: Bool { farthest == nil && longest == nil && fastestPaceByBand.isEmpty }
 }
 
-public enum CardioSession {
+package enum CardioSession {
 
     // MARK: - One session
 
     /// Derive one session's figures. Rows of any source are accepted; the caller decides what to feed
     /// in, and `metrics.modality.isCardio` is how a strength row is dropped.
-    public static func metrics(for row: WorkoutRow, tzOffsetSeconds: Int = 0,
+    package static func metrics(for row: WorkoutRow, tzOffsetSeconds: Int = 0,
                                cardioLoad: Double? = nil) -> CardioSessionMetrics {
         CardioSessionMetrics(
             startTs: row.startTs, endTs: row.endTs,
@@ -347,7 +347,7 @@ public enum CardioSession {
     }
 
     /// Every cardio session in `rows`, newest first, strength rows dropped.
-    public static func sessions(_ rows: [WorkoutRow], tzOffsetSeconds: Int = 0,
+    static func sessions(_ rows: [WorkoutRow], tzOffsetSeconds: Int = 0,
                                 cardioLoadByStart: [Int: Double] = [:]) -> [CardioSessionMetrics] {
         rows.map { metrics(for: $0, tzOffsetSeconds: tzOffsetSeconds,
                            cardioLoad: cardioLoadByStart[$0.startTs]) }
@@ -361,7 +361,7 @@ public enum CardioSession {
     ///
     /// Monday-anchored to match `WeeklyDigestEngine` and the Strength week, so one session cannot land
     /// in different weeks on two screens.
-    public static func week(containing anchorDay: String,
+    static func week(containing anchorDay: String,
                             sessions: [CardioSessionMetrics]) -> CardioWeekSummary {
         guard let monday = WeeklyDigestEngine.mondayOfWeek(containing: anchorDay) else {
             return CardioWeekSummary(mondayKey: anchorDay, sessionCount: 0, minutes: 0, distanceM: 0,
@@ -414,7 +414,7 @@ public enum CardioSession {
     }
 
     /// Minutes and distance per LOCAL day, for a trend line.
-    public static func dailyTotals(_ sessions: [CardioSessionMetrics])
+    static func dailyTotals(_ sessions: [CardioSessionMetrics])
         -> (minutesByDay: [String: Double], distanceByDay: [String: Double]) {
         var minutes: [String: Double] = [:]
         var distance: [String: Double] = [:]
@@ -435,12 +435,12 @@ public enum CardioSession {
     /// The axis is therefore chosen ONCE per set: if any session carries TRIMP the totals are TRIMP and
     /// the unmeasured sessions are left out (they are missing data, not easy sessions); with no TRIMP at
     /// all every session falls back to its stored Effort, which keeps an older history readable.
-    public static func totalsUseCardioLoad(_ sessions: [CardioSessionMetrics]) -> Bool {
+    static func totalsUseCardioLoad(_ sessions: [CardioSessionMetrics]) -> Bool {
         sessions.contains { $0.cardioLoad != nil }
     }
 
     /// The one additive figure for a session under that decision, or nil when it carries none.
-    public static func additiveLoad(_ session: CardioSessionMetrics, usingCardioLoad: Bool) -> Double? {
+    static func additiveLoad(_ session: CardioSessionMetrics, usingCardioLoad: Bool) -> Double? {
         usingCardioLoad ? session.cardioLoad : session.strain
     }
 
@@ -455,7 +455,7 @@ public enum CardioSession {
     ///
     /// The daily series is dense and zero-filled. Rest days therefore remain real zeros, and the result
     /// uses `TrainingLoad`'s signed percentage instead of importing team-sport ACWR colour bands.
-    public static func cardioLoadTrend(_ sessions: [CardioSessionMetrics],
+    static func cardioLoadTrend(_ sessions: [CardioSessionMetrics],
                                        asOf now: Date = Date(),
                                        tzOffsetSeconds: Int = 0) -> LoadTrend? {
         var effortByDay: [String: Double] = [:]
@@ -476,7 +476,7 @@ public enum CardioSession {
     /// Matched on the stored label exactly (case-insensitively), not on modality: "Running" and
     /// "Treadmill run" are both on foot and their paces are not comparable, so folding them into one
     /// curve would draw a decline every time the weather turned.
-    public static func history(sport: String,
+    static func history(sport: String,
                                sessions: [CardioSessionMetrics]) -> [CardioSessionMetrics] {
         sessions
             .filter { $0.sport.caseInsensitiveCompare(sport) == .orderedSame }
@@ -484,7 +484,7 @@ public enum CardioSession {
     }
 
     /// Which sports appear, with how many sessions — the list a picker offers, most-trained first.
-    public static func sportFrequency(_ sessions: [CardioSessionMetrics]) -> [(sport: String, sessions: Int)] {
+    static func sportFrequency(_ sessions: [CardioSessionMetrics]) -> [(sport: String, sessions: Int)] {
         var counts: [String: Int] = [:]
         for session in sessions { counts[session.sport, default: 0] += 1 }
         return counts
@@ -498,7 +498,7 @@ public enum CardioSession {
     ///
     /// Ties keep the EARLIEST session, for the same reason the strength records do: a best was set the
     /// first time it was reached.
-    public static func bests(sport: String, sessions: [CardioSessionMetrics]) -> CardioBests {
+    static func bests(sport: String, sessions: [CardioSessionMetrics]) -> CardioBests {
         let mine = history(sport: sport, sessions: sessions)
         var farthest: CardioBest?
         var longest: CardioBest?
@@ -535,7 +535,7 @@ public enum CardioSession {
     /// Same shape, same reasoning and the same three-week floor as `StrengthSession.typicalWeeklySets`:
     /// NOOP has no evidence about anyone's correct weekly volume, only about what this person does.
     /// Weeks with no session at all are skipped rather than counted as zero.
-    public static func typicalWeeklyMinutes(_ sessions: [CardioSessionMetrics],
+    static func typicalWeeklyMinutes(_ sessions: [CardioSessionMetrics],
                                             endingBefore anchorDay: String,
                                             weeks: Int = 8) -> ClosedRange<Double>? {
         guard let thisMonday = WeeklyDigestEngine.mondayOfWeek(containing: anchorDay) else { return nil }
@@ -558,7 +558,7 @@ public enum CardioSession {
     ///
     /// Returned as points rather than a verdict. The caller draws a trend and says what it is; a single
     /// value means nothing, and this function has no way to know whether it was 30 °C that day.
-    public static func beatsPerKmSeries(sport: String,
+    static func beatsPerKmSeries(sport: String,
                                         sessions: [CardioSessionMetrics]) -> [(startTs: Int, day: String, value: Double)] {
         history(sport: sport, sessions: sessions).compactMap { session in
             session.beatsPerKm.map { (session.startTs, session.day, $0) }
@@ -567,12 +567,12 @@ public enum CardioSession {
 }
 
 /// One sport's part of a week's measured cardio load.
-public struct CardioSportLoadShare: Equatable, Sendable {
-    public let sport: String
-    public let modality: CardioModality
-    public let load: Double
+struct CardioSportLoadShare: Equatable, Sendable {
+    let sport: String
+    let modality: CardioModality
+    let load: Double
     /// Of the week's measured load, 0…1.
-    public let share: Double
+    let share: Double
 }
 
 extension CardioSession {
@@ -585,7 +585,7 @@ extension CardioSession {
 
     /// Each sport's share of the week's measured load, largest first. Sessions without a measured load
     /// are left out of both sides, so a share never mixes measured and unmeasured work.
-    public static func loadShareBySport(inWeekContaining anchorDay: String,
+    static func loadShareBySport(inWeekContaining anchorDay: String,
                                         sessions: [CardioSessionMetrics]) -> [CardioSportLoadShare] {
         var bySport: [String: (modality: CardioModality, load: Double)] = [:]
         for session in inWeek(containing: anchorDay, sessions) {
@@ -601,7 +601,7 @@ extension CardioSession {
 
     /// One sport's pace over the week: total moving time over total distance, in seconds per kilometre,
     /// from the sessions that recorded both. Nil when none did.
-    public static func weeklyPaceSecPerKm(sport: String, inWeekContaining anchorDay: String,
+    static func weeklyPaceSecPerKm(sport: String, inWeekContaining anchorDay: String,
                                           sessions: [CardioSessionMetrics]) -> Double? {
         var seconds = 0.0, metres = 0.0
         for session in inWeek(containing: anchorDay, sessions)
@@ -616,7 +616,7 @@ extension CardioSession {
     }
 
     /// The week's average heart rate, weighted by each session's duration, over sessions carrying both.
-    public static func weeklyAverageHr(inWeekContaining anchorDay: String,
+    static func weeklyAverageHr(inWeekContaining anchorDay: String,
                                        sessions: [CardioSessionMetrics]) -> Double? {
         var beats = 0.0, seconds = 0.0
         for session in inWeek(containing: anchorDay, sessions) {
@@ -629,7 +629,7 @@ extension CardioSession {
 
     /// The median weekly average heart rate over the preceding `weeks` weeks that have one. Nil below
     /// three such weeks, the same floor the usual weekly minutes use.
-    public static func typicalWeeklyAverageHr(_ sessions: [CardioSessionMetrics],
+    static func typicalWeeklyAverageHr(_ sessions: [CardioSessionMetrics],
                                               endingBefore anchorDay: String,
                                               weeks: Int = 8) -> Double? {
         guard let thisMonday = WeeklyDigestEngine.mondayOfWeek(containing: anchorDay) else { return nil }

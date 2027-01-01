@@ -22,7 +22,7 @@ final class WorkoutRecordingStoreTests: XCTestCase {
         try await store.saveWorkoutRecording(row(), deviceId: "A", payloadJSON: "original route, zones, pauses, laps")
         let backupPath = directory.appendingPathComponent("backup.sqlite").path
         let writer = try DatabaseQueue(path: backupPath)
-        try store.registryWriter.backup(to: writer)
+        try await store.backupRecordingsForTest(to: writer)
         let restored = try await WhoopStore(path: backupPath)
         let payload = try await restored.workoutRecording(for: WorkoutKey(deviceId: "A", startTs: 100, sport: "Running"))
         XCTAssertEqual(payload, "original route, zones, pauses, laps")
@@ -48,7 +48,7 @@ final class WorkoutRecordingStoreTests: XCTestCase {
 
     func testEvidenceFailureRollsBackWorkoutAndEnergy() async throws {
         let store = try await WhoopStore.inMemory()
-        try await store.registryWriter.write { db in
+        try await store.syncWrite { db in
             try db.execute(sql: """
                 CREATE TRIGGER rejectRecording BEFORE INSERT ON workoutRecording
                 BEGIN SELECT RAISE(ABORT, 'forced failure'); END
@@ -59,7 +59,7 @@ final class WorkoutRecordingStoreTests: XCTestCase {
             XCTFail("Transaction must fail")
         } catch { }
         let rows = try await store.workouts(deviceId: "A", from: 0, to: 1000, limit: 100)
-        let energyCount = try await store.registryWriter.read { db in
+        let energyCount = try await store.syncRead { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM workoutEnergySource")
         }
         XCTAssertTrue(rows.isEmpty)
@@ -73,12 +73,12 @@ final class WorkoutRecordingStoreTests: XCTestCase {
         let old = WorkoutKey(deviceId: "A", startTs: 100, sport: "Running")
         let new = WorkoutKey(deviceId: "A", startTs: 200, sport: "Walking")
         try await store.copyWorkoutRecording(from: old, to: new)
-        try await store.deleteWorkouts(deviceId: "A", sport: "Running", from: 100, to: 100)
+        try await store.syncWrite { db in _ = try WhoopStore.deleteWorkout(db, old, nil) }
         let gone = try await store.workoutRecording(for: old)
         let kept = try await store.workoutRecording(for: new)
         XCTAssertNil(gone)
         XCTAssertEqual(kept, "original zones and splits")
-        try await store.deleteWorkouts(deviceId: "A", sport: "Walking", from: 200, to: 200)
+        try await store.syncWrite { db in _ = try WhoopStore.deleteWorkout(db, new, nil) }
         let deleted = try await store.workoutRecording(for: new)
         XCTAssertNil(deleted)
     }
@@ -90,5 +90,11 @@ final class WorkoutRecordingStoreTests: XCTestCase {
         }
         let first = try await store.workoutRecording(for: WorkoutKey(deviceId: "A", startTs: 1, sport: "Running"))
         XCTAssertEqual(first, "capture 1")
+    }
+}
+
+private extension WhoopStore {
+    func backupRecordingsForTest(to destination: DatabaseQueue) throws {
+        try dbWriter.backup(to: destination)
     }
 }

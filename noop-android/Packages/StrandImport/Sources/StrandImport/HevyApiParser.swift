@@ -16,23 +16,23 @@ import WhoopStore
 
 /// What a parse produced, plus how much it had to drop. The count is reported to the user rather than
 /// swallowed — a sync that quietly discarded half a workout would be worse than one that failed.
-public struct HevyParseResult<T: Sendable>: Sendable {
-    public var items: [T]
+package struct HevyParseResult<T: Sendable>: Sendable {
+    package var items: [T]
     /// Documents (or nested sets) dropped: no id, no usable timestamp, or nothing measurable in them.
-    public var skipped: Int
+    package var skipped: Int
 
-    public init(items: [T], skipped: Int) {
+    package init(items: [T], skipped: Int) {
         self.items = items
         self.skipped = skipped
     }
 }
 
-public enum HevyApiParser {
+package enum HevyApiParser {
 
     // MARK: - Workouts
 
     /// Parse `data.workouts[]` (or the `workout` object inside an event) into full sessions.
-    public static func parseWorkouts(_ docs: [[String: Any]]) -> HevyParseResult<HevyWorkout> {
+    package static func parseWorkouts(_ docs: [[String: Any]]) -> HevyParseResult<HevyWorkout> {
         var out: [HevyWorkout] = []
         var skipped = 0
         for doc in docs {
@@ -125,7 +125,7 @@ public enum HevyApiParser {
     ///
     /// Deletes are as important as updates: a workout removed in Hevy has to disappear here too, or
     /// the app keeps showing a session that no longer exists and keeps scoring its day around it.
-    public static func parseWorkoutEvents(_ docs: [[String: Any]]) -> HevyParseResult<HevyWorkoutEvent> {
+    package static func parseWorkoutEvents(_ docs: [[String: Any]]) -> HevyParseResult<HevyWorkoutEvent> {
         var out: [HevyWorkoutEvent] = []
         var skipped = 0
         for doc in docs {
@@ -150,7 +150,7 @@ public enum HevyApiParser {
 
     // MARK: - The exercise catalogue
 
-    public static func parseExerciseTemplates(_ docs: [[String: Any]])
+    package static func parseExerciseTemplates(_ docs: [[String: Any]])
         -> HevyParseResult<HevyExerciseTemplate> {
         var out: [HevyExerciseTemplate] = []
         var skipped = 0
@@ -182,7 +182,7 @@ public enum HevyApiParser {
     /// bytes: the caller hands us documents, not offsets. It is a faithful round trip of everything
     /// the server sent, which is what `PUT /v1/routines/{id}` needs — that endpoint is a FULL REPLACE,
     /// so any field this build does not model would be dropped on the first edit without it.
-    public static func parseRoutines(_ docs: [[String: Any]]) -> HevyParseResult<HevyRoutine> {
+    package static func parseRoutines(_ docs: [[String: Any]]) -> HevyParseResult<HevyRoutine> {
         var out: [HevyRoutine] = []
         var skipped = 0
         for doc in docs {
@@ -223,14 +223,14 @@ public enum HevyApiParser {
     /// The array under `key` in a Hevy response envelope (`{"workouts": [...]}`, `{"events": [...]}`,
     /// `{"exercise_templates": [...]}`), or empty. Kept here rather than in the client so the whole
     /// response shape is covered by tests that need no network.
-    public static func objects(_ data: Data, key: String) -> [[String: Any]] {
+    package static func objects(_ data: Data, key: String) -> [[String: Any]] {
         guard let root = WearableJSON.object(data) else { return [] }
         return (root[key] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
     }
 
     /// `page_count` from a paginated envelope, defaulting to 1 so a malformed envelope stops paging
     /// rather than looping.
-    public static func pageCount(_ data: Data) -> Int {
+    package static func pageCount(_ data: Data) -> Int {
         guard let root = WearableJSON.object(data) else { return 1 }
         return max(1, WearableJSON.int(root, "page_count") ?? 1)
     }

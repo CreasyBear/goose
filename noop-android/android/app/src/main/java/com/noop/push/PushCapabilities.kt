@@ -68,29 +68,6 @@ data class PushCapabilities(
     }
 }
 
-internal class PushConnectionTester(
-    private val transportFactory: (PushEndpointPolicy.ValidEndpoint, String) -> PushTransport =
-        { endpoint, token -> PushHttpTransport(endpoint, token) },
-) {
-    suspend fun test(
-        endpoint: PushEndpointPolicy.ValidEndpoint,
-        token: String,
-    ): PushCapabilitiesResult = try {
-        transportFactory(endpoint, token).capabilities()
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
-        val failure = PushFailure(PushFailureCode.NETWORK_IO)
-        PushCapabilitiesResult.Rejected(failure.safeCode, failure.retryable, failure)
-    }
-}
-
-internal fun canStartPushConnectionTest(
-    networkAvailable: Boolean,
-    endpointValid: Boolean,
-    tokenAvailable: Boolean,
-): Boolean = networkAvailable && endpointValid && tokenAvailable
-
 sealed interface PushCapabilitiesResult {
     data class Available(val capabilities: PushCapabilities) : PushCapabilitiesResult
     data class Rejected(

@@ -12,24 +12,25 @@ import WhoopStore
 /// a wrong header checksum, a declared length under the family minimum, a cut-off CRC32 trailer —
 /// must therefore reach neither the acknowledgement nor the chunk boundary.
 ///
-/// Each frame is a protocol-correct HISTORY_END — built here, at the 25-byte size a real one has —
-/// broken in exactly ONE way, and every test asserts up front that the frame still decodes as a
-/// HISTORY_END. Without that precondition a passing test would only prove that unreadable bytes are
-/// unreadable.
+/// Corrupted envelopes must not acknowledge, and intact short ENDs must bank rows without trimming.
 final class BackfillMetaForgeryTests: XCTestCase {
 
     private final class NoopStore: BackfillStoreWriting {
+        var bankedBpm: [Int] = []
+        var trimWrites: [Int] = []
+
         @discardableResult
         func insert(_ streams: Streams, deviceId: String, clock: WriteClock) async throws
             -> (hr: Int, rr: Int, events: Int, battery: Int,
                 spo2: Int, skinTemp: Int, resp: Int, gravity: Int) {
-            (streams.hr.count, streams.rr.count, 0, 0,
+            bankedBpm.append(contentsOf: streams.hr.map(\.bpm))
+            return (streams.hr.count, streams.rr.count, 0, 0,
              streams.spo2.count, streams.skinTemp.count, streams.resp.count, streams.gravity.count)
         }
         #if canImport(Compression)
         func enqueueRawBatch(_ meta: RawBatchMeta, frames: [[UInt8]]) async throws {}
         #endif
-        func setCursor(_ name: String, _ value: Int) async throws {}
+        func setCursor(_ name: String, _ value: Int) async throws { trimWrites.append(value) }
         func cursor(_ name: String) async throws -> Int? { nil }
     }
 
@@ -38,8 +39,18 @@ final class BackfillMetaForgeryTests: XCTestCase {
     }
 
     /// A protocol-correct WHOOP 4.0 HISTORY_END (METADATA, meta_type 2) carrying unix + trim cursor.
-    private func historyEndFrame(unix: UInt32 = 1_700_000_000, trim: UInt32 = 70_476) -> [UInt8] {
-        frameFromPayload(le32(unix) + [0, 0] + le32(0) + le32(trim), type: 49, seq: 0, cmd: 2)
+    private func historyEndFrame(tokenBytes: Int = 8) -> [UInt8] {
+        let token = le32(70_476) + [1, 2, 3, 4]
+        return frameFromPayload(le32(1_700_000_000) + [0, 0] + le32(0) + Array(token.prefix(tokenBytes)),
+                                type: 49, seq: 0, cmd: 2)
+    }
+
+    private func whoop5End(token: [UInt8], tokenBytes: Int) -> [UInt8] {
+        let inner = [UInt8(49), 0, 2] + le32(1_760_000_000) + [UInt8](repeating: 0, count: 6)
+            + Array(token.prefix(tokenBytes))
+        let header: [UInt8] = [0xAA, 1, UInt8(inner.count + 4), 0, 1, 0]
+        let crc = crc16Modbus(header)
+        return header + [UInt8(truncatingIfNeeded: crc), UInt8(crc >> 8)] + inner + le32(crc32(inner))
     }
 
     /// Collects every trim acknowledgement the Backfiller issues. `@MainActor` because `Backfiller` is.
@@ -136,47 +147,51 @@ final class BackfillMetaForgeryTests: XCTestCase {
         XCTAssertFalse(control.isBackfilling)
     }
 
-    // MARK: - the acknowledgement block is EXEMPT from the payload bound (D7, decision 4)
-
-    /// The eight bytes the trim acknowledgement mirrors back to the strap reach INTO the CRC32 trailer
-    /// by design: on the real 25-byte HISTORY_END the trailer starts at 21 and the block runs 17…25.
-    /// It is an opaque echo, not a decoded field, so the payload bound that now clamps every named
-    /// field must not touch it.
-    ///
-    /// This is the CALLER-side half of that exemption. The protocol package pins the slice itself; what
-    /// is pinned here is that the app's own reader still hands eight bytes to the ack. Clamped to the
-    /// trailer it would yield four, and the strap would be acknowledged with a block it never sent —
-    /// either it refuses the acknowledgement and the offload stops, or it trims on an altered block.
-    /// Both outcomes are the permanent data loss this whole change exists to prevent, arriving through
-    /// the fix rather than the bug.
-    @MainActor func testTheWhoop4AcknowledgementBlockIsEightBytesAndReachesIntoTheTrailer() {
-        let frame = historyEndFrame()
-        XCTAssertEqual(frame.count, 25, "precondition: the real HISTORY_END size the exemption is about")
-        let declared = Int(frame[1]) | (Int(frame[2]) << 8)
-        XCTAssertEqual(declared, 21, "precondition: the CRC32 trailer starts at 21")
-
-        let endData = Backfiller.endData(from: frame, family: .whoop4)
-        XCTAssertEqual(endData?.count, 8, "eight bytes, not the four a trailer clamp would leave")
-        XCTAssertEqual(endData, Array(frame[17..<25]), "…and exactly the bytes at 17…25, unaltered")
-        XCTAssertNotEqual(endData, Array(frame[17..<21]) + [0, 0, 0, 0],
-                          "a clamped-then-padded block is not the same echo")
+    @MainActor func testWhoop4NeedsEightTokenBytesBeforeItsCrc() {
+        for width in 4...7 {
+            let short = historyEndFrame(tokenBytes: width)
+            XCTAssertTrue(verifyFrame(short).ok)
+            XCTAssertNil(Backfiller.endData(from: short, family: .whoop4))
+        }
+        let full = historyEndFrame()
+        XCTAssertEqual(full.count, 29)
+        XCTAssertEqual(Backfiller.endData(from: full, family: .whoop4), le32(70_476) + [1, 2, 3, 4])
     }
 
-    /// The 5/MG twin of the same slice (frame[21…29]), so a later tidy-up cannot narrow one family
-    /// while the other keeps working.
-    @MainActor func testTheWhoop5AcknowledgementBlockIsAlsoEightBytes() {
-        let frame = puffinCommandFrame(cmd: 2, seq: 0,
-                                       payload: [UInt8](repeating: 7, count: 20), type: 49)
-        XCTAssertGreaterThanOrEqual(frame.count, 29, "precondition: long enough to hold the block")
-        let endData = Backfiller.endData(from: frame, family: .whoop5)
-        XCTAssertEqual(endData?.count, 8)
-        XCTAssertEqual(endData, Array(frame[21..<29]))
-    }
+    @MainActor func testShortWhoop5EndsBankRowsBeforeTheNextStartWithoutTrimming() async {
+        let token: [UInt8] = [0x18, 0xD2, 0, 0, 0x89, 0xab, 0xcd, 0xef]
+        let full = whoop5End(token: token, tokenBytes: 8)
+        XCTAssertEqual(full.count, 33)
+        XCTAssertTrue(verifyFrame(full, family: .whoop5).ok)
+        XCTAssertEqual(Backfiller.endData(from: full, family: .whoop5), token)
 
-    /// The guard the exemption does keep: a frame too short to hold the block yields nil rather than a
-    /// short read. Not-enough-bytes is a different answer from four-bytes-because-we-clamped.
-    @MainActor func testAFrameTooShortForTheBlockYieldsNilRatherThanAShortRead() {
-        XCTAssertNil(Backfiller.endData(from: frameFromPayload([], type: 49, seq: 0, cmd: 2),
-                                        family: .whoop4))
+        let store = NoopStore()
+        var acks: [[UInt8]] = []
+        let backfiller = Backfiller(store: store, deviceId: "test", ackTrim: { _, bytes in acks.append(bytes) })
+        let start = puffinCommandFrame(cmd: 1, seq: 1, type: 49)
+        for width in 0...7 {
+            backfiller.begin(family: .whoop5)
+            var payload = [UInt8](repeating: 0, count: 21)
+            payload.replaceSubrange(4..<8, with: le32(1_760_000_010 + UInt32(width)))
+            payload[11] = UInt8(60 + width)
+            await backfiller.ingest(puffinCommandFrame(cmd: 0, seq: 18, payload: payload, type: 47))
+
+            let short = whoop5End(token: token, tokenBytes: width)
+            XCTAssertEqual(short.count, 25 + width)
+            XCTAssertTrue(verifyFrame(short, family: .whoop5).ok)
+            XCTAssertNil(Backfiller.endData(from: short, family: .whoop5))
+            await backfiller.ingest(short)
+            await backfiller.ingest(start)
+            XCTAssertEqual(store.bankedBpm, Array(60...(60 + width)))
+
+            await backfiller.ingest(full)
+            XCTAssertTrue(acks.isEmpty)
+            XCTAssertTrue(store.trimWrites.isEmpty)
+            XCTAssertFalse(backfiller.persistStalled)
+        }
+        backfiller.begin(family: .whoop5)
+        await backfiller.ingest(full)
+        XCTAssertEqual(acks, [token])
+        XCTAssertEqual(store.trimWrites, [53_784])
     }
 }

@@ -221,6 +221,7 @@ class LabMarkerCsvImportTest {
         val result = LabMarkerCsvImport.parse(csv)
         assertEquals(1, result.importedReadings)
         assertEquals(3.4, result.rows[0].value, 1e-9)   // the later row won
+        assertEquals(listOf(3.1, 3.4), result.acceptedRows.map { it.value })
     }
 
     // MARK: - Date variants
@@ -264,6 +265,7 @@ class LabMarkerCsvImportTest {
         val result = LabMarkerCsvImport.parse(CsvTable.fromText(csv), maxRows = 4)
         assertTrue(result.truncated)
         assertEquals(6, result.skippedRows)         // the unread tail is reported
+        assertEquals(4, result.acceptedRows.size)
         assertTrue(result.importedReadings <= 4)
     }
 

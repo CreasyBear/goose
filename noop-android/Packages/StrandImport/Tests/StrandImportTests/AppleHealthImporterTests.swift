@@ -254,6 +254,27 @@ final class AppleHealthImporterTests: XCTestCase {
     func testCleanFileReportsNoSkippedSpans() throws {
         let r = try parsed()
         XCTAssertEqual(r.summary.skippedSpans, 0)
+        XCTAssertEqual(r.summary.leftOutRecords, 0)
+    }
+
+    /// A record or a workout whose times or value cannot be read is left out, and the summary says how many.
+    func testRecordsThatCannotBeReadAreCounted() throws {
+        let good = #"startDate="2024-01-02 08:00:00 +0000" endDate="2024-01-02 08:00:00 +0000""#
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <HealthData>
+         <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="W" unit="count/min" \(good) value="61"/>
+         <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="W" unit="count/min" startDate="yesterday" endDate="yesterday" value="62"/>
+         <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="W" unit="count/min" value="63"/>
+         <Record type="HKQuantityTypeIdentifierRestingHeartRate" sourceName="W" unit="count/min" \(good) value="fast"/>
+         <Record type="HKQuantityTypeIdentifierNumberOfTimesFallen" sourceName="W" value="1"/>
+         <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" endDate="2024-01-02 09:00:00 +0000"/>
+        </HealthData>
+        """
+        let r = try AppleHealthImporter().importXML(data: Data(xml.utf8))
+        XCTAssertEqual(r.summary.recordCount, 1)
+        XCTAssertEqual(r.summary.leftOutRecords, 4, "two times, a value and a workout, and not the kind that is never imported")
+        XCTAssertEqual(r.summary.leftOut, "4 records could not be read, so they are not in it")
     }
 
     /// A multi-byte UTF-8 character split across the sanitizer's chunk boundary must NOT be
@@ -357,5 +378,21 @@ final class AppleHealthImporterTests: XCTestCase {
         let r = try AppleHealthImporter().importXML(data: Data(xml.utf8))
         XCTAssertEqual(r.samples.count, 1)
         XCTAssertEqual(r.samples[0].value, 80)
+    }
+
+    func testDuplicateSleepAnalysisRecordIsDedupedBeforeSleepIntervalsAppend() throws {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <HealthData>
+         <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch" startDate="2024-03-10 23:00:00 +0000" endDate="2024-03-11 03:00:00 +0000" value="HKCategoryValueSleepAnalysisAsleepDeep"/>
+         <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch" startDate="2024-03-10 23:00:00 +0000" endDate="2024-03-11 03:00:00 +0000" value="HKCategoryValueSleepAnalysisAsleepDeep"/>
+         <Correlation type="HKCorrelationTypeIdentifierFood" sourceName="Apple Watch" startDate="2024-03-10 23:00:00 +0000" endDate="2024-03-11 03:00:00 +0000">
+          <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch" startDate="2024-03-10 23:00:00 +0000" endDate="2024-03-11 03:00:00 +0000" value="HKCategoryValueSleepAnalysisAsleepDeep"/>
+         </Correlation>
+        </HealthData>
+        """
+        let r = try AppleHealthImporter().importXML(data: Data(xml.utf8))
+        XCTAssertEqual(r.sleepIntervals.count, 1)
+        XCTAssertEqual(r.samples.filter { $0.type == "SleepAnalysis" }.count, 1)
     }
 }

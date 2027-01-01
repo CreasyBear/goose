@@ -14,7 +14,6 @@ import com.noop.protocol.DeviceConfigReadProbe
 import com.noop.protocol.DeviceConfigWriteGate
 import com.noop.protocol.GenericHrProfileGate
 import com.noop.protocol.Framing
-import com.noop.protocol.SetClockPayload
 import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.update
@@ -61,6 +60,7 @@ internal data class PendingWrite(val frame: ByteArray, val withResponse: Boolean
     var r22DisableWrite: ActiveBleProbe.R22Disable? = null
     var renameArmToken: Long? = null
     var renameSafeLogName: String? = null
+    var alarm: StrapAlarmWrite? = null
 }
 
 internal data class MgConfigKey(val deviceKey: String, val name: String)
@@ -75,6 +75,9 @@ internal data class PendingR22EnableCommand(
 )
 
 internal class WhoopCommandSenderState(private val a: WhoopClientAssembly) {
+    internal val strapClock = StrapClockState()
+    internal val strapAlarm = StrapAlarmState()
+
     /** Per-device pre-write baseline snapshot store for persistent MG config mutations (`MG-F05`/`MG-F06`). */
     internal var mgConfigSnapshotStore: MgConfigSnapshotStore =
         MgConfigSnapshotStore(MgConfigSnapshotStore.SharedPrefsBacking(a.context))
@@ -161,6 +164,17 @@ internal class WhoopCommandSenderState(private val a: WhoopClientAssembly) {
         }
 
     internal var expectedWrite: BluetoothGattCharacteristic? = null
+    internal var expectedAck: PendingWrite? = null
+    internal val submittedAcks = mutableMapOf<Int, PendingWrite>()
+    internal val submittedAckDeadlineMs = mutableMapOf<Int, Long>()
+    /**
+     * Opcode-23 sequence numbers that timed out / failed / went unanswered on [ackGeneration].
+     * Quarantined for the lifetime of this connection generation (cleared ONLY on link disconnect
+     * or generation change) so a delayed response from an earlier block can NEVER confirm or free
+     * a reused sequence slot on the same link.
+     */
+    internal val quarantinedAckSeqs = mutableSetOf<Int>()
+    internal var ackGeneration = -1
 
     /** #791: set while [writeBondFrame]'s out-of-queue confirmed write is outstanding, so its completion is
      *  not mistaken for evidence about a frame held for retry. @Volatile: set on the main looper, read and
@@ -169,7 +183,7 @@ internal class WhoopCommandSenderState(private val a: WhoopClientAssembly) {
 
     /** A frame being retried after a transient BUSY rejection. Held here rather than re-added to the
      *  queue so it keeps its place AHEAD of later commands — command order matters (e.g. SET_CLOCK
-     *  before GET_CLOCK). Owned by the main looper. */
+     *  before SET_ALARM_TIME). Owned by the main looper. */
     internal var pendingRetry: PendingWrite? = null
         set(value) {
             a.invalidatePendingRetryTimer()
@@ -298,7 +312,19 @@ internal fun WhoopClientAssembly.clearMgConfigReadBackCache(linkReset: Boolean =
     probes.advertisingNameProbeSeq = null
 }
 
-internal fun WhoopClientAssembly.allocateMgSequence(cmd: CommandNumber, payload: ByteArray, generation: Int): Int? {
+internal fun WhoopClientAssembly.allocateMgSequence(
+    cmd: CommandNumber,
+    payload: ByteArray,
+    generation: Int,
+    ecgStopAttemptId: Long? = null,
+): Int? {
+    if (cmd.rawValue in EcgCaptureStopLatch.REQUIRED_OFF_OPCODES) {
+        if (generation != history.connectGeneration) return null
+        return probes.ecgCaptureStopLatch.allocateCommandSeq(
+            generation, cmd.rawValue, MgCommandGate.isSafeStopOrRestorePayload(cmd.rawValue, payload),
+            ecgStopAttemptId, link.seq::incrementAndGet,
+        )
+    }
     if (cmd == CommandNumber.START_RAW_DATA || cmd == CommandNumber.STOP_RAW_DATA || cmd == CommandNumber.TOGGLE_IMU_MODE)
         return capture.imuSession.latch.allocate(generation,cmd.rawValue,link.seq::incrementAndGet)
     val name = when (cmd) {
@@ -570,6 +596,13 @@ internal fun WhoopClientAssembly.clearPendingRetry(item: PendingWrite) {
 internal fun WhoopClientAssembly.send(cmd: CommandNumber, payload: ByteArray = byteArrayOf(0), withResponse: Boolean = false): Boolean =
     sendCommand(cmd, payload, withResponse)
 
+private fun WhoopClientAssembly.admitsWhoop5HrProfile(payload: ByteArray): Boolean =
+    GenericHrProfileGate.admitsSend(
+        opcode = CommandNumber.TOGGLE_GENERIC_HR_PROFILE.rawValue,
+        payload = payload,
+        broadcastHrOptIn = puffinExperiment.broadcastHr,
+    )
+
 internal fun WhoopClientAssembly.sendCommand(
     cmd: CommandNumber,
     payload: ByteArray,
@@ -597,6 +630,18 @@ internal fun WhoopClientAssembly.sendCommand(
         log("Refusing direct HISTORICAL_DATA_RESULT — use sendHistoryAck")
         return false
     }
+    // Sole owner of the strap's clock is StrapClock.kt: it reads the strap's time and asks the core before it sets it.
+    if (cmd == CommandNumber.SET_CLOCK && !commands.strapClock.writing) {
+        log("Refusing direct SET_CLOCK — the strap's clock is set only after it was read")
+        return false
+    }
+    // Only StrapAlarm.kt changes the strap's alarm, and only by a step that the core gave it.
+    val alarm = commands.strapAlarm.handingOver
+    val isAlarmWrite = cmd == CommandNumber.SET_ALARM_TIME || cmd == CommandNumber.DISABLE_ALARM
+    if (isAlarmWrite && alarm == null) {
+        log("Refusing direct ${cmd.name} — the strap's alarm is changed only when the core says so")
+        return false
+    }
     if (reconTicket != null && !capture.mgRecon.allows(reconTicket, cmd.rawValue, payload)) return false
     if (claspStart != null && (validatedGatt == null || validatedGatt !== link.gatt || !claspDispatchCurrent(claspStart, validatedGatt))) return false
     val generation = claspStart?.linkGeneration ?: history.connectGeneration
@@ -618,7 +663,8 @@ internal fun WhoopClientAssembly.sendCommand(
         )
     // Persistent setting writes (rename 77/140, SET_DEVICE_CONFIG 119, SET_CONFIG 120) change what the strap stores:
     // refused unless the owner turned them on (except verified SAFE_STOP_OR_RESTORE on WHOOP 5/MG), and never
-    // sent on their own at connect (no connect path calls them).
+    // sent on their own at connect. The one thing a connect sends is a change that the user tapped and the strap has not
+    // answered ([sendWaitingWishes], STRAP-048).
     if (com.noop.protocol.CommandSendPolicy.isPersistentSettingWrite(cmd.rawValue) &&
         !isVerifiedSafeStopOrRestore && !settingWritesAllowed()
     ) {
@@ -645,6 +691,11 @@ internal fun WhoopClientAssembly.sendCommand(
     // experimental: the strap may or may not honor that specific command, but it's no longer a blind
     // guess. Everything else stays dropped (offload commands need the held work). WHOOP 4.0 unaffected.
     if (link.connectedFamily == DeviceFamily.WHOOP5) {
+        val isHrProfile = cmd == CommandNumber.TOGGLE_GENERIC_HR_PROFILE
+        if (isHrProfile && !admitsWhoop5HrProfile(payload)) {
+            log("send(${cmd.name}) refused — 5/MG HR profile payload or opt-in not admitted")
+            return false
+        }
         // 5/MG allow-list: live HR, buzz, and the historical-offload pair (trigger + ack). The
         // offload commands ride the SAME proven puffin COMMAND frame as the Swift path
         // (whoop5HistoricalAckFrame = puffinCommandFrame(23, [0x01]+endData)). (#78)
@@ -683,7 +734,8 @@ internal fun WhoopClientAssembly.sendCommand(
             ) && probes.ecgProbeArmed) &&
             cmd != CommandNumber.SET_CLOCK && cmd != CommandNumber.GET_CLOCK &&
             cmd != CommandNumber.GET_DATA_RANGE &&
-            cmd != CommandNumber.SET_ALARM_TIME && cmd != CommandNumber.DISABLE_ALARM &&
+            // Set, clear, and the question which alarm the strap holds.
+            cmd != CommandNumber.SET_ALARM_TIME && cmd != CommandNumber.DISABLE_ALARM && cmd != CommandNumber.GET_ALARM_TIME &&
             // GET_EXTENDED_BATTERY_INFO (98) over puffin: read-only opcode probe (#592) — a real
             // WHOOP 5 (fw 50.38.1.0) already answered this number, proving the frame is at least
             // accepted. Driven only by probeExtendedBatteryInfo() (user-initiated, Test Centre gated).
@@ -771,19 +823,7 @@ internal fun WhoopClientAssembly.sendCommand(
                 isMG = whoop5Variant().isMG,
                 broadcastHrOptIn = puffinExperiment.broadcastHr,
             ) &&
-            // TOGGLE_GENERIC_HR_PROFILE (14) over puffin: the strap's own switch for the STANDARD
-            // heart-rate service (0x180D/0x2A37). A field log showed a 5.0 delivering nothing on
-            // 0x2A37 for a whole day while reporting `Previously Saved HRS State OFF` at boot, and
-            // nothing here could read or move that state. Admitted only for a body of exactly `01` or
-            // `00` and only under the Broadcast-HR opt-in, which is the switch that already means this
-            // on a 4.0. Reversible by construction, and the strap announces the resulting state with
-            // events 24/25 — which is what the caller reports, never the command response. The vendor
-            // app is not an alternative: it force-updates firmware and locks the strap.
-            !GenericHrProfileGate.admitsSend(
-                opcode = cmd.rawValue,
-                payload = payload,
-                broadcastHrOptIn = puffinExperiment.broadcastHr,
-            ) &&
+            !isHrProfile &&
             // GET_DEVICE_CONFIG_VALUE(121) as a gate's mandatory READ-BACK, gated on a write being
             // verified — same discipline as the R22 read-back above. The write ack is never the proof.
             // Both the ECG gate (#891) and the Broadcast-HR gate (#1061) read themselves back over this.
@@ -840,9 +880,12 @@ internal fun WhoopClientAssembly.sendCommand(
         } else {
             null
         }
-        val s = allocateMgSequence(cmd, payload, generation) ?: run {
-            log("send(${cmd.name}) refused — no unambiguous request sequence for this link and key")
+        val s = allocateMgSequence(cmd, payload, generation, ecgStopAttemptId) ?: run {
+            log("send(${cmd.name}) refused — no unambiguous request sequence on this link")
             return false
+        }
+        if (s == EcgCaptureStopLatch.UNVERIFIED_OFF_SEQ && cmd.rawValue in EcgCaptureStopLatch.REQUIRED_OFF_OPCODES) {
+            log("send(${cmd.name}): sending OFF without verification — ECG sequence space exhausted on this link")
         }
         sequenceAllocated?.invoke(s)
         val frame = Framing.puffinCommandFrame(cmd = puffinCmd, seq = s, payload = puffinPayload)
@@ -854,6 +897,7 @@ internal fun WhoopClientAssembly.sendCommand(
             this.ownerGatt = ownerGatt
             linkGeneration = generation
             streamRequest = streamReq
+            if (isAlarmWrite) this.alarm = alarm
             mgGateRequest = mgReq
             mgEnqueueContext = mgCtx
             commandSeq = s
@@ -895,6 +939,7 @@ internal fun WhoopClientAssembly.sendCommand(
             this.ownerGatt = ownerGatt
             linkGeneration = generation
             streamRequest = streamReq
+            if (isAlarmWrite) this.alarm = alarm
             commandSeq = s
         },
     )
@@ -973,7 +1018,7 @@ internal fun WhoopClientAssembly.buildMgGateCheck(
         CommandNumber.TOGGLE_IMU_MODE,
         -> if (safeOffOrRestore) MgCommandGate.Intent.SAFE_STOP_OR_RESTORE else MgCommandGate.Intent.NORMAL_CONTROL
 
-        CommandNumber.SET_ALARM_TIME -> MgCommandGate.Intent.NORMAL_CONTROL
+        CommandNumber.SET_ALARM_TIME, CommandNumber.DISABLE_ALARM -> MgCommandGate.Intent.NORMAL_CONTROL
 
         CommandNumber.SET_DEVICE_CONFIG -> {
             val safeOffInFlight = safeOffOrRestore && (probes.ecgGateReport != null || sharing.broadcastHrGateReport != null)
@@ -1035,7 +1080,9 @@ internal fun WhoopClientAssembly.currentMgGateContext(
             MgCommandGate.OPCODE_STOP_RAW_DATA,
             MgCommandGate.OPCODE_TOGGLE_IMU_MODE,
             -> capture.imuSession.canDispatchStart
-            MgCommandGate.OPCODE_SET_ALARM_TIME -> MgCommandGate.strapAlarmConsent(context)
+            // The core asks for the user's yes before it gives such a step (StrapAlarm.kt).
+            MgCommandGate.OPCODE_SET_ALARM_TIME -> commands.strapAlarm.current?.epochSec != null
+            MgCommandGate.OPCODE_DISABLE_ALARM -> commands.strapAlarm.current?.let { it.epochSec == null } == true
             else -> false
         }
         MgCommandGate.Intent.PERSISTENT_CONFIG_WRITE -> when (req.opcode) {
@@ -1086,60 +1133,6 @@ internal fun WhoopClientAssembly.currentMgGateContext(
     )
 }
 
-/**
- * SET_CLOCK(10) payload = the strap's 8-byte form: [seconds u32 LE][subseconds u32 LE].
- * Port of `BLEManager.setClockPayload`. The payload LENGTH is firmware-specific: newer WHOOP 4
- * firmware latches this form, but fw 41.17.x ignores it (no COMMAND_RESPONSE, RTC unchanged) and
- * latches only the legacy 9-byte form below. A strap that misses the set keeps an invalid RTC and
- * stops banking sensor data to flash, surfacing as endless console-only syncs (#120). Send WHOOP 4
- * through [sendSetClockBothForms] so either firmware latches.
- */
-internal fun WhoopClientAssembly.setClockPayload(now: Long = System.currentTimeMillis() / 1000L): ByteArray {
-    return byteArrayOf(
-        (now and 0xFF).toByte(),
-        ((now shr 8) and 0xFF).toByte(),
-        ((now shr 16) and 0xFF).toByte(),
-        ((now shr 24) and 0xFF).toByte(),
-        0, 0, 0, 0,
-    )
-}
-
-/**
- * SET_CLOCK(10) payload — the legacy 9-byte form `[seconds u32 LE][5 zero]` required by WHOOP 4
- * fw 41.17.x, which ignores the 8-byte form. Port of `BLEManager.setClockPayloadLegacy`. On a
- * strap whose RTC was stuck in the past, the 8-byte form drew no response while the 9-byte form was
- * ack'd, latched, and resumed flash banking (#120). On newer firmware this form is ack'd but NOT
- * latched, so it's a no-op there — both forms carry the same seconds.
- */
-internal fun WhoopClientAssembly.setClockPayloadLegacy(now: Long = System.currentTimeMillis() / 1000L): ByteArray {
-    return byteArrayOf(
-        (now and 0xFF).toByte(),
-        ((now shr 8) and 0xFF).toByte(),
-        ((now shr 16) and 0xFF).toByte(),
-        ((now shr 24) and 0xFF).toByte(),
-        0, 0, 0, 0, 0,
-    )
-}
-
-/**
- * Send SET_CLOCK in every payload form the WHOOP 4 firmware family is known to accept (8-byte for
- * newer firmware, 9-byte for 41.17.x — each a no-op on the other). Both carry the same `now`, so
- * double-latching is harmless. WHOOP 5/MG keeps its single 8-byte send, with real subseconds
- * ([SetClockPayload]), so the legacy form is gated to WHOOP 4. Port of `BLEManager.sendSetClockBothForms`. (#120)
- */
-internal fun WhoopClientAssembly.sendSetClockBothForms(withResponse: Boolean = false) {
-    val nowMs = System.currentTimeMillis()
-    // Logged only: the clock is still sent unchanged. A phone clock set by hand can be hours off.
-    if (!BackgroundHealth.isAutoTimeOn(context)) log("Phone automatic time is off; the strap clock is set from the phone clock as it is")
-    if (link.selectedModel == WhoopModel.WHOOP4) {
-        val now = nowMs / 1000L
-        send(CommandNumber.SET_CLOCK, setClockPayload(now), withResponse = withResponse)
-        send(CommandNumber.SET_CLOCK, setClockPayloadLegacy(now), withResponse = withResponse)
-    } else {
-        send(CommandNumber.SET_CLOCK, SetClockPayload.withSubseconds(nowMs), withResponse = withResponse)
-    }
-}
-
 internal fun WhoopClientAssembly.enqueueWrite(item: PendingWrite) {
     val req = item.streamRequest
     if (req?.stream == com.noop.ble.ledger.ArmStream.REALTIME_HR) {
@@ -1176,6 +1169,7 @@ internal fun WhoopClientAssembly.enqueueWrite(item: PendingWrite) {
 
 internal fun WhoopClientAssembly.onPendingWriteDropped(item: PendingWrite, reason: String) {
     releasePendingMgMutation(item)
+    item.alarm?.let { strapAlarmNotOut(it) }
     item.r22EnableRunToken?.let { token ->
         noteDroppedR22Enable(token, item.commandSeq)
     }
@@ -1258,7 +1252,7 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         // the attempt/link generation is missing/stale while queued, drop unsent ACKs before touching GATT.
         if (next.cmd == CommandNumber.HISTORICAL_DATA_RESULT) {
             val stale = next.ownerGatt !== g || next.linkGeneration != generation ||
-                !history.backfiller.ownsSelection(next.ackOwner) || next.ackOwner?.generation != history.offloadGeneration.get() || !history.backfilling
+                !history.sync.permitsTrim(next.ackOwner) || next.ackOwner?.generation != history.offloadGeneration.get() || !history.backfilling
             val gateOff = !historyAckAllowedForAttempt()
             if (stale || gateOff || next.ackResult?.isActive != true) {
                 next.ackResult?.complete(
@@ -1269,12 +1263,25 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
                 continue
             }
         }
+        // What the core wants can change while the command waits here.
+        val alarm = next.alarm
+        if (alarm != null && !isStrapAlarmAsked(alarm)) {
+            log("drainWriteQueue: dropped ${next.cmd?.name} — the alarm was changed again before it went out")
+            onPendingWriteDropped(next, "alarm-changed")
+            commands.writeRetries = 0
+            continue
+        }
         // MG-F01/MG-F05: dispatch-time recheck of (deviceId, linkGeneration, family, bond, consent)
         // immediately before GATT write so commands queued before a disconnect, strap swap, or
         // opt-out revocation can never execute on the wrong strap or revoked state.
         val mgReq = next.mgGateRequest
         val mgEnqueue = next.mgEnqueueContext
         if (mgReq != null && mgEnqueue != null) {
+            if (next.cmd == CommandNumber.TOGGLE_GENERIC_HR_PROFILE && !admitsWhoop5HrProfile(mgReq.payload)) {
+                log("drainWriteQueue: dropped ${next.cmd.name} at dispatch — HR profile opt-in revoked")
+                commands.writeRetries = 0
+                continue
+            }
             val dispatchCtx = currentMgGateContext(mgReq, generation, pendingWrite = next)
             val decision = MgCommandGate.evaluateDispatch(mgReq, mgEnqueue, dispatchCtx)
             if (decision is MgCommandGate.Decision.Denied) {
@@ -1303,6 +1310,7 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         break
     }
     commands.expectedWrite = ch
+    commands.expectedAck = item.takeIf { it.positiveAck }
     commands.writeInFlight = true
     val writeType = if (item.withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
@@ -1351,10 +1359,27 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         CommandNumber.SET_CLOCK, CommandNumber.GET_CLOCK -> linkSession?.clockOffsetTracker
         else -> null
     }
+    // A reused command byte cannot distinguish a late response from an earlier trim; quarantine any
+    // unanswered expired slots first and refuse dispatch if this slot is occupied or quarantined.
+    if (item.positiveAck) reclaimExpiredAckSlots(generation)
+    val unresolved = commands.ackGeneration == generation &&
+        item.commandSeq?.let { it in commands.submittedAcks || it in commands.quarantinedAckSeqs } == true
+    if (item.positiveAck && (unresolved || !rememberSubmission(item, "pending"))) {
+        commands.expectedAck = null
+        commands.expectedWrite = null
+        commands.writeInFlight = false
+        item.ackResult?.complete(com.noop.ble.offload.AckDisposition.TRANSPORT_DECLINED)
+        history.sync.frameLost()
+        drainWriteQueue()
+        return
+    }
     val ok = if (item.ackResult != null) {
         NoopPrefs.submitHistoryAckIfAllowed(context, history.offloadAckRevision) {
-            safeGatt("writeCharacteristic") { writeCommand() }
+            history.sync.permitsTrim(item.ackOwner) && isCurrentLink(g, generation) &&
+                safeGatt("writeCharacteristic") { writeCommand() }
         } ?: run {
+            commands.expectedAck = null
+            commands.expectedWrite = null
             item.ackResult?.complete(com.noop.ble.offload.AckDisposition.REFUSED_GATE_OFF)
             commands.writeInFlight = false
             drainWriteQueue()
@@ -1425,7 +1450,7 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         val accepted = safeGatt("writeCharacteristic") {
             synchronized(target.whoopTargetLock) {
                 refused = link.requestedDisconnect?.gatt === g || link.closingGatt === g ||
-                    !projection.transferLease.permitsKick(item.historyTicket) || !history.backfiller.ownsSelection(history.backfiller.activeIdentity)
+                    !projection.transferLease.permitsKick(item.historyTicket) || !history.sync.ownsSelection(history.sync.activeIdentity)
                 !refused && writeCommand()
             }
         }
@@ -1486,7 +1511,12 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         return
     }
     if (item.ackResult != null && !ok) {
-        // BUSY is not proof nothing was sent (#791). Never blindly retry a trim.
+        commands.expectedAck = null
+        commands.expectedWrite = null
+        // BUSY is not proof nothing was sent (#791). Never blindly retry a trim, and quarantine its seq on this link.
+        if (item.positiveAck && commands.ackGeneration == generation) {
+            item.commandSeq?.let(commands.quarantinedAckSeqs::add)
+        }
         item.ackResult?.complete(com.noop.ble.offload.AckDisposition.TRANSPORT_DECLINED)
         commands.writeInFlight = false
         commands.writeRetries = 0
@@ -1525,6 +1555,7 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         history.activeHistoryWriteAccepted = true
     }
     commands.writeRetries = 0   // this frame went out — reset the per-frame retry budget
+    item.alarm?.let { strapAlarmLeft(it) }
     // P2 #6: consume the one-shot 5/MG rename arm ONLY upon accepted GATT submission and report "Sent".
     item.renameArmToken?.let { token ->
         consumeWriteArm(WriteArmTarget.ADVERTISING_NAME_5MG, expectedToken = token)
@@ -1535,6 +1566,16 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
         ) }
     }
     if (item.positiveAck) {
+        if (commands.ackGeneration != generation) {
+            commands.submittedAcks.clear()
+            commands.submittedAckDeadlineMs.clear()
+            commands.quarantinedAckSeqs.clear()
+            commands.ackGeneration = generation
+        }
+        val seq = checkNotNull(item.commandSeq)
+        commands.submittedAcks[seq] = item
+        commands.submittedAckDeadlineMs[seq] = diagnostics.diagnosticElapsedClock() + ACK_RESPONSE_RECLAIM_MS
+        if (!rememberSubmission(item, "submitted")) history.sync.frameLost()
         history.ackedChunksThisSession += 1
         if (history.ackedChunksThisSession == 1 || history.ackedChunksThisSession % 10 == 0) {
             projection._state.update { it.copy(syncChunksThisSession = history.ackedChunksThisSession) }
@@ -1645,6 +1686,7 @@ internal fun WhoopClientAssembly.writeBondFrame(g: BluetoothGatt, ch: BluetoothG
     val ops = link.gattOps ?: return
     if (operations.defer("bond") { writeBondFrame(g, ch) }) return
     commands.expectedWrite = ch
+    commands.expectedAck = null
     val s = link.seq.incrementAndGet() and 0xFF
     val bondFrame = Framing.buildCommand(CommandNumber.GET_BATTERY_LEVEL, byteArrayOf(0), s)
     log("Bonding: confirmed write GET_BATTERY_LEVEL to 61080002")
@@ -1670,6 +1712,7 @@ internal fun WhoopClientAssembly.writeClientHello(g: BluetoothGatt, ch: Bluetoot
     if (g !== link.gatt || operations.defer("hello") { writeClientHello(g, ch) }) return
     val hello = DeviceFamily.WHOOP5.clientHello ?: return
     commands.expectedWrite = ch
+    commands.expectedAck = null
     // CONFIRMED (with-response) write — mirrors the macOS v1.5 fix and the hardware-verified finding
     // that the CLIENT_HELLO confirmed write triggers the strap's just-works bond. A 5/MG strap won't
     // stream HR (even over the standard 0x2A37 profile) on an UNauthenticated link, so the old
@@ -2052,10 +2095,10 @@ internal fun WhoopClientAssembly.drainCccdQueue(g: BluetoothGatt) {
             return
         }
         // 5/MG handshake tail: after the PUFFIN notify chars are subscribed (the post-CLIENT_HELLO
-        // drain — didBond is true by then), clock the strap and only then kick the offload. An
-        // un-clocked WHOOP 5 discards sensor data ("RTC timestamp … is invalid; not saving data to
-        // flash") and offloads complete with zero body frames; the WHOOP4 path has always clocked
-        // on connect (runConnectHandshake). connectHandshakeDone gates beginBackfill and makes this
+        // drain — didBond is true by then), read the strap's clock and only then kick the offload. A
+        // WHOOP 5 whose clock is lost discards sensor data ("RTC timestamp … is invalid; not saving data
+        // to flash") and offloads complete with zero body frames; StrapClock.kt sets such a clock as soon
+        // as the strap has said it. connectHandshakeDone gates beginBackfill and makes this
         // once-per-connection (keep-alive resubscribes also land here). (#78 fork, hardware-proven)
         if (link.connectedFamily == DeviceFamily.WHOOP5 && link.didBond && !link.connectHandshakeDone) {
             if (!linkController.handshakeMayComplete(commands.confirmedNotifyChars.size)) {
@@ -2065,20 +2108,17 @@ internal fun WhoopClientAssembly.drainCccdQueue(g: BluetoothGatt) {
             if (!linkEvent(LinkInput.HandshakeReady())) return
             if (!missingPuffinChannel()) commands.handshakeRecoveryAttempts = 0
             replayPendingImuStopIfReady()
-            // Real subseconds (1/32768 s) so the strap is not floored up to a second behind.
-            send(CommandNumber.SET_CLOCK, SetClockPayload.withSubseconds(System.currentTimeMillis()), withResponse = true)
-            send(CommandNumber.GET_CLOCK, byteArrayOf(), withResponse = true)
+            capture.imuSession.unasked.connected()
+            readStrapClock()
+            sendWaitingWishes()
             // Populate the battery ring right after connect, not only once the Live screen opens. Posted
             // after the clock writes settle so the 0x2A19 read does not race them on a slow stack.
             runOnThisLink(BATTERY_ON_CONNECT_DELAY_MS) { refreshBattery() }
             // #520: read the DIS identity on the same post-handshake schedule, staggered after the
             // battery read so the two do not contend for the serialized GATT queue.
             runOnThisLink(BATTERY_ON_CONNECT_DELAY_MS * 2) { readDisIdentity() }
-            // #1823: say what was SENT, not what resulted. This read "clock synced — strap can
-            // persist history now", logged before any reply existed, so a log could assert the clock
-            // was set while the Devices readout said 1970/71. The strap's own answer now arrives as
-            // the "clock: …" line above. Twin of the Apple wording.
-            log("WHOOP 5/MG: SET_CLOCK + GET_CLOCK sent — awaiting the strap's answer")
+            // #1823: say what was SENT, not what resulted. The strap's own answer arrives as the "clock: …" line.
+            log("WHOOP 5/MG: GET_CLOCK sent — awaiting the strap's answer")
             if (!history.backfillStarted) {
                 history.backfillStarted = true
                 runOnThisLink(INITIAL_BACKFILL_DELAY_MS) { requestSync(BackfillTrigger.CONNECT) }
@@ -2154,3 +2194,81 @@ internal fun WhoopClientAssembly.releaseCccdSlot() {
 /** Owner setting, off in a fresh install; an unreadable setting counts as off. */
 internal fun WhoopClientAssembly.settingWritesAllowed(): Boolean =
     runCatching { NoopPrefs.strapSettingWritesEnabled(context) }.getOrDefault(false)
+
+/** Monotonic deadline after which an unanswered opcode-23 sequence slot is quarantined for this link generation. */
+internal const val ACK_RESPONSE_RECLAIM_MS = 15_000L
+
+/**
+ * Transitions expired unanswered opcode-23 sequence slots from [commands.submittedAcks] into
+ * [commands.quarantinedAckSeqs] (NEVER back into the reusable pool on the same link generation).
+ * Only a fresh connection generation clears [commands.quarantinedAckSeqs], and only an explicit
+ * confirmed command response matching `(seq, generation, owner)` frees an active slot for reuse.
+ */
+internal fun WhoopClientAssembly.reclaimExpiredAckSlots(
+    generation: Int = history.connectGeneration,
+    nowElapsedMs: Long = diagnostics.diagnosticElapsedClock(),
+) {
+    if (commands.ackGeneration != generation) {
+        commands.submittedAcks.clear()
+        commands.submittedAckDeadlineMs.clear()
+        commands.quarantinedAckSeqs.clear()
+        commands.ackGeneration = generation
+        return
+    }
+    val iter = commands.submittedAckDeadlineMs.entries.iterator()
+    while (iter.hasNext()) {
+        val (seq, deadline) = iter.next()
+        if (nowElapsedMs >= deadline) {
+            iter.remove()
+            commands.submittedAcks.remove(seq)
+            commands.quarantinedAckSeqs.add(seq)
+        }
+    }
+}
+
+/**
+ * Scans forward through `0..255` to select the next unoccupied 8-bit sequence number for opcode-23
+ * `HISTORICAL_DATA_RESULT` on [generation], skipping active unconfirmed [commands.submittedAcks],
+ * link-quarantined [commands.quarantinedAckSeqs], and pending opcode-23 writes still queued in
+ * [commands.expectedAck] / [commands.writeQueue] / [commands.pendingRetry].
+ * Quarantines expired unanswered slots first; returns `null` ONLY when all 256 slots are actively
+ * occupied or quarantined on this link generation.
+ */
+internal fun WhoopClientAssembly.allocateHistoryAckSeq(
+    generation: Int = history.connectGeneration,
+    nowElapsedMs: Long = diagnostics.diagnosticElapsedClock(),
+): Int? {
+    reclaimExpiredAckSlots(generation, nowElapsedMs)
+    val occupied = HashSet<Int>(commands.submittedAcks.keys)
+    occupied.addAll(commands.quarantinedAckSeqs)
+    commands.expectedAck?.takeIf { it.linkGeneration == generation }?.commandSeq?.let(occupied::add)
+    commands.pendingRetry?.takeIf { it.positiveAck && it.linkGeneration == generation }?.commandSeq?.let(occupied::add)
+    for (queued in commands.writeQueue) {
+        if (queued.positiveAck && queued.linkGeneration == generation) {
+            queued.commandSeq?.let(occupied::add)
+        }
+    }
+    val start = link.seq.incrementAndGet() and 0xFF
+    for (offset in 0 until 256) {
+        val candidate = (start + offset) and 0xFF
+        if (candidate !in occupied) {
+            if (offset > 0) link.seq.set(candidate)
+            return candidate
+        }
+    }
+    return null
+}
+
+/** Journal before crossing GATT. Bluetooth acceptance and ATT completion leave the trim pending. */
+internal fun WhoopClientAssembly.rememberSubmission(item: PendingWrite, stage: String): Boolean {
+    val owner = item.ackOwner ?: return false
+    val seq = item.commandSeq ?: return false
+    if (!history.sync.ownsSelection(owner) || item.ownerGatt !== link.gatt ||
+        item.linkGeneration != history.connectGeneration || owner.generation != history.offloadGeneration.get()) return false
+    val key = "strap.ack.$deviceId."+owner.id+"."+owner.generation+"."+item.linkGeneration+"."+seq
+    val wire = android.util.Base64.encodeToString(item.frame, android.util.Base64.NO_WRAP)
+    val prefs = NoopPrefs.of(context)
+    val previous = prefs.getString(key, null)
+    if (stage == "confirmed" && previous != "submitted|$wire") return false
+    return prefs.edit().putString(key, "$stage|$wire").commit()
+}

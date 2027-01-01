@@ -1,31 +1,31 @@
 package com.noop.ui.trends
 
+import com.noop.ui.trends.GooseBaselines
+import com.noop.domain.ChartPoint
+import com.noop.domain.DayWindow
+import com.noop.domain.PositionedXTick
+
 import android.content.Context
 import com.noop.analytics.ChargeChallengerSummary
-import com.noop.analytics.ChargeProvenance
-import com.noop.analytics.RestTraitLookup
-import com.noop.core.CoreMetricDetail
-import com.noop.core.CoreRead
-import com.noop.core.CoreSleepDebt
-import com.noop.core.CoreStoredInputs
 import com.noop.core.runCatchingCancellable
+import com.noop.data.CoreChargeProvenanceRecord
+import com.noop.data.CoreMetricInsights
+import com.noop.data.CoreReadPoint
+import com.noop.data.CoreSleepDebtLedger
 import com.noop.data.DailyMetric
+import com.noop.data.TrendsAndPhysiologyStore
 import com.noop.prefs.NoopPrefs
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitPrefs
 import com.noop.prefs.UnitSystem
 import com.noop.ui.AppViewModel
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.designsystem.GooseChartSeries
+import com.noop.domain.GooseChartRange
+import com.noop.domain.GooseChartSeries
 import com.noop.ui.designsystem.GooseDateFormats
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.DayWindow
 import com.noop.ui.recovery.GooseSpo2Data
-import com.noop.ui.recovery.VitalRangeMath
-import com.noop.ui.goose.PositionedXTick
+import com.noop.ui.recovery.VitalBandsBridge
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
  */
 object GooseMetricSeriesLoader {
 
-    internal val tickDates = GooseDateFormats(is24Hour = true)
+    internal val tickDates = GooseDateFormats()
 
     internal data class DailyCacheKey(
         val metric: GooseMetricKey,
@@ -49,10 +49,6 @@ object GooseMetricSeriesLoader {
 
     internal fun stressCacheKey(day: String, revision: Long, personalStressBaseline: Boolean): DailyCacheKey =
         DailyCacheKey(GooseMetricKey.Stress, day, revision, personalStressBaseline = personalStressBaseline)
-
-    // Bounded in-memory cache for expensive per-day RPCs (Stress & SRI over 7D/14D/30D).
-    internal val perDayValueCache = ConcurrentHashMap<DailyCacheKey, Double>()
-    internal val perDayMissCache = ConcurrentHashMap<DailyCacheKey, Boolean>()
 
     internal fun formatSleepDebtSigned(minutes: Double): String {
         if (!minutes.isFinite() || abs(minutes) < 1.0) return "0m"
@@ -77,30 +73,12 @@ object GooseMetricSeriesLoader {
     }
 
     /** The core's sleep-debt ledger as of [date], the one the Sleep tab, Trends and the history page all quote. */
-    suspend fun loadSleepDebtLedger(date: LocalDate): CoreSleepDebt.Ledger? = withContext(ioDispatcher) {
-        runCatchingCancellable { CoreSleepDebt.read(from = date) }.getOrNull()?.asOf(date)
-    }
+    suspend fun loadSleepDebtLedger(date: LocalDate): CoreSleepDebtLedger? =
+        TrendsAndPhysiologyStore.readSleepDebtLedger(date)?.asOf(date)
 
     /** The Sleep debt series: the core ledger's running balance at the end of each day up to [anchor]. */
-    internal fun sleepDebtPoints(ledger: CoreSleepDebt.Ledger?, anchor: LocalDate): List<CoreRead.Point> =
-        ledger?.asOf(anchor)?.balanceByDay.orEmpty().map { CoreRead.Point(it.day, it.balanceMin) }
-
-    internal suspend fun loadSleepNeedMap(
-        viewModel: AppViewModel,
-        fromIso: String,
-        toIso: String,
-    ): Map<String, Double> {
-        val strap = viewModel.activeStrapId
-        val rows = runCatchingCancellable {
-            viewModel.repo.metricSeriesComputedUnion(strap, RestTraitLookup.NEED_KEY, fromIso, toIso)
-        }.getOrNull().orEmpty().ifEmpty {
-            val computedId = if (strap.endsWith("-noop")) strap else "$strap-noop"
-            runCatchingCancellable { CoreStoredInputs.metricSeries(computedId, RestTraitLookup.NEED_KEY, fromIso, toIso) }.getOrNull().orEmpty()
-        }
-        return rows.mapNotNull { r ->
-            if (!r.value.isFinite() || r.value <= 0.0) null else r.day to r.value
-        }.toMap()
-    }
+    internal fun sleepDebtPoints(ledger: CoreSleepDebtLedger?, anchor: LocalDate): List<CoreReadPoint> =
+        ledger?.asOf(anchor)?.balanceByDay.orEmpty().map { CoreReadPoint(it.day, it.balanceMin) }
 
     data class SleepStageDayStack(
         val day: LocalDate,
@@ -130,37 +108,84 @@ object GooseMetricSeriesLoader {
         val anchorDate: LocalDate,
         val series: GooseChartSeries,
         val rawHistory: List<Pair<LocalDate, Double>>,
-        val provenanceByDay: Map<LocalDate, ChargeProvenance>,
-        val vitalRange: VitalRangeMath.VitalRangeSummary?,
-        val insights: CoreMetricDetail.Insights?,
+        val provenanceByDay: Map<LocalDate, CoreChargeProvenanceRecord>,
+        val vitalRange: VitalBandsBridge.VitalRangeSummary?,
+        val insights: CoreMetricInsights?,
         val shadow: ShadowDiagnostics,
-        val sleepDebtLedger: CoreSleepDebt.Ledger?,
+        val sleepDebtLedger: CoreSleepDebtLedger?,
         val sleepStageStacks: List<SleepStageDayStack>,
+        /** The window's mean minutes of Deep, REM and Light, which are the core's. */
+        val stageAverages: Triple<Double?, Double?, Double?> = Triple(null, null, null),
+        /** The core's rolling week by day, for the last 90 days of a metric it draws one for. */
+        val coreRolling7: Map<LocalDate, Double> = emptyMap(),
         val spo2TagByDay: Map<LocalDate, String>,
         val includesShadow: Boolean = false,
         val personalStressBaseline: Boolean = false,
         /** `GooseBaselines.SEVEN_DAY_LABEL` baseline for the latest day of [rawHistory]; null when unknown. */
         val sevenDayBaseline: Double? = null,
+        /** The days [sevenDayBaseline] leaves out could not be read, so there is none. */
+        val comparisonNotLoaded: Boolean = false,
+        /** The days of [rawHistory] that are not over: left out of every average. */
+        val openDays: Set<LocalDate> = emptySet(),
+        /** [GooseMetricKey.dayNote] by day. */
+        val noteByDay: Map<LocalDate, String> = emptyMap(),
     )
 
     /**
-     * The 7-day baseline for the latest day of [raw] at [anchor], in the units [raw] is in. A metric the core reads
-     * asks `GooseBaselines` for that series; SpO2 (merged with Health Connect) and metrics built elsewhere
-     * (workouts, burn, sleep debt) use the same definition over [raw].
+     * The 7-day baseline for the latest day of [raw] at [anchor], in the units [raw] is in: the core's mean of the seven
+     * days before it.
      */
-    suspend fun sevenDayBaselineFor(metric: GooseMetricKey, raw: List<Pair<LocalDate, Double>>, anchor: LocalDate): Double? {
-        val latestDay = raw.filter { !it.first.isAfter(anchor) && it.second.isFinite() }.maxOfOrNull { it.first } ?: return null
-        return if (metric.coreReadMetric != null && metric != GooseMetricKey.SpO2) {
-            GooseBaselines.sevenDayBaseline(metric, latestDay)
-        } else {
-            GooseBaselines.sevenDayBaseline(raw, latestDay)
-        }
+    suspend fun sevenDayBaselineFor(
+        metric: GooseMetricKey,
+        raw: List<Pair<LocalDate, Double>>,
+        anchor: LocalDate,
+    ): GooseBaselines.CoreMean {
+        val latestDay = raw.filter { !it.first.isAfter(anchor) && it.second.isFinite() }.maxOfOrNull { it.first }
+            ?: return GooseBaselines.CoreMean(null)
+        return GooseBaselines.weekMean(metric, raw, latestDay)
     }
 
     /**
      * Raw daily values only (no chart series, bands, provenance or stage stacks): what a list row needs.
      * Hops to IO itself; the headline and the rows read the same points, so their numbers agree.
      */
+    internal fun sampleMetricPoints(
+        fixture: com.noop.ui.today.SampleDayFixture,
+        metric: GooseMetricKey,
+        from: LocalDate,
+        to: LocalDate,
+    ): List<CoreReadPoint> = fixture.days
+        .asSequence()
+        .filter { !it.date.isBefore(from) && !it.date.isAfter(to) }
+        .mapNotNull { rec ->
+            val value: Double? = when (metric) {
+                GooseMetricKey.Charge -> rec.charge
+                GooseMetricKey.Hrv -> rec.hrv
+                GooseMetricKey.RestingHr -> rec.restingHr.toDouble()
+                GooseMetricKey.SleepMinutes -> rec.sleepMinutes
+                GooseMetricKey.SleepEfficiency -> rec.efficiency
+                GooseMetricKey.DeepMinutes -> rec.deepMinutes
+                GooseMetricKey.RemMinutes -> rec.remMinutes
+                GooseMetricKey.LightMinutes -> rec.lightMinutes
+                GooseMetricKey.SleepDebt, GooseMetricKey.Sri, GooseMetricKey.Weight -> null
+                GooseMetricKey.Midsleep -> null
+                GooseMetricKey.Strain -> rec.effort
+                GooseMetricKey.Steps -> rec.steps.toDouble()
+                GooseMetricKey.CaloriesBurned -> rec.effort * 58.0 + 1650.0
+                GooseMetricKey.ActiveMinutes -> rec.workouts.sumOf { ((it.endTs - it.startTs) / 60.0) }
+                GooseMetricKey.Distance -> com.noop.ui.strain.workoutDistanceKm(rec.workouts)
+                GooseMetricKey.WorkoutMinutes -> rec.workouts.sumOf { ((it.endTs - it.startTs) / 60.0) }
+                GooseMetricKey.PeakStrain -> com.noop.domain.GooseLogic.effortToWhoopStrain(com.noop.ui.strain.peakWorkoutEffort(rec.workouts))
+                GooseMetricKey.Stress -> com.noop.corebridge.MetricHistoryAdapter.daytimeStress(rec.daytimeStressMean)
+                GooseMetricKey.SkinTemp -> rec.skinTempDev
+                GooseMetricKey.RespRate -> rec.respRate
+                GooseMetricKey.SpO2 -> rec.spo2
+            }
+            value?.takeIf { it.isFinite() }?.let { CoreReadPoint(rec.dayIso, it, source = "sample") }
+        }
+        .toList()
+
+    /** [loadDayPoints] of the finished days: what an average or a comparison of periods is taken over. */
     suspend fun loadRawHistory(
         context: Context,
         viewModel: AppViewModel,
@@ -169,31 +194,26 @@ object GooseMetricSeriesLoader {
         revision: Long,
         zone: ZoneId,
         days: Long = 30L,
-    ): List<Pair<LocalDate, Double>> = withContext(ioDispatcher) {
-        CoreRead.open(context)
-        val from = anchorDate.minusDays(days)
-        val fromIso = from.toString()
-        val toIso = anchorDate.toString()
-        val recentDays = viewModel.recentDays.value
-        val points: List<CoreRead.Point> = if (metric == GooseMetricKey.SleepDebt) {
-            sleepDebtPoints(runCatchingCancellable { CoreSleepDebt.read(from = from) }.getOrNull(), anchorDate)
-        } else {
-            val base = loadRawPoints(
-                metric, GooseChartRange.D30, anchorDate, fromIso, toIso, recentDays, revision, zone,
-                NoopPrefs.stressPersonalBaseline(context),
-            )
-            if (metric == GooseMetricKey.SpO2) {
-                mergeHealthConnectSpo2Points(base, GooseSpo2Data.loadHealthConnectSpo2ByDay(viewModel, fromIso, toIso), recentDays)
-            } else base
-        }
-        points.mapNotNull { pt ->
-            if (!pt.value.isFinite()) return@mapNotNull null
-            runCatchingCancellable { LocalDate.parse(pt.day) }.getOrNull()?.let { d ->
-                if (!d.isAfter(anchorDate)) d to pt.value else null
-            }
-        }.sortedBy { it.first }
-    }
+    ): List<Pair<LocalDate, Double>> =
+        loadDayPoints(context, viewModel, metric, anchorDate, revision, zone, days)
+            .filterNot { it.isOpen }
+            .map { LocalDate.parse(it.day) to it.value }
 
+    /** One point a day up to [anchorDate], oldest first, with the core's open flag and source. */
+    suspend fun loadDayPoints(
+        context: Context,
+        viewModel: AppViewModel,
+        metric: GooseMetricKey,
+        anchorDate: LocalDate,
+        revision: Long,
+        zone: ZoneId,
+        days: Long = 30L,
+    ): List<CoreReadPoint> = withContext(ioDispatcher) {
+        require(days in 1L..3650L)
+        val first = anchorDate.minusDays(days - 1)
+        readDailySeries(context, viewModel, metric, GooseChartRange.D30, first, anchorDate,
+            zone, NoopPrefs.stressPersonalBaseline(context)).points
+    }
 
     suspend fun loadMetricDetail(
         context: Context,
@@ -217,11 +237,11 @@ object GooseMetricSeriesLoader {
         anchorDate: LocalDate,
         zone: ZoneId,
         revision: Long,
-        rawPoints: List<CoreRead.Point>,
+        rawPoints: List<CoreReadPoint>,
         rawHistory: List<Pair<LocalDate, Double>>,
-        secondaryRawPoints: List<CoreRead.Point> = emptyList(),
-        provByDay: Map<LocalDate, ChargeProvenance> = emptyMap(),
-        vitalRange: VitalRangeMath.VitalRangeSummary? = null,
+        secondaryRawPoints: List<CoreReadPoint> = emptyList(),
+        provByDay: Map<LocalDate, CoreChargeProvenanceRecord> = emptyMap(),
+        vitalRange: VitalBandsBridge.VitalRangeSummary? = null,
         spo2TagByDay: Map<LocalDate, String> = emptyMap(),
         sourceIdentity: String = "core",
         personalStressBaseline: Boolean = false,
@@ -242,7 +262,7 @@ object GooseMetricSeriesLoader {
         val endExcl = anchorDate.plusDays(1)
         val start = when (range) {
             GooseChartRange.D7 -> anchorDate.minusDays(6)
-            GooseChartRange.D14 -> anchorDate.minusDays(13)
+            GooseChartRange.D14, GooseChartRange.D21 -> anchorDate.minusDays(range.days - 1)
             GooseChartRange.D30 -> anchorDate.minusDays(29)
             GooseChartRange.D90 -> anchorDate.minusDays(89)
             GooseChartRange.Y1 -> endExcl.minusYears(1)
@@ -277,29 +297,21 @@ object GooseMetricSeriesLoader {
     }
 
     internal fun mergeHealthConnectSpo2Points(
-        basePoints: List<CoreRead.Point>,
+        basePoints: List<CoreReadPoint>,
         hcSpo2ByDay: Map<String, Double>,
         recentDays: List<DailyMetric> = emptyList(),
-    ): List<CoreRead.Point> {
+    ): List<CoreReadPoint> {
         if (hcSpo2ByDay.isEmpty()) return basePoints
-        val calibratedStrapDays = recentDays
-            .asSequence()
-            .filter { it.deviceId.endsWith("-noop") && it.spo2Pct != null && it.spo2Pct.isFinite() && it.spo2Pct in 50.0..100.0 }
-            .mapTo(HashSet()) { it.day }
-        val byDay = LinkedHashMap<String, Double>(basePoints.size + hcSpo2ByDay.size)
-        for (pt in basePoints) {
-            if (pt.value.isFinite()) {
-                byDay[pt.day] = pt.value
-            }
+        val rowsByDay = recentDays.associateBy { it.day }
+        val byDay = basePoints.associateByTo(LinkedHashMap()) { it.day }
+        for (dayIso in hcSpo2ByDay.keys) {
+            // A point already chosen by the core may be a canonical import or Apple Health.
+            if (dayIso in byDay) continue
+            val resolved = GooseSpo2Data.resolveDaySpo2(dayIso, rowsByDay[dayIso], hcSpo2ByDay)
+            val pct = resolved.spo2Pct ?: continue
+            byDay[dayIso] = CoreReadPoint(dayIso, pct, source = resolved.metricDrilldownTag)
         }
-        for ((dayIso, hcVal) in hcSpo2ByDay) {
-            if (hcVal.isFinite() && hcVal in 50.0..100.0 && dayIso !in calibratedStrapDays) {
-                byDay[dayIso] = hcVal
-            }
-        }
-        return byDay.entries
-            .sortedBy { it.key }
-            .map { (dayIso, value) -> CoreRead.Point(dayIso, value) }
+        return byDay.values.sortedBy { it.day }
     }
 
     internal fun resolveSpo2TagsByDay(

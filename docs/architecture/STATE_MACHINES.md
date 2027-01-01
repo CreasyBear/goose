@@ -10,12 +10,12 @@
 |---|---|---|---|---|---|
 | **`SM-01`** | `D0` | BLE Link Lifecycle (Wired into `WhoopBleClient`) | **EXPLICIT** | `P2` Maintain (wired!) | [`LinkStateMachine.kt`](../../noop-android/android/ble-link/src/main/java/com/noop/ble/LinkStateMachine.kt) |
 | **`SM-02`** | `D0` | BLE Probe Mutual Exclusion & Write-Arming Gate | **EXPLICIT** | `P2` Maintain (resolved!) | [`BleProbeStateMachine.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/BleProbeStateMachine.kt) |
-| **`SM-03`** | `D0` | History Offload, Drain Lease & ACK 23 Durability | **EXPLICIT** | `P2` Maintain (resolved!) | [`OffloadStateMachine.kt`](../../noop-android/android/ble-offload/src/main/java/com/noop/ble/OffloadStateMachine.kt) |
+| **`SM-03`** | `D0` | A sync of the strap's history & Drain Lease | **EXPLICIT** | `P2` Maintain | [`HistorySync.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/HistorySync.kt) |
 | **`SM-04`** | `D0` | Foreground Service & BT Radio Lifecycle | **EXPLICIT** | `P2` Maintain (resolved!) | [`ConnectionServiceStateMachine.kt`](../../noop-android/android/ble-control/src/main/java/com/noop/ble/ConnectionServiceStateMachine.kt) |
 | **`SM-05`** | `D0` | R-R Unit Settlement & Firmware Capability Gate | **EXPLICIT** | `P2` Run on live MG capture | [`RrUnitVerifier.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/ledger/RrUnitVerifier.kt) |
 | **`SM-06`** | `D1` | Single-WHOOP Device Fold (Backup-First) | **EXPLICIT** | `P2` Maintain | [`WhoopMergeRunner.kt`](../../noop-android/android/app/src/main/java/com/noop/ui/WhoopMergeRunner.kt) |
 | **`SM-07`** | `D1` | RawOutbox WAL Durability & Bundle Round-Trip | **IMPLICIT (MEDIUM)** | `P2` Maintain | [`RawOutbox.kt`](../../noop-android/android/app/src/main/java/com/noop/data/raw/RawOutbox.kt) |
-| **`SM-08`** | `D1` | Multi-Source Provenance & History Reconciliation | **IMPLICIT (MEDIUM)** | `P1` Formalize conflict policy | [`GooseUi.kt`](../../noop-android/android/app/src/main/java/com/noop/ui/GooseUi.kt) |
+| **`SM-08`** | `D1` | Multi-Source Provenance & History Reconciliation | **IMPLICIT (MEDIUM)** | `P1` Formalize conflict policy | [`ToolsAndMoreStore.kt`](../../noop-android/android/app/src/main/java/com/noop/data/ToolsAndMoreStore.kt) |
 | **`SM-09`** | `D2` | Recovery / Charge Causal Scoring, Provenance & Shadow Challengers | **EXPLICIT** | `P2` Keep Swift/Kotlin parity | [`ChargeModel.swift`](../../noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/ChargeModel.swift) |
 | **`SM-10`** | `D2` | Sleep Staging Provenance, Abstention, Binary Naps & Immutable Edit Guard | **EXPLICIT** | `P2` Real MG night benchmark | [`SleepProvenance.swift`](../../noop-android/Packages/StrandAnalytics/Sources/StrandAnalytics/SleepProvenance.swift) |
 | **`SM-11`** | `D3` | MG ECG Stitch, Filter, SQI & Clinical Export | **EXPLICIT** | `P1` Wire live MG BLE capture | [`MgEcgPipeline.kt`](../../noop-android/android/app/src/main/java/com/noop/vitals/MgEcgPipeline.kt) |
@@ -29,7 +29,7 @@
 | **`SM-19`** | `D5` | Multi-Scale Trends & Health Monitor (Directional + SpO2 + Illness) | **EXPLICIT** | `P2` Maintain | [`TrendsAggregator.kt`](../../noop-android/android/app/src/main/java/com/noop/ui/trends/TrendsAggregator.kt) |
 | **`SM-20`** | `D4` | Daily Journal Check-In Isolation & Longitudinal Impact Ranking | **EXPLICIT** | `P2` Maintain | [`GooseCore6StateMachines.kt`](../../noop-android/android/app/src/main/java/com/noop/ui/GooseCore6StateMachines.kt) |
 | **`SM-21`** | `D0` | Optional CompanionDeviceManager Association & Presence Observation | **EXPLICIT** | `P2` Maintain | [`CompanionPresence.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/companion/CompanionPresence.kt) |
-| **`SM-22`** | `D0` | Peek vs Opt-In ACK 23 Chunk Commit, Offload Ledger & History-Served Latch | **EXPLICIT** | `P2` Maintain (W3.3) | [`CommittedChunk.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/offload/CommittedChunk.kt) |
+| **`SM-22`** | `D0` | Peek vs Opt-In ACK 23 Chunk Commit, Offload Ledger & History-Served Latch | **EXPLICIT** | `P2` Maintain (W3.3) | [`HistoryAck23.kt`](../../noop-android/android/app/src/main/java/com/noop/ble/offload/HistoryAck23.kt) |
 | **`SM-23`** | `D0` | IMU Producer and Verified Stop | **EXPLICIT** | `P2` Maintain | [`ImuSession.kt`](../../noop-android/android/mg-core/src/main/kotlin/com/noop/mgcore/ImuSession.kt) |
 | **`SM-24`** | `D1` | High-Rate Session Coverage | **EXPLICIT** | `P2` Maintain | [`ImuSession.kt`](../../noop-android/android/mg-core/src/main/kotlin/com/noop/mgcore/ImuSession.kt) |
 | **`SM-25`** | `D4` | Silly Goose Digital Twin Physiological State Machine & Schmitt Hysteresis | **EXPLICIT** | `P2` Maintain | [`GooseTwinStateMachine.kt`](../../noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GooseTwinStateMachine.kt) |
@@ -58,46 +58,46 @@ stateDiagram-v2
     Degraded --> Down: Disconnected
     BondedEncrypted --> Down: Disconnected
 ```
-- **Wired & Guarded (`RC-H4`):** `LinkStateMachine` (`:ble-link`), `BleProbeStateMachine` (`SM-02`), `OffloadStateMachine` (`:ble-offload`, `SM-03`), and `ConnectionServiceStateMachine` (`:ble-control`, `SM-04`) are all wired into the dedicated `HandlerThread("goose-ble-gatt")` actor behind `WhoopBleClient.kt` (frozen at `<= 376` lines with zero mutable backing fields, enforced by `tools/perf/source_guard.py`).
+- **Wired & Guarded (`RC-H4`):** `LinkStateMachine` (`:ble-link`), `BleProbeStateMachine` (`SM-02`), `HistorySync` (`SM-03`), and `ConnectionServiceStateMachine` (`:ble-control`, `SM-04`) are all wired into the dedicated `HandlerThread("goose-ble-gatt")` actor behind `WhoopBleClient.kt` (frozen at `<= 376` lines with zero mutable backing fields, enforced by `tools/perf/source_guard.py`).
 
-#### `SM-03` — History Offload, Drain Lease & Durability-First ACK 23 (`Backfiller.kt` + `BackfillDrainGate.kt` + `SqliteRawOutbox`)
+#### `SM-03` — A sync of the strap's history (`HistorySync.kt` + `BackfillDrainGate.kt`)
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle
-    Idle --> DrainLeased: BackfillTrigger + BackfillDrainGate.enqueue()
-    DrainLeased --> ChunkOpen: GET_DATA_RANGE (65B)
-    ChunkOpen --> RawOutboxFsync: End-of-chunk frames received
-    RawOutboxFsync --> PersistStalled: fsync/write failed (NO ACK, NO CURSOR ADVANCE)
-    RawOutboxFsync --> Ack23Gate: WAL synchronous=FULL + wal_checkpoint(FULL) OK
-    Ack23Gate --> PeekOnlyComplete: ACK 23 OFF (local cursor only)
-    Ack23Gate --> CommittedAdvance: All durability barriers pass and GATT accepts opcode 23
-    CommittedAdvance --> PacingNextChunk: More chunks & PostBackfillPacing allows
-    PacingNextChunk --> ChunkOpen: Next chunk request
-    CommittedAdvance --> Complete: Caught up
-    PersistStalled --> Idle: Reset generation lease
-    PeekOnlyComplete --> Idle: Release lease
-    Complete --> Idle: Release lease
+    [*] --> NoSync
+    NoSync --> Running: The core took the sync (its store is open)
+    Running --> Running: A frame goes to the core
+    Running --> WaitingForTheCore: An intact END closes the block
+    WaitingForTheCore --> Running: Told with the eight bytes of the answer, or held with the core's word
+    Running --> ToldNothingMore: A frame got lost
+    Running --> Refused: The core takes no frame any more
+    Running --> Complete: The strap says that it is done
+    ToldNothingMore --> Complete
+    Refused --> Complete
+    Running --> CutOff: Link lost, silence, or stopped by the user
+    WaitingForTheCore --> CutOff: What the core stored stays, and the strap is not told
+    Complete --> NoSync
+    CutOff --> NoSync
 ```
-- **Cursor split:** `last_end_seen` follows local durability for a validated END. `last_ack_sent` requires GATT stack acceptance, not queue admission or ATT completion. Legacy `strap_trim` only seeds `last_end_seen`. Peek and ACK completion have separate per-strap timestamps.
+- **One reader:** the core alone reads, stores and archives a block. Its counts and its words are those of the page, the log and the ledger.
+- **What holds a block on this side:** only a phone that could not note that scores are due. A ledger row or a raw copy that cannot be written holds nothing.
 
 #### `SM-22` — Peek vs Opt-In ACK 23 Chunk Commit, Offload Ledger & History-Served Latch (`com.noop.ble.offload.*`)
 ```mermaid
 stateDiagram-v2
     [*] --> AttemptOpen: beginBackfill (range_before + generation fence)
     AttemptOpen --> ChunkEvaluating: HISTORY_END (EndToken bounded by Framing.payloadLimit)
-    ChunkEvaluating --> Withheld: Durability failure or invalid END token (0 cmd-23; PersistStalled)
-    ChunkEvaluating --> ChunkEvaluating: Qualified shortfall within retry budget (0 cmd-23)
-    ChunkEvaluating --> Committed: All 5 barriers satisfied
-    Committed --> PeekRecorded: ACK 23 OFF (last_end_seen only, 0 cmd-23, no last_ack_sent)
-    Committed --> AckDispatched: ACK 23 ON -> HistoryAck23.positive(CommittedChunk) -> sendHistoryAck
-    AckDispatched --> AckSent: SENT (last_ack_sent + lastAckedTrim advanced)
+    ChunkEvaluating --> Withheld: The core holds the block, or gave no answer (0 cmd-23)
+    ChunkEvaluating --> Committed: The core gave the eight bytes of the END back
+    Committed --> PeekRecorded: ACK 23 OFF (0 cmd-23)
+    Committed --> AckDispatched: ACK 23 ON -> HistoryAck23.positive(ToldBlock) -> sendHistoryAck
+    AckDispatched --> AckSent: SENT (lastToldTrim advanced)
     AckDispatched --> AckRefusedOrHeld: Gate revoked, stale attempt or transport declined
     PeekRecorded --> PostRangeProbe: End classified (history_complete | strap_ended[>=4 END repeats] | app_timeout | aborted | link_lost | no_start)
     AckSent --> PostRangeProbe: End classified
     Withheld --> PostRangeProbe: store_failure
     PostRangeProbe --> LedgerClosed: Bounded 2s GET_DATA_RANGE (range_after) + HistoryServedLatch + ExternalTrimDetector + OffloadSummary
 ```
-- **ACK 23 boundary:** `CommittedChunk`, `WithheldChunk`, and `Ack23Payload` have private constructors and no `copy()`. The generic sender refuses opcode 23. The typed sender checks the link, attempt and consent generation before queueing and before submission. `SENT` is stack acceptance; it does not establish remote trim.
+- **ACK 23 boundary:** `ToldBlock` and `Ack23Payload` have private constructors and no `copy()`. A `ToldBlock` is made from the core's answer and from nothing else. The generic sender refuses opcode 23. The typed sender checks the link, attempt and consent generation before queueing and before submission. `SENT` is stack acceptance; it does not establish remote trim.
 - **History-served latch:** `NO` requires three consecutive empty attempts with live HR, a known firmware and verified backlog above six pages. An aborted, failed or caught-up attempt does not qualify. Decoded history gives `YES`; firmware changes reset the evidence.
 
 #### `SM-04` — Foreground Service & Bluetooth-Off Lifecycle (`ConnectionServiceStateMachine.kt` + `WhoopConnectionService.kt`)
@@ -154,7 +154,7 @@ stateDiagram-v2
 
 ### C. Physiology, Sleep & Vitals Honesty (`D2` + `D3`): `SM-09` + `SM-10` + `SM-11` + `SM-12` + `SM-17`
 
-#### `SM-10` — Sleep Staging Provenance, Abstention, Binary Naps & Immutable Edit Overlay (`SleepProvenance.swift` + `SleepStager.kt` + `SleepEditGuard.kt`)
+#### `SM-10` — Sleep Staging Provenance, Abstention, Binary Naps & Immutable Edit Overlay (`SleepProvenance.swift` + `SleepStager.swift` + `SleepEditGuard.kt`)
 ```mermaid
 stateDiagram-v2
     [*] --> WindowDetected: Sleep window detected
@@ -209,15 +209,15 @@ stateDiagram-v2
 - **Zero Core-6 Forge/Classic Bounces (`GooseNoForgeBounceGuardTest`):** All 6 core tracker screens, breakdown sheets, sleep/nap editors, live & manual workouts, workout detail, day timeline, daytime stress, breathwork, journal, and `.noopbak` backup/merge render 100% natively inside `com.noop.ui.goose.*` with zero `ForgeTheme` or `HostedClassicSubpage` references.
 - **Quarantine Boundary:** Utility panels and legacy Forge live strictly behind `com.noop.ui.GooseLegacyBridge` outside `com.noop.ui.goose`.
 
-#### `SM-16` — Sleep Settledness, Hatched Unknown & Native Edit/Nap (`GooseCore6StateMachines.kt` + `GooseSleepScreen.kt`)
+#### `SM-16` — Sleep Settledness, Hatched Unknown & Native Edit/Nap (`GooseCore6StateMachines.kt` + `ui/sleep/SleepNightScreen.kt`)
 - States: `Loading` → `Settling(!sleepSettled)` | `Unworn(clean empty state)` | `Scored(hypnogram | STAGE TOTALS · WHOOP CSV)`.
 - `HypnogramStage.UNKNOWN` renders as a hatched `stageUnknown` ribbon (`"UNSCORED"` on scrub; never aliased to `LIGHT`). Native Edit Sleep / Add Nap / Delete trigger `analysis.rescoreAfterEdit` and atomically bump `CoreShadow.dataRevision`.
 
-#### `SM-18` — Strain, Native Workouts, DST Trace & Daytime Stress (`GooseWorkouts.kt` + `GooseStressBreathe.kt`)
+#### `SM-18` — Strain, Native Workouts, DST Trace & Daytime Stress (`ui/strain/`; the former `GooseWorkouts.kt` and `GooseStressBreathe.kt` have been removed)
 - Native `GooseStartWorkoutSheet`, `GooseLiveWorkoutScreen` (persisted via `ActiveWorkoutStore`), `GooseManualWorkoutSheet` (optional RPE `1..10` for strength-lifting), and `GooseWorkoutDetailScreen`.
 - DST-safe local day bounds (`GooseTelemetryMath.localDayBoundsEpoch`), off-wrist gap polyline breaks (`dt > 900s`), and sleep-anchored `CoreStress.day` curve with `"WORKOUT · MASKED"` shading and direct link to native `GooseBreatheScreen`.
 
-#### `SM-20` — Daily Journal Check-In & Longitudinal Impact (`GooseActionFlows.kt` + `CoreJournal.kt`)
+#### `SM-20` — Daily Journal Check-In & Longitudinal Impact (`CoreJournal.kt`; the former `GooseActionFlows.kt` has been removed)
 - Check-In writes strictly to isolated `"noop-journal"` via `CoreJournal` so `SKIP` never deletes imported WHOOP CSV entries.
 - Impact evaluates `JournalImpactEngine` (detrended 30d baseline, fever exclusion, 3-day block bootstrap 95% CI, BH-FDR `q=0.10`): `min(nYes, nNo) >= 10` renders diverging bar (`ImpactRanked`, colored only when CI excludes 0); `1..9` renders silent 10-tick progress (`ImpactBuilding`).
 

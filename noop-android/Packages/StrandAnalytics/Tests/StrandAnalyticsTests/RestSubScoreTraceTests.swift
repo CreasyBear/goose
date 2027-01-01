@@ -56,11 +56,11 @@ final class RestSubScoreTraceTests: XCTestCase {
     func testSleepMotionLine() {
         XCTAssertEqual(
             AnalyticsEngine.sleepMotionLine(day: "2026-07-12", grav: 118, hr: 590, sparse: true,
-                                            useSleepStagerV2: false, family: .whoop4),
-            "sleep-motion day=2026-07-12 grav=118 hr=590 sparse=true stager=V1 family=whoop4")
+                                            family: .whoop4, method: .v3),
+            "sleep-motion day=2026-07-12 grav=118 hr=590 sparse=true stager=V3 family=whoop4")
         XCTAssertEqual(
             AnalyticsEngine.sleepMotionLine(day: "2026-07-12", grav: 800, hr: 590, sparse: false,
-                                            useSleepStagerV2: true, family: .whoop5),
+                                            family: .whoop5, method: .v2),
             "sleep-motion day=2026-07-12 grav=800 hr=590 sparse=false stager=V2 family=whoop5")
     }
 

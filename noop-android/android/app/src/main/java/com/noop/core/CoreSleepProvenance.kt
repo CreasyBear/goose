@@ -41,64 +41,112 @@ object CoreSleepEpochs {
  * Returns null when `CoreRuntime.available == false` or on RPC failure; distinguishes failed call from empty result.
  */
 object CoreSleepProvenance {
-    fun provenanceForDay(day: String): SleepProvenance? {
-        if (!CoreRuntime.available) return null
-        val json = CoreRuntime.call("read.sleepProvenance", JSONObject().put("day", day).toString()) ?: return null
-        return parseProvenance(json)
+    fun provenanceForDayResult(day: String): ReadResult<SleepProvenance> {
+        val payload = JSONObject().put("day", day).toString()
+        return CoreJniReply.decodeObject(
+            op = "read.sleepProvenance",
+            call = { CoreRuntime.call("read.sleepProvenance", payload) },
+        ) { o ->
+            ReadResult.Ready(parseProvenanceObjectStrict(o))
+        }
     }
 
-    fun provenanceRange(from: String, to: String): List<SleepProvenance>? {
-        if (!CoreRuntime.available) return null
+    fun provenanceForDay(day: String): SleepProvenance? = provenanceForDayResult(day).valueOrNull()
+
+    fun provenanceRangeResult(from: String, to: String): ReadResult<List<SleepProvenance>> {
         val payload = JSONObject().put("from", from).put("to", to).toString()
-        val json = CoreRuntime.call("read.sleepProvenanceRange", payload) ?: return null
-        return parseProvenanceList(json)
+        return CoreJniReply.decodeArray(
+            op = "read.sleepProvenanceRange",
+            call = { CoreRuntime.call("read.sleepProvenanceRange", payload) },
+        ) { arr ->
+            ReadResult.Ready((0 until arr.length()).map { parseProvenanceObjectStrict(arr.getJSONObject(it)) })
+        }
     }
 
-    fun epochsForDay(day: String, includeFeatures: Boolean = false, startTs: Long? = null): CoreSleepEpochs.Response? {
-        if (!CoreRuntime.available) return null
+    fun provenanceRange(from: String, to: String): List<SleepProvenance>? = provenanceRangeResult(from, to).valueOrNull()
+
+    fun epochsForDayResult(
+        day: String,
+        includeFeatures: Boolean = false,
+        startTs: Long? = null,
+    ): ReadResult<CoreSleepEpochs.Response> {
         val args = JSONObject().put("day", day).put("features", if (includeFeatures) 1 else 0)
         if (startTs != null) args.put("start", startTs)
-        val json = CoreRuntime.call("read.sleepEpochs", args.toString()) ?: return null
-        return parseEpochsResponse(json)
+        val payload = args.toString()
+        return CoreJniReply.decodeObject(
+            op = "read.sleepEpochs",
+            call = { CoreRuntime.call("read.sleepEpochs", payload) },
+        ) { o ->
+            ReadResult.Ready(parseEpochsObjectStrict(o))
+        }
     }
 
-    fun regularityForDay(day: String, windowDays: Int = 7): SleepRegularity? {
-        if (!CoreRuntime.available) return null
+    fun epochsForDay(day: String, includeFeatures: Boolean = false, startTs: Long? = null): CoreSleepEpochs.Response? =
+        epochsForDayResult(day, includeFeatures, startTs).valueOrNull()
+
+    fun regularityForDayResult(day: String, windowDays: Int = 7): ReadResult<SleepRegularity> {
         val args = JSONObject().put("day", day).put("window", windowDays).toString()
-        val json = CoreRuntime.call("read.sleepRegularity", args) ?: return null
-        return parseRegularity(json)
+        return CoreJniReply.decodeObject(
+            op = "read.sleepRegularity",
+            call = { CoreRuntime.call("read.sleepRegularity", args) },
+        ) { o ->
+            ReadResult.Ready(parseRegularityObject(o))
+        }
     }
 
-    fun abCompareForDay(day: String, methods: List<String> = emptyList()): SleepAbComparison? {
-        if (!CoreRuntime.available) return null
+    fun regularityForDay(day: String, windowDays: Int = 7): SleepRegularity? =
+        regularityForDayResult(day, windowDays).valueOrNull()
+
+    fun abCompareForDayResult(day: String, methods: List<String> = emptyList()): ReadResult<SleepAbComparison> {
         val args = JSONObject().put("day", day)
         if (methods.isNotEmpty()) args.put("methods", JSONArray(methods))
-        val json = CoreRuntime.call("read.sleepAbCompare", args.toString()) ?: return null
-        return parseAbComparison(json)
+        val payload = args.toString()
+        return CoreJniReply.decodeObject(
+            op = "read.sleepAbCompare",
+            call = { CoreRuntime.call("read.sleepAbCompare", payload) },
+        ) { o ->
+            ReadResult.Ready(parseAbComparisonObjectStrict(o))
+        }
     }
 
-    fun napCandidatesForDay(day: String, dismissedIds: List<String> = emptyList()): List<SleepNapCandidate>? {
-        if (!CoreRuntime.available) return null
+    fun abCompareForDay(day: String, methods: List<String> = emptyList()): SleepAbComparison? =
+        abCompareForDayResult(day, methods).valueOrNull()
+
+    fun napCandidatesForDayResult(
+        day: String,
+        dismissedIds: List<String> = emptyList(),
+    ): ReadResult<List<SleepNapCandidate>> {
         val args = JSONObject().put("day", day).put("dismissed", JSONArray(dismissedIds)).toString()
-        val json = CoreRuntime.call("read.sleepNapCandidates", args) ?: return null
-        return parseNapCandidates(json)
+        return CoreJniReply.decodeObject(
+            op = "read.sleepNapCandidates",
+            call = { CoreRuntime.call("read.sleepNapCandidates", args) },
+        ) { o ->
+            ReadResult.Ready(parseNapCandidatesObjectStrict(o))
+        }
     }
+
+    fun napCandidatesForDay(day: String, dismissedIds: List<String> = emptyList()): List<SleepNapCandidate>? =
+        napCandidatesForDayResult(day, dismissedIds).valueOrNull()
 
     internal fun parseProvenance(json: String): SleepProvenance? = runCatching {
         if (json == "null" || json.isBlank()) return null
         val o = JSONObject(json)
         if (o.has("error")) return null
-        parseProvenanceObject(o)
+        parseProvenanceObjectStrict(o)
     }.getOrNull()
 
     internal fun parseProvenanceList(json: String): List<SleepProvenance>? = runCatching {
         val arr = JSONArray(json)
-        (0 until arr.length()).map { parseProvenanceObject(arr.getJSONObject(it)) }
+        (0 until arr.length()).map { parseProvenanceObjectStrict(arr.getJSONObject(it)) }
     }.getOrNull()
 
     internal fun parseEpochsResponse(json: String): CoreSleepEpochs.Response? = runCatching {
         val o = JSONObject(json)
         if (o.has("error")) return null
+        parseEpochsObjectStrict(o)
+    }.getOrNull()
+
+    internal fun parseEpochsObjectStrict(o: JSONObject): CoreSleepEpochs.Response {
         val day = o.getString("day")
         val arr = o.getJSONArray("nights")
         val nights = (0 until arr.length()).map { idx ->
@@ -128,8 +176,8 @@ object CoreSleepProvenance {
                 require(listOf(night.motion, night.band, night.hr, night.rsa, night.skinC).all { it == null || it.size == night.n })
             }
         }
-        CoreSleepEpochs.Response(day, nights)
-    }.getOrNull()
+        return CoreSleepEpochs.Response(day, nights)
+    }
 
     internal fun parseRegularity(json: String): SleepRegularity? = runCatching {
         val o = JSONObject(json)
@@ -140,6 +188,10 @@ object CoreSleepProvenance {
     internal fun parseAbComparison(json: String): SleepAbComparison? = runCatching {
         val o = JSONObject(json)
         if (o.has("error")) return null
+        parseAbComparisonObjectStrict(o)
+    }.getOrNull()
+
+    private fun parseAbComparisonObjectStrict(o: JSONObject): SleepAbComparison {
         val ref = o.optJSONObject("reference")?.let(::parseArm)
         val armsArr = o.getJSONArray("arms")
         val arms = (0 until armsArr.length()).map { parseArm(armsArr.getJSONObject(it)) }
@@ -158,14 +210,18 @@ object CoreSleepProvenance {
                 finalWakeMin = optDbl(d, "finalWakeMin"),
             )
         }
-        SleepAbComparison(o.getString("day"), o.optString("state", "ok"), ref, arms, deltas)
-    }.getOrNull()
+        return SleepAbComparison(o.getString("day"), o.optString("state", "ok"), ref, arms, deltas)
+    }
 
     internal fun parseNapCandidates(json: String): List<SleepNapCandidate>? = runCatching {
         val o = JSONObject(json)
         if (o.has("error")) return null
+        parseNapCandidatesObjectStrict(o)
+    }.getOrNull()
+
+    private fun parseNapCandidatesObjectStrict(o: JSONObject): List<SleepNapCandidate> {
         val arr = o.getJSONArray("candidates")
-        (0 until arr.length()).map { i ->
+        return (0 until arr.length()).map { i ->
             val c = arr.getJSONObject(i)
             SleepNapCandidate(
                 id = c.getString("id"),
@@ -174,11 +230,13 @@ object CoreSleepProvenance {
                 meanHr = optInt(c, "meanHr"),
                 order = c.optDouble("order", 0.0),
                 state = SleepNapCandidate.State.fromWire(c.optString("state", "pending")),
+                heartRatePercent = optInt(c, "heartRatePercent"),
+                meanHrMissing = c.optString("meanHrMissing").takeIf { !c.isNull("meanHrMissing") && it.isNotEmpty() },
             )
         }
-    }.getOrNull()
+    }
 
-    private fun parseProvenanceObject(o: JSONObject): SleepProvenance {
+    internal fun parseProvenanceObjectStrict(o: JSONObject): SleepProvenance {
         val cov = o.optJSONObject("coverage")?.let { c ->
             SleepStreamCoverage(
                 expectedSeconds = c.optInt("expectedSeconds", 0),

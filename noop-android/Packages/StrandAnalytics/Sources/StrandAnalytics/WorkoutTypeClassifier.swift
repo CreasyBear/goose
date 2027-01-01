@@ -46,7 +46,7 @@ import WhoopProtocol
 
 /// A BROAD workout activity class. Deliberately coarse — see file header for why finer-grained sport
 /// discrimination (e.g. individual court/ball sports) is out of scope without raw IMU.
-public enum CoarseWorkoutClass: String, Equatable, Hashable, Sendable, Codable, CaseIterable {
+enum CoarseWorkoutClass: String, Equatable, Hashable, Sendable, Codable, CaseIterable {
     case walk
     case run
     case strength
@@ -63,45 +63,45 @@ public enum CoarseWorkoutClass: String, Equatable, Hashable, Sendable, Codable, 
 /// labeled workouts (or any other backfilled ground truth) can be scored later WITHOUT re-deriving
 /// anything from raw streams — construct this struct directly from a labeled workout's own summary
 /// stats to validate, or run `WorkoutTypeFeatureExtractor` over its stored streams.
-public struct WorkoutClassFeatures: Equatable, Sendable, Codable {
+struct WorkoutClassFeatures: Equatable, Sendable, Codable {
     /// Window length (`end - start`), seconds.
-    public let durationSec: Double
+    let durationSec: Double
 
     // --- HR profile ---
-    public let meanHR: Double
-    public let peakHR: Int
+    let meanHR: Double
+    let peakHR: Int
     /// Mean Karvonen %HRR over the window, 0...100, or nil when resting/max HR couldn't be resolved.
-    public let meanHRRPct: Double?
+    let meanHRRPct: Double?
     /// Coefficient of variation (stdev/mean) of the window's HR samples. Low = steady sustained
     /// effort (run/walk/cycle); high = saw-tooth (sets-then-rest strength, or intermittent ski runs).
-    public let hrCV: Double
+    let hrCV: Double
 
     // --- Activity-class tick composition (StepSample.activityClass: 0 still / 1 walk / 2 run) ---
     /// Fraction of ticks WITH a decoded activity class that read "still", "walk", "run" respectively
     /// (sum to ~1 when `tickCoverage > 0`; all 0 when no tick in the window carried a class).
-    public let stillFraction: Double
-    public let walkFraction: Double
-    public let runFraction: Double
+    let stillFraction: Double
+    let walkFraction: Double
+    let runFraction: Double
     /// How much of the window is actually backed by a decoded activity-class tick, clamped [0, 1]
     /// (classified ticks per second of window). Low/zero on a WHOOP 4.0 or any capture predating the
     /// @63 decode — the classifier falls back to HR+motion-only scoring below `minTickCoverage`.
-    public let tickCoverage: Double
+    let tickCoverage: Double
 
     // --- Gravity-derived posture / motion shape ---
     /// Variance of the per-record L2 gravity-delta intensity series over the window (the same series
     /// `WorkoutDetector.activitySeries` computes) — a coarse posture/impact-variability proxy.
-    public let motionVariance: Double
+    let motionVariance: Double
     /// Coefficient of variation of that same intensity series — burstiness/regularity, NOT a cadence
     /// estimate (see file header). Low = smooth continuous motion (cycle); high = stop-start bursts
     /// (strength sets, or ski runs broken up by lift rides).
-    public let motionCV: Double
+    let motionCV: Double
 
     // --- Energy ---
     /// Estimated kcal / minute over the window (`caloriesKcal / (durationSec/60)`), or nil when no
     /// calorie estimate was available.
-    public let kcalPerMin: Double?
+    let kcalPerMin: Double?
 
-    public init(durationSec: Double, meanHR: Double, peakHR: Int, meanHRRPct: Double?, hrCV: Double,
+    init(durationSec: Double, meanHR: Double, peakHR: Int, meanHRRPct: Double?, hrCV: Double,
                 stillFraction: Double, walkFraction: Double, runFraction: Double, tickCoverage: Double,
                 motionVariance: Double, motionCV: Double, kcalPerMin: Double?) {
         self.durationSec = durationSec
@@ -116,18 +116,18 @@ public struct WorkoutClassFeatures: Equatable, Sendable, Codable {
 // MARK: - Output
 
 /// A predicted coarse class + confidence for one workout window. Advisory only — see file header.
-public struct WorkoutClassPrediction: Equatable, Sendable, Codable {
-    public let predictedClass: CoarseWorkoutClass
+struct WorkoutClassPrediction: Equatable, Sendable, Codable {
+    let predictedClass: CoarseWorkoutClass
     /// 0...1. Reflects BOTH how cleanly the winner beat the runner-up (margin) and how complete the
     /// inputs were (tick coverage, %HRR availability) — never higher than the evidence supports.
-    public let confidence: Double
+    let confidence: Double
     /// Every scored candidate's raw match score (0...1), keyed by class. Always covers
     /// `.walk/.run/.strength/.cycle/.ski` — `.other` has no prototype score (see file header) and is
     /// never a key here; it is only ever `predictedClass`. Kept so a later validation pass can check
     /// top-k / confusion against real labels, not just the single winner.
-    public let scores: [CoarseWorkoutClass: Double]
+    let scores: [CoarseWorkoutClass: Double]
 
-    public init(predictedClass: CoarseWorkoutClass, confidence: Double, scores: [CoarseWorkoutClass: Double]) {
+    init(predictedClass: CoarseWorkoutClass, confidence: Double, scores: [CoarseWorkoutClass: Double]) {
         self.predictedClass = predictedClass; self.confidence = confidence; self.scores = scores
     }
 }
@@ -138,41 +138,41 @@ public struct WorkoutClassPrediction: Equatable, Sendable, Codable {
 /// below) is the only implementation today; a future ML model — trained on real labels, or fed richer
 /// raw-IMU-derived features through a wider `WorkoutClassFeatures` — conforms to the SAME protocol so
 /// call sites built against `any WorkoutTypeClassifying` don't change.
-public protocol WorkoutTypeClassifying: Sendable {
+protocol WorkoutTypeClassifying: Sendable {
     func classify(_ features: WorkoutClassFeatures) -> WorkoutClassPrediction
 }
 
 /// Thin instance adapter over `WorkoutTypeClassifier`'s static heuristic, for callers that want the
 /// protocol seam (dependency injection, swapping in a future model) rather than calling the namespace
 /// directly. Stateless; `WorkoutTypeClassifier.classify(_:)` is equally fine to call directly.
-public struct HeuristicWorkoutClassifier: WorkoutTypeClassifying {
-    public init() {}
-    public func classify(_ features: WorkoutClassFeatures) -> WorkoutClassPrediction {
+struct HeuristicWorkoutClassifier: WorkoutTypeClassifying {
+    init() {}
+    func classify(_ features: WorkoutClassFeatures) -> WorkoutClassPrediction {
         WorkoutTypeClassifier.classify(features)
     }
 }
 
 // MARK: - The heuristic
 
-public enum WorkoutTypeClassifier {
+enum WorkoutTypeClassifier {
 
     // MARK: Constants (first-pass heuristic — see file header; tune against real labels later)
 
     /// Below this fraction of the window backed by a decoded activity-class tick, walk/run scoring
     /// falls back to HR+motion-only (ticks are too sparse/absent — e.g. a WHOOP 4.0 capture — to trust).
-    public static let minTickCoverage: Double = 0.15
+    static let minTickCoverage: Double = 0.15
     /// A candidate's top raw score must clear this to be reported as anything other than `.other`.
-    public static let minPlausibleScore: Double = 0.40
+    static let minPlausibleScore: Double = 0.40
     /// The winner must beat the runner-up by at least this much (both 0...1 scores) or the call is
     /// too close and reports `.other` instead of an arbitrary tie-break.
-    public static let minMargin: Double = 0.05
+    static let minMargin: Double = 0.05
 
     // MARK: Public API
 
     /// Score `features` against every candidate class and return the winner (or `.other` when nothing
     /// clears `minPlausibleScore`/`minMargin`) plus a confidence that reflects both the margin and how
     /// complete the inputs were.
-    public static func classify(_ features: WorkoutClassFeatures) -> WorkoutClassPrediction {
+    static func classify(_ features: WorkoutClassFeatures) -> WorkoutClassPrediction {
         let scores = allScores(features)
         let ranked = scores.sorted { $0.value > $1.value }
         guard let top = ranked.first else {
@@ -200,7 +200,7 @@ public enum WorkoutTypeClassifier {
 
     /// Every concrete class's raw [0,1] match score. Exposed (not just the winner) so validation
     /// against real labels can check top-k, not only top-1.
-    public static func allScores(_ f: WorkoutClassFeatures) -> [CoarseWorkoutClass: Double] {
+    static func allScores(_ f: WorkoutClassFeatures) -> [CoarseWorkoutClass: Double] {
         [
             .walk: walkScore(f),
             .run: runScore(f),
@@ -314,7 +314,7 @@ public enum WorkoutTypeClassifier {
 /// `WorkoutDetector`/`AutoWorkoutDetector` already read (`HRSample`, `GravitySample`, `StepSample`) —
 /// no new store, no new decode. Pure/deterministic; slices the caller's arrays to the window itself so
 /// callers can pass a whole day's streams or an already-sliced window interchangeably.
-public enum WorkoutTypeFeatureExtractor {
+enum WorkoutTypeFeatureExtractor {
 
     /// - Parameters:
     ///   - hr: HR samples covering (at least) the window; required — nil result if none fall inside.
@@ -329,7 +329,7 @@ public enum WorkoutTypeFeatureExtractor {
     ///   - maxHR: HRmax; nil → `StrainScorer.estimateHRmax` over the window's HR.
     ///   - caloriesKcal: the window's estimated calories (e.g. `ExerciseSession.caloriesKcal`), if
     ///     already computed; nil → `kcalPerMin` is nil.
-    public static func extract(hr: [HRSample], gravity: [GravitySample], steps: [StepSample],
+    static func extract(hr: [HRSample], gravity: [GravitySample], steps: [StepSample],
                                start: Int, end: Int,
                                restingHR: Double? = nil, maxHR: Double? = nil,
                                caloriesKcal: Double? = nil) -> WorkoutClassFeatures? {

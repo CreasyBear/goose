@@ -36,9 +36,8 @@ public enum WorkoutHeartRateFills {
     /// Computes and stores the heart rate of every Apple Health workout starting in `[from, to]` that came
     /// without one, and removes fills whose heart rate no longer covers their session, and says what it did.
     ///
-    /// Throws when a stored read fails, so the recipe that runs it (AI-16) stays pending instead of marking
-    /// a partial pass done. The band trace is read through the ordinary facade, which reads an unreachable
-    /// strap as empty; its raw history spans only the recent weeks, which every sync fills again.
+    /// Throws when any read fails, so the recipe that runs it (AI-16) stays pending instead of marking a partial pass
+    /// done, and no fill is removed because its heart rate could not be read.
     public static func fillApple(reader: StoreReader, from: Int, to: Int, maxHR: Double,
                                  sex: String) async throws -> Outcome {
         let apple = try await fillAppleOnly(reader: reader, from: from, to: to, maxHR: maxHR)
@@ -91,26 +90,23 @@ public enum WorkoutHeartRateFills {
             offset += page.count
         }
         let candidates = rows.filter { $0.strain == nil && $0.endTs > $0.startTs }
-        guard let first = candidates.map(\.startTs).min(),
-              let last = candidates.map(\.startTs).max() else { return .untouched }
-        let firstDay = WeeklyDigestEngine.addDays(StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(first))),
-                                                  -WorkoutHeartRateFill.appleRestingWindowDays)
-        let lastDay = WeeklyDigestEngine.addDays(StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(last))),
-                                                 WorkoutHeartRateFill.appleRestingWindowDays)
-        // Health Connect's resting heart rate reaches the daily rows of days the strap does not cover, so the same
-        // read finds it there.
-        let own = await reader.restingHrByDay(fromDay: firstDay, toDay: lastDay)
+        let ownDays = candidates.map { GooseDay(of: $0.startTs).iso }
+        guard let firstOwnDay = ownDays.min(), let lastOwnDay = ownDays.max() else { return .untouched }
+        // Health Connect daily rows sit under `health-connect` by recorded offset, which stored workouts do not
+        // carry; withhold that fallback rather than guessing a day in the host zone or from adjacent dates.
+        let own = try await reader.restingHrByDayChecked(fromDay: firstOwnDay, toDay: lastOwnDay)
+        let rawIds = reader.sourceIDs(for: .raw).map(\.value)
         let now = Int(Date().timeIntervalSince1970)
         var keys: [WorkoutKey] = []
         var fills: [WorkoutHeartRateFillRow] = []
         for row in candidates {
             let key = WorkoutKey(deviceId: WorkoutSource.healthConnectSource, startTs: row.startTs, sport: row.sport)
             keys.append(key)
-            let band = await reader.hrSamples(from: row.startTs, to: row.endTs, limit: 20_000)
+            let band = try await reader.hrSamplesChecked(deviceIds: rawIds, from: row.startTs, to: row.endTs, limit: 20_000)
             let minutes = try await store.workoutHeartRateBuckets(
                 componentKey: healthConnectBucketKey(startTs: row.startTs, sport: row.sport))
                 .map { (start: $0.bucketStart, bpm: $0.bpm) }
-            let day = StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+            let day = GooseDay(of: row.startTs).iso
             let resting = WorkoutHeartRateFill.restingHR(on: day, own: own, apple: [:])
             guard let result = WorkoutHeartRateFill.resolve(
                 band: band, watchMinutes: minutes, start: row.startTs, end: row.endTs,
@@ -148,15 +144,16 @@ public enum WorkoutHeartRateFills {
         where WorkoutSource.isAppleHealth(row.source) {
             metadata["\(row.startTs)|\(row.sport)"] = row
         }
-        let firstDay = WeeklyDigestEngine.addDays(StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(first))),
+        let firstDay = WeeklyDigestEngine.addDays(GooseDay(of: first).iso,
                                                   -WorkoutHeartRateFill.appleRestingWindowDays)
-        let lastDay = WeeklyDigestEngine.addDays(StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(last))),
+        let lastDay = WeeklyDigestEngine.addDays(GooseDay(of: last).iso,
                                                  WorkoutHeartRateFill.appleRestingWindowDays)
-        let own = await reader.restingHrByDay(fromDay: firstDay, toDay: lastDay)
+        let own = try await reader.restingHrByDayChecked(fromDay: firstDay, toDay: lastDay)
         var apple: [String: Double] = [:]
         for metric in try await store.dailyMetrics(deviceId: MetricResolver.appleHealthSource, from: firstDay, to: lastDay) {
             if let value = metric.restingHr, value > 0 { apple[metric.day] = Double(value) }
         }
+        let rawIds = reader.sourceIDs(for: .raw).map(\.value)
         let now = Int(Date().timeIntervalSince1970)
 
         var keys: [WorkoutKey] = []
@@ -168,10 +165,10 @@ public enum WorkoutHeartRateFills {
             let key = WorkoutKey(deviceId: MetricResolver.appleHealthSource, startTs: row.startTs, sport: row.sport)
             keys.append(key)
             guard !Self.isWhoopAuthored(bundleId: meta.sourceBundleId) else { continue }
-            let band = await reader.hrSamples(from: row.startTs, to: row.endTs, limit: 20_000)
+            let band = try await reader.hrSamplesChecked(deviceIds: rawIds, from: row.startTs, to: row.endTs, limit: 20_000)
             let minutes = try await store.workoutHeartRateBuckets(componentKey: meta.componentKey)
                 .map { (start: $0.bucketStart, bpm: $0.bpm) }
-            let day = StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+            let day = GooseDay(of: row.startTs).iso
             let resting = WorkoutHeartRateFill.restingHR(on: day, own: own, apple: apple)
             guard let result = WorkoutHeartRateFill.resolve(
                 band: band, watchMinutes: minutes, start: row.startTs, end: row.endTs,
@@ -205,10 +202,10 @@ public enum WorkoutHeartRateFills {
                                     sex: String) async throws -> Outcome {
         let store = reader.store
         var rows: [WorkoutRow] = []
-        for id in StoreReader.rawWhoopSourceIds(activeDeviceId: reader.activeDeviceId, registeredWhoopIds: []) {
+        for id in reader.sourceIDs(for: .raw) {
             var offset = 0
             while true {
-                let page = try await store.workouts(deviceId: id, from: from, to: to, limit: 500, offset: offset)
+                let page = try await store.workouts(deviceId: id.value, from: from, to: to, limit: 500, offset: offset)
                 rows += page
                 if page.count < 500 { break }
                 offset += page.count
@@ -219,19 +216,19 @@ public enum WorkoutHeartRateFills {
         }
         guard let first = candidates.map(\.startTs).min(),
               let last = candidates.map(\.startTs).max() else { return .untouched }
-        let own = await reader.restingHrByDay(fromDay: StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(first))),
-                                              toDay: StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(last))))
+        let own = try await reader.restingHrByDayChecked(fromDay: GooseDay(of: first).iso,
+                                              toDay: GooseDay(of: last).iso)
         let now = Int(Date().timeIntervalSince1970)
         var keys: [WorkoutKey] = []
         var fills: [WorkoutHeartRateFillRow] = []
         for row in candidates {
             let key = WorkoutKey(deviceId: Self.recordedWorkoutFillNamespace, startTs: row.startTs, sport: row.sport)
             keys.append(key)
-            let band = await reader.hrSamples(from: row.startTs, to: row.endTs, limit: 20_000)
-            let day = StoreReader.localDayKey(Date(timeIntervalSince1970: TimeInterval(row.startTs)))
+            let trace = try await WorkoutTrace.read(of: row, reader: reader)
+            let day = GooseDay(of: row.startTs).iso
             let resting = WorkoutHeartRateFill.restingHR(on: day, own: own, apple: [:])
             guard let result = WorkoutHeartRateFill.resolve(
-                band: band, watchMinutes: [], start: row.startTs, end: row.endTs,
+                band: trace.samples, watchMinutes: [], start: trace.start, end: trace.end,
                 maxHR: maxHR, restingHR: resting) else { continue }
             fills.append(WorkoutHeartRateFillRow(
                 key: key, avgHr: result.averageHR, maxHr: result.maxHR, strain: result.strain,
@@ -242,6 +239,51 @@ public enum WorkoutHeartRateFills {
         guard !keys.isEmpty else { return .untouched }
         try await store.replaceWorkoutHeartRateFills(fills, keys: keys)
         return Outcome(filled: fills.count, wrote: true)
+    }
+
+    /// The average and the peak of a workout that is about to be stored, from its own readings. Nil when they cover too little of it.
+    public static func heartRate(of row: WorkoutRow, reader: StoreReader) async throws -> (averageBpm: Int, peakBpm: Int)? {
+        let trace = try await WorkoutTrace.read(of: row, key: nil, reader: reader)
+        let beats = trace.samples.map(\.bpm).filter { $0 > 0 }
+        guard trace.isEnough, let peak = beats.max() else { return nil }
+        return (averageBpm: Int((Double(beats.reduce(0, +)) / Double(beats.count)).rounded()), peakBpm: peak)
+    }
+
+    /// Takes the average, the peak, the zones and the price by heart rate from every recorded workout whose readings cover too little of
+    /// it, for the rebuild. Only where the recording is here, so that all the readings there ever were are counted: an average of
+    /// readings that nobody has any more stays, and so does one that the wearer typed. A second run changes nothing.
+    public static func withdrawTooLittle(reader: StoreReader) async throws {
+        let store = reader.store
+        for id in reader.sourceIDs(for: .raw).map(\.value) {
+            var offset = 0
+            while true {
+                let page = try await store.workouts(deviceId: id, from: 0, to: Int(Int32.max), limit: 500, offset: offset)
+                offset += page.count
+                let logged = page.filter {
+                    WorkoutSource.classify($0.source).isWearerLogged && ($0.avgHr != nil || $0.maxHr != nil || $0.zonesJSON != nil)
+                }
+                let marks = try await store.workoutEnergySources(deviceId: id, from: page.map(\.startTs).min() ?? 0,
+                                                                 to: page.map(\.startTs).max() ?? 0)
+                var found: [WhoopStore.WorkedOutWorkout] = []
+                for row in logged {
+                    try Task.checkCancellation()
+                    let key = WorkoutKey(deviceId: id, startTs: row.startTs, sport: row.sport)
+                    let trace = try await WorkoutTrace.read(of: row, key: key, reader: reader)
+                    guard trace.isWhole, !trace.isEnough else { continue }
+                    let given = GivenFigures(of: row, mark: marks[key], recorded: true)
+                    var energy = row.energyKcal, source: WorkoutEnergySource?
+                    if marks[key] == .heartRate {
+                        let body = try await CoreRead.workoutBody(at: Date(timeIntervalSince1970: TimeInterval(row.startTs)), reader: reader)
+                        let priced = body.profile.flatMap { EnergyCorrections.energy(of: row, trace: trace, profile: $0, body: body) }
+                        energy = priced?.kcal; source = priced?.provenance.mark
+                    }
+                    found.append(.init(read: row, energyKcal: energy, energySource: source, avgHr: given.averageHR ? row.avgHr : nil,
+                                       maxHr: nil, strain: row.strain, withoutZones: true))
+                }
+                if !found.isEmpty { _ = try await store.keepWorkedOut(found, deviceId: id) }
+                if page.count < 500 { break }
+            }
+        }
     }
 
     /// The fill namespace a row's stored fill lives in, or nil for a source that is never filled.

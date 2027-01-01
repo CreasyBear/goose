@@ -1,5 +1,8 @@
 package com.noop.widget
 
+import com.noop.ui.designsystem.PlotSpec
+import com.noop.ui.designsystem.Signal
+
 import com.noop.analytics.DaytimeStress
 import kotlin.math.roundToInt
 
@@ -38,6 +41,31 @@ data class StressPoint(val ts: Long, val level: Double?, val moving: Boolean = f
  * made twice.
  */
 object StressTrace {
+    fun stressPlot(series: List<StressPoint>, spoken: String): PlotSpec? {
+        if (series.none { it.level != null || it.moving }) return null
+        val start = series.minOf { it.ts } * 1_000L
+        val end = maxOf(series.maxOf { it.ts } * 1_000L, start + 1L)
+        val width = (end - start).toFloat()
+        return PlotSpec(
+            mode = PlotSpec.Mode.Line,
+            domain = start..end,
+            values = 0.0..StressTrace.DOMAIN_MAX,
+            lanes = listOf(PlotSpec.Lane(
+                id = "stress", signal = Signal.Recovery,
+                ramp = listOf(Signal.Warning, Signal.Recovery, Signal.Sleep),
+                samples = series.map { PlotSpec.Sample(it.ts * 1_000L, it.level.takeUnless { _ -> it.moving }, unit = "stress") },
+                highMarkerFloor = com.noop.analytics.DaytimeStress.highBandFloor,
+            )),
+            maskedWindows = StressTrace.movingSpans(series, width).map {
+                (start + it.start.toLong())..(start + it.endInclusive.toLong())
+            },
+            spoken = spoken,
+            id = "widget-stress",
+            scrubEnabled = false,
+            axisLabels = false,
+        )
+    }
+
 
     /** Top of the scored range. The 0-3 proxy is the same scale the gauge and the screen use. */
     const val DOMAIN_MAX: Double = 3.0

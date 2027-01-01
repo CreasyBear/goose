@@ -1,3 +1,4 @@
+import GRDB
 import XCTest
 import ZIPFoundation
 @testable import StrandCore
@@ -90,6 +91,43 @@ final class FoodCatalogTests: XCTestCase {
         FoodCatalog.nameLanguage = "de"
         let german = await FoodLog.named(english, catalog: catalog)
         XCTAssertEqual(german.map(\.name), ["Hafer Flocken", "Mein Müsli"], "a food logged in English reads German again")
+    }
+
+    func testChangingLanguageAndResourceDirectoryInvalidatesCaches() async throws {
+        let savedLang = FoodCatalog.nameLanguage
+        let savedResDir = FoodCatalog.resourceDirectory
+        defer {
+            FoodCatalog.nameLanguage = savedLang
+            FoodCatalog.resourceDirectory = savedResDir
+        }
+
+        FoodCatalog.nameLanguage = "en"
+        let catalog = FoodCatalog(directory: directory)
+        try await catalog.prepareBundled()
+
+        // Populate nameCache and blsRows under English.
+        let enName = await catalog.name(id: "bls:C133000")
+        XCTAssertEqual(enName, "Oat flakes")
+        let oatmealItem = await catalog.item(id: "bls:C133000")
+        let oatmeal = try XCTUnwrap(oatmealItem)
+        let enNearest = await catalog.nearestBLS(to: oatmeal, limit: 3)
+        XCTAssertFalse(enNearest.isEmpty)
+
+        // Flip language without calling invalidateNameCache() directly; cached names and BLS rows must refresh.
+        FoodCatalog.nameLanguage = "de"
+        let deName = await catalog.name(id: "bls:C133000")
+        XCTAssertEqual(deName, "Hafer Flocken")
+        let deNearest = await catalog.nearestBLS(to: oatmeal, limit: 3)
+        XCTAssertEqual(deNearest.first?.name, "Hafer Flocken")
+
+        // Changing resourceDirectory must take effect on bundledURL and reset bundledPrepared cleanly.
+        let customResDir = directory.appendingPathComponent("custom-res", isDirectory: true)
+        try FileManager.default.createDirectory(at: customResDir, withIntermediateDirectories: true)
+        FoodCatalog.resourceDirectory = customResDir
+        XCTAssertNil(FoodCatalog.bundledURL("food-bls", "tsv"))
+        let marker = customResDir.appendingPathComponent("food-bls.json")
+        try Data("{}".utf8).write(to: marker)
+        XCTAssertEqual(FoodCatalog.bundledURL("food-bls", "json"), marker)
     }
 
     func testBundledBlsBuildsAndFindsFoodsAndCompounds() async throws {
@@ -206,6 +244,89 @@ final class FoodCatalogTests: XCTestCase {
     }
 }
 
+final class FoodOnlineServingTests: XCTestCase {
+    private func product(_ size: String?, quantity: Any?) throws -> FoodItem {
+        var payload: [String: Any] = [
+            "code": "0012345678905", "product_name": "Example food",
+            "nutriments": ["energy-kcal_100g": 80, "proteins_100g": 6, "carbohydrates_100g": 5,
+                            "fat_100g": 4, "sodium_100g": 0.125],
+        ]
+        payload["serving_size"] = size
+        payload["serving_quantity"] = quantity
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try XCTUnwrap(FoodOnline.product(json, language: "en"))
+    }
+
+    func testVolumeIsNotProposedOrLoggedAsGrams() async throws {
+        let store = try await WhoopStore.inMemory(clockNowMs: { 1_800_000_000_000 })
+        defer { try? store.close() }
+        let drink = try product("250 ml", quantity: 250)
+        let results = await FoodLibrary.preferKept(store: store, [drink])
+        let hit = try XCTUnwrap(results.first)
+        // The search/barcode result crosses the bridge as FoodItem and the cart returns its chosen grams.
+        let item = try JSONDecoder().decode(FoodItem.self, from: JSONEncoder().encode(hit))
+        XCTAssertEqual(item.servingLabel, "250 ml")
+        XCTAssertNil(item.servingG)
+        XCTAssertEqual(item.defaultGrams, 100)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let entry = FoodLog.entry(for: item, grams: item.defaultGrams, at: at, origin: .search, id: "example", now: at)
+        let saved = try await store.saveFoodIntake([entry], key: .init(scope: "fixture", operation: "log"), part: 0)
+        XCTAssertTrue(saved)
+        let rows = try await store.foodLogEntries(ids: [entry.id])
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.grams, 100)
+        XCTAssertEqual(row.totals["energy_kcal"], 80)
+        XCTAssertEqual(row.totals["protein_g"], 6)
+        XCTAssertEqual(row.totals["sodium_mg"], 125)
+        XCTAssertEqual(row.per100g, item.per100g.stored)
+
+        let weighed = FoodLog.entry(for: item, grams: 150, at: at, origin: .barcode, now: at)
+        XCTAssertEqual(weighed.totals["energy_kcal"], 120)
+        XCTAssertEqual(weighed.totals["sodium_mg"], 187.5)
+        let own = await FoodLibrary.saveOwn(store: store, item, origin: .online, now: at)
+        let offline = await FoodLibrary.ownCopy(store: store, of: item)
+        XCTAssertEqual(try XCTUnwrap(offline).id, own?.id)
+        XCTAssertEqual(offline?.barcode, item.barcode)
+        XCTAssertEqual(offline?.servingLabel, item.servingLabel)
+        XCTAssertNil(offline?.servingG)
+        XCTAssertEqual(offline?.defaultGrams, 100)
+        XCTAssertEqual(offline?.per100g, item.per100g)
+
+        // The app's staging tray keeps the selected grams when it replaces an online item with its own copy.
+        let cart = FoodLog.entry(for: try XCTUnwrap(own), grams: item.defaultGrams, at: at, origin: .search, id: "cart", now: at)
+        let logged = await FoodLog.save(store: store, [cart])
+        XCTAssertTrue(logged)
+        let entries = try await store.foodLogEntries(ids: [cart.id])
+        XCTAssertEqual(entries.first?.foodId, own?.id)
+        XCTAssertEqual(entries.first?.grams, 100)
+        XCTAssertEqual(entries.first?.totals["energy_kcal"], 80)
+    }
+
+    func testServingLabelsKeepWeightsAndOrdinaryDefaults() throws {
+        for label in ["250mL", "1 glass (250 ML)", "250 millilitres", "25 cl", "0.25 L", "8 fl oz"] {
+            let item = try product(label, quantity: "250")
+            XCTAssertNil(item.servingG, label)
+            XCTAssertEqual(item.servingLabel, label)
+        }
+        XCTAssertEqual(try product("40 g", quantity: 40).servingG, 40)
+        XCTAssertEqual(try product("1 bar (37.5g)", quantity: "37.5").servingG, 37.5)
+        XCTAssertEqual(try product("37,5\u{00a0}G", quantity: 37.5).servingG, 37.5)
+        XCTAssertEqual(try product("250 ml/265 g", quantity: 265).servingG, 265)
+        XCTAssertNil(try product("250 ml/265 g", quantity: 250).servingG)
+        XCTAssertEqual(try product("1 scoop (40 g) with 250 ml water", quantity: 40).servingG, 40)
+        XCTAssertNil(try product("1 scoop (40 g) with 250 ml water", quantity: 250).servingG)
+        XCTAssertNil(try product("250 mg", quantity: 250).servingG)
+        XCTAssertNil(try product("250 ml (1250 g)", quantity: 250).servingG)
+        XCTAssertNil(try product(nil, quantity: 250).servingG)
+        XCTAssertNil(try product("5001 g", quantity: 5001).servingG)
+        XCTAssertNil(try product("0 g", quantity: 0).servingG)
+        let missing = try product(nil, quantity: nil)
+        XCTAssertNil(missing.servingG)
+        XCTAssertEqual(missing.defaultGrams, 100)
+    }
+}
+
 final class FoodLogTests: XCTestCase {
     private let oats = FoodItem(id: "bls:C133000", source: .bls, name: "Hafer Flocken",
                                 per100g: NutrientAmounts([.energyKcal: 348, .proteinG: 13.22, .fiberG: 10]))
@@ -242,6 +363,68 @@ final class FoodLogTests: XCTestCase {
         XCTAssertEqual(copies.map(\.day), ["2026-11-09", "2026-11-10"])
         XCTAssertTrue(copies.allSatisfy { $0.healthId == nil && $0.origin == .copy && $0.id != "a" })
         XCTAssertEqual(Calendar.current.component(.minute, from: Date(timeIntervalSince1970: TimeInterval(copies[0].loggedAt))), 15)
+    }
+
+    func testMixedAndUnweighedRecipesKeepEveryIngredientAcrossReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("portions.sqlite").path
+        let at = date("2026-11-08", 12)
+        let measured = FoodLog.entry(for: oats, grams: 50, at: at, origin: .search)
+        var sauce = FoodLog.quickEntry(name: "Sauce", kcal: 200, at: at)
+        sauce.totals["fiber_g"] = 3
+        sauce.totals["alcohol_g"] = 4
+        let side = FoodLog.quickEntry(name: "Side", kcal: 300, proteinG: 8, at: at)
+        let mixed = try XCTUnwrap(FoodLog.recipe(name: "Mixed", from: [measured, sauce], servings: 2, id: "mixed", now: at))
+        let unweighed = try XCTUnwrap(FoodLog.recipe(name: "Pair", from: [sauce, side], servings: 1, id: "pair", now: at))
+        let historical = FoodRecipe(id: "old", name: "Plate, 1 portion as 100 g", servings: 1,
+                                    items: [.init(foodId: nil, name: "Plate", grams: 100, per100g: ["energy_kcal": 500])],
+                                    createdAt: 1, updatedAt: 2)
+        do {
+            let store = try await WhoopStore(path: path)
+            for recipe in [mixed, unweighed, historical] {
+                let saved = try await store.saveFoodRecipe(recipe)
+                XCTAssertTrue(saved)
+            }
+            try store.close()
+        }
+        let store = try await WhoopStore(path: path)
+        defer { try? store.close() }
+        let recipes = try await store.foodRecipes()
+        XCTAssertEqual(recipes, [mixed, unweighed, historical])
+        XCTAssertEqual(mixed.items.map(\.name), [measured.name, sauce.name])
+        XCTAssertEqual(mixed.items.last?.basis, .portion(totals: sauce.totals))
+        let result = await FoodLibrary.item(store: store, id: "recipe:mixed")
+        let serving = try XCTUnwrap(result)
+        XCTAssertNil(serving.servingG)
+        XCTAssertTrue(serving.per100g.isEmpty)
+        XCTAssertEqual(serving.servingLabel, "1 portion, weight not recorded")
+        XCTAssertEqual(serving.portionTotals?["energy_kcal"], 187)
+        XCTAssertEqual(serving.portionTotals?["fiber_g"], 4)
+        XCTAssertEqual(serving.portionTotals?["alcohol_g"], 2)
+        let both = FoodLog.entry(for: serving, grams: nil, at: at, origin: .recipe, portions: 2)
+        XCTAssertEqual(both.totals["energy_kcal"], 374)
+        XCTAssertNil(both.grams)
+        XCTAssertEqual(both.portionLabel, "2 portions, weight not recorded")
+        let pairResult = await FoodLibrary.item(store: store, id: "recipe:pair")
+        let pair = try XCTUnwrap(pairResult)
+        XCTAssertEqual(pair.portionTotals, ["energy_kcal": 500, "protein_g": 8, "fiber_g": 3, "alcohol_g": 4])
+        let logged = FoodLog.entry(for: pair, grams: nil, at: at, origin: .search)
+        XCTAssertNil(logged.grams)
+        XCTAssertNil(logged.per100g)
+        let weighed = FoodLog.edited(logged, grams: 350)
+        XCTAssertEqual(weighed.totals, logged.totals)
+        XCTAssertNil(weighed.portionLabel)
+        XCTAssertEqual(weighed.loggedAt, logged.loggedAt)
+        let half = FoodLog.edited(weighed, grams: 175)
+        XCTAssertEqual(try XCTUnwrap(half.totals["energy_kcal"]), 250, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(half.totals["fiber_g"]), 1.5, accuracy: 1e-8)
+        let legacy = await FoodLibrary.item(store: store, id: "recipe:old")
+        let old = try XCTUnwrap(legacy)
+        XCTAssertEqual(old.servingG, 100)
+        XCTAssertNil(old.portionTotals)
+        XCTAssertEqual(FoodLog.entry(for: old, grams: 350, at: at, origin: .search).totals["energy_kcal"], 1750)
     }
 
     func testRecipeIsPer100gOfThePot() throws {
@@ -293,16 +476,22 @@ final class FoodNutrientReportTests: XCTestCase {
 
     func testAveragesOverLoggedDaysAndJudgesAgainstTheReference() {
         let references = FoodReference.values(sex: .female, age: 40, weightKg: 70, heightCm: 170, energyKcal: 2_000)
-        let entries = [entry("2026-11-07", kcal: 1_000, ["vitamin_c_mg": 50, "iron_mg": 20]),
+        let entries = [entry("2026-11-05", kcal: 1_000, ["vitamin_c_mg": 50, "iron_mg": 20]),
+                       entry("2026-11-06", kcal: 1_000, ["vitamin_c_mg": 150, "iron_mg": 20]),
+                       entry("2026-11-07", kcal: 1_000, ["vitamin_c_mg": 50, "iron_mg": 20]),
                        entry("2026-11-08", kcal: 1_000, ["vitamin_c_mg": 150, "iron_mg": 20])]
         let report = FoodNutrientReport.report(entries: entries, from: "2026-11-02", to: "2026-11-08", references: references)
-        XCTAssertEqual(report.loggedDays, 2)
+        XCTAssertEqual(report.loggedDays, 4)
         let c = report.rows.first { $0.nutrient == .vitaminCMg }!
         XCTAssertEqual(c.average, 100)
         XCTAssertEqual(c.today, 150)
         XCTAssertEqual(c.status, .fine)          // women 95 mg
         let iron = report.rows.first { $0.nutrient == .ironMg }!
         XCTAssertEqual(iron.status, .fine)       // 20 mg against 16 mg
+        // Three days are no week, so nothing is judged against a habit.
+        let three = FoodNutrientReport.report(entries: Array(entries.suffix(3)), from: "2026-11-02", to: "2026-11-08", references: references)
+        XCTAssertEqual(three.loggedDays, 3)
+        XCTAssertEqual(three.judgedCount, 0)
     }
 
     func testAnUnstatedNutrientIsIncompleteNotLow() {

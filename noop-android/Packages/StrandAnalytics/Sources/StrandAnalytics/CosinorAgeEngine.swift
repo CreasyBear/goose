@@ -20,7 +20,7 @@ import Foundation
 // heart-rate / step / movement-volume proxy on a different scale.
 public enum CosinorAgeEngine {
 
-    public enum Sex: String, Equatable, Sendable, Codable { case male, female, unknown }
+    package enum Sex: String, Equatable, Sendable, Codable { case male, female, unknown }
 
     // MARK: - Published model weights (verbatim)
 
@@ -45,26 +45,26 @@ public enum CosinorAgeEngine {
 
     // MARK: - Coverage / rhythm gates (pinned by test)
 
-    public static let minutesPerDay = 1440
+    static let minutesPerDay = 1440
     /// A day needs at least this many non-missing minutes to count (≈ 2/3 of the day worn).
-    public static let minValidMinutesPerDay = 960
+    static let minValidMinutesPerDay = 960
     /// Minimum whole qualifying days before a fit is reported (aligned with CircadianEngine.minDaysForFit).
-    public static let minQualifyingDays = 7
+    static let minQualifyingDays = 7
     /// A fit whose amplitude is below this fraction of the MESOR is too flat to phase (arrhythmic).
-    public static let minRelativeAmplitude = 0.10
+    static let minRelativeAmplitude = 0.10
     /// The ±band shown alongside the biological age (years), at FULL coverage (`minQualifyingDays`).
-    public static let bandYears = 5.0
+    static let bandYears = 5.0
 
     // MARK: - Provisional ("forecast") gates — the relaxed path only, never `compute`
 
     /// Fewest whole days `computeProvisional` will fit at all (default: a single day).
-    public static let minProvisionalDays = 1
+    static let minProvisionalDays = 1
     /// There is deliberately NO per-day minute floor on the provisional path. Measured against a clean
     /// 5-full-day reference, folding in daytime-only partial days costs at most ~0.3 years (1 h: −0.05,
     /// 4 h: −0.03, 8 h: +0.28, 10 h: +0.30), so a day threshold buys no bias control — it only discards
     /// information. Bias is controlled at the WINDOW level by the circadian-coverage gates below, which
     /// are what actually catch the pathological case (every day worn daytime-only).
-    public static let minProvisionalMinutesPerDay = 0
+    static let minProvisionalMinutesPerDay = 0
 
     // MARK: - Circadian coverage gates (window-level; adapted from the study protocol)
 
@@ -72,31 +72,31 @@ public enum CosinorAgeEngine {
     /// study excluded participants with "<72 h of wear time" over its 7 × 24-hour protocol; this is that
     /// threshold verbatim. Note it gates the WINDOW, not the individual day — a night worn across
     /// midnight must not be punished for landing in two calendar days.
-    public static let minWearHoursForReport = 72.0
+    static let minWearHoursForReport = 72.0
     /// Pooled minutes a given clock-hour bin needs across the window before it counts as observed.
-    public static let minMinutesPerHourBin = 30
+    static let minMinutesPerHourBin = 30
     /// Longest run of consecutive UNOBSERVED clock hours tolerated in the 24-hour cycle. The study's own
     /// rule ("no wear data in each 1 h period of the 24-hour cycle" → exclude) is stricter than the data
     /// warrants for a strap that has to be charged: measured error against a fully-worn reference is
     /// −0.24 y for a fixed 1 h gap and −0.43 y for 2 h, but −0.93 y at 3 h and +3.17 y once the whole
     /// 8 h night is missing. The knee is at 3, so 2 is the tolerance.
-    public static let maxBlindSpotHours = 2
+    static let maxBlindSpotHours = 2
 
     // MARK: - Inputs
 
     /// One per-second activity sample: `g` is a gravity-removed acceleration magnitude, in g
     /// (e.g. the strap's `dynamic_acceleration`). Scaled ×1000 to mg internally.
-    public struct ActivitySample: Equatable, Sendable {
-        public let ts: Int      // wall-clock unix seconds
-        public let g: Double
-        public init(ts: Int, g: Double) { self.ts = ts; self.g = g }
+    package struct ActivitySample: Equatable, Sendable {
+        package let ts: Int      // wall-clock unix seconds
+        package let g: Double
+        package init(ts: Int, g: Double) { self.ts = ts; self.g = g }
     }
 
     /// A full local-civil-day minute vector of mean activity in mg (`nil` = a minute with no samples).
-    public struct DaySeries: Equatable, Sendable {
-        public let minutes: [Double?]   // count == minutesPerDay
-        public let validMinutes: Int
-        public init(minutes: [Double?], validMinutes: Int) {
+    struct DaySeries: Equatable, Sendable {
+        let minutes: [Double?]   // count == minutesPerDay
+        let validMinutes: Int
+        init(minutes: [Double?], validMinutes: Int) {
             self.minutes = minutes; self.validMinutes = validMinutes
         }
     }
@@ -112,17 +112,17 @@ public enum CosinorAgeEngine {
     /// which is exactly why coverage has to be measured separately and reported.
     public struct Coverage: Equatable, Sendable {
         /// Observed (non-missing) minutes across every day in the window.
-        public let observedMinutes: Int
+        let observedMinutes: Int
         /// Days the window spans, whether or not they carried data.
-        public let spanDays: Int
+        let spanDays: Int
         /// Pooled observed minutes per clock hour, index 0…23 in LOCAL time.
-        public let hourBinMinutes: [Int]
+        let hourBinMinutes: [Int]
         /// Longest run of consecutive under-observed clock hours, measured CYCLICALLY so a night gap
         /// spanning 23:00→06:00 reads as one run of 8 and not two of 1 and 7.
-        public let largestBlindSpotHours: Int
+        let largestBlindSpotHours: Int
         /// Clock hour the largest blind spot starts at; nil when there is none. Lets a caller say WHERE
         /// the hole is — and, against the fitted trough, which DIRECTION the estimate is skewed.
-        public let blindSpotStartHour: Int?
+        let blindSpotStartHour: Int?
 
         public init(observedMinutes: Int, spanDays: Int, hourBinMinutes: [Int],
                     largestBlindSpotHours: Int, blindSpotStartHour: Int?) {
@@ -132,45 +132,45 @@ public enum CosinorAgeEngine {
             self.blindSpotStartHour = blindSpotStartHour
         }
 
-        public var observedHours: Double { Double(observedMinutes) / 60.0 }
+        package var observedHours: Double { Double(observedMinutes) / 60.0 }
         /// Observed minutes as a fraction of the window's wall-clock length.
-        public var coveredFraction: Double {
+        var coveredFraction: Double {
             spanDays > 0 ? Double(observedMinutes) / Double(spanDays * minutesPerDay) : 0
         }
         /// The study's ≥72 h wear-time criterion.
-        public var meetsWearTime: Bool { observedHours >= minWearHoursForReport }
+        var meetsWearTime: Bool { observedHours >= minWearHoursForReport }
         /// The adapted "data in every part of the 24-hour cycle" criterion. Subsumes the per-bin rule:
         /// one isolated thin hour is a run of 1 and passes, a missing night is a run of 8 and does not.
-        public var meetsCircadianCoverage: Bool { largestBlindSpotHours <= maxBlindSpotHours }
+        var meetsCircadianCoverage: Bool { largestBlindSpotHours <= maxBlindSpotHours }
         /// Both criteria — the bar for a REPORTABLE estimate rather than a labelled forecast.
-        public var isReportable: Bool { meetsWearTime && meetsCircadianCoverage }
+        var isReportable: Bool { meetsWearTime && meetsCircadianCoverage }
     }
 
     /// A single-component cosinor: y ≈ mesor + amplitude·cos(2π·t/1440 + acrophaseRadians).
-    public struct CosinorFit: Equatable, Sendable {
-        public let mesor: Double            // mg
-        public let amplitude: Double        // mg (≥ 0)
-        public let acrophaseRadians: Double // fit phase φ in radians, in (−2π, 0]
-        public init(mesor: Double, amplitude: Double, acrophaseRadians: Double) {
+    struct CosinorFit: Equatable, Sendable {
+        let mesor: Double            // mg
+        let amplitude: Double        // mg (≥ 0)
+        let acrophaseRadians: Double // fit phase φ in radians, in (−2π, 0]
+        init(mesor: Double, amplitude: Double, acrophaseRadians: Double) {
             self.mesor = mesor; self.amplitude = amplitude; self.acrophaseRadians = acrophaseRadians
         }
     }
 
     public struct Result: Equatable, Sendable {
-        public let cosinorAge: Double       // years
+        let cosinorAge: Double       // years
         public let advance: Double          // cosinorAge − chronoAge (+ = older than your age)
-        public let chronoAge: Double
-        public let mesor: Double            // mg
-        public let amplitude: Double        // mg
-        public let acrophaseRadians: Double
-        public let bandYears: Double
-        public let daysUsed: Int
-        public let minutesUsed: Int
+        let chronoAge: Double
+        package let mesor: Double            // mg
+        package let amplitude: Double        // mg
+        let acrophaseRadians: Double
+        let bandYears: Double
+        let daysUsed: Int
+        let minutesUsed: Int
         /// How the observed minutes sit across the 24-hour clock — see `Coverage`.
         public let coverage: Coverage
         /// Spread of the estimate under leave-one-day-out refitting, in years; nil below three days.
         /// This is the uncertainty implied by the user's OWN gaps, with no distributional assumption.
-        public let jackknifeSDYears: Double?
+        package let jackknifeSDYears: Double?
         /// True when the window fails the circadian-coverage bar — a forecast, not the reportable
         /// estimate. `bandYears` is widened accordingly. Callers MUST label it, and should name the
         /// reason: too few wear hours reads differently from a missing night.
@@ -188,7 +188,7 @@ public enum CosinorAgeEngine {
 
         /// The clock hour the fitted rhythm bottoms out — the acrophase half a cycle on. A blind spot
         /// sitting over THIS is the case that reads too old.
-        public var troughHour: Double {
+        var troughHour: Double {
             // acrophaseRadians is the cosine phase offset φ in (−2π, 0]: peak at t where ωt + φ = 0.
             let peak = (-acrophaseRadians / (2 * Double.pi)) * 24.0
             return (peak + 12.0).truncatingRemainder(dividingBy: 24.0)
@@ -198,7 +198,7 @@ public enum CosinorAgeEngine {
         /// coverage gate exists for — an unobserved trough inflates the MESOR, collapses the amplitude
         /// and makes the estimate read OLDER than it should. Lets a caller state the DIRECTION of the
         /// error instead of only its size.
-        public var blindSpotCoversTrough: Bool {
+        var blindSpotCoversTrough: Bool {
             guard let start = coverage.blindSpotStartHour,
                   coverage.largestBlindSpotHours > maxBlindSpotHours else { return false }
             // Cyclic containment: is troughHour inside [start, start + length)?
@@ -216,7 +216,7 @@ public enum CosinorAgeEngine {
     ///
     /// `minValidMinutes` defaults to the strict `minValidMinutesPerDay`, so every existing caller is
     /// unchanged; only `computeProvisional` passes the relaxed threshold.
-    public static func dailyMinuteSeries(_ samples: [ActivitySample],
+    static func dailyMinuteSeries(_ samples: [ActivitySample],
                                          tzOffsetSeconds: Int,
                                          minValidMinutes: Int = minValidMinutesPerDay) -> [DaySeries] {
         dailyMinuteSeriesWithCounts(samples, tzOffsetSeconds: tzOffsetSeconds).compactMap { day in
@@ -227,14 +227,14 @@ public enum CosinorAgeEngine {
     }
 
     /// One local day of minute means in mg with the number of seconds behind each (0 = empty minute).
-    public struct MinuteBuckets: Equatable, Sendable {
-        public let meansMg: [Double?]   // count == minutesPerDay
-        public let counts: [Int]        // count == minutesPerDay
+    struct MinuteBuckets: Equatable, Sendable {
+        let meansMg: [Double?]   // count == minutesPerDay
+        let counts: [Int]        // count == minutesPerDay
     }
 
     /// The bucketing behind `dailyMinuteSeries`, with per-minute sample counts kept so a caller can apply its
     /// own minute-level rule. Days in chronological order, none dropped.
-    public static func dailyMinuteSeriesWithCounts(_ samples: [ActivitySample],
+    static func dailyMinuteSeriesWithCounts(_ samples: [ActivitySample],
                                                    tzOffsetSeconds: Int) -> [MinuteBuckets] {
         guard !samples.isEmpty else { return [] }
         struct Acc { var sum = [Double](repeating: 0, count: 1440); var cnt = [Int](repeating: 0, count: 1440) }
@@ -260,7 +260,7 @@ public enum CosinorAgeEngine {
 
     /// Measure how the observed minutes are spread across the 24-hour clock. The slot index within a
     /// `DaySeries` IS the minute of the local day, so the hour histogram is a straight tally.
-    public static func coverage(_ days: [DaySeries]) -> Coverage {
+    static func coverage(_ days: [DaySeries]) -> Coverage {
         var bins = [Int](repeating: 0, count: 24)
         var observed = 0
         for day in days {
@@ -304,7 +304,7 @@ public enum CosinorAgeEngine {
     /// Model y = M + β·cos(ωt) + γ·sin(ωt), ω = 2π/1440. Since A·cos(ωt + φ) = (A cosφ)·cos − (A sinφ)·sin,
     /// we recover amplitude = √(β²+γ²) and the phase φ = atan2(−γ, β), then shift φ into (−2π, 0] to match
     /// the reference `phi1` convention (this is the cosine phase OFFSET, not a peak clock time).
-    public static func cosinorMinuteLevel(_ days: [DaySeries]) -> CosinorFit? {
+    static func cosinorMinuteLevel(_ days: [DaySeries]) -> CosinorFit? {
         guard !days.isEmpty else { return nil }
         let w = 2.0 * Double.pi / Double(minutesPerDay)
         var sumY = 0.0, sumC = 0.0, sumS = 0.0
@@ -359,7 +359,7 @@ public enum CosinorAgeEngine {
 
     /// The CosinorAge Gompertz proportional-hazards mapping (verbatim from `bioages/cosinorage.py`).
     /// `acrophaseRadians` is the cosinor phase offset φ (radians, the reference `phi1`).
-    public static func biologicalAge(mesor: Double, amplitude: Double, acrophaseRadians: Double,
+    static func biologicalAge(mesor: Double, amplitude: Double, acrophaseRadians: Double,
                                      age: Double, sex: Sex) -> Double {
         let c = coeffs(for: sex)
         let xb = mesor * c.mesor + amplitude * c.amp1 + acrophaseRadians * c.phi1 + age * c.age + c.rate
@@ -379,7 +379,7 @@ public enum CosinorAgeEngine {
     /// Note it can still come back `provisional`: passing the day count says nothing about WHERE in the
     /// 24-hour cycle those minutes fell, and seven daytime-only days are a forecast whichever entry point
     /// produced them.
-    public static func compute(activity: [ActivitySample], age: Double, sex: Sex,
+    static func compute(activity: [ActivitySample], age: Double, sex: Sex,
                                tzOffsetSeconds: Int) -> Result? {
         guard age > 0 else { return nil }
         let days = dailyMinuteSeries(activity, tzOffsetSeconds: tzOffsetSeconds)
@@ -395,7 +395,7 @@ public enum CosinorAgeEngine {
     /// A thin fit is heavily under-determined and the estimate can move by many years as days accumulate.
     /// It is a directional forecast for the experimental surface, never a reportable biological age, and it
     /// must never feed a downstream gate.
-    public static func computeProvisional(activity: [ActivitySample], age: Double, sex: Sex,
+    static func computeProvisional(activity: [ActivitySample], age: Double, sex: Sex,
                                           tzOffsetSeconds: Int,
                                           minDays: Int = minProvisionalDays,
                                           minMinutesPerDay: Int = minProvisionalMinutesPerDay) -> Result? {
@@ -409,7 +409,7 @@ public enum CosinorAgeEngine {
     /// Score day series a caller has already built, e.g. from a converted signal (`RhythmAge`). The same
     /// core as both entry points above, with no day-count gate of its own: coverage still decides
     /// `provisional`.
-    public static func compute(days: [DaySeries], age: Double, sex: Sex) -> Result? {
+    static func compute(days: [DaySeries], age: Double, sex: Sex) -> Result? {
         guard age > 0, !days.isEmpty else { return nil }
         return score(days: days, age: age, sex: sex)
     }
@@ -444,7 +444,7 @@ public enum CosinorAgeEngine {
     /// of a mean, expressed in the study's own wear-time unit rather than in whole calendar days, so
     /// half an hour of data reads as the ±60 years it deserves instead of a tidy ±13. Never NARROWER
     /// than `bandYears`, however much data piles up.
-    public static func band(observedHours: Double, jackknifeSD: Double?) -> Double {
+    static func band(observedHours: Double, jackknifeSD: Double?) -> Double {
         if let sd = jackknifeSD { return max(bandYears, 2 * sd) }
         guard observedHours > 0 else { return bandYears }
         return max(bandYears, bandYears * (minWearHoursForReport / observedHours).squareRoot())
@@ -457,7 +457,7 @@ public enum CosinorAgeEngine {
     /// Dropping a WHOLE day is safe here: each day is exactly one 1,440-minute period, so removing it
     /// shifts every later day's running index by exactly 2π and leaves the cosine basis — and therefore
     /// the phase — untouched.
-    public static func jackknifeSD(days: [DaySeries], age: Double, sex: Sex) -> Double? {
+    static func jackknifeSD(days: [DaySeries], age: Double, sex: Sex) -> Double? {
         guard days.count >= 3 else { return nil }
         var ages: [Double] = []
         for skip in days.indices {
@@ -479,7 +479,7 @@ public enum CosinorAgeEngine {
 
     /// Fold the qualifying days to 24 per-clock-hour mean-activity bins, for the card's curve ONLY.
     /// This is deliberately separate from the model, which fits the full minute-level series.
-    public static func hourlyChartBins(_ days: [DaySeries]) -> [CircadianEngine.ActivityBin] {
+    static func hourlyChartBins(_ days: [DaySeries]) -> [CircadianEngine.ActivityBin] {
         guard !days.isEmpty else { return [] }
         var sum = [Double](repeating: 0, count: 24)
         var cnt = [Int](repeating: 0, count: 24)

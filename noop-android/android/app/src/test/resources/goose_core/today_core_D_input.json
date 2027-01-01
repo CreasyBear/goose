@@ -1,0 +1,169 @@
+{
+  "zone": {
+    "offsetSec": 0
+  },
+  "nowEpochSec": 1796119200,
+  "dayIso": "2026-12-01",
+  "plannedBedtimeEpochSec": 1796166000,
+  "doses": [
+    {
+      "id": "caf-free",
+      "compoundId": "caffeine",
+      "amount": 80,
+      "unit": "MG",
+      "takenAtEpochSec": 1796113800,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    },
+    {
+      "id": "thea-conf",
+      "compoundId": "l_theanine",
+      "amount": 200,
+      "unit": "MG",
+      "takenAtEpochSec": 1795953600,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": true,
+      "scheduleId": "thea-3d"
+    },
+    {
+      "id": "d3-conf",
+      "compoundId": "vitamin_d3",
+      "amount": 2000,
+      "unit": "IU",
+      "takenAtEpochSec": 1796029200,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": true,
+      "externalRefId": "sched:d3-wk:slot_0"
+    },
+    {
+      "id": "mg-conf",
+      "compoundId": "magnesium_glycinate",
+      "amount": 400,
+      "unit": "MG",
+      "takenAtEpochSec": 1796086800,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": true,
+      "scheduleId": "mg-daily"
+    },
+    {
+      "id": "omega-early",
+      "compoundId": "omega_3",
+      "amount": 1000,
+      "unit": "MG",
+      "takenAtEpochSec": 1795856400,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": true,
+      "externalRefId": "sched:omega-wk:slot_1"
+    }
+  ],
+  "mealEpochsSec": [],
+  "schedules": [
+    {
+      "id": "caf-am",
+      "compoundId": "caffeine",
+      "startEpochSec": 1795161600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 100,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 90,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "d3-wk",
+      "compoundId": "vitamin_d3",
+      "startEpochSec": 1796029200,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 2000,
+          "unit": "IU",
+          "intervalHours": 168,
+          "durationDays": 120,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "mg-daily",
+      "compoundId": "magnesium_glycinate",
+      "startEpochSec": 1793566800,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 400,
+          "unit": "MG",
+          "intervalHours": 24,
+          "durationDays": 90,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "omega-wk",
+      "compoundId": "omega_3",
+      "startEpochSec": 1795510800,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 1000,
+          "unit": "MG",
+          "intervalHours": 168,
+          "durationDays": 120,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    },
+    {
+      "id": "thea-3d",
+      "compoundId": "l_theanine",
+      "startEpochSec": 1795953600,
+      "active": true,
+      "steps": [
+        {
+          "stepIndex": 0,
+          "amount": 200,
+          "unit": "MG",
+          "intervalHours": 72,
+          "durationDays": 90,
+          "label": ""
+        }
+      ],
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE"
+    }
+  ],
+  "metrics": {
+    "source": "PRIMARY_STRAP"
+  },
+  "momentumDays": [],
+  "archive": [],
+  "activeStackCount": 0,
+  "compoundOverrides": []
+}

@@ -1,13 +1,11 @@
 package com.noop.biohack
 
-import android.content.ContentValues
-import android.database.sqlite.SQLiteDatabase
 import com.noop.biohack.pk.DoseSessionNote
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** The facts at capture time stay attached to the occurrence through corrections and retirement. */
-internal class UnknownSupplyHistory(message: String) : IllegalStateException(message)
+internal class UnknownSupplyHistory(message: String) : SaidRefusal(message)
 
 internal data class DoseCaptureRecord(
     val original: DoseEvent,
@@ -71,12 +69,6 @@ internal data class DoseCaptureRecord(
     }
 
     companion object {
-        fun atCapture(event: DoseEvent, stock: PkInventoryItem?, presets: List<PkPreset>): DoseCaptureRecord {
-            val requested = stock?.let { BiohackStoreValidation.computeInventoryDecrement(event, it, presets) } ?: 0.0
-            val before = stock?.remainingAmount ?: 0.0
-            return DoseCaptureRecord(event, stock, appliedDoseDebit(before, requested))
-        }
-
         fun decode(json: JSONObject): DoseCaptureRecord {
             val notes = json.getJSONArray("deletedNotes")
             return DoseCaptureRecord(
@@ -94,35 +86,6 @@ internal data class DoseCaptureRecord(
     }
 }
 
-internal object DoseCaptureLedger {
-    fun create(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE pk_intake_recovery (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE pk_dose_captures (id TEXT PRIMARY KEY, compound_id TEXT NOT NULL, payload TEXT NOT NULL)")
-        db.execSQL("CREATE INDEX idx_pk_capture_compound ON pk_dose_captures(compound_id)")
-    }
-
-    fun get(db: SQLiteDatabase, id: String): DoseCaptureRecord? =
-        db.rawQuery("SELECT payload FROM pk_dose_captures WHERE id = ?", arrayOf(id)).use {
-            if (it.moveToFirst()) DoseCaptureRecord.decode(JSONObject(it.getString(0))) else null
-        }
-
-    fun list(db: SQLiteDatabase, compound: String? = null): List<DoseCaptureRecord> {
-        val sql = "SELECT payload FROM pk_dose_captures" + if (compound == null) " ORDER BY id" else " WHERE compound_id = ?"
-        return db.rawQuery(sql, compound?.let { arrayOf(it) }).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(DoseCaptureRecord.decode(JSONObject(cursor.getString(0)))) }
-        }
-    }
-
-    fun put(db: SQLiteDatabase, record: DoseCaptureRecord) {
-        val values = ContentValues().apply {
-            put("id", record.original.id)
-            put("compound_id", BiohackStoreValidation.normalizeCompoundKey(record.original.compoundId))
-            put("payload", record.json().toString())
-        }
-        check(db.replaceOrThrow("pk_dose_captures", null, values) != -1L)
-    }
-}
-
 internal fun correctedDosePayload(raw: String, before: DoseEvent, after: DoseEvent): String {
     val old = JSONObject(BiohackJsonCodec.encodeDose(before))
     val new = JSONObject(BiohackJsonCodec.encodeDose(after))
@@ -135,7 +98,7 @@ internal fun correctedDosePayload(raw: String, before: DoseEvent, after: DoseEve
     return result.toString()
 }
 
-internal class StackChangedException(message: String) : IllegalStateException(message)
+internal class StackChangedException(message: String) : SaidRefusal(message)
 
 /** Runs under the writer's lock/transaction. A replay must match the whole original capture. */
 internal fun prepareDoseStack(

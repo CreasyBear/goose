@@ -179,7 +179,7 @@ object GoosePondWorldEngine {
         val charge = snap.chargePct?.takeIf { it.isFinite() }
         return when {
             snap.restModeActive || (charge != null && charge < 36.0) -> PondEcologyTier.REST
-            snap.recoveryTier == TwinRecoveryTier.HIGH || (charge != null && charge >= 67.0) -> PondEcologyTier.HIGH
+            snap.recoveryTier == TwinRecoveryTier.HIGH || (charge != null && charge >= SchmittHysteresisResolver.GREEN_CHARGE_ENTER_PCT) -> PondEcologyTier.HIGH
             else -> PondEcologyTier.STEADY
         }
     }

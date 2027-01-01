@@ -23,26 +23,26 @@ import Foundation
 // health values), and the export re-scrubs every line again. No clock, no I/O, no raw PII. A fixture
 // pins the exact lines. No em-dashes. The Kotlin twin is ImportTrace (ImportTrace.kt), byte-aligned.
 
-public enum ImportTrace {
+package enum ImportTrace {
 
     /// Bump when a line shape changes so a shared report's parser version is unambiguous. Stamped into
     /// the parserVersion line alongside the per-importer source label, so a maintainer reading a bundle
     /// knows exactly which emitter wrote it. The Kotlin twin carries the SAME value.
-    public static let traceVersion = 1
+    static let traceVersion = 1
 
     // MARK: - parserVersion + fileMeta
 
     /// The parser-identity line: which importer ran, its trace version, and the detected source kind.
     /// `importerVersion` is the per-importer schema/version the app passes (e.g. the WHOOP CSV mapping
     /// revision); it stays a small integer so the line carries no free text from the file.
-    public static func parserVersionLine(sourceKind: DataSourceKind, importerVersion: Int) -> String {
+    package static func parserVersionLine(sourceKind: DataSourceKind, importerVersion: Int) -> String {
         "import parser=\(sourceKind.rawValue) v=\(importerVersion) traceV=\(traceVersion)"
     }
 
     /// The file-meta line: the detected kind, the lowercased extension, and the size BUCKET (never the
     /// byte-exact size, never the name or path). The bucket is enough to tell a tiny single-CSV apart
     /// from a multi-year multi-GB export without fingerprinting the exact file.
-    public static func fileMetaLine(sourceKind: DataSourceKind, ext: String, sizeBytes: Int) -> String {
+    static func fileMetaLine(sourceKind: DataSourceKind, ext: String, sizeBytes: Int) -> String {
         "import file kind=\(sourceKind.rawValue) ext=\(safeExt(ext)) size=\(sizeBucket(sizeBytes))"
     }
 
@@ -53,7 +53,7 @@ public enum ImportTrace {
     /// "mapped but not saved" signal (a row with no usable day key, or a day-owner collision); when they
     /// match the stage round-tripped cleanly. `category` is a stable key ("cycles" / "sleeps" / "days" / ...),
     /// never free text from the file.
-    public static func stageLine(category: String, rowsIn: Int, rowsOut: Int) -> String {
+    package static func stageLine(category: String, rowsIn: Int, rowsOut: Int) -> String {
         let note = rowsOut < rowsIn ? " (\(rowsIn - rowsOut) not written)" : " (all written)"
         return "import stage=\(category) rowsIn=\(rowsIn) rowsOut=\(rowsOut)\(note)"
     }
@@ -77,7 +77,7 @@ public enum ImportTrace {
     ///
     /// Known at parse time, so it carries none of the store-write ambiguity that keeps `rowsOut` honest
     /// but unverified on Android — this line means the same thing on both platforms.
-    public static func columnCoverageLine(stage: String, rows: Int, counts: [(String, Int)]) -> String {
+    package static func columnCoverageLine(stage: String, rows: Int, counts: [(String, Int)]) -> String {
         // Built from the non-empty parts rather than interpolated positionally: an empty `counts` would
         // otherwise leave a trailing space, and a malformed line is worse than a useless one for anything
         // that later greps these logs. No caller can pass empty today; the formatter is shared and public,
@@ -89,7 +89,7 @@ public enum ImportTrace {
         return body.isEmpty ? head : "\(head) \(body)\(tail)"
     }
 
-    public static func rejectLine(droppedRows: Int, skippedSpans: Int) -> String {
+    package static func rejectLine(droppedRows: Int, skippedSpans: Int) -> String {
         "import rejects droppedRows=\(droppedRows) skippedSpans=\(skippedSpans)"
     }
 
@@ -99,7 +99,7 @@ public enum ImportTrace {
     /// actually PERSISTED. A gap is the day-owner-collision / "didn't save" tell (#601 / #749 / #754): the
     /// rows parsed and mapped, but a day already owned by another source, or a duplicated day key, meant
     /// fewer days landed than expected. `category` names the stage the days belong to.
-    public static func dayDeltaLine(category: String, daysMapped: Int, daysPersisted: Int) -> String {
+    package static func dayDeltaLine(category: String, daysMapped: Int, daysPersisted: Int) -> String {
         let note = daysPersisted < daysMapped ? " (\(daysMapped - daysPersisted) days not persisted)" : " (all days persisted)"
         return "import dayDelta stage=\(category) daysMapped=\(daysMapped) daysPersisted=\(daysPersisted)\(note)"
     }
@@ -111,7 +111,7 @@ public enum ImportTrace {
     /// safe - they are schema, not data); `rawCells` are the row's cell values, which ARE user data and are
     /// masked here cell-by-cell (digits -> #, letters -> x, structure preserved) before the line is built.
     /// `rowIndex` is the 1-based data-row position. Returns nil when there is no failing row to report.
-    public static func firstFailingRowLine(category: String,
+    static func firstFailingRowLine(category: String,
                                            rowIndex: Int,
                                            headerKeys: [String],
                                            rawCells: [String]) -> String? {
@@ -128,7 +128,7 @@ public enum ImportTrace {
     /// decoded to text upstream; it is masked here (every value-like run is replaced, only structural
     /// punctuation + recognised header tokens survive) and hard-capped to `maxSampleChars`, so no raw
     /// health value or identifier can ride along. Returns [] when there is nothing to sample.
-    public static func failingFileSampleLines(sourceKind: DataSourceKind, rawSample: String) -> [String] {
+    static func failingFileSampleLines(sourceKind: DataSourceKind, rawSample: String) -> [String] {
         let masked = redactSample(rawSample)
         guard !masked.isEmpty else { return [] }
         return ["import failingFileSample kind=\(sourceKind.rawValue) bytes=\(sizeBucket(rawSample.utf8.count)) "
@@ -204,13 +204,13 @@ public enum ImportTrace {
 /// the import emitters write, so the panel reflects exactly the last import run without the app layer
 /// exposing new published properties (mirrors the Connection / Workouts / Steps readouts). No state, no
 /// side effects, no em-dashes. The Kotlin twin is the ImportReadout object in ImportTrace.kt.
-public enum ImportReadout {
+enum ImportReadout {
 
     /// The last import summary for the `lastImportSummary` id: the most recent parser-identity fragment
     /// in the tagged tail ("parser=<kind> v=<n> traceV=<n>"), enriched with the latest per-stage and
     /// day-delta lines when present, so the panel reads what the run actually did. nil when no import has
     /// been traced yet.
-    public static func lastImportSummary(taggedTail: [String]) -> String? {
+    static func lastImportSummary(taggedTail: [String]) -> String? {
         // The parser line anchors a run; report it plus the most recent stage / dayDelta fragment so the
         // panel shows source + whether everything landed, the same facts the emitted lines carry.
         var parserFrag: String?

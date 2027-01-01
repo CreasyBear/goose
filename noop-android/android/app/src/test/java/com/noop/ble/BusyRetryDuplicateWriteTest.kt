@@ -37,13 +37,13 @@ class BusyRetryDuplicateWriteTest {
     /** The bug: a completion arrived for a frame still held for retry, and the retry fired anyway. */
     @Test
     fun completionWhileAFrameIsHeldForRetryCancelsIt() {
-        assertTrue(WhoopBleClient.shouldCancelBusyRetryOnCompletion(whoop4Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
+        assertTrue(shouldCancelBusyRetryOnCompletion(whoop4Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
     }
 
     /** Both families write commands on their own characteristic; neither may duplicate. */
     @Test
     fun bothFamiliesCommandChannelsQualify() {
-        assertTrue(WhoopBleClient.shouldCancelBusyRetryOnCompletion(whoop5Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
+        assertTrue(shouldCancelBusyRetryOnCompletion(whoop5Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
     }
 
     /**
@@ -53,8 +53,8 @@ class BusyRetryDuplicateWriteTest {
      */
     @Test
     fun completionWithNothingHeldIsANoOp() {
-        assertFalse(WhoopBleClient.shouldCancelBusyRetryOnCompletion(whoop4Cmd, hasFrameHeldForRetry = false, isBondWriteCompletion = false))
-        assertFalse(WhoopBleClient.shouldCancelBusyRetryOnCompletion(whoop5Cmd, hasFrameHeldForRetry = false, isBondWriteCompletion = false))
+        assertFalse(shouldCancelBusyRetryOnCompletion(whoop4Cmd, hasFrameHeldForRetry = false, isBondWriteCompletion = false))
+        assertFalse(shouldCancelBusyRetryOnCompletion(whoop5Cmd, hasFrameHeldForRetry = false, isBondWriteCompletion = false))
     }
 
     /**
@@ -63,12 +63,12 @@ class BusyRetryDuplicateWriteTest {
      */
     @Test
     fun completionOnAnotherCharacteristicNeverCancels() {
-        assertFalse(WhoopBleClient.shouldCancelBusyRetryOnCompletion(someOtherChar, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
-        assertFalse(WhoopBleClient.shouldCancelBusyRetryOnCompletion(null, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
+        assertFalse(shouldCancelBusyRetryOnCompletion(someOtherChar, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
+        assertFalse(shouldCancelBusyRetryOnCompletion(null, hasFrameHeldForRetry = true, isBondWriteCompletion = false))
     }
 
     /**
-     * The case a re-review turned up. [WhoopBleClient.writeBondFrame] writes to the SAME characteristic
+     * The case a re-review turned up. [writeBondFrame] writes to the SAME characteristic
      * deliberately outside the queue and does not consume `pendingRetry`, so its ack is not evidence that a
      * held frame went out. Cancelling on it would drop a frame that never left — converting the duplicate
      * this fixes into the silent loss #77/#312 is about, which is strictly worse than a duplicate.
@@ -76,12 +76,12 @@ class BusyRetryDuplicateWriteTest {
     @Test
     fun theOutOfQueueBondWriteCompletionNeverCancels() {
         assertFalse(
-            WhoopBleClient.shouldCancelBusyRetryOnCompletion(
+            shouldCancelBusyRetryOnCompletion(
                 whoop4Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = true,
             ),
         )
         assertFalse(
-            WhoopBleClient.shouldCancelBusyRetryOnCompletion(
+            shouldCancelBusyRetryOnCompletion(
                 whoop5Cmd, hasFrameHeldForRetry = true, isBondWriteCompletion = true,
             ),
         )
@@ -90,11 +90,11 @@ class BusyRetryDuplicateWriteTest {
     /** The refusal codes the log must be able to tell apart, since only one of them means "safe to retry". */
     @Test
     fun writeStatusLabelNamesTheRefusalThatMatters() {
-        assertTrue(WhoopBleClient.writeStatusLabel(201).contains("ERROR_GATT_WRITE_REQUEST_BUSY"))
-        assertTrue(WhoopBleClient.writeStatusLabel(200).contains("ERROR_GATT_WRITE_NOT_ALLOWED"))
-        assertTrue(WhoopBleClient.writeStatusLabel(3).contains("ERROR_DEVICE_NOT_BONDED"))
+        assertTrue(writeStatusLabel(201).contains("ERROR_GATT_WRITE_REQUEST_BUSY"))
+        assertTrue(writeStatusLabel(200).contains("ERROR_GATT_WRITE_NOT_ALLOWED"))
+        assertTrue(writeStatusLabel(3).contains("ERROR_DEVICE_NOT_BONDED"))
         // Pre-Android-13 has no status to report, and an unseen code must still be legible.
-        assertTrue(WhoopBleClient.writeStatusLabel(null).contains("legacy-api"))
-        assertTrue(WhoopBleClient.writeStatusLabel(4242).contains("4242"))
+        assertTrue(writeStatusLabel(null).contains("legacy-api"))
+        assertTrue(writeStatusLabel(4242).contains("4242"))
     }
 }

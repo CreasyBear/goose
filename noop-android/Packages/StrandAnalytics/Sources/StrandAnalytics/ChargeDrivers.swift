@@ -64,7 +64,7 @@ public struct SkinTempRelative: Equatable, Sendable {
     }
 
     /// Signed deviation from the personal baseline, in °C (value - baseline). + is warmer.
-    public let deviationC: Double
+    let deviationC: Double
     /// The relative tier for that deviation.
     public let tier: Tier
 
@@ -83,12 +83,12 @@ extension RecoveryScorer {
     /// `.cooler`. 0.3 °C matches `VitalBands.skinTempDeviationCfg.floorSpread` (the floored
     /// per-night spread of the deviation series), so the band tracks real measurement noise
     /// rather than an arbitrary clinical cutoff.
-    public static let skinTempTypicalBandC: Double = 0.3
+    static let skinTempTypicalBandC: Double = 0.3
 
     /// Build the RELATIVE skin-temp marker from a signed deviation (°C from the personal
     /// baseline). Returns nil when no deviation is available (no baseline yet / not worn), so
     /// the UI shows nothing rather than a fake absolute. The tier is a deviation band only.
-    public static func skinTempRelative(deviationC: Double?) -> SkinTempRelative? {
+    package static func skinTempRelative(deviationC: Double?) -> SkinTempRelative? {
         guard let dev = deviationC else { return nil }
         let tier: SkinTempRelative.Tier
         if dev > skinTempTypicalBandC {
@@ -119,7 +119,7 @@ extension RecoveryScorer {
     /// engine stays unit-agnostic (the caller supplies "58 bpm" etc.).
     ///
     /// The Kotlin twin is `RecoveryDrivers.chargeDrivers`.
-    public static func chargeDrivers(hrv: Double,
+    package static func chargeDrivers(hrv: Double,
                                      rhr: Double,
                                      resp: Double?,
                                      hrvBaseline: BaselineState,

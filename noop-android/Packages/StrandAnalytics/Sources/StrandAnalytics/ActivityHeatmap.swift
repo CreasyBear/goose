@@ -6,17 +6,17 @@ import Foundation
 /// days in it are empty. Byte-for-byte twin of the Kotlin `ActivityHeatmap` — the calendar arithmetic is
 /// pure integer `days_from_civil`/`civil_from_days` on the `"yyyy-MM-dd"` day keys the app stores, so the
 /// two platforms bucket identically.
-public enum ActivityHeatmap {
+enum ActivityHeatmap {
 
-    public static let defaultWeeks = 13
+    static let defaultWeeks = 13
 
     /// One grid cell. `day` = "yyyy-MM-dd" (nil for a future pad cell); `value` = the metric (nil = no
     /// data that day); `level` = 0 for no-data, 1...4 for intensity buckets.
-    public struct Cell: Equatable, Sendable {
-        public let day: String?
-        public let value: Double?
-        public let level: Int
-        public init(day: String?, value: Double?, level: Int) {
+    struct Cell: Equatable, Sendable {
+        let day: String?
+        let value: Double?
+        let level: Int
+        init(day: String?, value: Double?, level: Int) {
             self.day = day
             self.value = value
             self.level = level
@@ -27,36 +27,36 @@ public enum ActivityHeatmap {
     /// wearer's 90th-percentile ACTIVE day, floored at `rampFloorKcal`. Scaling to the percentile (not
     /// the raw max) stops one exceptional session flattening the whole grid to pale; the floor keeps a
     /// beginner's low-calorie days appropriately cool instead of maxing them out.
-    public struct Grid: Equatable, Sendable {
-        public let weeks: Int
-        public let columns: [[Cell]]
-        public let scale: Double
+    struct Grid: Equatable, Sendable {
+        let weeks: Int
+        let columns: [[Cell]]
+        let scale: Double
         /// Total of the window's active days (kcal) — the header's big number.
-        public let total: Double
+        let total: Double
         /// Current consecutive-day activity streak, ending today or (if nothing is logged yet today)
         /// yesterday. 0 when neither today nor yesterday has activity.
-        public let streak: Int
-        public init(weeks: Int, columns: [[Cell]], scale: Double, total: Double = 0, streak: Int = 0) {
+        let streak: Int
+        init(weeks: Int, columns: [[Cell]], scale: Double, total: Double = 0, streak: Int = 0) {
             self.weeks = weeks
             self.columns = columns
             self.scale = scale
             self.total = total
             self.streak = streak
         }
-        public var isEmpty: Bool { columns.allSatisfy { col in col.allSatisfy { $0.value == nil } } }
+        var isEmpty: Bool { columns.allSatisfy { col in col.allSatisfy { $0.value == nil } } }
     }
 
     /// The ramp denominator floor (kcal): days at/above this shade fullest, so a light week reads cool
     /// rather than maxing a beginner's grid. Mirrors OpenStrap's 250 kcal floor.
-    public static let rampFloorKcal = 250.0
+    static let rampFloorKcal = 250.0
     /// Percentile of the active days the ramp scales to (90th).
-    public static let rampPercentile = 90.0
+    static let rampPercentile = 90.0
 
     /// - Parameters:
     ///   - values: day ("yyyy-MM-dd") → metric value. Missing days render as no-data cells.
     ///   - today: the "yyyy-MM-dd" anchoring the rightmost column.
     ///   - weeks: number of week columns (default 13).
-    public static func build(values: [String: Double], today: String, weeks: Int = defaultWeeks) -> Grid {
+    static func build(values: [String: Double], today: String, weeks: Int = defaultWeeks) -> Grid {
         guard let e = epochDay(today) else { return Grid(weeks: weeks, columns: [], scale: 0) }
         let cols = max(weeks, 1)
         let todayWeekday = mondayFirstWeekday(e)

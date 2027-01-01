@@ -10,11 +10,15 @@ final class WorkoutPeakBankingTests: XCTestCase {
     private var dir: URL!
 
     override func setUpWithError() throws {
+        HostTimeZone.configure(tzId: "UTC")
         dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+    override func tearDownWithError() throws {
+        HostTimeZone.reset()
+        try? FileManager.default.removeItem(at: dir)
+    }
 
     private func workout(_ start: Int, minutes: Int, source: String = "manual") -> WorkoutRow {
         WorkoutRow(startTs: start, endTs: start + minutes * 60, sport: "Running", source: source,
@@ -63,7 +67,7 @@ final class WorkoutPeakBankingTests: XCTestCase {
     /// day's owner, not from the strap connected now (the WHOOP 5.0 to MG change of 2026-10-01).
     func testADayOfARetiredStrapBanksThatStrapsPeak() async throws {
         let store = try await WhoopStore(path: dir.appendingPathComponent("s.sqlite").path)
-        let registry = DeviceRegistryStore(dbQueue: store.registryWriter)
+        let registry = store.deviceRegistry
         for id in ["old-five", "new-mg"] {
             try registry.add(PairedDevice(id: id, brand: "WHOOP", model: id == "old-five" ? "5.0" : "MG",
                                           sourceKind: .liveBLE, capabilities: [.hr], status: .paired,

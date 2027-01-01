@@ -72,6 +72,13 @@ class ResolverUnionTest {
         assertNull(candidateSources(strap = reAdded, key = "recovery").find { it == "apple-health" })
     }
 
+    /** Apple's `hrv` is a watch's SDNN and everybody else's an RMSSD: neither fills the other's days (the core's `AppleHealthDay`). */
+    @Test
+    fun aWatchsSdnnFillsNoHrvAndIsFilledByNone() {
+        assertNull(candidateSources(strap = reAdded, key = "hrv").find { it == "apple-health" })
+        assertEquals(listOf("apple-health"), WhoopRepository.sourceCandidates("hrv", "apple-health", reAdded).map { it.source })
+    }
+
     /** The Apple-preferred and single-source paths are UNTOUCHED by the union fix: Apple still resolves
      *  [apple, health-connect] (+ the computed strap sibling only for the two totals the strap genuinely
      *  estimates), and any other source resolves itself only. */
@@ -79,7 +86,7 @@ class ResolverUnionTest {
     fun applePreferredAndSingleSourcePathsUnchanged() {
         assertEquals(
             listOf("apple-health", "health-connect"),
-            WhoopRepository.sourceCandidates("hrv", "apple-health", reAdded).map { it.source },
+            WhoopRepository.sourceCandidates("resting_hr", "apple-health", reAdded).map { it.source },
         )
         assertEquals(
             listOf("apple-health", "health-connect", "$reAdded-noop"),

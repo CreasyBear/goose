@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.prefs.BiofeedbackPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

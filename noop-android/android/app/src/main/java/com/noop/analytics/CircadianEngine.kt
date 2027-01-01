@@ -405,9 +405,7 @@ object CircadianEngine {
         var hh = h.toInt()
         var mm = ((h - hh.toDouble()) * 60.0).roundToInt()
         if (mm == 60) { mm = 0; hh = (hh + 1) % 24 }
-        val hp = hh.toString().padStart(2, '0')
-        val mpad = mm.toString().padStart(2, '0')
-        return "$hp:$mpad"
+        return com.noop.domain.GooseClockText.of(hh, mm)
     }
 
     /** "%.1f" without locale surprises (Swift String(format:) uses '.'); mirror it for parity. */

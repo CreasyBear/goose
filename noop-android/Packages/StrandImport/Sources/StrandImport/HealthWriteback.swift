@@ -9,28 +9,28 @@ public enum HealthWriteback {
 
     /// The two timestamp shapes the physical-device diagnostic compares. The value in either shape is
     /// still the same measured one-minute mean; only HealthKit's temporal representation changes.
-    public enum HeartRateSampleEncoding: String, Codable, CaseIterable, Equatable, Sendable {
+    enum HeartRateSampleEncoding: String, Codable, CaseIterable, Equatable, Sendable {
         case interval60Seconds
         case pointAtBucketMidpoint
     }
 
     /// HealthKit-independent input to the HR write planner.
-    public struct HeartRateBucket: Equatable, Sendable {
-        public let startTs: Int
-        public let bpm: Double
-        public init(startTs: Int, bpm: Double) {
+    struct HeartRateBucket: Equatable, Sendable {
+        let startTs: Int
+        let bpm: Double
+        init(startTs: Int, bpm: Double) {
             self.startTs = startTs
             self.bpm = bpm
         }
     }
 
     /// One planned HR quantity sample. The bridge adds HealthKit types/units and source-scoped metadata.
-    public struct HeartRateSampleDescriptor: Equatable, Sendable {
-        public let bucketTs: Int
-        public let startTs: Int
-        public let endTs: Int
-        public let bpm: Double
-        public init(bucketTs: Int, startTs: Int, endTs: Int, bpm: Double) {
+    struct HeartRateSampleDescriptor: Equatable, Sendable {
+        let bucketTs: Int
+        let startTs: Int
+        let endTs: Int
+        let bpm: Double
+        init(bucketTs: Int, startTs: Int, endTs: Int, bpm: Double) {
             self.bucketTs = bucketTs
             self.startTs = startTs
             self.endTs = endTs
@@ -41,9 +41,9 @@ public enum HealthWriteback {
     /// Convert minute means into the selected timestamp representation. A leading/trailing partial bucket
     /// remains a valid measurement; intervals are clamped at `nowTs`, while point samples sit at the bucket
     /// midpoint but never in the future.
-    public static func heartRateSamples(buckets: [HeartRateBucket],
-                                        encoding: HeartRateSampleEncoding,
-                                        nowTs: Int) -> [HeartRateSampleDescriptor] {
+    static func heartRateSamples(buckets: [HeartRateBucket],
+                                 encoding: HeartRateSampleEncoding,
+                                 nowTs: Int) -> [HeartRateSampleDescriptor] {
         buckets.compactMap { bucket in
             guard bucket.bpm.isFinite, bucket.bpm > 0, bucket.startTs <= nowTs else { return nil }
             let start: Int
@@ -62,19 +62,19 @@ public enum HealthWriteback {
         }
     }
 
-    public struct HeartRateExperimentWindow: Codable, Equatable, Sendable {
-        public let startTs: Int
-        public let endTs: Int
-        public init(startTs: Int, endTs: Int) {
+    struct HeartRateExperimentWindow: Codable, Equatable, Sendable {
+        let startTs: Int
+        let endTs: Int
+        init(startTs: Int, endTs: Int) {
             self.startTs = startTs
             self.endTs = endTs
         }
     }
 
-    public struct HeartRateMigrationChunk: Equatable, Sendable {
-        public let window: HeartRateExperimentWindow
-        public let completesMigration: Bool
-        public init(window: HeartRateExperimentWindow, completesMigration: Bool) {
+    struct HeartRateMigrationChunk: Equatable, Sendable {
+        let window: HeartRateExperimentWindow
+        let completesMigration: Bool
+        init(window: HeartRateExperimentWindow, completesMigration: Bool) {
             self.window = window
             self.completesMigration = completesMigration
         }
@@ -82,8 +82,8 @@ public enum HealthWriteback {
 
     /// Next backward migration window. Kept HealthKit-independent so resume/final-boundary behavior
     /// stays deterministic even when the app is terminated between chunks.
-    public static func heartRateMigrationChunk(endTs: Int, floorTs: Int,
-                                               chunkDays: Int = 14) -> HeartRateMigrationChunk? {
+    static func heartRateMigrationChunk(endTs: Int, floorTs: Int,
+                                        chunkDays: Int = 14) -> HeartRateMigrationChunk? {
         guard endTs > floorTs, floorTs > 0, chunkDays > 0 else { return nil }
         let start = max(floorTs, endTs - chunkDays * 86_400)
         return .init(window: .init(startTs: start, endTs: endTs),
@@ -95,13 +95,13 @@ public enum HealthWriteback {
     /// Neutral names for the two shapes above. The backward-chunk math is not heart-rate specific —
     /// the HRV/SDNN repair walks history the same way — and both migrations deliberately share ONE
     /// implementation so their resume and final-boundary behavior cannot drift apart.
-    public typealias TimeWindow = HeartRateExperimentWindow
-    public typealias MigrationChunk = HeartRateMigrationChunk
+    typealias TimeWindow = HeartRateExperimentWindow
+    typealias MigrationChunk = HeartRateMigrationChunk
 
     /// Next backward chunk, under the neutral name. Same function as `heartRateMigrationChunk`, so the
     /// tests that pin the boundary behavior cover both callers.
-    public static func backwardMigrationChunk(endTs: Int, floorTs: Int,
-                                              chunkDays: Int) -> MigrationChunk? {
+    static func backwardMigrationChunk(endTs: Int, floorTs: Int,
+                                       chunkDays: Int) -> MigrationChunk? {
         heartRateMigrationChunk(endTs: endTs, floorTs: floorTs, chunkDays: chunkDays)
     }
 
@@ -111,19 +111,19 @@ public enum HealthWriteback {
     /// is about to re-save, so any second writer that spells this differently would leave the first
     /// writer's samples undeleted and duplicate the day. The HRV/SDNN repair is such a second writer,
     /// which is why the format lives here rather than inline at either call site.
-    public static func vitalsExternalKey(noopDeviceId: String,
-                                         identifier: String,
-                                         day: String) -> String {
+    static func vitalsExternalKey(noopDeviceId: String,
+                                  identifier: String,
+                                  day: String) -> String {
         "noop:\(noopDeviceId):\(identifier):\(day)"
     }
 
     /// Pick two non-overlapping dense two-hour runs for the reversible device experiment. A gap of one
     /// missing bucket is tolerated; larger gaps split a run. The bridge supplies an old enough range that
     /// normal 48-hour reconciliation cannot overwrite the experiment while the user checks Health.
-    public static func heartRateExperimentWindows(buckets: [HeartRateBucket],
-                                                   windowMinutes: Int = 120,
-                                                   minimumCoverage: Double = 0.75,
-                                                   maximumWindows: Int = 2)
+    static func heartRateExperimentWindows(buckets: [HeartRateBucket],
+                                            windowMinutes: Int = 120,
+                                            minimumCoverage: Double = 0.75,
+                                            maximumWindows: Int = 2)
     -> [HeartRateExperimentWindow] {
         guard windowMinutes > 0, maximumWindows > 0 else { return [] }
         let required = max(1, Int((Double(windowMinutes) * minimumCoverage).rounded(.up)))
@@ -184,11 +184,12 @@ public enum HealthWriteback {
     /// Health, so they return `[]` and the caller falls back to one `.asleepUnspecified` block.
     ///
     /// Normalization: the stager labels awake as `"wake"`, importers as `"awake"` — both map to
-    /// `.awake`. Unknown labels are dropped. Segments are clamped to `[sessionStart, sessionEnd]`
+    /// `.awake`. A nap can say no more than `"asleep"` (`NapStager`), which is `.unspecified`. Any other label, `"unscored"` among them, is
+    /// not known and dropped. Segments are clamped to `[sessionStart, sessionEnd]`
     /// and zero/negative-length segments (before or after clamping) are dropped.
-    public static func stageIntervals(stagesJSON: String?,
-                                      sessionStart: Int,
-                                      sessionEnd: Int) -> [StageInterval] {
+    static func stageIntervals(stagesJSON: String?,
+                               sessionStart: Int,
+                               sessionEnd: Int) -> [StageInterval] {
         guard sessionEnd > sessionStart,
               let stagesJSON, let data = stagesJSON.data(using: .utf8),
               let segments = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
@@ -207,6 +208,7 @@ public enum HealthWriteback {
             case "light":         kind = .light
             case "deep":          kind = .deep
             case "rem":           kind = .rem
+            case "asleep":        kind = .unspecified
             default:              kind = nil
             }
             guard let kind else { continue }
@@ -237,9 +239,13 @@ public enum HealthWriteback {
         public let effectiveStartTs: Int
         public let endTs: Int
         public let stagesJSON: String?
-        public init(startTs: Int, effectiveStartTs: Int, endTs: Int, stagesJSON: String?) {
+        /// Where the strap read nothing between the fragment before this one and this one, so that nobody knows whether the wearer was awake
+        /// (`StoreReader.unreadParts`).
+        public let unreadBefore: [Range<Int>]
+        public init(startTs: Int, effectiveStartTs: Int, endTs: Int, stagesJSON: String?, unreadBefore: [Range<Int>] = []) {
             self.startTs = startTs; self.effectiveStartTs = effectiveStartTs
             self.endTs = endTs; self.stagesJSON = stagesJSON
+            self.unreadBefore = unreadBefore
         }
     }
 
@@ -254,7 +260,7 @@ public enum HealthWriteback {
         public let spanEnd: Int
         /// The fragments' stage intervals in time order — a fragment with no decodable timing
         /// contributes one honest `.unspecified` block over its own window — with every
-        /// inter-fragment seam as an explicit `.awake` interval.
+        /// inter-fragment seam as an explicit `.awake` interval, without the parts of it that have no readings.
         public let intervals: [StageInterval]
         /// EVERY fragment's immutable `startTs`, ascending. The delete predicate must carry all of
         /// them: a night previously exported as two entries would otherwise orphan the absorbed
@@ -285,7 +291,7 @@ public enum HealthWriteback {
                 guard f.endTs > f.effectiveStartTs else { continue }
                 if spanStart == nil { spanStart = f.effectiveStartTs }
                 if let p = prevEnd, f.effectiveStartTs > p {
-                    intervals.append(StageInterval(start: p, end: f.effectiveStartTs, kind: .awake))
+                    intervals += readParts(of: p..<f.effectiveStartTs, unread: f.unreadBefore).map { StageInterval(start: $0.lowerBound, end: $0.upperBound, kind: .awake) }
                 }
                 let stages = stageIntervals(stagesJSON: f.stagesJSON,
                                             sessionStart: f.effectiveStartTs, sessionEnd: f.endTs)
@@ -308,6 +314,16 @@ public enum HealthWriteback {
         return out
     }
 
+    private static func readParts(of gap: Range<Int>, unread: [Range<Int>]) -> [Range<Int>] {
+        var parts: [Range<Int>] = [], at = gap.lowerBound
+        for hole in unread.sorted(by: { $0.lowerBound < $1.lowerBound }) where hole.overlaps(gap) {
+            if at < hole.lowerBound { parts.append(at..<hole.lowerBound) }
+            at = max(at, min(hole.upperBound, gap.upperBound))
+        }
+        if at < gap.upperBound { parts.append(at..<gap.upperBound) }
+        return parts
+    }
+
     // MARK: - Apple Health external UUID keys (#1503)
 
     /// The deterministic `HKMetadataKeyExternalUUID` for a NOOP-written Apple Health record.
@@ -325,7 +341,7 @@ public enum HealthWriteback {
     /// `kind` is the metric's `HKQuantityTypeIdentifier.rawValue` for vitals, `"sleep"` for sleep
     /// sessions, or `"workout"` for workouts. `identity` is the day key ("yyyy-MM-dd") for vitals or
     /// the unix-second start timestamp for sleep/workout.
-    public static func appleHealthExternalUUID(kind: String, identity: String) -> String {
+    static func appleHealthExternalUUID(kind: String, identity: String) -> String {
         "noop:\(kind):\(identity)"
     }
 
@@ -354,28 +370,6 @@ public enum HealthWriteback {
         appleHealthExternalUUID(kind: metricId, identity: day)
     }
 
-    /// How close to the newest heart rate a night may end and still be read as unfinished.
-    public static let openNightMarginSeconds = 20 * 60
-
-    /// How long after its end a night is final even with no newer heart rate, so a strap taken off at
-    /// wake (charging, say) does not hold the night back indefinitely.
-    public static let openNightMaxHoldSeconds = 2 * 3_600
-
-    /// Whether a detected night may still be growing: it ends where the synced heart rate ends.
-    ///
-    /// A night is detected from whatever has synced so far, so a pass during the night ends it at the
-    /// newest sample. That truncated night used to reach Apple Health like a finished one, and a reader
-    /// took its end as the wake: a field night slept to 09:36 was in Health as ending 06:53, with vitals
-    /// scored from the first six hours, until a later write-back replaced it. Holding a night whose end
-    /// sits within `openNightMarginSeconds` of the newest heart rate keeps it out until the strap has
-    /// seen the wearer awake; after `openNightMaxHoldSeconds` it is written regardless.
-    public static func nightIsStillOpen(endTs: Int, newestHeartRateTs: Int, now: Int) -> Bool {
-        let heartRateLag = newestHeartRateTs - endTs
-        let age = now - endTs
-        guard heartRateLag >= 0, age >= 0 else { return false }
-        return heartRateLag < openNightMarginSeconds && age < openNightMaxHoldSeconds
-    }
-
     /// The sleep key: `noop:sleep:<startTs>`.
     public static func appleHealthSleepKey(startTs: Int) -> String {
         appleHealthExternalUUID(kind: "sleep", identity: "\(startTs)")
@@ -387,7 +381,7 @@ public enum HealthWriteback {
     /// does not know the timestamp for: the orphan reconciliation in `HealthKitBridge` matches on this
     /// to tell a workout WE wrote from one another app wrote, before deciding anything about it. Kept
     /// beside the key builder so the two cannot drift. (#2210)
-    public static let appleHealthWorkoutKeyPrefix = "noop:workout:"
+    static let appleHealthWorkoutKeyPrefix = "noop:workout:"
 
     /// The workout key: `noop:workout:<startTs>`.
     public static func appleHealthWorkoutKey(startTs: Int) -> String {
@@ -396,39 +390,39 @@ public enum HealthWriteback {
 
     /// The beat-to-beat key: `noop:heartbeat:<startTs>`, the night's sleep key identity. Carried by every
     /// heartbeat-series sample written for that night, so the night can be cleared as a unit.
-    public static func appleHealthHeartbeatKey(startTs: Int) -> String {
+    static func appleHealthHeartbeatKey(startTs: Int) -> String {
         appleHealthExternalUUID(kind: "heartbeat", identity: "\(startTs)")
     }
 
     // MARK: - Beat-to-beat (heartbeat series)
 
     /// One heartbeat-series sample: its start (unix seconds) and each beat's offset from it.
-    public struct HeartbeatSeriesChunk: Equatable {
-        public struct Beat: Equatable {
-            public let offset: Double
+    struct HeartbeatSeriesChunk: Equatable {
+        struct Beat: Equatable {
+            let offset: Double
             /// The beat does not follow the previous one directly: beats between them were not recorded.
-            public let precededByGap: Bool
-            public init(offset: Double, precededByGap: Bool) {
+            let precededByGap: Bool
+            init(offset: Double, precededByGap: Bool) {
                 self.offset = offset; self.precededByGap = precededByGap
             }
         }
-        public let start: Double
-        public let beats: [Beat]
-        public init(start: Double, beats: [Beat]) { self.start = start; self.beats = beats }
+        let start: Double
+        let beats: [Beat]
+        init(start: Double, beats: [Beat]) { self.start = start; self.beats = beats }
     }
 
     /// The longest heartbeat-series sample, in seconds: the five-minute window NOOP's own SDNN index uses,
     /// short enough for a reader to window its own statistics over.
-    public static let heartbeatChunkSeconds: Double = 300
+    static let heartbeatChunkSeconds: Double = 300
 
     /// How far a beat may sit from the time its interval predicts before it is read as a gap. The row
     /// stamps are whole seconds, so a continuous train drifts by up to one second against them.
-    public static let heartbeatGapToleranceSeconds: Double = 2
+    static let heartbeatGapToleranceSeconds: Double = 2
 
     /// Beat times from stored R-R rows (`tsSec` parallel to `rrMs`, ascending). Each beat lands one interval
     /// after the previous; a row whose stamp disagrees with that by more than the tolerance starts again from
     /// its own stamp as a gap. Chunks split at `heartbeatChunkSeconds`. Non-positive intervals are skipped.
-    public static func heartbeatSeriesPlan(tsSec: [Int], rrMs: [Int]) -> [HeartbeatSeriesChunk] {
+    static func heartbeatSeriesPlan(tsSec: [Int], rrMs: [Int]) -> [HeartbeatSeriesChunk] {
         guard tsSec.count == rrMs.count else { return [] }
         var chunks: [HeartbeatSeriesChunk] = []
         var chunkStart = 0.0
@@ -456,7 +450,7 @@ public enum HealthWriteback {
     }
 
     /// What identifies a night's exported beats: a change in any of these rewrites the night.
-    public static func heartbeatFingerprint(tsSec: [Int], rrMs: [Int]) -> String {
+    static func heartbeatFingerprint(tsSec: [Int], rrMs: [Int]) -> String {
         "\(tsSec.count):\(tsSec.first ?? 0):\(tsSec.last ?? 0):\(rrMs.reduce(0, +))"
     }
 
@@ -465,8 +459,8 @@ public enum HealthWriteback {
     /// A night is rewritten when its fingerprint moved, cleared when it was written and is no longer
     /// exportable, and left alone otherwise. `kept` is the written record for the nights left alone; a key
     /// outside `nights` has aged out of the window and drops out of the record without touching Health.
-    public static func heartbeatSyncPlan(nights: [(key: String, fingerprint: String?)],
-                                         written: [String: String])
+    static func heartbeatSyncPlan(nights: [(key: String, fingerprint: String?)],
+                                  written: [String: String])
         -> (rewrite: [(key: String, fingerprint: String)], clear: [String], kept: [String: String]) {
         var rewrite: [(key: String, fingerprint: String)] = []
         var clear: [String] = []
@@ -486,42 +480,81 @@ public enum HealthWriteback {
         return (rewrite, clear, kept)
     }
 
-    // MARK: - #1503 stranded-records sweep completion tracking
-    //
-    // The one-off sweep that clears Apple Health records written under the OLD device-id-keyed
-    // scheme must be PER-TYPE, not a single boolean. A single flag set unconditionally loses the
-    // migration permanently when authorization is partial (sleep granted, workouts declined) or
-    // when a `deleteObjects` call fails — both of which read as "already done" and leave the
-    // stranded records unreachable forever. Per-type tracking lets an install that could not
-    // complete the sweep finish it later, once the missing authorization arrives or the failing
-    // delete succeeds on a retry.
-    //
-    // These pure helpers model the decision so it is unit-testable without HealthKit (HealthKit
-    // itself can't run under `swift test`). The app-target migration (`HealthKitBridge`) loads the
-    // already-swept set from UserDefaults, computes the types to attempt, attempts each delete, and
-    // records only the types whose delete SUCCEEDED back into the swept set.
+    // MARK: - What goes into Apple Health, and what goes out
 
-    /// The type ids that should be attempted this run: authorized for sharing but not yet swept.
-    /// A type that was declined (absent from `authorized`) is never attempted and never marked
-    /// swept, so a later grant still gets swept. A type whose delete failed (not in `swept`) is
-    /// retried on the next write-back run.
-    public static func strandedSweepPending(swept: Set<String>, authorized: Set<String>) -> Set<String> {
-        authorized.subtracting(swept)
+    /// The key as it is written today. Earlier builds had the id of the strap in it (`noop:<deviceId>:<kind>:<identity>`), and that id
+    /// changes when a strap is paired again. Nil for a key that is not Goose's.
+    public static func currentKey(_ key: String?) -> String? {
+        guard let parts = key?.split(separator: ":", omittingEmptySubsequences: false), parts.count >= 3, parts[0] == "noop" else { return nil }
+        return "noop:" + parts.suffix(2).joined(separator: ":")
     }
 
-    /// The new swept set after this run: the union of previously swept types and the types whose
-    /// delete SUCCEEDED this run. A type whose delete threw (absent from `succeededThisRun`) is NOT
-    /// marked swept, so it is retried next run rather than silently abandoned.
-    public static func strandedSweepResult(swept: Set<String>, succeededThisRun: Set<String>) -> Set<String> {
-        swept.union(succeededThisRun)
+    /// A record that Goose wants in Apple Health: a night, a workout, a figure of one day, a minute of heart rate.
+    public struct RecordWanted: Equatable, Sendable {
+        public let key: String
+        /// One text for each sample of it. It says all that the sample holds, so an equal one is that sample.
+        public let parts: [String]
+        /// Keys under which the same record stood before, such as those of the parts of a night that is one now.
+        public let earlierKeys: [String]
+        public init(key: String, parts: [String], earlierKeys: [String] = []) {
+            self.key = key; self.parts = parts; self.earlierKeys = earlierKeys
+        }
+    }
+
+    /// A sample of Goose's own that Apple Health has. The key is that of the record it belongs to, nil when it has none.
+    public struct SampleThere: Equatable, Sendable {
+        public let key: String?, part: String
+        public init(key: String?, part: String) { self.key = key; self.part = part }
+    }
+
+    /// What one record needs: to be saved whole, and then these samples to go, by their place in the list.
+    public struct RecordStep: Equatable, Sendable {
+        public let key: String
+        public let saves: Bool
+        public let takesOut: [Int]
+        public init(key: String, saves: Bool, takesOut: [Int]) { self.key = key; self.saves = saves; self.takesOut = takesOut }
+    }
+
+    /// THE rule for what Goose writes over in Apple Health. A sample goes only when the record it belongs to is there anew: this says which,
+    /// and the caller saves before it takes out. What Goose has no record for is not named here at all, because a store that was made
+    /// anew, or came from an older backup, does not know what the one before it wrote.
+    ///
+    /// A record that is there as it should be needs nothing. When it is there twice, because a pass ended between the two, one goes.
+    public static func steps(for wanted: [RecordWanted], there: [SampleThere]) -> [RecordStep] {
+        let places = Dictionary(grouping: there.indices.filter { there[$0].key != nil }, by: { there[$0].key! })
+        return wanted.compactMap { record in
+            let mine = places[record.key] ?? [], earlier = Set(record.earlierKeys).subtracting([record.key]).flatMap { places[$0] ?? [] }
+            var free = mine, kept: [Int] = []
+            for part in record.parts {
+                guard let at = free.firstIndex(where: { there[$0].part == part }) else { break }
+                kept.append(free.remove(at: at))
+            }
+            let isThere = kept.count == record.parts.count
+            let out = ((isThere ? free : mine) + earlier).sorted()
+            return isThere && out.isEmpty ? nil : RecordStep(key: record.key, saves: !isThere, takesOut: out)
+        }
+    }
+
+    /// The samples of nights that Goose writes under another key now, because their first second moved: a night that is wanted covers more
+    /// than half of them, and they more than half of it.
+    public static func movedNights(_ there: [(key: String?, start: Int, end: Int)], wanted: [MergedSleepEntry]) -> [Int] {
+        let keys = Set(wanted.flatMap { $0.allKeyStartTs.map(appleHealthSleepKey(startTs:)) })
+        let others = Dictionary(grouping: there.indices.filter { there[$0].key.map { !keys.contains($0) } == true }, by: { there[$0].key! })
+        return others.values.filter { places in
+            let start = places.map { there[$0].start }.min() ?? 0, end = places.map { there[$0].end }.max() ?? 0
+            return wanted.contains { night in
+                let both = min(end, night.spanEnd) - max(start, night.spanStart)
+                return both * 2 > end - start && both * 2 > night.spanEnd - night.spanStart
+            }
+        }.flatMap { $0 }.sorted()
     }
 }
 
 extension HealthWriteback {
     /// A complete source window may retire only owned, keyed facts it no longer supplies. Open nights
     /// are held with their previous Health values, including when the current daily row disappeared.
-    public static func retiredVitalKeys(existing: [String], keeping: Set<String>, metricId: String,
-                                         fromDay: String, toDay: String, holdingDays: Set<String>) -> Set<String> {
+    static func retiredVitalKeys(existing: [String], keeping: Set<String>, metricId: String,
+                                  fromDay: String, toDay: String, holdingDays: Set<String>) -> Set<String> {
         let prefix = "noop:" + metricId + ":"
         return Set(existing.filter { key in
             guard key.hasPrefix(prefix), !keeping.contains(key) else { return false }

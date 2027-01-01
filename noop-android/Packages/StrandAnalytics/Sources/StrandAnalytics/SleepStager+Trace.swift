@@ -10,10 +10,10 @@ import Foundation
 extension SleepStager {
 
     /// Whether a candidate in-bed run survived a gate or was dropped by it.
-    public enum GateVerdict: String, Sendable { case kept = "KEPT", dropped = "DROPPED" }
+    enum GateVerdict: String, Sendable { case kept = "KEPT", dropped = "DROPPED" }
 
     /// The gate-trace line formatters. Compact, parseable, no em-dashes.
-    public enum GateTrace {
+    package enum GateTrace {
 
         /// Why the HR-only spine did or did not run (#1801). Twin of the Kotlin `hrOnlyGateLine`.
         ///
@@ -26,7 +26,7 @@ extension SleepStager {
         /// inside two seconds in one field log, and without the date they are an unattributable block:
         /// asked which band last night used, a reader can only count lines and hope the emission order
         /// matches the day order. The other funnel lines in this file already carry `day=`.
-        public static func hrOnlyGateLine(day: String, attempted: Bool, reason: String,
+        package static func hrOnlyGateLine(day: String, attempted: Bool, reason: String,
                                           gravRows: Int, storedNights: Int) -> String {
             "[sleep] hr-only gate day=\(day) attempted=\(attempted) reason=\(reason) "
                 + "grav=\(gravRows) stored=\(storedNights)"
@@ -46,7 +46,7 @@ extension SleepStager {
         ///
         /// `day` leads for the reason given on the gate line above: these two travel as a pair, and a
         /// pair that cannot be attributed to a night answers nothing about that night.
-        public static func hrOnlyLine(day: String, anchorBpm: Double?, bandBpm: Double?,
+        static func hrOnlyLine(day: String, anchorBpm: Double?, bandBpm: Double?,
                                       hrP50: Double?, hrP90: Double?, epochs: Int,
                                       runs: Int, mergedRuns: Int, sleepRuns: Int,
                                       longestSleepMin: Int, staged: Int, kept: Int,
@@ -75,14 +75,14 @@ extension SleepStager {
         /// (minSleepMin, maxMainSleepSpanS, offWrist, daytimeGuard, morningStillness, hrConfirm,
         /// sparseBridge, accepted); `detail` carries that gate's numbers. `startTs`/`endTs` give the
         /// span in seconds only (the sink scrubs identifiers; we never print a formatted clock here).
-        public static func runLine(index: Int, startTs: Int, endTs: Int,
+        static func runLine(index: Int, startTs: Int, endTs: Int,
                                    verdict: GateVerdict, gate: String, detail: String) -> String {
             let spanS = max(0, endTs - startTs)
             return "gate run=\(index) spanS=\(spanS) \(verdict.rawValue) gate=\(gate) \(detail)"
         }
 
         /// One per-epoch wake<->sleep flip and the threshold it crossed.
-        public static func flipLine(epoch: Int, from: String, to: String, threshold: String) -> String {
+        static func flipLine(epoch: Int, from: String, to: String, threshold: String) -> String {
             "epoch=\(epoch) flip \(from)->\(to) threshold=\(threshold)"
         }
     }

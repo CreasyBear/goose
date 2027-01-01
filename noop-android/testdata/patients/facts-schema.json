@@ -1,0 +1,1052 @@
+{
+  "schemaVersion": 1,
+  "description": "Canonical cross-platform facts.json contract for 3-patient swap and parity verification (Turn 1 §1.6 & §3.5, Turn 4 §B3).",
+  "minimumPatientAKeys": 60,
+  "recordShape": {
+    "requiredFields": [
+      "route",
+      "key",
+      "display",
+      "value",
+      "unit",
+      "kind",
+      "night",
+      "missing"
+    ],
+    "fieldTypes": {
+      "route": "string",
+      "key": "string",
+      "display": "string",
+      "value": "number|string|boolean|null",
+      "unit": "string|null",
+      "kind": "measured|modelled|missing|meta",
+      "night": "YYYY-MM-DD|null",
+      "missing": "string|null"
+    },
+    "allowedKinds": [
+      "measured",
+      "modelled",
+      "missing",
+      "meta"
+    ],
+    "exampleTemplate": {
+      "route": "today",
+      "key": "recovery.prior.pct",
+      "display": "",
+      "value": null,
+      "unit": "%",
+      "kind": "missing",
+      "night": null,
+      "missing": "no_scored_night"
+    }
+  },
+  "patients": {
+    "A": {
+      "label": "Dense mixed models",
+      "role": "Primary full-route coverage patient; must emit >= minimumPatientAKeys facts.",
+      "generatedFactsFile": "noop-android/spec/patients/generated/a.facts.json",
+      "required": true
+    },
+    "B": {
+      "label": "Alternate distinct synthetic patient",
+      "role": "Distinct compounds, zone, DST week, clock, labs, workout, food, and strap; must share only allowlisted chrome with A.",
+      "zoneId": "America/Denver",
+      "clockIso": "2027-03-15T21:10:00",
+      "clockEpochSec": 1805166600,
+      "generatedFactsFile": "noop-android/spec/patients/generated/b.facts.json",
+      "required": true,
+      "disjointFromA": true
+    },
+    "C": {
+      "label": "Brand-new Day-1 empty user",
+      "role": "All sections empty, no strap paired, freshly created store; every digit must satisfy patientCDigitAllowlist (ZF-9).",
+      "zoneId": "Pacific/Auckland",
+      "clockIso": "2027-05-04T07:20:00",
+      "clockEpochSec": 1809372000,
+      "generatedFactsFile": "noop-android/spec/patients/generated/c.facts.json",
+      "required": true,
+      "mustBeEmpty": true
+    }
+  },
+  "patientCDigitAllowlist": {
+    "rule": "ZF-9",
+    "description": "On Patient C, any rendered string containing an ASCII digit must match one of these allowlisted categories.",
+    "allowedCategories": [
+      "today_date_and_time",
+      "app_version",
+      "unit_names",
+      "literal_zero",
+      "zero_of_total_checkin",
+      "documented_threshold"
+    ],
+    "patterns": [
+      "^0$",
+      "^0 of 7$",
+      "^0/7$",
+      "^\\d+ nights$",
+      "^\\d{1,2}:\\d{2}$",
+      "^v?\\d+\\.\\d+(?:\\.\\d+)?$"
+    ],
+    "examples": [
+      "0",
+      "0 of 7",
+      "14 nights",
+      "SpO2",
+      "CO2"
+    ],
+    "forbiddenEmptyStateClaims": [
+      "No upcoming doses",
+      "Reconstitute a vial",
+      "No behaviour check-ins yet",
+      "Baseline calibrating"
+    ]
+  },
+  "ocrFixedList": {
+    "source": "Turn 4 §B3",
+    "matchMode": "whole_token",
+    "lookAlikeFolding": {
+      "description": "Fold common Vision OCR confusions before matching forbidden tokens; never gate on OCR recall.",
+      "replacements": {
+        "l": "1",
+        "I": "1",
+        "O": "0",
+        "\\u0421": "C"
+      },
+      "normalizeSlashSpacing": true
+    },
+    "bAndCTokens": [
+      "0.046",
+      "75.5 h",
+      "116.5 h",
+      "lot_bpc",
+      "dec10",
+      "dec15",
+      "AWST",
+      "Perth",
+      "Program B",
+      "slot_",
+      "Gen 42",
+      "Rev 100",
+      "EtOH .012",
+      "PR 156",
+      "68 with",
+      "12/13",
+      "11/12",
+      "13/13"
+    ],
+    "cOnlyTokens": [
+      "Dec 14",
+      "Dec 20",
+      "02:30",
+      "8/14"
+    ],
+    "rationale": "Patient B's 90-day window opens 2026-12-16 for clock 2027-03-15, so Dec 20, 02:30, 8/14 (and Dec 14 near the window edge) are checked as fixed tokens on Patient C only; F(A) - F(B) still guards keyed facts on Patient B."
+  },
+  "swapInvariants": [
+    "F(A) intersect F(B) contains only allowlisted chrome.",
+    "D(B) and D(C) contain no token from F(A) - F(B) and no applicable ocrFixedList token.",
+    "Every fact in F(B) appears on its named route in D(B).",
+    "Every digit-bearing string in D(C) matches patientCDigitAllowlist (ZF-9).",
+    "Visited route count equals the canonical routes list length.",
+    "Duplicate (route, key) pairs with conflicting values fail immediately.",
+    "All values compared across Android, iOS, and Core generated facts.json must agree on value, unit, kind, night, missing, and display."
+  ],
+  "routes": [
+    "today",
+    "timeline_36h",
+    "rr",
+    "recovery",
+    "sleep_night",
+    "sleep_planner",
+    "doses_now",
+    "doses_programs",
+    "dose_detail",
+    "vial_bench",
+    "site_rotation",
+    "calendar",
+    "trends",
+    "aligned_nights",
+    "bloodwork",
+    "food",
+    "behaviours",
+    "health_monitor",
+    "healthspan",
+    "biohack_lab",
+    "workout_detail",
+    "more",
+    "strap_hub",
+    "store_locked"
+  ],
+  "facts": [
+    {
+      "route": "today",
+      "key": "clock.local",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Local display clock from the store zone and clock."
+    },
+    {
+      "route": "today",
+      "key": "clock.zone_abbrev",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Time zone abbreviation from the bundle zone."
+    },
+    {
+      "route": "today",
+      "key": "recovery.prior.pct",
+      "unit": "%",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night recovery percentage."
+    },
+    {
+      "route": "today",
+      "key": "hrv.prior.ms",
+      "unit": "ms",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night HRV in milliseconds."
+    },
+    {
+      "route": "today",
+      "key": "rhr.prior.bpm",
+      "unit": "bpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night resting heart rate."
+    },
+    {
+      "route": "today",
+      "key": "sleep.prior.duration",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night sleep duration."
+    },
+    {
+      "route": "today",
+      "key": "strain.day.score",
+      "unit": null,
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Current biological day strain score when present."
+    },
+    {
+      "route": "today",
+      "key": "due.group.count",
+      "unit": "items",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of currently due stack items."
+    },
+    {
+      "route": "today",
+      "key": "caffeine.bedtime.modelled_mg",
+      "unit": "mg",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Modelled caffeine remaining at target bedtime."
+    },
+    {
+      "route": "timeline_36h",
+      "key": "window.span_hours",
+      "unit": "h",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Total duration of the timeline window."
+    },
+    {
+      "route": "timeline_36h",
+      "key": "playhead.local_time",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Formatted timestamp at the active playhead."
+    },
+    {
+      "route": "timeline_36h",
+      "key": "gap.unmeasured_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Measured unrecorded sensor gap length in the window."
+    },
+    {
+      "route": "timeline_36h",
+      "key": "cutoff.local_time",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Active biological-day cutoff label in the bundle zone."
+    },
+    {
+      "route": "rr",
+      "key": "beats.count",
+      "unit": "beats",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Number of measured R-R beats in the displayed window."
+    },
+    {
+      "route": "rr",
+      "key": "cursor.local_time",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Local timestamp at the default or selected R-R cursor."
+    },
+    {
+      "route": "rr",
+      "key": "gap.tail_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Measured gap duration beyond the end of the R-R trace."
+    },
+    {
+      "route": "recovery",
+      "key": "score.pct",
+      "unit": "%",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Scored recovery percentage for the labelled night."
+    },
+    {
+      "route": "recovery",
+      "key": "hrv.ms",
+      "unit": "ms",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Recovery night HRV in milliseconds."
+    },
+    {
+      "route": "recovery",
+      "key": "rhr.bpm",
+      "unit": "bpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Recovery night resting heart rate in bpm."
+    },
+    {
+      "route": "recovery",
+      "key": "prior_scored.date",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Date label of the prior scored recovery night."
+    },
+    {
+      "route": "recovery",
+      "key": "night_open.cutoff_time",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Rollover time while the current night remains open."
+    },
+    {
+      "route": "sleep_night",
+      "key": "duration.minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Total sleep duration for the selected night."
+    },
+    {
+      "route": "sleep_night",
+      "key": "efficiency.pct",
+      "unit": "%",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Sleep efficiency percentage for the selected night."
+    },
+    {
+      "route": "sleep_night",
+      "key": "stage.awake_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Measured awake stage duration."
+    },
+    {
+      "route": "sleep_night",
+      "key": "stage.light_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Measured light sleep stage duration."
+    },
+    {
+      "route": "sleep_night",
+      "key": "stage.deep_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Measured deep sleep stage duration."
+    },
+    {
+      "route": "sleep_night",
+      "key": "stage.rem_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Measured REM sleep stage duration."
+    },
+    {
+      "route": "sleep_night",
+      "key": "nadir_hr.bpm",
+      "unit": "bpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Lowest measured heart rate during the sleep night."
+    },
+    {
+      "route": "sleep_night",
+      "key": "nadir_hr.offset_minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Elapsed minutes after sleep onset to lowest HR."
+    },
+    {
+      "route": "sleep_planner",
+      "key": "need.minutes",
+      "unit": "min",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Computed sleep need duration for tonight."
+    },
+    {
+      "route": "sleep_planner",
+      "key": "target_bedtime.local_time",
+      "unit": null,
+      "kind": "modelled",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Planned bedtime in the bundle zone."
+    },
+    {
+      "route": "sleep_planner",
+      "key": "target_wake.local_time",
+      "unit": null,
+      "kind": "modelled",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Planned wake time in the bundle zone."
+    },
+    {
+      "route": "sleep_planner",
+      "key": "caffeine.at_bedtime_mg",
+      "unit": "mg",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Modelled caffeine load at planned bedtime."
+    },
+    {
+      "route": "doses_now",
+      "key": "on_board.count",
+      "unit": "compounds",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Count of compounds currently on board."
+    },
+    {
+      "route": "doses_now",
+      "key": "due.first.title",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Title of the first due stack group."
+    },
+    {
+      "route": "doses_now",
+      "key": "due.first.amount",
+      "unit": "mg",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Scheduled amount of the lead due item."
+    },
+    {
+      "route": "doses_now",
+      "key": "open_receipts.count",
+      "unit": "receipts",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of open undoable commit receipts."
+    },
+    {
+      "route": "doses_programs",
+      "key": "programs.active.count",
+      "unit": "programs",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of active titration or scheduled programs."
+    },
+    {
+      "route": "doses_programs",
+      "key": "lead.title",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Display title of the lead program."
+    },
+    {
+      "route": "doses_programs",
+      "key": "lead.adherence_ratio",
+      "unit": null,
+      "kind": "measured",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Taken-over-due ratio with explicit window scope."
+    },
+    {
+      "route": "doses_programs",
+      "key": "lead.next_slot_date",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Next scheduled slot date for the lead program."
+    },
+    {
+      "route": "dose_detail",
+      "key": "compound.id",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Canonical compound identifier for the inspected dose."
+    },
+    {
+      "route": "dose_detail",
+      "key": "active_level.mg",
+      "unit": "mg",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Modelled active compound level now."
+    },
+    {
+      "route": "dose_detail",
+      "key": "half_life.hours",
+      "unit": "h",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Catalogue or overridden elimination half-life."
+    },
+    {
+      "route": "dose_detail",
+      "key": "effect.hrv_delta_ms",
+      "unit": "ms",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Estimated HRV delta from Core dose detail tabs."
+    },
+    {
+      "route": "dose_detail",
+      "key": "calibration.with_count",
+      "unit": "nights",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Count of exposed nights contributing to the comparison."
+    },
+    {
+      "route": "dose_detail",
+      "key": "calibration.without_count",
+      "unit": "nights",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Count of unexposed nights contributing to the comparison."
+    },
+    {
+      "route": "vial_bench",
+      "key": "lots.active.count",
+      "unit": "lots",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of non-expired inventory lots."
+    },
+    {
+      "route": "vial_bench",
+      "key": "lots.expired.count",
+      "unit": "lots",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of expired inventory lots."
+    },
+    {
+      "route": "vial_bench",
+      "key": "active_lot.label",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "User-facing label of the active vial lot."
+    },
+    {
+      "route": "vial_bench",
+      "key": "active_lot.concentration_mg_per_ml",
+      "unit": "mg/mL",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Reconstituted concentration of the active lot."
+    },
+    {
+      "route": "vial_bench",
+      "key": "active_lot.hours_remaining",
+      "unit": "h",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Remaining shelf-life hours before active lot expiry."
+    },
+    {
+      "route": "site_rotation",
+      "key": "history.state",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "SiteHistoryState value (none, unsitedRecent, or known)."
+    },
+    {
+      "route": "site_rotation",
+      "key": "unsited_recent.count",
+      "unit": "doses",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Recent parenteral doses in the window with no recorded site."
+    },
+    {
+      "route": "site_rotation",
+      "key": "recommended.site_code",
+      "unit": null,
+      "kind": "modelled",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Suggested rotation site only when history supports a suggestion."
+    },
+    {
+      "route": "calendar",
+      "key": "window.scope_label",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Explicit adherence window scope label."
+    },
+    {
+      "route": "calendar",
+      "key": "adherence.taken_count",
+      "unit": "doses",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Taken doses within the calendar window scope."
+    },
+    {
+      "route": "calendar",
+      "key": "adherence.due_count",
+      "unit": "doses",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Due doses within the calendar window scope."
+    },
+    {
+      "route": "calendar",
+      "key": "adherence.missed_count",
+      "unit": "doses",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Missed doses within the calendar window scope."
+    },
+    {
+      "route": "trends",
+      "key": "window.days",
+      "unit": "d",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Selected trends lookback window in days."
+    },
+    {
+      "route": "trends",
+      "key": "lanes.active.count",
+      "unit": "lanes",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Count of trends lanes with measured data in the window."
+    },
+    {
+      "route": "trends",
+      "key": "hrv.latest_ms",
+      "unit": "ms",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Latest scored HRV point shown in the HRV lane."
+    },
+    {
+      "route": "aligned_nights",
+      "key": "trigger.key",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Selected trigger key for the aligned-nights overlay."
+    },
+    {
+      "route": "aligned_nights",
+      "key": "nights.scored.count",
+      "unit": "nights",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Scored nights included in the aligned comparison."
+    },
+    {
+      "route": "aligned_nights",
+      "key": "hrv.delta_ms",
+      "unit": "ms",
+      "kind": "modelled",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Aligned-night HRV delta computed by Core."
+    },
+    {
+      "route": "bloodwork",
+      "key": "draws.count",
+      "unit": "draws",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of fasting bloodwork draws stored."
+    },
+    {
+      "route": "bloodwork",
+      "key": "latest_draw.date",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Date of the latest imported or logged lab draw."
+    },
+    {
+      "route": "bloodwork",
+      "key": "lead_marker.value",
+      "unit": "mg/dL",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Latest measured value for the primary biomarker card."
+    },
+    {
+      "route": "food",
+      "key": "intake.kcal",
+      "unit": "kcal",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Total logged energy intake for the biological day."
+    },
+    {
+      "route": "food",
+      "key": "macros.protein_g",
+      "unit": "g",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Logged protein grams for the biological day."
+    },
+    {
+      "route": "food",
+      "key": "macros.fibre_g",
+      "unit": "g",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Logged dietary fibre grams for the biological day."
+    },
+    {
+      "route": "behaviours",
+      "key": "checkin.answered_count",
+      "unit": "items",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Number of check-in items explicitly answered."
+    },
+    {
+      "route": "behaviours",
+      "key": "checkin.total_count",
+      "unit": "items",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Total configured check-in items for the day."
+    },
+    {
+      "route": "health_monitor",
+      "key": "bands.calibrated_count",
+      "unit": "metrics",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Count of vital metrics with calibrated usual-range bands."
+    },
+    {
+      "route": "health_monitor",
+      "key": "resp_rate.rpm",
+      "unit": "rpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night respiratory rate."
+    },
+    {
+      "route": "health_monitor",
+      "key": "spo2.pct",
+      "unit": "%",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Prior scored night blood oxygen saturation."
+    },
+    {
+      "route": "healthspan",
+      "key": "history.measured_nights",
+      "unit": "nights",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Measured nights available for Healthspan metrics."
+    },
+    {
+      "route": "healthspan",
+      "key": "rhr.baseline_bpm",
+      "unit": "bpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": true,
+      "nullable": true,
+      "description": "Resting HR value tied to the labelled scored night."
+    },
+    {
+      "route": "biohack_lab",
+      "key": "experiments.active_count",
+      "unit": "trials",
+      "kind": "meta",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Count of active biohack lab trials."
+    },
+    {
+      "route": "workout_detail",
+      "key": "duration.minutes",
+      "unit": "min",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Measured duration of the selected workout."
+    },
+    {
+      "route": "workout_detail",
+      "key": "distance.km",
+      "unit": "km",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Measured distance of the selected workout."
+    },
+    {
+      "route": "workout_detail",
+      "key": "hr.avg_bpm",
+      "unit": "bpm",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Average measured heart rate during the workout."
+    },
+    {
+      "route": "more",
+      "key": "strap.paired",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "boolean",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Whether a wearable strap is currently paired."
+    },
+    {
+      "route": "more",
+      "key": "sync.last_local_time",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Last successful sync timestamp in the bundle zone."
+    },
+    {
+      "route": "strap_hub",
+      "key": "battery.pct",
+      "unit": "%",
+      "kind": "measured",
+      "valueType": "number",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Last measured strap battery percentage."
+    },
+    {
+      "route": "strap_hub",
+      "key": "model.label",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": true,
+      "description": "Paired strap model label, or null when unpaired."
+    },
+    {
+      "route": "store_locked",
+      "key": "lock.state",
+      "unit": null,
+      "kind": "meta",
+      "valueType": "string",
+      "nightScoped": false,
+      "nullable": false,
+      "description": "Typed lock or schema-upgrade state without internal revision leaks."
+    }
+  ]
+}

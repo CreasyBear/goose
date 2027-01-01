@@ -559,28 +559,6 @@ class FramingTest {
         assertNotNull(CommandNumber.fromRaw(26))
     }
 
-    // MARK: - extractStreams
-
-    @Test
-    fun extractStreams_hrAndRrFromRealtime() {
-        val frame = bytes(
-            0xaa, 0x12, 0x00, 0x7d, 0x28, 0x00, 0x00, 0xf1, 0x53, 0x65, 0x00, 0x00,
-            0x3e, 0x02, 0x52, 0x03, 0x66, 0x03, 0x73, 0x8f, 0x40, 0xae,
-        )
-        val parsed = Framing.parseFrame(frame)
-        // deviceClockRef == wallClockRef so ts passes through unchanged.
-        val streams = extractStreams(listOf(parsed), deviceClockRef = 1700000000, wallClockRef = 1700000000)
-        assertEquals(1, streams.hr.size)
-        assertEquals(HrSample(ts = 1700000000, bpm = 62), streams.hr[0])
-        assertEquals(2, streams.rr.size)
-        assertEquals(RrInterval(ts = 1700000000, rrMs = 850), streams.rr[0])
-        assertEquals(RrInterval(ts = 1700000000, rrMs = 870), streams.rr[1])
-        val whoop4 = extractStreams(listOf(parsed), deviceClockRef = 1700000000,
-            wallClockRef = 1700000000, family = DeviceFamily.WHOOP4)
-        assertEquals(listOf(RrSourceChannel.WHOOP4_REALTIME, RrSourceChannel.WHOOP4_REALTIME),
-            whoop4.rr.map { it.srcChannel })
-    }
-
     // MARK: - WHOOP 5.0/MG REALTIME_DATA (+4) + family-aware reassembly
 
     private fun fromHex(s: String): ByteArray =

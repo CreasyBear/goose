@@ -50,15 +50,17 @@ object BatteryPackInfo {
      * Layout from [base]: +0 present, +1 BT address (6 B), +7 serial (16 B ASCII, NUL-terminated),
      * +23 SoC (u16 LE, tenths of a percent). Null when the buffer is too short to hold it.
      */
-    fun decodeRecord(bytes: ByteArray, base: Int): Info? {
-        if (base < 0 || bytes.size <= base) return null
+    fun decodeRecord(bytes: ByteArray, base: Int): Info? = decodeRecord(bytes, base, bytes.size)
+
+    private fun decodeRecord(bytes: ByteArray, base: Int, limit: Int): Info? {
+        if (base < 0 || base >= limit) return null
         val present = (bytes[base].toInt() and 0xFF) == 1
         if (!present) return Info(false, null, null, null)
 
         val btStart = base + 1
         val serStart = base + 7
         val socStart = base + 23
-        if (bytes.size < socStart + 2) return null
+        if (limit < socStart + 2) return null
 
         val btAddr = (btStart until btStart + 6).joinToString("") { "%02x".format(bytes[it].toInt() and 0xFF) }
         val serBytes = (serStart until serStart + 16).map { bytes[it] }.takeWhile { it.toInt() != 0 }
@@ -94,7 +96,8 @@ object BatteryPackInfo {
      * Callers must check the event number is [PACK_INFO_EVENT] first — this does not re-check it, because
      * the event byte lives in the frame header rather than the record.
      */
-    fun decodeEventFrame(frame: ByteArray): Info? = decodeRecord(frame, WHOOP5_EVENT_PAYLOAD_START + EVENT_RECORD_BASE)
+    fun decodeEventFrame(frame: ByteArray): Info? =
+        decodeRecord(frame, WHOOP5_EVENT_PAYLOAD_START + EVENT_RECORD_BASE, frame.size - 4)
 
     /** Where a WHOOP 5/MG EVENT frame's opaque payload begins. Mirrors `Framing.decodeEventWhoop5`. */
     const val WHOOP5_EVENT_PAYLOAD_START = 16
@@ -112,9 +115,10 @@ object BatteryPackInfo {
     fun decode(frame: ByteArray, cmdOff: Int = 10): Info? {
         // Header, pinned to the captures: +0 resp-cmd (151), +2 result (1 = SUCCESS). The record then
         // starts at +4, which is what [decodeRecord] expects as its base.
-        if (cmdOff < 0 || frame.size <= cmdOff + 4) return null
+        val limit = frame.size - 4
+        if (cmdOff < 0 || cmdOff >= limit - 4) return null
         if ((frame[cmdOff].toInt() and 0xFF) != 151 || (frame[cmdOff + 2].toInt() and 0xFF) != 1) return null
-        return decodeRecord(frame, cmdOff + 4)
+        return decodeRecord(frame, cmdOff + 4, limit)
     }
 
     /**

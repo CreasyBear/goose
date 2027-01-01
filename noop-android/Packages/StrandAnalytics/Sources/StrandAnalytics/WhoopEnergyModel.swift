@@ -2,7 +2,7 @@ import Foundation
 
 /// Evidence behind a WHOOP energy bucket. Keeping this explicit prevents inferred movement or a
 /// basal fill from being presented as directly measured energy.
-public enum EnergyEvidence: String, Codable, Equatable, Sendable {
+package enum EnergyEvidence: String, Codable, Equatable, Sendable {
     case observed
     case inferred
     /// Heart rate was observed, but the energy above basal is a deliberately bounded physiological
@@ -13,7 +13,7 @@ public enum EnergyEvidence: String, Codable, Equatable, Sendable {
 
 /// The context selected before any calorie equation runs. Heart rate is an intensity input inside a
 /// context; it is never, by itself, proof that the wearer was active.
-public enum EnergyContext: String, Codable, CaseIterable, Equatable, Sendable {
+package enum EnergyContext: String, Codable, CaseIterable, Equatable, Sendable {
     case offWrist
     case sleep
     case confirmedWorkout
@@ -23,7 +23,7 @@ public enum EnergyContext: String, Codable, CaseIterable, Equatable, Sendable {
     case unknown
 }
 
-public enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
+package enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
     case endurance
     case resistance
     case other
@@ -35,7 +35,7 @@ public enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
     /// set drives heart rate far ahead of oxygen uptake — circuit weight training ran at ~70–80 % of
     /// HRmax while VO2 sat at ~40–50 % of VO2max (Hurley et al. 1984) — which on the reserve scales is
     /// about 0.6. `other` (HIIT, team sports, an unnamed "Workout") sits between the two.
-    public var vo2ReserveShare: Double {
+    var vo2ReserveShare: Double {
         switch self {
         case .endurance: return 1.0
         case .other: return 0.8
@@ -49,7 +49,7 @@ public enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
     /// the native logger's "Strength Training", WHOOP's camel-cased "TraditionalStrengthTraining",
     /// Apple's "HKWorkoutActivityTypeTraditionalStrengthTraining", "Treadmill walk". Resistance is
     /// tested first, so "Functional strength training" is a lift rather than an endurance session.
-    public static func forSport(_ sport: String) -> EnergyWorkoutKind {
+    package static func forSport(_ sport: String) -> EnergyWorkoutKind {
         let key = sport.lowercased().filter { $0.isLetter }
         if ["strength", "weight", "lifting", "crossfit", "functional", "yoga", "pilates"]
             .contains(where: key.contains) { return .resistance }
@@ -66,7 +66,7 @@ public enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
     /// ordinary walking outside a session already is. Stairs, cycling, rowing, swimming and the elliptical
     /// are left to heart rate: the speed table has no column for climbing, and their movement signal is
     /// not ground speed.
-    public static func isOnFoot(sport: String) -> Bool {
+    package static func isOnFoot(sport: String) -> Bool {
         let key = sport.lowercased().filter { $0.isLetter }
         if ["stair", "elliptical", "cycle", "cycling", "bike", "swim", "row"]
             .contains(where: key.contains) { return false }
@@ -76,39 +76,39 @@ public enum EnergyWorkoutKind: String, Codable, Equatable, Sendable {
 
 /// One fixed-width WHOOP energy input window. Callers normally use five-minute buckets; duration is
 /// retained so DST boundaries and clipped first/last buckets remain exact.
-public struct WhoopEnergyBucket: Equatable, Sendable {
-    public let start: Int
-    public let durationSeconds: Int
+package struct WhoopEnergyBucket: Equatable, Sendable {
+    package let start: Int
+    package let durationSeconds: Int
     /// Seconds inside the wall-clock bucket backed by HR. Movement can cover the full bucket even when
     /// optical samples are sparse; keeping these durations separate prevents cadence inflation.
-    public let hrCoverageSeconds: Int
-    public let averageHR: Double?
-    public let motionIntensity: Double?
-    public let steps: Int?
-    public let distanceM: Double?
-    public let strideM: Double?
+    package let hrCoverageSeconds: Int
+    package let averageHR: Double?
+    let motionIntensity: Double?
+    package let steps: Int?
+    package let distanceM: Double?
+    package let strideM: Double?
     /// The strap's OWN `activity_class@63` code — 0 still / 1 walk / 2 run. A direct classification
     /// rather than something inferred from cadence, so it sets a floor the weaker signals cannot pull
     /// below. WHOOP 5/MG only: a 4.0 record carries no such field and leaves this nil.
-    public let activityClass: Int?
+    package let activityClass: Int?
     /// Seconds in this bucket for which movement was independently observed. A few steps near a
     /// five-minute boundary must not turn the entire bucket into five minutes of walking.
-    public let movementSeconds: Int
+    package let movementSeconds: Int
     /// True when a dense movement stream covered this window. This distinguishes a real still reading
     /// (`activityClass == 0`, no counter delta) from a WHOOP 4 / data-gap bucket with no motion evidence.
-    public let hasMovementCoverage: Bool
-    public let isWorkout: Bool
-    public let workoutKind: EnergyWorkoutKind
+    package let hasMovementCoverage: Bool
+    let isWorkout: Bool
+    let workoutKind: EnergyWorkoutKind
     /// The session is walking, running, hiking or rucking (`EnergyWorkoutKind.isOnFoot`), so a bucket
     /// with movement evidence is priced by pace rather than by heart rate.
-    public let workoutOnFoot: Bool
+    let workoutOnFoot: Bool
     /// The Compendium MET for the session's sport (`ActivityMETCatalog`), the price of a workout bucket
     /// when no aerobic ceiling is known yet.
-    public let workoutTableMET: Double?
-    public let isSleep: Bool
-    public let isOffWrist: Bool
+    let workoutTableMET: Double?
+    let isSleep: Bool
+    package let isOffWrist: Bool
 
-    public init(start: Int, durationSeconds: Int = 300, hrCoverageSeconds: Int? = nil,
+    package init(start: Int, durationSeconds: Int = 300, hrCoverageSeconds: Int? = nil,
                 averageHR: Double? = nil,
                 motionIntensity: Double? = nil, steps: Int? = nil, distanceM: Double? = nil,
                 strideM: Double? = nil, activityClass: Int? = nil, isWorkout: Bool = false,
@@ -137,16 +137,19 @@ public struct WhoopEnergyBucket: Equatable, Sendable {
     }
 }
 
-public struct WhoopEnergyBucketResult: Equatable, Sendable {
-    public let start: Int
-    public let kcal: Double
-    public let activeKcal: Double
-    public let evidence: EnergyEvidence
-    public let context: EnergyContext
-    public let uncertaintyFraction: Double
+package struct WhoopEnergyBucketResult: Equatable, Sendable {
+    package let start: Int
+    package let kcal: Double
+    package let activeKcal: Double
+    package let evidence: EnergyEvidence
+    package let context: EnergyContext
+    package let uncertaintyFraction: Double
 }
 
-public struct WhoopDailyEnergyEstimate: Equatable, Sendable {
+package struct WhoopDailyEnergyEstimate: Equatable, Sendable {
+    /// v10 (2026-12-24): a day is from 04:00 to 04:00 where the wearer was (`GooseDay`), not from midnight. The model is the same.
+    /// Bumped because every stored day has other buckets, and a day of the one kind must not stand beside a day of the other.
+    ///
     /// v9 (2026-09-30): an Apple Watch VO₂max reading stands for 183 days instead of 30
     /// (`PeakMETResolver.appleFreshnessDays`), so a rarely worn Watch keeps pricing workouts from the
     /// wearer's own measurement instead of Jurca's estimate. Bumped because stored days after a reading
@@ -180,42 +183,54 @@ public struct WhoopDailyEnergyEstimate: Equatable, Sendable {
     /// v5 (2026-08-29): heart rate without independently confirmed movement or a workout contributes
     /// no active energy. Locomotion is charged only for its observed movement seconds rather than the
     /// entire five-minute bucket. Bumped so every v4 physiological allowance is recomputed away.
-    public static let modelVersion = "whoop-bucket-v9"
+    package static let modelVersion = "whoop-bucket-v10"
 
-    public let totalKcal: Double
-    public let observedSeconds: Int
-    public let inferredSeconds: Int
-    public let modeledSeconds: Int
-    public let physiologicalSeconds: Int
-    public let contextSeconds: [EnergyContext: Int]
+    package let totalKcal: Double
+    package let observedSeconds: Int
+    package let inferredSeconds: Int
+    package let modeledSeconds: Int
+    package let physiologicalSeconds: Int
+    package let contextSeconds: [EnergyContext: Int]
     /// Symmetric approximate uncertainty, expressed as a fraction of total energy.
-    public let uncertaintyFraction: Double
-    public let buckets: [WhoopEnergyBucketResult]
+    package let uncertaintyFraction: Double
+    package let buckets: [WhoopEnergyBucketResult]
     /// Seconds of moderate-or-harder activity inside bouts of at least 20 minutes: movement at 3 MET or
     /// more by measured pace (or classified as a run), or a workout at 40 % of the heart-rate reserve or more (ACSM's lower bound for
     /// moderate). Feeds the Jurca activity category. A workout is judged by its reserve rather than its
     /// MET because its MET is itself scaled to the ceiling this figure helps estimate.
-    public let aerobicSeconds: Int
+    package let aerobicSeconds: Int
     /// Whether the day held at least ten continuous minutes of movement or workout.
-    public let hadLightActivity: Bool
+    package let hadLightActivity: Bool
 
     /// Wall-clock seconds whose basal share is already present in `totalKcal`. This is the denominator
     /// `EnergyEngine` must use when topping up the unmodelled remainder of a day; using HR coverage here
     /// would add basal twice for movement-backed or otherwise modelled seconds without optical samples.
-    public var representedSeconds: Int {
+    package var representedSeconds: Int {
         observedSeconds + inferredSeconds + physiologicalSeconds + modeledSeconds
     }
 
-    public var coverageFraction: Double {
+    package var coverageFraction: Double {
         let total = representedSeconds
         return total > 0 ? Double(observedSeconds + physiologicalSeconds) / Double(total) : 0
     }
 }
 
+enum EnergyInput { case day([WhoopEnergyBucket]), workout([WhoopEnergyBucket]) }
+struct EnergyProfile { let basalKcalPerDay: Double; let maxHR: Double; let restingHR: Double; init(basalKcalPerDay: Double, maxHR: Double, restingHR: Double) { self.basalKcalPerDay = basalKcalPerDay; self.maxHR = maxHR; self.restingHR = restingHR } }
+struct EnergyEstimate { let source: EnergyEvidence; let coveredSeconds: Int; let restingKcal: Double; let activeKcal: Double; let totalKcal: Double; init(source: EnergyEvidence, coveredSeconds: Int, restingKcal: Double, activeKcal: Double, totalKcal: Double) { self.source = source; self.coveredSeconds = coveredSeconds; self.restingKcal = restingKcal; self.activeKcal = activeKcal; self.totalKcal = totalKcal } }
+
+extension EnergyInput: Equatable, Sendable {}
+extension EnergyProfile: Equatable, Sendable {}
+extension EnergyEstimate: Equatable, Sendable {}
+
 /// Pure WHOOP-first energy model. Apple Health is deliberately absent from these inputs: it is a
 /// reference/calibration stream and cannot silently replace or be added to the strap estimate.
-public enum WhoopEnergyModel {
-    public static let defaultBucketSeconds = 300
+package enum WhoopEnergyModel {
+    typealias Input = EnergyInput
+    typealias Profile = EnergyProfile
+    typealias Estimate = EnergyEstimate
+
+    package static let defaultBucketSeconds = 300
 
     /// Continuous span a bout must last to count toward `aerobicSeconds`.
     static let aerobicBoutSeconds = 1_200
@@ -226,28 +241,191 @@ public enum WhoopEnergyModel {
     /// Pace-derived MET at which movement counts as moderate.
     static let moderateMET = 3.0
 
-    /// - Parameter peakMET: the wearer's aerobic ceiling for the day (`PeakMETResolver`). Nil prices
-    ///   confirmed workouts from their sport's Compendium MET instead of from heart rate.
-    public static func estimate(buckets: [WhoopEnergyBucket], profile: UserProfile,
-                                restingHR: Double?, maxHR: Double?, flexHR: Double? = nil,
-                                peakMET: Double? = nil)
-        -> WhoopDailyEnergyEstimate? {
-        guard let bmr = Calories.bmrKcalPerDay(profile: profile), profile.weightKg > 0 else { return nil }
+    /// Canonical measured/modelled energy pricer over `.day` and `.workout` bucket series.
+    static func price(_ input: EnergyInput, profile: EnergyProfile) -> EnergyEstimate {
+        let effectiveWeightKg = profile.basalKcalPerDay > 0 ? profile.basalKcalPerDay / 25.2 : 0
+        let hasReserve = profile.restingHR > 0 && profile.maxHR > profile.restingHR
+        return priceInternal(
+            input,
+            basalKcalPerDay: profile.basalKcalPerDay,
+            weightKg: effectiveWeightKg,
+            restingHR: hasReserve ? profile.restingHR : nil,
+            maxHR: hasReserve ? profile.maxHR : nil,
+            flexHR: nil,
+            peakMET: nil
+        ).summary
+    }
+
+    /// Extended package entry preserving exact body mass, flex HR, and aerobic ceiling (`peakMET`)
+    /// so `estimate(...)`, `WorkoutEnergyEstimate`, `EnergyEngine`, and `Calories` share one pricing owner.
+    static func price(_ input: EnergyInput,
+                              basalKcalPerDay: Double,
+                              weightKg: Double,
+                              restingHR: Double?,
+                              maxHR: Double?,
+                              flexHR: Double? = nil,
+                              peakMET: Double? = nil) -> EnergyEstimate {
+        priceInternal(
+            input,
+            basalKcalPerDay: basalKcalPerDay,
+            weightKg: weightKg,
+            restingHR: restingHR,
+            maxHR: maxHR,
+            flexHR: flexHR,
+            peakMET: peakMET
+        ).summary
+    }
+
+    /// Exact resting energy for an arbitrary continuous span (`seconds >= 0`), routed through the
+    /// canonical `price(.day(...), profile:)` bucket pricer without a duplicate basal-rate formula.
+    static func restingKcal(basalKcalPerDay: Double, seconds: Double) -> Double {
+        guard basalKcalPerDay.isFinite, basalKcalPerDay > 0, seconds.isFinite, seconds > 0 else { return 0 }
+        let oneSecond = price(
+            .day([WhoopEnergyBucket(start: 0, durationSeconds: 1, isSleep: true)]),
+            profile: EnergyProfile(basalKcalPerDay: basalKcalPerDay, maxHR: 190, restingHR: 60)
+        ).restingKcal
+        return oneSecond * seconds
+    }
+
+    /// Price a single continuous workout span (including fractional-second weighted intervals) through
+    /// the canonical workout bucket engine.
+    static func priceWorkoutSpan(seconds: Double,
+                                         basalKcalPerDay: Double,
+                                         weightKg: Double,
+                                         restingHR: Double?,
+                                         maxHR: Double?,
+                                         peakMET: Double?,
+                                         averageHR: Double? = nil,
+                                         distanceM: Double? = nil,
+                                         kind: EnergyWorkoutKind = .other,
+                                         onFoot: Bool = false,
+                                         tableMET: Double? = nil) -> (restingKcal: Double, activeKcal: Double, totalKcal: Double, source: EnergyEvidence)? {
+        guard seconds.isFinite, seconds > 0, basalKcalPerDay.isFinite, basalKcalPerDay > 0,
+              weightKg.isFinite, weightKg > 0 else { return nil }
+        // Price a canonical 300 s reference workout bucket through `price(.workout(...))` and scale linearly by `seconds / 300`
+        // so fractional-second sample weights and multi-hour sessions preserve exact linearity without 900 s bucket clipping.
+        let refSeconds = 300
+        let scaledDistance = distanceM.flatMap { d -> Double? in
+            guard d.isFinite, d > 0 else { return nil }
+            return d * (Double(refSeconds) / seconds)
+        }
+        let bucket = WhoopEnergyBucket(
+            start: 0,
+            durationSeconds: refSeconds,
+            hrCoverageSeconds: averageHR == nil ? 0 : refSeconds,
+            averageHR: averageHR,
+            distanceM: scaledDistance,
+            isWorkout: true,
+            workoutKind: kind,
+            workoutOnFoot: onFoot,
+            workoutTableMET: tableMET,
+            movementSeconds: refSeconds
+        )
+        let estimate = price(
+            .workout([bucket]),
+            basalKcalPerDay: basalKcalPerDay,
+            weightKg: weightKg,
+            restingHR: restingHR,
+            maxHR: maxHR,
+            peakMET: peakMET
+        )
+        guard estimate.coveredSeconds == refSeconds else { return nil }
+        let scale = seconds / Double(refSeconds)
+        let resting = estimate.restingKcal * scale
+        let active = estimate.activeKcal * scale
+        return (restingKcal: resting, activeKcal: active, totalKcal: resting + active, source: estimate.source)
+    }
+
+    private struct DetailedPrice {
+        let summary: EnergyEstimate
+        let daily: WhoopDailyEnergyEstimate?
+    }
+
+    private static func deduplicatedBuckets(_ buckets: [WhoopEnergyBucket], forceWorkout: Bool) -> [WhoopEnergyBucket] {
         let valid = buckets
             .filter { $0.durationSeconds > 0 && $0.durationSeconds <= 900 }
             .sorted { $0.start < $1.start }
-        guard !valid.isEmpty else { return nil }
+        var deduped: [WhoopEnergyBucket] = []
+        deduped.reserveCapacity(valid.count)
+        for raw in valid {
+            let b: WhoopEnergyBucket
+            if forceWorkout && !raw.isWorkout {
+                b = WhoopEnergyBucket(
+                    start: raw.start, durationSeconds: raw.durationSeconds,
+                    hrCoverageSeconds: raw.hrCoverageSeconds, averageHR: raw.averageHR,
+                    motionIntensity: raw.motionIntensity, steps: raw.steps,
+                    distanceM: raw.distanceM, strideM: raw.strideM,
+                    activityClass: raw.activityClass, isWorkout: true,
+                    workoutKind: raw.workoutKind, workoutOnFoot: raw.workoutOnFoot,
+                    workoutTableMET: raw.workoutTableMET, isSleep: false,
+                    isOffWrist: raw.isOffWrist, hasMovementCoverage: raw.hasMovementCoverage,
+                    movementSeconds: raw.movementSeconds
+                )
+            } else {
+                b = raw
+            }
+            if let last = deduped.last, last.start == b.start {
+                deduped[deduped.count - 1] = b
+            } else {
+                deduped.append(b)
+            }
+        }
+        return deduped
+    }
 
-        let basalPerSecond = bmr / 86_400
+    private static func priceInternal(_ input: EnergyInput,
+                                      basalKcalPerDay: Double,
+                                      weightKg: Double,
+                                      restingHR: Double?,
+                                      maxHR: Double?,
+                                      flexHR: Double?,
+                                      peakMET: Double?) -> DetailedPrice {
+        guard basalKcalPerDay.isFinite, basalKcalPerDay > 0 else {
+            return DetailedPrice(
+                summary: EnergyEstimate(source: .modeled, coveredSeconds: 0, restingKcal: 0, activeKcal: 0, totalKcal: 0),
+                daily: nil
+            )
+        }
+        let (rawBuckets, forceWorkout): ([WhoopEnergyBucket], Bool) = {
+            switch input {
+            case .day(let b): return (b, false)
+            case .workout(let b): return (b, true)
+            }
+        }()
+        let valid = deduplicatedBuckets(rawBuckets, forceWorkout: forceWorkout)
+        guard !valid.isEmpty else {
+            return DetailedPrice(
+                summary: EnergyEstimate(source: .modeled, coveredSeconds: 0, restingKcal: 0, activeKcal: 0, totalKcal: 0),
+                daily: nil
+            )
+        }
+
+        let basalPerSecond = basalKcalPerDay / 86_400
+        let safeWeightKg = (weightKg.isFinite && weightKg > 0) ? weightKg : (basalKcalPerDay / 25.2)
+        let cleanPeakMET = finite(peakMET).flatMap { $0 > 0 ? $0 : nil }
         var results: [WhoopEnergyBucketResult] = []
         var observed = 0
         var inferred = 0
         var physiological = 0
         var modeled = 0
+        var restingTotal = 0.0
+        var activeTotal = 0.0
         var contextSeconds: [EnergyContext: Int] = [:]
-        // Per bucket: seconds that count as moderate, and seconds of any movement or workout.
         var moderateByBucket: [Int] = []
         var movingByBucket: [Int] = []
+
+        let reserve: (resting: Double, maximum: Double)? = finite(restingHR).flatMap { rate -> (resting: Double, maximum: Double)? in
+            guard rate > 0 else { return nil }
+            let resting = min(100, max(35, rate))
+            return finite(maxHR).flatMap { top in
+                top > rate ? (resting: resting, maximum: max(resting + 20, top)) : nil
+            }
+        }
+        let flex = finite(restingHR).flatMap { rate -> Double? in
+            guard rate > 0 else { return nil }
+            let resting = min(100, max(35, rate))
+            return min(reserve?.maximum ?? .infinity, max(resting, flexHR ?? resting + 20))
+        }
 
         for bucket in valid {
             let seconds = bucket.durationSeconds
@@ -255,9 +433,6 @@ public enum WhoopEnergyModel {
             let basal = basalPerSecond * Double(seconds)
             let result: WhoopEnergyBucketResult
             let hr = finite(bucket.averageHR).flatMap { (30...240).contains($0) ? $0 : nil }
-            let resting = min(100, max(35, restingHR ?? 60))
-            let maximum = max(resting + 20, maxHR ?? 190)
-            let flex = min(maximum, max(resting, flexHR ?? resting + 20))
             let movesOnFoot = bucket.isWorkout && bucket.workoutOnFoot && hasMovement(bucket)
             var moderate = 0
             var moving = 0
@@ -271,62 +446,240 @@ public enum WhoopEnergyModel {
                                       context: .sleep, uncertainty: 0.20)
                 modeled += seconds
             } else if bucket.isWorkout, let hr, !movesOnFoot {
-                if let peakMET {
-                    let met = exerciseMET(hr: hr, resting: resting, maximum: maximum,
-                                          kind: bucket.workoutKind, peakMET: peakMET)
-                    let active = activeKcal(met: met, seconds: seconds, weightKg: profile.weightKg)
+                if let cleanPeakMET, let reserve {
+                    let met = exerciseMET(hr: hr, resting: reserve.resting, maximum: reserve.maximum,
+                                          kind: bucket.workoutKind, peakMET: cleanPeakMET)
+                    let active = activeKcal(met: met, seconds: seconds, weightKg: safeWeightKg)
                     result = bucketResult(bucket, basal: basal, active: active, evidence: .observed,
                                           context: .confirmedWorkout, uncertainty: 0.18)
                     observed += hrSeconds
                     inferred += seconds - hrSeconds
                 } else {
-                    // No ceiling yet (no resting HR, nothing measured): the sport's published cost,
-                    // which knows what the activity usually costs rather than what this one did.
                     let met = bucket.workoutTableMET ?? ActivityMETCatalog.defaultMET
-                    let active = activeKcal(met: met, seconds: seconds, weightKg: profile.weightKg)
+                    let active = activeKcal(met: met, seconds: seconds, weightKg: safeWeightKg)
                     result = bucketResult(bucket, basal: basal, active: active, evidence: .inferred,
                                           context: .confirmedWorkout, uncertainty: 0.30)
                     inferred += seconds
                 }
                 moving = seconds
-                if reserveFraction(hr: hr, resting: resting, maximum: maximum) >= moderateReserve {
+                if let reserve, reserveFraction(hr: hr, resting: reserve.resting,
+                                                maximum: reserve.maximum) >= moderateReserve {
+                    moderate = seconds
+                }
+            } else if bucket.isWorkout, !hasMovement(bucket) {
+                let met = bucket.workoutTableMET ?? ActivityMETCatalog.defaultMET
+                let active = activeKcal(met: met, seconds: seconds, weightKg: safeWeightKg)
+                result = bucketResult(bucket, basal: basal, active: active, evidence: .inferred,
+                                      context: .confirmedWorkout, uncertainty: 0.30)
+                inferred += seconds
+                moving = seconds
+            } else if hasMovement(bucket) {
+                let movementSeconds = min(seconds, max(0, bucket.movementSeconds))
+                let movement = movementMET(bucket)
+                let met: Double
+                let pricedByHeartRate = hr != nil && reserve != nil && !movesOnFoot
+                if let hr, let reserve, !(forceWorkout && movesOnFoot && cleanPeakMET == nil) {
+                    if forceWorkout && movesOnFoot {
+                        // Workout pace pricing without locomotion HR nudge when pricing pure workout pace.
+                        met = movement
+                    } else {
+                        let exercise = locomotionHRMET(hr: hr, resting: reserve.resting, maximum: reserve.maximum)
+                        met = min(14.5, movement + min(1.5, max(0, exercise - movement) * 0.25))
+                    }
+                } else {
+                    met = movement
+                }
+                let usesLocomotionHR = !(forceWorkout && movesOnFoot) && hr != nil && reserve != nil
+                let active = activeKcal(met: met, seconds: movementSeconds, weightKg: safeWeightKg)
+                result = bucketResult(bucket, basal: basal, active: active,
+                                      evidence: usesLocomotionHR ? .observed : .inferred,
+                                      context: movesOnFoot ? .confirmedWorkout : .locomotion,
+                                      uncertainty: usesLocomotionHR ? 0.20 : 0.28)
+                moving = movementSeconds
+                if (paceMET(bucket) ?? 0) >= moderateMET || bucket.activityClass == 2 {
+                    moderate = movementSeconds
+                }
+                if usesLocomotionHR {
+                    observed += hrSeconds
+                    inferred += seconds - hrSeconds
+                } else {
+                    inferred += seconds
+                }
+                _ = pricedByHeartRate
+            } else if let hr {
+                let context: EnergyContext
+                if bucket.hasMovementCoverage {
+                    context = flex.map { hr > $0 } == true ? .unresolvedElevatedHR : .sedentary
+                } else {
+                    context = .unknown
+                }
+                result = bucketResult(bucket, basal: basal, active: 0,
+                                      evidence: .physiological, context: context,
+                                      uncertainty: context == .unknown ? 0.40 : 0.35)
+                physiological += hrSeconds
+                modeled += seconds - hrSeconds
+            } else if bucket.hasMovementCoverage {
+                result = bucketResult(bucket, basal: basal, active: 0, evidence: .modeled,
+                                      context: .sedentary, uncertainty: 0.30)
+                modeled += seconds
+            } else {
+                result = bucketResult(bucket, basal: basal, active: 0, evidence: .modeled,
+                                      context: .unknown, uncertainty: 0.45)
+                modeled += seconds
+            }
+            restingTotal += basal
+            activeTotal += result.activeKcal
+            contextSeconds[result.context, default: 0] += seconds
+            results.append(result)
+            moderateByBucket.append(moderate)
+            movingByBucket.append(moving)
+        }
+
+        let aerobic = boutSeconds(valid, counted: moderateByBucket, minimumSpan: aerobicBoutSeconds)
+        let light = boutSeconds(valid, counted: movingByBucket, minimumSpan: lightBoutSeconds)
+        let total = results.reduce(0) { $0 + $1.kcal }
+        let coveredSeconds = observed + inferred + physiological + modeled
+        let duration = max(1, coveredSeconds)
+        let uncertaintyNumerator = zip(results, valid).reduce(0.0) { partial, pair in
+            partial + pair.0.uncertaintyFraction * Double(pair.1.durationSeconds)
+        }
+        let uncertainty = min(0.60, uncertaintyNumerator / Double(duration))
+        let dominantEvidence: EnergyEvidence = {
+            if observed > 0 { return .observed }
+            if physiological > 0 { return .physiological }
+            if inferred > 0 { return .inferred }
+            return .modeled
+        }()
+        let daily = WhoopDailyEnergyEstimate(
+            totalKcal: total,
+            observedSeconds: observed,
+            inferredSeconds: inferred,
+            modeledSeconds: modeled,
+            physiologicalSeconds: physiological,
+            contextSeconds: contextSeconds,
+            uncertaintyFraction: uncertainty,
+            buckets: results,
+            aerobicSeconds: aerobic,
+            hadLightActivity: light > 0
+        )
+        let summary = EnergyEstimate(
+            source: dominantEvidence,
+            coveredSeconds: coveredSeconds,
+            restingKcal: restingTotal,
+            activeKcal: activeTotal,
+            totalKcal: total
+        )
+        return DetailedPrice(summary: summary, daily: daily)
+    }
+
+    /// - Parameter peakMET: the wearer's aerobic ceiling for the day (`PeakMETResolver`). Nil prices
+    ///   confirmed workouts from their sport's Compendium MET instead of from heart rate.
+    /// - Parameter restingHR: the measured resting heart rate, and `maxHR` the maximum. Without either, nothing is
+    ///   priced by heart rate: movement goes by its pace, a workout by its table MET.
+    package static func estimate(buckets: [WhoopEnergyBucket], profile: UserProfile,
+                                restingHR: Double?, maxHR: Double?, flexHR: Double? = nil,
+                                peakMET: Double? = nil)
+        -> WhoopDailyEnergyEstimate? {
+        guard let bmr = Calories.bmrKcalPerDay(profile: profile), profile.weightKg > 0 else { return nil }
+        // Preserve day bucket semantics (`estimate` prices day buckets, where a workout bucket without HR and without
+        // movement falls through to sedentary/unknown rather than table MET unless HR or movement is present).
+        let valid = buckets
+            .filter { $0.durationSeconds > 0 && $0.durationSeconds <= 900 }
+            .sorted { $0.start < $1.start }
+        guard !valid.isEmpty else { return nil }
+
+        let basalPerSecond = WhoopEnergyModel.restingKcal(basalKcalPerDay: bmr, seconds: 1.0)
+        var results: [WhoopEnergyBucketResult] = []
+        var observed = 0
+        var inferred = 0
+        var physiological = 0
+        var modeled = 0
+        var contextSeconds: [EnergyContext: Int] = [:]
+        var moderateByBucket: [Int] = []
+        var movingByBucket: [Int] = []
+
+        for bucket in valid {
+            let seconds = bucket.durationSeconds
+            let hrSeconds = min(seconds, max(0, bucket.hrCoverageSeconds))
+            let basal = basalPerSecond * Double(seconds)
+            let result: WhoopEnergyBucketResult
+            let hr = finite(bucket.averageHR).flatMap { (30...240).contains($0) ? $0 : nil }
+            let reserve: (resting: Double, maximum: Double)? = finite(restingHR).flatMap { rate -> (resting: Double, maximum: Double)? in
+                let resting = min(100, max(35, rate))
+                return finite(maxHR).map { (resting: resting, maximum: max(resting + 20, $0)) }
+            }
+            let flex = finite(restingHR).map { rate -> Double in
+                let resting = min(100, max(35, rate))
+                return min(reserve?.maximum ?? .infinity, max(resting, flexHR ?? resting + 20))
+            }
+            let movesOnFoot = bucket.isWorkout && bucket.workoutOnFoot && hasMovement(bucket)
+            var moderate = 0
+            var moving = 0
+
+            if bucket.isOffWrist {
+                result = bucketResult(bucket, basal: basal, active: 0, evidence: .modeled,
+                                      context: .offWrist, uncertainty: 0.30)
+                modeled += seconds
+            } else if bucket.isSleep {
+                result = bucketResult(bucket, basal: basal, active: 0, evidence: .modeled,
+                                      context: .sleep, uncertainty: 0.20)
+                modeled += seconds
+            } else if bucket.isWorkout, let hr, !movesOnFoot {
+                let priced = price(
+                    .workout([bucket]),
+                    basalKcalPerDay: bmr,
+                    weightKg: profile.weightKg,
+                    restingHR: reserve?.resting,
+                    maxHR: reserve?.maximum,
+                    flexHR: flexHR,
+                    peakMET: peakMET
+                )
+                if peakMET != nil, reserve != nil {
+                    result = bucketResult(bucket, basal: priced.restingKcal, active: priced.activeKcal,
+                                          evidence: .observed, context: .confirmedWorkout, uncertainty: 0.18)
+                    observed += hrSeconds
+                    inferred += seconds - hrSeconds
+                } else {
+                    result = bucketResult(bucket, basal: priced.restingKcal, active: priced.activeKcal,
+                                          evidence: .inferred, context: .confirmedWorkout, uncertainty: 0.30)
+                    inferred += seconds
+                }
+                moving = seconds
+                if let reserve, reserveFraction(hr: hr, resting: reserve.resting,
+                                                maximum: reserve.maximum) >= moderateReserve {
                     moderate = seconds
                 }
             } else if hasMovement(bucket) {
                 let movementSeconds = min(seconds, max(0, bucket.movementSeconds))
                 let movement = movementMET(bucket)
-                // Locomotion is anchored to speed/cadence. HR can make a bounded secondary correction,
-                // but cannot turn an ordinary walk into a maximal-effort bucket.
                 let met: Double
-                if let hr {
-                    let exercise = locomotionHRMET(hr: hr, resting: resting, maximum: maximum)
+                let pricedByHeartRate = hr != nil && reserve != nil
+                if let hr, let reserve {
+                    let exercise = locomotionHRMET(hr: hr, resting: reserve.resting, maximum: reserve.maximum)
                     met = min(14.5, movement + min(1.5, max(0, exercise - movement) * 0.25))
                 } else {
                     met = movement
                 }
                 let active = activeKcal(met: met, seconds: movementSeconds,
                                         weightKg: profile.weightKg)
-                // A walk logged as a session stays the session, so its window reads as training;
-                // only the price follows the pace.
                 result = bucketResult(bucket, basal: basal, active: active,
-                                      evidence: hr == nil ? .inferred : .observed,
+                                      evidence: pricedByHeartRate ? .observed : .inferred,
                                       context: movesOnFoot ? .confirmedWorkout : .locomotion,
-                                      uncertainty: hr == nil ? 0.28 : 0.20)
+                                      uncertainty: pricedByHeartRate ? 0.20 : 0.28)
                 moving = movementSeconds
-                // Pace, not the class floor, decides moderate; a classified run is moderate outright.
                 if (paceMET(bucket) ?? 0) >= moderateMET || bucket.activityClass == 2 {
                     moderate = movementSeconds
                 }
-                if hr == nil {
-                    inferred += seconds
-                } else {
+                if pricedByHeartRate {
                     observed += hrSeconds
                     inferred += seconds - hrSeconds
+                } else {
+                    inferred += seconds
                 }
             } else if let hr {
                 let context: EnergyContext
                 if bucket.hasMovementCoverage {
-                    context = hr > flex ? .unresolvedElevatedHR : .sedentary
+                    context = flex.map { hr > $0 } == true ? .unresolvedElevatedHR : .sedentary
                 } else {
                     context = .unknown
                 }
@@ -507,7 +860,7 @@ public enum WhoopEnergyModel {
     ///
     /// `peakMET` is the wearer's ceiling from `PeakMETResolver`. It used to be derived here from Uth's
     /// heart-rate ratio, which knows nothing of body size; see `WhoopDailyEnergyEstimate.modelVersion`.
-    public static func exerciseMET(hr: Double, resting: Double, maximum: Double,
+    static func exerciseMET(hr: Double, resting: Double, maximum: Double,
                                    kind: EnergyWorkoutKind, peakMET: Double) -> Double {
         guard maximum > resting, peakMET.isFinite else { return 1 }
         let reserve = reserveFraction(hr: hr, resting: resting, maximum: maximum)
@@ -546,11 +899,11 @@ public struct CausalWeightObservation: Equatable, Sendable {
     }
 }
 
-public enum CausalWeightResolver {
+package enum CausalWeightResolver {
     /// Ten-day EWMA using observations available at or before the requested instant. A manual entry
     /// wins over Health on the same local day. Values are carried for at most 90 days; otherwise the
     /// caller's profile fallback is returned at lower confidence by the caller.
-    public static func weight(at timestamp: Int, observations: [CausalWeightObservation],
+    package static func weight(at timestamp: Int, observations: [CausalWeightObservation],
                               calendar: Calendar = .current) -> Double? {
         let eligible = observations.filter {
             $0.timestamp <= timestamp && $0.weightKg.isFinite && (25...350).contains($0.weightKg)

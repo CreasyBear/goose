@@ -87,8 +87,8 @@ private class PressureAltimeter(context: Context) : SensorEventListener {
 /**
  * Wraps platform GPS. The caller should request ACCESS_FINE_LOCATION before starting a GPS workout
  * (see rememberRequestLocation) — unlike BLE, fine location is NOT implicitly granted on Android 12+.
- * Fails SAFE: if the permission isn't held or the GPS provider is unavailable, the stream just ends
- * with no fixes instead of crashing, so the workout still records HR/strain without a route. (#101)
+ * If the permission isn't held or there is no GPS provider, the stream ends with that error, and its collector says so.
+ * The workout still records HR/strain without a route. (#101)
  */
 class LocationTracker(private val context: Context) {
     @SuppressLint("MissingPermission")
@@ -97,7 +97,8 @@ class LocationTracker(private val context: Context) {
     // and suppressed fixes on a weak-signal run, contributing to the under-collected route (#324).
     // Each accepted fix carries its own time and, with a barometer, its height (see [PressureAltimeter]).
     fun stream(minIntervalMs: Long = 2000, minDistanceM: Float = 0f,
-               onMotion: ((GpsSession.Motion) -> Unit)? = null): Flow<RoutePoint> = callbackFlow {
+               onMotion: ((GpsSession.Motion) -> Unit)? = null,
+               onSwitchedOff: () -> Unit = {}): Flow<RoutePoint> = callbackFlow {
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val filter = TrackFilter()
         val altimeter = PressureAltimeter(context).apply { start() }
@@ -116,12 +117,13 @@ class LocationTracker(private val context: Context) {
             lm.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER, minIntervalMs, minDistanceM, listener, Looper.getMainLooper(),
             )
+            // It is asked all the same: the route begins when the user switches location on.
+            if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) onSwitchedOff()
         } catch (t: Throwable) {
             // SecurityException (ACCESS_FINE_LOCATION not held), IllegalArgumentException (no GPS
-            // provider on this device), or an OEM quirk — never propagate out of the collecting
-            // coroutine and crash the app. End the route stream cleanly. (#101)
+            // provider on this device), or an OEM quirk. The collector catches it and says so. (#101)
             altimeter.stop()
-            close()
+            close(t)
             return@callbackFlow
         }
         awaitClose {

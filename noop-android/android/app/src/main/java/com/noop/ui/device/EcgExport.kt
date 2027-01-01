@@ -3,11 +3,10 @@ package com.noop.ui.device
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,22 +15,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import com.noop.core.CoreEcg
+import com.noop.data.export.ChosenDocument
+import com.noop.data.export.exportFailed
 import com.noop.data.mg.ClaspEcgArchive
 import com.noop.ecg.EcgClinicalPdfRenderer
 import com.noop.mgcore.EcgBuffer
 import com.noop.mgcore.EcgExportFormatter
 import com.noop.mgcore.EcgHonestyContract
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSection
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GooseCoreActionPill
+import com.noop.ui.designsystem.GooseCoreNavRow
+import com.noop.ui.designsystem.GooseSpacing
 import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
 import com.noop.vitals.EcgExporter
 import com.noop.vitals.MgEcgPipeline
-import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.Date
@@ -42,6 +41,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 
 internal enum class StripFormat(val label: String, val mime: String, val ext: String) {
     PDF("PDF", "application/pdf", "pdf"),
@@ -58,35 +65,18 @@ internal class LocalCreateDocument(mime: String) : ActivityResultContracts.Creat
 internal fun stripFilename(ext: String, date: Date = Date()): String =
     "goose_clasp_ecg_" + String.format(Locale.ROOT, "%tY%<tm%<td_%<tH%<tM", date) + "." + ext
 
+/** Writes the strip to the document the user chose. It is drawn whole before that document is opened ([ChosenDocument]). */
 internal fun exportLocalStrip(
     uri: Uri?,
-    directory: File,
     isLocal: (Uri) -> Boolean,
-    open: (Uri) -> OutputStream?,
-    delete: (Uri) -> Unit,
+    document: (Uri) -> ChosenDocument,
     render: (OutputStream) -> Unit,
 ): String? {
     if (uri == null) return null
     if (!isLocal(uri)) return "Choose device storage to export"
-    var staged: File? = null
-    try {
-        staged = File.createTempFile("clasp-", ".tmp", directory)
-        staged.outputStream().use(render)
-        staged.inputStream().use { input ->
-            (open(uri) ?: throw IOException("Document unavailable")).use { input.copyTo(it) }
-        }
-        return "Exported"
-    } catch (e: Exception) {
-        if (e !is IOException && e !is SecurityException) throw e
-        try {
-            delete(uri)
-        } catch (cleanup: Exception) {
-            if (cleanup is CancellationException) throw cleanup
-            e.addSuppressed(cleanup)
-        }
-        throw e
-    } finally {
-        staged?.delete()
+    return document(uri).write { out ->
+        ByteArrayOutputStream().also(render).writeTo(out)
+        "Exported"
     }
 }
 
@@ -113,8 +103,9 @@ internal fun writeWfdb(stream: OutputStream, buffer: EcgBuffer) {
     }
 }
 
+/** A sample the strap never sent goes out as "not measured" ([EcgExporter.exportEdf]), never as a zero. */
 internal fun writeEdf(stream: OutputStream, buffer: EcgBuffer, startEpochMs: Long) {
-    val rawCounts = DoubleArray(buffer.samples.size) { idx -> (buffer.samples[idx] ?: 0).toDouble() }
+    val rawCounts = DoubleArray(buffer.samples.size) { idx -> buffer.samples[idx]?.toDouble() ?: Double.NaN }
     val edfBytes = EcgExporter.exportEdfFromRawCounts(
         rawCounts = rawCounts,
         sampleRateHz = buffer.hz.toDouble(),
@@ -133,22 +124,33 @@ internal fun GooseEcgExportActions(
     archive: ClaspEcgArchive,
     contextTags: List<String> = emptyList(),
 ) {
-    val tokens = GooseTheme.tokens
+    if (ecgInSample()) {
+        CoreText("Export is unavailable in Sample.", size = 14, color = GooseTheme.colors.contentSecondary)
+        return
+    }
+    val colors = GooseTheme.colors
     val context = LocalContext.current
+    val admission = com.noop.NoopApplication.writerAdmissionOrNull(context)
+    val generation = remember(id, admission) { admission?.currentGeneration() }
+    fun canExport(): Boolean = !ecgSampleActive(context) && admission != null &&
+        generation != null && admission.isGenerationCurrent(generation)
     val scope = rememberCoroutineScope()
     var status by remember(id) { mutableStateOf<String?>(null) }
-    GooseSection(title = "Export", showBottomRule = false) {
-        GoosePrimaryButton(
-            text = "Share 25 mm/s PDF",
+    GooseSurface(Tier.Slab, Wash.None, false, Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S8)) { Column(Modifier.fillMaxWidth().padding(vertical = GooseSpacing.S12), Arrangement.spacedBy(GooseSpacing.S4)) {
+        CoreText("Export", role = GooseType.TabularSmall, color = GooseTheme.colors.contentSecondary, modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4))
+        GooseCoreActionPill(
+            label = "Share 25 mm/s PDF",
+            solid = true,
             onClick = {
-                scope.launch {
+                if (canExport()) scope.launch {
                     status = try {
                         val pdfFile = withContext(Dispatchers.IO) {
                             runWithDetachedEcgDetail(archive, id) { detail ->
+                                if (!canExport()) return@runWithDetachedEcgDetail null
                                 EcgClinicalPdfRenderer.writeCacheReportPdf(cacheDir = context.cacheDir, detail = detail, contextTags = contextTags, sampleRateHz = 100)
                             }
                         }
-                        if (pdfFile == null) {
+                        if (pdfFile == null || !canExport()) {
                             "Strip unavailable"
                         } else {
                             context.startActivity(EcgClinicalPdfRenderer.buildShareChooserIntent(context, pdfFile))
@@ -161,21 +163,23 @@ internal fun GooseEcgExportActions(
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4),
         )
         StripFormat.entries.forEach { format ->
             val picker = rememberLauncherForActivityResult(remember(format) { LocalCreateDocument(format.mime) }) { uri ->
-                if (uri != null) scope.launch {
+                if (uri != null && canExport()) scope.launch {
                     status = try {
                         withContext(Dispatchers.IO) {
                             runWithDetachedEcgDetail(archive, id) { detail ->
+                                if (!canExport()) return@runWithDetachedEcgDetail null
                                 val buffer = EcgBuffer(100, EcgHonestyContract.R17_RATE, detail.samples)
                                 exportLocalStrip(
                                     uri = uri,
-                                    directory = context.cacheDir,
                                     isLocal = { isLocalAcquisitionDocument(context, it) },
-                                    open = { context.contentResolver.openOutputStream(it, "wt") },
-                                    delete = { DocumentsContract.deleteDocument(context.contentResolver, it) },
+                                    document = {
+                                        if (!canExport()) throw SecurityException("Source changed")
+                                        ChosenDocument(context, it)
+                                    },
                                 ) { out ->
                                     when (format) {
                                         StripFormat.CSV -> out.write(EcgExportFormatter.csv(buffer).toByteArray())
@@ -186,21 +190,22 @@ internal fun GooseEcgExportActions(
                                 }
                             } ?: "Strip unavailable"
                         }
-                    } catch (_: IOException) {
-                        "Export failed"
+                    } catch (e: IOException) {
+                        exportFailed("Export failed", e)
                     } catch (_: SecurityException) {
                         "Document access expired"
                     }
                 }
             }
-            GooseRecordRow(title = format.label, subtitle = "Save to device storage", showChevron = false, onClick = { picker.launch(stripFilename(format.ext)) })
-            GooseHairlineDivider()
+            GooseCoreNavRow(title = format.label, subtitle = "Save to device storage", onClick = { if (canExport()) picker.launch(stripFilename(format.ext)) })
         }
         status?.let {
-            Text(
+            CoreText(
                 text = it,
-                style = GooseType.Caption.copy(color = if (it == "Exported" || it == "Ready to share") tokens.signalLabActive else tokens.contentSecondary),
+                size = 12,
+                color = if (it == "Exported" || it == "Ready to share") colors.signalLabActive else colors.contentSecondary,
+                modifier = Modifier.padding(horizontal = GooseSpacing.PageEdge, vertical = GooseSpacing.S4),
             )
         }
-    }
+    }}
 }

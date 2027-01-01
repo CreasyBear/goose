@@ -1,7 +1,6 @@
 package com.noop.core
 
 import android.content.Context
-import com.noop.prefs.ProfileStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,9 +13,10 @@ object CoreAgeLess {
     /**
      * [gapNights] and [gapMissing] say why there is no week yet: nights of sleep in the age window and the core
      * measures (`HealthspanWindow.coreComponents` order) with no day at all; null and empty when no pass stored a gap.
+     * [missing] is what the wearer has to enter before there is an age: `birthDate`, `sex`, or both.
      */
     data class Output(val weeks: List<Week>, val today: String, val gapNights: Int? = null,
-                      val gapMissing: List<String> = emptyList())
+                      val gapMissing: List<String> = emptyList(), val missing: List<String> = emptyList())
     data class Week(
         val day: String, val provisional: Boolean, val coveredDays: Int, val age: Double, val actualAge: Double,
         val delta: Double, val pace: Double?, val paceClass: String?, val projectedAge: Double?, val narrative: String,
@@ -27,6 +27,8 @@ object CoreAgeLess {
     data class Measure(
         val component: String, val value: Double?, val years: Double?, val position: Double?,
         val targetPosition: Double?, val trendRising: Boolean?, val trendBetter: Boolean?, val target: Double? = null,
+        /** The days of the half year that [value] rests on; for strength its sessions, for VO₂max its readings. */
+        val count: Int? = null,
     )
 
     /** `HealthspanWindow.coreComponents`: bit i of the stored gap mask names entry i. */
@@ -35,8 +37,8 @@ object CoreAgeLess {
     fun snapshot(context: Context): Output? {
         if (!CoreRuntime.available) return null
         CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val json = CoreRuntime.call("ageless.snapshot", JSONObject().put("age", profile.age).put("sex", profile.sex).toString())
+        val body = CoreWearerBody.read() ?: return null
+        val json = CoreRuntime.call("ageless.snapshot", JSONObject().put("age", body.ageYears ?: 0).put("sex", body.sex.orEmpty()).toString())
             ?: return null
         return parse(json)
     }
@@ -45,8 +47,9 @@ object CoreAgeLess {
         val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
         if (o.has("error")) return null
         val mask = o.dbl("gapMissingMask")?.toInt() ?: 0
+        val missing = o.optJSONArray("missing")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
         return Output(o.optJSONArray("weeks").objects().map(::week), o.optString("today"), o.int("gapNights"),
-                      CORE_COMPONENTS.filterIndexed { i, _ -> mask and (1 shl i) != 0 })
+                      CORE_COMPONENTS.filterIndexed { i, _ -> mask and (1 shl i) != 0 }, missing)
     }
 
     private fun week(w: JSONObject) = Week(
@@ -61,7 +64,7 @@ object CoreAgeLess {
         domains = w.optJSONArray("domains").objects().map { d ->
             Domain(d.getString("domain"), d.getDouble("years"), d.optJSONArray("measures").objects().map {
                 Measure(it.getString("component"), it.dbl("value"), it.dbl("years"), it.dbl("position"),
-                        it.dbl("targetPosition"), it.bool("trendRising"), it.bool("trendBetter"), it.dbl("target"))
+                        it.dbl("targetPosition"), it.bool("trendRising"), it.bool("trendBetter"), it.dbl("target"), it.int("count"))
             })
         },
     )

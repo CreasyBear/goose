@@ -1,8 +1,19 @@
 package com.noop.ui.sleep
 
+import com.noop.domain.ChartHit
+import com.noop.domain.EpochWindow
+import com.noop.domain.ExclusionReason
+import com.noop.domain.IntervalRect
+import com.noop.domain.PlotX
+import com.noop.domain.PreparedInterval
+import com.noop.domain.PreparedIntervalSeries
+import com.noop.domain.ValueState
+
 import com.noop.analytics.SleepEpochKind
-import com.noop.core.CoreRead
-import com.noop.core.CoreSleepEpochs
+import com.noop.data.CoreReadHeartPoint
+import com.noop.data.CoreReadNight
+import com.noop.data.CoreReadNightStage
+import com.noop.data.CoreSleepEpochsNight
 import com.noop.prefs.TemperatureUnit
 import com.noop.prefs.UnitSystem
 import java.time.ZoneId
@@ -13,14 +24,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import com.noop.ui.designsystem.GooseDateFormats
 import com.noop.ui.glossary.GooseGlossary
-import com.noop.ui.goose.ChartHit
-import com.noop.ui.goose.EpochWindow
-import com.noop.ui.goose.ExclusionReason
-import com.noop.ui.goose.IntervalRect
-import com.noop.ui.goose.PlotX
-import com.noop.ui.goose.PreparedInterval
-import com.noop.ui.goose.PreparedIntervalSeries
-import com.noop.ui.goose.ValueState
 import com.noop.ui.trends.GooseMetricKey
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -58,9 +61,9 @@ object GooseSleepEpochScrubMath {
         val window: EpochWindow,
         val stageSeries: PreparedIntervalSeries,
         val epochSeries: PreparedIntervalSeries?,
-        val epochs: CoreSleepEpochs.Night?,
-        val stages: List<CoreRead.Night.Stage>,
-        val fallbackHrPoints: List<CoreRead.HeartPoint>,
+        val epochs: CoreSleepEpochsNight?,
+        val stages: List<CoreReadNightStage>,
+        val fallbackHrPoints: List<CoreReadHeartPoint>,
     ) {
         val canonicalCount: Int
             get() = epochSeries?.canonicalCount ?: stageSeries.canonicalCount
@@ -106,9 +109,9 @@ object GooseSleepEpochScrubMath {
     }
 
     fun prepare(
-        night: CoreRead.Night,
-        epochs: CoreSleepEpochs.Night?,
-        hrPoints: List<CoreRead.HeartPoint>,
+        night: CoreReadNight,
+        epochs: CoreSleepEpochsNight?,
+        hrPoints: List<CoreReadHeartPoint>,
     ): PreparedSleepNight {
         val window = EpochWindow(night.startTs, maxOf(night.startTs + 1L, night.endTs))
         val stageIntervals = night.stages
@@ -153,7 +156,7 @@ object GooseSleepEpochScrubMath {
     /** Exact pixel rectangles for epochs positioned by authoritative `epochs.startTs / epochS` (`C06`). */
     fun epochPixelRects(
         outerWindow: EpochWindow,
-        epochs: CoreSleepEpochs.Night,
+        epochs: CoreSleepEpochsNight,
         plot: PlotX,
     ): List<IntervalRect> {
         if (!outerWindow.isValid || !plot.isValid || epochs.n <= 0 || epochs.epochS <= 0) return emptyList()
@@ -191,7 +194,7 @@ object GooseSleepEpochScrubMath {
         targetTs: Long,
         zone: ZoneId,
         temp: TemperatureUnit,
-        dates: GooseDateFormats = GooseDateFormats(is24Hour = true),
+        dates: GooseDateFormats = GooseDateFormats(),
     ): EpochTrackReadout {
         val timeText = dates.time(targetTs, zone)
         val epochs = prepared.epochs
@@ -342,7 +345,7 @@ object GooseSleepEpochScrubMath {
     }
 
     /** Returns true when stepping between two epochs crosses a stage or kind boundary (for haptics). */
-    fun isMeaningfulEpochTransition(epochs: CoreSleepEpochs.Night?, prevIdx: Int?, nextIdx: Int?): Boolean {
+    fun isMeaningfulEpochTransition(epochs: CoreSleepEpochsNight?, prevIdx: Int?, nextIdx: Int?): Boolean {
         if (epochs == null || prevIdx == null || nextIdx == null) return true
         if (prevIdx !in 0 until epochs.n || nextIdx !in 0 until epochs.n) return true
         return epochs.stage[prevIdx] != epochs.stage[nextIdx] || epochs.kind[prevIdx] != epochs.kind[nextIdx]
@@ -357,7 +360,7 @@ object GooseSleepEpochScrubMath {
         return (currentTs + deltaSteps.toLong() * step).coerceIn(minTs, maxTs)
     }
 
-    private fun nearestFallbackHr(sorted: List<CoreRead.HeartPoint>, targetTs: Long): Double? {
+    private fun nearestFallbackHr(sorted: List<CoreReadHeartPoint>, targetTs: Long): Double? {
         if (sorted.isEmpty()) return null
         var lo = 0
         var hi = sorted.size

@@ -21,6 +21,8 @@ package enum JNIText {
 
 #if os(Android)
 import CJNI
+import StrandCore
+import WhoopStore
 
 // JNI entry points for com.noop.core.SwiftCore (android/app/src/main/java/com/noop/core/SwiftCore.kt). Each
 // converts its Java arguments and calls the matching Bridge function; nothing else happens here.
@@ -55,9 +57,20 @@ public func jniMainActorProbeOnMainThread(_ env: UnsafeMutablePointer<JNIEnv?>?,
 }
 // MARK: - Shadow session (ShadowSession.swift)
 
-private func bytes(_ env: UnsafeMutablePointer<JNIEnv?>, _ array: jbyteArray) -> [UInt8] {
-    guard let fns = env.pointee?.pointee else { return [] }
-    let count = Int(fns.GetArrayLength(env, array))
+@discardableResult
+private func checkAndClearException(_ env: UnsafeMutablePointer<JNIEnv?>) -> Bool {
+    guard let fns = env.pointee?.pointee else { return true }
+    guard fns.ExceptionCheck(env) != jboolean(JNI_FALSE) else { return false }
+    fns.ExceptionClear(env)
+    return true
+}
+
+private func bytes(_ env: UnsafeMutablePointer<JNIEnv?>, _ array: jbyteArray) -> [UInt8]? {
+    guard let fns = env.pointee?.pointee else { return nil }
+    let rawCount = fns.GetArrayLength(env, array)
+    if checkAndClearException(env) { return nil }
+    let count = Int(rawCount)
+    guard count >= 0 else { return nil }
     guard count > 0 else { return [] }
     var out = [UInt8](repeating: 0, count: count)
     out.withUnsafeMutableBufferPointer { buffer in
@@ -65,14 +78,26 @@ private func bytes(_ env: UnsafeMutablePointer<JNIEnv?>, _ array: jbyteArray) ->
             fns.GetByteArrayRegion(env, array, 0, jsize(count), $0)
         }
     }
+    if checkAndClearException(env) { return nil }
     return out
 }
 
 private func string(_ env: UnsafeMutablePointer<JNIEnv?>, _ value: jstring) -> String? {
     guard let fns = env.pointee?.pointee else { return nil }
-    let count = Int(fns.GetStringLength(env, value))
-    guard let chars = fns.GetStringChars(env, value, nil) else { return nil }
-    defer { fns.ReleaseStringChars(env, value, chars) }
+    let rawCount = fns.GetStringLength(env, value)
+    if checkAndClearException(env) { return nil }
+    let count = Int(rawCount)
+    guard count >= 0 else { return nil }
+    let chars = fns.GetStringChars(env, value, nil)
+    if checkAndClearException(env) {
+        if let chars { fns.ReleaseStringChars(env, value, chars) }
+        return nil
+    }
+    guard let chars else { return nil }
+    defer {
+        fns.ReleaseStringChars(env, value, chars)
+        _ = checkAndClearException(env)
+    }
     return JNIText.decode(UnsafeBufferPointer(start: chars, count: count))
 }
 
@@ -96,8 +121,8 @@ public func jniShadowClock(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?
 @_cdecl("Java_com_noop_core_SwiftCore_shadowLiveFrame")
 public func jniShadowLiveFrame(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
                                _ frame: jbyteArray?, _ receivedAt: jlong) -> jboolean {
-    guard let env, let frame else { return jboolean(JNI_FALSE) }
-    return jboolean(ShadowSession.send(.live(bytes(env, frame), receivedAt: Int(receivedAt))) ? JNI_TRUE : JNI_FALSE)
+    guard let env, let frame, let data = bytes(env, frame) else { return jboolean(JNI_FALSE) }
+    return jboolean(ShadowSession.send(.live(data, receivedAt: Int(receivedAt))) ? JNI_TRUE : JNI_FALSE)
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_shadowOffloadBegin")
@@ -108,40 +133,93 @@ public func jniShadowOffloadBegin(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: 
 
 @_cdecl("Java_com_noop_core_SwiftCore_shadowOffloadFrame")
 public func jniShadowOffloadFrame(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ frame: jbyteArray?) {
-    guard let env, let frame else { return }
-    ShadowSession.send(.offload(bytes(env, frame)))
+    guard let env, let frame, let data = bytes(env, frame) else { return }
+    ShadowSession.send(.offload(data))
 }
 
-@_cdecl("Java_com_noop_core_SwiftCore_shadowBeginAttempt")
-public func jniShadowBeginAttempt(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
-                                _ attempt: jlong, _ continued: jboolean) -> jboolean {
-    return jboolean(ShadowSession.beginAttempt(Int64(attempt), continued: continued != 0) ? JNI_TRUE : JNI_FALSE)
+// The history calls (`ShadowSession.open` to `syncEnd`). Their shape has a number, `ShadowSession.strapCalls`.
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapOpen")
+public func jniStrapOpen(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ path: jstring?, _ deviceId: jstring?,
+                         _ archiveRoot: jstring?, _ appVersion: jstring?, _ calls: jint) -> jint {
+    guard let env, let path, let deviceId, let archiveRoot, let appVersion, let p = string(env, path),
+          let d = string(env, deviceId), let a = string(env, archiveRoot), let v = string(env, appVersion) else { return -3 }
+    return ShadowSession.open(path: p, deviceId: d, archiveRoot: a, appVersion: v, calls: calls)
 }
 
-@_cdecl("Java_com_noop_core_SwiftCore_shadowOfferAttemptFrame")
-public func jniShadowOfferAttemptFrame(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
-                                _ attempt: jlong, _ frame: jbyteArray?) -> jboolean {
-    guard let env, let frame else { return jboolean(JNI_FALSE) }
-    return jboolean(ShadowSession.offer(Int64(attempt), frame: bytes(env, frame)) ? JNI_TRUE : JNI_FALSE)
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncBegin")
+public func jniStrapSyncBegin(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong, _ whoop5: jboolean,
+                              _ continued: jboolean, _ offWrist: jboolean) -> jboolean {
+    jboolean(ShadowSession.syncBegin(Int64(sync), whoop5: whoop5 != 0, continued: continued != 0,
+                                     offWrist: offWrist != 0) ? JNI_TRUE : JNI_FALSE)
 }
 
-@_cdecl("Java_com_noop_core_SwiftCore_shadowOfferAttemptEnd")
-public func jniShadowOfferAttemptEnd(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
-                                _ attempt: jlong, _ receipt: jlong, _ frame: jbyteArray?) -> jboolean {
-    guard let env, let frame else { return jboolean(JNI_FALSE) }
-    return jboolean(ShadowSession.offer(Int64(attempt), frame: bytes(env, frame), receipt: Int64(receipt)) ? JNI_TRUE : JNI_FALSE)
+@_cdecl("Java_com_noop_core_SwiftCore_strapSetExternalRange")
+public func jniStrapSetExternalRange(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ sync: jlong,
+    _ readPointer: jlong,
+    _ writePointer: jlong,
+    _ capacity: jlong
+) -> jboolean {
+    jboolean(ShadowSession.setExternalRange(
+        Int64(sync),
+        readPointer: Int64(readPointer),
+        writePointer: Int64(writePointer),
+        capacity: Int64(capacity)
+    ) ? JNI_TRUE : JNI_FALSE)
 }
 
-@_cdecl("Java_com_noop_core_SwiftCore_shadowAwaitReceipt")
-public func jniShadowAwaitReceipt(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
-                                _ attempt: jlong, _ receipt: jlong, _ timeoutMs: jlong) -> jboolean {
-    return jboolean(ShadowSession.awaitReceipt(Int64(attempt), receipt: Int64(receipt), timeout: Double(timeoutMs) / 1000) ? JNI_TRUE : JNI_FALSE)
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncFrame")
+public func jniStrapSyncFrame(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong, _ block: jlong,
+                              _ frame: jbyteArray?, _ clockDevice: jlong, _ clockWall: jlong,
+                              _ oldestUnix: jlong, _ newestUnix: jlong, _ nowUnix: jlong,
+                              _ keptElsewhere: jlong) -> jint {
+    // Below 0 is "the strap has not said": a primitive has no null.
+    let basis = HistoryBasis(clock: clockDevice < 0 ? nil : ClockRef(device: Int(clockDevice), wall: Int(clockWall)),
+                             oldestUnix: oldestUnix < 0 ? nil : Int(oldestUnix),
+                             newestUnix: newestUnix < 0 ? nil : Int(newestUnix), nowUnix: Int(nowUnix),
+                             keptElsewhere: keptElsewhere < 0 ? nil : Int(keptElsewhere))
+    // A frame that does not arrive here is handed on as nil: the session has to know that its block has a hole.
+    let data = env.flatMap { env in frame.flatMap { bytes(env, $0) } }
+    return ShadowSession.syncFrame(Int64(sync), block: Int64(block), frame: data, basis: basis,
+                                   origin: .unknown).rawValue
 }
 
-@_cdecl("Java_com_noop_core_SwiftCore_shadowOffloadEnded")
-public func jniShadowOffloadEnded(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
-                                _ attempt: jlong) {
-    ShadowSession.endAttempt(Int64(attempt))
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncFrameWithOrigin")
+public func jniStrapSyncFrameWithOrigin(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong,
+                                        _ block: jlong, _ frame: jbyteArray?, _ clockDevice: jlong,
+                                        _ clockWall: jlong, _ oldestUnix: jlong, _ newestUnix: jlong,
+                                        _ nowUnix: jlong, _ keptElsewhere: jlong, _ originCode: jint) -> jint {
+    let basis = HistoryBasis(clock: clockDevice < 0 ? nil : ClockRef(device: Int(clockDevice), wall: Int(clockWall)),
+                             oldestUnix: oldestUnix < 0 ? nil : Int(oldestUnix),
+                             newestUnix: newestUnix < 0 ? nil : Int(newestUnix), nowUnix: Int(nowUnix),
+                             keptElsewhere: keptElsewhere < 0 ? nil : Int(keptElsewhere))
+    let data = env.flatMap { env in frame.flatMap { bytes(env, $0) } }
+    let origin = StrapFrameOrigin(rawValue: Int32(originCode)) ?? .unknown
+    return ShadowSession.syncFrame(Int64(sync), block: Int64(block), frame: data, basis: basis,
+                                   origin: origin).rawValue
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncAnswer")
+public func jniStrapSyncAnswer(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong, _ block: jlong,
+                               _ timeoutMs: jlong) -> jstring? {
+    guard let env else { return nil }
+    return json(env, CoreRead.json(ShadowSession.syncAnswer(Int64(sync), block: Int64(block),
+                                                            timeout: Double(timeoutMs) / 1000)))
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncEnd")
+public func jniStrapSyncEnd(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong,
+                            _ timeoutMs: jlong) -> jstring? {
+    guard let env else { return nil }
+    return json(env, ShadowSession.syncEnd(Int64(sync), timeout: Double(timeoutMs) / 1000).map(CoreRead.json))
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapScoringWaits")
+public func jniStrapScoringWaits(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?) -> jboolean {
+    jboolean(ShadowSession.scoringWaits ? JNI_TRUE : JNI_FALSE)
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_shadowFlush")
@@ -174,8 +252,9 @@ public func jniShadowAnalyzeAndWait(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_shadowAwaitQueuedEvents")
-public func jniShadowAwaitQueuedEvents(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?) -> jboolean {
-    jboolean(ShadowSession.awaitQueuedEvents() ? JNI_TRUE : JNI_FALSE)
+public func jniShadowAwaitQueuedEvents(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?,
+                                       _ closing: jboolean) -> jboolean {
+    jboolean(ShadowSession.awaitQueuedEvents(closing: closing != 0) ? JNI_TRUE : JNI_FALSE)
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_shadowToday")
@@ -189,12 +268,17 @@ public func jniShadowTally(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?
     guard let env else { return nil }
     return json(env, ShadowSession.tally.line)
 }
-// MARK: - Reads for the screens (Android plan E-2): JSON, or null when no session runs or nothing is stored.
+// MARK: - Reads for the screens (Android plan E-2)
+// An absent day is JSON `null`. A missing reader or failed JNI transfer returns a null reference.
 // They block the calling thread until the store answers, so Kotlin calls them off the main thread.
 
 private func json(_ env: UnsafeMutablePointer<JNIEnv?>, _ value: String?) -> jstring? {
     guard let fns = env.pointee?.pointee, let value else { return nil }
-    return JNIText.encode(value) { units, count in fns.NewString(env, units, count) }
+    return JNIText.encode(value) { units, count in
+        let created = fns.NewString(env, units, count)
+        if checkAndClearException(env) { return nil }
+        return created
+    }
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_readDay")
@@ -249,8 +333,8 @@ public func jniImportBackup(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass
 @_cdecl("Java_com_noop_core_SwiftCore_shadowAwaitBanked")
 public func jniShadowAwaitBanked(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ endData: jbyteArray?,
                                  _ timeoutMs: jlong) -> jboolean {
-    guard let env, let endData else { return 0 }
-    return ShadowSession.awaitBanked(endData: bytes(env, endData), timeout: Double(timeoutMs) / 1000) ? 1 : 0
+    guard let env, let endData, let data = bytes(env, endData) else { return jboolean(JNI_FALSE) }
+    return ShadowSession.awaitBanked(endData: data, timeout: Double(timeoutMs) / 1000) ? 1 : 0
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_readHeartRate")

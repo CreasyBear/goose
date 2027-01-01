@@ -11,9 +11,9 @@
 | **`D0`** | **Acquisition, MG BLE & Radio Safety** | Strap Hub (`More → Strap Hub`) | `com.noop.ble`, `com.noop.ble.ledger`, `com.noop.protocol`, `Packages/WhoopProtocol` | Forbidden opcodes (`29, 32, 33, 155–159`, DFU/erase) blocked; ACK 23 OFF by default; BT-off stops FGS cleanly. |
 | **`D1`** | **Storage, Lossless Raw Archive & Provenance** | Settings Import, Local Backup & Export | `com.noop.data`, `com.noop.data.raw`, `com.noop.ingest`, `Packages/WhoopStore`, `Packages/StrandImport` | `fsync`-before-ACK durability; byte-identical export round-trip; idempotent MAC/serial redaction. |
 | **`D2`** | **Core Physiology & Sleep** | Today (3 rings), Sleep tab, Recovery/Strain deep dives, 24h Timeline | `com.noop.analytics`, `com.noop.sleep`, `Packages/StrandAnalytics` | Causal-only baselines (zero future leakage); abstention over hallucination; non-destructive sleep edits. |
-| **`D3`** | **Health Monitor & MG Diagnostics** | `Trends → Health Monitor`, MG ECG, Live HR/Stress | `com.noop.vitals`, `GooseEcgScreen` (`GooseTrendsHealthScreen.kt`, `GooseEcgViewerScreen.kt`), `Packages/WhoopStore` | Hard guard against fabricating SpO₂ `%` from uncalibrated opticals; non-diagnostic ECG with explicit SQI. |
-| **`D4`** | **Biohacking Lab, Sailing & Biomarkers** | Subtle Today pill, `Trends → Biohacking`, `More → Lab / Sailing` | `com.noop.biohack`, `GooseLabScreen.kt`, `GooseSailingBiomarkersScreen.kt` | Frozen `E-ID`/`H-ID`/`T-ID` protocols; causal prior-30d detrend + 3d block-bootstrap CIs; negative results kept. |
-| **`D5`** | **Companion Shell, Mac Bio-Profile & Governance** | Goose 4-tab shell, collapsible `Developer / Legacy`, Mac MCP | `com.noop.ui.goose`, `tools/bio-profile`, `tools/architecture`, `scripts/check`, `Packages/NoopLocalAccess` | `0 0 0 0` network traffic; zero personal health rows in git/GitHub/Plane-1 brain; strict licence hygiene. |
+| **`D3`** | **Health Monitor & MG Diagnostics** | `Trends → Health Monitor`, MG ECG, Live HR/Stress | `com.noop.vitals`, `GooseEcgScreen` (`ui/device/EcgArchiveScreen.kt`), `GooseEcgViewerScreen` (`ui/device/EcgViewerScreen.kt`), `GooseTrendsHealthScreen` (`ui/trends/GooseTrendsHealthScreen.kt`), `Packages/WhoopStore` | Hard guard against fabricating SpO₂ `%` from uncalibrated opticals; non-diagnostic ECG with explicit SQI. |
+| **`D4`** | **Biohacking Lab, Sailing & Biomarkers** | Subtle Today pill, `Trends → Biohacking`, `More → Lab / Sailing` | `com.noop.biohack` (the former `GooseLabScreen.kt` and `GooseSailingBiomarkersScreen.kt` have been removed) | Frozen `E-ID`/`H-ID`/`T-ID` protocols; causal prior-30d detrend + 3d block-bootstrap CIs; negative results kept. |
+| **`D5`** | **Companion Shell, Mac Bio-Profile & Governance** | Goose 4-tab shell, collapsible `Developer / Legacy`, Mac MCP | `com.noop.ui` (shell: `GooseRoot.kt`), `tools/bio-profile`, `tools/architecture`, `scripts/check`, `Packages/NoopLocalAccess` | `0 0 0 0` network traffic; zero personal health rows in git/GitHub/Plane-1 brain; strict licence hygiene. |
 
 ---
 
@@ -25,7 +25,7 @@ Every capability in [`FEATURE_REGISTER.json`](./FEATURE_REGISTER.json) carries a
 2. **`CORE_TAB`** — The 4 primary bottom tabs (`Today`, `Sleep`, `Trends/Health Monitor`, `More`).
 3. **`DEEP_DIVE`** — 1-tap drill-ins (`Score Breakdown`, `Edit Sleep`, `Full-Day 24h Timeline`, `MG ECG`, `Stress`).
 4. **`LAB_AND_PERFORMANCE`** — Biohacking power tools (`N-of-1 Stack Lab`, `Pharmacokinetics`, `Sailing Telemetry`, `Biomarker Vault`) reachable via a single subtle Today pill or Trends/More without crowding daily recovery.
-5. **`UTILITY_AND_SAFETY`** — Hardware & data sovereignty (`WHOOP MG Strap Hub`, `WHOOP History Import`, `Local Backup & Export`).
+5. **`UTILITY_AND_SAFETY`** — Hardware & data sovereignty (`WHOOP MG Strap Hub`, `900-Day WHOOP Import`, `Local Backup & Export`).
 6. **`MAC_LOCAL_AGENT`** — Heavy multi-year stats, holdout calibration, and conversational analysis offloaded to your private Mac SQLite warehouse + read-only MCP (replacing Forge's shallow in-app chatbot).
 7. **`QUARANTINED_LEGACY`** — 109 unused NOOP Forge files (gym/Hevy/food/gamification) and non-WHOOP brands (`Oura`/`Polar`), locked behind `Settings → Developer / Legacy`.
 
@@ -49,5 +49,8 @@ Instead of grepping ~1,680 files across 38 packages, any agent or worker starts 
 
 1. **No Unregistered Features:** Any new engine, screen, or protocol feature must add/update an entry in [`FEATURE_REGISTER.json`](./FEATURE_REGISTER.json) with its `domain`, `ux_tier`, `dx_plane`, `evidence_tier`, and test paths.
 2. **No New Implicit State Machines:** New multi-step flows must declare an explicit `sealed interface` / `enum class` transition reducer with unit-tested refusal cases (modeled on `LinkStateMachine` and `Nof1ProtocolEngine`), never scattered `@Volatile Boolean` flags.
-3. **Machine-Verified Register:** Run `python3 tools/architecture/verify_register.py` to prove zero dead file paths, zero orphaned state machine references, and scan the register for disallowed personal data patterns.
-4. **Local data boundary:** Keep personal archives, health data, and calibration reports in local storage outside the checkout.
+3. **Machine-Verified Register:** Run `python3 tools/architecture/verify_register.py` to prove zero dead file paths, zero orphaned state machine references, and zero personal data leakage.
+4. **3-Plane Memory Isolation:**
+   - **Plane 1 (out-of-repo shared notes):** Cross-bot owner north stars & architectural decisions only (zero personal health data).
+   - **Plane 2 (`docs/architecture/`):** This repo-scoped feature register, taxonomy, and state map.
+   - **Plane 3 (`~/.local/share/goose-bio-profile/`):** Strictly local personal health warehouse & calibration reports (never committed).

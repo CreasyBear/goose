@@ -19,12 +19,10 @@ import org.json.JSONObject
 
 /**
  * Wraps the 8 read-only hydrated SwiftCore `store.*` RPCs (`CoreCall.pureReadOps`) so
- * [com.noop.data.CoreWhoopDao] and [com.noop.data.mg.ClaspAgreementReader] read seamlessly across
+ * [com.noop.data.StoreWhoopDao] and [com.noop.data.mg.ClaspAgreementReader] read seamlessly across
  * both hot tables and `coldHourBlock` for >14-day windows.
  *
- * Fail-closed fallback: returns `null` whenever `CoreRuntime.available == false` (JVM/Robolectric
- * unit tests without `libNoopCore.so`), the store is not open, or the core reports an error,
- * allowing callers to fall back cleanly to hot SQLite queries.
+ * A closed session cannot authorize a hot-only fallback. Injected transports run independently of JNI.
  */
 object CoreHydratedStore {
 
@@ -54,15 +52,16 @@ object CoreHydratedStore {
     internal var rpcOverride: ((op: String, argsJson: String) -> String?)? = null
 
     private suspend fun callJson(op: String, args: JSONObject): JSONObject? = withContext(Dispatchers.IO) {
-        callJsonBlocking(op, args)
-    }
-
-    private fun callJsonBlocking(op: String, args: JSONObject): JSONObject? {
-        val raw = rpcOverride?.let { it(op, args.toString()) } ?: run {
-            if (!CoreDb.ensureStoreOpen()) return null
+        val seam = rpcOverride
+        val raw = if (seam != null) {
+            seam(op, args.toString())
+        } else {
+            // The nullable JVM reader contract also covers devices without the native library.
+            if (!CoreRuntime.available) return@withContext null
+            StorePort.ensureOpen(OpenRequest()).requireStore()
             CoreRuntime.call(op, args.toString())
-        } ?: return null
-        return parseObject(raw)
+        }
+        raw?.let(::parseObject)
     }
 
     internal fun parseObject(raw: String): JSONObject? = runCatching {
@@ -190,16 +189,30 @@ object CoreHydratedStore {
         return parseHrTimed(obj)
     }
 
+    // The positional timed-sample wire requires a receipt slot even for legacy nulls.
+    private fun JSONArray.integer(index: Int): Long = when (val value = get(index)) {
+        is Long -> value
+        is Int -> value.toLong()
+        else -> error("Invalid timed sample integer")
+    }
+
+    private fun JSONArray.receipt(): Long? = if (get(3) === JSONObject.NULL) null else integer(3)
+
     internal fun parseHrTimed(obj: JSONObject): List<HrTimedRow>? = runCatching {
         val rows = obj.getJSONArray("rows")
         List(rows.length()) { i ->
             val r = rows.getJSONArray(i)
+            require(r.length() == 5)
             HrTimedRow(
-                ts = r.getLong(0),
-                bpm = r.getInt(1),
-                tsSource = r.getString(2),
-                recvMs = r.optNullableLong(3),
-                alt = r.getInt(4) == 1,
+                ts = r.integer(0),
+                bpm = Math.toIntExact(r.integer(1)),
+                tsSource = r.get(2) as String,
+                recvMs = r.receipt(),
+                alt = when (r.integer(4)) {
+                    0L -> false
+                    1L -> true
+                    else -> error("Invalid alternate sample flag")
+                },
             )
         }
     }.getOrNull()
@@ -226,11 +239,12 @@ object CoreHydratedStore {
         val rows = obj.getJSONArray("rows")
         List(rows.length()) { i ->
             val r = rows.getJSONArray(i)
+            require(r.length() == 4)
             RrTimedRow(
-                ts = r.getLong(0),
-                rrMs = r.getInt(1),
-                tsSource = r.getString(2),
-                recvMs = r.optNullableLong(3),
+                ts = r.integer(0),
+                rrMs = Math.toIntExact(r.integer(1)),
+                tsSource = r.get(2) as String,
+                recvMs = r.receipt(),
             )
         }
     }.getOrNull()

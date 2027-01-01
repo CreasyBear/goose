@@ -1,1 +1,0 @@
-../../../../../Strand/AI/GoalFormat.swift

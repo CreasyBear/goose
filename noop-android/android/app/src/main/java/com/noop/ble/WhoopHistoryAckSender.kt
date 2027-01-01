@@ -7,11 +7,6 @@ import com.noop.prefs.NoopPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 
-internal class WhoopHistoryAckSenderState(private val a: WhoopClientAssembly) {
-    /** Local durability still requires the decoded, archive, ledger and cursor commits in Backfiller. */
-    internal var coreBankedForAck: ((ByteArray) -> Boolean)? = null
-}
-
 /** Sole opcode-23 owner. SENT means Android accepted the write, not that the strap trimmed. */
 internal suspend fun WhoopClientAssembly.sendHistoryAck(
     payload: com.noop.ble.offload.Ack23Payload,
@@ -19,7 +14,7 @@ internal suspend fun WhoopClientAssembly.sendHistoryAck(
     if (disposed) {
         return@withContext com.noop.ble.offload.AckDisposition.REFUSED_STALE_ATTEMPT
     }
-    if (!history.backfiller.ownsSelection(payload.owner) || payload.owner.family != link.connectedFamily ||
+    if (!history.sync.ownsSelection(payload.owner) || payload.owner.family != link.connectedFamily ||
         payload.generation != history.offloadGeneration.get() ||
         payload.attemptId != history.activeOffloadAttemptId || !history.backfilling
     ) {
@@ -58,7 +53,11 @@ internal suspend fun WhoopClientAssembly.sendHistoryAck(
         ackMgReq = req
         ackMgCtx = ctx
     }
-    val s = link.seq.incrementAndGet() and 0xFF
+    val s = allocateHistoryAckSeq(linkGen)
+    if (s == null) {
+        onAckSequenceSpaceExhausted(linkGen)
+        return@withContext com.noop.ble.offload.AckDisposition.TRANSPORT_DECLINED
+    }
     val cmd = CommandNumber.HISTORICAL_DATA_RESULT
     val frame = if (link.connectedFamily == DeviceFamily.WHOOP5) {
         Framing.puffinCommandFrame(cmd = cmd.rawValue, seq = s, payload = wireBytes)
@@ -71,7 +70,7 @@ internal suspend fun WhoopClientAssembly.sendHistoryAck(
         linkGeneration = linkGen
         ackOwner = payload.owner
         ackResult = result
-        positiveAck = payload.kind == com.noop.ble.offload.Ack23Payload.Kind.POSITIVE
+        positiveAck = true
         mgGateRequest = ackMgReq
         mgEnqueueContext = ackMgCtx
         commandSeq = s
@@ -83,9 +82,11 @@ internal suspend fun WhoopClientAssembly.sendHistoryAck(
     }
 }
 
-/** Owner setting, off in a fresh install; an unreadable setting counts as off. */
+/** Owner setting, off in a fresh install and strictly off in Sample mode; an unreadable setting counts as off. */
 internal fun WhoopClientAssembly.historyAckAllowed(): Boolean =
-    runCatching { NoopPrefs.historyAckEnabled(context) }.getOrDefault(false)
+    writerAdmission?.isSampleMode != true && !com.noop.sample.inSample() &&
+        !NoopPrefs.isSampleContext(context) &&
+        runCatching { NoopPrefs.historyAckEnabled(context) }.getOrDefault(false)
 
 internal fun WhoopClientAssembly.historyAckAllowedForAttempt(): Boolean =
     diagnostics.activeOffloadMode == com.noop.ble.offload.OffloadMode.ACK &&

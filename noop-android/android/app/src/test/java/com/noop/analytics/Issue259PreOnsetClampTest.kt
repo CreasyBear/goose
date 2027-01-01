@@ -17,7 +17,7 @@ import org.junit.Test
 class Issue259PreOnsetClampTest {
 
     private fun stages(start: Long, end: Long, stage: String): String =
-        AnalyticsEngine.encodeStages(listOf(StageSegment(start = start, end = end, stage = stage)))!!
+        DayTimeCodec.encodeStages(listOf(StageSegment(start = start, end = end, stage = stage)))!!
 
     @Test
     fun preOnsetStagesAreClampedSoAsleepNeverExceedsTimeInBed() {

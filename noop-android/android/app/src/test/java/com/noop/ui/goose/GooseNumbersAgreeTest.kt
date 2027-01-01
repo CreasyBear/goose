@@ -6,19 +6,9 @@ import com.noop.core.CoreFood
 import com.noop.core.CoreRead
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import com.noop.ui.today.overnightAsleepMinutes
+import com.noop.ui.daytimeline.overnightAsleepMinutes
 
 class GooseNumbersAgreeTest {
-    @Test fun storedDayEffortWinsOverTheRecompute() {
-        assertEquals(76.0, resolveDayEffort(76.0, 0.0)!!, 0.0)
-        assertEquals(76.0, resolveDayEffort(76.0, 99.0)!!, 0.0)
-    }
-
-    @Test fun importedDayWithNoHrKeepsItsStoredScoreAndNoRowFallsBackToTheRecompute() {
-        // An imported WHOOP day: the page's HR recompute is 0.0, the stored score is the truth.
-        assertEquals(76.0, resolveDayEffort(76.0, 0.0)!!, 0.0)
-        assertEquals(39.0, resolveDayEffort(null, 39.0)!!, 0.0)
-    }
 
     @Test fun overnightSleepCountsAsleepNotInBed() {
         val inBedSec = (9 * 60 + 17) * 60L

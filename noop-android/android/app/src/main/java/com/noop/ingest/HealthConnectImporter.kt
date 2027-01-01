@@ -39,8 +39,8 @@ import com.noop.data.MetricSeriesRow
 import com.noop.data.SleepSession
 import com.noop.data.WhoopRepository
 import com.noop.data.WorkoutRow
-import com.noop.ui.HealthConnectWeightSync
 import com.noop.prefs.NoopPrefs
+import com.noop.sample.inSample
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -79,12 +79,6 @@ object HealthConnectImporter {
     const val SOURCE = "Health Connect"
 
     private const val WHOOP = "my-whoop"
-    // The computed/derived source IntelligenceEngine writes recovery/strain/sleep+stages under,
-    // namely "<importedDeviceId>-noop" with importedDeviceId == WHOOP. For a strap-only WHOOP user
-    // there are NO raw "my-whoop" daily rows — the strap's nights live only here — so the backfill
-    // guard below must treat a day the strap COMPUTED as already-owned too, or the sparse HC row
-    // (recovery/strain/stages all null) shadows it and blanks Today / regresses Sleep stages (#112).
-    private const val WHOOP_COMPUTED = "$WHOOP-noop"
     // Health Connect data is stored under its OWN source ("health-connect"), NOT the shared
     // "apple-health" bucket — otherwise it's mis-attributed to Apple Health in the UI (issue #34).
     // (The recovery/sleep backfill still lands under "my-whoop"; only the external-health aggregates
@@ -94,6 +88,36 @@ object HealthConnectImporter {
 
     /** Read window: a wide ~10-year span ending now. Health Connect itself caps retention. */
     private const val WINDOW_YEARS = 10L
+
+    /** Explicit bounded Day-0 sync window: 30 local dates including today (`[startOfDay - 29d, now]`). */
+    internal const val DAY0_WINDOW_DAYS = 30L
+
+    /** Explicit non-throwing outcome status so callers NEVER mistake a failure for a successful empty sync. */
+    enum class SyncStatus {
+        COMPLETE,
+        PARTIAL,
+        EMPTY,
+        FAILED,
+    }
+
+    /** Audit record of every Health Connect query issued during a bounded Day-0 sync. */
+    data class QueryLogEntry(
+        val recordType: String,
+        val start: Instant,
+        val end: Instant,
+        val pageToken: String?,
+    )
+
+    /** Typed outcome of a Health Connect sync separating failures from empty/partial/complete runs. */
+    data class SyncOutcome(
+        val status: SyncStatus,
+        val summary: ImportSummary,
+        val queryLog: List<QueryLogEntry> = emptyList(),
+        val failureReason: String? = null,
+        val failedTypes: Set<String> = emptySet(),
+    ) {
+        val succeeded: Boolean get() = status == SyncStatus.COMPLETE || status == SyncStatus.EMPTY
+    }
 
     /** Rolling overlap (days) for incremental fallback `[hcLastSync - 2d, now]` on missing/expired Changes token. */
     internal const val INCREMENTAL_FALLBACK_OVERLAP_DAYS = 2L
@@ -209,6 +233,26 @@ object HealthConnectImporter {
     fun requestFor(types: Set<ImportType>): Set<String> =
         if (types.isEmpty()) emptySet() else permissionsFor(types) + HISTORY_PERMISSION
 
+    /**
+     * Bounded Day-0 permission request: strictly `selected ∩ declared`, NEVER requesting
+     * [HISTORY_PERMISSION] and NEVER mutating full-history bookkeeping.
+     */
+    fun day0RequestPermissions(
+        context: Context,
+        types: Set<ImportType>,
+        declaredProvider: (Context, Set<String>) -> Set<String> = ::declaredPermissions,
+    ): Set<String> =
+        if (types.isEmpty()) emptySet() else declaredProvider(context, permissionsFor(types))
+
+    /** Single pinned Day-0 read window `[startOfDay - 29d, now]` (30 local calendar days including today). */
+    fun day0WindowBounds(now: Instant, zone: ZoneId): Pair<Instant, Instant> {
+        val start = now.atZone(zone).toLocalDate()
+            .minusDays(DAY0_WINDOW_DAYS - 1L)
+            .atStartOfDay(zone)
+            .toInstant()
+        return start to now
+    }
+
     internal fun recordTypesFor(types: Set<ImportType>): Set<KClass<out Record>> =
         types.mapTo(linkedSetOf()) { it.recordType }
 
@@ -309,7 +353,12 @@ object HealthConnectImporter {
         val preferences = prefs(context)
         if (preferences.contains(TYPE_SELECTION_KEY) || preferences.contains(CATEGORY_SELECTION_KEY)) return
         val inferred = typesFromGrantedPermissions(granted)
-        if (inferred.isNotEmpty()) setSelectedTypes(context, inferred)
+        if (inferred.isNotEmpty()) {
+            // Backfill legacy selection without wiping an existing Changes token before a sync succeeds.
+            preferences.edit()
+                .putStringSet(TYPE_SELECTION_KEY, inferred.mapTo(linkedSetOf()) { it.storageKey })
+                .apply()
+        }
     }
 
     /**
@@ -366,7 +415,7 @@ object HealthConnectImporter {
      * and workouts were long granted counted as "nothing granted" and got no import at all (2026-11-14).
      */
     suspend fun grantedPermissions(context: Context): Set<String> =
-        runCatching { client(context).permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
+        runCatchingCancellable { client(context).permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
 
     /**
      * How many workouts in the last import carried a route Health Connect would not hand over. Routes need
@@ -452,12 +501,12 @@ object HealthConnectImporter {
     /** The profile write behind [syncHeight], separated so it runs without a Health Connect client. */
     internal fun applyHeight(context: Context, meters: Double): Double? {
         val profile = com.noop.prefs.ProfileStore.from(context)
-        // Set by the wearer (or an earlier sync) only when the snapshot carries it; the getter alone returns a default.
-        val profileCm = (profile.backupSnapshot()["profile.heightCm"] as? Number)?.toDouble()
+        // Set by the wearer or an earlier sync; null when neither did.
+        val profileCm = profile.heightCm
         val last = prefs(context).getFloat(HEIGHT_APPLIED_KEY, -1f).takeIf { it > 0f }?.toDouble()
         val cm = heightToApply(meters, profileCm, last) ?: return null
         profile.heightCm = cm
-        prefs(context).edit().putFloat(HEIGHT_APPLIED_KEY, profile.heightCm.toFloat()).apply()
+        prefs(context).edit().putFloat(HEIGHT_APPLIED_KEY, (profile.heightCm ?: cm).toFloat()).apply()
         return cm
     }
 
@@ -481,11 +530,18 @@ object HealthConnectImporter {
      * One of [HealthConnectClient.SDK_AVAILABLE],
      * [HealthConnectClient.SDK_UNAVAILABLE],
      * [HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED].
+     *
+     * The sample has none: the health store holds the user's own records, and it neither reads nor writes them. This and
+     * [client] are the one door to it, for this file, [HealthConnectWriter] and [FoodHealthConnect].
      */
-    fun sdkStatus(context: Context): Int = HealthConnectClient.getSdkStatus(context)
+    fun sdkStatus(context: Context): Int =
+        if (inSample()) HealthConnectClient.SDK_UNAVAILABLE else HealthConnectClient.getSdkStatus(context)
 
     /** The Health Connect client. Caller should gate on [sdkStatus] == SDK_AVAILABLE first. */
-    fun client(context: Context): HealthConnectClient = HealthConnectClient.getOrCreate(context)
+    fun client(context: Context): HealthConnectClient {
+        check(!inSample()) { "The sample has no health store." }
+        return HealthConnectClient.getOrCreate(context)
+    }
 
     /**
      * Read all configured record types, aggregate per local day, and upsert into [repo].
@@ -505,49 +561,751 @@ object HealthConnectImporter {
         // True for periodic auto-sync: uses Health Connect Changes API (with narrow rolling-window fallback
         // on expired/missing token) instead of re-scanning WINDOW_YEARS = 10 years on every catch-up pass.
         incremental: Boolean = false,
-    ): ImportSummary {
-        if (sdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) {
-            return ImportSummary.failure(SOURCE, "Health Connect is not available on this device.")
+    ): ImportSummary = importWithOutcome(
+        context = context,
+        repo = repo,
+        heightCm = heightCm,
+        types = types,
+        incremental = incremental,
+    ).summary
+
+    /**
+     * Serialized normal/full Health Connect import returning a typed [SyncOutcome] so callers
+     * distinguish non-throwing [SyncStatus.FAILED] results from [SyncStatus.EMPTY]/[SyncStatus.COMPLETE]
+     * and never advance `hcLastSync` on failure.
+     */
+    suspend fun importWithOutcome(
+        context: Context,
+        repo: WhoopRepository,
+        heightCm: Double = 0.0,
+        types: Set<ImportType>? = null,
+        incremental: Boolean = false,
+        writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
+        expectedGeneration: Long? = null,
+        lease: com.noop.ProcessWriterAdmission.Lease? = null,
+        sdkStatusProvider: (Context) -> Int = ::sdkStatus,
+        clientProvider: (Context) -> HealthConnectClient = ::client,
+        persistHydration: suspend (WhoopRepository, Map<String, Double>) -> Unit = { r, m ->
+            HydrationStore.setImported(r, m)
+        },
+        hydrationEnabledProvider: (Context) -> Boolean = NoopPrefs::hydrationTracking,
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): SyncOutcome {
+        suspend fun runImport(): SyncOutcome {
+            if (sdkStatusProvider(context) != HealthConnectClient.SDK_AVAILABLE) {
+                val reason = "Health Connect is not available on this device."
+                return SyncOutcome(
+                    status = SyncStatus.FAILED,
+                    summary = ImportSummary.failure(SOURCE, reason),
+                    failureReason = reason,
+                )
+            }
+            ImportProgress.begin(context, SOURCE)
+            return try {
+                importBodyWithOutcome(
+                    context = context,
+                    repo = repo,
+                    heightCm = heightCm,
+                    types = types,
+                    incremental = incremental,
+                    clientProvider = clientProvider,
+                    persistHydration = persistHydration,
+                    hydrationEnabledProvider = hydrationEnabledProvider,
+                    now = now,
+                    zone = zone,
+                )
+            } finally {
+                ImportProgress.end(context)
+            }
         }
 
-        // Fork (DX23876), 2026-11-15: from here on the import is doing work that can take minutes, so it
-        // says where it is ([ImportProgress]). Always ended in `finally` here so callers that omit an outer
-        // cleanup (e.g. background/on-open auto-sync or onboarding) can never leave `_state` or notif 4215 stuck.
-        ImportProgress.begin(context, SOURCE)
-        return try {
-            importBody(context, repo, heightCm, types, incremental)
-        } finally {
-            ImportProgress.end(context)
+        if (writerAdmission == null) return runImport()
+        return when (val admitted = writerAdmission.admit(
+            kind = com.noop.ProcessWriterAdmission.Kind.NORMAL_IMPORT,
+            expectedGeneration = expectedGeneration,
+            lease = lease,
+            block = { runImport() },
+        )) {
+            is com.noop.ProcessWriterAdmission.AdmissionResult.Executed -> admitted.value
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedSampleMode -> {
+                val reason = "Health Connect import suppressed in Sample mode."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
+            }
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedStaleGeneration -> {
+                val reason = "Health Connect import cancelled by a newer session or restore."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
+            }
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedNestedReentry -> {
+                val reason = "Health Connect import rejected due to nested writer re-entry."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
+            }
         }
     }
 
-    private suspend fun importBody(
+    /**
+     * Explicit bounded 30-day Day-0 Health Connect hydration (`[startOfDay - 29d, now]`).
+     *
+     * Strictly separated from full-history [import]:
+     * - Serializes through [com.noop.ProcessWriterAdmission.Kind.DAY0_HC_IMPORT].
+     * - Intersects `selected ∩ granted ∩ declared` types and pins ONE [now] clock and [zone].
+     * - Clamps workouts (including HR & distance buffers), hydration, optional nutrition
+     *   ([FoodHealthConnect.importDaysBounded]), and optional height strictly to `[windowStart, windowEnd]`.
+     * - NEVER calls 10-year [syncHeight], NEVER requests or marks [HISTORY_PERMISSION], NEVER calls
+     *   `getChanges` / `getChangesToken`, and leaves `hcLastSync`, Changes tokens, scopes, and
+     *   full-history bookkeeping byte-identical.
+     * - Records EVERY issued query (including page 2+) in [SyncOutcome.queryLog] and [onQueryLog].
+     */
+    suspend fun importBoundedDay0(
+        context: Context,
+        repo: WhoopRepository,
+        heightCm: Double = 0.0,
+        selectedTypes: Set<ImportType>? = null,
+        includeNutrition: Boolean = false,
+        includeHeight: Boolean = false,
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+        writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
+        expectedGeneration: Long? = null,
+        lease: com.noop.ProcessWriterAdmission.Lease? = null,
+        sdkStatusProvider: (Context) -> Int = ::sdkStatus,
+        clientProvider: (Context) -> HealthConnectClient = ::client,
+        declaredPermissionsProvider: (Context, Set<String>) -> Set<String> = ::declaredPermissions,
+        onQueryLog: (QueryLogEntry) -> Unit = {},
+        persistHydration: suspend (WhoopRepository, Map<String, Double>) -> Unit = { r, m ->
+            HydrationStore.setImported(r, m)
+        },
+        hydrationEnabledProvider: (Context) -> Boolean = NoopPrefs::hydrationTracking,
+    ): SyncOutcome {
+        val queryLog = ArrayList<QueryLogEntry>()
+        fun logQuery(typeName: String, lo: Instant, hi: Instant, token: String?) {
+            val entry = QueryLogEntry(typeName, lo, hi, token)
+            queryLog += entry
+            onQueryLog(entry)
+        }
+
+        suspend fun runDay0(): SyncOutcome {
+            if (sdkStatusProvider(context) != HealthConnectClient.SDK_AVAILABLE) {
+                val reason = "Health Connect is not available on this device."
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+            val client = clientProvider(context)
+            val granted = try {
+                client.permissionController.getGrantedPermissions()
+            } catch (e: Exception) {
+                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+                val reason = "Could not read Health Connect permissions: ${e.message}"
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+            val effectiveSelected = selectedTypes ?: selectedTypes(context)
+            val candidatePermissions = linkedSetOf<String>().apply {
+                addAll(permissionsFor(effectiveSelected))
+                if (includeNutrition) addAll(FoodHealthConnect.READ)
+                if (includeHeight) add(HEIGHT_PERMISSION)
+            }
+            val declared = declaredPermissionsProvider(context, candidatePermissions)
+            val allowedPermissions = granted intersect declared
+            val allowedTypes = effectiveSelected.filterTo(linkedSetOf()) { it.permission in allowedPermissions }
+            val selectedRecordTypes = allowedTypes.mapTo(linkedSetOf()) { it.recordType }
+            val allowNutrition = includeNutrition && FoodHealthConnect.READ.all { it in allowedPermissions }
+            val allowHeight = includeHeight && HEIGHT_PERMISSION in allowedPermissions
+
+            if (selectedRecordTypes.isEmpty() && !allowNutrition && !allowHeight) {
+                val reason = "No selected Health Connect data types are granted. Allow at least one selected type, then import."
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+
+            val (windowStart, windowEnd) = day0WindowBounds(now, zone)
+            invalidWindow(windowStart, windowEnd)?.let { invalid ->
+                return SyncOutcome(SyncStatus.FAILED, invalid, queryLog, invalid.message)
+            }
+
+            val fromDate = windowStart.atZone(zone).toLocalDate()
+            val toDate = windowEnd.atZone(zone).toLocalDate()
+            val selfPackage = context.packageName
+            val failedTypes = linkedSetOf<String>()
+            var attemptedReads = 0
+            var succeededReads = 0
+
+            fun instantInWindow(t: Instant): Boolean = !t.isBefore(windowStart) && !t.isAfter(windowEnd)
+            fun dayInWindow(day: String): Boolean {
+                val parsed = runCatchingCancellable { LocalDate.parse(day) }.getOrNull() ?: return false
+                return !parsed.isBefore(fromDate) && !parsed.isAfter(toDate)
+            }
+            fun dayOf(instant: Instant, offset: ZoneOffset?): String = localDayKey(instant, offset, zone)
+
+            if (allowNutrition) {
+                attemptedReads++
+                val nutritionOk = FoodHealthConnect.importDaysBounded(
+                    context = context,
+                    windowStart = windowStart,
+                    windowEnd = windowEnd,
+                    zone = zone,
+                    grantedPermissions = allowedPermissions,
+                    clientProvider = { client },
+                    onQuery = { lo, hi, token -> logQuery("NutritionRecord", lo, hi, token) },
+                )
+                if (nutritionOk) succeededReads++ else failedTypes += "nutrition"
+            }
+
+            val acc = HashMap<String, DayAcc>()
+            fun bucket(day: String): DayAcc = acc.getOrPut(day) { DayAcc() }
+            val hydrationMl = HashMap<String, Double>()
+            var hydrationReadOk = false
+            val workouts = ArrayList<WorkoutRow>()
+            val seenWorkouts = HashSet<Triple<Long, Long, String>>()
+            val workoutSamples = HashMap<Int, List<Pair<Long, Long>>>()
+            val workoutDays = ArrayList<String>()
+            val activeKcalRecords = ArrayList<KcalRecord>()
+            val totalKcalRecords = ArrayList<KcalRecord>()
+            val hcSleepSessions = HashMap<String, MutableList<SleepSession>>()
+            val seenSleepSessions = HashSet<Pair<Long, Long>>()
+
+            suspend fun <T : Record> readBounded(
+                type: KClass<T>,
+                lo: Instant,
+                hi: Instant,
+                trackAttempt: Boolean = true,
+                onRecord: (T) -> Unit,
+            ): Boolean {
+                if (type !in selectedRecordTypes) return false
+                val clampedLo = maxOf(lo, windowStart)
+                val clampedHi = minOf(hi, windowEnd)
+                if (!clampedLo.isBefore(clampedHi)) return true
+                if (trackAttempt) attemptedReads++
+                val filter = TimeRangeFilter.between(clampedLo, clampedHi)
+                val typeName = type.simpleName ?: type.toString()
+                val ok = readPages(
+                    type = type,
+                    selfPackage = selfPackage,
+                    onFailure = { failedTypes += (ImportType.entries.firstOrNull { t -> t.recordType == type }?.storageKey ?: typeName) },
+                    onRecord = onRecord,
+                ) { token ->
+                    logQuery(typeName, clampedLo, clampedHi, token)
+                    val page = client.readRecords(ReadRecordsRequest(type, filter, pageSize = PAGE_SIZE, pageToken = token))
+                    page.records to page.pageToken
+                }
+                if (trackAttempt && ok) succeededReads++
+                return ok
+            }
+
+            try {
+                if (StepsRecord::class in selectedRecordTypes) {
+                    attemptedReads++
+                    val res = readRangeResilient(
+                        type = StepsRecord::class,
+                        start = windowStart,
+                        end = windowEnd,
+                        selfPackage = selfPackage,
+                        recordKey = ::stepsRecordKey,
+                        onRecord = { r ->
+                            if (!r.startTime.isBefore(r.endTime)) return@readRangeResilient
+                            val clampedStart = maxOf(r.startTime, windowStart)
+                            val clampedEnd = minOf(r.endTime, windowEnd)
+                            if (!clampedStart.isBefore(clampedEnd)) return@readRangeResilient
+                            val day = dayOf(clampedStart, r.startZoneOffset)
+                            if (!dayInWindow(day)) return@readRangeResilient
+                            val fullSec = (r.endTime.epochSecond - r.startTime.epochSecond).coerceAtLeast(1L)
+                            val clampedSec = clampedEnd.epochSecond - clampedStart.epochSecond
+                            val count = if (clampedSec >= fullSec) r.count
+                            else round(r.count.toDouble() * clampedSec.toDouble() / fullSec.toDouble()).toLong()
+                            if (count <= 0L) return@readRangeResilient
+                            val b = bucket(day)
+                            val src = r.metadata.dataOrigin.packageName
+                            b.stepsBySource[src] = (b.stepsBySource[src] ?: 0L) + count
+                        },
+                    ) { lo, hi, token ->
+                        val cLo = maxOf(lo, windowStart)
+                        val cHi = minOf(hi, windowEnd)
+                        logQuery("StepsRecord", cLo, cHi, token)
+                        val page = client.readRecords(
+                            ReadRecordsRequest(
+                                StepsRecord::class,
+                                TimeRangeFilter.between(cLo, cHi),
+                                pageSize = PAGE_SIZE,
+                                pageToken = token,
+                            ),
+                        )
+                        page.records to page.pageToken
+                    }
+                    if (res.complete) succeededReads++ else failedTypes += ImportType.STEPS.storageKey
+                }
+
+                readBounded(TotalCaloriesBurnedRecord::class, windowStart, windowEnd) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readBounded
+                    val cLo = maxOf(r.startTime, windowStart)
+                    val cHi = minOf(r.endTime, windowEnd)
+                    if (!cLo.isBefore(cHi)) return@readBounded
+                    val day = dayOf(cLo, r.startZoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val fullSec = (r.endTime.epochSecond - r.startTime.epochSecond).coerceAtLeast(1L)
+                    val frac = ((cHi.epochSecond - cLo.epochSecond).toDouble() / fullSec.toDouble()).coerceIn(0.0, 1.0)
+                    val kcal = r.energy.inKilocalories * frac
+                    val src = r.metadata.dataOrigin.packageName
+                    totalKcalRecords.add(KcalRecord(cLo.epochSecond, cHi.epochSecond, kcal, src))
+                    val b = bucket(day)
+                    b.totalKcalBySource[src] = (b.totalKcalBySource[src] ?: 0.0) + kcal
+                }
+
+                readBounded(ActiveCaloriesBurnedRecord::class, windowStart, windowEnd) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readBounded
+                    val cLo = maxOf(r.startTime, windowStart)
+                    val cHi = minOf(r.endTime, windowEnd)
+                    if (!cLo.isBefore(cHi)) return@readBounded
+                    val day = dayOf(cLo, r.startZoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val fullSec = (r.endTime.epochSecond - r.startTime.epochSecond).coerceAtLeast(1L)
+                    val frac = ((cHi.epochSecond - cLo.epochSecond).toDouble() / fullSec.toDouble()).coerceIn(0.0, 1.0)
+                    val kcal = r.energy.inKilocalories * frac
+                    val src = r.metadata.dataOrigin.packageName
+                    activeKcalRecords.add(KcalRecord(cLo.epochSecond, cHi.epochSecond, kcal, src))
+                    val b = bucket(day)
+                    b.activeKcalBySource[src] = (b.activeKcalBySource[src] ?: 0.0) + kcal
+                }
+
+                readBounded(HeartRateRecord::class, windowStart, windowEnd) { r ->
+                    for (s in r.samples) {
+                        if (!instantInWindow(s.time)) continue
+                        val day = dayOf(s.time, r.startZoneOffset)
+                        if (!dayInWindow(day)) continue
+                        val b = bucket(day)
+                        b.hrSum += s.beatsPerMinute
+                        b.hrCount += 1
+                    }
+                }
+
+                readBounded(RestingHeartRateRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    b.rhrSum += r.beatsPerMinute
+                    b.rhrCount += 1
+                }
+
+                readBounded(HeartRateVariabilityRmssdRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    b.hrvSum += r.heartRateVariabilityMillis
+                    b.hrvCount += 1
+                }
+
+                readBounded(SleepSessionRecord::class, windowStart, windowEnd) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readBounded
+                    val clampedStart = maxOf(r.startTime, windowStart)
+                    val clampedEnd = minOf(r.endTime, windowEnd)
+                    if (!clampedStart.isBefore(clampedEnd)) return@readBounded
+                    val day = dayOf(clampedEnd, r.endZoneOffset ?: r.startZoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    if (!seenSleepSessions.add(clampedStart.epochSecond to clampedEnd.epochSecond)) return@readBounded
+                    val b = bucket(day)
+                    val hasOverlappingStages = r.stages.any { stage ->
+                        maxOf(stage.startTime, clampedStart).isBefore(minOf(stage.endTime, clampedEnd))
+                    }
+                    val asleepMin = asleepMinutesClamped(r, clampedStart, clampedEnd)
+                    val totalMin = when {
+                        hasOverlappingStages -> asleepMin
+                        r.stages.isEmpty() -> (clampedEnd.epochSecond - clampedStart.epochSecond) / 60.0
+                        else -> 0.0
+                    }
+                    b.sleepMin += totalMin
+                    b.hasSleep = true
+                    hcSleepSessions.getOrPut(day) { mutableListOf() }.add(
+                        SleepSession(
+                            deviceId = HC_DEVICE,
+                            startTs = clampedStart.epochSecond,
+                            endTs = clampedEnd.epochSecond,
+                            stagesJSON = hcStagesJsonClamped(r, clampedStart, clampedEnd),
+                        ),
+                    )
+                }
+
+                readBounded(OxygenSaturationRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    b.spo2Sum += r.percentage.value
+                    b.spo2Count += 1
+                }
+
+                readBounded(RespiratoryRateRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    b.respSum += r.rate
+                    b.respCount += 1
+                }
+
+                readBounded(Vo2MaxRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    if (r.time.epochSecond >= b.vo2maxTs) {
+                        b.vo2max = r.vo2MillilitersPerMinuteKilogram
+                        b.vo2maxTs = r.time.epochSecond
+                    }
+                }
+
+                readBounded(WeightRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    if (r.time.epochSecond >= b.weightTs) {
+                        b.weightKg = r.weight.inKilograms
+                        b.weightTs = r.time.epochSecond
+                    }
+                }
+
+                readBounded(BodyFatRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    if (r.time.epochSecond >= b.bodyFatTs) {
+                        b.bodyFatPct = r.percentage.value
+                        b.bodyFatTs = r.time.epochSecond
+                    }
+                }
+
+                readBounded(LeanBodyMassRecord::class, windowStart, windowEnd) { r ->
+                    if (!instantInWindow(r.time)) return@readBounded
+                    val day = dayOf(r.time, r.zoneOffset)
+                    if (!dayInWindow(day)) return@readBounded
+                    val b = bucket(day)
+                    if (r.time.epochSecond >= b.leanMassTs) {
+                        b.leanMassKg = r.mass.inKilograms
+                        b.leanMassTs = r.time.epochSecond
+                    }
+                }
+
+                readBounded(ExerciseSessionRecord::class, windowStart, windowEnd) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readBounded
+                    val clampedStart = maxOf(r.startTime, windowStart)
+                    val clampedEnd = minOf(r.endTime, windowEnd)
+                    if (!clampedStart.isBefore(clampedEnd)) return@readBounded
+                    val startDay = dayOf(clampedStart, r.startZoneOffset ?: r.endZoneOffset)
+                    if (!dayInWindow(startDay)) return@readBounded
+                    val startS = clampedStart.epochSecond
+                    val endS = clampedEnd.epochSecond
+                    val sportName = exerciseName(r.exerciseType, r.title)
+                    if (!seenWorkouts.add(Triple(startS, endS, sportName))) return@readBounded
+                    val routePolyline: String? = when (val result = r.exerciseRouteResult) {
+                        is ExerciseRouteResult.Data -> {
+                            val pts = result.exerciseRoute.route
+                                .filter { loc -> !loc.time.isBefore(clampedStart) && !loc.time.isAfter(clampedEnd) }
+                                .map { loc -> RouteMath.LatLng(loc.latitude, loc.longitude) }
+                            if (pts.size >= 2) RouteMath.encode(pts) else null
+                        }
+                        else -> null
+                    }
+                    workouts.add(
+                        WorkoutRow(
+                            deviceId = HC_DEVICE,
+                            startTs = startS,
+                            endTs = endS,
+                            sport = sportName,
+                            source = HC_WORKOUT_SOURCE,
+                            durationS = (endS - startS).toDouble().coerceAtLeast(0.0),
+                            energyKcal = null,
+                            avgHr = null,
+                            maxHr = null,
+                            strain = null,
+                            distanceM = null,
+                            zonesJSON = null,
+                            notes = r.title,
+                            routePolyline = routePolyline,
+                        ),
+                    )
+                    workoutDays.add(startDay)
+                    bucket(startDay).exerciseCount += 1
+                }
+
+                val activeIndex by lazy(LazyThreadSafetyMode.NONE) { KcalIndex(activeKcalRecords) }
+                val totalIndex by lazy(LazyThreadSafetyMode.NONE) { KcalIndex(totalKcalRecords) }
+                for (i in workouts.indices) {
+                    val w = workouts[i]
+                    if (w.endTs <= w.startTs) continue
+                    val day = acc[workoutDays[i]]
+                    val dayBasal = day?.let {
+                        basalKcal(maxSourceDouble(it.totalKcalBySource), maxSourceDouble(it.activeKcalBySource))
+                    }
+                    val better = workoutKcal(activeIndex, totalIndex, dayBasal, w.startTs, w.endTs)
+                    if (better != null) workouts[i] = w.copy(energyKcal = round1(better))
+                }
+
+                // Workout HR enrichment strictly clamped inside [windowStart, windowEnd].
+                for (i in workouts.indices) {
+                    val w = workouts[i]
+                    if (w.endTs <= w.startTs) continue
+                    val samples = mutableListOf<Pair<Long, Long>>()
+                    workoutSamples[i] = samples
+                    readBounded(
+                        HeartRateRecord::class,
+                        Instant.ofEpochSecond(w.startTs),
+                        Instant.ofEpochSecond(w.endTs),
+                        trackAttempt = false,
+                    ) { hr ->
+                        for (s in hr.samples) {
+                            if (instantInWindow(s.time)) samples += s.time.epochSecond to s.beatsPerMinute
+                        }
+                    }
+                    workoutHeartRate(samples, w.startTs, w.endTs)?.let { (avg, max) ->
+                        workouts[i] = w.copy(avgHr = avg, maxHr = max)
+                    }
+                }
+
+                // Workout distance enrichment strictly clamped inside [windowStart, windowEnd] (even with buffer!).
+                for (i in workouts.indices) {
+                    val w = workouts[i]
+                    if (w.endTs <= w.startTs) continue
+                    var meters = 0.0
+                    val ws = w.startTs
+                    val we = w.endTs
+                    readBounded(
+                        DistanceRecord::class,
+                        Instant.ofEpochSecond(ws - DISTANCE_MATCH_BUFFER_S),
+                        Instant.ofEpochSecond(we + DISTANCE_MATCH_BUFFER_S),
+                        trackAttempt = false,
+                    ) { d ->
+                        val rs = d.startTime.epochSecond
+                        val re = d.endTime.epochSecond
+                        val overlap = (minOf(re, we) - maxOf(rs, ws)).coerceAtLeast(0)
+                        meters += when {
+                            re > rs && overlap > 0 -> d.distance.inMeters * (overlap.toDouble() / (re - rs))
+                            re <= rs && rs in (ws - DISTANCE_MATCH_BUFFER_S)..(we + DISTANCE_MATCH_BUFFER_S) -> d.distance.inMeters
+                            else -> 0.0
+                        }
+                    }
+                    if (meters > 0.0) workouts[i] = w.copy(distanceM = round1(meters))
+                }
+
+                if (HydrationRecord::class in selectedRecordTypes) {
+                    hydrationReadOk = readBounded(HydrationRecord::class, windowStart, windowEnd) { r ->
+                        if (!instantInWindow(r.startTime)) return@readBounded
+                        val day = dayOf(r.startTime, null)
+                        if (!dayInWindow(day)) return@readBounded
+                        hydrationMl[day] = (hydrationMl[day] ?: 0.0) + r.volume.inMilliliters
+                    }
+                }
+
+                // Optional Day-0 height read: strictly clamped to [windowStart, windowEnd] (NEVER 10-year syncHeight!).
+                if (allowHeight) {
+                    attemptedReads++
+                    val heightOk = runCatchingCancellable {
+                        logQuery("HeightRecord", windowStart, windowEnd, null)
+                        val newest = client.readRecords(
+                            ReadRecordsRequest(
+                                HeightRecord::class,
+                                TimeRangeFilter.between(windowStart, windowEnd),
+                                ascendingOrder = false,
+                                pageSize = 1,
+                            ),
+                        ).records.firstOrNull()
+                        if (newest != null && instantInWindow(newest.time)) {
+                            applyHeight(context, newest.height.inMeters)
+                        }
+                    }.isSuccess
+                    if (heightOk) succeededReads++ else failedTypes += "height"
+                }
+            } catch (e: Exception) {
+                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+                val reason = "Health Connect Day-0 read failed: ${e.message}"
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason, failedTypes)
+            }
+
+            if (attemptedReads > 0 && succeededReads == 0) {
+                val reason = "All selected Health Connect reads failed (${failedTypes.joinToString(", ")})."
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason, failedTypes)
+            }
+
+            if (hydrationReadOk &&
+                HealthPermission.getReadPermission(HydrationRecord::class) in allowedPermissions &&
+                hydrationEnabledProvider(context)
+            ) {
+                val windowDays = (0 until DAY0_WINDOW_DAYS.toInt()).map { toDate.minusDays(it.toLong()).toString() }
+                val hydrationResult = runCatchingCancellable {
+                    persistHydration(repo, HydrationStore.importWindow(windowDays, hydrationMl))
+                }
+                if (hydrationResult.isFailure) {
+                    val err = hydrationResult.exceptionOrNull()
+                    failedTypes += ImportType.HYDRATION.storageKey
+                    val reason = "Health Connect Day-0 hydration persistence failed: ${err?.message ?: err?.javaClass?.simpleName}"
+                    return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason, failedTypes)
+                }
+            }
+
+            if (failedTypes.isNotEmpty()) {
+                val reason = "Health Connect Day-0 sync incomplete (${failedTypes.joinToString(", ")} failed)."
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason, failedTypes)
+            }
+
+            if (acc.isEmpty() && workouts.isEmpty()) {
+                val summary = ImportSummary(
+                    source = SOURCE,
+                    counts = emptyMap(),
+                    message = "No Health Connect data found in the last 30 days.",
+                )
+                return SyncOutcome(SyncStatus.EMPTY, summary, queryLog, failedTypes = failedTypes)
+            }
+
+            val appleRows = ArrayList<AppleDaily>(acc.size)
+            val dailyRows = ArrayList<DailyMetric>(acc.size)
+            val metricSeriesRows = ArrayList<MetricSeriesRow>(acc.size)
+            for ((day, a) in acc) {
+                val daySteps = maxSourceLong(a.stepsBySource)
+                val dayTotalKcal = maxSourceDouble(a.totalKcalBySource)
+                val dayActiveKcal = maxSourceDouble(a.activeKcalBySource)
+                val hasApple = daySteps > 0L || dayTotalKcal > 0.0 || dayActiveKcal > 0.0 ||
+                    a.vo2max != null || a.weightKg != null || a.hrCount > 0
+                if (hasApple) {
+                    appleRows.add(
+                        AppleDaily(
+                            deviceId = HC_DEVICE,
+                            day = day,
+                            steps = if (daySteps > 0L) daySteps.toInt() else null,
+                            activeKcal = if (dayActiveKcal > 0.0) round1(dayActiveKcal) else null,
+                            basalKcal = basalKcal(dayTotalKcal, dayActiveKcal),
+                            vo2max = a.vo2max?.let { round1(it) },
+                            avgHr = if (a.hrCount > 0) round(a.hrSum.toDouble() / a.hrCount).toInt() else null,
+                            maxHr = null,
+                            walkingHr = null,
+                            weightKg = a.weightKg?.let { round2(it) },
+                        ),
+                    )
+                    a.weightKg?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "weight", round2(it)) }
+                    derivedBmi(a.weightKg, heightCm)?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "bmi", it) }
+                }
+                a.bodyFatPct?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "body_fat", round2(it)) }
+                a.leanMassKg?.let { metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "lean_mass", round2(it)) }
+                if (a.spo2Count > 0) metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "spo2", round1(a.spo2Sum / a.spo2Count))
+
+                val rhr = if (a.rhrCount > 0) round(a.rhrSum.toDouble() / a.rhrCount).toInt() else null
+                val hrv = if (a.hrvCount > 0) round1(a.hrvSum / a.hrvCount) else null
+                val sleep = if (a.hasSleep) round1(a.sleepMin) else null
+                val spo2 = if (a.spo2Count > 0) round1(a.spo2Sum / a.spo2Count) else null
+                val resp = if (a.respCount > 0) round1(a.respSum / a.respCount) else null
+                val exCount = if (a.exerciseCount > 0) a.exerciseCount else null
+                if (hrv != null) metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "hrv_rmssd", hrv)
+                if (rhr != null || hrv != null || sleep != null || spo2 != null || resp != null || exCount != null) {
+                    dailyRows.add(
+                        DailyMetric(
+                            deviceId = HC_DEVICE,
+                            day = day,
+                            totalSleepMin = sleep,
+                            restingHr = rhr,
+                            avgHrv = hrv,
+                            avgSdnn = null,
+                            spo2Pct = spo2,
+                            respRateBpm = resp,
+                            exerciseCount = exCount,
+                        ),
+                    )
+                }
+            }
+
+            val committedDays = ArrayList<String>()
+            try {
+                saveWakeDays(repo, dailyRows, hcSleepSessions, committedDays)
+                if (appleRows.isNotEmpty()) {
+                    repo.upsertDevice(HC_DEVICE, name = SOURCE)
+                    repo.upsertAppleDaily(appleRows)
+                }
+                if (metricSeriesRows.isNotEmpty()) repo.upsertMetricSeries(metricSeriesRows)
+                if (workouts.isNotEmpty()) {
+                    repo.upsertWorkouts(workouts)
+                    fileWorkoutHeartRate(context, workouts, workoutSamples)
+                }
+            } catch (e: Exception) {
+                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+                val reason = "Saving Health Connect Day-0 data failed: ${e.message}"
+                return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason, failedTypes)
+            }
+
+            val counts = buildMap {
+                if (appleRows.isNotEmpty()) put("appleDaily", appleRows.size)
+                if (committedDays.isNotEmpty()) put("dailyMetric", committedDays.size)
+                if (workouts.isNotEmpty()) put("workout", workouts.size)
+            }
+            val touchedDays = sortedSetOf<String>().apply {
+                addAll(appleRows.map { it.day })
+                addAll(committedDays)
+                addAll(workoutDays)
+            }
+            val total = counts.values.sum()
+            val status = when {
+                failedTypes.isNotEmpty() -> SyncStatus.PARTIAL
+                total == 0 -> SyncStatus.EMPTY
+                else -> SyncStatus.COMPLETE
+            }
+            val summary = ImportSummary(
+                source = SOURCE,
+                counts = counts,
+                firstDay = touchedDays.firstOrNull(),
+                lastDay = touchedDays.lastOrNull(),
+                message = if (total == 0) "No Health Connect data found in the last 30 days."
+                else "Imported $total rows from Health Connect (30d).",
+            )
+            return SyncOutcome(status, summary, queryLog, failedTypes = failedTypes)
+        }
+
+        if (writerAdmission == null) return runDay0()
+        return when (val admitted = writerAdmission.admit(
+            kind = com.noop.ProcessWriterAdmission.Kind.DAY0_HC_IMPORT,
+            expectedGeneration = expectedGeneration,
+            lease = lease,
+            block = { runDay0() },
+        )) {
+            is com.noop.ProcessWriterAdmission.AdmissionResult.Executed -> admitted.value
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedSampleMode -> {
+                val reason = "Health Connect Day-0 import suppressed in Sample mode."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedStaleGeneration -> {
+                val reason = "Health Connect Day-0 import cancelled by a newer session or restore."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+            is com.noop.ProcessWriterAdmission.AdmissionResult.RejectedNestedReentry -> {
+                val reason = "Health Connect Day-0 import rejected due to nested writer re-entry."
+                SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), queryLog, reason)
+            }
+        }
+    }
+
+    private suspend fun importBodyWithOutcome(
         context: Context,
         repo: WhoopRepository,
         heightCm: Double,
         types: Set<ImportType>?,
         incremental: Boolean,
-    ): ImportSummary {
-        if (!incremental) {
-            // Full manual re-import clears any stale Changes token before running and persists a fresh
-            // token upon completion.
-            NoopPrefs.clearHcChangesToken(context)
-        }
-
+        clientProvider: (Context) -> HealthConnectClient = ::client,
+        persistHydration: suspend (WhoopRepository, Map<String, Double>) -> Unit = { r, m ->
+            HydrationStore.setImported(r, m)
+        },
+        hydrationEnabledProvider: (Context) -> Boolean = NoopPrefs::hydrationTracking,
+        now: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): SyncOutcome {
         // Other apps' meals for the energy plan, with every import, not only when the Food page opens.
         try { FoodHealthConnect.importDays(context) } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
             ImportProgress.quietFailure(context, "reading meals", e.message ?: e::class.java.simpleName)
         }
 
-        val client = client(context)
+        val client = clientProvider(context)
 
         // Verify the permissions really are granted (the UI may have been dismissed).
         val granted = try {
             client.permissionController.getGrantedPermissions()
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-            return ImportSummary.failure(SOURCE, "Could not read Health Connect permissions: ${e.message}")
+            val reason = "Could not read Health Connect permissions: ${e.message}"
+            return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
         }
         // #645 follow-up: a user who predates the category selector has nothing stored — recover their
         // real scope from the grants before deciding what to read, or the first import after the update
@@ -561,32 +1319,25 @@ object HealthConnectImporter {
         // and is caught/skipped in [readAll] (same path as #34) — so we only need to bail when NOTHING is
         // granted. The user choosing exactly what NOOP can see is the intended behaviour.
         if (!anySelectedGranted(effectiveTypes, granted)) {
-            return ImportSummary.failure(
-                SOURCE,
-                "No selected Health Connect data types are granted. Allow at least one selected type, then import.",
-            )
+            val reason = "No selected Health Connect data types are granted. Allow at least one selected type, then import."
+            return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
         }
 
-        val zone = ZoneId.systemDefault()
-        val end = Instant.now()
+        val end = now
         // #528: skip our own writes on import (see readAll / isSelfWritten).
         val selfPackage = context.packageName
         val selectedRecordTypes = readableRecordTypes(effectiveTypes, granted)
         val currentScope = changesScopeKey(selectedRecordTypes)
         val storedScope = NoopPrefs.hcChangesTokenScope(context)
-        if (storedScope != null && storedScope != currentScope) {
-            // Permission or type-selection scope changed: drop stale Changes token.
-            NoopPrefs.clearHcChangesToken(context)
-        }
 
         val syncPlan = resolveSyncPlan(
             incremental = incremental,
             storedToken = NoopPrefs.hcChangesToken(context),
-            storedScope = NoopPrefs.hcChangesTokenScope(context),
+            storedScope = storedScope,
             currentScope = currentScope,
             lastSyncMs = NoopPrefs.hcLastSync(context),
             now = end,
-            nowProvider = Instant::now,
+            nowProvider = { maxOf(end, Instant.now()) },
             zone = zone,
             selfPackage = selfPackage,
             fetchChanges = { token -> ChangesPage.from(client.getChanges(token)) },
@@ -601,15 +1352,20 @@ object HealthConnectImporter {
             NoopPrefs.setHcChangesToken(context, syncPlan.nextToken)
             NoopPrefs.setHcChangesTokenScope(context, currentScope)
             recordImportRun(context, rows = 0, throughDay = null)
-            return ImportSummary(
-                source = SOURCE,
-                counts = emptyMap(),
-                message = "Nothing new to import from Health Connect.",
+            return SyncOutcome(
+                status = SyncStatus.EMPTY,
+                summary = ImportSummary(
+                    source = SOURCE,
+                    counts = emptyMap(),
+                    message = "Nothing new to import from Health Connect.",
+                ),
             )
         }
         val readPlan = syncPlan as SyncWindowDecision.ReadWindows
         for ((wStart, wEnd) in readPlan.windows) {
-            invalidWindow(wStart, wEnd)?.let { return it }
+            invalidWindow(wStart, wEnd)?.let { invalid ->
+                return SyncOutcome(SyncStatus.FAILED, invalid, failureReason = invalid.message)
+            }
         }
 
         if (readPlan.fullScan) {
@@ -619,16 +1375,9 @@ object HealthConnectImporter {
                 if (e is kotlin.coroutines.cancellation.CancellationException) throw e
                 ImportProgress.quietFailure(context, "refiling legacy rows", e.message ?: e::class.java.simpleName)
             }
-            // #112 follow-up heal: purge the shadow rows earlier imports wrote while the covered-days
-            // gate missed active-strap ids — sparse HC-shaped "my-whoop" sleep/daily rows sitting over
-            // nights the strap's computed ("-noop") source already covers. Runs BEFORE this import's
-            // own gate is read so the healed coverage is what gets consulted. Idempotent, best-effort
-            // like the refile above.
-            try { repo.purgeHcShadowedStrapDays() } catch (e: Exception) {
-                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                ImportProgress.quietFailure(context, "purging shadowed strap days", e.message ?: e::class.java.simpleName)
-            }
         }
+
+        val failedTypes = linkedSetOf<String>()
 
         // A granted permission can outlive the type selection that originally requested it. Gate
         // on BOTH here so switching a type off stops its reads immediately without requiring the
@@ -644,8 +1393,12 @@ object HealthConnectImporter {
             // added would be the one that forgets.
             ImportProgress.step(context, ImportProgress.Step.READING, type.simpleName)
             val kindKey = ImportType.entries.firstOrNull { it.recordType == type }?.storageKey
-            return readAll(client, type, range, selfPackage,
-                           onFailure = { ImportProgress.problem(context, kindKey, it) }, onRecord = onRecord)
+            val ok = readAll(client, type, range, selfPackage,
+                             onFailure = { ImportProgress.problem(context, kindKey, it) }, onRecord = onRecord)
+            if (!ok) {
+                failedTypes += (kindKey ?: type.simpleName ?: "unknown")
+            }
+            return ok
         }
 
         // Per-day accumulators. Keyed by "YYYY-MM-DD" (local).
@@ -685,7 +1438,7 @@ object HealthConnectImporter {
         // SleepSessionRecord to a per-day minute total and never wrote a SleepSession row, so the Sleep
         // screen (which reads repo.sleepSessions) fell to its empty state. Keep each night's bounds +
         // per-stage minutes here, paired with its wake day for the coveredDays gate at write-out.
-        val hcSleepSessions = ArrayList<Pair<String, SleepSession>>()
+        val hcSleepSessions = HashMap<String, MutableList<SleepSession>>()
         val seenSleepSessions = HashSet<Pair<Long, Long>>()
         // Sessions whose route Health Connect holds back until the wearer allows routes there ([routesAwaitingConsent]).
         var routesHeldBack = 0
@@ -728,16 +1481,18 @@ object HealthConnectImporter {
                         )
                         page.records to page.pageToken
                     }
-                    if (!res.complete && res.lastFailureDetail != null) {
+                    if (!res.complete) {
+                        val detail = res.lastFailureDetail ?: "read failed"
                         if (res.skippedBuckets > 0 && !res.aborted) {
                             ImportProgress.quietFailure(
                                 context,
                                 "reading steps (${res.skippedBuckets} malformed bucket(s) skipped)",
-                                res.lastFailureDetail,
+                                detail,
                             )
                         } else {
-                            ImportProgress.problem(context, ImportType.STEPS.storageKey, res.lastFailureDetail)
+                            ImportProgress.problem(context, ImportType.STEPS.storageKey, detail)
                         }
+                        failedTypes += ImportType.STEPS.storageKey
                     }
                 }
                 // --- Total calories burned (basal + active) ---
@@ -793,6 +1548,7 @@ object HealthConnectImporter {
                 }
                 // --- Sleep sessions -> per-day total sleep minutes, assigned to the WAKE day ---
                 readSelected(SleepSessionRecord::class, filter) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readSelected
                     // Wake-day keyed, so the END offset is the right one — but a writer that sets only the
                     // start offset is common, and the start is far better evidence of the sleeper's zone than
                     // the phone's zone at import time. Fall through start before giving up.
@@ -801,7 +1557,7 @@ object HealthConnectImporter {
                     if (!seenSleepSessions.add(r.startTime.epochSecond to r.endTime.epochSecond)) return@readSelected
                     val b = bucket(day)
                     // Prefer summed asleep-stage minutes; fall back to session span when no stages.
-                    val asleepMin = asleepMinutes(r)
+                    val asleepMin = asleepMinutesClamped(r, r.startTime, r.endTime)
                     val totalMin = if (asleepMin > 0.0) asleepMin
                     else (r.endTime.epochSecond - r.startTime.epochSecond) / 60.0
                     b.sleepMin += totalMin
@@ -810,11 +1566,11 @@ object HealthConnectImporter {
                     // are epoch SECONDS (what repo.sleepSessions queries). Per-stage minutes -> stagesJSON in the
                     // same shape the WHOOP CSV / Xiaomi importers use; a generic-SLEEPING-only night has no
                     // sub-stage breakdown so stagesJSON is null and the row rides on totalSleepMin.
-                    hcSleepSessions.add(day to SleepSession(
-                        deviceId = WHOOP,
+                    hcSleepSessions.getOrPut(day) { mutableListOf() }.add(SleepSession(
+                        deviceId = HC_DEVICE,
                         startTs = r.startTime.epochSecond,
                         endTs = r.endTime.epochSecond,
-                        stagesJSON = hcStagesJson(r),
+                        stagesJSON = hcStagesJsonClamped(r, r.startTime, r.endTime),
                     ))
                 }
                 // --- SpO2 (%) -> per-day average ---
@@ -877,6 +1633,7 @@ object HealthConnectImporter {
                 }
                 // --- Exercise sessions -> WorkoutRow(source="health-connect") ---
                 readSelected(ExerciseSessionRecord::class, filter) { r ->
+                    if (!r.startTime.isBefore(r.endTime)) return@readSelected
                     val startDay = dayOf(r.startTime, r.startZoneOffset)
                     if (!dayAccepted(startDay)) return@readSelected
                     val startS = r.startTime.epochSecond
@@ -892,9 +1649,9 @@ object HealthConnectImporter {
                     // the workout still lands with its distance/HR — just no map, same as today.
                     val routePolyline: String? = when (val result = r.exerciseRouteResult) {
                         is ExerciseRouteResult.Data -> {
-                            val pts = result.exerciseRoute.route.map { loc ->
-                                RouteMath.LatLng(loc.latitude, loc.longitude)
-                            }
+                            val pts = result.exerciseRoute.route
+                                .filter { loc -> !loc.time.isBefore(r.startTime) && !loc.time.isAfter(r.endTime) }
+                                .map { loc -> RouteMath.LatLng(loc.latitude, loc.longitude) }
                             if (pts.size >= 2) RouteMath.encode(pts) else null
                         }
                         is ExerciseRouteResult.ConsentRequired -> {
@@ -967,6 +1724,8 @@ object HealthConnectImporter {
             } else {
                 emptyList()
             }
+            // Let the provider supply fresh measurements for a renamed session. Only the
+            // atomic title correction can verify the old snapshot and fill remaining gaps.
             val existingWorkoutsByKey = storedWorkouts.associateBy { Triple(it.startTs, it.endTs, it.sport) }
             val enrichmentPlans = Array(workouts.size) { i ->
                 val w = workouts[i]
@@ -1030,9 +1789,9 @@ object HealthConnectImporter {
             }
             // --- Water (#949) ---
             if (readPlan.readHydration) {
-                val hydrationStart = LocalDate.now(zone).minusDays(HYDRATION_WINDOW_DAYS - 1)
+                val hydrationStart = end.atZone(zone).toLocalDate().minusDays(HYDRATION_WINDOW_DAYS - 1)
                     .atStartOfDay(zone).toInstant()
-                val hydrationEnd = maxOf(Instant.now(), readPlan.windows.maxOf { it.second })
+                val hydrationEnd = maxOf(end, readPlan.windows.maxOf { it.second })
                 hydrationReadOk = readSelected(
                     HydrationRecord::class, TimeRangeFilter.between(hydrationStart, hydrationEnd),
                 ) { r ->
@@ -1042,7 +1801,8 @@ object HealthConnectImporter {
             }
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-            return ImportSummary.failure(SOURCE, "Health Connect read failed: ${e.message}")
+            val reason = "Health Connect read failed: ${e.message}"
+            return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason)
         }
 
         // Zero-fill the whole hydration window and write it, BEFORE the "nothing found" bail below:
@@ -1057,56 +1817,52 @@ object HealthConnectImporter {
         // the user has turned off — and skipping it saves writing a window of rows nothing will read.
         if (hydrationReadOk &&
             HealthPermission.getReadPermission(HydrationRecord::class) in granted &&
-            NoopPrefs.hydrationTracking(context)
+            hydrationEnabledProvider(context)
         ) {
-            val today = LocalDate.now(zone)
+            val today = end.atZone(zone).toLocalDate()
             val windowDays = (0 until HYDRATION_WINDOW_DAYS.toInt())
                 .map { today.minusDays(it.toLong()).toString() }
             try {
-                HydrationStore.setImported(repo, HydrationStore.importWindow(windowDays, hydrationMl))
+                persistHydration(repo, HydrationStore.importWindow(windowDays, hydrationMl))
             } catch (e: Exception) {
-                // Best-effort: a hydration write failure must not sink an otherwise good import. It is
-                // data the wearer chose, though, so it is said rather than swallowed.
+                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
                 ImportProgress.problem(context, ImportType.HYDRATION.storageKey,
                                        e.message ?: e::class.java.simpleName)
+                failedTypes += ImportType.HYDRATION.storageKey
             }
         }
 
         // Only when workouts were actually read: a skipped read says nothing about routes.
-        if (ExerciseSessionRecord::class in selectedRecordTypes) {
-            runCatching { prefs(context).edit().putInt(ROUTES_CONSENT_KEY, routesHeldBack).apply() }
+        if (ExerciseSessionRecord::class in selectedRecordTypes && ImportType.WORKOUTS.storageKey !in failedTypes) {
+            runCatchingCancellable { prefs(context).edit().putInt(ROUTES_CONSENT_KEY, routesHeldBack).apply() }
         }
 
         if (acc.isEmpty() && workouts.isEmpty()) {
+            if (failedTypes.isNotEmpty()) {
+                val reason = "Health Connect sync incomplete (${failedTypes.joinToString(", ")} failed)."
+                return SyncOutcome(
+                    status = SyncStatus.FAILED,
+                    summary = ImportSummary.failure(SOURCE, reason),
+                    failureReason = reason,
+                    failedTypes = failedTypes,
+                )
+            }
             readPlan.nextTokenToSave?.let { token ->
                 NoopPrefs.setHcChangesToken(context, token)
                 NoopPrefs.setHcChangesTokenScope(context, currentScope)
             }
             recordImportRun(context, rows = 0, throughDay = null)
-            return ImportSummary(
-                source = SOURCE,
-                counts = emptyMap(),
-                message = "No Health Connect data found to import.",
+            return SyncOutcome(
+                status = SyncStatus.EMPTY,
+                summary = ImportSummary(
+                    source = SOURCE,
+                    counts = emptyMap(),
+                    message = "No Health Connect data found to import.",
+                ),
             )
         }
 
-        // Everything is read; what follows turns it into rows. The strap-coverage read below is already
-        // part of that, and it is a store read over every strap source, so it belongs on this side of the
-        // line rather than looking like a stalled last record type.
         ImportProgress.step(context, ImportProgress.Step.SORTING)
-
-        // Days the strap already covers: read ONCE so we never clobber richer strap data. This is
-        // the UNION across EVERY strap-native source id — the canonical raw "my-whoop" + computed
-        // "my-whoop-noop" pair AND any actively paired strap's "whoop-<mac>" / "whoop-<mac>-noop"
-        // rows (#112 follow-up: the gate previously knew only the canonical pair, so a re-paired
-        // strap's fresh nights were invisible to it and the sparse HC backfill shadowed them). The
-        // computed rows are the ONLY source for a strap-only WHOOP user (no raw daily rows exist),
-        // so without them the sparse HC backfill (recovery/strain/stages = null) shadows the computed
-        // day and blanks Today / regresses Sleep stages (#112). Each read is wrapped so a missing
-        // source is empty, not fatal; HC still gap-fills any day the strap did NOT cover.
-        val coveredDays: Set<String> = buildSet {
-            for (id in strapSourceIds(repo)) addAll(strapDays(repo, id))
-        }
 
         val appleRows = ArrayList<AppleDaily>(acc.size)
         val dailyRows = ArrayList<DailyMetric>(acc.size)
@@ -1167,68 +1923,69 @@ object HealthConnectImporter {
             // day read takes it only where the strap's row has no SpO2.
             if (a.spo2Count > 0) metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "spo2", round1(a.spo2Sum / a.spo2Count))
 
-            // DailyMetric (my-whoop): resting-HR / HRV / sleep-minutes / SpO2 / respiration,
-            // ONLY for days the strap does not already cover (raw OR computed).
-            if (day !in coveredDays) {
-                val rhr = if (a.rhrCount > 0) round(a.rhrSum.toDouble() / a.rhrCount).toInt() else null
-                val hrv = if (a.hrvCount > 0) round1(a.hrvSum / a.hrvCount) else null
-                val sleep = if (a.hasSleep) round1(a.sleepMin) else null
-                val spo2 = if (a.spo2Count > 0) round1(a.spo2Sum / a.spo2Count) else null
-                val resp = if (a.respCount > 0) round1(a.respSum / a.respCount) else null
-                val exCount = if (a.exerciseCount > 0) a.exerciseCount else null
-                val hasMetric = rhr != null || hrv != null || sleep != null ||
-                    spo2 != null || resp != null || exCount != null
-                if (hasMetric) {
-                    dailyRows.add(
-                        DailyMetric(
-                            deviceId = WHOOP,
-                            day = day,
-                            totalSleepMin = sleep,
-                            restingHr = rhr,
-                            // Health Connect exposes RMSSD, not SDNN: keep avgSdnn null rather than
-                            // relabelling a different statistic. Apple Health's SDNN importer fills both.
-                            avgHrv = hrv,
-                            spo2Pct = spo2,
-                            respRateBpm = resp,
-                            exerciseCount = exCount,
-                        )
+            // DailyMetric (health-connect): preserve explicit Health Connect identity & RMSSD method
+            // instead of forging strap rows under "my-whoop"; GooseSourceMerge resolves per-metric precedence.
+            val rhr = if (a.rhrCount > 0) round(a.rhrSum.toDouble() / a.rhrCount).toInt() else null
+            val hrv = if (a.hrvCount > 0) round1(a.hrvSum / a.hrvCount) else null
+            val sleep = if (a.hasSleep) round1(a.sleepMin) else null
+            val spo2 = if (a.spo2Count > 0) round1(a.spo2Sum / a.spo2Count) else null
+            val resp = if (a.respCount > 0) round1(a.respSum / a.respCount) else null
+            val exCount = if (a.exerciseCount > 0) a.exerciseCount else null
+            if (hrv != null) metricSeriesRows += MetricSeriesRow(HC_DEVICE, day, "hrv_rmssd", hrv)
+            if (rhr != null || hrv != null || sleep != null || spo2 != null || resp != null || exCount != null) {
+                dailyRows.add(
+                    DailyMetric(
+                        deviceId = HC_DEVICE,
+                        day = day,
+                        totalSleepMin = sleep,
+                        restingHr = rhr,
+                        // Health Connect exposes RMSSD, not SDNN.
+                        avgHrv = hrv,
+                        avgSdnn = null,
+                        spo2Pct = spo2,
+                        respRateBpm = resp,
+                        exerciseCount = exCount,
                     )
-                }
+                )
             }
         }
 
         // Persist. Register the devices we write under so name() lookups resolve.
         ImportProgress.step(context, ImportProgress.Step.SAVING)
+        val committedDays = ArrayList<String>()
+        val tokenToCommit = if (failedTypes.isEmpty()) readPlan.nextTokenToSave else null
         try {
-            if (appleRows.isNotEmpty()) {
-                repo.upsertDevice(HC_DEVICE, name = "Health Connect")
-                repo.upsertAppleDaily(appleRows)
-            }
-            if (metricSeriesRows.isNotEmpty()) repo.upsertMetricSeries(metricSeriesRows)
-            if (dailyRows.isNotEmpty()) {
-                repo.upsertDevice(WHOOP, name = "WHOOP")
-                repo.upsertDailyMetrics(dailyRows)
-            }
-            // #983: write the collected sleep sessions under WHOOP, but ONLY for days the strap does not
-            // already cover (same guard as the daily rows) so a real strap night is never shadowed.
-            val sleepRows = hcSleepSessions.filter { it.first !in coveredDays }.map { it.second }
-            if (sleepRows.isNotEmpty()) {
-                repo.upsertDevice(WHOOP, name = "WHOOP")
-                repo.upsertSleepSessions(sleepRows)
-            }
-            if (workouts.isNotEmpty()) {
-                // Sessions imported before 2026-11-11 stored the provider's title as their sport (`exerciseName`).
-                // The sport is part of a workout's key, so the corrected row would sit beside the old one: the
-                // old row goes first, and only where its sport is exactly that session's title.
-                val stale = legacyTitleRows(storedWorkouts, workouts)
-                stale.forEach { repo.deleteWorkout(it) }
-                repo.upsertWorkouts(workouts)
-                fileWorkoutHeartRate(context, workouts, workoutSamples)
+            withCommittedChangesToken(tokenToCommit, advance = { token ->
+                NoopPrefs.setHcChangesToken(context, token)
+                NoopPrefs.setHcChangesTokenScope(context, currentScope)
+            }) {
+                saveWakeDays(repo, dailyRows, hcSleepSessions, committedDays)
+                if (appleRows.isNotEmpty()) {
+                    repo.upsertDevice(HC_DEVICE, name = "Health Connect")
+                    repo.upsertAppleDaily(appleRows)
+                }
+                if (metricSeriesRows.isNotEmpty()) repo.upsertMetricSeries(metricSeriesRows)
+                if (workouts.isNotEmpty()) {
+                    // Correct stale keys where earlier imports used the provider's title as the sport.
+                    repo.upsertHealthConnectWorkouts(workouts, legacyTitleRows(storedWorkouts, workouts))
+                    fileWorkoutHeartRate(context, workouts, workoutSamples)
+                }
             }
         } catch (e: Exception) {
             if (e is kotlin.coroutines.cancellation.CancellationException) throw e
             ImportProgress.problem(context, kindKey = null, reason = e.message ?: e::class.java.simpleName)
-            return ImportSummary.failure(SOURCE, "Saving Health Connect data failed: ${e.message}")
+            val reason = "Saving Health Connect data failed: ${e.message}"
+            return SyncOutcome(SyncStatus.FAILED, ImportSummary.failure(SOURCE, reason), failureReason = reason, failedTypes = failedTypes)
+        }
+
+        if (failedTypes.isNotEmpty()) {
+            val reason = "Health Connect sync incomplete (${failedTypes.joinToString(", ")} failed)."
+            return SyncOutcome(
+                status = SyncStatus.FAILED,
+                summary = ImportSummary.failure(SOURCE, reason),
+                failureReason = reason,
+                failedTypes = failedTypes,
+            )
         }
 
         // R5-05: the newest Health Connect height fills the profile (BMI, BMR) when the wearer has not typed one.
@@ -1251,33 +2008,33 @@ object HealthConnectImporter {
 
         val counts = buildMap {
             if (appleRows.isNotEmpty()) put("appleDaily", appleRows.size)
-            if (dailyRows.isNotEmpty()) put("dailyMetric", dailyRows.size)
+            if (committedDays.isNotEmpty()) put("dailyMetric", committedDays.size)
             if (workouts.isNotEmpty()) put("workout", workouts.size)
         }
 
         // Day range across everything we touched (aggregates + workout start days).
         val touchedDays = sortedSetOf<String>().apply {
             addAll(appleRows.map { it.day })
-            addAll(dailyRows.map { it.day })
+            addAll(committedDays)
             addAll(workoutDays)   // #1002: same keys the workouts were bucketed under
         }
         val firstDay = touchedDays.firstOrNull()
         val lastDay = touchedDays.lastOrNull()
 
         val total = counts.values.sum()
-        readPlan.nextTokenToSave?.let { token ->
-            NoopPrefs.setHcChangesToken(context, token)
-            NoopPrefs.setHcChangesTokenScope(context, currentScope)
-        }
         // #1735: record that an import RAN and what it brought.
         recordImportRun(context, rows = total, throughDay = lastDay)
-        return ImportSummary(
+        val summary = ImportSummary(
             source = SOURCE,
             counts = counts,
             firstDay = firstDay,
             lastDay = lastDay,
             message = if (total == 0) "Nothing new to import from Health Connect."
             else "Imported $total rows from Health Connect.",
+        )
+        return SyncOutcome(
+            status = if (total == 0) SyncStatus.EMPTY else SyncStatus.COMPLETE,
+            summary = summary,
         )
     }
 
@@ -1470,6 +2227,7 @@ object HealthConnectImporter {
     ): WorkoutEnrichmentPlan {
         val matched = existing != null &&
             existing.deviceId == fresh.deviceId &&
+            existing.source == fresh.source &&
             existing.startTs == fresh.startTs &&
             existing.endTs == fresh.endTs &&
             existing.sport == fresh.sport
@@ -1951,78 +2709,107 @@ object HealthConnectImporter {
 
     // MARK: - strap-coverage helpers
 
-    /**
-     * The set of "YYYY-MM-DD" days the strap already covers under [deviceId], read defensively:
-     * a missing/empty source (the normal case for raw "my-whoop" on a strap-only user) yields an
-     * empty set rather than throwing. The caller unions every strap-native source (#112).
-     */
-    private suspend fun strapDays(repo: WhoopRepository, deviceId: String): Set<String> =
-        try {
-            coveredDaySet(repo.days(deviceId))
-        } catch (e: Exception) {
-            emptySet()
+    internal suspend fun saveWakeDays(
+        repo: WhoopRepository,
+        dailyRows: List<DailyMetric>,
+        sessionsByWakeDay: Map<String, List<SleepSession>>,
+        committedDays: MutableList<String>,
+    ) {
+        if (dailyRows.isEmpty()) return
+        val whoopRows = dailyRows.filter { it.deviceId == WHOOP }
+        val nonWhoopRows = dailyRows.filter { it.deviceId != WHOOP }
+
+        if (nonWhoopRows.isNotEmpty()) {
+            val deviceIds = nonWhoopRows.map { it.deviceId }.distinct()
+            for (id in deviceIds) {
+                repo.upsertDevice(id, name = if (id == HC_DEVICE) SOURCE else id)
+            }
+            for (row in nonWhoopRows) {
+                if (repo.commitHealthConnectWakeDay(row, sessionsByWakeDay[row.day].orEmpty())) {
+                    committedDays.add(row.day)
+                }
+            }
         }
 
-    /**
-     * Every source id whose daily rows count as STRAP coverage for the #112 skip-set: the discovered
-     * strap-native ids present in the daily cache, always unioned with the canonical
-     * [WHOOP] / [WHOOP_COMPUTED] pair (so an empty/failed discovery degrades to the old behaviour,
-     * never below it). Read defensively — a DB error must not fail the import.
-     */
-    private suspend fun strapSourceIds(repo: WhoopRepository): Set<String> =
-        try {
-            repo.dailyMetricDeviceIds().filterTo(hashSetOf(WHOOP, WHOOP_COMPUTED)) {
-                isStrapNativeSourceId(it)
+        if (whoopRows.isNotEmpty()) {
+            val touched = whoopRows.map { it.day }
+            val straps = repo.pairedDevices().filter(com.noop.ble.SourceIdentity::isWhoop)
+            val selected = straps.firstOrNull { it.status == com.noop.data.DeviceStatus.active.name }
+            val sources = WhoopRepository.rawWhoopSourceIdsFor(selected?.id ?: WHOOP, straps.map { it.id })
+            val coverage = sources.flatMap { repo.importedSourceIds(it) + repo.computedSourceIds(it) }.toSet()
+            val covered = buildSet {
+                for (id in coverage) {
+                    addAll(repo.dailyMetricDays(id, touched))
+                }
             }
-        } catch (e: Exception) {
-            setOf(WHOOP, WHOOP_COMPUTED)
+            if (covered.size < whoopRows.size) {
+                repo.upsertDevice(WHOOP, name = "WHOOP")
+                for (row in whoopRows) {
+                    if (row.day !in covered && repo.commitHealthConnectWakeDay(row, sessionsByWakeDay[row.day].orEmpty())) {
+                        committedDays.add(row.day)
+                    }
+                }
+            }
         }
+    }
+
+    internal suspend fun withCommittedChangesToken(
+        token: String?,
+        advance: (String) -> Unit,
+        persist: suspend () -> Unit,
+    ) {
+        persist()
+        token?.let(advance)
+    }
 
     /**
      * True when [id] is a strap-native daily-metric source: the canonical raw "my-whoop", ANY
      * on-device computed "-noop" source, or an actively paired strap's raw "whoop-<mac>" id.
      * These are the sources whose days the HC backfill must never shadow; importer-owned sources
      * ("health-connect", "apple-health", band importers) are NOT strap coverage. Internal (not
-     * private) so the #112 skip-set semantics stay unit-testable without Room/Context, like
-     * [coveredDaySet].
+     * private) so source classification can be tested without the Android client.
      */
+    @Deprecated("Use the registry and ordered source union when a store is available")
     internal fun isStrapNativeSourceId(id: String): Boolean {
         val s = id.lowercase()
-        return s == WHOOP || s.endsWith("-noop") || s.startsWith("whoop-")
+        return s == WHOOP || WhoopRepository.isDetectedWorkout(s) || s.startsWith("whoop-")
     }
-
-    /**
-     * Pure mapper: the distinct local days carried by [rows]. Factored out (and internal) so the
-     * #112 skip-set semantics — a strap-only user is covered by their COMPUTED rows — can be
-     * unit-tested without Room/Context. Unioning two of these (raw + computed) is what stops the
-     * sparse Health Connect backfill from shadowing a day the strap already covered.
-     */
-    internal fun coveredDaySet(rows: List<DailyMetric>): Set<String> =
-        rows.mapTo(HashSet()) { it.day }
 
     // MARK: - field mapping helpers
 
-    /** Sum of asleep-stage durations (minutes). Excludes AWAKE / OUT_OF_BED / UNKNOWN. */
-    private fun asleepMinutes(r: SleepSessionRecord): Double {
+    /** Sum of asleep-stage durations (minutes) clamped to `[clampedStart, clampedEnd]`. Excludes AWAKE / OUT_OF_BED / UNKNOWN. */
+    private fun asleepMinutesClamped(
+        r: SleepSessionRecord,
+        clampedStart: Instant,
+        clampedEnd: Instant,
+    ): Double {
         if (r.stages.isEmpty()) return 0.0
         var min = 0.0
         for (stage in r.stages) {
             if (stage.stage in ASLEEP_STAGES) {
-                min += (stage.endTime.epochSecond - stage.startTime.epochSecond) / 60.0
+                val lo = maxOf(stage.startTime, clampedStart)
+                val hi = minOf(stage.endTime, clampedEnd)
+                if (lo.isBefore(hi)) {
+                    min += (hi.epochSecond - lo.epochSecond) / 60.0
+                }
             }
         }
         return min
     }
 
-    /** Build the `[{stage,min},...]` stagesJSON (same shape as the WHOOP CSV / Xiaomi importers) from a
-     *  Health Connect sleep session's per-stage segments (#983). Returns null when the session carries no
-     *  sub-stage breakdown (e.g. a generic STAGE_TYPE_SLEEPING-only record), so the night rides on its
-     *  total minutes alone. */
-    private fun hcStagesJson(r: SleepSessionRecord): String? {
+    /** Build the `[{stage,min},...]` stagesJSON clamped to `[clampedStart, clampedEnd]`. */
+    private fun hcStagesJsonClamped(
+        r: SleepSessionRecord,
+        clampedStart: Instant,
+        clampedEnd: Instant,
+    ): String? {
         if (r.stages.isEmpty()) return null
         var light = 0.0; var deep = 0.0; var rem = 0.0; var awake = 0.0
         for (s in r.stages) {
-            val min = (s.endTime.epochSecond - s.startTime.epochSecond) / 60.0
+            val lo = maxOf(s.startTime, clampedStart)
+            val hi = minOf(s.endTime, clampedEnd)
+            if (!lo.isBefore(hi)) continue
+            val min = (hi.epochSecond - lo.epochSecond) / 60.0
             when (s.stage) {
                 SleepSessionRecord.STAGE_TYPE_LIGHT -> light += min
                 SleepSessionRecord.STAGE_TYPE_DEEP -> deep += min
@@ -2279,13 +3066,14 @@ object HealthConnectImporter {
         if (endS <= startS) return null
         val fromActive = activeIndex.sumInWindow(startS, endS)
         val totalInWindow = totalIndex.sumInWindow(startS, endS)
-        val fromTotal = if (totalInWindow != null && dayBasalKcal != null) {
-            val basalShare = dayBasalKcal * ((endS - startS).toDouble() / 86_400.0)
-            (totalInWindow - basalShare).takeIf { it > 0.0 }
-        } else {
-            totalInWindow
+        // Health Connect supplies provider totals, not HR buckets. Use the same interval
+        // coverage as the imported records for the basal component of gross energy.
+        val resting = dayBasalKcal?.let { basal ->
+            sumKcalInWindow(listOf(KcalRecord(startS, startS + java.time.Duration.ofDays(1).seconds,
+                basal, SOURCE)), startS, endS)
         }
-        return listOfNotNull(fromActive, fromTotal).maxOrNull()?.takeIf { it > 0.0 }
+        val net = totalInWindow?.minus(resting ?: 0.0)
+        return listOfNotNull(fromActive, net).maxOrNull()?.takeIf { it > 0.0 }
     }
 
     /**
@@ -2315,15 +3103,7 @@ object HealthConnectImporter {
         endS: Long,
     ): Double? {
         if (endS <= startS) return null
-        val fromActive = sumKcalInWindow(activeRecords, startS, endS)
-        val totalInWindow = sumKcalInWindow(totalRecords, startS, endS)
-        val fromTotal = if (totalInWindow != null && dayBasalKcal != null) {
-            val basalShare = dayBasalKcal * ((endS - startS).toDouble() / 86_400.0)
-            (totalInWindow - basalShare).takeIf { it > 0.0 }
-        } else {
-            totalInWindow
-        }
-        return listOfNotNull(fromActive, fromTotal).maxOrNull()?.takeIf { it > 0.0 }
+        return workoutKcal(KcalIndex(activeRecords), KcalIndex(totalRecords), dayBasalKcal, startS, endS)
     }
 
     /**
@@ -2352,36 +3132,37 @@ object HealthConnectImporter {
             }
             if (list.length() == 0) return
             val args = org.json.JSONObject().put("workouts", list)
-                .put("maxHR", com.noop.prefs.ProfileStore.from(context).refreshHrMax().bpm.toDouble())
+            com.noop.prefs.ProfileStore.from(context).refreshHrMax()?.bpm?.takeIf { it > 0 }?.let { args.put("maxHR", it.toDouble()) }
             com.noop.core.CoreRuntime.call("healthConnect.workoutHeartRate", args.toString())
         }
     }
 
     /**
-     * The stored Health Connect rows the corrected [fresh] ones replace: same start, a sport that is not the fresh
-     * row's, and that sport exactly the session's title (kept in notes), so a sport the wearer chose stays.
+     * Only correct a unique title match for the same interval. A different session
+     * can start at the same second, and its measurements and route must stay with it.
      */
     internal fun legacyTitleRows(stored: List<WorkoutRow>, fresh: List<WorkoutRow>): List<WorkoutRow> {
-        val byStart = fresh.groupBy { it.startTs }
+        val byStart = fresh.filter { it.deviceId == HC_DEVICE && it.source == HC_WORKOUT_SOURCE }.groupBy { it.startTs }
         return stored.filter { old ->
-            old.deviceId == HC_DEVICE && byStart[old.startTs].orEmpty().any { new ->
-                new.sport != old.sport && new.notes?.trim()?.takeIf { it.isNotEmpty() } == old.sport
-            }
+            val incoming = byStart[old.startTs] ?: return@filter false
+            val replacement = incoming.singleOrNull { it.notes?.trim() == old.sport } ?: return@filter false
+            old.deviceId == HC_DEVICE && old.source == HC_WORKOUT_SOURCE && old.sport.isNotBlank() &&
+                (old.notes == null || old.notes.trim() == old.sport) && old.endTs == replacement.endTs &&
+                incoming.none { it.sport == old.sport } && incoming.count { it.sport == replacement.sport } == 1
         }
     }
 
     /**
-     * A session's average and highest heart rate from its (epoch second, bpm) samples, or null when they are too few
-     * to stand for the session: 60 or more (a minute at one a second), or at least 10 spread over half the session or
-     * more, as a provider writing one sample a minute gives. The old floor of 60 alone left a 40-minute run with
-     * per-minute samples without any heart rate. Fork (DX23876), 2026-11-11.
+     * A session's average and highest heart rate from its (epoch second, bpm) samples, or null when they cover under 70 % of
+     * its minutes. Twin of the core's rule (`MeasuredEnough.ofSession` over `WorkoutHeartRateFill.coverage`): a minute at one
+     * a second is no more of a 40-minute run than one reading.
      */
     internal fun workoutHeartRate(samples: List<Pair<Long, Long>>, startTs: Long, endTs: Long): Pair<Int, Int>? {
         val valid = samples.filter { it.second in 25..250 }
         if (valid.isEmpty()) return null
-        val span = valid.maxOf { it.first } - valid.minOf { it.first }
-        val enough = valid.size >= 60 || (valid.size >= 10 && span * 2 >= (endTs - startTs))
-        if (!enough) return null
+        val covered = valid.filter { it.first in startTs until endTs }.map { (it.first - startTs) / 60 }.distinct().size
+        val possible = maxOf(1L, (endTs - startTs + 59) / 60)
+        if (covered == 0 || covered * 10 < possible * 7) return null
         return round(valid.sumOf { it.second }.toDouble() / valid.size).toInt() to valid.maxOf { it.second }.toInt()
     }
 

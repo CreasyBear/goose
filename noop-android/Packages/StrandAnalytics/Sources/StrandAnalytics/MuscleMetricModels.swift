@@ -2,21 +2,21 @@ import Foundation
 
 /// One logged set projected onto NOOP's detailed muscle vocabulary. The source workout remains the
 /// authority; this value carries only the evidence shared by the three muscle views.
-public struct MuscleMetricSet: Equatable, Sendable {
-    public let sessionId: String
-    public let sessionTitle: String
-    public let exerciseId: String
-    public let exerciseTitle: String
-    public let startTs: Int
-    public let isWarmup: Bool
-    public let rpeWasRecorded: Bool
-    public let stimulus: Double
-    public let estimatedOneRepMaxKg: Double?
-    public let primaryMuscleIds: [String]
-    public let secondaryMuscleIds: [String]
-    public let stabilizerMuscleIds: [String]
+struct MuscleMetricSet: Equatable, Sendable {
+    let sessionId: String
+    let sessionTitle: String
+    let exerciseId: String
+    let exerciseTitle: String
+    let startTs: Int
+    let isWarmup: Bool
+    let rpeWasRecorded: Bool
+    let stimulus: Double
+    let estimatedOneRepMaxKg: Double?
+    let primaryMuscleIds: [String]
+    let secondaryMuscleIds: [String]
+    let stabilizerMuscleIds: [String]
 
-    public init(sessionId: String, sessionTitle: String, exerciseId: String,
+    init(sessionId: String, sessionTitle: String, exerciseId: String,
                 exerciseTitle: String, startTs: Int, isWarmup: Bool,
                 rpeWasRecorded: Bool, stimulus: Double, estimatedOneRepMaxKg: Double?,
                 primaryMuscleIds: [String], secondaryMuscleIds: [String],
@@ -35,7 +35,7 @@ public struct MuscleMetricSet: Equatable, Sendable {
         self.stabilizerMuscleIds = Self.unique(stabilizerMuscleIds)
     }
 
-    public var isMapped: Bool { !primaryMuscleIds.isEmpty || !secondaryMuscleIds.isEmpty }
+    var isMapped: Bool { !primaryMuscleIds.isEmpty || !secondaryMuscleIds.isEmpty }
 
     var muscleCredits: [(id: String, share: Double, isPrimary: Bool)] {
         let primary = Set(primaryMuscleIds)
@@ -51,40 +51,40 @@ public struct MuscleMetricSet: Equatable, Sendable {
 
 /// Data quality shown beside every muscle interpretation. Unmapped work remains in the denominator
 /// so a colourful body cannot hide how much of a session it omitted.
-public struct MuscleMetricCoverage: Equatable, Sendable {
-    public let workingSetCount: Int
-    public let mappedSetCount: Int
-    public let ratedSetCount: Int
+struct MuscleMetricCoverage: Equatable, Sendable {
+    let workingSetCount: Int
+    let mappedSetCount: Int
+    let ratedSetCount: Int
 
-    public init(workingSetCount: Int, mappedSetCount: Int, ratedSetCount: Int) {
+    init(workingSetCount: Int, mappedSetCount: Int, ratedSetCount: Int) {
         self.workingSetCount = workingSetCount
         self.mappedSetCount = mappedSetCount
         self.ratedSetCount = ratedSetCount
     }
 
-    public var mappingShare: Double {
+    var mappingShare: Double {
         workingSetCount > 0 ? Double(mappedSetCount) / Double(workingSetCount) : 0
     }
 
-    public var ratingShare: Double {
+    var ratingShare: Double {
         workingSetCount > 0 ? Double(ratedSetCount) / Double(workingSetCount) : 0
     }
 
-    public var unmappedSetCount: Int { max(0, workingSetCount - mappedSetCount) }
+    var unmappedSetCount: Int { max(0, workingSetCount - mappedSetCount) }
 }
 
-public struct MuscleMetricEvidence: Equatable, Sendable, Identifiable {
-    public let sessionId: String
-    public let sessionTitle: String
-    public let exerciseId: String
-    public let exerciseTitle: String
-    public let startTs: Int
-    public let value: Double
-    public let isPrimary: Bool
+struct MuscleMetricEvidence: Equatable, Sendable, Identifiable {
+    let sessionId: String
+    let sessionTitle: String
+    let exerciseId: String
+    let exerciseTitle: String
+    let startTs: Int
+    let value: Double
+    let isPrimary: Bool
 
-    public var id: String { "\(sessionId)|\(exerciseId)|\(startTs)|\(isPrimary)" }
+    var id: String { "\(sessionId)|\(exerciseId)|\(startTs)|\(isPrimary)" }
 
-    public init(sessionId: String, sessionTitle: String, exerciseId: String,
+    init(sessionId: String, sessionTitle: String, exerciseId: String,
                 exerciseTitle: String, startTs: Int, value: Double, isPrimary: Bool) {
         self.sessionId = sessionId
         self.sessionTitle = sessionTitle

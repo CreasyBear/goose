@@ -17,18 +17,18 @@ import WhoopStore
 // the performance evidence and recovery the verdict table reads.
 
 /// How much load a lane can still take today, in the lane's own unit.
-public struct LaneHeadroom: Equatable, Sendable {
+struct LaneHeadroom: Equatable, Sendable {
     /// The day the room is for.
-    public let day: String
+    let day: String
     /// Load already logged on `day`.
-    public let loggedToday: Double
+    let loggedToday: Double
     /// What can still be added before the week reads "above usual". Zero once it already does.
-    public let beforeAbove: Double
+    let beforeAbove: Double
     /// What can still be added before it reads "well above usual". Nil while the low-volume guard caps
     /// the lane at "above", where "well above" cannot be reached.
-    public let beforeWellAbove: Double?
+    let beforeWellAbove: Double?
 
-    public init(day: String, loggedToday: Double, beforeAbove: Double, beforeWellAbove: Double?) {
+    init(day: String, loggedToday: Double, beforeAbove: Double, beforeWellAbove: Double?) {
         self.day = day
         self.loggedToday = loggedToday
         self.beforeAbove = beforeAbove
@@ -36,16 +36,16 @@ public struct LaneHeadroom: Equatable, Sendable {
     }
 }
 
-public enum LaneOutlook {
+enum LaneOutlook {
 
     /// How far ahead the settling forecast looks. Three weeks of rest take any lane out of a high band.
-    public static let settlingHorizonDays = 21
+    static let settlingHorizonDays = 21
 
     // MARK: - Room
 
     /// The room left on `today`, or nil while the lane has no band to leave (too few sessions, no
     /// comparison yet) or today itself could not be priced.
-    public static func headroom(dailyByDay: [String: Double], unknownDays: Set<String> = [],
+    static func headroom(dailyByDay: [String: Double], unknownDays: Set<String> = [],
                                 activity: LaneActivity, lane: TrainingLaneKind,
                                 today: String) -> LaneHeadroom? {
         guard !unknownDays.contains(today) else { return nil }
@@ -100,7 +100,7 @@ public enum LaneOutlook {
     /// With every day after `day` a rest day, the first day within `settlingHorizonDays` on which the lane
     /// reads about usual or below. Nil when it is not above usual on `day`, or rest alone would not bring
     /// it back within the horizon.
-    public static func backToUsual(dailyByDay: [String: Double], unknownDays: Set<String> = [],
+    static func backToUsual(dailyByDay: [String: Double], unknownDays: Set<String> = [],
                                    activity: LaneActivity, lane: TrainingLaneKind,
                                    from day: String) -> String? {
         let now = LaneEngine.reading(dailyByDay: dailyByDay, unknownDays: unknownDays, activity: activity,
@@ -120,10 +120,10 @@ public enum LaneOutlook {
 /// The strength lane's band for each muscle group on its own: hard sets per group and day — the Strength
 /// screen's own counting, each set once on its primary group — read by `LaneEngine` with the strength
 /// lane's guards. A group trained on fewer than two days a week is capped at "above", as the lane is.
-public enum MuscleGroupLoad {
+enum MuscleGroupLoad {
 
     /// Hard sets per muscle group per local day.
-    public static func setsByGroupByDay(_ workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
+    static func setsByGroupByDay(_ workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
                                         tzOffsetSeconds: Int = 0) -> [HevyMuscleGroup: [String: Double]] {
         var out: [HevyMuscleGroup: [String: Double]] = [:]
         for workout in workouts {
@@ -137,7 +137,7 @@ public enum MuscleGroupLoad {
     }
 
     /// Each group's reading through `day`. Groups without a band are left out.
-    public static func bands(_ workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
+    static func bands(_ workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
                              through day: String, tzOffsetSeconds: Int = 0) -> [HevyMuscleGroup: RelativeLoadBand] {
         var out: [HevyMuscleGroup: RelativeLoadBand] = [:]
         for (group, byDay) in setsByGroupByDay(workouts, templates: templates, tzOffsetSeconds: tzOffsetSeconds) {

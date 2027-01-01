@@ -1,5 +1,12 @@
 package com.noop.ble
 
+import com.noop.core.CommitReceipt
+import com.noop.core.CoreStoreError
+import com.noop.core.DeviceId
+import com.noop.core.EpochSeconds
+import com.noop.core.Result
+import com.noop.core.SetActiveRequest
+import com.noop.core.SetActiveReply
 import com.noop.data.DayOwnershipRow
 import com.noop.data.DeviceRegistry
 import com.noop.data.DeviceRegistryDao
@@ -32,7 +39,7 @@ import org.junit.Test
 class SourceCoordinatorAdoptionTest {
 
     /** In-memory [DeviceRegistryDao] (same reproduction as DeviceRegistryTest, trimmed to what's used). */
-    private class FakeRegistryDao : DeviceRegistryDao {
+    internal class FakeRegistryDao : DeviceRegistryDao {
         val devices = LinkedHashMap<String, PairedDeviceRow>()
         val owners = LinkedHashMap<String, DayOwnershipRow>()
 
@@ -40,6 +47,13 @@ class SourceCoordinatorAdoptionTest {
         override suspend fun activeDeviceId(): String? =
             devices.values.firstOrNull { it.status == DeviceStatus.active.name }?.id
         override suspend fun upsertPairedDevice(row: PairedDeviceRow) { devices[row.id] = row }
+        suspend fun setActive(request: SetActiveRequest): Result<SetActiveReply, CoreStoreError> {
+            val id = request.id.value
+            if (id !in devices) return Result.Err(CoreStoreError.Refused)
+            demoteActive()
+            promote(id, request.now.value)
+            return Result.Ok(SetActiveReply(CommitReceipt(true)))
+        }
         override suspend fun demoteActive() {
             for ((id, row) in devices) if (row.status == DeviceStatus.active.name) {
                 devices[id] = row.copy(status = DeviceStatus.paired.name)
@@ -180,7 +194,7 @@ class SourceCoordinatorAdoptionTest {
             context = null,                       // adoption path never reaches switchToStrap
             registry = registryWith(dao),
             repository = null,                    // same
-            liveSink = { _, _ -> },
+            liveSink = { _, _, _ -> },
             startWhoop = {},
             stopWhoop = {},
             scope = CoroutineScope(Dispatchers.Unconfined), // launch runs eagerly inside runBlocking
@@ -196,22 +210,47 @@ class SourceCoordinatorAdoptionTest {
         context = null,
         registry = registryWith(dao),
         repository = null,
-        liveSink = { _, _ -> },
+        liveSink = { _, _, _ -> },
         startWhoop = starts,
         stopWhoop = stops,
         scope = CoroutineScope(Dispatchers.Unconfined),
     )
 
-    private fun ouraAdoptionCoordinatorOver(dao: FakeRegistryDao): SourceCoordinator = SourceCoordinator(
-        context = null,
-        registry = registryWith(dao),
-        repository = null,
-        liveSink = { _, _ -> },
-        startWhoop = {},
-        stopWhoop = {},
-        scope = CoroutineScope(Dispatchers.Unconfined),
-        migrateOuraInstallKey = { _, _ -> },
-    )
+    @Test
+    fun archivingTheActiveGenericStrapStopsItAndAllowsAWhoopSelection() = runBlocking {
+        val dao = FakeRegistryDao().apply {
+            devices["polar"] = strapRow("polar", "AA:BB:CC:DD:EE:11")
+            devices["whoop-sibling"] = whoopRow("whoop-sibling", null).copy(status = DeviceStatus.paired.name)
+        }
+        val registry = registryWith(dao)
+        val events = mutableListOf<String>()
+        val coordinator = SourceCoordinator(
+            context = null,
+            registry = registry,
+            repository = null,
+            liveSink = { _, _, _ -> },
+            startWhoop = { events += "start WHOOP" },
+            stopWhoop = { events += "stop WHOOP" },
+            sourceFactory = { _, _ -> object : LiveHrSource {
+                override fun scan() = error("expected the paired address")
+                override fun connect(address: String) { events += "connect Polar" }
+                override fun stop() { events += "stop Polar" }
+            } },
+        )
+        registry.setActive("polar")
+        assertTrue(coordinator.reconcileActiveDevice("polar"))
+
+        registry.archive("polar")
+        assertTrue(coordinator.reconcileActiveDevice(registry.activeDeviceId()))
+        assertNull(coordinator.activeDeviceId.value)
+        assertTrue(coordinator.reconcileActiveDevice(null))
+        assertEquals(listOf("stop WHOOP", "connect Polar", "stop Polar"), events)
+
+        registry.setActive("whoop-sibling")
+        assertTrue(coordinator.reconcileActiveDevice("whoop-sibling"))
+        assertEquals("whoop-sibling", coordinator.activeDeviceId.value)
+        assertEquals("start WHOOP", events.last())
+    }
 
     @Test
     fun awaitedReconcileReturnsTrueAfterSuccessIncludingSameId() = runBlocking {
@@ -242,32 +281,6 @@ class SourceCoordinatorAdoptionTest {
             coordinator.reconcileActiveDevice("polar-b"),
         )
         assertEquals("a failed switch must never publish its requested id", "whoop-a", coordinator.activeDeviceId.value)
-    }
-
-    @Test
-    fun ouraSerialAdoptionPublishesReconciledStableId() = runBlocking {
-        val transientId = "oura-transient-address"
-        val stableId = "oura-S12345678"
-        val dao = FakeRegistryDao().apply {
-            // The direct adoption callback is under test. A liveBLE-shaped row keeps this plain-JVM
-            // harness off Android BLE while exercising the real registry re-key + internal reconcile.
-            devices[transientId] = whoopRow(transientId, peripheralId = "AA:BB:CC:DD:EE:01")
-        }
-        val coordinator = ouraAdoptionCoordinatorOver(dao)
-        assertTrue(coordinator.reconcileActiveDevice(transientId))
-        assertEquals(transientId, coordinator.activeDeviceId.value)
-
-        SourceCoordinator::class.java
-            .getDeclaredMethod("adoptOuraSerial", String::class.java, String::class.java)
-            .apply { isAccessible = true }
-            .invoke(coordinator, transientId, "S12345678")
-
-        assertEquals(stableId, dao.activeDeviceId())
-        assertEquals(
-            "the Oura-internal A→S path must reach the same success-only publication as UI selection",
-            stableId,
-            coordinator.activeDeviceId.value,
-        )
     }
 
     @Test
@@ -377,7 +390,11 @@ class SourceCoordinatorAdoptionTest {
         coordinator.start()                                     // first WHOOP activation, no churn
         coordinator.connectedPeripheralChanged("AA:BB:CC:DD:EE:01") // link is live on this strap
         // Make the second (same-strap) row active, then reconcile it.
-        dao.demoteActive(); dao.promote("whoop-aabbccddee01", 200)
+        assertEquals(Result.Err(CoreStoreError.Refused), dao.setActive(SetActiveRequest(DeviceId("missing"), EpochSeconds(199))))
+        assertEquals("my-whoop", dao.activeDeviceId())
+        assertEquals(Result.Ok(SetActiveReply(CommitReceipt(true))),
+            dao.setActive(SetActiveRequest(DeviceId("whoop-aabbccddee01"), EpochSeconds(200))))
+        assertEquals("whoop-aabbccddee01", dao.activeDeviceId())
         coordinator.onActiveDeviceChanged("whoop-aabbccddee01")
 
         assertEquals("same-strap make-active must not stop the live link", 0, stops)
@@ -397,7 +414,11 @@ class SourceCoordinatorAdoptionTest {
 
         coordinator.start()
         coordinator.connectedPeripheralChanged("AA:BB:CC:DD:EE:01")
-        dao.demoteActive(); dao.promote("whoop-aabbccddee02", 200)
+        assertEquals(Result.Err(CoreStoreError.Refused), dao.setActive(SetActiveRequest(DeviceId("missing"), EpochSeconds(199))))
+        assertEquals("my-whoop", dao.activeDeviceId())
+        assertEquals(Result.Ok(SetActiveReply(CommitReceipt(true))),
+            dao.setActive(SetActiveRequest(DeviceId("whoop-aabbccddee02"), EpochSeconds(200))))
+        assertEquals("whoop-aabbccddee02", dao.activeDeviceId())
         coordinator.onActiveDeviceChanged("whoop-aabbccddee02")
 
         assertEquals("a different WHOOP must drop the current link", 1, stops)

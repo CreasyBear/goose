@@ -14,6 +14,7 @@ import com.noop.NoopApplication
 import com.noop.core.StrapNativeSession
 import com.noop.core.CoreBle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -242,6 +243,8 @@ internal fun WhoopClientAssembly.setWhoopIsActiveDevice(active: Boolean) {
         projection.operationalSelection.value = StrapNativeSession.activeSelection to active
         if (!active) projection.scoringOwner.value = null
     }
+    // A battery level belongs to the device that said it. The next one says its own.
+    projection._state.update { it.copy(batteryPct = null, batteryMv = null, packSocPct = null, charging = null) }
     log(
         if (active) "WHOOP is the active device again — scanning and reconnecting are allowed"
         else "WHOOP is no longer the active device — not scanning or connecting until it is again (#1881)"
@@ -279,8 +282,41 @@ internal fun WhoopClientAssembly.revalidateWhoopIsActive() {
     }
 }
 
+/** How long the device list gets after a read that failed. The store that refused it refuses the readings too. */
+private const val IDENTITY_RETRY_MS = 2_000L
+
+/** Rows of a strap nobody has named yet wait under this and its address, and are not stored. */
+private const val WAITING_STRAP = "waiting:"
+
+internal fun isWaitingStrap(owner: String) = owner.startsWith(WAITING_STRAP)
+
+internal fun waitingStrapId(address: String) = "$WAITING_STRAP$address"
+
+/** The entry of the strap whose rows an earlier start of the app left under [waiting]. Null while no entry has its address. */
+internal fun ownerOfWaitingStrap(waiting: String, rows: List<com.noop.data.PairedDeviceRow>): String? =
+    SourceIdentity.resolve(waiting.removePrefix(WAITING_STRAP), rows, currentId = "")
+
+/**
+ * Whose readings the link brings: the one answer for every row and frame that is filed. It is the active strap, unless
+ * the device list says that another one of the user's is on the link. The app follows that one where it may
+ * ([setActiveDeviceId]). Where the user chose another strap it may not, and then this keeps the two apart.
+ */
+internal fun WhoopClientAssembly.linkedStrapId(): String {
+    val listed = projection.registryLinkOwner ?: return deviceId
+    val onLink = link.gatt
+    val address = onLink?.device?.address
+    val chosen = target.whoopTarget
+    // One strap can have two entries, and gets another id when its serial is read. Then the active one is right.
+    val isActive = listed == deviceId ||
+        (chosen.id == deviceId && !address.isNullOrBlank() && address.equals(chosen.address, ignoreCase = true)) ||
+        (chosen.link?.gatt === onLink && chosen.link?.origin?.deviceId == deviceId) ||
+        com.noop.data.WhoopSerialIdentity.adoptedId(diagnostics.disSerial) == deviceId
+    return if (isActive) deviceId else listed
+}
+
 /** Resolve the physical strap off-thread, then apply on the GATT handler while the same link and
- * application selection still own the read. */
+ * application selection still own the read. A list that cannot be read is asked again until it answers: until then the
+ * live rows of this link wait, and none is filed under the active strap on a guess. */
 internal fun WhoopClientAssembly.adoptSourceIdentity(
     g: BluetoothGatt,
     readRows: suspend () -> List<com.noop.data.PairedDeviceRow>,
@@ -289,17 +325,38 @@ internal fun WhoopClientAssembly.adoptSourceIdentity(
     val generation = history.connectGeneration
     val expectedTarget = target.whoopTarget
     val selection = StrapNativeSession.activeSelection
+    val waiting = address?.takeIf { it.isNotBlank() }?.let(::waitingStrapId)
+    projection.waitingStrap = waiting
     return ioScope.launch {
-        val rows = runCatching { readRows() }.getOrNull() ?: return@launch
-        val matched = SourceIdentity.resolve(address, rows, currentId = "") ?: return@launch
+        var rows: List<com.noop.data.PairedDeviceRow>? = null
+        while (rows == null) {
+            rows = try {
+                readRows()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                log("Strap identity: the device list could not be read (${t.javaClass.simpleName}); asking again")
+                delay(IDENTITY_RETRY_MS)
+                null
+            }
+        }
+        val matched = SourceIdentity.resolve(address, rows, currentId = "")
         handler.post {
             synchronized(target.whoopTargetLock) {
-                if (target.whoopTarget === expectedTarget && isCurrentLink(g, generation) && projection._state.value.connected &&
-                    link.requestedDisconnect?.gatt !== g) {
+                if (matched != null && target.whoopTarget === expectedTarget && isCurrentLink(g, generation) &&
+                    projection._state.value.connected && link.requestedDisconnect?.gatt !== g) {
                     projection.registryLinkOwner = matched
                     if (deviceId != matched) setActiveDeviceId(matched, selection)
+                    if (deviceId != matched) log("Strap identity: the strap on the link is not the active one; its readings are filed under its own entry")
                     replayPendingImuStopIfReady()
                 }
+            }
+            if (waiting != null) {
+                // Rows of a link that has ended belong to its strap all the same.
+                val owner = if (isCurrentLink(g, generation)) linkedStrapId() else matched ?: deviceId
+                if (projection.waitingStrap == waiting && isCurrentLink(g, generation)) projection.waitingStrap = null
+                nameWaitingRows(waiting, owner)
+                nameWaitingClock(waiting, owner)
             }
         }
     }
@@ -318,6 +375,8 @@ internal fun WhoopClientAssembly.adoptSourceIdentity(
 internal fun WhoopClientAssembly.scanForWhoops(model: WhoopModel) {
     if (disposed) return
     if (dispatchGattCallback { scanForWhoops(model) }) return
+    // Before the first reason to stop: the straps of an earlier scan are not what is near now, nor of this model.
+    target._discoveredWhoops.value = emptyList()
     val adp = link.adapter
     if (adp == null || !adp.isEnabled) {
         log("Add-a-WHOOP scan: Bluetooth not ready")
@@ -336,7 +395,6 @@ internal fun WhoopClientAssembly.scanForWhoops(model: WhoopModel) {
     stopScan()
     link.selectedModel = model
     probes.scanningForList = true
-    target._discoveredWhoops.value = emptyList()   // fresh list each time the wizard opens the scan
     // Also list a WHOOP 5/MG the OS already holds connected, so the wizard can add a band that is not
     // advertising (rssi 0 marks a connected, non-advertised entry). The scan below still adds any
     // advertising straps.

@@ -1,5 +1,6 @@
 package com.noop.data
 
+import com.noop.core.runCatchingCancellable
 import com.noop.analytics.Calories
 import com.noop.analytics.EffortScore
 import com.noop.analytics.StrainScorer
@@ -42,6 +43,8 @@ object DemoSeeder {
     // Heart rate is stored under the canonical WHOOP id: the core reads only registered straps and that id, so a separate demo id was invisible to Strain, zones and calories.
     internal const val DEMO_HR_DEVICE = WHOOP
     private const val APPLE = "apple-health"
+    /** The demo person's own maximum heart rate. */
+    private const val DEMO_HR_MAX = 186.0
     // The NOOP-COMPUTED strap source ("<strap>-noop") the IntelligenceEngine persists its derived weekly
     // scores under (fitness_age / vo2max_est / vitality / body_age). The Health screen + Today "Your cards"
     // + Trends resolve these through the computed UNION (WhoopRepository.metricSeriesComputedUnion), which in
@@ -62,7 +65,7 @@ object DemoSeeder {
     suspend fun seedIfEmpty(repo: WhoopRepository) {
         seedMutex.withLock {
             val existing = repo.days(WHOOP).size
-            runCatching { android.util.Log.i("DemoSeeder", "seedIfEmpty: $WHOOP holds $existing daily rows") }
+            runCatchingCancellable { android.util.Log.i("DemoSeeder", "seedIfEmpty: $WHOOP holds $existing daily rows") }
             if (existing > 0) return
             seed(repo)
         }
@@ -328,8 +331,8 @@ object DemoSeeder {
         )
         val restingByDay = daily.associate { it.day to (it.restingHr?.toDouble() ?: 54.0) }
         // Every finished number below is the app's own function run on the seeded heart rate (same calls and options
-        // the app uses at save time and for a day), with the profile default's HRmax.
-        val hrMax = com.noop.core.CoreMath.hrMax(0, 30).bpm.toDouble()
+        // the app uses at save time and for a day), with the demo person's own HRmax.
+        val hrMax = DEMO_HR_MAX
         fun dayOf(ts: Long) = java.time.Instant.ofEpochSecond(ts).atZone(zone).toLocalDate().toString()
         val hrByDay = recentHr.groupBy { dayOf(it.ts) }
         val scoredWorkouts = workouts.map { w ->

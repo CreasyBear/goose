@@ -130,8 +130,11 @@ final class FitnessAgeEngineTests: XCTestCase {
     }
 
     func testReadinessPartialCoverageIsEstimate() {
-        // age+sex set, 5 nights RHR (≥ min 4 but < good 6), sparse activity → computes, but "estimate".
-        let r = FitnessAgeEngine.assessReadiness(hasAge: true, hasSex: true, rhrDays: 5, activityDays: 3,
+        // age+sex set, 5 nights RHR (≥ min 4 but < good 6), sparse activity → computes, but "estimate". Three days of activity
+        // are too few now: the days without one counted as days without effort, which made the wearer years older.
+        XCTAssertFalse(FitnessAgeEngine.assessReadiness(hasAge: true, hasSex: true, rhrDays: 5, activityDays: 3,
+                                                        hasHeightWeight: false, hasWaist: false).canCompute)
+        let r = FitnessAgeEngine.assessReadiness(hasAge: true, hasSex: true, rhrDays: 5, activityDays: 4,
                                                  hasHeightWeight: false, hasWaist: false)
         XCTAssertEqual(r.confidence, .estimate)
         XCTAssertTrue(r.canCompute)

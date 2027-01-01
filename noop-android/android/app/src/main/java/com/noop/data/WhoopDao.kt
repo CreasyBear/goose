@@ -1,292 +1,169 @@
 package com.noop.data
 
+import com.noop.core.AnalysisFingerprintRequest
+import com.noop.core.AppleDailyCountRequest
+import com.noop.core.AppleDailyRequest
+import com.noop.core.BatteryReadingsRequest
+import com.noop.core.BatterySamplesRequest
+import com.noop.core.ClearCoachMessagesRequest
+import com.noop.core.CommitHealthConnectWakeDayRequest
+import com.noop.core.CoreHydratedStore
+import com.noop.core.CoreRuntime
+import com.noop.core.CoreStoreError
+import com.noop.core.CoreWrite
+import com.noop.core.CountBatteryRequest
+import com.noop.core.CountEcgWaveformRequest
+import com.noop.core.CountEventsRequest
+import com.noop.core.CountGravityRequest
+import com.noop.core.CountHrInWindowRequest
+import com.noop.core.CountHrRequest
+import com.noop.core.CountPpgHrRequest
+import com.noop.core.CountPpgWaveformRequest
+import com.noop.core.CountRespRequest
+import com.noop.core.CountRrRequest
+import com.noop.core.CountSkinTempRequest
+import com.noop.core.CountSleepStateRequest
+import com.noop.core.CountSpo2Request
+import com.noop.core.CountStepsRequest
+import com.noop.core.CountV18AuxRequest
+import com.noop.core.DailyMetricDaysRequest
+import com.noop.core.DailyMetricDeviceIdsRequest
+import com.noop.core.DailyMetricsRangeFlowRequest
+import com.noop.core.DailyMetricsRangeRequest
+import com.noop.core.DayOwnerRequest
+import com.noop.core.DayStreamFingerprintRequest
+import com.noop.core.DaysCountRequest
+import com.noop.core.DaysFlowRequest
+import com.noop.core.DaysRequest
+import com.noop.core.DeleteDailyMetricsInRangeRequest
+import com.noop.core.DeleteDismissedSleepRequest
+import com.noop.core.DeleteLabMarkerRawRequest
+import com.noop.core.DeleteMetricSeriesKeyInRangeRequest
+import com.noop.core.DeleteMetricSeriesPointRequest
+import com.noop.core.DeleteMetricSeriesRequest
+import com.noop.core.DeleteScoreInputProvenanceInRangeRequest
+import com.noop.core.DeleteSleepSessionRequest
+import com.noop.core.DeleteWorkoutByKeyRequest
+import com.noop.core.DeviceId
+import com.noop.core.DeviceRequest
+import com.noop.core.DismissedSleepsRequest
+import com.noop.core.DismissedWorkoutsRequest
+import com.noop.core.EditedSleepSessionsFlowRequest
+import com.noop.core.EditedSleepSessionsRequest
+import com.noop.core.EpochSeconds
+import com.noop.core.EventsByKindRequest
+import com.noop.core.EventsRequest
+import com.noop.core.FirstRecordedRrTsRequest
+import com.noop.core.FirstScorableWhoop5RrTsRequest
+import com.noop.core.FirstStepTimestampRequest
+import com.noop.core.GravitySamplesRequest
+import com.noop.core.GravityWitnessInWindowRequest
+import com.noop.core.HasHrInWindowRequest
+import com.noop.core.HasStepActivityClassesRequest
+import com.noop.core.HasWhoop4HistoricalRrSourceRequest
+import com.noop.core.HasWhoop5RrSourceRequest
+import com.noop.core.HideDismissedSleepFromManagementRequest
+import com.noop.core.HrBucketsRequest
+import com.noop.core.HrDifferingSecondsRequest
+import com.noop.core.HrSamplesRequest
+import com.noop.core.HrTimedRequest
+import com.noop.core.HrWindowStatsRequest
+import com.noop.core.InsertBatteryReply
+import com.noop.core.InsertBatteryRequest
+import com.noop.core.InsertCoachMessagesRawRequest
+import com.noop.core.InsertHrReply
+import com.noop.core.InsertHrRequest
+import com.noop.core.InsertLabMarkersRawRequest
+import com.noop.core.InsertRrReply
+import com.noop.core.InsertRrRequest
+import com.noop.core.InsertSleepSessionRequest
+import com.noop.core.JournalRequest
+import com.noop.core.LabMarkerByIdRequest
+import com.noop.core.LabMarkersByCategoryRequest
+import com.noop.core.LabMarkersByKeyRequest
+import com.noop.core.LastStepTimestampRequest
+import com.noop.core.LatestBatteryRequest
+import com.noop.core.LatestHrRequest
+import com.noop.core.LatestHrSampleTsRequest
+import com.noop.core.LatestMetricSeriesRowRequest
+import com.noop.core.LatestNumericForCellRequest
+import com.noop.core.LegacyHydrationInputsRequest
+import com.noop.core.LegacyJournalInputsRequest
+import com.noop.core.LegacyWhoop5RrWithheldRequest
+import com.noop.core.LogicalDay
+import com.noop.core.MarkerKeysPresentRequest
+import com.noop.core.MaxHrTsInWindowRequest
+import com.noop.core.MaxHrTsRequest
+import com.noop.core.MetricKey
+import com.noop.core.MetricKeysRequest
+import com.noop.core.MetricSeriesCountRequest
+import com.noop.core.MetricSeriesFlowRequest
+import com.noop.core.MetricSeriesKeyCountRequest
+import com.noop.core.MetricSeriesRequest
+import com.noop.core.PpgHrSamplesRequest
+import com.noop.core.PpgWaveformSamplesRequest
+import com.noop.core.RawHrSamplesRequest
+import com.noop.core.RawRrIntervalsRequest
+import com.noop.core.RawSampleCountsByDeviceRequest
+import com.noop.core.ReassignAppleDailyRequest
+import com.noop.core.ReassignWorkoutsBySourceRequest
+import com.noop.core.RecentDaysFlowRequest
+import com.noop.core.RecentLiveSessionsRequest
+import com.noop.core.RespSamplesRequest
+import com.noop.core.Result as StoreResult
+import com.noop.core.RrIntervalsRequest
+import com.noop.core.RrTimedRequest
+import com.noop.core.ScoreInputSourceRequest
+import com.noop.core.SessionMotion
+import com.noop.core.SessionMotionJsonRequest
+import com.noop.core.SessionSleepState
+import com.noop.core.SessionSleepStateJsonRequest
+import com.noop.core.SetDayOwnerRequest
+import com.noop.core.SkinTempSamplesRequest
+import com.noop.core.SleepSessionRequest
+import com.noop.core.SleepSessionsRequest
+import com.noop.core.SleepStateSamplesRequest
+import com.noop.core.Spo2SamplesRequest
+import com.noop.core.StepSampleBeforeRequest
+import com.noop.core.StepSamplesPageRequest
+import com.noop.core.StepSamplesRequest
+import com.noop.core.StoreFailure
+import com.noop.core.StorePort
+import com.noop.core.StreamPresenceRequest
+import com.noop.core.SumWorkoutStepsRequest
+import com.noop.core.UndoDeleteSleepSessionRequest
+import com.noop.core.UpdateSessionMotionRequest
+import com.noop.core.UpdateSessionSleepStateRequest
+import com.noop.core.UpdateSleepSessionRequest
+import com.noop.core.UpsertAppleDailyRequest
+import com.noop.core.UpsertDailyMetricsRequest
+import com.noop.core.UpsertDeviceRequest
+import com.noop.core.UpsertMetricSeriesRequest
+import com.noop.core.UpsertScoreInputProvenanceRequest
+import com.noop.core.UpsertSleepSessionsRequest
+import com.noop.core.UpsertWorkoutsRequest
+import com.noop.core.V18AuxSamplesRequest
+import com.noop.core.Whoop4RrIntervalsRequest
+import com.noop.core.Whoop5RrIntervalsRequest
+import com.noop.core.WorkoutsCountRequest
+import com.noop.core.WorkoutsPageRequest
+import com.noop.core.WorkoutsRequest
+import com.noop.core.observe
+import com.noop.core.requireStore
+import com.noop.protocol.RrSourceChannel
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
 import kotlinx.coroutines.flow.Flow
+import org.json.JSONArray
 
-/** Kept as one compile-time constant so Room and the plain-JVM SQLite regression test execute the exact
- * same statement. Swift's twin lives in WhoopStore.analysisFingerprint(). */
-internal const val ANALYSIS_FINGERPRINT_SQL =
-    "SELECT 'v5|' || " +
-        "'h' || (SELECT COUNT(*) FROM hrSample) || ':' || (SELECT COALESCE(MAX(ts), 0) FROM hrSample) || '|' || " +
-        "'p' || (SELECT COALESCE(MAX(rowid), 0) FROM ppgHrSample) || '|' || " +
-        "'r' || (SELECT COALESCE(MAX(rowid), 0) FROM rrInterval) || '|' || " +
-        "'x' || (SELECT COALESCE(MAX(rowid), 0) FROM respSample) || '|' || " +
-        "'g' || (SELECT COALESCE(MAX(rowid), 0) FROM gravitySample) || '|' || " +
-        "'s' || (SELECT COALESCE(MAX(rowid), 0) FROM sleepStateSample) || '|' || " +
-        "'e' || (SELECT COALESCE(MAX(rowid), 0) FROM event) || '|' || " +
-        "'o' || (SELECT COALESCE(MAX(rowid), 0) FROM spo2Sample) || '|' || " +
-        "'t' || (SELECT COALESCE(MAX(rowid), 0) FROM skinTempSample) || '|' || " +
-        "'z' || (SELECT COALESCE(MAX(rowid), 0) FROM stepSample) || " +
-        "'|w5' || (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 5 AND (tsSuspect IS NULL OR tsSuspect <> 1)) || " +
-        "'|w7' || (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 7 AND (tsSuspect IS NULL OR tsSuspect <> 1)) || " +
-        "'|tagged' || (SELECT COUNT(*) FROM rrInterval WHERE srcChannel IN (5, 6, 7)) || " +
-        "'|w4history' || (SELECT COUNT(*) FROM rrInterval WHERE srcChannel = 8) || " +
-        "'|registry' || (SELECT COALESCE(GROUP_CONCAT(identity, ';'), '') FROM " +
-        "(SELECT QUOTE(id) || ':' || QUOTE(brand) || ':' || QUOTE(model) || ':' || QUOTE(status) AS identity FROM pairedDevice ORDER BY id))"
-
-/** Per-day, per-owner witness of every scored stream the HR fingerprint does NOT cover (#29).
- *
- * [ANALYSIS_FINGERPRINT_SQL] answers "did anything change anywhere"; the analyzeRecent per-day reuse cache
- * asks "did THIS night's scored input change". A history offload does not commit its channels together —
- * HR can land first and R-R, respiration or SpO2 minutes later, and an offloaded HR row duplicating a live
- * one is ignored on conflict — so a night scored once from HR alone can gain its R-R with COUNT/MAX over
- * hrSample completely unmoved. Keyed on HR alone the cache re-served that HRV-less scan for the rest of the
- * process, a user-initiated refresh included.
- *
- * COUNT(*) is the load-bearing half: it moves when a backfill lands rows INSIDE a window already covered,
- * which MAX(ts) alone would miss. Every arm is an index range walk over the same (deviceId, ts) key the HR
- * fingerprint uses, materializing no rows.
- *
- * rrInterval is filtered as [WhoopDao.rrIntervals] filters at read (the 0x6E SpO2-IBI duplicate and
- * future-stamped beats), but WITHOUT its one-Oura-channel selection: the witness counts every beat that
- * selection chooses from, since a new row on either channel can change which one is scored. The literal 2 is
- * RrSourceChannel.SPO2_IBI.code, pinned to the enum by RrChannelTest, for the same reason it is a literal
- * there: a Room @Query is a compile-time constant string.
- *
- * sleepStateSample is in it because the band state is appended from the SAME v18 record at the same ts as
- * HR: a re-offloaded record whose HR row is ignored on conflict still lands a new band row that the day is
- * scored from. Its letter is 'b' (band), not 's', which [ANALYSIS_FINGERPRINT_SQL] already spends.
- *
- * The result is opaque and only ever compared to itself in memory, so it needs no byte identity with the
- * Swift twin, `WhoopStore.dayStreamFingerprint`. Kept as one constant so every caller executes the exact
- * same statement; unlike [ANALYSIS_FINGERPRINT_SQL] it carries :deviceId/:from/:to binds, which
- * `Whoop5RRSqliteTest` binds by name; Room's KSP verification checks it compiles. The five R-R figures come
- * from ONE walk (the `rr` derived table): each needs `srcChannel` or `tsSuspect`, which the key index does not
- * hold, so as five sub-selects every beat in the window paid its table lookup up to five times (44% of a warm
- * re-score's CPU on a 54-hour WHOOP 5 window). Same values; `Whoop5RRSqliteTest` compares it with the five
- * sub-selects it replaced. */
-internal const val DAY_STREAM_FINGERPRINT_SQL =
-    "SELECT 's4|' || " +
-        "'p' || (SELECT COUNT(*) FROM ppgHrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM ppgHrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'r' || rr.rc || ':' || rr.rm || '|' || " +
-        "'x' || (SELECT COUNT(*) FROM respSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM respSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'o' || (SELECT COUNT(*) FROM spo2Sample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM spo2Sample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'g' || (SELECT COUNT(*) FROM gravitySample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM gravitySample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'z' || (SELECT COUNT(*) FROM stepSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM stepSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'t' || (SELECT COUNT(*) FROM skinTempSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM skinTempSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'b' || (SELECT COUNT(*) FROM sleepStateSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM sleepStateSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || '|' || " +
-        "'e' || (SELECT COUNT(*) FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "':' || (SELECT COALESCE(MAX(ts), 0) FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) || " +
-        "'|w5' || rr.w5 || '|w7' || rr.w7 || '|w4h' || rr.w4h || " +
-        "'|ownerTagged' || EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND srcChannel IN (5, 6, 7)) || " +
-        "'|registry' || COALESCE((SELECT QUOTE(brand) || ':' || QUOTE(model) FROM pairedDevice WHERE id = :deviceId), 'absent') " +
-        "FROM (SELECT COUNT(CASE WHEN srcChannel IS NULL OR srcChannel <> 2 THEN 1 END) AS rc, " +
-        "COALESCE(MAX(CASE WHEN srcChannel IS NULL OR srcChannel <> 2 THEN ts END), 0) AS rm, " +
-        "COUNT(CASE WHEN srcChannel = 5 THEN 1 END) AS w5, COUNT(CASE WHEN srcChannel = 7 THEN 1 END) AS w7, " +
-        "COUNT(CASE WHEN srcChannel = 8 THEN 1 END) AS w4h " +
-        "FROM rrInterval WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-        "AND (tsSuspect IS NULL OR tsSuspect <> 1)) AS rr"
-
-/** The Oura beat channels [RR_INTERVALS_SQL] chooses between, as a SQL list: GREEN_QUALITY (0x80) on
- *  one side, and the amplitude family on the other, IBI_AMPLITUDE (0x60) + IBI_BARE (0x44). Those two
- *  share one decoder and were split for labelling only, so they are scored together, never against each
- *  other. SPO2_IBI (0x6E) is not listed because the read excludes it outright. Twin of Swift
- *  `WhoopStore.scorableOuraChannels`, so the channel set cannot drift between the two scoring reads. */
-internal const val SCORABLE_OURA_CHANNELS = "(1, 3, 4)"
-
-/** Shared production SQL used by Room and the SQLite repository contract tests. The SCORING read: see
- *  [WhoopDao.rrIntervals] for the one-Oura-channel selection. Twin of Swift `WhoopStore.rrIntervals`.
- *
- *  The Oura channel is chosen per UTC HOUR of the requested window, not once for the whole window: 0x60
- *  is banked only overnight and 0x80 carries every daytime beat, so one whole-window count let a night's
- *  0x60 outvote the day's 0x80 on any read that crossed wake and dropped every daytime beat. An hour where
- *  both fire keeps the fuller one; an hour where only one fires keeps it. A window inside one hour reads
- *  exactly as the whole-window rule did. LEFT JOIN so NULL and non-Oura rows pass whether or not their hour
- *  has a choice; the outer table stays unaliased so its column names read as in the other queries.
- *  Deliberately NOT `AS MATERIALIZED`, unlike the Swift twin, for the minSdk reason on
- *  [WHOOP4_RR_INTERVALS_SQL]. */
-internal const val RR_INTERVALS_SQL =
-    "WITH ouraHourChoice AS (" +
-    "SELECT ts / 3600 AS hour, SUM(srcChannel = 1) > SUM(srcChannel <> 1) AS keepGreen " +
-    "FROM rrInterval WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-    "AND srcChannel IN " + SCORABLE_OURA_CHANNELS + " " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1) GROUP BY ts / 3600) " +
-    "SELECT rrInterval.* FROM rrInterval LEFT JOIN ouraHourChoice h ON h.hour = rrInterval.ts / 3600 " +
-    "WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-    "AND (srcChannel IS NULL OR srcChannel <> 2) " +
-    "AND (srcChannel IS NULL OR srcChannel NOT IN " + SCORABLE_OURA_CHANNELS + " " +
-    "OR (srcChannel = 1) = h.keepGreen) " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :limit"
-
-/** The diagnostic export's read: every beat channel except the 0x6E duplicate, with NO scoring
- *  selection, so an exported night still carries both Oura beat channels as each other's cross-check.
- *  This is what [RR_INTERVALS_SQL] was before the one-channel selection. */
-internal const val RAW_RR_INTERVALS_SQL =
-    "SELECT * FROM rrInterval WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-    "AND (srcChannel IS NULL OR srcChannel <> 2) " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :limit"
-
-/** Acquisition export read: primary measured HR and coexisting alternates over half-open `[from, to)`,
- *  carrying `ts_source` and `recv_ms`. Excludes `ppgHrSample`; primary sorts before alternates per second. */
-internal const val HR_TIMED_SQL =
-    "SELECT ts, bpm, ts_source, recv_ms, 0 AS alt FROM hrSample " +
-        "WHERE deviceId = :deviceId AND ts >= :from AND ts < :to " +
-    "UNION ALL " +
-    "SELECT ts, bpm, ts_source, recv_ms, 1 AS alt FROM hrSampleAlt " +
-        "WHERE deviceId = :deviceId AND ts >= :from AND ts < :to " +
-    "ORDER BY ts ASC, alt ASC, ts_source ASC LIMIT :limit"
-
-/** Acquisition export read: raw R-R intervals over half-open `[from, to)`, carrying `ts_source` and `recv_ms`. */
-internal const val RR_TIMED_SQL =
-    "SELECT ts, rrMs, ts_source, recv_ms FROM rrInterval " +
-        "WHERE deviceId = :deviceId AND ts >= :from AND ts < :to " +
-        "AND (srcChannel IS NULL OR srcChannel <> 2) " +
-        "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :limit"
-
-/** The transports a WHOOP 5 window may be SCORED through, as a SQL list.
- *
- *  One constant rather than a literal per query. [WHOOP5_RR_INTERVALS_SQL] pins a window to the lowest
- *  of these present, and [FIRST_SCORABLE_WHOOP5_RR_SQL] reports when the first of them was banked, so
- *  the day the app tells a wearer its scoring begins is derived from the same set the scoring uses. Two
- *  literals would let those drift apart silently, and the drift would show as an explanation that names
- *  the wrong date. Type-40 live (6) is deliberately absent: it is a labelling channel that standard BLE
- *  (7) already covers beat for beat. Twin of Swift `WhoopStore.scorableWhoop5Channels`. */
-internal const val SCORABLE_WHOOP5_CHANNELS = "(5, 7)"
-
-internal const val WHOOP5_RR_INTERVALS_SQL =
-    "SELECT * FROM rrInterval WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "AND srcChannel = (SELECT MIN(srcChannel) FROM rrInterval " +
-    "WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to AND srcChannel IN " +
-    SCORABLE_WHOOP5_CHANNELS + " " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1)) " +
-    "ORDER BY ts ASC, ord ASC, rrMs ASC, seq ASC LIMIT :limit"
-
-/**
- * One R-R source per UTC hour for a WHOOP 4, in provenance order: type-47 history, then type-40
- * realtime, then standard BLE, then legacy unlabelled rows. Overlapping transports are never merged,
- * and history takes precedence only in the hours it actually covers, so a partial offload no longer
- * hides live intervals across the whole interval (#1118, #2335).
- *
- * Deliberately NOT `AS MATERIALIZED`, unlike the Swift twin. That hint needs SQLite 3.35 and `minSdk`
- * is 26, so it is a syntax error on most supported devices. The cost is that SQLite may re-evaluate
- * the hour choice per row, which is the quadratic read the Swift side names; do not "fix" the
- * asymmetry by adding the keyword.
- */
-internal const val WHOOP4_RR_INTERVALS_SQL =
-    "WITH whoop4HourChoice AS (" +
-    "SELECT ts / 3600 AS hour, " +
-    "MIN(CASE WHEN srcChannel = 8 THEN 1 WHEN srcChannel = 9 THEN 2 " +
-    "WHEN srcChannel = 10 THEN 3 WHEN srcChannel IS NULL THEN 4 END) AS sourceChoice " +
-    "FROM rrInterval WHERE deviceId = :deviceId " +
-    "AND ts >= (:from / 3600) * 3600 AND ts < ((:to / 3600) + 1) * 3600 " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1) " +
-    "AND (srcChannel IS NULL OR srcChannel IN (8, 9, 10)) GROUP BY ts / 3600) " +
-    "SELECT r.* FROM rrInterval r JOIN whoop4HourChoice h ON h.hour = r.ts / 3600 " +
-    "WHERE r.deviceId = :deviceId AND r.ts >= :from AND r.ts <= :to " +
-    "AND (r.srcChannel IS NULL OR r.srcChannel <> 2) " +
-    "AND ((r.srcChannel = 8 AND h.sourceChoice = 1) " +
-    "OR (r.srcChannel = 9 AND h.sourceChoice = 2) " +
-    "OR (r.srcChannel = 10 AND h.sourceChoice = 3) " +
-    "OR (r.srcChannel IS NULL AND h.sourceChoice = 4)) " +
-    "AND (r.tsSuspect IS NULL OR r.tsSuspect <> 1) " +
-    "ORDER BY r.ts ASC, r.ord ASC, r.rrMs ASC, r.seq ASC LIMIT :limit"
-
-/** The earliest beat a device has banked AT ALL, labelled or not, or null when it has none. The lower
- *  bound on the "cannot be scored" explanation: it separates history this strap actually recorded from
- *  history imported from somewhere else, and only the former can have lost anything to a labelling
- *  change. Twin of Swift `firstRecordedRRTimestamp`. */
-internal const val FIRST_RECORDED_RR_SQL =
-    "SELECT MIN(ts) FROM rrInterval WHERE deviceId = :deviceId " +
-    "AND (tsSuspect IS NULL OR tsSuspect <> 1)"
-
-/** The earliest beat a device has banked that the unit policy can actually score, or null when it has
- *  none at all. Cheap and device-level, not per-day: one indexed MIN over the beats already on disk.
- *  Carries the same suspect-timestamp exclusion as the scoring read (#1073), so it cannot name a day
- *  that scoring would then refuse. Twin of Swift `firstScorableWhoop5RRTimestamp`. */
-internal const val FIRST_SCORABLE_WHOOP5_RR_SQL =
-    "SELECT MIN(ts) FROM rrInterval WHERE deviceId = :deviceId AND srcChannel IN " +
-    SCORABLE_WHOOP5_CHANNELS + " AND (tsSuspect IS NULL OR tsSuspect <> 1)"
-
-internal const val HAS_WHOOP5_RR_SOURCE_SQL =
-    "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND srcChannel IN (5, 6, 7))"
-
-internal const val LEGACY_WHOOP5_RR_WITHHELD_SQL =
-    "SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId " +
-        "AND ts >= :from AND ts <= :to AND srcChannel IS NULL " +
-        "AND (tsSuspect IS NULL OR tsSuspect <> 1)) " +
-        "AND NOT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId " +
-        "AND ts >= :from AND ts <= :to AND srcChannel IN " + SCORABLE_WHOOP5_CHANNELS + " " +
-        "AND (tsSuspect IS NULL OR tsSuspect <> 1))"
-
-internal const val PROMOTE_WHOOP5_RR_SOURCE_SQL =
-    "UPDATE rrInterval SET srcChannel = :source, ord = :ord " +
-    "WHERE deviceId = :deviceId AND ts = :ts AND rrMs = :rrMs AND seq = :seq " +
-    "AND ((:source = 5 AND (srcChannel IS NULL OR srcChannel IN (6, 7))) " +
-    "OR (:source = 7 AND (srcChannel IS NULL OR srcChannel = 6)))"
-
-/**
- * #2371: marks the strap's 500 ms fill beats in one device's ts window, after a batch that carries a 500 ms
- * WHOOP 5 beat. A WHOOP 5/MG emits an exact 500 ms interval as a filler at rest on v18 history (5) and
- * standard BLE (7); split by the strap's own heart rate in the same second, it is 33-37 times as common as
- * its neighbours at 80-94 bpm and no more common from 100 bpm up. The row is MARKED `tsSuspect = 1` (every
- * scoring read filters it, #1073), never deleted. One literal, so the parity ledger can compare it with the
- * Swift twin `WhoopStore.whoop5RrFillFlagSQL`, which carries the full evidence.
- */
-internal const val WHOOP5_RR_FILL_FLAG_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE deviceId = :deviceId AND ts >= :fromTs AND ts <= :toTs AND rrMs = 500 AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
-
-/**
- * Marks every stored fill beat once, in MIGRATION_40_41: the condition of [WHOOP5_RR_FILL_FLAG_SQL] over the
- * whole table. Swift twin: `WhoopStore.whoop5RrFillMigrationSQL`.
- */
-internal const val WHOOP5_RR_FILL_MIGRATION_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs = 500 AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
-
-/**
- * FIX-1: marks the WHOOP 5/MG R-R saturation sentinels (exact 333 and 2,400 ms) in one device's ts window, under
- * the same channel and same-second heart-rate condition as [WHOOP5_RR_FILL_FLAG_SQL]. On real MG history they
- * were the table's min and max, piled far above their neighbours, with a same-second heart rate median of
- * 70-71 bpm. Marked `tsSuspect = 1`, never deleted. Swift twin: `WhoopStore.whoop5RrSentinelFlagSQL`.
- */
-internal const val WHOOP5_RR_SENTINEL_FLAG_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE deviceId = :deviceId AND ts >= :fromTs AND ts <= :toTs AND rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
-
-/** The whole-table form of [WHOOP5_RR_SENTINEL_FLAG_SQL], run once by GRDB `v94-rr-whoop5-sentinel`. */
-internal const val WHOOP5_RR_SENTINEL_MIGRATION_SQL = "UPDATE rrInterval SET tsSuspect = 1 WHERE rrMs IN (333, 2400) AND srcChannel IN (5, 7) AND tsSuspect IS NULL AND EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = rrInterval.deviceId AND h.ts = rrInterval.ts AND h.bpm < 100)"
-
-/** The R-R values [WHOOP5_RR_SENTINEL_FLAG_SQL] marks. */
-internal val WHOOP5_RR_SENTINEL_VALUES = setOf(333, 2400)
-
-internal const val PROMOTE_WHOOP4_HISTORY_SQL =
-    "UPDATE rrInterval SET srcChannel = 8, ord = :ord " +
-    "WHERE deviceId = :deviceId AND ts = :ts AND rrMs = :rrMs AND seq = :seq AND srcChannel IS NULL"
-
-/**
- * Data-access for the local store. Mirrors the GRDB reads/writes in WhoopStore
- * (StreamStore.swift, Reads.swift, MetricsCache.swift).
- *
- * Stream inserts use OnConflictStrategy.IGNORE == Swift `ON CONFLICT(...) DO NOTHING`
- * (idempotent by natural key — re-inserting an existing row is a no-op).
- *
- * Server-derived caches (dailyMetric, sleepSession, metricSeries) use @Upsert so the
- * latest server value wins on conflict, matching the `ON CONFLICT ... DO UPDATE SET ...`
- * upserts in MetricsCache.swift.
- *
- * Range reads are ORDER BY ts ASC (R-R and events add a secondary key matching Reads.swift),
- * and bound by [from, to] inclusive with a row limit.
- */
-@Dao
+/** Application-facing storage contract. Time windows and limits are explicit at the caller. */
 interface WhoopDao : DeviceRegistryDao {
 
     // MARK: - Device
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDevice(device: DeviceRow)
 
-    @Query("SELECT * FROM device WHERE id = :id")
     suspend fun device(id: String): DeviceRow?
-
-    // NOTE: the device-registry reads/writes (pairedDevice/dayOwnership, v8) live on the narrow
-    // [DeviceRegistryDao] super-interface so [DeviceRegistry] can be unit-tested with a small fake DAO
-    // (no Robolectric — see DeviceRegistryTest). Room flattens the inherited @Query/@Insert methods
-    // into this @Dao at compile time, so they generate exactly as if declared here.
 
     // MARK: - Stream inserts (idempotent by natural key)
 
@@ -294,34 +171,23 @@ interface WhoopDao : DeviceRegistryDao {
         rows: List<HrSample>, clock: WriteClock, recvMs: List<Long?>? = null, clockAdjusted: BooleanArray? = null,
     ): List<Long>
 
-    @Query(
-        "SELECT COUNT(DISTINCT a.ts) FROM hrSampleAlt a " +
-            "JOIN hrSample h ON h.deviceId = a.deviceId AND h.ts = a.ts " +
-            "WHERE a.deviceId = :deviceId AND a.ts >= :from AND a.ts <= :to AND a.bpm <> h.bpm",
-    )
     suspend fun hrDifferingSeconds(deviceId: String, from: Long, to: Long): Int
 
     suspend fun insertRr(
         rows: List<RrInterval>, clock: WriteClock, recvMs: List<Long?>? = null, clockAdjusted: BooleanArray? = null,
     ): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEvents(rows: List<EventRow>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertBattery(rows: List<BatterySample>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSpo2(rows: List<Spo2Sample>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSkinTemp(rows: List<SkinTempSample>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSteps(rows: List<StepSample>): List<Long>
 
     /** The strap's OWN band sleep_state per record (#175). Idempotent by (deviceId, ts). */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSleepState(rows: List<SleepStateSampleEntity>): List<Long>
 
     /** Upsert one Live Session (v22). Natural key (deviceId, startTs) — start (endTs null) then end.
@@ -329,27 +195,6 @@ interface WhoopDao : DeviceRegistryDao {
      *  refuse to overwrite an already-ended row: start/end persist as independent, unordered coroutines,
      *  so a late start-write would otherwise clobber the final row back to "in progress" and lose the
      *  totals. Ordering-independent. Byte-parity with the Swift LiveSessionStore upsert. (@bhelm) */
-    @Query(
-        """
-        INSERT INTO liveSession
-            (deviceId, startTs, endTs, chargeAtStart, floorBpm, ceilingBpm,
-             inBandSec, belowSec, aboveSec, pushCount, easeCount, hrSource)
-        VALUES (:deviceId, :startTs, :endTs, :chargeAtStart, :floorBpm, :ceilingBpm,
-                :inBandSec, :belowSec, :aboveSec, :pushCount, :easeCount, :hrSource)
-        ON CONFLICT(deviceId, startTs) DO UPDATE SET
-            endTs = excluded.endTs,
-            chargeAtStart = excluded.chargeAtStart,
-            floorBpm = excluded.floorBpm,
-            ceilingBpm = excluded.ceilingBpm,
-            inBandSec = excluded.inBandSec,
-            belowSec = excluded.belowSec,
-            aboveSec = excluded.aboveSec,
-            pushCount = excluded.pushCount,
-            easeCount = excluded.easeCount,
-            hrSource = excluded.hrSource
-        WHERE excluded.endTs IS NOT NULL OR liveSession.endTs IS NULL
-        """
-    )
     suspend fun upsertLiveSession(
         deviceId: String,
         startTs: Long,
@@ -366,25 +211,19 @@ interface WhoopDao : DeviceRegistryDao {
     )
 
     /** Most-recent Live Sessions first, for the look-back summary + streak. */
-    @Query("SELECT * FROM liveSession WHERE deviceId = :deviceId ORDER BY startTs DESC LIMIT :limit")
     suspend fun recentLiveSessions(deviceId: String, limit: Int): List<LiveSessionRow>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertResp(rows: List<RespSample>): List<Long>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertGravity(rows: List<GravitySample>): List<Long>
 
     /** PPG-derived HR from the v26 optical waveform. Idempotent by (deviceId, ts). (#156) */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPpgHr(rows: List<PpgHrSample>): List<Long>
 
     /** RAW v26 optical PPG waveform (packed i16 BLOB). Idempotent by (deviceId, ts). (#156 follow-up) */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPpgWaveform(rows: List<PpgWaveformSampleEntity>): List<Long>
 
     /** Flash-banked MG ECG records, the inner record verbatim. Idempotent by (deviceId, ts). (#2847) */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertEcgWaveform(rows: List<EcgWaveformSampleEntity>): List<Long>
 
     /**
@@ -392,7 +231,6 @@ interface WhoopDao : DeviceRegistryDao {
      * (deviceId, ts) — IGNORE keeps the FIRST-seen row, matching every other per-second stream, so a
      * re-sync cannot duplicate or overwrite. Instrumentation only.
      */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertV18Aux(rows: List<V18AuxSampleEntity>): List<Long>
 
     /**
@@ -401,11 +239,6 @@ interface WhoopDao : DeviceRegistryDao {
      * age-based delete: see `WhoopRepository.PPG_WAVEFORM_RETENTION_ROWS`. Swift twin: the DELETE at the
      * end of `WhoopStore.insert`.
      */
-    @Query(
-        "DELETE FROM ppgWaveformSample WHERE deviceId = :deviceId AND ts < " +
-            "(SELECT MIN(ts) FROM (SELECT ts FROM ppgWaveformSample WHERE deviceId = :deviceId " +
-            "ORDER BY ts DESC LIMIT :keep))",
-    )
     suspend fun prunePpgWaveform(deviceId: String, keep: Int)
 
     /**
@@ -415,11 +248,6 @@ interface WhoopDao : DeviceRegistryDao {
      * reading as a fragment. See `WhoopRepository.ECG_WAVEFORM_RETENTION_ROWS`. Swift twin: the DELETE at
      * the end of `WhoopStore.insert`.
      */
-    @Query(
-        "DELETE FROM ecgWaveformSample WHERE deviceId = :deviceId AND ts < " +
-            "(SELECT MIN(ts) FROM (SELECT ts FROM ecgWaveformSample WHERE deviceId = :deviceId " +
-            "ORDER BY ts DESC LIMIT :keep))",
-    )
     suspend fun pruneEcgWaveform(deviceId: String, keep: Int)
 
     /**
@@ -427,62 +255,30 @@ interface WhoopDao : DeviceRegistryDao {
      * shape as [pruneRawImu] — this is instrumentation nothing reads yet, so it is capped rather than
      * unbounded. Swift twin: the DELETE at the end of `WhoopStore.insert`.
      */
-    @Query(
-        "DELETE FROM v18AuxSample WHERE deviceId = :deviceId AND ts < " +
-            "(SELECT MIN(ts) FROM (SELECT ts FROM v18AuxSample WHERE deviceId = :deviceId ORDER BY ts DESC LIMIT :keep))"
-    )
     suspend fun pruneV18Aux(deviceId: String, keep: Int)
 
     // MARK: - Server-derived caches (latest value wins)
 
-    @Upsert
     suspend fun upsertDailyMetrics(rows: List<DailyMetric>)
 
-    @Upsert
     suspend fun upsertSleepSessions(rows: List<SleepSession>)
 
     /** Exact row read for the repository's transactional sleep-cache replacement guard (#1976). */
-    @Query("SELECT * FROM sleepSession WHERE deviceId = :deviceId AND startTs = :startTs")
     suspend fun sleepSession(deviceId: String, startTs: Long): SleepSession?
 
     /** Update an existing row after [SleepSessionUpsertPolicy] has preserved its protected fields. */
-    @Update
     suspend fun updateSleepSession(row: SleepSession): Int
 
     /** Remove one sleep session by its full primary key (deviceId, startTs) — used by the
      *  bed/wake-time edit, which deletes then re-inserts because startTs is part of the PK. */
-    @Query("DELETE FROM sleepSession WHERE deviceId = :deviceId AND startTs = :startTs")
     suspend fun deleteSleepSession(deviceId: String, startTs: Long)
 
-    /** Manually ADD a sleep session the detector missed — typically a daytime NAP (#508). Port of iOS
-     *  MetricsCache.insertManualSleepSession. `onConflict = IGNORE` makes it purely ADDITIVE: it can
-     *  never clobber an existing detected/edited session that shares the exact onset second (it returns
-     *  -1 then). The caller builds the row with userEdited = true (so the recompute overlap guard in
-     *  [com.noop.analytics.IntelligenceEngine] preserves it) and startTsAdjusted = null (a manual nap's
-     *  onset IS the chosen onset). Returns the inserted rowid, or -1 on a conflicting onset. */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertSleepSession(row: SleepSession): Long
+    /** The store restores a deleted sleep and its marker atomically, subject to conflict checks. */
+    suspend fun undoDeleteSleepSession(session: SleepSession)
 
-    /**
-     * Replace ONLY the stage breakdown of an already user-edited night, leaving the corrected
-     * bed/wake bounds (startTsAdjusted/endTs) and the userEdited flag untouched. Port of iOS
-     * MetricsCache.updateSleepStages (PR #449). The post-sync self-heal
-     * ([com.noop.analytics.SleepStageHealer]) calls this when a strap sync finally delivers the raw
-     * streams for a night that was edited BEFORE they arrived: at edit time the stages were
-     * fabricated by SleepWindowReclip (a trailing "wake" block) because the raw wasn't present yet,
-     * and userEdited then froze that breakdown against every later sync. This swaps in the real
-     * re-derived stages without disturbing the user's bound correction.
-     *
-     * Scoped to `userEdited = 1` rows (Room stores Boolean true as INTEGER 1) so it can NEVER rewrite
-     * an un-edited (freely re-derivable) night — the regular recompute upsert owns those. Keyed by the
-     * IMMUTABLE detected primary key (deviceId, startTs); the caller passes the detected startTs, never
-     * effectiveStartTs. Returns rows changed (0 when no such edited session exists).
-     */
-    @Query(
-        "UPDATE sleepSession SET stagesJSON = :stagesJSON " +
-            "WHERE deviceId = :deviceId AND startTs = :detectedStartTs AND userEdited = 1"
-    )
-    suspend fun updateSleepStages(deviceId: String, detectedStartTs: Long, stagesJSON: String): Int
+    /** Insert a cached session, returning its row id or -1 when the natural key already exists.
+     * Hand-edited nights go through the sleep editor. */
+    suspend fun insertSleepSession(row: SleepSession): Long
 
     /**
      * v18 (H8): write the per-epoch motion magnitudes (compact JSON array) for one session, banked beside
@@ -490,53 +286,32 @@ interface WhoopDao : DeviceRegistryDao {
      * the column (no series). Port of iOS WhoopStore.persistSessionMotion (the repository encodes the array).
      * Returns rows changed (0 when no such session). Targeted UPDATE owns this column;
      * [SleepSessionUpsertPolicy] preserves it through recompute/import refreshes. */
-    @Query(
-        "UPDATE sleepSession SET motionJSON = :json WHERE deviceId = :deviceId AND startTs = :sessionStart"
-    )
     suspend fun updateSessionMotion(deviceId: String, sessionStart: Long, json: String?): Int
 
     /** v18 (H8): read the per-epoch motion JSON for one session, or null when unset / no such session.
      *  The repository decodes it to `List<Double>?` (absent stays absent). */
-    @Query("SELECT motionJSON FROM sleepSession WHERE deviceId = :deviceId AND startTs = :sessionStart")
     suspend fun sessionMotionJson(deviceId: String, sessionStart: Long): String?
 
     /**
      * v18 (H2 persist half): write the decoded v18 band sleep_state per epoch (compact JSON int array) for
      * one session. Keyed by (deviceId, startTs). `null` clears the column. Port of iOS
-     * WhoopStore.persistSessionSleepState. Returns rows changed. Targeted UPDATE so the @Upsert path
+     * WhoopStore.persistSessionSleepState. Returns rows changed. Targeted UPDATE so the upsert path
      * preserves it. */
-    @Query(
-        "UPDATE sleepSession SET sleepStateJSON = :json WHERE deviceId = :deviceId AND startTs = :sessionStart"
-    )
     suspend fun updateSessionSleepState(deviceId: String, sessionStart: Long, json: String?): Int
 
     /** v18 (H2): read the decoded v18 band sleep_state JSON for one session, or null when unset.
      *  The repository decodes it to `List<Int>?`. */
-    @Query("SELECT sleepStateJSON FROM sleepSession WHERE deviceId = :deviceId AND startTs = :sessionStart")
     suspend fun sessionSleepStateJson(deviceId: String, sessionStart: Long): String?
 
-    @Upsert
     suspend fun upsertMetricSeries(rows: List<MetricSeriesRow>)
 
-    @Upsert
     suspend fun upsertScoreInputProvenance(rows: List<ScoreInputProvenanceRow>)
 
-    @Query(
-        "SELECT sourceId FROM scoreInputProvenance " +
-            "WHERE deviceId = :deviceId AND day = :day AND key = :key"
-    )
     suspend fun scoreInputSource(deviceId: String, day: String, key: String): String?
 
-    @Query(
-        "DELETE FROM scoreInputProvenance " +
-            "WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "AND `key` != 'vo2max_est'"
-    )
     suspend fun deleteScoreInputProvenanceInRange(deviceId: String, from: String, to: String)
 
-    /** Persist a metric-series batch and its specialized provenance in one transaction. Used by weekly
-     *  VO₂max so a method label can never describe an older/newer value after a partial write. */
-    @Transaction
+    /** Write points before their specialized provenance. */
     suspend fun upsertMetricSeriesWithProvenance(
         rows: List<MetricSeriesRow>,
         provenance: List<ScoreInputProvenanceRow>,
@@ -545,19 +320,9 @@ interface WhoopDao : DeviceRegistryDao {
         if (provenance.isNotEmpty()) upsertScoreInputProvenance(provenance)
     }
 
-    @Query(
-        "DELETE FROM metricSeries WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "AND `key` = :key"
-    )
     suspend fun deleteMetricSeriesKeyInRange(deviceId: String, from: String, to: String, key: String)
 
-    /**
-     * Replace a computed scoring window atomically. If any score or provenance write fails, Room rolls
-     * the whole transaction back, so an old score can never be labelled with a newer provider. VO₂max's
-     * weekly estimator provenance is owned by [upsertMetricSeriesWithProvenance] and survives this daily
-     * window replacement; otherwise a normal re-score would erase the prior two Saturdays' method tags.
-     */
-    @Transaction
+    /** Only replace days after the scorer has produced a nonempty window. */
     suspend fun replaceComputedScoreWindow(
         deviceId: String,
         from: String,
@@ -587,13 +352,10 @@ interface WhoopDao : DeviceRegistryDao {
         if (provenance.isNotEmpty()) upsertScoreInputProvenance(provenance)
     }
 
-    @Upsert
-    suspend fun upsertJournal(rows: List<JournalEntry>)
-
-    @Upsert
     suspend fun upsertWorkouts(rows: List<WorkoutRow>)
 
-    @Upsert
+    suspend fun replaceHealthConnectWorkouts(rows: List<WorkoutRow>, legacyTitles: List<WorkoutRow>)
+
     suspend fun upsertAppleDaily(rows: List<AppleDaily>)
 
     // MARK: - Range reads (ORDER BY ts ASC, inclusive [from, to], limited)
@@ -602,29 +364,14 @@ interface WhoopDao : DeviceRegistryDao {
      *  authoritative; the v26 PPG-derived `ppgHrSample` fills ONLY seconds the strap never reported a
      *  bpm for (anti-join), so a PPG-only WHOOP 5 night still clears the scoring gate and is scorable —
      *  exactly as `hrBuckets` already coalesces for charts. PPG rows carry synced = 0. */
-    @Query(
-        "SELECT deviceId, ts, bpm, synced FROM (" +
-            "SELECT deviceId, ts, bpm, synced FROM hrSample " +
-            "WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "UNION ALL " +
-            "SELECT p.deviceId AS deviceId, p.ts AS ts, p.bpm AS bpm, 0 AS synced FROM ppgHrSample p " +
-            "WHERE p.deviceId = :deviceId AND p.ts >= :from AND p.ts <= :to " +
-            "AND NOT EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = p.deviceId AND h.ts = p.ts)" +
-            ") ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun hrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<HrSample>
 
     /** RAW measured HR only — the `hrSample` table with NO v26 PPG-derived union (cf. [hrSamples]).
      *  Backs the raw-sensor diagnostic export, which emits measured HR and PPG-derived HR as two
      *  distinct streams so they're never conflated. Range read, ts asc, row-limited. */
-    @Query(
-        "SELECT * FROM hrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun rawHrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<HrSample>
 
     /** Acquisition export read: primary HR and coexisting alternates over `[from, to)` with provenance. */
-    @Query(HR_TIMED_SQL)
     suspend fun hrTimed(deviceId: String, from: Long, to: Long, limit: Int): List<HrTimedRow>
 
     /** Downsampled HR for charting: mean bpm per [bucketSeconds]-wide bucket over [from, to],
@@ -636,59 +383,24 @@ interface WhoopDao : DeviceRegistryDao {
      *  so derived HR fills gaps without ever overriding or double-counting a true HR sample. The two
      *  selects are UNION ALL'd into one bpm stream, then bucket-averaged exactly as before. Matches
      *  the Swift hrBuckets COALESCE union. */
-    @Query(
-        "SELECT (ts / :bucketSeconds) * :bucketSeconds AS bucket, AVG(bpm) AS avgBpm, " +
-            "MIN(bpm) AS minBpm, MAX(bpm) AS maxBpm FROM (" +
-            "SELECT ts, bpm FROM hrSample " +
-            "WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "UNION ALL " +
-            "SELECT p.ts AS ts, p.bpm AS bpm FROM ppgHrSample p " +
-            "WHERE p.deviceId = :deviceId AND p.ts >= :from AND p.ts <= :to " +
-            "AND NOT EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = p.deviceId AND h.ts = p.ts)" +
-            ") GROUP BY ts / :bucketSeconds ORDER BY bucket ASC"
-    )
     suspend fun hrBuckets(deviceId: String, from: Long, to: Long, bucketSeconds: Long): List<HrBucket>
 
+    /** HR only in the requested inclusive night windows, in the same order as those windows. */
+    suspend fun hrBucketsForNights(deviceId: String, windows: List<LongRange>, bucketSeconds: Long = 900L): List<List<HrBucket>> =
+        windows.map { hrBuckets(deviceId, it.first, it.last, bucketSeconds) }
+
     /** Raw v26 PPG-derived HR samples in [from, to] (ascending). (#156) */
-    @Query(
-        "SELECT * FROM ppgHrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun ppgHrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<PpgHrSample>
 
     /** RAW v26 optical PPG waveform rows in [from, to] (ascending), packed i16 BLOB. (#156 follow-up) */
-    @Query(
-        "SELECT * FROM ppgWaveformSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun ppgWaveformSamples(deviceId: String, from: Long, to: Long, limit: Int):
         List<PpgWaveformSampleEntity>
-
-    /**
-     * The flash-banked MG ECG records in [from, to] (ascending). Each row's `record` is the inner record
-     * verbatim; read it with `Whoop5Ecg.parseR16`. (#2847)
-     *
-     * [limit] is supplied by the caller rather than defaulted, as every read here is, but note the scale:
-     * a row is 1,572 bytes, so this is a thousand times heavier per row than [ppgWaveformSamples] above.
-     * INSTRUMENTATION: nothing in production calls it (#752 bounds what may be read off this signal at
-     * all). It exists so the banked bytes are reachable and the write path has a round-trip test.
-     */
-    @Query(
-        "SELECT * FROM ecgWaveformSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
-    suspend fun ecgWaveformSamples(deviceId: String, from: Long, to: Long, limit: Int):
-        List<EcgWaveformSampleEntity>
 
     /**
      * The banked 5/MG v18 auxiliary-field rows in [from, to] (ascending). Empty on a WHOOP 4.0 and for
      * any window offloaded before the columns existed. INSTRUMENTATION: no analytic calls this — it
      * exists so the banked bytes are reachable for a census, and so the write path has a round-trip test.
      */
-    @Query(
-        "SELECT * FROM v18AuxSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun v18AuxSamples(deviceId: String, from: Long, to: Long, limit: Int):
         List<V18AuxSampleEntity>
 
@@ -701,133 +413,48 @@ interface WhoopDao : DeviceRegistryDao {
      *  counted under `fillWorkoutHrFromStrap`'s 60-sample floor, and Avg HR rendered blank. iOS never had
      *  it: its twin reduces `store.hrSamples`, the coalescing read. Same anti-join as [hrSamples], so a
      *  measured second is never double-counted by its PPG estimate. */
-    @Query(
-        // #856: up to TWO ids, :primaryId winning per second. A naive `deviceId IN (…)` would count a
-        // second banked under BOTH ids twice after a strap re-add, inflating n and skewing avg — and
-        // both numbers would stay plausible, so nothing would look wrong. GROUP BY ts with MIN(pri)
-        // keeps one row per second and takes the primary's, matching the dedup the chart already does.
-        // Passing the same id for both is byte-identical to the old single-id read.
-        "SELECT COUNT(*) AS n, AVG(bpm) AS avg, MAX(bpm) AS max FROM (" +
-            "SELECT ts, MIN(pri), bpm FROM (" +
-            "SELECT ts, bpm, 0 AS pri FROM hrSample " +
-            "WHERE deviceId = :primaryId AND ts >= :from AND ts <= :to " +
-            "UNION ALL " +
-            "SELECT p.ts AS ts, p.bpm AS bpm, 0 AS pri FROM ppgHrSample p " +
-            "WHERE p.deviceId = :primaryId AND p.ts >= :from AND p.ts <= :to " +
-            "AND NOT EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = p.deviceId AND h.ts = p.ts) " +
-            "UNION ALL " +
-            "SELECT ts, bpm, 1 AS pri FROM hrSample " +
-            "WHERE deviceId = :secondaryId AND ts >= :from AND ts <= :to " +
-            "UNION ALL " +
-            "SELECT p.ts AS ts, p.bpm AS bpm, 1 AS pri FROM ppgHrSample p " +
-            "WHERE p.deviceId = :secondaryId AND p.ts >= :from AND p.ts <= :to " +
-            "AND NOT EXISTS (SELECT 1 FROM hrSample h WHERE h.deviceId = p.deviceId AND h.ts = p.ts) " +
-            ") GROUP BY ts" +
-            ")"
-    )
     suspend fun hrWindowStats(primaryId: String, secondaryId: String, from: Long, to: Long): HrWindowStats
 
-        // #823: `ord` FIRST, so same-second beats come back in EMISSION order. Ordering by rrMs made
-        // successive beats similar by construction and biased RMSSD (all successive differences) down.
-        // Pre-v24 rows have ord NULL and SQLite sorts NULL first in ASC, so an all-NULL second ties here
-        // and falls through to the old (rrMs, seq) order — unchanged for existing data, and deterministic.
-        // Byte-parity twin of Swift Reads.swift rrIntervals; both are SQLite, so NULL ordering matches.
-        // Note this no longer matches the PK index (ts, rrMs, seq), so SQLite sorts; see the PR for why
-        // that is acceptable at this query's size rather than adding a covering index.
-        //
-        // #1071: ONE optical channel. An Oura ring measures the same heartbeats on more than one tag and
-        // all of them are stored, so an unfiltered read returned roughly TWO complete copies of a night —
-        // 2.06x the beats the measured HR curve allows. That leaves meanNN (and resting HR) correct and
-        // destroys every statistic built on successive differences: RMSSD, and a ~200 ms nocturnal SDNN
-        // where a healthy adult asleep is 40-100 ms.
-        //
-        // The predicate EXCLUDES the one channel proven redundant (SPO2_IBI, 0x6E) rather than
-        // whitelisting the one preferred (GREEN_QUALITY, 0x80), which matters for what it does NOT drop:
-        //   - NULL is kept for WHOOP 4 and unlabelled legacy owners. The repository routes strict
-        //     WHOOP 5 owners to whoop5RrIntervals instead.
-        //   - IBI_AMPLITUDE (0x60/0x44) is kept, because dropping a ring's ONLY beat source on an
-        //     untested assumption is the more expensive mistake.
-        // 0x6E is the one excluded because it is the demonstrated duplicate AND the worse measurement of
-        // the two: quantised to an 8 ms grid, no quality gate, and running only while an SpO2 measurement
-        // is on — so scoring off it would make HRV coverage a function of the SpO2 duty cycle.
-        //
-        // ONE Oura channel per window, not merely one excluded. Captures since have shown 0x60 and 0x80
-        // firing TOGETHER over the same nights, on two rings. On one, 0x60 alone covers 0.91-0.99 of the
-        // wall clock and 0x80 adds a partial second copy of 8-33 % of it, so the pair read 1.01-1.31 and
-        // the #1118 coverage gate refused whichever nights happened to bank more 0x80. Neither channel is
-        // a duplicate to exclude by name. Which one is complete is a property of the capture, not of the
-        // tag, so the read keeps green alone when it holds MORE beats in the requested window than the
-        // amplitude family (0x60 + 0x44, see SCORABLE_OURA_CHANNELS), and the amplitude family alone
-        // otherwise, ties included. A ring with only one of them keeps it, which is the guarantee the
-        // exclusion above was protecting. NULL rows and every non-Oura code are untouched, so WHOOP and
-        // pre-v26 rows read exactly as before. The diagnostic export reads [rawRrIntervals] instead, which
-        // makes no selection.
-        //
-        // Rows are FILTERED, never deleted: the 0x6E stream stays on disk as the cross-check on green.
-        // Legacy and non-WHOOP5 readers use this query. Strict WHOOP 5 uses the source-selected query below. The literal 2 is RrSourceChannel.SPO2_IBI
-        // .code — a Room @Query is a compile-time constant string and cannot reference it; RrChannelTest
-        // pins the two together.
-    @Query(RR_INTERVALS_SQL)
+    /** Scored beats in emission order. The store selects one optical channel for the whole window. */
     suspend fun rrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval>
 
-    /** Diagnostic export only: [RAW_RR_INTERVALS_SQL], no one-channel selection. */
-    @Query(RAW_RR_INTERVALS_SQL)
+    /** Diagnostic export includes all channels. */
     suspend fun rawRrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval>
 
     /** Acquisition export read: raw R-R intervals over `[from, to)` with provenance. */
-    @Query(RR_TIMED_SQL)
     suspend fun rrTimed(deviceId: String, from: Long, to: Long, limit: Int): List<RrTimedRow>
 
     /** WHOOP 5: one eligible transport over the entire requested interval, selected before LIMIT. */
-    @Query(WHOOP5_RR_INTERVALS_SQL)
     suspend fun whoop5RrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval>
 
-    @Query(WHOOP4_RR_INTERVALS_SQL)
     suspend fun whoop4RrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval>
 
-    @Query(HAS_WHOOP5_RR_SOURCE_SQL)
     suspend fun hasWhoop5RrSource(deviceId: String): Boolean
 
-    @Query("SELECT EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND srcChannel = 8)")
     suspend fun hasWhoop4HistoricalRrSource(deviceId: String): Boolean
 
     /** Exact-window twin of Swift `legacyWhoop5RRWithheld`; source-family gating stays in Repository. */
-    @Query(LEGACY_WHOOP5_RR_WITHHELD_SQL)
     suspend fun legacyWhoop5RrWithheld(deviceId: String, from: Long, to: Long): Boolean
 
     /** Nullable because MIN over no rows is SQL NULL: a device with nothing scorable yet. */
-    @Query(FIRST_SCORABLE_WHOOP5_RR_SQL)
     suspend fun firstScorableWhoop5RrTs(deviceId: String): Long?
 
     /** Nullable for the same reason: a device that has banked no beats at all. */
-    @Query(FIRST_RECORDED_RR_SQL)
     suspend fun firstRecordedRrTs(deviceId: String): Long?
 
     /** Newly observed canonical source wins exact-key collisions: history > standard > native/legacy. */
-    @Query(PROMOTE_WHOOP5_RR_SOURCE_SQL)
     suspend fun promoteWhoop5RrSource(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int, source: Int)
 
-    @Query(PROMOTE_WHOOP4_HISTORY_SQL)
     suspend fun promoteWhoop4HistoricalRr(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int)
 
-    /** #2371: mark the WHOOP 5 500 ms fill beats in one device's window ([WHOOP5_RR_FILL_FLAG_SQL]). */
-    @Query(WHOOP5_RR_FILL_FLAG_SQL)
+    /** #2371: mark the WHOOP 5 500 ms fill beats in one device's window. */
     suspend fun flagWhoop5RrFill(deviceId: String, fromTs: Long, toTs: Long)
 
-    /** FIX-1: mark the WHOOP 5 333 / 2,400 ms saturation sentinels in one device's window ([WHOOP5_RR_SENTINEL_FLAG_SQL]). */
-    @Query(WHOOP5_RR_SENTINEL_FLAG_SQL)
+    /** FIX-1: mark the WHOOP 5 333 / 2,400 ms saturation sentinels in one device's window. */
     suspend fun flagWhoop5RrSentinel(deviceId: String, fromTs: Long, toTs: Long)
 
-    @Query(
-        "SELECT * FROM event WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC, kind ASC LIMIT :limit"
-    )
     suspend fun events(deviceId: String, from: Long, to: Long, limit: Int): List<EventRow>
 
-    @Query(
-        "SELECT * FROM event WHERE deviceId = :deviceId AND kind = :kind " +
-            "AND ts >= :from AND ts <= :to ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun eventsByKind(
         deviceId: String,
         kind: String,
@@ -836,57 +463,25 @@ interface WhoopDao : DeviceRegistryDao {
         limit: Int,
     ): List<EventRow>
 
-    @Query(
-        "SELECT * FROM battery WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "AND source <> 'std_2a19' " +
-            "ORDER BY ts ASC, CASE source WHEN 'battery_level_event' THEN 0 WHEN 'command_response' THEN 1 ELSE 2 END ASC LIMIT :limit"
-    )
+    /** The newest [limit] levels of the range, oldest first. What is left on the battery goes by the last one. */
     suspend fun batterySamples(deviceId: String, from: Long, to: Long, limit: Int): List<BatterySample>
 
-    /** Full provenance battery read across all sources (including `std_2a19`), ordered deterministically. */
-    @Query(
-        "SELECT * FROM battery WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC, source ASC LIMIT :limit"
-    )
+    /** The newest [limit] readings of the range from every source (including `std_2a19`), oldest first. */
     suspend fun batteryReadings(deviceId: String, from: Long, to: Long, limit: Int): List<BatterySample>
 
-    @Query(
-        "SELECT * FROM spo2Sample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun spo2Samples(deviceId: String, from: Long, to: Long, limit: Int): List<Spo2Sample>
 
-    @Query(
-        "SELECT * FROM skinTempSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun skinTempSamples(deviceId: String, from: Long, to: Long, limit: Int): List<SkinTempSample>
 
-    @Query(
-        "SELECT * FROM stepSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun stepSamples(deviceId: String, from: Long, to: Long, limit: Int): List<StepSample>
 
     /** One predecessor for a half-open physiological-cycle scan. Device-scoped by construction. */
-    @Query(
-        "SELECT * FROM stepSample WHERE deviceId = :deviceId AND ts < :onset " +
-            "ORDER BY ts DESC LIMIT 1"
-    )
     suspend fun stepSampleBefore(deviceId: String, onset: Long): StepSample?
 
     /** Stable activity-class mode for the complete cycle; it must never be re-decided per page. */
-    @Query(
-        "SELECT EXISTS(SELECT 1 FROM stepSample WHERE deviceId = :deviceId " +
-            "AND ts >= :onset AND ts < :endExclusive AND activityClass IS NOT NULL LIMIT 1)"
-    )
     suspend fun hasStepActivityClasses(deviceId: String, onset: Long, endExclusive: Long): Boolean
 
     /** PK-index seek: never aggregate-scan the whole cycle merely to find its first sample. */
-    @Query(
-        "SELECT ts FROM stepSample WHERE deviceId = :deviceId " +
-            "AND ts >= :onset AND ts < :endExclusive ORDER BY ts ASC LIMIT 1"
-    )
     suspend fun firstStepTimestamp(
         deviceId: String,
         onset: Long,
@@ -894,10 +489,6 @@ interface WhoopDao : DeviceRegistryDao {
     ): Long?
 
     /** PK-index seek paired with [firstStepTimestamp]; warm candidate coverage stays O(log n). */
-    @Query(
-        "SELECT ts FROM stepSample WHERE deviceId = :deviceId " +
-            "AND ts >= :onset AND ts < :endExclusive ORDER BY ts DESC LIMIT 1"
-    )
     suspend fun lastStepTimestamp(
         deviceId: String,
         onset: Long,
@@ -905,10 +496,6 @@ interface WhoopDao : DeviceRegistryDao {
     ): Long?
 
     /** Keyset page for [afterExclusive, endExclusive); avoids both OFFSET and the legacy 200k cap. */
-    @Query(
-        "SELECT * FROM stepSample WHERE deviceId = :deviceId AND ts > :afterExclusive " +
-            "AND ts < :endExclusive ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun stepSamplesPage(
         deviceId: String,
         afterExclusive: Long,
@@ -918,22 +505,10 @@ interface WhoopDao : DeviceRegistryDao {
 
     /** The strap's OWN banked band sleep_state (#175) in [from, to], ascending. Feeds the Deep Timeline
      *  band-state track and the per-session grid the H7 re-onset confirm guard reads. */
-    @Query(
-        "SELECT * FROM sleepStateSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun sleepStateSamples(deviceId: String, from: Long, to: Long, limit: Int): List<SleepStateSampleEntity>
 
-    @Query(
-        "SELECT * FROM respSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun respSamples(deviceId: String, from: Long, to: Long, limit: Int): List<RespSample>
 
-    @Query(
-        "SELECT * FROM gravitySample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to " +
-            "ORDER BY ts ASC LIMIT :limit"
-    )
     suspend fun gravitySamples(deviceId: String, from: Long, to: Long, limit: Int): List<GravitySample>
 
     /**
@@ -954,13 +529,6 @@ interface WhoopDao : DeviceRegistryDao {
         val hr: Boolean, val rr: Boolean, val gravity: Boolean, val steps: Boolean,
     )
 
-    @Query(
-        "SELECT " +
-            "EXISTS(SELECT 1 FROM hrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) AS hr, " +
-            "EXISTS(SELECT 1 FROM rrInterval WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) AS rr, " +
-            "EXISTS(SELECT 1 FROM gravitySample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) AS gravity, " +
-            "EXISTS(SELECT 1 FROM stepSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) AS steps"
-    )
     suspend fun streamPresence(deviceId: String, from: Long, to: Long): StreamPresence
 
     /** Raw biometric sample counts per device id in a window - see [rawSampleCountsByDevice]. */
@@ -983,17 +551,7 @@ interface WhoopDao : DeviceRegistryDao {
      * leading, which also lets the GROUP BY skip a temp b-tree. Cheap enough for a user-triggered
      * diagnostics export, which is the only caller. Swift twin: `WhoopStore.rawSampleCountsByDevice`.
      */
-    @Query(
-        "SELECT deviceId, SUM(n) AS total FROM (" +
-            "SELECT deviceId, COUNT(*) AS n FROM hrSample WHERE ts >= :from AND ts <= :to GROUP BY deviceId " +
-            "UNION ALL " +
-            "SELECT deviceId, COUNT(*) AS n FROM ppgHrSample WHERE ts >= :from AND ts <= :to GROUP BY deviceId " +
-            "UNION ALL " +
-            "SELECT deviceId, COUNT(*) AS n FROM gravitySample WHERE ts >= :from AND ts <= :to GROUP BY deviceId" +
-            ") GROUP BY deviceId"
-    )
     suspend fun rawSampleCountsByDevice(from: Long, to: Long): List<DeviceSampleCount>
-
 
     // MARK: - Daily metrics / sleep reads (mirror MetricsCache.swift)
 
@@ -1001,16 +559,8 @@ interface WhoopDao : DeviceRegistryDao {
      * Cached daily metrics for days in [from, to] (lexicographic YYYY-MM-DD compare), oldest first.
      * Port of MetricsCache.swift dailyMetrics(deviceId:from:to:).
      */
-    @Query(
-        "SELECT * FROM dailyMetric WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC"
-    )
     suspend fun dailyMetricsRange(deviceId: String, from: String, to: String): List<DailyMetric>
 
-    @Query(
-        "SELECT * FROM dailyMetric WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC"
-    )
     fun dailyMetricsRangeFlow(deviceId: String, from: String, to: String): Flow<List<DailyMetric>>
 
     /**
@@ -1020,19 +570,15 @@ interface WhoopDao : DeviceRegistryDao {
      * rows, so a UTC/local duplicate day can't linger. Source-scoped, so imported "my-whoop" rows are
      * never touched. Mirrors WhoopStore MetricsCache.deleteDailyMetrics.
      */
-    @Query("DELETE FROM dailyMetric WHERE deviceId = :deviceId AND day >= :from AND day <= :to")
     suspend fun deleteDailyMetricsInRange(deviceId: String, from: String, to: String)
 
     /** All cached daily metrics for a device, oldest first. Convenience for analytics windows. */
-    @Query("SELECT * FROM dailyMetric WHERE deviceId = :deviceId ORDER BY day ASC")
     suspend fun days(deviceId: String): List<DailyMetric>
 
     /** Scalar COUNT twin of [days], for count badges that were materializing every row for `.size`. */
-    @Query("SELECT COUNT(*) FROM dailyMetric WHERE deviceId = :deviceId")
     suspend fun daysCount(deviceId: String): Int
 
     /** Reactive stream of all daily metrics for a device, oldest first. */
-    @Query("SELECT * FROM dailyMetric WHERE deviceId = :deviceId ORDER BY day ASC")
     fun daysFlow(deviceId: String): Flow<List<DailyMetric>>
 
     /**
@@ -1042,42 +588,12 @@ interface WhoopDao : DeviceRegistryDao {
      * paired strap's "whoop-<mac>" / "whoop-<mac>-noop" rows — not just the canonical
      * "my-whoop" / "my-whoop-noop" pair.
      */
-    @Query("SELECT DISTINCT deviceId FROM dailyMetric")
     suspend fun dailyMetricDeviceIds(): List<String>
 
-    /**
-     * #112 follow-up heal: delete un-edited "my-whoop" sleep sessions that carry NO signal beyond a
-     * window (no efficiency / restingHr / avgHrv / motionJSON / sleepStateJSON — exactly the shape the
-     * Health Connect backfill writes) when a computed ("-noop") session overlaps the same window.
-     * These are the shadow rows an HC import wrote while the covered-days gate missed active-strap
-     * ids; once purged, the richer computed night wins the merge again. Rows a WHOOP CSV / wearable
-     * export wrote carry efficiency (or HR/HRV), and userEdited rows are never touched, so real data
-     * survives. Idempotent: a re-run matches nothing.
-     */
-    @Query(
-        "DELETE FROM sleepSession WHERE deviceId = 'my-whoop' AND userEdited = 0 " +
-            "AND efficiency IS NULL AND restingHr IS NULL AND avgHrv IS NULL " +
-            "AND motionJSON IS NULL AND sleepStateJSON IS NULL " +
-            "AND EXISTS (SELECT 1 FROM sleepSession c WHERE c.deviceId LIKE '%-noop' " +
-            "AND c.startTs < sleepSession.endTs AND c.endTs > sleepSession.startTs)"
-    )
-    suspend fun purgeHcShadowedSleepSessions(): Int
+    suspend fun dailyMetricDays(deviceId: String, days: List<String>): List<String>
 
-    /**
-     * #112 follow-up heal (daily half): delete "my-whoop" daily rows shaped like the Health Connect
-     * backfill (no efficiency / stage minutes / disturbances / recovery / strain / steps — HC only
-     * writes totals + vitals) on a day a computed ("-noop") source also covers. A sparse row like
-     * this shadows the computed day in the imported-wins merge (#112), blanking Today / regressing
-     * Sleep stages. CSV-imported days carry stage minutes + efficiency and are never matched.
-     */
-    @Query(
-        "DELETE FROM dailyMetric WHERE deviceId = 'my-whoop' " +
-            "AND efficiency IS NULL AND deepMin IS NULL AND remMin IS NULL AND lightMin IS NULL " +
-            "AND disturbances IS NULL AND recovery IS NULL AND strain IS NULL " +
-            "AND steps IS NULL AND activeKcalEst IS NULL " +
-            "AND day IN (SELECT day FROM dailyMetric d WHERE d.deviceId LIKE '%-noop')"
-    )
-    suspend fun purgeHcShadowedDailyMetrics(): Int
+    /** Inserts one unowned wake day and its sessions in a single store transaction. */
+    suspend fun commitHealthConnectWakeDay(metric: DailyMetric, sessions: List<SleepSession>): Boolean
 
     /**
      * #797: the most-recent [limit] daily metrics for a device, returned oldest-first. Backs the bounded
@@ -1087,31 +603,20 @@ interface WhoopDao : DeviceRegistryDao {
      * view, Fitness Age / Vitality 7-day windows) while a years-deep import no longer re-merges the WHOLE
      * history on every DB change.
      */
-    @Query("SELECT * FROM dailyMetric WHERE deviceId = :deviceId ORDER BY day DESC LIMIT :limit")
     fun recentDaysFlow(deviceId: String, limit: Int): Flow<List<DailyMetric>>
 
-    @Query(
-        "SELECT * FROM sleepSession WHERE deviceId = :deviceId AND startTs >= :from AND startTs <= :to " +
-            "ORDER BY startTs ASC LIMIT :limit"
-    )
     suspend fun sleepSessions(deviceId: String, from: Long, to: Long, limit: Int): List<SleepSession>
 
     /** Hand-edited sessions for a device (userEdited = 1), oldest first. Backs the H5 edit-merge (#509):
      *  the repository maps each to its LOCAL wake-day so [WhoopRepository.mergeDaily] lets the computed
      *  sleep fields win on those days over a re-imported night. */
-    @Query("SELECT * FROM sleepSession WHERE deviceId = :deviceId AND userEdited = 1 ORDER BY startTs ASC")
     suspend fun editedSleepSessions(deviceId: String): List<SleepSession>
 
     /** Reactive variant of [editedSleepSessions] for the merged daily Flow. */
-    @Query("SELECT * FROM sleepSession WHERE deviceId = :deviceId AND userEdited = 1 ORDER BY startTs ASC")
     fun editedSleepSessionsFlow(deviceId: String): Flow<List<SleepSession>>
 
     // MARK: - Generic metric series (Swift metricSeries, v9)
 
-    @Query(
-        "SELECT * FROM metricSeries WHERE deviceId = :deviceId AND key = :key AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC"
-    )
     suspend fun metricSeries(
         deviceId: String,
         key: String,
@@ -1119,10 +624,6 @@ interface WhoopDao : DeviceRegistryDao {
         to: String,
     ): List<MetricSeriesRow>
 
-    @Query(
-        "SELECT * FROM metricSeries WHERE deviceId = :deviceId AND key = :key AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC"
-    )
     fun metricSeriesFlow(
         deviceId: String,
         key: String,
@@ -1131,80 +632,60 @@ interface WhoopDao : DeviceRegistryDao {
     ): Flow<List<MetricSeriesRow>>
 
     /** Distinct metric keys present for a device, sorted ascending (Swift metricKeys, v9). */
-    @Query("SELECT DISTINCT key FROM metricSeries WHERE deviceId = :deviceId ORDER BY key ASC")
     suspend fun metricKeys(deviceId: String): List<String>
 
     /** Row count for one (deviceId, key) series — the scalar COUNT twin of [metricSeries], for count
      *  badges (Data Sources) that were materializing the full history just to call `.size`. */
-    @Query("SELECT COUNT(*) FROM metricSeries WHERE deviceId = :deviceId AND key = :key")
     suspend fun metricSeriesKeyCount(deviceId: String, key: String): Int
 
     /** The NEWEST row of a (deviceId, key) series, or null — the ORDER BY day DESC LIMIT 1 twin of
      *  [metricSeries] for latest-value tiles (day is yyyy-MM-dd, so lexicographic MAX(day) = newest).
      *  Rides the same idx_metricSeries_device_key_day index, so the read stops at one row instead of
      *  materializing the whole series for a `.lastOrNull()`. */
-    @Query("SELECT * FROM metricSeries WHERE deviceId = :deviceId AND key = :key ORDER BY day DESC LIMIT 1")
     suspend fun latestMetricSeriesRow(deviceId: String, key: String): MetricSeriesRow?
 
     /** Delete one projected day for a key (used when a Lab Book reading's last numeric value
      *  for a (markerKey, day) cell is removed). Swift LabMarkerStore.reprojectCells delete branch. */
-    @Query("DELETE FROM metricSeries WHERE deviceId = :deviceId AND day = :day AND key = :key")
     suspend fun deleteMetricSeriesPoint(deviceId: String, day: String, key: String)
 
     /** Delete one complete source/key series atomically. */
-    @Query("DELETE FROM metricSeries WHERE deviceId = :deviceId AND key = :key")
     suspend fun deleteMetricSeries(deviceId: String, key: String)
 
     // MARK: - Lab Book markers (Swift labMarker, v17 / LabMarkerStore.swift)
     //
     // The book is `labMarker` (one row per dated reading the user entered themselves); the daily
     // `metricSeries` projection under source [LAB_BOOK_SOURCE_ID] is HOW the book talks to the rest
-    // of the app. [upsertLabMarkers] / [deleteLabMarker] keep the two in lockstep in a single
-    // transaction, byte-identical to the Swift LabMarkerStore.
+    // of the app. Reproject every touched cell after a marker change.
 
     /** Raw upsert of marker rows by the natural key (UNIQUE index idx_labMarker_natural): a
      *  re-import of the same (deviceId, markerKey, takenAt, source) REPLACEs in place rather than
      *  duplicating, mirroring the Swift `ON CONFLICT(deviceId, markerKey, takenAt, source) DO UPDATE`.
      *  Prefer [upsertLabMarkers] (which also re-projects); this primitive backs it. */
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLabMarkersRaw(rows: List<LabMarkerRow>)
 
     /** All readings in a category, oldest first (by takenAt). */
-    @Query("SELECT * FROM labMarker WHERE deviceId = :deviceId AND category = :category ORDER BY takenAt ASC")
     suspend fun labMarkersByCategory(deviceId: String, category: String): List<LabMarkerRow>
 
     /** Full reading history for one marker, oldest first (by takenAt). */
-    @Query("SELECT * FROM labMarker WHERE deviceId = :deviceId AND markerKey = :markerKey ORDER BY takenAt ASC")
     suspend fun labMarkersByKey(deviceId: String, markerKey: String): List<LabMarkerRow>
 
     /** Distinct marker keys present for a device, sorted ascending. */
-    @Query("SELECT DISTINCT markerKey FROM labMarker WHERE deviceId = :deviceId ORDER BY markerKey ASC")
     suspend fun markerKeysPresent(deviceId: String): List<String>
 
     /** One reading by id, or null. Backs the delete-then-reproject flow. */
-    @Query("SELECT * FROM labMarker WHERE id = :id")
     suspend fun labMarkerById(id: String): LabMarkerRow?
 
     /** Latest NUMERIC value for a (markerKey, day) cell (greatest takenAt with value not null),
      *  or null if the cell has no numeric reading. The latest-per-day projection rule. */
-    @Query(
-        "SELECT value FROM labMarker " +
-            "WHERE deviceId = :deviceId AND markerKey = :markerKey AND day = :day AND value IS NOT NULL " +
-            "ORDER BY takenAt DESC LIMIT 1"
-    )
     suspend fun latestNumericForCell(deviceId: String, markerKey: String, day: String): Double?
 
-    @Query("DELETE FROM labMarker WHERE id = :id")
     suspend fun deleteLabMarkerRaw(id: String)
 
     /**
      * Upsert marker rows, then re-project each affected (markerKey, day) cell into `metricSeries`
      * under [LAB_BOOK_SOURCE_ID]. Idempotent by natural key; LATEST-numeric-per-day wins in the
-     * projection (qualitative valueText-only readings never project a REAL cell). Atomic — the
-     * marker write and the projection can't diverge. Byte-identical to Swift
-     * WhoopStore.upsertLabMarkers.
+     * projection. Qualitative readings do not project a numeric cell.
      */
-    @Transaction
     suspend fun upsertLabMarkers(rows: List<LabMarkerRow>) {
         if (rows.isEmpty()) return
         insertLabMarkersRaw(rows)
@@ -1220,7 +701,6 @@ interface WhoopDao : DeviceRegistryDao {
      * projected day is removed, otherwise the projection is recomputed from the remainder. Returns
      * true if a row was deleted. Byte-identical to Swift WhoopStore.deleteLabMarker.
      */
-    @Transaction
     suspend fun deleteLabMarker(id: String): Boolean {
         val row = labMarkerById(id) ?: return false
         deleteLabMarkerRaw(id)
@@ -1230,7 +710,6 @@ interface WhoopDao : DeviceRegistryDao {
 
     /** Recompute the `metricSeries` projection (under [LAB_BOOK_SOURCE_ID]) for one cell from the
      *  CURRENT labMarker rows: latest-numeric-per-day wins; no numeric reading → drop the day. */
-    @Transaction
     suspend fun reprojectCell(deviceId: String, markerKey: String, day: String) {
         val latest = latestNumericForCell(deviceId, markerKey, day)
         if (latest != null) {
@@ -1251,19 +730,14 @@ interface WhoopDao : DeviceRegistryDao {
     // daily rows are Health-Connect-origin and safe to move. HC workouts are tagged source so they move
     // unconditionally. Safe on first run: no `to` rows exist yet (no PK conflict), and post-#34 nothing
     // ever writes HC data to apple-health again, so it's idempotent (re-runs match 0 rows).
-    @Query("SELECT COUNT(*) FROM metricSeries WHERE deviceId = :deviceId")
     suspend fun metricSeriesCount(deviceId: String): Int
 
-    @Query("UPDATE appleDaily SET deviceId = :to WHERE deviceId = :from")
     suspend fun reassignAppleDaily(from: String, to: String)
 
-    @Query("UPDATE workout SET deviceId = :to WHERE deviceId = :from AND source = :source")
     suspend fun reassignWorkoutsBySource(from: String, to: String, source: String)
 
-    @Query("SELECT * FROM journal ORDER BY deviceId, day, question")
     suspend fun legacyJournalInputs(): List<JournalEntry>
 
-    @Query("SELECT * FROM metricSeries WHERE deviceId = 'hydration' AND `key` IN ('hydration', 'hydrationImported') ORDER BY day, `key`")
     suspend fun legacyHydrationInputs(): List<MetricSeriesRow>
 
     // MARK: - Journal / workouts / Apple-Health reads (mirror JournalWorkoutAppleCache.swift, v8)
@@ -1272,58 +746,18 @@ interface WhoopDao : DeviceRegistryDao {
      * Journal entries for days in [from, to] (lexicographic YYYY-MM-DD compare), oldest day first
      * then by question. Port of JournalWorkoutAppleCache.swift journalEntries(deviceId:from:to:).
      */
-    @Query(
-        "SELECT * FROM journal WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC, question ASC"
-    )
     suspend fun journal(deviceId: String, from: String, to: String): List<JournalEntry>
-
-    /**
-     * Delete one journal answer by natural key (the native logging card's "clear"). Source-scoped
-     * by deviceId, so clearing a native ("noop-journal") answer never removes an identical imported
-     * row. Port of JournalWorkoutAppleCache.swift deleteJournal(deviceId:day:question:).
-     */
-    @Query("DELETE FROM journal WHERE deviceId = :deviceId AND day = :day AND question = :question")
-    suspend fun deleteJournalEntry(deviceId: String, day: String, question: String)
-
-    /**
-     * Delete a device's journal within a day range (#136). The WHOOP importer clears exactly the span
-     * it re-writes before upserting, so the wake-day keying fix doesn't leave pre-fix onset-keyed rows
-     * behind as duplicates. Bounded to [from, to] — journal outside the imported range is never touched.
-     * Source-scoped by deviceId, so the native ("noop-journal") log is never touched.
-     */
-    @Query("DELETE FROM journal WHERE deviceId = :deviceId AND day >= :from AND day <= :to")
-    suspend fun deleteJournalRange(deviceId: String, from: String, to: String)
-
-    /**
-     * Atomically replace a device's journal within a day range (#136): clear [from, to] then upsert
-     * [rows] in ONE transaction, so a crash mid-import can't leave the range deleted-but-not-repopulated.
-     */
-    @Transaction
-    suspend fun replaceJournalRange(deviceId: String, from: String, to: String, rows: List<JournalEntry>) {
-        deleteJournalRange(deviceId, from, to)
-        upsertJournal(rows)
-    }
 
     /**
      * Workouts whose startTs falls in [from, to] (unix seconds), oldest first, row-limited.
      * Port of JournalWorkoutAppleCache.swift workouts(deviceId:from:to:limit:).
      */
-    @Query(
-        "SELECT * FROM workout WHERE deviceId = :deviceId AND startTs >= :from AND startTs <= :to " +
-            "ORDER BY startTs ASC, sport ASC LIMIT :limit"
-    )
     suspend fun workouts(deviceId: String, from: Long, to: Long, limit: Int): List<WorkoutRow>
 
     /**
      * Composite keyset pagination over PK `(deviceId, startTs, sport)` with zero OFFSET (W6.2 P2 #4).
      * Resumes strictly after `(afterTs, afterSport)` up to inclusive upper bound `to`.
      */
-    @Query(
-        "SELECT * FROM workout WHERE deviceId = :deviceId AND startTs >= :afterTs AND startTs <= :to " +
-            "AND (startTs > :afterTs OR (startTs = :afterTs AND sport > :afterSport)) " +
-            "ORDER BY startTs ASC, sport ASC LIMIT :limit"
-    )
     suspend fun workoutsPage(
         deviceId: String,
         afterTs: Long,
@@ -1334,7 +768,6 @@ interface WhoopDao : DeviceRegistryDao {
 
     /** Scalar COUNT twin of [workouts] (no row limit — a count badge wants the exact total), for
      *  badges that were materializing the row list for `.size`. */
-    @Query("SELECT COUNT(*) FROM workout WHERE deviceId = :deviceId AND startTs >= :from AND startTs <= :to")
     suspend fun workoutsCount(deviceId: String, from: Long, to: Long): Int
 
     /**
@@ -1344,110 +777,54 @@ interface WhoopDao : DeviceRegistryDao {
      * re-added, by [upsertWorkouts]). Returns 0 when no session in the range carried steps. Byte-parity
      * with Swift WhoopStore `sumWorkoutSteps`.
      */
-    @Query(
-        "SELECT COALESCE(SUM(steps), 0) FROM workout " +
-            "WHERE deviceId = :deviceId AND steps IS NOT NULL AND startTs >= :from AND startTs < :to"
-    )
     suspend fun sumWorkoutSteps(deviceId: String, from: Long, to: Long): Int
 
     /**
      * Apple-Health daily aggregates for days in [from, to] (lexicographic compare), oldest first.
      * Port of JournalWorkoutAppleCache.swift appleDaily(deviceId:from:to:).
      */
-    @Query(
-        "SELECT * FROM appleDaily WHERE deviceId = :deviceId AND day >= :from AND day <= :to " +
-            "ORDER BY day ASC"
-    )
     suspend fun appleDaily(deviceId: String, from: String, to: String): List<AppleDaily>
 
     /** Scalar COUNT twin of [appleDaily], for badges that were materializing the rows for `.size`. */
-    @Query("SELECT COUNT(*) FROM appleDaily WHERE deviceId = :deviceId AND day >= :from AND day <= :to")
     suspend fun appleDailyCount(deviceId: String, from: String, to: String): Int
 
-    /** Delete a computed source's workouts of a given [sport] whose startTs is in [from, to].
-     *  Retained for explicit maintenance; automatic reconciliation no longer calls it (#2187). */
-    @Query("DELETE FROM workout WHERE deviceId = :deviceId AND sport = :sport AND startTs >= :from AND startTs <= :to")
-    suspend fun deleteWorkoutsBySport(deviceId: String, sport: String, from: Long, to: Long)
-
-    /** Delete ONE workout by its full natural key (deviceId, startTs, sport). Used by the Workouts
-     *  screen to remove a single manual / re-labelled session. (#107) */
-    @Query("DELETE FROM workout WHERE deviceId = :deviceId AND startTs = :startTs AND sport = :sport")
+    /** Delete ONE workout by its full natural key (deviceId, startTs, sport), for an import that writes it again under another key.
+     *  What the user deletes goes through the core ([com.noop.core.CoreUndo]). */
     suspend fun deleteWorkoutByKey(deviceId: String, startTs: Long, sport: String)
 
     // MARK: - Dismissed detected bouts (durable #107 marker; retained for legacy history/suggestions)
 
-    /** Record a dismissed detected bout. IGNORE so re-dismissing the same bout is a no-op. */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertDismissed(rows: List<DismissedWorkout>)
-
     /** All dismissed markers for a [deviceId] (the computed "<id>-noop" source the detector writes). */
-    @Query("SELECT * FROM dismissedWorkout WHERE deviceId = :deviceId")
     suspend fun dismissedWorkouts(deviceId: String): List<DismissedWorkout>
-
-    /** Record a deleted sleep night (#33). IGNORE so re-deleting the same night is a no-op. */
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertDismissedSleep(rows: List<DismissedSleep>)
 
     /** All deleted-sleep markers for a [deviceId]. The engine reads the UNION of the imported id and its
      *  computed "<id>-noop" id (see WhoopRepository.dismissedSleeps, #65 3A), since a tombstone is written
      *  under whichever namespace owned the deleted row. */
-    @Query("SELECT * FROM dismissedSleep WHERE deviceId = :deviceId")
     suspend fun dismissedSleeps(deviceId: String): List<DismissedSleep>
-
-    /** Hide one tombstone from the Sleep screen's recompute list while leaving the row in place so the
-     *  detector continues to suppress the sleep the user deliberately deleted (#515). */
-    @Query(
-        "UPDATE dismissedSleep SET managementVisible = 0 " +
-            "WHERE deviceId = :deviceId AND startTs = :startTs",
-    )
-    suspend fun hideDismissedSleepFromManagement(deviceId: String, startTs: Long): Int
 
     /** Lift ONE deleted-sleep tombstone (#65 undo / "allow re-detection"): removes the marker so the
      *  night is re-detected from raw on the next analyze pass. Keyed by (deviceId, startTs): the same
      *  natural key the insert uses, so it removes exactly the tombstone [deleteSleepSession] wrote. */
-    @Query("DELETE FROM dismissedSleep WHERE deviceId = :deviceId AND startTs = :startTs")
     suspend fun deleteDismissedSleep(deviceId: String, startTs: Long)
+
+    suspend fun hideDismissedSleepFromManagement(deviceId: String, startTs: Long): Int
 
     // MARK: - Frontier / stats (Reads.swift)
 
-    /** Max HR sample ts for a device, or null if none — the biometric data frontier.
-     *  COALESCEs measured `hrSample` with the v26 PPG-derived `ppgHrSample` (#156) so a PPG-only
-     *  offload (a v26 WHOOP 5 night with no measured HR) still advances the frontier, matching the
-     *  Swift reader (Reads.swift latestHrSampleTs). Both persist on the same per-second ts grid.
-     *
-     *  Each arm is its OWN `SELECT MAX(ts)` rather than one `MAX(ts)` over a `UNION ALL` of the two
-     *  timestamp streams. SQLite's MIN/MAX optimization only fires on a bare `SELECT MAX(col)` that can
-     *  seek the last matching index entry; wrapping the columns in a compound subquery first makes the
-     *  planner materialize it and walk EVERY index entry for the device. Measured on Apple against a
-     *  746 MB store (3.1M hrSample rows) at 4.3–5.8 s for the old shape and 0.01–0.07 s for this one
-     *  (#908); Room is SQLite, so the same plan applies here, and this reader is on paths a user waits
-     *  on — FullDayChartScreen's land-on-the-latest-day effect and DataSourcesScreen's load.
-     *
-     *  Identical answer in every case: each scalar subquery is NULL when that stream has no rows for the
-     *  device, MAX() ignores NULLs, and both-empty stays NULL. Both arms are aliased because Room
-     *  verifies queries at compile time and only the first arm's names survive a compound select. */
-    @Query(
-        "SELECT MAX(m) FROM (" +
-            "SELECT (SELECT MAX(ts) FROM hrSample WHERE deviceId = :deviceId) AS m " +
-            "UNION ALL " +
-            "SELECT (SELECT MAX(ts) FROM ppgHrSample WHERE deviceId = :deviceId) AS m)",
-    )
+    /** The latest measured or PPG-derived HR timestamp, or null when neither stream exists. */
     suspend fun latestHrSampleTs(deviceId: String): Long?
 
-    @Query("SELECT COUNT(*) FROM hrSample") suspend fun countHr(): Int
+    suspend fun countHr(): Int
     // #836: max raw-HR timestamp across all devices. Paired with countHr() as a cheap whole-history change
     // fingerprint so the 15-min idle rescore can skip when nothing new has landed (COALESCE → 0 when empty).
-    @Query("SELECT COALESCE(MAX(ts), 0) FROM hrSample") suspend fun maxHrTs(): Long
+    suspend fun maxHrTs(): Long
     /** Complete raw-analysis fingerprint. A sleep offload can add gravity/RR after HR, so the whole-pass
      * gate must move when any scoring input changes, not only when measured HR changes. */
-    @Query(ANALYSIS_FINGERPRINT_SQL)
     suspend fun analysisFingerprint(): String
     // #1005: per-day (device + window) HR fingerprint — row count + newest ts — for analyzeRecent's per-day
     // reuse cache. Cheap COUNT/MAX aggregate over the (deviceId, ts) index, never a row fetch; mirrors Swift
     // WhoopStore.hrFingerprint(deviceId:from:to:). COALESCE(MAX) → 0 for an empty window.
-    @Query("SELECT COUNT(*) FROM hrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to")
     suspend fun countHrInWindow(deviceId: String, from: Long, to: Long): Int
-    @Query("SELECT COALESCE(MAX(ts), 0) FROM hrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to")
     suspend fun maxHrTsInWindow(deviceId: String, from: Long, to: Long): Long
     // Does this device have ANY heart rate in the window? A scalar EXISTS, not a row.
     //
@@ -1462,59 +839,37 @@ interface WhoopDao : DeviceRegistryDao {
     // themselves. The union's `NOT EXISTS` de-dupe does not affect PRESENCE: a ppgHr row suppressed
     // because an hrSample shares its ts implies hrSample is non-empty, so "union non-empty" is exactly
     // "hrSample non-empty OR ppgHrSample non-empty". OR short-circuits, so the common case is one probe.
-    @Query(
-        "SELECT EXISTS(SELECT 1 FROM hrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to) " +
-            "OR EXISTS(SELECT 1 FROM ppgHrSample WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to)"
-    )
     suspend fun hasHrInWindow(deviceId: String, from: Long, to: Long): Boolean
 
-    // Per-day (device + window) GRAVITY witness for the steps-calibration motion cache. It is exactly the
-    // `g` segment of DAY_STREAM_FINGERPRINT_SQL below, on its own: that one counts gravity alongside eight
-    // other streams, so a new HR row would invalidate a motion volume that cannot have changed.
-    // dayMotionIntensity folds one day's gravity and nothing else, so its key must move when that stream
-    // moves and at no other time. Mirrors Swift WhoopStore.gravityFingerprint.
     //
     // ONE query returning both columns, not two returning one each. Two would let an insert land between
     // them and yield a count from before it beside a newest-timestamp from after — a witness describing a
     // state the day was never in. The pair has to be read atomically to mean anything.
-    @Query(
-        "SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM gravitySample " +
-            "WHERE deviceId = :deviceId AND ts >= :from AND ts <= :to"
-    )
     suspend fun gravityWitnessInWindow(deviceId: String, from: Long, to: Long): GravityWitness
-    // #29: the same per-day (device + window) witness for every OTHER scored stream — see
-    // DAY_STREAM_FINGERPRINT_SQL. Without it a night whose R-R landed after its HR keyed identically to the
-    // HR-only scan it was scored from, and that HRV-less scan was re-served for the rest of the process.
-    @Query(DAY_STREAM_FINGERPRINT_SQL)
     suspend fun dayStreamFingerprint(deviceId: String, from: Long, to: Long): String
-    @Query("SELECT COUNT(*) FROM rrInterval") suspend fun countRr(): Int
-    @Query("SELECT COUNT(*) FROM event") suspend fun countEvents(): Int
-    @Query("SELECT COUNT(*) FROM battery") suspend fun countBattery(): Int
-    @Query("SELECT COUNT(*) FROM spo2Sample") suspend fun countSpo2(): Int
-    @Query("SELECT COUNT(*) FROM skinTempSample") suspend fun countSkinTemp(): Int
-    @Query("SELECT COUNT(*) FROM stepSample") suspend fun countSteps(): Int
+    suspend fun countRr(): Int
+    suspend fun countEvents(): Int
+    suspend fun countBattery(): Int
+    suspend fun countSpo2(): Int
+    suspend fun countSkinTemp(): Int
+    suspend fun countSteps(): Int
     // The remaining accumulating decoded raw streams, so the Test-Centre footprint counts ALL of them
     // (keep in sync with Swift storageStats / TimestampHeal's raw-table list). ppgHrSample (#156 v26
     // PPG-derived HR), ppgWaveformSample (raw v26 optical waveform) and rawImuSample can each bank a lot.
-    @Query("SELECT COUNT(*) FROM ppgHrSample") suspend fun countPpgHr(): Int
-    @Query("SELECT COUNT(*) FROM sleepStateSample") suspend fun countSleepState(): Int
-    @Query("SELECT COUNT(*) FROM ppgWaveformSample") suspend fun countPpgWaveform(): Int
-    @Query("SELECT COUNT(*) FROM ecgWaveformSample") suspend fun countEcgWaveform(): Int
-    @Query("SELECT COUNT(*) FROM v18AuxSample") suspend fun countV18Aux(): Int
-    @Query("SELECT COUNT(*) FROM respSample") suspend fun countResp(): Int
-    @Query("SELECT COUNT(*) FROM gravitySample") suspend fun countGravity(): Int
+    suspend fun countPpgHr(): Int
+    suspend fun countSleepState(): Int
+    suspend fun countPpgWaveform(): Int
+    suspend fun countEcgWaveform(): Int
+    suspend fun countV18Aux(): Int
+    suspend fun countResp(): Int
+    suspend fun countGravity(): Int
 
     // MARK: - Live convenience reads
 
     /** Latest HR sample for a device (most recent ts), or null. */
-    @Query("SELECT * FROM hrSample WHERE deviceId = :deviceId ORDER BY ts DESC LIMIT 1")
     suspend fun latestHr(deviceId: String): HrSample?
 
     /** Latest battery sample for a device (most recent ts, excluding `std_2a19`), or null. */
-    @Query(
-        "SELECT * FROM battery WHERE deviceId = :deviceId AND source <> 'std_2a19' " +
-            "ORDER BY ts DESC, CASE source WHEN 'battery_level_event' THEN 0 WHEN 'command_response' THEN 1 ELSE 2 END ASC LIMIT 1"
-    )
     suspend fun latestBattery(deviceId: String): BatterySample?
 
     // MARK: - #547 one-time heal: purge rows polluted by a bad-strap-clock timestamp
@@ -1529,31 +884,22 @@ interface WhoopDao : DeviceRegistryDao {
 
     /** Raw stream rows whose unix-second `ts` is implausible (before [minTs] or after [maxTs]). One per
      *  raw table (all keyed by `ts`); summed by the repository. */
-    @Query("DELETE FROM hrSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneHrByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM hrSampleAlt WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneHrAltByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM ppgHrSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun prunePpgHrByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM rrInterval WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneRrByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM skinTempSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneSkinTempByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM stepSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneStepByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM respSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneRespByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM gravitySample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneGravityByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM spo2Sample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneSpo2ByTs(minTs: Long, maxTs: Long): Int
 
     // The instrumentation streams landed AFTER this heal was written and were never added to it, so a
@@ -1562,61 +908,1725 @@ interface WhoopDao : DeviceRegistryDao {
     // them. Legacy-rows only in practice (the #547 ingest gate now rejects an implausible ts before it is
     // banked), which is why it went unnoticed. Keep this list synchronized with the `rawTables` local in
     // Swift `WhoopStore.healImplausibleTimestamps`.
-    @Query("DELETE FROM sleepStateSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneSleepStateByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM ppgWaveformSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun prunePpgWaveformByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM ecgWaveformSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneEcgWaveformByTs(minTs: Long, maxTs: Long): Int
 
-
-    @Query("DELETE FROM v18AuxSample WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneV18AuxByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM event WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneEventByTs(minTs: Long, maxTs: Long): Int
 
-    @Query("DELETE FROM battery WHERE ts < :minTs OR ts > :maxTs")
     suspend fun pruneBatteryByTs(minTs: Long, maxTs: Long): Int
 
     /** Daily-metric rows whose `day` key is FUTURE (lexicographically after [today], valid for "yyyy-MM-dd",
      *  any source) or implausibly old (before [minDay]) AND computed (`-noop`). The far-past floor is
      *  `-noop`-scoped so a WHOOP CSV import (bare "my-whoop") carrying REAL multi-year history is never
      *  purged (v8.2.1). String compare is correct for ISO dates. */
-    @Query("DELETE FROM dailyMetric WHERE day > :today OR (day < :minDay AND deviceId LIKE '%-noop')")
     suspend fun pruneDailyMetricByDay(today: String, minDay: String): Int
 
     /** Sleep-session rows whose onset `startTs` is future (after [maxTs], any source) or implausibly old
      *  (before [minTs]) AND computed (`-noop`), so an imported multi-year sleep history survives (v8.2.1). */
-    @Query("DELETE FROM sleepSession WHERE startTs > :maxTs OR (startTs < :minTs AND deviceId LIKE '%-noop')")
     suspend fun pruneSleepSessionByTs(minTs: Long, maxTs: Long): Int
 
     // MARK: - PRD-K2: persisted Coach conversation
 
-    /** The full stored conversation, oldest first (by orderIndex). */
-    @Query("SELECT * FROM coachMessage ORDER BY orderIndex ASC")
-    suspend fun coachMessages(): List<CoachMessageRow>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachMessagesRaw(rows: List<CoachMessageRow>)
 
     /** Wipe the entire stored conversation (the Coach toolbar's "Clear conversation" action, and the
      *  first half of a full replace). */
-    @Query("DELETE FROM coachMessage")
     suspend fun clearCoachMessages()
 
-    /**
-     * Replace the ENTIRE stored conversation with [rows] in one transaction. Simpler and safer than
-     * incremental insert/update/delete bookkeeping across the several streaming-finalization call
-     * sites (a streamed reply mutates the same message's text repeatedly before settling); the table
-     * is capped at the caller's MAX_STORED_MESSAGES, so a full replace is always cheap. Byte-parity
-     * twin of Swift `WhoopStore.replaceCoachMessages`.
-     */
-    @Transaction
+    /** Replace the capped conversation with the supplied ordered rows. */
     suspend fun replaceCoachMessages(rows: List<CoachMessageRow>) {
         clearCoachMessages()
         if (rows.isNotEmpty()) insertCoachMessagesRaw(rows)
     }
+}
+
+/** Translate application entities at one boundary. Swift owns store admission and persistence. */
+class StoreWhoopDao internal constructor(
+    private val port: StorePort,
+    private val writes: CoreWrite,
+) : WhoopDao {
+    constructor(port: StorePort = StorePort) : this(port, CoreWrite())
+    internal constructor(writes: CoreWrite) : this(StorePort, writes)
+
+    internal val mutations = StreamMutations(if (writes.injected) InjectedIngest(writes) else port)
+    internal val registry = RegistryRows()
+
+    // DeviceRegistryDao exposes individual steps for in-memory fixtures only.
+    private fun refusePartialCustody(): Unit = throw StoreFailure(CoreStoreError.Refused)
+
+    // Live StorePort reads hydrate hot and compacted rows in one Swift snapshot. The existing
+    // archive transport override supplies those same streams to offline acquisition clients.
+    private suspend fun <T : Any> injectedArchive(read: suspend () -> T?): T? {
+        if (port !== StorePort || CoreHydratedStore.rpcOverride == null) return null
+        return read() ?: throw StoreFailure(CoreStoreError.Decode)
+    }
+
+    // A decoded empty result is different from a failed archive read. Neither may query a live store.
+    private fun <T> Pair<Boolean, T?>.archiveValue(): T? =
+        if (first) second else throw StoreFailure(CoreStoreError.Decode)
+
+    override suspend fun upsertDevice(device: DeviceRow) {
+        port.upsertDevice(UpsertDeviceRequest(device.transfer())).requireStore()
+    }
+
+    override suspend fun device(id: String): DeviceRow? =
+        port.device(DeviceRequest(DeviceId(id))).requireStore().value?.entity()
+
+    override suspend fun insertHr(
+        rows: List<HrSample>, clock: WriteClock, recvMs: List<Long?>?, clockAdjusted: BooleanArray?,
+    ): List<Long> =
+        mutations.insertHr(rows, clock, recvMs, clockAdjusted)
+
+    override suspend fun hrDifferingSeconds(deviceId: String, from: Long, to: Long): Int =
+        injectedArchive { CoreHydratedStore.hrDifferingSeconds(deviceId, from, to) }
+            ?: port.hrDifferingSeconds(
+                HrDifferingSecondsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun insertRr(
+        rows: List<RrInterval>, clock: WriteClock, recvMs: List<Long?>?, clockAdjusted: BooleanArray?,
+    ): List<Long> =
+        mutations.insertRr(rows, clock, recvMs, clockAdjusted)
+
+    override suspend fun insertEvents(rows: List<EventRow>): List<Long> =
+        mutations.insertEvents(rows)
+
+    override suspend fun insertBattery(rows: List<BatterySample>): List<Long> =
+        mutations.insertBattery(rows)
+
+    override suspend fun insertSpo2(rows: List<Spo2Sample>): List<Long> =
+        mutations.insertSpo2(rows)
+
+    override suspend fun insertSkinTemp(rows: List<SkinTempSample>): List<Long> =
+        mutations.insertSkinTemp(rows)
+
+    override suspend fun insertSteps(rows: List<StepSample>): List<Long> =
+        mutations.insertSteps(rows)
+
+    override suspend fun insertSleepState(rows: List<SleepStateSampleEntity>): List<Long> =
+        mutations.insertSleepState(rows)
+
+    override suspend fun upsertLiveSession(
+        deviceId: String, startTs: Long, endTs: Long?,
+        chargeAtStart: Double?, floorBpm: Double, ceilingBpm: Double,
+        inBandSec: Double, belowSec: Double, aboveSec: Double,
+        pushCount: Int, easeCount: Int, hrSource: String,
+    ) =
+        mutations.upsertLiveSession(deviceId, startTs, endTs, chargeAtStart, floorBpm, ceilingBpm,
+            inBandSec, belowSec, aboveSec, pushCount, easeCount, hrSource)
+
+    override suspend fun recentLiveSessions(deviceId: String, limit: Int): List<LiveSessionRow> =
+        port.recentLiveSessions(
+            RecentLiveSessionsRequest(DeviceId(deviceId), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun insertResp(rows: List<RespSample>): List<Long> =
+        mutations.insertResp(rows)
+
+    override suspend fun insertGravity(rows: List<GravitySample>): List<Long> =
+        mutations.insertGravity(rows)
+
+    override suspend fun insertPpgHr(rows: List<PpgHrSample>): List<Long> =
+        mutations.insertPpgHr(rows)
+
+    override suspend fun insertPpgWaveform(rows: List<PpgWaveformSampleEntity>): List<Long> =
+        mutations.insertPpgWaveform(rows)
+
+    override suspend fun insertEcgWaveform(rows: List<EcgWaveformSampleEntity>): List<Long> =
+        mutations.insertEcgWaveform(rows)
+
+    override suspend fun insertV18Aux(rows: List<V18AuxSampleEntity>): List<Long> =
+        mutations.insertV18Aux(rows)
+
+    override suspend fun prunePpgWaveform(deviceId: String, keep: Int) =
+        mutations.prunePpgWaveform(deviceId, keep)
+
+    override suspend fun pruneEcgWaveform(deviceId: String, keep: Int) =
+        mutations.pruneEcgWaveform(deviceId, keep)
+
+    override suspend fun pruneV18Aux(deviceId: String, keep: Int) =
+        mutations.pruneV18Aux(deviceId, keep)
+
+    override suspend fun upsertDailyMetrics(rows: List<DailyMetric>) {
+        port.upsertDailyMetrics(UpsertDailyMetricsRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun upsertSleepSessions(rows: List<SleepSession>) {
+        port.upsertSleepSessions(UpsertSleepSessionsRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun sleepSession(deviceId: String, startTs: Long): SleepSession? =
+        port.sleepSession(
+            SleepSessionRequest(DeviceId(deviceId), EpochSeconds(startTs)),
+        ).requireStore().value?.entity()
+
+    override suspend fun updateSleepSession(row: SleepSession): Int =
+        port.updateSleepSession(UpdateSleepSessionRequest(row.transfer())).requireStore().value
+
+    override suspend fun deleteSleepSession(deviceId: String, startTs: Long) {
+        port.deleteSleepSession(DeleteSleepSessionRequest(DeviceId(deviceId), EpochSeconds(startTs))).requireStore()
+    }
+
+    override suspend fun undoDeleteSleepSession(session: SleepSession) {
+        port.undoDeleteSleepSession(UndoDeleteSleepSessionRequest(session.transfer())).requireStore()
+    }
+
+    override suspend fun insertSleepSession(row: SleepSession): Long =
+        port.insertSleepSession(InsertSleepSessionRequest(row.transfer())).requireStore().value
+
+    override suspend fun updateSessionMotion(deviceId: String, sessionStart: Long, json: String?): Int {
+        if (!writes.injected) return port.updateSessionMotion(
+            UpdateSessionMotionRequest(DeviceId(deviceId), EpochSeconds(sessionStart), json?.let(::SessionMotion)),
+        ).requireStore().value
+        return writes.sleepMutation(deviceId, sessionStart, CoreWrite.SleepMutation.Motion(json?.let { text ->
+            val values = JSONArray(text)
+            List(values.length()) { values.getDouble(it) }
+        }))
+    }
+
+    override suspend fun sessionMotionJson(deviceId: String, sessionStart: Long): String? =
+        port.sessionMotionJson(
+            SessionMotionJsonRequest(DeviceId(deviceId), EpochSeconds(sessionStart)),
+        ).requireStore().value
+
+    override suspend fun updateSessionSleepState(deviceId: String, sessionStart: Long, json: String?): Int {
+        if (!writes.injected) return port.updateSessionSleepState(
+            UpdateSessionSleepStateRequest(
+                DeviceId(deviceId),
+                EpochSeconds(sessionStart),
+                json?.let(::SessionSleepState),
+            ),
+        ).requireStore().value
+        return writes.sleepMutation(deviceId, sessionStart, CoreWrite.SleepMutation.SleepState(json?.let { text ->
+            val values = JSONArray(text)
+            List(values.length()) { values.getInt(it) }
+        }))
+    }
+
+    override suspend fun sessionSleepStateJson(deviceId: String, sessionStart: Long): String? =
+        port.sessionSleepStateJson(
+            SessionSleepStateJsonRequest(DeviceId(deviceId), EpochSeconds(sessionStart)),
+        ).requireStore().value
+
+    override suspend fun upsertMetricSeries(rows: List<MetricSeriesRow>) {
+        port.upsertMetricSeries(UpsertMetricSeriesRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun upsertScoreInputProvenance(rows: List<ScoreInputProvenanceRow>) {
+        port.upsertScoreInputProvenance(UpsertScoreInputProvenanceRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun scoreInputSource(deviceId: String, day: String, key: String): String? =
+        port.scoreInputSource(
+            ScoreInputSourceRequest(DeviceId(deviceId), day.logicalDay(), MetricKey(key)),
+        ).requireStore().value
+
+    override suspend fun deleteScoreInputProvenanceInRange(deviceId: String, from: String, to: String) {
+        port.deleteScoreInputProvenanceInRange(
+            DeleteScoreInputProvenanceInRangeRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore()
+    }
+
+    override suspend fun deleteMetricSeriesKeyInRange(deviceId: String, from: String, to: String, key: String) {
+        port.deleteMetricSeriesKeyInRange(
+            DeleteMetricSeriesKeyInRangeRequest(
+                DeviceId(deviceId),
+                from.logicalDay(),
+                to.logicalDay(),
+                MetricKey(key),
+            ),
+        ).requireStore()
+    }
+
+    override suspend fun upsertWorkouts(rows: List<WorkoutRow>) {
+        port.upsertWorkouts(UpsertWorkoutsRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun replaceHealthConnectWorkouts(rows: List<WorkoutRow>, legacyTitles: List<WorkoutRow>) {
+        port.upsertWorkouts(UpsertWorkoutsRequest(
+            rows = rows.map { it.transfer() },
+            replacingHealthConnectTitles = legacyTitles.map { it.transfer() },
+        )).requireStore()
+    }
+
+    override suspend fun upsertAppleDaily(rows: List<AppleDaily>) {
+        port.upsertAppleDaily(UpsertAppleDailyRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun hrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<HrSample> =
+        injectedArchive { CoreHydratedStore.hrSamples(deviceId, from, to, limit, includePpg = true) }
+            ?: port.hrSamples(
+                HrSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun rawHrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<HrSample> =
+        injectedArchive { CoreHydratedStore.hrSamples(deviceId, from, to, limit, includePpg = false) }
+            ?: port.rawHrSamples(
+                RawHrSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun hrTimed(deviceId: String, from: Long, to: Long, limit: Int): List<HrTimedRow> {
+        if (port === StorePort) {
+            check(CoreRuntime.running || CoreHydratedStore.rpcOverride != null) { "Acquisition store is not open" }
+        }
+        return injectedArchive { CoreHydratedStore.hrTimed(deviceId, from, to, limit) }
+            ?: port.hrTimed(
+                HrTimedRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun hrBuckets(deviceId: String, from: Long, to: Long, bucketSeconds: Long): List<HrBucket> {
+        if (from > to) return emptyList()
+        val size = bucketSeconds.coerceAtLeast(1)
+        return injectedArchive { CoreHydratedStore.hrBuckets(deviceId, from, to, size) }
+            ?: port.hrBuckets(
+                HrBucketsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), size),
+            ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun hrBucketsForNights(
+        deviceId: String, windows: List<LongRange>, bucketSeconds: Long,
+    ): List<List<HrBucket>> {
+        if (port === StorePort && CoreHydratedStore.rpcOverride == null) {
+            CoreHydratedStore.hrBucketsForNights(deviceId, windows, bucketSeconds)?.let { return it }
+        }
+        return super<WhoopDao>.hrBucketsForNights(deviceId, windows, bucketSeconds)
+    }
+
+    override suspend fun ppgHrSamples(deviceId: String, from: Long, to: Long, limit: Int): List<PpgHrSample> =
+        port.ppgHrSamples(
+            PpgHrSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun ppgWaveformSamples(deviceId: String, from: Long, to: Long, limit: Int): List<PpgWaveformSampleEntity> =
+        port.ppgWaveformSamples(
+            PpgWaveformSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun v18AuxSamples(deviceId: String, from: Long, to: Long, limit: Int): List<V18AuxSampleEntity> =
+        port.v18AuxSamples(
+            V18AuxSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun hrWindowStats(primaryId: String, secondaryId: String, from: Long, to: Long): HrWindowStats =
+        injectedArchive { CoreHydratedStore.hrWindowStats(primaryId, secondaryId, from, to) }
+            ?: port.hrWindowStats(
+                HrWindowStatsRequest(DeviceId(primaryId), DeviceId(secondaryId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value.entity()
+
+    override suspend fun rrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval> =
+        injectedArchive { CoreHydratedStore.rrIntervals(deviceId, from, to, limit, mode = "scored") }
+            ?: port.rrIntervals(
+                RrIntervalsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun rawRrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval> =
+        injectedArchive { CoreHydratedStore.rrIntervals(deviceId, from, to, limit, mode = "raw") }
+            ?: port.rawRrIntervals(
+                RawRrIntervalsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun rrTimed(deviceId: String, from: Long, to: Long, limit: Int): List<RrTimedRow> {
+        if (port === StorePort) {
+            check(CoreRuntime.running || CoreHydratedStore.rpcOverride != null) { "Acquisition store is not open" }
+        }
+        return injectedArchive { CoreHydratedStore.rrTimed(deviceId, from, to, limit) }
+            ?: port.rrTimed(
+                RrTimedRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun whoop5RrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval> =
+        injectedArchive { CoreHydratedStore.rrIntervals(deviceId, from, to, limit, mode = "whoop5") }
+            ?: port.whoop5RrIntervals(
+                Whoop5RrIntervalsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun whoop4RrIntervals(deviceId: String, from: Long, to: Long, limit: Int): List<RrInterval> =
+        injectedArchive { CoreHydratedStore.rrIntervals(deviceId, from, to, limit, mode = "whoop4") }
+            ?: port.whoop4RrIntervals(
+                Whoop4RrIntervalsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun hasWhoop5RrSource(deviceId: String): Boolean =
+        injectedArchive { CoreHydratedStore.rrPolicyBool("hasWhoop5", deviceId) }
+            ?: port.hasWhoop5RrSource(HasWhoop5RrSourceRequest(DeviceId(deviceId))).requireStore().value
+
+    override suspend fun hasWhoop4HistoricalRrSource(deviceId: String): Boolean =
+        injectedArchive { CoreHydratedStore.rrPolicyBool("hasWhoop4Historical", deviceId) }
+            ?: port.hasWhoop4HistoricalRrSource(
+                HasWhoop4HistoricalRrSourceRequest(DeviceId(deviceId)),
+            ).requireStore().value
+
+    override suspend fun legacyWhoop5RrWithheld(deviceId: String, from: Long, to: Long): Boolean =
+        injectedArchive { CoreHydratedStore.rrPolicyBool("legacyWithheld", deviceId, from, to) }
+            ?: port.legacyWhoop5RrWithheld(
+                LegacyWhoop5RrWithheldRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun firstScorableWhoop5RrTs(deviceId: String): Long? {
+        injectedArchive { CoreHydratedStore.rrPolicyTimestamp("firstScorableWhoop5", deviceId) }?.let { return it.archiveValue() }
+        return port.firstScorableWhoop5RrTs(FirstScorableWhoop5RrTsRequest(DeviceId(deviceId))).requireStore().value
+    }
+
+    override suspend fun firstRecordedRrTs(deviceId: String): Long? {
+        injectedArchive { CoreHydratedStore.rrPolicyTimestamp("firstRecorded", deviceId) }?.let { return it.archiveValue() }
+        return port.firstRecordedRrTs(FirstRecordedRrTsRequest(DeviceId(deviceId))).requireStore().value
+    }
+
+    override suspend fun promoteWhoop5RrSource(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int, source: Int) =
+        mutations.promoteWhoop5RrSource(deviceId, ts, rrMs, seq, ord, source)
+
+    override suspend fun promoteWhoop4HistoricalRr(deviceId: String, ts: Long, rrMs: Int, seq: Int, ord: Int) =
+        mutations.promoteWhoop4HistoricalRr(deviceId, ts, rrMs, seq, ord)
+
+    override suspend fun flagWhoop5RrFill(deviceId: String, fromTs: Long, toTs: Long) =
+        mutations.flagWhoop5RrFill(deviceId, fromTs, toTs)
+
+    override suspend fun flagWhoop5RrSentinel(deviceId: String, fromTs: Long, toTs: Long) =
+        mutations.flagWhoop5RrSentinel(deviceId, fromTs, toTs)
+
+    override suspend fun events(deviceId: String, from: Long, to: Long, limit: Int): List<EventRow> =
+        port.events(
+            EventsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun eventsByKind(deviceId: String, kind: String, from: Long, to: Long, limit: Int): List<EventRow> =
+        port.eventsByKind(
+            EventsByKindRequest(DeviceId(deviceId), kind, EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun batterySamples(deviceId: String, from: Long, to: Long, limit: Int): List<BatterySample> =
+        port.batterySamples(
+            BatterySamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun batteryReadings(deviceId: String, from: Long, to: Long, limit: Int): List<BatterySample> =
+        port.batteryReadings(
+            BatteryReadingsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun spo2Samples(deviceId: String, from: Long, to: Long, limit: Int): List<Spo2Sample> =
+        port.spo2Samples(
+            Spo2SamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun skinTempSamples(deviceId: String, from: Long, to: Long, limit: Int): List<SkinTempSample> =
+        injectedArchive { CoreHydratedStore.skinTempSamples(deviceId, from, to, limit) }
+            ?: port.skinTempSamples(
+                SkinTempSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun stepSamples(deviceId: String, from: Long, to: Long, limit: Int): List<StepSample> =
+        injectedArchive { CoreHydratedStore.stepSamples(deviceId, from, to, limit) }
+            ?: port.stepSamples(
+                StepSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun stepSampleBefore(deviceId: String, onset: Long): StepSample? {
+        injectedArchive { CoreHydratedStore.stepSampleBefore(deviceId, onset) }?.let { return it.archiveValue() }
+        return port.stepSampleBefore(
+            StepSampleBeforeRequest(DeviceId(deviceId), EpochSeconds(onset)),
+        ).requireStore().value?.entity()
+    }
+
+    override suspend fun hasStepActivityClasses(deviceId: String, onset: Long, endExclusive: Long): Boolean =
+        injectedArchive { CoreHydratedStore.hasStepActivityClasses(deviceId, onset, endExclusive) }
+            ?: port.hasStepActivityClasses(
+                HasStepActivityClassesRequest(DeviceId(deviceId), EpochSeconds(onset), EpochSeconds(endExclusive)),
+            ).requireStore().value
+
+    override suspend fun firstStepTimestamp(deviceId: String, onset: Long, endExclusive: Long): Long? {
+        injectedArchive { CoreHydratedStore.stepCoverage(deviceId, onset, endExclusive) }?.let { return it.first }
+        return port.firstStepTimestamp(
+            FirstStepTimestampRequest(DeviceId(deviceId), EpochSeconds(onset), EpochSeconds(endExclusive)),
+        ).requireStore().value
+    }
+
+    override suspend fun lastStepTimestamp(deviceId: String, onset: Long, endExclusive: Long): Long? {
+        injectedArchive { CoreHydratedStore.stepCoverage(deviceId, onset, endExclusive) }?.let { return it.last }
+        return port.lastStepTimestamp(
+            LastStepTimestampRequest(DeviceId(deviceId), EpochSeconds(onset), EpochSeconds(endExclusive)),
+        ).requireStore().value
+    }
+
+    override suspend fun stepSamplesPage(deviceId: String, afterExclusive: Long, endExclusive: Long, limit: Int): List<StepSample> =
+        injectedArchive { CoreHydratedStore.stepSamplesPage(deviceId, afterExclusive, endExclusive, limit) }
+            ?: port.stepSamplesPage(
+                StepSamplesPageRequest(
+                    DeviceId(deviceId),
+                    EpochSeconds(afterExclusive),
+                    EpochSeconds(endExclusive),
+                    limit,
+                ),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun sleepStateSamples(deviceId: String, from: Long, to: Long, limit: Int): List<SleepStateSampleEntity> =
+        injectedArchive { CoreHydratedStore.sleepStateSamples(deviceId, from, to, limit) }
+            ?: port.sleepStateSamples(
+                SleepStateSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun respSamples(deviceId: String, from: Long, to: Long, limit: Int): List<RespSample> =
+        port.respSamples(
+            RespSamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun gravitySamples(deviceId: String, from: Long, to: Long, limit: Int): List<GravitySample> =
+        injectedArchive { CoreHydratedStore.gravitySamples(deviceId, from, to, limit) }
+            ?: port.gravitySamples(
+                GravitySamplesRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun streamPresence(deviceId: String, from: Long, to: Long): WhoopDao.StreamPresence =
+        injectedArchive { CoreHydratedStore.streamPresence(deviceId, from, to) }
+            ?: port.streamPresence(
+                StreamPresenceRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value.entity()
+
+    override suspend fun rawSampleCountsByDevice(from: Long, to: Long): List<WhoopDao.DeviceSampleCount> =
+        injectedArchive { CoreHydratedStore.rawSampleCountsByDevice(from, to) }
+            ?: port.rawSampleCountsByDevice(
+                RawSampleCountsByDeviceRequest(EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value.map { it.entity() }
+
+    override suspend fun dailyMetricsRange(deviceId: String, from: String, to: String): List<DailyMetric> =
+        port.dailyMetricsRange(
+            DailyMetricsRangeRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+
+    override fun dailyMetricsRangeFlow(deviceId: String, from: String, to: String): Flow<List<DailyMetric>> = port.observe {
+        port.dailyMetricsRangeFlow(
+            DailyMetricsRangeFlowRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun deleteDailyMetricsInRange(deviceId: String, from: String, to: String) {
+        port.deleteDailyMetricsInRange(
+            DeleteDailyMetricsInRangeRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore()
+    }
+
+    override suspend fun days(deviceId: String): List<DailyMetric> =
+        port.days(DaysRequest(DeviceId(deviceId))).requireStore().value.map { it.entity() }
+
+    override suspend fun daysCount(deviceId: String): Int =
+        port.daysCount(DaysCountRequest(DeviceId(deviceId))).requireStore().value
+
+    override fun daysFlow(deviceId: String): Flow<List<DailyMetric>> = port.observe {
+        port.daysFlow(DaysFlowRequest(DeviceId(deviceId))).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun dailyMetricDeviceIds(): List<String> =
+        port.dailyMetricDeviceIds(DailyMetricDeviceIdsRequest()).requireStore().value
+
+    override suspend fun dailyMetricDays(deviceId: String, days: List<String>): List<String> =
+        port.dailyMetricDays(
+            DailyMetricDaysRequest(DeviceId(deviceId), days.map { it.logicalDay() }),
+        ).requireStore().value.map { it.value.toString() }
+
+    override suspend fun commitHealthConnectWakeDay(metric: DailyMetric, sessions: List<SleepSession>): Boolean {
+        if (!writes.injected) return port.commitHealthConnectWakeDay(
+            CommitHealthConnectWakeDayRequest(metric.transfer(), sessions.map { it.transfer() }),
+        ).requireStore().value
+        return writes.importHealthDay(CoreWrite.HealthDay(
+            deviceId = metric.deviceId, day = metric.day, dailyMetric = metric,
+            calibratedSpo2SourceId = "health-connect",
+            sleepSessions = sessions.map { session ->
+                require(session.deviceId == metric.deviceId)
+                val minutes = session.stagesJSON?.let(::JSONArray)
+                CoreWrite.HealthSleep(session.startTs, session.endTs, stageMinutes = minutes?.let {
+                    List(it.length()) { i ->
+                        val row = it.getJSONObject(i)
+                        CoreWrite.StageMinutes(row.getString("stage"), row.getDouble("min"))
+                    }
+                })
+            },
+        )).let { it.changed || it.dailyInserted == true }
+    }
+
+    override fun recentDaysFlow(deviceId: String, limit: Int): Flow<List<DailyMetric>> = port.observe {
+        port.recentDaysFlow(RecentDaysFlowRequest(DeviceId(deviceId), limit)).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun sleepSessions(deviceId: String, from: Long, to: Long, limit: Int): List<SleepSession> =
+        port.sleepSessions(
+            SleepSessionsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun editedSleepSessions(deviceId: String): List<SleepSession> =
+        port.editedSleepSessions(
+            EditedSleepSessionsRequest(DeviceId(deviceId)),
+        ).requireStore().value.map { it.entity() }
+
+    override fun editedSleepSessionsFlow(deviceId: String): Flow<List<SleepSession>> = port.observe {
+        port.editedSleepSessionsFlow(
+            EditedSleepSessionsFlowRequest(DeviceId(deviceId)),
+        ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun metricSeries(deviceId: String, key: String, from: String, to: String): List<MetricSeriesRow> =
+        port.metricSeries(
+            MetricSeriesRequest(DeviceId(deviceId), MetricKey(key), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+
+    override fun metricSeriesFlow(deviceId: String, key: String, from: String, to: String): Flow<List<MetricSeriesRow>> = port.observe {
+        port.metricSeriesFlow(
+            MetricSeriesFlowRequest(DeviceId(deviceId), MetricKey(key), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+    }
+
+    override suspend fun metricKeys(deviceId: String): List<String> =
+        port.metricKeys(MetricKeysRequest(DeviceId(deviceId))).requireStore().value
+
+    override suspend fun metricSeriesKeyCount(deviceId: String, key: String): Int =
+        port.metricSeriesKeyCount(MetricSeriesKeyCountRequest(DeviceId(deviceId), MetricKey(key))).requireStore().value
+
+    override suspend fun latestMetricSeriesRow(deviceId: String, key: String): MetricSeriesRow? =
+        port.latestMetricSeriesRow(
+            LatestMetricSeriesRowRequest(DeviceId(deviceId), MetricKey(key)),
+        ).requireStore().value?.entity()
+
+    override suspend fun deleteMetricSeriesPoint(deviceId: String, day: String, key: String) {
+        port.deleteMetricSeriesPoint(
+            DeleteMetricSeriesPointRequest(DeviceId(deviceId), day.logicalDay(), MetricKey(key)),
+        ).requireStore()
+    }
+
+    override suspend fun deleteMetricSeries(deviceId: String, key: String) {
+        port.deleteMetricSeries(DeleteMetricSeriesRequest(DeviceId(deviceId), MetricKey(key))).requireStore()
+    }
+
+    override suspend fun insertLabMarkersRaw(rows: List<LabMarkerRow>) {
+        port.insertLabMarkersRaw(InsertLabMarkersRawRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun labMarkersByCategory(deviceId: String, category: String): List<LabMarkerRow> =
+        port.labMarkersByCategory(
+            LabMarkersByCategoryRequest(DeviceId(deviceId), category),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun labMarkersByKey(deviceId: String, markerKey: String): List<LabMarkerRow> =
+        port.labMarkersByKey(
+            LabMarkersByKeyRequest(DeviceId(deviceId), markerKey),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun markerKeysPresent(deviceId: String): List<String> =
+        port.markerKeysPresent(MarkerKeysPresentRequest(DeviceId(deviceId))).requireStore().value
+
+    override suspend fun labMarkerById(id: String): LabMarkerRow? =
+        port.labMarkerById(LabMarkerByIdRequest(id)).requireStore().value?.entity()
+
+    override suspend fun latestNumericForCell(deviceId: String, markerKey: String, day: String): Double? =
+        port.latestNumericForCell(
+            LatestNumericForCellRequest(DeviceId(deviceId), markerKey, day.logicalDay()),
+        ).requireStore().value
+
+    override suspend fun deleteLabMarkerRaw(id: String) {
+        port.deleteLabMarkerRaw(DeleteLabMarkerRawRequest(id)).requireStore()
+    }
+
+    override suspend fun metricSeriesCount(deviceId: String): Int =
+        port.metricSeriesCount(MetricSeriesCountRequest(DeviceId(deviceId))).requireStore().value
+
+    override suspend fun reassignAppleDaily(from: String, to: String) {
+        port.reassignAppleDaily(ReassignAppleDailyRequest(DeviceId(from), DeviceId(to))).requireStore()
+    }
+
+    override suspend fun reassignWorkoutsBySource(from: String, to: String, source: String) {
+        port.reassignWorkoutsBySource(
+            ReassignWorkoutsBySourceRequest(DeviceId(from), DeviceId(to), source),
+        ).requireStore()
+    }
+
+    override suspend fun legacyJournalInputs(): List<JournalEntry> =
+        port.legacyJournalInputs(LegacyJournalInputsRequest()).requireStore().value.map { it.entity() }
+
+    override suspend fun legacyHydrationInputs(): List<MetricSeriesRow> =
+        port.legacyHydrationInputs(LegacyHydrationInputsRequest()).requireStore().value.map { it.entity() }
+
+    override suspend fun journal(deviceId: String, from: String, to: String): List<JournalEntry> =
+        port.journal(
+            JournalRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun workouts(deviceId: String, from: Long, to: Long, limit: Int): List<WorkoutRow> =
+        port.workouts(
+            WorkoutsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun workoutsPage(deviceId: String, afterTs: Long, afterSport: String, to: Long, limit: Int): List<WorkoutRow> =
+        port.workoutsPage(
+            WorkoutsPageRequest(DeviceId(deviceId), afterTs, afterSport, EpochSeconds(to), limit),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun workoutsCount(deviceId: String, from: Long, to: Long): Int =
+        port.workoutsCount(
+            WorkoutsCountRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+        ).requireStore().value
+
+    override suspend fun sumWorkoutSteps(deviceId: String, from: Long, to: Long): Int =
+        port.sumWorkoutSteps(
+            SumWorkoutStepsRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+        ).requireStore().value
+
+    override suspend fun appleDaily(deviceId: String, from: String, to: String): List<AppleDaily> =
+        port.appleDaily(
+            AppleDailyRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value.map { it.entity() }
+
+    override suspend fun appleDailyCount(deviceId: String, from: String, to: String): Int =
+        port.appleDailyCount(
+            AppleDailyCountRequest(DeviceId(deviceId), from.logicalDay(), to.logicalDay()),
+        ).requireStore().value
+
+    override suspend fun deleteWorkoutByKey(deviceId: String, startTs: Long, sport: String) {
+        port.deleteWorkoutByKey(
+            DeleteWorkoutByKeyRequest(DeviceId(deviceId), EpochSeconds(startTs), sport),
+        ).requireStore()
+    }
+
+    override suspend fun dismissedWorkouts(deviceId: String): List<DismissedWorkout> =
+        port.dismissedWorkouts(DismissedWorkoutsRequest(DeviceId(deviceId))).requireStore().value.map { it.entity() }
+
+    override suspend fun dismissedSleeps(deviceId: String): List<DismissedSleep> =
+        port.dismissedSleeps(DismissedSleepsRequest(DeviceId(deviceId))).requireStore().value.map { it.entity() }
+
+    override suspend fun deleteDismissedSleep(deviceId: String, startTs: Long) {
+        port.deleteDismissedSleep(
+            DeleteDismissedSleepRequest(DeviceId(deviceId), EpochSeconds(startTs)),
+        ).requireStore()
+    }
+
+    override suspend fun latestHrSampleTs(deviceId: String): Long? {
+        injectedArchive { CoreHydratedStore.latestHrSampleTs(deviceId) }?.let { return it.archiveValue() }
+        return port.latestHrSampleTs(LatestHrSampleTsRequest(DeviceId(deviceId))).requireStore().value
+    }
+
+    override suspend fun countHr(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.hr }
+            ?: port.countHr(CountHrRequest()).requireStore().value
+
+    override suspend fun maxHrTs(): Long =
+        injectedArchive { CoreHydratedStore.hrFingerprint()?.maxTs }
+            ?: port.maxHrTs(MaxHrTsRequest()).requireStore().value
+
+    override suspend fun analysisFingerprint(): String =
+        injectedArchive { CoreHydratedStore.analysisFingerprint() }
+            ?: port.analysisFingerprint(AnalysisFingerprintRequest()).requireStore().value
+
+    override suspend fun countHrInWindow(deviceId: String, from: Long, to: Long): Int =
+        injectedArchive { CoreHydratedStore.hrFingerprintWindow(deviceId, from, to)?.count }
+            ?: port.countHrInWindow(
+                CountHrInWindowRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun maxHrTsInWindow(deviceId: String, from: Long, to: Long): Long =
+        injectedArchive { CoreHydratedStore.hrFingerprintWindow(deviceId, from, to)?.maxTs }
+            ?: port.maxHrTsInWindow(
+                MaxHrTsInWindowRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun hasHrInWindow(deviceId: String, from: Long, to: Long): Boolean =
+        injectedArchive { CoreHydratedStore.hasHrInWindow(deviceId, from, to) }
+            ?: port.hasHrInWindow(
+                HasHrInWindowRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun gravityWitnessInWindow(deviceId: String, from: Long, to: Long): GravityWitness =
+        injectedArchive { CoreHydratedStore.gravityWitnessInWindow(deviceId, from, to) }
+            ?: port.gravityWitnessInWindow(
+                GravityWitnessInWindowRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value.entity()
+
+    override suspend fun dayStreamFingerprint(deviceId: String, from: Long, to: Long): String =
+        injectedArchive { CoreHydratedStore.dayStreamFingerprint(deviceId, from, to) }
+            ?: port.dayStreamFingerprint(
+                DayStreamFingerprintRequest(DeviceId(deviceId), EpochSeconds(from), EpochSeconds(to)),
+            ).requireStore().value
+
+    override suspend fun countRr(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.rr }
+            ?: port.countRr(CountRrRequest()).requireStore().value
+
+    override suspend fun countEvents(): Int =
+        port.countEvents(CountEventsRequest()).requireStore().value
+
+    override suspend fun countBattery(): Int =
+        port.countBattery(CountBatteryRequest()).requireStore().value
+
+    override suspend fun countSpo2(): Int =
+        port.countSpo2(CountSpo2Request()).requireStore().value
+
+    override suspend fun countSkinTemp(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.skinTemp }
+            ?: port.countSkinTemp(CountSkinTempRequest()).requireStore().value
+
+    override suspend fun countSteps(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.steps }
+            ?: port.countSteps(CountStepsRequest()).requireStore().value
+
+    override suspend fun countPpgHr(): Int =
+        port.countPpgHr(CountPpgHrRequest()).requireStore().value
+
+    override suspend fun countSleepState(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.sleepState }
+            ?: port.countSleepState(CountSleepStateRequest()).requireStore().value
+
+    override suspend fun countPpgWaveform(): Int =
+        port.countPpgWaveform(CountPpgWaveformRequest()).requireStore().value
+
+    override suspend fun countEcgWaveform(): Int =
+        port.countEcgWaveform(CountEcgWaveformRequest()).requireStore().value
+
+    override suspend fun countV18Aux(): Int =
+        port.countV18Aux(CountV18AuxRequest()).requireStore().value
+
+    override suspend fun countResp(): Int =
+        port.countResp(CountRespRequest()).requireStore().value
+
+    override suspend fun countGravity(): Int =
+        injectedArchive { CoreHydratedStore.storageCounts()?.gravity }
+            ?: port.countGravity(CountGravityRequest()).requireStore().value
+
+    override suspend fun latestHr(deviceId: String): HrSample? {
+        injectedArchive { CoreHydratedStore.latestHr(deviceId) }?.let { return it.archiveValue() }
+        return port.latestHr(LatestHrRequest(DeviceId(deviceId))).requireStore().value?.entity()
+    }
+
+    override suspend fun latestBattery(deviceId: String): BatterySample? =
+        port.latestBattery(LatestBatteryRequest(DeviceId(deviceId))).requireStore().value?.entity()
+
+    override suspend fun pruneHrByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneHrByTs(minTs, maxTs)
+
+    override suspend fun pruneHrAltByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneHrAltByTs(minTs, maxTs)
+
+    override suspend fun prunePpgHrByTs(minTs: Long, maxTs: Long): Int =
+        mutations.prunePpgHrByTs(minTs, maxTs)
+
+    override suspend fun pruneRrByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneRrByTs(minTs, maxTs)
+
+    override suspend fun pruneSkinTempByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneSkinTempByTs(minTs, maxTs)
+
+    override suspend fun pruneStepByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneStepByTs(minTs, maxTs)
+
+    override suspend fun pruneRespByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneRespByTs(minTs, maxTs)
+
+    override suspend fun pruneGravityByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneGravityByTs(minTs, maxTs)
+
+    override suspend fun pruneSpo2ByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneSpo2ByTs(minTs, maxTs)
+
+    override suspend fun pruneSleepStateByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneSleepStateByTs(minTs, maxTs)
+
+    override suspend fun prunePpgWaveformByTs(minTs: Long, maxTs: Long): Int =
+        mutations.prunePpgWaveformByTs(minTs, maxTs)
+
+    override suspend fun pruneEcgWaveformByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneEcgWaveformByTs(minTs, maxTs)
+
+    override suspend fun pruneV18AuxByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneV18AuxByTs(minTs, maxTs)
+
+    override suspend fun pruneEventByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneEventByTs(minTs, maxTs)
+
+    override suspend fun pruneBatteryByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneBatteryByTs(minTs, maxTs)
+
+    override suspend fun pruneDailyMetricByDay(today: String, minDay: String): Int =
+        mutations.pruneDailyMetricByDay(today, minDay)
+
+    override suspend fun pruneSleepSessionByTs(minTs: Long, maxTs: Long): Int =
+        mutations.pruneSleepSessionByTs(minTs, maxTs)
+
+    override suspend fun insertCoachMessagesRaw(rows: List<CoachMessageRow>) {
+        port.insertCoachMessagesRaw(InsertCoachMessagesRawRequest(rows.map { it.transfer() })).requireStore()
+    }
+
+    override suspend fun clearCoachMessages() {
+        port.clearCoachMessages(ClearCoachMessagesRequest()).requireStore()
+    }
+
+    override suspend fun pairedDevices(): List<PairedDeviceRow> =
+        registry.pairedDevices()
+
+    override suspend fun activeDeviceId(): String? =
+        registry.activeDeviceId()
+
+    override suspend fun upsertPairedDevice(row: PairedDeviceRow) =
+        registry.upsertPairedDevice(row)
+
+    override suspend fun demoteActive() = refusePartialCustody()
+    override suspend fun promote(id: String, now: Long) = refusePartialCustody()
+    override suspend fun touchLastSeen(id: String, now: Long) =
+        registry.touchLastSeen(id, now)
+
+    override suspend fun archiveDevice(id: String) =
+        registry.archiveDevice(id)
+
+    override suspend fun renameDevice(id: String, nickname: String?) =
+        registry.renameDevice(id, nickname)
+
+    override suspend fun setModel(id: String, model: String) =
+        registry.setModel(id, model)
+
+    override suspend fun setPeripheralId(id: String, peripheralId: String?) =
+        registry.setPeripheralId(id, peripheralId)
+
+    override suspend fun deviceForPeripheralId(peripheralId: String): PairedDeviceRow? =
+        registry.deviceForPeripheralId(peripheralId)
+
+    override suspend fun deleteHrFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteHrAltFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteRrFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteSpo2For(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteSkinTempFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteRespFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteGravityFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteStepsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deletePpgHrFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deletePpgWaveformFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteEcgWaveformFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteV18AuxFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteEventsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteBatteryFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteDailyMetricsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteSleepSessionsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteJournalFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteWorkoutsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteAppleDailyFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteAppleStepHoursFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteMetricSeriesFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteDayOwnershipFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteScoreInputProvenanceFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteSleepStatesFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLabMarkersFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiveSessionsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteDismissedWorkoutsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteDismissedSleepsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftExercisesFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftProgramsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftProgramItemsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftSessionsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftSetsFor(deviceId: String) = refusePartialCustody()
+    override suspend fun deleteLiftSets(ids: List<String>) = refusePartialCustody()
+    override suspend fun reKeyHr(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyHrAlt(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyRr(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeySpo2(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeySkinTemp(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyResp(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyGravity(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeySteps(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyPpgHr(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyPpgWaveform(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyEcgWaveform(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyV18Aux(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyEvents(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyBattery(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyDailyMetrics(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeySleepSessions(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyJournal(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyWorkouts(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyAppleDaily(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyAppleStepHour(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyMetricSeries(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyDayOwnership(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeySleepStates(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLabMarkers(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiveSessions(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyDismissedWorkouts(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyDismissedSleeps(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiftExercises(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiftPrograms(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiftProgramItems(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiftSessions(from: String, to: String) = refusePartialCustody()
+    override suspend fun reKeyLiftSets(from: String, to: String) = refusePartialCustody()
+    override suspend fun pairedDevice(id: String): PairedDeviceRow? =
+        registry.pairedDevice(id)
+
+    override suspend fun deletePairedDeviceRow(id: String) = refusePartialCustody()
+    override suspend fun deleteDeviceRow(id: String) = refusePartialCustody()
+    override suspend fun setDayOwner(row: DayOwnershipRow) {
+        port.setDayOwner(SetDayOwnerRequest(row.transfer())).requireStore()
+    }
+
+    override suspend fun dayOwner(day: String): DayOwnershipRow? =
+        port.dayOwner(DayOwnerRequest(day.logicalDay())).requireStore().value?.entity()
+
+    override suspend fun hideDismissedSleepFromManagement(deviceId: String, startTs: Long): Int =
+        port.hideDismissedSleepFromManagement(
+            HideDismissedSleepFromManagementRequest(DeviceId(deviceId), EpochSeconds(startTs)),
+        ).requireStore().value
+}
+
+private fun String.logicalDay(): LogicalDay = try {
+    LogicalDay(LocalDate.parse(this))
+} catch (_: DateTimeParseException) {
+    throw StoreFailure(CoreStoreError.Invalid)
+}
+
+private fun DeviceRow.transfer() = com.noop.core.DeviceRow(
+    id = DeviceId(id),
+    mac = mac,
+    name = name,
+    firstSeen = firstSeen,
+    lastSeen = lastSeen,
+)
+
+private fun DailyMetric.transfer() = com.noop.core.DailyMetric(
+    deviceId = DeviceId(deviceId),
+    day = day,
+    totalSleepMin = totalSleepMin,
+    efficiency = efficiency,
+    deepMin = deepMin,
+    remMin = remMin,
+    lightMin = lightMin,
+    disturbances = disturbances,
+    restingHr = restingHr,
+    avgHrv = avgHrv,
+    recovery = recovery,
+    strain = strain,
+    exerciseCount = exerciseCount,
+    spo2Pct = spo2Pct,
+    skinTempDevC = skinTempDevC,
+    respRateBpm = respRateBpm,
+    steps = steps,
+    activeKcalEst = activeKcalEst,
+    spo2Red = spo2Red,
+    spo2Ir = spo2Ir,
+    avgSdnn = avgSdnn,
+    skinTempC = skinTempC,
+    sleepHrOnly = sleepHrOnly,
+)
+
+private fun SleepSession.transfer() = com.noop.core.SleepSession(
+    deviceId = DeviceId(deviceId),
+    startTs = startTs,
+    endTs = endTs,
+    efficiency = efficiency,
+    restingHr = restingHr,
+    avgHrv = avgHrv,
+    stagesJSON = stagesJSON,
+    userEdited = userEdited,
+    startTsAdjusted = startTsAdjusted,
+    motionJSON = motionJSON,
+    sleepStateJSON = sleepStateJSON,
+    stagingSparse = stagingSparse,
+)
+
+private fun MetricSeriesRow.transfer() = com.noop.core.MetricSeriesRow(
+    deviceId = DeviceId(deviceId),
+    day = day,
+    key = key,
+    value = value,
+)
+
+private fun ScoreInputProvenanceRow.transfer() = com.noop.core.ScoreInputProvenanceRow(
+    deviceId = DeviceId(deviceId),
+    day = day,
+    key = key,
+    sourceId = sourceId,
+)
+
+private fun WorkoutRow.transfer() = com.noop.core.WorkoutRow(
+    deviceId = DeviceId(deviceId),
+    startTs = startTs,
+    endTs = endTs,
+    sport = sport,
+    source = source,
+    durationS = durationS,
+    energyKcal = energyKcal,
+    avgHr = avgHr,
+    maxHr = maxHr,
+    strain = strain,
+    distanceM = distanceM,
+    zonesJSON = zonesJSON,
+    notes = notes,
+    routePolyline = routePolyline,
+    steps = steps,
+)
+
+private fun AppleDaily.transfer() = com.noop.core.AppleDaily(
+    deviceId = DeviceId(deviceId),
+    day = day,
+    steps = steps,
+    activeKcal = activeKcal,
+    basalKcal = basalKcal,
+    vo2max = vo2max,
+    avgHr = avgHr,
+    maxHr = maxHr,
+    walkingHr = walkingHr,
+    weightKg = weightKg,
+)
+
+private fun LabMarkerRow.transfer() = com.noop.core.LabMarkerRow(
+    id = id,
+    deviceId = DeviceId(deviceId),
+    markerKey = markerKey,
+    category = category,
+    day = day,
+    takenAt = takenAt,
+    value = value,
+    valueText = valueText,
+    unit = unit,
+    source = source,
+    note = note,
+    referenceText = referenceText,
+)
+
+private fun CoachMessageRow.transfer() = com.noop.core.CoachMessageRow(
+    id = id,
+    role = role,
+    text = text,
+    provider = provider,
+    createdAt = createdAt,
+    orderIndex = orderIndex,
+)
+
+private fun DayOwnershipRow.transfer() = com.noop.core.DayOwnershipRow(
+    day = day,
+    deviceId = DeviceId(deviceId),
+    locked = locked,
+)
+
+private fun com.noop.core.DeviceRow.entity() = DeviceRow(
+    id = id.value,
+    mac = mac,
+    name = name,
+    firstSeen = firstSeen,
+    lastSeen = lastSeen,
+)
+
+private fun com.noop.core.LiveSessionRow.entity() = LiveSessionRow(
+    deviceId = deviceId.value,
+    startTs = startTs,
+    endTs = endTs,
+    chargeAtStart = chargeAtStart,
+    floorBpm = floorBpm,
+    ceilingBpm = ceilingBpm,
+    inBandSec = inBandSec,
+    belowSec = belowSec,
+    aboveSec = aboveSec,
+    pushCount = pushCount,
+    easeCount = easeCount,
+    hrSource = hrSource,
+)
+
+private fun com.noop.core.SleepSession.entity() = SleepSession(
+    deviceId = deviceId.value,
+    startTs = startTs,
+    endTs = endTs,
+    efficiency = efficiency,
+    restingHr = restingHr,
+    avgHrv = avgHrv,
+    stagesJSON = stagesJSON,
+    userEdited = userEdited,
+    startTsAdjusted = startTsAdjusted,
+    motionJSON = motionJSON,
+    sleepStateJSON = sleepStateJSON,
+    stagingSparse = stagingSparse,
+)
+
+private fun com.noop.core.HrSample.entity() = HrSample(
+    deviceId = deviceId.value,
+    ts = ts,
+    bpm = bpm,
+    synced = synced,
+    recvMs = recvMs,
+)
+
+private fun com.noop.core.HrTimedRow.entity() = HrTimedRow(
+    ts = ts,
+    bpm = bpm,
+    tsSource = tsSource,
+    recvMs = recvMs,
+    alt = alt,
+)
+
+private fun com.noop.core.HrBucket.entity() = HrBucket(
+    bucket = bucket,
+    avgBpm = avgBpm,
+    minBpm = minBpm,
+    maxBpm = maxBpm,
+)
+
+private fun com.noop.core.PpgHrSample.entity() = PpgHrSample(
+    deviceId = deviceId.value,
+    ts = ts,
+    bpm = bpm,
+    conf = conf,
+    synced = synced,
+)
+
+private fun com.noop.core.PpgWaveformSampleEntity.entity() = PpgWaveformSampleEntity(
+    deviceId = deviceId.value,
+    ts = ts,
+    samples = samples,
+    burstIndex = burstIndex,
+    baseCode = baseCode,
+)
+
+private fun com.noop.core.V18AuxSampleEntity.entity() = V18AuxSampleEntity(
+    deviceId = deviceId.value,
+    ts = ts,
+    fields = fields,
+)
+
+private fun com.noop.core.HrWindowStats.entity() = HrWindowStats(
+    n = n,
+    avg = avg,
+    max = max,
+)
+
+private fun com.noop.core.RrInterval.entity() = RrInterval(
+    deviceId = deviceId.value,
+    ts = ts,
+    rrMs = rrMs,
+    seq = seq,
+    synced = synced,
+    ord = ord,
+    srcChannel = srcChannel,
+    tsSuspect = tsSuspect,
+)
+
+private fun com.noop.core.RrTimedRow.entity() = RrTimedRow(
+    ts = ts,
+    rrMs = rrMs,
+    tsSource = tsSource,
+    recvMs = recvMs,
+)
+
+private fun com.noop.core.EventRow.entity() = EventRow(
+    deviceId = deviceId.value,
+    ts = ts,
+    kind = kind,
+    payloadJSON = payloadJSON,
+    synced = synced,
+)
+
+private fun com.noop.core.BatterySample.entity() = BatterySample(
+    deviceId = deviceId.value,
+    ts = ts,
+    soc = soc,
+    mv = mv,
+    synced = synced,
+    charging = charging,
+    source = source,
+    normalizedPct = normalizedPct,
+)
+
+private fun com.noop.core.Spo2Sample.entity() = Spo2Sample(
+    deviceId = deviceId.value,
+    ts = ts,
+    red = red,
+    ir = ir,
+    synced = synced,
+)
+
+private fun com.noop.core.SkinTempSample.entity() = SkinTempSample(
+    deviceId = deviceId.value,
+    ts = ts,
+    raw = raw,
+    synced = synced,
+    aux1Raw = aux1Raw,
+    aux2Raw = aux2Raw,
+)
+
+private fun com.noop.core.StepSample.entity() = StepSample(
+    deviceId = deviceId.value,
+    ts = ts,
+    counter = counter,
+    activityClass = activityClass,
+    synced = synced,
+)
+
+private fun com.noop.core.SleepStateSampleEntity.entity() = SleepStateSampleEntity(
+    deviceId = deviceId.value,
+    ts = ts,
+    state = state,
+    rawByte = rawByte,
+)
+
+private fun com.noop.core.RespSample.entity() = RespSample(
+    deviceId = deviceId.value,
+    ts = ts,
+    raw = raw,
+    synced = synced,
+)
+
+private fun com.noop.core.GravitySample.entity() = GravitySample(
+    deviceId = deviceId.value,
+    ts = ts,
+    x = x,
+    y = y,
+    z = z,
+    synced = synced,
+    dynAccel = dynAccel,
+)
+
+private fun com.noop.core.StreamPresence.entity() = WhoopDao.StreamPresence(
+    hr = hr,
+    rr = rr,
+    gravity = gravity,
+    steps = steps,
+)
+
+private fun com.noop.core.DeviceSampleCount.entity() = WhoopDao.DeviceSampleCount(
+    deviceId = deviceId.value,
+    total = total,
+)
+
+private fun com.noop.core.DailyMetric.entity() = DailyMetric(
+    deviceId = deviceId.value,
+    day = day,
+    totalSleepMin = totalSleepMin,
+    efficiency = efficiency,
+    deepMin = deepMin,
+    remMin = remMin,
+    lightMin = lightMin,
+    disturbances = disturbances,
+    restingHr = restingHr,
+    avgHrv = avgHrv,
+    recovery = recovery,
+    strain = strain,
+    exerciseCount = exerciseCount,
+    spo2Pct = spo2Pct,
+    skinTempDevC = skinTempDevC,
+    respRateBpm = respRateBpm,
+    steps = steps,
+    activeKcalEst = activeKcalEst,
+    spo2Red = spo2Red,
+    spo2Ir = spo2Ir,
+    avgSdnn = avgSdnn,
+    skinTempC = skinTempC,
+    sleepHrOnly = sleepHrOnly,
+)
+
+private fun com.noop.core.MetricSeriesRow.entity() = MetricSeriesRow(
+    deviceId = deviceId.value,
+    day = day,
+    key = key,
+    value = value,
+)
+
+private fun com.noop.core.LabMarkerRow.entity() = LabMarkerRow(
+    id = id,
+    deviceId = deviceId.value,
+    markerKey = markerKey,
+    category = category,
+    day = day,
+    takenAt = takenAt,
+    value = value,
+    valueText = valueText,
+    unit = unit,
+    source = source,
+    note = note,
+    referenceText = referenceText,
+)
+
+private fun com.noop.core.JournalEntry.entity() = JournalEntry(
+    deviceId = deviceId.value,
+    day = day,
+    question = question,
+    answeredYes = answeredYes,
+    notes = notes,
+    numericValue = numericValue,
+)
+
+private fun com.noop.core.WorkoutRow.entity() = WorkoutRow(
+    deviceId = deviceId.value,
+    startTs = startTs,
+    endTs = endTs,
+    sport = sport,
+    source = source,
+    durationS = durationS,
+    energyKcal = energyKcal,
+    avgHr = avgHr,
+    maxHr = maxHr,
+    strain = strain,
+    distanceM = distanceM,
+    zonesJSON = zonesJSON,
+    notes = notes,
+    routePolyline = routePolyline,
+    steps = steps,
+)
+
+private fun com.noop.core.AppleDaily.entity() = AppleDaily(
+    deviceId = deviceId.value,
+    day = day,
+    steps = steps,
+    activeKcal = activeKcal,
+    basalKcal = basalKcal,
+    vo2max = vo2max,
+    avgHr = avgHr,
+    maxHr = maxHr,
+    walkingHr = walkingHr,
+    weightKg = weightKg,
+)
+
+private fun com.noop.core.DismissedWorkout.entity() = DismissedWorkout(
+    deviceId = deviceId.value,
+    startTs = startTs,
+    endTs = endTs,
+)
+
+private fun com.noop.core.DismissedSleep.entity() = DismissedSleep(
+    deviceId = deviceId.value,
+    startTs = startTs,
+    endTs = endTs,
+    managementVisible = managementVisible,
+)
+
+private fun com.noop.core.GravityWitness.entity() = GravityWitness(
+    c = c,
+    m = m,
+)
+
+private fun com.noop.core.DayOwnershipRow.entity() = DayOwnershipRow(
+    day = day,
+    deviceId = deviceId.value,
+    locked = locked,
+)
+
+internal fun AppleDaily.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("day", day)
+    steps?.let { put("steps", it) }
+    activeKcal?.let { put("activeKcal", it) }
+    basalKcal?.let { put("basalKcal", it) }
+    vo2max?.let { put("vo2max", it) }
+    avgHr?.let { put("avgHr", it) }
+    maxHr?.let { put("maxHr", it) }
+    walkingHr?.let { put("walkingHr", it) }
+    weightKg?.let { put("weightKg", it) }
+}
+
+internal fun AppleStepHour.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("steps", steps)
+}
+
+internal fun BatterySample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    soc?.let { put("soc", it) }
+    mv?.let { put("mv", it) }
+    put("synced", synced)
+    charging?.let { put("charging", it) }
+    put("source", source)
+    normalizedPct?.let { put("normalizedPct", it) }
+}
+
+internal fun CoachMessageRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("id", id)
+    put("role", role)
+    put("text", text)
+    put("provider", provider)
+    put("createdAt", createdAt)
+    put("orderIndex", orderIndex)
+}
+
+internal fun DailyMetric.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("day", day)
+    totalSleepMin?.let { put("totalSleepMin", it) }
+    efficiency?.let { put("efficiency", it) }
+    deepMin?.let { put("deepMin", it) }
+    remMin?.let { put("remMin", it) }
+    lightMin?.let { put("lightMin", it) }
+    disturbances?.let { put("disturbances", it) }
+    restingHr?.let { put("restingHr", it) }
+    avgHrv?.let { put("avgHrv", it) }
+    recovery?.let { put("recovery", it) }
+    strain?.let { put("strain", it) }
+    exerciseCount?.let { put("exerciseCount", it) }
+    spo2Pct?.let { put("spo2Pct", it) }
+    skinTempDevC?.let { put("skinTempDevC", it) }
+    respRateBpm?.let { put("respRateBpm", it) }
+    steps?.let { put("steps", it) }
+    activeKcalEst?.let { put("activeKcalEst", it) }
+    spo2Red?.let { put("spo2Red", it) }
+    spo2Ir?.let { put("spo2Ir", it) }
+    avgSdnn?.let { put("avgSdnn", it) }
+    skinTempC?.let { put("skinTempC", it) }
+    sleepHrOnly?.let { put("sleepHrOnly", it) }
+}
+
+internal fun DayOwnershipRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("day", day)
+    put("deviceId", deviceId)
+    put("locked", locked)
+}
+
+internal fun DeviceRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("id", id)
+    mac?.let { put("mac", it) }
+    name?.let { put("name", it) }
+    firstSeen?.let { put("firstSeen", it) }
+    lastSeen?.let { put("lastSeen", it) }
+}
+
+internal fun DismissedSleep.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("startTs", startTs)
+    put("endTs", endTs)
+    put("managementVisible", managementVisible)
+}
+
+internal fun DismissedWorkout.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("startTs", startTs)
+    put("endTs", endTs)
+}
+
+internal fun EcgWaveformSampleEntity.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("sequence", sequence)
+    put("record", record.let { org.json.JSONObject().put("b64", android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)) })
+}
+
+internal fun EventRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("kind", kind)
+    put("payloadJSON", payloadJSON)
+    put("synced", synced)
+}
+
+internal fun GravitySample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("x", x)
+    put("y", y)
+    put("z", z)
+    put("synced", synced)
+    dynAccel?.let { put("dynAccel", it) }
+}
+
+internal fun HrSample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("bpm", bpm)
+    put("synced", synced)
+}
+
+internal fun JournalEntry.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("day", day)
+    put("question", question)
+    put("answeredYes", answeredYes)
+    notes?.let { put("notes", it) }
+    numericValue?.let { put("numericValue", it) }
+}
+
+internal fun LabMarkerRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("id", id)
+    put("deviceId", deviceId)
+    put("markerKey", markerKey)
+    put("category", category)
+    put("day", day)
+    put("takenAt", takenAt)
+    value?.let { put("value", it) }
+    valueText?.let { put("valueText", it) }
+    put("unit", unit)
+    put("source", source)
+    note?.let { put("note", it) }
+    referenceText?.let { put("referenceText", it) }
+}
+
+internal fun LiveSessionRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("startTs", startTs)
+    endTs?.let { put("endTs", it) }
+    chargeAtStart?.let { put("chargeAtStart", it) }
+    put("floorBpm", floorBpm)
+    put("ceilingBpm", ceilingBpm)
+    put("inBandSec", inBandSec)
+    put("belowSec", belowSec)
+    put("aboveSec", aboveSec)
+    put("pushCount", pushCount)
+    put("easeCount", easeCount)
+    put("hrSource", hrSource)
+}
+
+internal fun MetricSeriesRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("day", day)
+    put("key", key)
+    put("value", value)
+}
+
+internal fun PairedDeviceRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("id", id)
+    put("brand", brand)
+    put("model", model)
+    nickname?.let { put("nickname", it) }
+    peripheralId?.let { put("peripheralId", it) }
+    put("sourceKind", sourceKind)
+    put("capabilities", capabilities)
+    put("status", status)
+    put("addedAt", addedAt)
+    put("lastSeenAt", lastSeenAt)
+}
+
+internal fun PpgHrSample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("bpm", bpm)
+    put("conf", conf)
+    put("synced", synced)
+}
+
+internal fun PpgWaveformSampleEntity.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("samples", samples.let { org.json.JSONObject().put("b64", android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)) })
+    burstIndex?.let { put("burstIndex", it) }
+    baseCode?.let { put("baseCode", it) }
+}
+
+internal fun RespSample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("raw", raw)
+    put("synced", synced)
+}
+
+internal fun RrInterval.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("rrMs", rrMs)
+    put("seq", seq)
+    put("synced", synced)
+    ord?.let { put("ord", it) }
+    srcChannel?.let { put("srcChannel", it) }
+    tsSuspect?.let { put("tsSuspect", it) }
+}
+
+internal fun ScoreInputProvenanceRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("day", day)
+    put("key", key)
+    put("sourceId", sourceId)
+}
+
+internal fun SkinTempSample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("raw", raw)
+    put("synced", synced)
+    aux1Raw?.let { put("aux1Raw", it) }
+    aux2Raw?.let { put("aux2Raw", it) }
+}
+
+internal fun SleepSession.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("startTs", startTs)
+    put("endTs", endTs)
+    efficiency?.let { put("efficiency", it) }
+    restingHr?.let { put("restingHr", it) }
+    avgHrv?.let { put("avgHrv", it) }
+    stagesJSON?.let { put("stagesJSON", it) }
+    put("userEdited", userEdited)
+    startTsAdjusted?.let { put("startTsAdjusted", it) }
+    motionJSON?.let { put("motionJSON", it) }
+    sleepStateJSON?.let { put("sleepStateJSON", it) }
+    stagingSparse?.let { put("stagingSparse", it) }
+}
+
+internal fun SleepStateSampleEntity.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("state", state)
+    rawByte?.let { put("rawByte", it) }
+}
+
+internal fun Spo2Sample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("red", red)
+    put("ir", ir)
+    put("synced", synced)
+}
+
+internal fun StepSample.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("counter", counter)
+    activityClass?.let { put("activityClass", it) }
+    put("synced", synced)
+}
+
+internal fun V18AuxSampleEntity.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("ts", ts)
+    put("fields", fields.let { org.json.JSONObject().put("b64", android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)) })
+}
+
+internal fun WorkoutRow.toCoreJson(): org.json.JSONObject = org.json.JSONObject().apply {
+    put("deviceId", deviceId)
+    put("startTs", startTs)
+    put("endTs", endTs)
+    put("sport", sport)
+    put("source", source)
+    durationS?.let { put("durationS", it) }
+    energyKcal?.let { put("energyKcal", it) }
+    avgHr?.let { put("avgHr", it) }
+    maxHr?.let { put("maxHr", it) }
+    strain?.let { put("strain", it) }
+    distanceM?.let { put("distanceM", it) }
+    zonesJSON?.let { put("zonesJSON", it) }
+    notes?.let { put("notes", it) }
+    routePolyline?.let { put("routePolyline", it) }
+    steps?.let { put("steps", it) }
+}
+
+/** Existing CoreWrite transport fixtures exercise ingest encoding without a native store.
+ * StreamMutations has already partitioned by device and aligned both clock arrays. */
+private class InjectedIngest(private val writes: CoreWrite) : StorePort by StorePort {
+    private fun clock(source: com.noop.core.WriteClock, corrected: Boolean) =
+        if (corrected && source == com.noop.core.WriteClock.STRAP_CLOCK_RAW) WriteClock.STRAP_CLOCK_CORRECTED
+        else WriteClock.valueOf(source.name)
+
+    override suspend fun insertHr(request: InsertHrRequest): StoreResult<InsertHrReply, CoreStoreError> {
+        val samples = request.rows.mapIndexed { i, row ->
+            CoreWrite.Hr(row.ts, row.bpm, clock(request.clock, request.clockAdjusted?.get(i) == true),
+                request.recvMs?.get(i), row.synced)
+        }
+        val batch = CoreWrite.IngestBatch(request.rows.first().deviceId.value, hrSamples = samples)
+        return StoreResult.Ok(InsertHrReply(writes.ingestRowids(batch)))
+    }
+
+    override suspend fun insertRr(request: InsertRrRequest): StoreResult<InsertRrReply, CoreStoreError> {
+        val samples = request.rows.mapIndexed { i, row ->
+            CoreWrite.Rr(row.ts, row.rrMs, clock(request.clock, request.clockAdjusted?.get(i) == true),
+                request.recvMs?.get(i), RrSourceChannel.fromCode(row.srcChannel), seq = row.seq, ord = row.ord,
+                tsSuspect = row.tsSuspect, synced = row.synced)
+        }
+        val batch = CoreWrite.IngestBatch(request.rows.first().deviceId.value, rrIntervals = samples)
+        return StoreResult.Ok(InsertRrReply(writes.ingestRowids(batch)))
+    }
+
+    override suspend fun insertBattery(request: InsertBatteryRequest): StoreResult<InsertBatteryReply, CoreStoreError> =
+        StoreResult.Ok(InsertBatteryReply(request.rows.map { row ->
+            val level = BatteryRow(row.ts, row.soc, row.mv, row.charging, row.source)
+            if (writes.ingestBatch(CoreWrite.IngestBatch(row.deviceId.value, batterySamples = listOf(level)))) 1L else -1L
+        }))
 }

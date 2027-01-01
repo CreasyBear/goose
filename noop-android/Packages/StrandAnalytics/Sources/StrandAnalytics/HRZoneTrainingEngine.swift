@@ -1,7 +1,7 @@
 import Foundation
 
 /// Stable relationship between the current heart rate and a selected profile training zone.
-public enum HRZoneTrainingState: Equatable, Sendable {
+enum HRZoneTrainingState: Equatable, Sendable {
     case belowTarget
     case inTarget
     case aboveTarget
@@ -12,13 +12,13 @@ public enum HRZoneTrainingState: Equatable, Sendable {
 /// The caller supplies the already-smoothed live heart rate and the profile's canonical zone set.
 /// A state must remain unchanged for `stabilityDwellSec` before it is announced. Outside the target,
 /// the same direction may be reminded periodically; the target state itself is announced only once.
-public struct HRZoneTrainingEngine {
+struct HRZoneTrainingEngine {
 
-    public static let stabilityDwellSec = 8
-    public static let reminderAfterSec = 30
-    public static let maxSampleGapSec = 5
+    static let stabilityDwellSec = 8
+    static let reminderAfterSec = 30
+    static let maxSampleGapSec = 5
 
-    public enum Cue: Equatable, Sendable {
+    enum Cue: Equatable, Sendable {
         case increase
         case target
         case easeOff
@@ -30,11 +30,11 @@ public struct HRZoneTrainingEngine {
     private var candidateSince: Int?
     private var lastCueAt: Int?
     private var lastSampleAt: Int?
-    private(set) public var stableState: HRZoneTrainingState?
+    private(set) var stableState: HRZoneTrainingState?
 
-    public init() {}
+    init() {}
 
-    public mutating func update(now: Int, bpm: Int?, zoneSet: HRZoneSet,
+    mutating func update(now: Int, bpm: Int?, zoneSet: HRZoneSet,
                                 targetZone: Int?, enabled: Bool) -> Cue? {
         guard enabled, let targetZone, (1...5).contains(targetZone), zoneSet.zones.count == 5 else {
             reset()
@@ -88,7 +88,7 @@ public struct HRZoneTrainingEngine {
         return Self.cue(for: current)
     }
 
-    public mutating func reset() {
+    mutating func reset() {
         configuredTargetZone = nil
         configuredZoneSet = nil
         candidateState = nil
@@ -98,7 +98,7 @@ public struct HRZoneTrainingEngine {
         stableState = nil
     }
 
-    public static func state(forBPM bpm: Int, zoneSet: HRZoneSet,
+    static func state(forBPM bpm: Int, zoneSet: HRZoneSet,
                              targetZone: Int) -> HRZoneTrainingState {
         let currentZone = zoneSet.zoneNumber(forBPM: Double(bpm))
         if currentZone < targetZone { return .belowTarget }

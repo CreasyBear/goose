@@ -466,8 +466,17 @@ object BatteryEstimator {
         ) {
             return BedtimeAlertDecision(false, alerted, null)
         }
-        val bedtimeSec = bedtimeSec(habitualMidsleepSec, sleepHours)
-        val hoursUntilBedtime = floorMod(bedtimeSec - nowSecOfDay, secondsPerDay) / 3600.0
+        val night = LearnedNight(bedtimeSec(habitualMidsleepSec, sleepHours), sleepHours)
+        return bedtimeAlert(nowSecOfDay, night, usableRemainingHours, charging, alerted)
+    }
+
+    private data class LearnedNight(val bedtimeSec: Int, val sleepHours: Double)
+
+    private fun bedtimeAlert(
+        nowSecOfDay: Int, night: LearnedNight, usableRemainingHours: Double?, charging: Boolean?, alerted: Boolean,
+    ): BedtimeAlertDecision {
+        val sleepHours = night.sleepHours
+        val hoursUntilBedtime = floorMod(night.bedtimeSec - nowSecOfDay, secondsPerDay) / 3600.0
         // Outside the pre-bed window — including the moment bedtime passes, when `hoursUntilBedtime`
         // wraps to ~24 — the gate RE-ARMS. That wrap is what makes this once-per-NIGHT rather than
         // once-per-discharge: each evening's window is a fresh crossing, so unlike the 15%/24 h alerts

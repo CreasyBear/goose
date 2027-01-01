@@ -1,1 +1,0 @@
-../../../../StrandTests/GoalCatalogModelTests.swift

@@ -26,7 +26,6 @@ dependencyResolutionManagement {
 rootProject.name = "NOOP"
 include(
     ":app",
-    ":protocol-oura",
     ":biohack-core",
     ":mg-core",
     ":ble-clock",
@@ -36,4 +35,10 @@ include(
     ":ble-link",
     ":ble-offload",
     ":ble-control",
+    ":readmodel",
+    ":design",
+    ":core-bridge",
+    ":data",
+    ":ui",
+    ":screen-probe",
 )

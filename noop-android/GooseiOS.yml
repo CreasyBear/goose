@@ -1,0 +1,182 @@
+# Goose iOS (R6-04a). Replaces the donor project.yml; modelled on up:project.yml (ryanbr/noop@2a1de760) with only
+# the iOS app, its one widget extension (keep PlugIns/ for SideStore, arch §4.6) and its tests. No macOS, Watch,
+# Vendor/Nomic, Oura or coach targets. Generate with: xcodegen generate --spec GooseiOS.yml
+name: Goose
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+configFiles:
+  Debug: Config/Goose.xcconfig
+  Release: Config/Goose.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: NO
+packages:
+  GooseCore:
+    path: Packages
+  GoosePresentation:
+    path: Packages/GoosePresentation
+targets:
+  GooseiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: GooseiOS
+        excludes:
+          - "Resources/**"
+      - path: GooseiOSShared
+      # A `LiveActivityIntent` (the Live Activity's Log button) runs in the app's process, so the app carries the dose
+      # intents too; the widget extension stays the only extension.
+      - path: GooseiOSWidgets/Intents
+      - path: GooseiOSWidgets/LiveActivity/GooseDoseLiveActivityIntent.swift
+      - path: GooseiOS/Resources/Fonts
+        type: folder
+        buildPhase: resources
+      - path: GooseiOS/Resources/Licenses
+        type: folder
+        buildPhase: resources
+      - path: GooseiOS/Resources/Twin
+        type: folder
+        buildPhase: resources
+      # The seven frozen golden snapshots, so `GooseGoldenFixtureBoot` can render any of them on device with no strap,
+      # no database and no network. A folder reference, so they stay under `golden-snapshots/` in the bundle.
+      - path: spec/golden-snapshots
+        type: folder
+        buildPhase: resources
+      # The one sample person (`GooseSamplePerson`).
+      - path: spec/sample-person.json
+        buildPhase: resources
+      # Bundled dose.wiki CC0 reference catalog (`BundledCatalog`, `DC-OWN-3665`).
+      - path: android/app/src/main/assets/pk-dosewiki-cc0.tsv
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: GooseiOS
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).goose
+        INFOPLIST_FILE: GooseiOS/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GooseiOS/Resources/GooseiOS.entitlements
+    dependencies:
+      - package: GooseCore
+        product: GooseCore
+      - package: GooseCore
+        product: WhoopProtocol
+      - package: GooseCore
+        product: WhoopStore
+      - package: GooseCore
+        product: StrandAnalytics
+      - package: GooseCore
+        product: StrandCore
+      - package: GooseCore
+        product: StrandImport
+      - package: GooseCore
+        product: GooseBiohack
+      - package: GooseCore
+        product: GooseAppState
+      - package: GoosePresentation
+        product: GooseScreenInterfaces
+      - package: GoosePresentation
+        product: GooseDesignSystem
+      - package: GoosePresentation
+        product: GooseScreens
+      - target: GooseiOSWidgets
+
+  GooseiOSWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: GooseiOSWidgets
+        excludes:
+          - "Info.plist"
+          - "GooseiOSWidgets.entitlements"
+      - path: GooseiOSShared
+      - path: GooseiOS/Design/GooseSwiftUITheme.swift
+      - path: GooseiOS/Design/Core14
+        includes:
+          - GooseCore14Models.swift
+          - GooseCore14SurfaceAndType.swift
+          - GooseCore14ScaleAndMeter.swift
+          - GooseCore14Plot.swift
+          - GoosePlotCore.swift
+          - GoosePolarDial.swift
+          - "GooseCartesianPlot*.swift"
+      # The one custom face the widget draws (Inter: the unit beside a value, the dial's time pill). Registered by the
+      # widget's own `UIAppFonts`; without it `Font.custom("Inter")` falls back to the system font.
+      - path: GooseiOS/Resources/Fonts/inter.ttf
+        buildPhase: resources
+      # Offline reference catalog asset shared with the host (`DC-OWN-3666`).
+      - path: android/app/src/main/assets/pk-dosewiki-cc0.tsv
+        buildPhase: resources
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) GOOSE_CORE14_WIDGET
+        PRODUCT_NAME: GooseiOSWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).goose.widgets
+        INFOPLIST_FILE: GooseiOSWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GooseiOSWidgets/GooseiOSWidgets.entitlements
+    # The dose intents run here (no Intents extension): extension-safe GooseCore facade and value-only contracts.
+    dependencies:
+      - package: GooseCore
+        product: GooseCore
+      - package: GooseCore
+        product: GooseBiohack
+      - package: GooseCore
+        product: GooseAppState
+      - package: GoosePresentation
+        product: GooseScreenInterfaces
+
+  GooseiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: GooseiOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).goose.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/GooseiOS.app/GooseiOS
+        BUNDLE_LOADER: $(TEST_HOST)
+    dependencies:
+      - target: GooseiOS
+      - package: GooseCore
+        product: GooseFixtureSupport
+
+  # The R6-04b demo walkthrough (XCUITest). A test bundle, not an app extension: SideStore still sees 2 App IDs.
+  GooseiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: GooseiOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).goose.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: GooseiOS
+    dependencies:
+      - target: GooseiOS
+      # Synthetic meal fixtures go through GooseFixtureSupport (`GooseCore.CoreUndo`), which re-banks derived day totals.
+      - package: GooseCore
+        product: GooseCore
+      - package: GooseCore
+        product: GooseFixtureSupport
+
+schemes:
+  GooseiOS:
+    build:
+      targets:
+        GooseiOS: all
+        GooseiOSWidgets: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - GooseiOSTests
+        - GooseiOSUITests
+    archive:
+      config: Release

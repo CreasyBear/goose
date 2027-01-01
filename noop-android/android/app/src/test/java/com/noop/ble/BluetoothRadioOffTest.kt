@@ -5,6 +5,7 @@ import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,14 +60,16 @@ class BluetoothRadioOffTest {
             connected = true,
             bonded = true,
             streamingLiveHR = true,
-            heartRate = 68,
         )
+        client.publishExternalLiveHr(68, listOf(880))
+        assertEquals(68, client.keptHeart()?.bpm)
 
         client.onBluetoothRadioOff()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertFalse(client.state.value.connected)
         assertFalse(client.state.value.streamingLiveHR)
+        assertNull("the last heart rate ends with the link", client.keptHeart())
         assertEquals("Bluetooth is off.", client.state.value.statusNote)
     }
 }

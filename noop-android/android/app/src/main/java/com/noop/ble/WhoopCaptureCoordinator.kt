@@ -46,8 +46,12 @@ internal class WhoopCaptureCoordinatorState(private val a: WhoopClientAssembly) 
     internal val aliasPrefs = a.context.getSharedPreferences("capture-alias", Context.MODE_PRIVATE)
 
     @Volatile internal var captureAlias = aliasPrefs.getString("old", null)?.let {
-        CaptureAlias(it, requireNotNull(aliasPrefs.getString("new", null)), requireNotNull(aliasPrefs.getString("address", null)))
+        CaptureAlias(it, aliasPrefs.getString("new", null).orEmpty(), aliasPrefs.getString("address", null).orEmpty())
     }
+
+    // A failed preference commit can change the process-local map. Only a fresh process
+    // can safely tell which side of an interrupted owner copy reached storage.
+    internal var uncertainSerialCopy = false
 
     /**
      * Whether a WHOOP is the device the user actually selected (#1881). FAIL-OPEN: `true` unless
@@ -78,6 +82,11 @@ internal class WhoopCaptureCoordinatorState(private val a: WhoopClientAssembly) 
 
     internal var imuWriteStopAttempt = 0L
 
+    /** By the strap's address, like the other notes about a strap. */
+    private fun rawRecordingKey(): String? =
+        (a.link.lastDeviceAddress ?: com.noop.prefs.NoopPrefs.lastDevice(a.context)?.first)?.trim()?.lowercase()
+            ?.takeIf { it.isNotEmpty() }?.let { "strap.rawRecording.$it" }
+
     internal val imuSession: ImuSessionController by lazy {
         ImuSessionController(a.context, a.ioScope, claspEcg.index, a.puffinExperiment, a.projection.transferLease,
             { a.deviceId }, { a.history.connectGeneration }, { !claspEcg.blocksHistory && !historyBlocksImuStart },
@@ -97,6 +106,15 @@ internal class WhoopCaptureCoordinatorState(private val a: WhoopClientAssembly) 
                 }
             },
             onAcquired = { a.history.capturePriority.dismiss(CaptureScreen.IMU) },
+            rawWorld = RawRecordingWorld(
+                behindSec = { a.commands.strapClock.behindSec ?: 0L },
+                load = { rawRecordingKey()?.let { com.noop.prefs.NoopPrefs.of(a.context).getString(it, null) } },
+                save = { note ->
+                    val kept = rawRecordingKey()?.let { com.noop.prefs.NoopPrefs.of(a.context).edit().putString(it, note).commit() }
+                    if (kept == false) a.log("Raw recording: the phone could not write what is known of it")
+                },
+                log = { a.log(it) },
+            ),
             bleDispatcher = a.bleDispatcher,
         ) { token, stopAttempt, op, body ->
             imuWriteToken = token; imuWriteStopAttempt = stopAttempt
@@ -121,7 +139,8 @@ internal class WhoopCaptureCoordinatorState(private val a: WhoopClientAssembly) 
         ClaspEcgController(a.context, a.ioScope, { a.deviceId }, { a.history.connectGeneration }, { a.probes.ecgCaptureStopLatch },
             a.projection.transferLease, { a.historyBlocksEcgStart() || imuSession.blocks }, a::ecgGatesAllow,
             ClaspStartSender({ a.projection._state.value.encryptedBond }, a::sendClaspStart), { attempt -> a.sendClaspStop(true, attempt) },
-            onAcquired = { a.history.capturePriority.dismiss(CaptureScreen.ECG) }, bleDispatcher = a.bleDispatcher)
+            onAcquired = { a.history.capturePriority.dismiss(CaptureScreen.ECG) }, bleDispatcher = a.bleDispatcher,
+            consent = { a.puffinExperiment.ecgEnabled })
     }
 
     internal val mgRecon: MgPassiveRecon by lazy {
@@ -223,6 +242,7 @@ internal fun WhoopClientAssembly.interruptedAlias(new: String, address: String):
 
 internal suspend fun WhoopClientAssembly.prepareCaptureSelection(aliasFrom: String?, new: String, pin: String?): Boolean {
     val pending = capture.captureAlias?.takeIf { it.new == new }
+    if (pending != null && pendingSerialAlias() != null) return false
     if (pending != null && !pending.address.equals(pin, ignoreCase = true)) return false
     val from = pending?.old ?: aliasFrom ?: return true
     return pin != null && migrateVerifiedIdentity(from, new, pin)
@@ -241,18 +261,38 @@ internal fun WhoopClientAssembly.liveAliasAddress(old: String, new: String): Str
 
 internal suspend fun WhoopClientAssembly.migrateVerifiedIdentity(old: String, new: String, address: String): Boolean {
     val alias = CaptureAlias(old, new, address.uppercase(java.util.Locale.ROOT))
+    if (pendingSerialAlias() != null || !stageCaptureAlias(alias)) return false
+    return moveCaptureOwners(alias)
+}
+
+/** Serial adoption stages the fence alone. A selection still needs its rollback evidence. */
+internal fun WhoopClientAssembly.stageCaptureAlias(alias: CaptureAlias, serialSourceAddedAt: Long? = null): Boolean {
+    val (old, new) = alias
+    if (old.isBlank() || new.isBlank() || old == new || alias.address.isBlank()) return false
+    if (serialSourceAddedAt != null && !alias.isSerialMove()) return false
     synchronized(target.whoopTargetLock) {
         if (capture.captureAlias?.let { it != alias } == true) return false
         capture.captureAlias = alias
     }
     val saved = capture.aliasPrefs.edit().putString("old", old).putString("new", new).putString("address", alias.address)
-    if (!capture.aliasPrefs.contains("old")) {
-        saved.putString("originalEcg", probes.ecgCaptureStopLatch.stateFor(old).wireName)
+    if (serialSourceAddedAt != null) {
+        saved.putLong("serialSourceAddedAt", serialSourceAddedAt)
+    } else if (!capture.aliasPrefs.contains("old")) {
+        saved.putBoolean("selection", true)
+            .putString("originalEcg", probes.ecgCaptureStopLatch.stateFor(old).wireName)
             .putString("destinationEcg", probes.ecgCaptureStopLatch.stateFor(new).wireName)
             .putBoolean("destinationImuMarker", capture.imuSession.readOwner()?.substringBefore('#') == new)
             .putBoolean("destinationImuProducer", capture.imuSession.producerBelongsTo(new))
     }
-    if (!saved.commit()) return false
+    if (saved.commit()) return true
+    // No registry call or owner write has begun on this path.
+    if (serialSourceAddedAt != null) clearCaptureAlias(old)
+    return false
+}
+
+internal suspend fun WhoopClientAssembly.moveCaptureOwners(alias: CaptureAlias): Boolean {
+    if (capture.captureAlias != alias) return false
+    val (old, new) = alias
     if (!probes.ecgCaptureStopLatch.migrateVerifiedIdentity(old, new) || !capture.imuSession.migrateVerifiedIdentity(old, new)) return false
     moveCaptureLease(old, new)
     return true
@@ -265,6 +305,7 @@ internal suspend fun WhoopClientAssembly.moveCaptureLease(from: String, to: Stri
 
 /** The pin changed before publication. Keep both IDs fenced until the durable owners are restored. */
 internal suspend fun WhoopClientAssembly.rollbackCaptureSelection(new: String) {
+    check(!capture.aliasPrefs.contains("serialSourceAddedAt") && !capture.aliasPrefs.getBoolean("serialCommitted", false))
     val alias = checkNotNull(capture.captureAlias?.takeIf { it.new == new })
     val old = alias.old
     val original = EcgCaptureLifecycleState.fromWire(capture.aliasPrefs.getString("originalEcg", null))
@@ -296,19 +337,38 @@ internal fun WhoopClientAssembly.restoreEcgEvidence(owner: String, state: EcgCap
 }
 
 internal fun WhoopClientAssembly.clearCaptureAlias(owner: String): Boolean {
-    if (!capture.aliasPrefs.edit().clear().commit()) return false
+    val alias = capture.captureAlias ?: return false
+    if (owner != alias.old && owner != alias.new) return false
+    val prefs = capture.aliasPrefs
+    if (prefs.getString("old", null) != alias.old || prefs.getString("new", null) != alias.new ||
+        prefs.getString("address", null) != alias.address) return false
+    val refreshOwners = !prefs.getBoolean("selection", false) &&
+        (!prefs.contains("serialSourceAddedAt") || prefs.getBoolean("serialCommitted", false))
+    if (!prefs.edit().remove("old").remove("new").remove("address").remove("selection")
+            .remove("serialSourceAddedAt").remove("serialCommitted")
+            .remove("originalEcg").remove("destinationEcg").remove("destinationImuMarker")
+            .remove("destinationImuProducer").commit()) return false
     capture.captureAlias = null
-    handler.post { if (deviceId == owner) replayPendingImuStopIfReady() }
+    handler.post {
+        if (deviceId == owner && !aliasInFlight(owner)) {
+            if (refreshOwners) {
+                capture.imuSession.onDeviceSelected(owner)
+                projection._ecgCaptureLifecycleState.value = probes.ecgCaptureStopLatch.stateFor(owner)
+                capture.claspEcg.reflectLatch()
+            }
+            replayPendingImuStopIfReady()
+        }
+    }
     return true
 }
 
 internal fun WhoopClientAssembly.finishVerifiedAlias(new: String) {
-    if (capture.captureAlias?.new == new && deviceId == new) clearCaptureAlias(new)
+    if (pendingSerialAlias() == null && capture.captureAlias?.new == new && deviceId == new) clearCaptureAlias(new)
 }
 
 internal fun WhoopClientAssembly.publishSampleIds(id: String) {
     deviceId = id
-    history.backfiller.deviceId = id
+    history.sync.deviceId = id
 }
 
 internal fun WhoopClientAssembly.sampleSourceSelected(changed: Boolean) {
@@ -328,7 +388,7 @@ internal fun WhoopClientAssembly.applySampleSelection(id: String, changed: Boole
         projection.scoringOwner.value = null
         cancelR22EnableBurst()
         clearMgConfigReadBackCache(linkReset = false)
-        projection._state.update { it.copy(lastSyncAt = null, lastPeekAt = null) }
+        projection._state.update { it.copy(lastSyncAt = null, lastPeekAt = null, syncStampsRead = false) }
         seedLastSyncFromActiveStrap()
     }
     ioScope.launch { CoreShadowHost.followDevices(context, null) }
@@ -428,7 +488,18 @@ internal fun WhoopClientAssembly.runReadyReplacement(): Boolean {
             !state.historyReady || !state.hrLinked) return false
     }
     val retry = history.pendingPartialRetry
-    val recovery = if (state.encryptedBond) history.capturePriority.takeRecovery(link.gatt) else null
+    val recovery = if (state.encryptedBond) {
+        history.capturePriority.takeRecovery(link.gatt) { pending ->
+            // On a fresh encrypted MG link, HELLO completes before DIS resolves the variant.
+            // Keep the reservation intact until DIS resolves (or the replacement deadline expires)
+            // when every non-variant owner/generation/bond precondition matches.
+            val requiresMg = pending.requireMg || retry != null
+            requiresMg &&
+                whoop5Variant() == com.noop.protocol.Whoop5Variant.UNKNOWN &&
+                recoveryMatchesWithoutVariant(pending) &&
+                (retry == null || eligibleReplacementWithoutVariant(retry))
+        }
+    } else null
     if (recovery != null) {
         handler.removeCallbacks(capture.captureReplacementTimeout)
         history.pendingPartialRetry = null
@@ -447,15 +518,21 @@ internal fun WhoopClientAssembly.runReadyReplacement(): Boolean {
     return true
 }
 
-internal fun WhoopClientAssembly.recoveryMatches(recovery: CapturePriorityReconnect.Purpose.Recovery) =
+internal fun WhoopClientAssembly.recoveryMatchesWithoutVariant(recovery: CapturePriorityReconnect.Purpose.Recovery) =
     link.linkOpenForTransfers && recovery.owner == deviceId && recovery.selection === StrapNativeSession.activeSelection &&
         history.connectGeneration == recovery.generation + 1 && link.connectedFamily == recovery.family &&
-        (!recovery.requireMg || whoop5Variant().isMG) && projection._state.value.encryptedBond
+        projection._state.value.encryptedBond
+
+internal fun WhoopClientAssembly.recoveryMatches(recovery: CapturePriorityReconnect.Purpose.Recovery) =
+    recoveryMatchesWithoutVariant(recovery) && (!recovery.requireMg || whoop5Variant().isMG)
+
+internal fun WhoopClientAssembly.eligibleReplacementWithoutVariant(retry: PartialRetry) =
+    link.linkOpenForTransfers && retry.owner == deviceId && retry.selection === StrapNativeSession.activeSelection &&
+        history.connectGeneration == retry.generation + 1 && projection._state.value.encryptedBond &&
+        !isFutureDatedNewest(diagnostics.strapNewestTs, diagnostics.linkClock.wallMs() / 1000)
 
 internal fun WhoopClientAssembly.eligibleReplacement(retry: PartialRetry) =
-    link.linkOpenForTransfers && retry.owner == deviceId && retry.selection === StrapNativeSession.activeSelection && history.connectGeneration == retry.generation + 1 &&
-        projection._state.value.encryptedBond && whoop5Variant().isMG &&
-        !isFutureDatedNewest(diagnostics.strapNewestTs, diagnostics.linkClock.wallMs() / 1000)
+    eligibleReplacementWithoutVariant(retry) && whoop5Variant().isMG
 
 internal fun WhoopClientAssembly.historyBlocksEcgStart(): Boolean {
     if (history.linkHasUnsettledHistoryAttempt) {

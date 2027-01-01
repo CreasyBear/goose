@@ -1,12 +1,10 @@
 package com.noop.ui.designsystem.field
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
-import android.os.PowerManager
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.background
@@ -50,7 +48,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
@@ -69,6 +66,7 @@ import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.LocalGooseHighContrast
 import com.noop.ui.designsystem.LocalGoosePureOled
 import com.noop.ui.designsystem.LocalGooseReducedMotion
+import com.noop.ui.designsystem.rememberPowerSaveOrModerateThermal
 import com.noop.ui.designsystem.rememberGooseDateFormats
 import com.noop.ui.designsystem.smoothCurvePath
 import java.time.Instant
@@ -113,17 +111,6 @@ fun rememberFieldClock(frozen: Boolean): State<Float> {
     }
     return phase
 }
-
-internal fun isPowerSaveOrModerateThermal(context: Context): Boolean = runCatching {
-    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@runCatching false
-    if (pm.isPowerSaveMode) return@runCatching true
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-        pm.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
-    ) {
-        return@runCatching true
-    }
-    false
-}.getOrDefault(false)
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun buildAgslFieldHandle(
@@ -337,7 +324,6 @@ fun SpectralField(
 ) {
     if (series.channels.isEmpty() && series.measuredHr.size < 2) return
 
-    val context = LocalContext.current
     val tokens = GooseTheme.tokens
     val pureOled = LocalGoosePureOled.current
     val highContrast = LocalGooseHighContrast.current
@@ -349,9 +335,10 @@ fun SpectralField(
 
     val nowState = rememberUpdatedState(nowFraction)
     val bedState = rememberUpdatedState(bedtimeFraction)
+    val powerConstrained = rememberPowerSaveOrModerateThermal()
     val useAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         !forceCanvasFallback &&
-        !isPowerSaveOrModerateThermal(context)
+        !powerConstrained.value
 
     val fieldModifier = remember(series, pureOled, highContrast, tokens, useAgsl, dates, zone, textMeasurer, showTimeTicks) {
         Modifier.drawWithCache {
@@ -362,7 +349,7 @@ fun SpectralField(
             }
 
             val axisLabelColor = tokens.contentSecondary
-            val axisStyle = GooseType.Coordinate.copy(color = axisLabelColor)
+            val axisStyle = GooseType.AxisTabular.copy(color = axisLabelColor)
             val coordLineHeight = textMeasurer.measure(text = "0", style = axisStyle, maxLines = 1).size.height.toFloat()
             val sampleTickHeight = if (showTimeTicks) {
                 textMeasurer.measure(text = "12 PM", style = axisStyle, maxLines = 1).size.height.toFloat()
@@ -526,7 +513,7 @@ fun SpectralField(
             }
             val dominantPeakLabel = dominantChannel?.let { dom ->
                 if (rawActivePeak != null) {
-                    "Peak ${formatTelemetryAmount(rawActivePeak, dom.displayUnitLabel)}"
+                    "Peak ${formatTelemetryLevel(rawActivePeak, dom.displayUnitLabel)}"
                 } else {
                     dom.displayUnitLabel.takeIf { it.isNotBlank() }
                 }

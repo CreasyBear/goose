@@ -3,13 +3,16 @@ package com.noop.ble.offload
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteException
+import android.util.Log
 import com.noop.ble.ledger.LinkLedgerRedactor
 import com.noop.data.ArchivalGuardStatus
 import com.noop.data.ExportReceipt
 import com.noop.data.ExportSnapshotDescriptor
 import com.noop.data.LifecyclePruneResult
+import com.noop.data.OneStore
 import com.noop.data.PruneFaultHook
 import com.noop.data.PruneFaultPoint
 import com.noop.data.PruneOutcome
@@ -19,6 +22,7 @@ import com.noop.data.PruningStore
 import com.noop.data.SqliteStorageLifecycle
 import com.noop.data.StorageLifecycleConstants
 import com.noop.data.StorageLifecycleException
+import com.noop.data.StoreOpenHelper
 import com.noop.data.StoragePressureSnapshot
 import com.noop.stability.DbMaintenanceResult
 import com.noop.stability.SqliteMaintenance
@@ -42,8 +46,10 @@ import java.util.concurrent.atomic.AtomicLong
  * (never acquiring [lock] across SQLite I/O) and execute strictly in FIFO order on a dedicated
  * single-thread IO executor (`goose-offload-ledger-io`), guaranteeing zero synchronous SQLite I/O
  * on `goose-ble-gatt`. [appendChunk] drains prior queued writes and commits durably under [lock]
- * before returning to `Backfiller` (preserving durability-before-ACK 23), and every reader /
- * lifecycle operation drains queued writes first via [flush].
+ * before returning to `HistorySync`, which goes on without the row when that fails.
+ *
+ * A write that the disk refuses waits with all after it, and is tried again before the next write or read. While one waits,
+ * every reader here throws: what stands in the file then is not how the last sync ended.
  */
 class SqliteHistoryOffloadLedger(
     context: Context,
@@ -52,11 +58,14 @@ class SqliteHistoryOffloadLedger(
     private val asyncWrites: Boolean = false,
 ) : HistoryOffloadLedger, AutoCloseable {
 
-    private val helper = OpenHelper(context.applicationContext, dbName).apply { setWriteAheadLoggingEnabled(true) }
+    private val helper = if (dbName == DEFAULT_DB_NAME) store.helper(context) else OpenHelper(context.applicationContext, dbName)
     // Lock order invariant: always `lock` (SQLite I/O) -> `queueLock` (O(1) queue). Never reversed.
-    private val lock = Any()
+    private val lock get() = helper.lock
     private val queueLock = Any()
     private val pendingWrites = ArrayDeque<() -> Unit>()
+    /** Each is told when every write from before it has run, or waits because the disk refused it. */
+    private val waiters = ArrayDeque<CountDownLatch>()
+    @Volatile private var isWriteRefused = false
     private var drainScheduled = false
     private val drainingDepth = ThreadLocal.withInitial { 0 }
     private val autoOpSeq = AtomicLong(0L)
@@ -136,7 +145,8 @@ class SqliteHistoryOffloadLedger(
     private fun drainFromExecutor() {
         drainQueuedWritesLocked()
         val reschedule = synchronized(queueLock) {
-            if (pendingWrites.isNotEmpty() && !closed.get()) {
+            // A refused write is not tried in a circle: the next write or reader starts it again.
+            if ((waiters.isNotEmpty() || (pendingWrites.isNotEmpty() && !isWriteRefused)) && !closed.get()) {
                 true
             } else {
                 drainScheduled = false
@@ -155,23 +165,56 @@ class SqliteHistoryOffloadLedger(
         val prevDepth = drainingDepth.get() ?: 0
         drainingDepth.set(prevDepth + 1)
         try {
+            isWriteRefused = false
             while (true) {
-                val next = synchronized(queueLock) {
-                    if (pendingWrites.isEmpty()) null else pendingWrites.removeFirst()
-                } ?: break
-                runCatching(next)
+                val next = synchronized(queueLock) { pendingWrites.firstOrNull() } ?: break
+                val failure = runCatching(next).exceptionOrNull()
+                if (failure != null) {
+                    Log.w(TAG, "a write to the record of the syncs failed", failure)
+                    if (canSucceedLater(failure)) { isWriteRefused = true; break }
+                }
+                synchronized(queueLock) { pendingWrites.removeFirst() }
             }
         } finally {
             if (prevDepth == 0) drainingDepth.remove() else drainingDepth.set(prevDepth)
+            synchronized(queueLock) { waiters.forEach { it.countDown() }; waiters.clear() }
         }
     }
+
+    /** The disk can take it another time. A row that does not fit the table never goes in. */
+    private fun canSucceedLater(failure: Throwable) = failure is SQLiteException && failure !is SQLiteConstraintException
+
+    /** Before a read. What is in the file is not how things stand while a write waits. */
+    private fun awaitWrites() =
+        check(flush() && synchronized(lock) { !isWriteRefused }) { "The record of the last sync is not written yet" }
 
     override fun enqueueCloseOrphans(nowMs: Long) {
         enqueueAsync { closeOrphansSync(nowMs) }
     }
 
     override fun enqueueOrdered(block: () -> Unit) {
-        enqueueAsync(block)
+        enqueueAsync { inOneSave(block) }
+    }
+
+    /**
+     * All that [block] writes here is saved, or none of it, and it is on the disk before this returns: a phone that loses its power right
+     * after a sync still knows how that ended. What it throws means that nothing was saved.
+     */
+    private fun inOneSave(block: () -> Unit) = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.execSQL("PRAGMA synchronous = FULL")
+        try {
+            db.beginTransaction()
+            try {
+                block()
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        } finally {
+            // Nothing is lost when this one is refused: the writes after it only take longer.
+            runCatching { db.execSQL(EVERYDAY_SYNC) }
+        }
     }
 
     override fun flush(timeoutMs: Long): Boolean {
@@ -187,7 +230,7 @@ class SqliteHistoryOffloadLedger(
             if (closed.get() || exec.isShutdown) {
                 true
             } else {
-                pendingWrites.addLast { barrier.countDown() }
+                waiters.addLast(barrier)
                 if (!drainScheduled) {
                     drainScheduled = true
                     schedule = true
@@ -205,7 +248,7 @@ class SqliteHistoryOffloadLedger(
                 return false
             }
         }
-        return runCatching { barrier.await(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        return runCatching { barrier.await(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(false) && !isWriteRefused
     }
 
     override fun startAttempt(attempt: OffloadAttempt): Long {
@@ -456,7 +499,11 @@ class SqliteHistoryOffloadLedger(
                 "SELECT frames, bytes, chunks, acksSent FROM $TABLE_ATTEMPT WHERE id = ? AND end IS NULL",
                 arrayOf(attemptId.toString()),
             ).use { c ->
-                if (!c.moveToFirst()) return@synchronized
+                if (!c.moveToFirst()) {
+                    // Finished already, or put aside with a damaged file. What is saved together with this is saved all the same.
+                    db.setTransactionSuccessful()
+                    return@synchronized
+                }
                 intArrayOf(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3))
             }
             values.put("frames", maxOf(persistedTotals[0], finish.frames))
@@ -806,7 +853,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun latestAttemptForDevice(deviceKey: String): OffloadAttempt? {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             val db = helper.readableDatabase
             val attempt = db.rawQuery(
@@ -818,7 +865,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun latestAttempt(): OffloadAttempt? {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             val db = helper.readableDatabase
             val attempt = db.rawQuery(
@@ -830,7 +877,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun recentAttempts(limit: Int, deviceKey: String?): List<OffloadAttempt> {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             if (limit <= 0) return emptyList()
             val db = helper.readableDatabase
@@ -849,7 +896,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun attemptWithChunks(attemptId: Long): OffloadAttempt? {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             val db = helper.readableDatabase
             val attempt = db.rawQuery(
@@ -861,7 +908,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun historyServedLatch(deviceKey: String): HistoryServedLatchState? {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             val db = helper.readableDatabase
             db.rawQuery(
@@ -875,7 +922,7 @@ class SqliteHistoryOffloadLedger(
     }
 
     override fun allLatches(): List<HistoryServedLatchState> {
-        flush()
+        awaitWrites()
         return synchronized(lock) {
             val db = helper.readableDatabase
             db.rawQuery(
@@ -1051,7 +1098,9 @@ class SqliteHistoryOffloadLedger(
     }
 
     private class OpenHelper(context: Context, dbName: String) :
-        SQLiteOpenHelper(context, dbName, null, DB_VERSION) {
+        StoreOpenHelper(context, dbName, DB_VERSION) {
+
+        init { setWriteAheadLoggingEnabled(true) }
 
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
@@ -1059,7 +1108,7 @@ class SqliteHistoryOffloadLedger(
             db.enableWriteAheadLogging()
             // NORMAL synchronous mode under WAL matches noop-core.sqlite: crash-safe against
             // app/process death without per-transaction flash fsync() stalls during offload.
-            db.execSQL("PRAGMA synchronous = NORMAL")
+            db.execSQL(EVERYDAY_SYNC)
             db.rawQuery("PRAGMA wal_autocheckpoint = 1000", null).use { it.moveToFirst() }
         }
 
@@ -1162,7 +1211,11 @@ class SqliteHistoryOffloadLedger(
     }
 
     companion object {
+        private const val TAG = "HistoryOffloadLedger"
+        private const val EVERYDAY_SYNC = "PRAGMA synchronous = NORMAL"
+
         const val DEFAULT_DB_NAME = "noop_history_offload.db"
+        private val store = OneStore(DEFAULT_DB_NAME, ::OpenHelper)
         const val TABLE_ATTEMPT = "offloadAttempt"
         const val TABLE_CHUNK = "offloadChunk"
         const val TABLE_LATCH = "historyServedLatch"

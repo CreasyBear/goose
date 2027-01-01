@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.domain.logicalDay
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate
@@ -72,18 +73,5 @@ class LogicalDayTest {
         // With a 0-hour rollover the logical day is just the calendar day (no remap).
         val t = at(1, 0)
         assertEquals(LocalDate.of(2026, 6, 12), logicalDay(t, rolloverHour = 0))
-    }
-
-    @Test
-    fun startOfLogicalDayAnchorsToThePriorMidnightInSmallHours() {
-        // At 01:00 on the 12th the HR window must start at the 11th's 00:00, not the 12th's.
-        val expected = LocalDate.of(2026, 6, 11).atStartOfDay(zone).toEpochSecond()
-        assertEquals(expected, logicalDayStartEpochSecond(at(1, 0), zone))
-    }
-
-    @Test
-    fun startOfLogicalDayAnchorsToTodayMidnightAfterRollover() {
-        val expected = LocalDate.of(2026, 6, 12).atStartOfDay(zone).toEpochSecond()
-        assertEquals(expected, logicalDayStartEpochSecond(at(9, 0), zone))
     }
 }

@@ -235,7 +235,8 @@ data class GooseTwinSignalSnapshot(
 
     // Live Cardiac & Breathwork
     val liveBpm: Int? = null,
-    val z4ThresholdBpm: Int = 152,
+    /** Where zone 4 starts, from the core's zones. Null without zones: the goose then makes no zone judgement. */
+    val z4ThresholdBpm: Int? = null,
     val activeWorkoutModality: TwinModality? = null,
     val activeWorkoutZone: Int? = null,
     val breathPacerActive: Boolean = false,
@@ -272,7 +273,6 @@ data class GooseTwinSignalSnapshot(
     init {
         require(localMinuteOfDay in 0..1439) { "localMinuteOfDay out of range: $localMinuteOfDay" }
         require(plannedBedtimeMinuteOfDay in 0..1439) { "plannedBedtimeMinuteOfDay out of range: $plannedBedtimeMinuteOfDay" }
-        require(z4ThresholdBpm in 90..220) { "z4ThresholdBpm out of physiological bounds: $z4ThresholdBpm" }
         require(caffeineActiveNowMg.isFinite() && caffeineActiveNowMg >= 0.0) {
             "caffeineActiveNowMg must be finite and non-negative: $caffeineActiveNowMg"
         }

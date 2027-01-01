@@ -15,7 +15,7 @@ import org.json.JSONObject
  */
 object CoreStoredInputs {
     /** Whether the lanes mirror [deviceId]'s rows into the core (`CoreInputLanes.mirror`). */
-    fun owns(deviceId: String): Boolean = CoreRuntime.available && !deviceId.endsWith("-noop")
+    fun owns(deviceId: String): Boolean = CoreRuntime.available && !com.noop.data.StoredSource(deviceId).isComputed
 
     fun metricSeries(deviceId: String, key: String, from: String, to: String): List<MetricSeriesRow>? =
         CoreRuntime.call("read.metricSeries", JSONObject().put("deviceId", deviceId).put("key", key).put("from", from).put("to", to).toString())

@@ -2,13 +2,11 @@ import XCTest
 @testable import StrandAnalytics
 import WhoopProtocol
 
-/// A main night whose HRV the #1118 over-count gate REFUSED must not be replaced by the day's naps.
+/// A night's figures are made from the night, all its parts together, and never from a nap.
 ///
-/// Field case: a ring night read 1.31 coverage, the gate made its HRV nil, and the day's HRV became the
-/// mean of two 26-minute naps, which the baseline then folded as a full night. The three cases pin the
-/// rule and its boundary: refused ⇒ naps excluded; merely unmeasured (no R-R at all) ⇒ #1884's fill-in
-/// from the other sessions is unchanged; clean ⇒ pooled as before.
-/// Byte-parity twin of Kotlin `AnalyticsEngineRefusedMainNightHrvTest`: same fixtures, same expected values.
+/// Field case: a ring night read 1.31 coverage, the #1118 over-count gate made its HRV nil, and the day's HRV became the
+/// mean of two 26-minute naps, which the baseline then folded as a full night. The same holds for a night without beats,
+/// and a clean night is not shifted by the nap after it.
 final class AnalyticsEngineRefusedMainNightHrvTests: XCTestCase {
     private let profile = UserProfile(weightKg: 75, heightCm: 178, age: 30, sex: "male")
     private let day = "2026-07-27"
@@ -24,8 +22,7 @@ final class AnalyticsEngineRefusedMainNightHrvTests: XCTestCase {
     }
 
     /// One beat per second, alternating around 1000 ms by `swing`: coverage ~1.0, RMSSD = 2 * swing.
-    /// The night uses 20 (RMSSD 40) and the nap 30 (RMSSD 60), so a pooled day and a nap-only day read
-    /// differently.
+    /// The night uses 20 (RMSSD 40) and the nap 30 (RMSSD 60), so a nap in the night's figure shows.
     private func cleanRR(_ start: Int, _ end: Int, swing: Int) -> [RRInterval] {
         (start..<end).map { RRInterval(ts: $0, rrMs: ($0 - start) % 2 == 0 ? 1_000 - swing : 1_000 + swing) }
     }
@@ -64,16 +61,58 @@ final class AnalyticsEngineRefusedMainNightHrvTests: XCTestCase {
                      "the day holds rather than reporting the nap as the night")
     }
 
-    func testAMainNightWithNoRrStillFallsBackToTheNap() {
+    /// The day used to take the nap's 60, with no count beside it that belonged to the same sleep.
+    func testANightWithoutBeatsHasNoHrvWhateverTheNapHas() {
         let res = analyze(nightRR: [])
-        XCTAssertEqual(res.daily.avgHrv ?? -1, 60, accuracy: 1e-9,
-                       "not refused, only unmeasured: #1884's fill-in from the nap is unchanged")
+        XCTAssertNil(res.daily.avgHrv)
+        XCTAssertNil(res.daily.avgSdnn)
+        XCTAssertNil(res.nightReadings.hrvWindows)
+        XCTAssertEqual(MeasuredEnough.whyNoHRV(windows: res.nightReadings.hrvWindows), .noReadings)
     }
 
-    func testACleanMainNightIsPooledWithTheNapAsBefore() {
+    /// The day used to read 41.25, weighed with the nap, where the page of the night read 40.
+    func testANapDoesNotMoveTheHrvOfTheNight() {
         let res = analyze(nightRR: cleanRR(nightStart, nightEnd, swing: 20))
-        // In-bed-weighted: (40 * 600 min + 60 * 40 min) / 640 min.
-        XCTAssertEqual(res.daily.avgHrv ?? -1, 41.25, accuracy: 1e-9)
+        XCTAssertEqual(res.daily.avgHrv ?? -1, 40, accuracy: 1e-9)
+    }
+
+    /// A night needs five five-minute windows. Under that it has no HRV, says how many there were, and the nap does not stand
+    /// in for it. A night in two parts is one night.
+    func testANightWithTooFewWindowsHasNoHrv() {
+        let four = analyze(nightRR: cleanRR(nightStart, nightStart + 4 * 300, swing: 20))
+        XCTAssertNil(four.daily.avgHrv)
+        XCTAssertEqual(four.nightReadings.hrvWindows, 4)
+        XCTAssertEqual(MeasuredEnough.whyNoHRV(windows: four.nightReadings.hrvWindows), .tooFewCleanBeats)
+        XCTAssertNotNil(four.daily.restingHr, "it keeps what does not need the beats")
+        XCTAssertNotNil(four.daily.totalSleepMin)
+
+        let five = analyze(nightRR: cleanRR(nightStart, nightStart + 5 * 300, swing: 20))
+        XCTAssertNotNil(five.daily.avgHrv)
+        XCTAssertEqual(five.nightReadings.hrvWindows, 5)
+
+        let middle = nightStart + 300 * 60
+        let parts = [SleepSession(start: nightStart, end: middle, efficiency: 0.9, stages: [], restingHR: nil, avgHRV: nil),
+                     SleepSession(start: middle + 600, end: nightEnd, efficiency: 0.9, stages: [], restingHR: nil, avgHRV: nil)]
+        let beats = cleanRR(nightStart, nightStart + 3 * 300, swing: 20) + cleanRR(middle + 600, middle + 600 + 3 * 300, swing: 20)
+        let split = AnalyticsEngine.analyzeDay(day: day, hr: hr(nightStart, nightEnd), rr: beats, profile: profile, providedSleep: parts)
+        XCTAssertEqual(split.nightReadings.hrvWindows, 6)
+        XCTAssertEqual(split.daily.avgHrv ?? -1, 40, accuracy: 0.5)
+
+        // The same for heart rate: three windows in each part are six of one night.
+        let heart = AnalyticsEngine.analyzeDay(day: day, hr: hr(nightStart, nightStart + 900) + hr(middle + 600, middle + 1_500), rr: [],
+                                               profile: profile, providedSleep: parts)
+        XCTAssertEqual(heart.nightReadings.heartRateWindows, 6)
+        XCTAssertNotNil(heart.daily.restingHr)
+    }
+
+    /// No count is not zero: a figure that the night came with is not judged.
+    func testAFigureTheNightCameWithIsNotJudged() {
+        let given = [SleepSession(start: nightStart, end: nightEnd, efficiency: 0.9,
+                                  stages: [StageSegment(start: nightStart, end: nightEnd, stage: "light")], restingHR: 51, avgHRV: 63)]
+        let res = AnalyticsEngine.analyzeDay(day: day, hr: [], rr: [], profile: profile, providedSleep: given)
+        XCTAssertEqual(res.daily.avgHrv, 63)
+        XCTAssertEqual(res.daily.restingHr, 51)
+        XCTAssertEqual(res.nightReadings, .notCounted)
     }
 
     /// The helper is the gate: whatever it says, `sessionAvgHRV` does, on the same beats.

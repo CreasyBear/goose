@@ -1,0 +1,629 @@
+{
+  "adherenceSummary" : {
+    "adherence28dPct" : null,
+    "adherence7dPct" : null,
+    "completeDays" : 0,
+    "cycleOffDays" : 0,
+    "days" : [
+
+    ],
+    "fromDayIso" : "2026-03-02",
+    "meanAbsTimingDeltaMinutes" : null,
+    "missedDays" : 0,
+    "partialDays" : 0,
+    "programAdherencePct" : null,
+    "toDayIso" : "2026-03-08",
+    "totalDueItems" : 0,
+    "totalTakenItems" : 0,
+    "washoutDays" : 0
+  },
+  "alignedNights" : [
+
+  ],
+  "baselineComparisons" : [
+    {
+      "bandHigh" : 81.82379752831265,
+      "bandLow" : 60.50953580502069,
+      "baseline" : {
+        "count" : 90,
+        "max" : 84,
+        "mean" : 71.16666666666667,
+        "median" : 71,
+        "min" : 60,
+        "p25" : 65,
+        "p75" : 77,
+        "sd" : 7.104753907763987
+      },
+      "deltaFromBaseline" : 2.8333333333333286,
+      "isCalibrated" : true,
+      "key" : "RECOVERY",
+      "latest" : 74,
+      "zScore" : 0.39879401455933566
+    },
+    {
+      "bandHigh" : 455.78164394833505,
+      "bandLow" : 419.8850227183316,
+      "baseline" : {
+        "count" : 90,
+        "max" : 459,
+        "mean" : 437.8333333333333,
+        "median" : 437,
+        "min" : 420,
+        "p25" : 427,
+        "p75" : 448,
+        "sd" : 11.965540410001163
+      },
+      "deltaFromBaseline" : -8.833333333333314,
+      "isCalibrated" : true,
+      "key" : "SLEEP",
+      "latest" : 429,
+      "zScore" : -0.738231039356162
+    },
+    {
+      "bandHigh" : 61.89468090167124,
+      "bandLow" : 54.10531909832876,
+      "baseline" : {
+        "count" : 90,
+        "max" : 62,
+        "mean" : 58,
+        "median" : 58,
+        "min" : 54,
+        "p25" : 56,
+        "p75" : 60,
+        "sd" : 2.5964539344474926
+      },
+      "deltaFromBaseline" : 4,
+      "isCalibrated" : true,
+      "key" : "HRV",
+      "latest" : 62,
+      "zScore" : 1.540562667772179
+    },
+    {
+      "bandHigh" : 54.1638909199156,
+      "bandLow" : 50.79166463563995,
+      "baseline" : {
+        "count" : 90,
+        "max" : 54,
+        "mean" : 52.477777777777774,
+        "median" : 52,
+        "min" : 51,
+        "p25" : 51.25,
+        "p75" : 53,
+        "sd" : 1.124075428091884
+      },
+      "deltaFromBaseline" : -0.4777777777777743,
+      "isCalibrated" : true,
+      "key" : "RESTING_HR",
+      "latest" : 52,
+      "zScore" : -0.4250406741732636
+    },
+    {
+      "bandHigh" : 98.23160624088393,
+      "bandLow" : 95.76839375911607,
+      "baseline" : {
+        "count" : 90,
+        "max" : 98,
+        "mean" : 97,
+        "median" : 97,
+        "min" : 96,
+        "p25" : 96,
+        "p75" : 98,
+        "sd" : 0.82107082725596
+      },
+      "deltaFromBaseline" : 1,
+      "isCalibrated" : true,
+      "key" : "SPO2",
+      "latest" : 98,
+      "zScore" : 1.2179217270963407
+    }
+  ],
+  "biologicalDay" : "2026-03-08",
+  "calibration" : {
+    "currentNights" : 90,
+    "isCalibrated" : true,
+    "progressDescriptor" : "Baseline calibrated · 90 nights",
+    "requiredNights" : 4,
+    "stage" : "CALIBRATED",
+    "trustedNights" : 14
+  },
+  "capturedAtUtcIso" : "2026-03-08T16:00:00.000Z",
+  "doseDetails" : [
+
+  ],
+  "fixtureId" : "00_zero_compounds",
+  "metricAvailability" : [
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 7,
+      "key" : "RECOVERY",
+      "last7Mean" : 71,
+      "mean" : 71.14285714285714,
+      "prior7Mean" : 64,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : -15.857142857142833,
+      "key" : "SLEEP",
+      "last7Mean" : 426,
+      "mean" : 439.95238095238096,
+      "prior7Mean" : 441.85714285714283,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 0.5714285714285694,
+      "key" : "HRV",
+      "last7Mean" : 59,
+      "mean" : 58.42857142857143,
+      "prior7Mean" : 58.42857142857143,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 0.1428571428571459,
+      "key" : "RESTING_HR",
+      "last7Mean" : 52.42857142857143,
+      "mean" : 52.476190476190474,
+      "prior7Mean" : 52.285714285714285,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 21,
+      "delta" : 0.1428571428571388,
+      "key" : "SPO2",
+      "last7Mean" : 97.14285714285714,
+      "mean" : 97,
+      "prior7Mean" : 97,
+      "scoredDays" : 21
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 7,
+      "key" : "RECOVERY",
+      "last7Mean" : 71,
+      "mean" : 71.16666666666667,
+      "prior7Mean" : 64,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : -15.857142857142833,
+      "key" : "SLEEP",
+      "last7Mean" : 426,
+      "mean" : 437.8333333333333,
+      "prior7Mean" : 441.85714285714283,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 0.5714285714285694,
+      "key" : "HRV",
+      "last7Mean" : 59,
+      "mean" : 58,
+      "prior7Mean" : 58.42857142857143,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 0.1428571428571459,
+      "key" : "RESTING_HR",
+      "last7Mean" : 52.42857142857143,
+      "mean" : 52.477777777777774,
+      "prior7Mean" : 52.285714285714285,
+      "scoredDays" : 90
+    },
+    {
+      "availability" : "MEASURED",
+      "days" : 90,
+      "delta" : 0.1428571428571388,
+      "key" : "SPO2",
+      "last7Mean" : 97.14285714285714,
+      "mean" : 97,
+      "prior7Mean" : 97,
+      "scoredDays" : 90
+    }
+  ],
+  "pkOverlay" : {
+    "endEpochSec" : 1773014400,
+    "epochsSec" : [
+      1771200000,
+      1771225200,
+      1771250400,
+      1771275600,
+      1771300800,
+      1771326000,
+      1771351200,
+      1771376400,
+      1771401600,
+      1771426800,
+      1771452000,
+      1771477200,
+      1771502400,
+      1771527600,
+      1771552800,
+      1771578000,
+      1771603200,
+      1771628400,
+      1771653600,
+      1771678800,
+      1771704000,
+      1771729200,
+      1771754400,
+      1771779600,
+      1771804800,
+      1771830000,
+      1771855200,
+      1771880400,
+      1771905600,
+      1771930800,
+      1771956000,
+      1771981200,
+      1772006400,
+      1772031600,
+      1772056800,
+      1772082000,
+      1772107200,
+      1772132400,
+      1772157600,
+      1772182800,
+      1772208000,
+      1772233200,
+      1772258400,
+      1772283600,
+      1772308800,
+      1772334000,
+      1772359200,
+      1772384400,
+      1772409600,
+      1772434800,
+      1772460000,
+      1772485200,
+      1772510400,
+      1772535600,
+      1772560800,
+      1772586000,
+      1772611200,
+      1772636400,
+      1772661600,
+      1772686800,
+      1772712000,
+      1772737200,
+      1772762400,
+      1772787600,
+      1772812800,
+      1772838000,
+      1772863200,
+      1772888400,
+      1772913600,
+      1772938800,
+      1772964000,
+      1772989200,
+      1773014400
+    ],
+    "lanes" : [
+
+    ],
+    "startEpochSec" : 1771200000,
+    "weightAssumed" : null
+  },
+  "programRollups" : [
+
+  ],
+  "schemaVersion" : 3,
+  "substances" : {
+    "dueCheckIns" : [
+
+    ],
+    "forecasts" : [
+
+    ],
+    "inventoryLots" : [
+
+    ],
+    "nowEpochSec" : 1772985600,
+    "onBoard" : [
+
+    ],
+    "onBoardMassTotalMg" : 0,
+    "overlaps" : [
+
+    ],
+    "programs" : [
+
+    ],
+    "riverEndEpochSec" : 1773014400,
+    "riverStartEpochSec" : 1771200000,
+    "rivers" : [
+
+    ],
+    "sampleCount" : 512,
+    "siteRecommendations" : {
+
+    },
+    "stackRecipes" : [
+
+    ]
+  },
+  "timeZoneId" : "UTC",
+  "today" : {
+    "activeLotAlerts" : [
+
+    ],
+    "bedtimeEpochSec" : 1773009000,
+    "caffeine" : {
+      "activeNowMg" : 0,
+      "atBedtimeMg" : 0
+    },
+    "channels" : [
+
+    ],
+    "dayIso" : "2026-03-08",
+    "doseMarks" : [
+
+    ],
+    "dueCheckIns" : [
+
+    ],
+    "dueGroups" : [
+
+    ],
+    "empiricalResponseCues" : [
+
+    ],
+    "metrics" : {
+      "dayStrain" : 9.2,
+      "hrvMs" : 58,
+      "provenance" : null,
+      "recoveryPct" : 71,
+      "respRateBpm" : 14.4,
+      "restingHrBpm" : 52,
+      "skinTempDevC" : null,
+      "sleepMinutes" : 433,
+      "sleepNeedMinutes" : 470,
+      "source" : "PRIMARY_STRAP",
+      "spo2Pct" : 97
+    },
+    "milestones" : [
+      {
+        "epochSec" : 1772985600,
+        "kind" : "NOW"
+      },
+      {
+        "epochSec" : 1773009000,
+        "kind" : "BED"
+      },
+      {
+        "epochSec" : 1772938800,
+        "kind" : "NADIR"
+      },
+      {
+        "epochSec" : 1772949600,
+        "kind" : "WAKE"
+      }
+    ],
+    "momentum" : {
+      "dayIso" : "2026-03-08",
+      "metLast7" : 0,
+      "metToday" : false,
+      "streakDays" : 0
+    },
+    "nowEpochSec" : 1772985600,
+    "sampleCount" : 512,
+    "sleepArc" : {
+      "endEpochSec" : 1772949600,
+      "startEpochSec" : 1772924400
+    },
+    "streamWindowEndEpochSec" : 1773028800,
+    "streamWindowStartEpochSec" : 1772942400,
+    "twin" : {
+      "landmarks" : [
+        {
+          "id" : "MOON_SHRINE",
+          "slot" : "NORTH_RIDGE",
+          "tier" : 0
+        },
+        {
+          "id" : "ESPRESSO_SHACK",
+          "slot" : "NORTHEAST_TERRACE",
+          "tier" : 0
+        },
+        {
+          "id" : "SAILING_PIER",
+          "slot" : "SOUTH_PIER",
+          "tier" : 0
+        },
+        {
+          "id" : "COZY_CAMPFIRE",
+          "slot" : "WEST_BANK",
+          "tier" : 0
+        },
+        {
+          "id" : "CEDAR_TRACK",
+          "slot" : "EAST_CLEARING",
+          "tier" : 0
+        },
+        {
+          "id" : "LAB_GREENHOUSE",
+          "slot" : "SOUTHWEST_SPIT",
+          "tier" : 0
+        }
+      ],
+      "level" : 1,
+      "lifetimeXp" : 0,
+      "unlockedGearMask" : 262144,
+      "unlockedProps" : [
+
+      ],
+      "wornDays" : 0
+    }
+  },
+  "trends" : {
+    "biomarkerDeltas" : [
+
+    ],
+    "daysLeftOut" : [
+
+    ],
+    "endDayIso" : "2026-03-08",
+    "overlays" : [
+
+    ],
+    "series" : [
+      {
+        "days" : 21,
+        "metric" : "HRV",
+        "rolling7" : "AABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhC"
+      },
+      {
+        "days" : 90,
+        "metric" : "HRV",
+        "rolling7" : "AADAfwAAwH8AAMB/AABeQgAAYEIAAGJCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxCbttqQtu2aUJJkmhCt21nQiVJZkKSJGVCAABkQgAAaEIAAGxC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhCAABYQgAAXEIAAGBCAABkQgAAaEIAAGxCAABwQgAAdEIAAHhC"
+      },
+      {
+        "days" : 21,
+        "metric" : "RESTING_HR",
+        "rolling7" : "27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBC"
+      },
+      {
+        "days" : 90,
+        "metric" : "RESTING_HR",
+        "rolling7" : "AADAfwAAwH8AAMB/AABSQs3MUEKrqlBCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFCkiRRQm7bUkIlSVJC27ZRQpIkUUJu21JCJUlSQtu2UUKSJFFCbttSQiVJUkLbtlFC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBCAABUQgAAWEIAAExCAABQQgAAVEIAAFhCAABMQgAAUEIAAFRCAABYQgAATEIAAFBC"
+      },
+      {
+        "days" : 21,
+        "metric" : "SLEEP",
+        "rolling7" : "AADfQwCA30MAAOBDAIDgQwAA4UMAgOFDAADiQwCA4kMAAONDAIDjQwAA5EOSpOFDJUnfQ7ft3ENJktpD2zbYQ27b1UMAgNNDAADUQwCA1EMAANVD",
+        "startDayIso" : "2026-02-16",
+        "values" : "AIDgQwAA4UMAgOFDAADiQwCA4kMAAONDAIDjQwAA5EMAgORDAADlQwCA5UMAANJDAIDSQwAA00MAgNNDAADUQwCA1EMAANVDAIDVQwAA1kMAgNZD"
+      },
+      {
+        "days" : 90,
+        "metric" : "SLEEP",
+        "rolling7" : "AADAfwAAwH8AAMB/AMDSQwAA00MAQNNDAIDTQwAA1EMAgNRDAADVQwCA1UMAANZDAIDWQwAA10MAgNdDAADYQwCA2EMAANlDAIDZQwAA2kMAgNpDAADbQwCA20MAANxDAIDcQwAA3UMAgN1DAADeQwCA3kMAAN9DAIDfQwAA4EMAgOBDAADhQwCA4UMAAOJDAIDiQwAA40MAgONDAADkQ5Kk4UMlSd9Dt+3cQ0mS2kPbNthDbtvVQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpDAIDaQwAA20MAgNtDAADcQwCA3EMAAN1DAIDdQwAA3kMAgN5DAADfQwCA30MAAOBDAIDgQwAA4UMAgOFDAADiQwCA4kMAAONDAIDjQwAA5EOSpOFDJUnfQ7ft3ENJktpD2zbYQ27b1UMAgNNDAADUQwCA1EMAANVD",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADSQwCA0kMAANNDAIDTQwAA1EMAgNRDAADVQwCA1UMAANZDAIDWQwAA10MAgNdDAADYQwCA2EMAANlDAIDZQwAA2kMAgNpDAADbQwCA20MAANxDAIDcQwAA3UMAgN1DAADeQwCA3kMAAN9DAIDfQwAA4EMAgOBDAADhQwCA4UMAAOJDAIDiQwAA40MAgONDAADkQwCA5EMAAOVDAIDlQwAA0kMAgNJDAADTQwCA00MAANRDAIDUQwAA1UMAgNVDAADWQwCA1kMAANdDAIDXQwAA2EMAgNhDAADZQwCA2UMAANpDAIDaQwAA20MAgNtDAADcQwCA3EMAAN1DAIDdQwAA3kMAgN5DAADfQwCA30MAAOBDAIDgQwAA4UMAgOFDAADiQwCA4kMAAONDAIDjQwAA5EMAgORDAADlQwCA5UMAANJDAIDSQwAA00MAgNNDAADUQwCA1EMAANVDAIDVQwAA1kMAgNZD"
+      },
+      {
+        "days" : 21,
+        "metric" : "RECOVERY",
+        "rolling7" : "AACYQgAAmkIAAJxCAACeQgAAoEIAAKJCbtucQtu2l0JJkpJCt22NQiVJiEKSJINCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5C",
+        "startDayIso" : "2026-02-16",
+        "values" : "AACeQgAAoEIAAKJCAACkQgAApkIAAKhCAABwQgAAdEIAAHhCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRC"
+      },
+      {
+        "days" : 90,
+        "metric" : "RECOVERY",
+        "rolling7" : "AADAfwAAwH8AAMB/AAB2QgAAeEIAAHpCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRCAACWQgAAmEIAAJpCAACcQgAAnkIAAKBCAACiQm7bnELbtpdCSZKSQrdtjUIlSYhCkiSDQgAAfEIAAIBCAACCQgAAhEIAAIZCAACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACgQgAAokJu25xC27aXQkmSkkK3bY1CJUmIQpIkg0IAAHxCAACAQgAAgkIAAIRCAACGQgAAiEIAAIpCAACMQgAAjkIAAJBCAACSQgAAlEIAAJZCAACYQgAAmkIAAJxCAACeQgAAoEIAAKJCbtucQtu2l0JJkpJCt22NQiVJiEKSJINCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5C",
+        "startDayIso" : "2025-12-09",
+        "values" : "AABwQgAAdEIAAHhCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRCAACWQgAAmEIAAJpCAACcQgAAnkIAAKBCAACiQgAApEIAAKZCAACoQgAAcEIAAHRCAAB4QgAAfEIAAIBCAACCQgAAhEIAAIZCAACIQgAAikIAAIxCAACOQgAAkEIAAJJCAACUQgAAlkIAAJhCAACaQgAAnEIAAJ5CAACgQgAAokIAAKRCAACmQgAAqEIAAHBCAAB0QgAAeEIAAHxCAACAQgAAgkIAAIRCAACGQgAAiEIAAIpCAACMQgAAjkIAAJBCAACSQgAAlEIAAJZCAACYQgAAmkIAAJxCAACeQgAAoEIAAKJCAACkQgAApkIAAKhCAABwQgAAdEIAAHhCAAB8QgAAgEIAAIJCAACEQgAAhkIAAIhCAACKQgAAjEIAAI5CAACQQgAAkkIAAJRC"
+      },
+      {
+        "days" : 21,
+        "metric" : "STRAIN",
+        "rolling7" : "kiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1B",
+        "startDayIso" : "2026-02-16",
+        "values" : "AAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBB"
+      },
+      {
+        "days" : 90,
+        "metric" : "STRAIN",
+        "rolling7" : "AADAfwAAwH8AAMB/AAAYQQAAIEEAAChBJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1BJUkiQUmSJEFu2yZBkiQpQbdtK0Hbti1B",
+        "startDayIso" : "2025-12-09",
+        "values" : "AAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBBAAAAQQAAEEEAACBBAAAwQQAAQEEAAFBB"
+      }
+    ],
+    "similarDayMatches" : [
+
+    ],
+    "spo2Lanes" : [
+      {
+        "days" : 21,
+        "lane" : "SPO2",
+        "rolling7" : "27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC",
+        "startDayIso" : "2026-02-16",
+        "values" : "AADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRC"
+      },
+      {
+        "days" : 90,
+        "lane" : "SPO2",
+        "rolling7" : "AADAfwAAwH8AAMB/AIDBQpqZwUIAAMJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC27bBQgAAwkIlScJC",
+        "startDayIso" : "2025-12-09",
+        "values" : "AADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRCAADAQgAAwkIAAMRC"
+      }
+    ],
+    "spo2Summary" : {
+      "delta" : 0.1428571428571388,
+      "lane" : "SPO2",
+      "last7Count" : 7,
+      "last7Mean" : 97.14285714285714,
+      "prior7Count" : 7,
+      "prior7Mean" : 97
+    },
+    "summaries" : [
+      {
+        "delta" : 0.5714285714285694,
+        "last7Count" : 7,
+        "last7Mean" : 59,
+        "metric" : "HRV",
+        "prior7Count" : 7,
+        "prior7Mean" : 58.42857142857143
+      },
+      {
+        "delta" : 0.1428571428571459,
+        "last7Count" : 7,
+        "last7Mean" : 52.42857142857143,
+        "metric" : "RESTING_HR",
+        "prior7Count" : 7,
+        "prior7Mean" : 52.285714285714285
+      },
+      {
+        "delta" : -15.857142857142833,
+        "last7Count" : 7,
+        "last7Mean" : 426,
+        "metric" : "SLEEP",
+        "prior7Count" : 7,
+        "prior7Mean" : 441.85714285714283
+      },
+      {
+        "delta" : 7,
+        "last7Count" : 7,
+        "last7Mean" : 71,
+        "metric" : "RECOVERY",
+        "prior7Count" : 7,
+        "prior7Mean" : 64
+      },
+      {
+        "delta" : 0.14285714285714413,
+        "last7Count" : 7,
+        "last7Mean" : 10.857142857142858,
+        "metric" : "STRAIN",
+        "prior7Count" : 7,
+        "prior7Mean" : 10.714285714285714
+      }
+    ]
+  },
+  "zoneTimeline" : [
+    {
+      "startsAtUtcIso" : null,
+      "timeZoneId" : "UTC"
+    }
+  ]
+}

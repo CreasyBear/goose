@@ -13,9 +13,8 @@ import Foundation
 /// rows is mechanical and stays with the caller. Twin of Kotlin `WindowedStreamPlan`.
 ///
 /// The planner REFUSES rather than guesses. Every case it cannot prove safe returns `.fullRead`, which is
-/// byte-for-byte the behaviour that shipped before this existed — the same stance `daySliceFromNight` takes
-/// when it declines. An optimisation on the scoring path may only ever skip work, never change a number.
-public enum WindowedStreamPlan {
+/// byte-for-byte the behaviour that shipped before this existed. An optimisation on the scoring path may only ever skip work, never change a number.
+enum WindowedStreamPlan {
 
     /// What the sliding windows saved, for the line emitted beside `analyzeRecent`'s `prep`/`score`
     /// split — the measurement the decision to build them was made from.
@@ -34,7 +33,7 @@ public enum WindowedStreamPlan {
     /// Lives HERE rather than on the engine so both platforms put it in the same place and both are
     /// covered by default CI — the Swift engine is app-target and has none. Byte-identical to the Kotlin
     /// `WindowedStreamPlan.logLine`.
-    public static func logLine(
+    static func logLine(
         hrRead: Int,
         hrServed: Int,
         hrTruncated: Int,
@@ -57,7 +56,7 @@ public enum WindowedStreamPlan {
     }
 
     /// What the caller should do to obtain rows for the requested window.
-    public enum Plan: Equatable {
+    enum Plan: Equatable {
         /// Read the whole window from the store; nothing usable is buffered.
         case fullRead
         /// The buffer already covers the window; slice it, read nothing.
@@ -71,13 +70,12 @@ public enum WindowedStreamPlan {
     /// Plan the read for `[from, to]` against a buffer holding `[cachedFrom, cachedTo]` for `cachedOwner`.
     ///
     /// `cachedOwner` nil means nothing is buffered. `cachedTruncated` means the buffered read hit the
-    /// store's row limit, so its contents do not represent its range — that buffer can never be sliced, for
-    /// the reason `daySliceFromNight` gives.
+    /// store's row limit, so its contents do not represent its range — that buffer can never be sliced.
     ///
     /// After the caller acts on the plan the buffer covers exactly `[from, to]`: rows above `to` are
     /// dropped, which is what keeps the peak footprint at one window rather than the whole pass. A backward
     /// walk never asks for them again.
-    public static func plan(cachedOwner: String?,
+    static func plan(cachedOwner: String?,
                             cachedFrom: Int,
                             cachedTo: Int,
                             cachedTruncated: Bool,

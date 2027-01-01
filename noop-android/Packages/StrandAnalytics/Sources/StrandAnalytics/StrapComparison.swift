@@ -6,16 +6,16 @@ import Foundation
 // for a "compare my straps" card in the Devices window. It NEVER mixes the two into one score (scores stay
 // single-owner-per-day, invariant I2); it only describes how they line up, with both values kept visible.
 // Pure + deterministic, no clock, no I/O. Value-for-value Kotlin twin (`StrapComparison.kt`).
-public enum StrapComparison {
+enum StrapComparison {
 
     /// One metric's two-strap comparison. `a`/`b` are the two straps' values for that metric (nil = that
     /// strap has no value); `agreement` is `.single` when only one strap reported it.
-    public struct Row: Equatable, Sendable {
-        public let metric: MetricArbitrationPolicy.MetricKind
-        public let a: Double?
-        public let b: Double?
-        public let agreement: AgreementState
-        public init(metric: MetricArbitrationPolicy.MetricKind, a: Double?, b: Double?, agreement: AgreementState) {
+    struct Row: Equatable, Sendable {
+        let metric: MetricArbitrationPolicy.MetricKind
+        let a: Double?
+        let b: Double?
+        let agreement: AgreementState
+        init(metric: MetricArbitrationPolicy.MetricKind, a: Double?, b: Double?, agreement: AgreementState) {
             self.metric = metric
             self.a = a
             self.b = b
@@ -26,7 +26,7 @@ public enum StrapComparison {
     /// Compare two straps' per-metric values (each strap's stored daily mapped to MetricKind->value at the
     /// call site). Emits a row per metric EITHER strap reported, in `MetricKind` declaration order; `.other`
     /// is skipped (it's the non-comparable passthrough family). Read-only, non-diagnostic.
-    public static func compare(_ a: [MetricArbitrationPolicy.MetricKind: Double],
+    static func compare(_ a: [MetricArbitrationPolicy.MetricKind: Double],
                                _ b: [MetricArbitrationPolicy.MetricKind: Double]) -> [Row] {
         MetricArbitrationPolicy.MetricKind.allCases.compactMap { metric in
             guard metric != .other else { return nil }
@@ -39,7 +39,7 @@ public enum StrapComparison {
     /// The agreement between two strap values for one metric, using that metric's published tolerance.
     /// `.single` when only one strap has it. SYMMETRIC: a percentage tolerance is taken against the LARGER
     /// magnitude, so neither strap is privileged as a "winner" (unlike the resolver, which has one).
-    public static func agreement(metric: MetricArbitrationPolicy.MetricKind,
+    static func agreement(metric: MetricArbitrationPolicy.MetricKind,
                                  a: Double?, b: Double?) -> AgreementState {
         guard let a, let b else { return .single }
         let tol = MetricArbitrationPolicy.tolerance(metric: metric)

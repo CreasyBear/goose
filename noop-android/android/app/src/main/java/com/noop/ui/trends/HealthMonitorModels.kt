@@ -1,5 +1,13 @@
 package com.noop.ui.trends
 
+import com.noop.ui.presenter.loadSnapshot
+import com.noop.ui.presenter.rememberGooseSnapshot
+import com.noop.ui.presenter.rememberGooseSnapshotKeyInputs
+
+import com.noop.data.GooseSnapshotKeys
+
+import com.noop.domain.GooseLogic
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,21 +19,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.ui.AppViewModel
 import com.noop.ui.Vital
 import com.noop.ui.VitalDirection
-import com.noop.ui.GooseLogic
-import com.noop.ui.GooseSnapshotKeys
 import com.noop.ui.recovery.GooseSpo2Data
-import com.noop.ui.recovery.VitalRangeMath
+import com.noop.ui.recovery.VitalBandsBridge
 import com.noop.ui.HealthMonitorReducer
 import com.noop.ui.HealthMonitorUiModel
 import com.noop.ui.recovery.RadarJournalFlags
 import com.noop.ui.recovery.loadRadarJournalFlags
-import com.noop.ui.loadSnapshot
-import com.noop.ui.rememberGooseSnapshot
-import com.noop.ui.rememberGooseSnapshotKeyInputs
 import com.noop.ui.latestVitals
-import com.noop.ui.logicalDayNow
+import com.noop.biohack.logicalDayNow
 import com.noop.analytics.VitalBands
-import com.noop.core.CoreReaderState
+import com.noop.data.TrendsAndPhysiologyStore
 import com.noop.data.DailyMetric
 import com.noop.prefs.NoopPrefs
 import com.noop.prefs.UnitPrefs
@@ -37,11 +40,15 @@ private data class HealthMonitorSnapshot(
     val spo2ByDay: Map<String, Double>,
 )
 
-private suspend fun loadHealthMonitorSnapshot(viewModel: AppViewModel, date: LocalDate) =
-    HealthMonitorSnapshot(
+private suspend fun loadHealthMonitorSnapshot(viewModel: AppViewModel, date: LocalDate): HealthMonitorSnapshot {
+    if (com.noop.ui.today.GooseSampleSandbox.isSampleActive(viewModel.getApplication())) {
+        return HealthMonitorSnapshot(journalFlags = RadarJournalFlags(), spo2ByDay = emptyMap())
+    }
+    return HealthMonitorSnapshot(
         journalFlags = loadRadarJournalFlags(viewModel, date),
         spo2ByDay = GooseSpo2Data.loadHealthConnectSpo2ByDay(viewModel, date.minusDays(89).toString(), date.toString()),
     )
+}
 
 @Composable
 private fun rememberHealthMonitorSnapshot(viewModel: AppViewModel, date: LocalDate): HealthMonitorSnapshot? {
@@ -49,8 +56,8 @@ private fun rememberHealthMonitorSnapshot(viewModel: AppViewModel, date: LocalDa
     val cache = viewModel.gooseSnapshots
     val healthConnectLastSync by viewModel.hcLastSync.collectAsStateWithLifecycle()
     val cacheKey = GooseSnapshotKeys.health(
-        inputs, date.toEpochDay(), com.noop.ui.logicalDayNow().toEpochDay(),
-        "${CoreReaderState.coreAvailable}|$healthConnectLastSync",
+        inputs, date.toEpochDay(), com.noop.biohack.logicalDayNow().toEpochDay(),
+        "${TrendsAndPhysiologyStore.isCoreAvailable}|$healthConnectLastSync",
     )
     var snapshot by key(date) {
         rememberGooseSnapshot<HealthMonitorSnapshot>(cache, cacheKey)
@@ -117,23 +124,36 @@ internal fun rememberHealthModelBundle(viewModel: AppViewModel, selectedDate: Lo
     return HealthModelBundle(vitals, healthModel, hasRawSpo2, hcSpo2ByDay, radarJournalFlags)
 }
 
-internal fun buildHealthMonitorBulletMap(
+internal fun buildHealthMonitorBulletPopulationFallback(
+    vitals: List<Vital>,
+    spo2State: Spo2HonestyGuard.Spo2NightState,
+): Map<String, VitalBandsBridge.VitalBulletBounds?> = LinkedHashMap<String, VitalBandsBridge.VitalBulletBounds?>(vitals.size).apply {
+    for (v in vitals) {
+        val metric = GooseMetricKey.fromVitalKey(v.key)
+        val allowPlot = when (v.key) {
+            "spo2" -> VitalBandsBridge.allowSpo2Plot(v.isEstimate, v.direction == VitalDirection.NO_DATA, spo2State)
+            else -> !v.isEstimate && v.direction != VitalDirection.NO_DATA
+        }
+        put(v.key, VitalBandsBridge.buildBulletBounds(metric, null, v.value, allowPlot))
+    }
+}
+
+internal suspend fun loadHealthMonitorBulletMapFromCore(
     days: List<DailyMetric>,
     selectedDate: LocalDate,
     vitals: List<Vital>,
     spo2State: Spo2HonestyGuard.Spo2NightState,
     hcSpo2ByDay: Map<String, Double> = emptyMap(),
-): Map<String, VitalRangeMath.VitalBulletBounds?> {
+): Map<String, VitalBandsBridge.VitalBulletBounds?> {
     val parsedDays = days.mapNotNull { dm ->
-        runCatching { LocalDate.parse(dm.day) }.getOrNull()?.let { it to dm }
+        com.noop.core.runCatchingCancellable { LocalDate.parse(dm.day) }.getOrNull()?.let { it to dm }
     }.sortedBy { it.first }
 
-    val out = LinkedHashMap<String, VitalRangeMath.VitalBulletBounds?>(vitals.size)
-    for (v in vitals) {
+    val requests = vitals.map { v ->
         val metric = GooseMetricKey.fromVitalKey(v.key)
-        val targetDay = v.readingDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: selectedDate
+        val targetDay = v.readingDay?.let { com.noop.core.runCatchingCancellable { LocalDate.parse(it) }.getOrNull() } ?: selectedDate
         val allowPlot = when (v.key) {
-            "spo2" -> VitalRangeMath.allowSpo2Plot(
+            "spo2" -> VitalBandsBridge.allowSpo2Plot(
                 isEstimate = v.isEstimate,
                 isNoData = v.direction == VitalDirection.NO_DATA,
                 state = spo2State,
@@ -151,7 +171,7 @@ internal fun buildHealthMonitorBulletMap(
                     if (vPct != null && vPct.isFinite()) merged[d] = vPct
                 }
                 for ((dayIso, hcVal) in hcSpo2ByDay) {
-                    val d = runCatching { LocalDate.parse(dayIso) }.getOrNull() ?: continue
+                    val d = com.noop.core.runCatchingCancellable { LocalDate.parse(dayIso) }.getOrNull() ?: continue
                     if (hcVal.isFinite() && hcVal in 50.0..100.0 && d !in merged) merged[d] = hcVal
                 }
                 merged.entries.sortedBy { it.key }.map { it.key to it.value }
@@ -169,15 +189,12 @@ internal fun buildHealthMonitorBulletMap(
             }
             else -> emptyList()
         }
-        out[v.key] = VitalRangeMath.evaluateBulletForDay(
-            metric = metric,
-            allSortedHistory = history,
-            targetDay = targetDay,
-            actualValue = v.value,
-            allowPlotValue = allowPlot,
-        )
+        Triple(metric, history, targetDay to (v.value to allowPlot))
     }
-    return out
+    val evaluated = VitalBandsBridge.evaluateBulletsViaCore(requests)
+    return LinkedHashMap<String, VitalBandsBridge.VitalBulletBounds?>(vitals.size).apply {
+        vitals.forEachIndexed { idx, v -> put(v.key, evaluated.getOrNull(idx)) }
+    }
 }
 
 internal enum class VitalDisplayStatusTone {
@@ -213,7 +230,7 @@ internal fun resolveHealthMonitorVitalDisplay(
         ?: vital.missingCaption
 
     val isSpo2 = vital.key == "spo2"
-    val allowSpo2Numeric = !isSpo2 || VitalRangeMath.allowSpo2Plot(
+    val allowSpo2Numeric = !isSpo2 || VitalBandsBridge.allowSpo2Plot(
         isEstimate = vital.isEstimate,
         isNoData = vital.direction == VitalDirection.NO_DATA,
         state = spo2State,
@@ -274,4 +291,22 @@ internal fun resolveHealthMonitorVitalDisplay(
         isCaveatWarning = !vital.caveat.isNullOrBlank() && hasReading,
         accessibilityDescription = a11y,
     )
+}
+
+/** What the Health Monitor prints for SpO₂: a reading, or an honest `Unavailable (—)` that is never green. */
+internal data class HealthMonitorSpo2Readout(val available: Boolean, val valueText: String, val signal: com.noop.ui.designsystem.Signal)
+
+internal const val SPO2_UNAVAILABLE_TEXT = "Unavailable (—)"
+
+/**
+ * The SpO₂ row's value. A night with no SpO₂ (a strap that never reported it, a suppressed estimate, a `0`) is
+ * `Unavailable (—)` in a neutral tone: never `0%`, never a green in-range pass, and no baseline is invented for it.
+ */
+internal fun healthMonitorSpo2Readout(value: Double?, allowNumeric: Boolean, shownText: String): HealthMonitorSpo2Readout {
+    val measured = value?.takeIf { it.isFinite() && it > 0.0 }
+    return if (!allowNumeric || measured == null || shownText == "—" || shownText.isBlank()) {
+        HealthMonitorSpo2Readout(false, SPO2_UNAVAILABLE_TEXT, com.noop.ui.designsystem.Signal.Neutral)
+    } else {
+        HealthMonitorSpo2Readout(true, shownText, com.noop.ui.designsystem.Signal.Recovery)
+    }
 }

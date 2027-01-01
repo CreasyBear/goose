@@ -2,9 +2,9 @@ package com.noop.alarm
 
 import android.content.Context
 import android.content.SharedPreferences
-import java.time.LocalDate
+import com.noop.domain.GooseSessionClocks
+import com.noop.domain.ReadContext
 import java.time.LocalTime
-import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  * it's time to start winding down, so the user can hit their usual wake time with enough sleep.
  *
  * NON-safety-critical (unlike the wake alarm): a missed nudge has no consequence, so it uses an
- * inexact daily repeating alarm. The nudge time is DERIVED, not hand-set: [WindDownPlan.windDownAt] for the chosen
+ * inexact daily repeating alarm. The nudge time is DERIVED, not hand-set: [WindDownPlan.reminder] for the chosen
  * tier, recomputed whenever the inputs change. Single-user, on-device.
  */
 class WindDownStore(private val prefs: SharedPreferences) {
@@ -25,7 +25,7 @@ class WindDownStore(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putBoolean(KEY_ENABLED, v).apply()
 
     /**
-     * Typical sleep need in minutes. Auto-set from the core sleep-debt ledger's need (via
+     * Typical sleep need in minutes. Auto-set from the base of the core's need (via
      * [updateInferredSleepNeed], fallback [DEFAULT_SLEEP_NEED] = 8 h) unless an explicit override was
      * stored. Used to back-compute the wind-down nudge and caffeine cutoff from wake time.
      */
@@ -66,8 +66,8 @@ class WindDownStore(private val prefs: SharedPreferences) {
         set(v) = prefs.edit().putInt(KEY_TIER, v.takeIf { it in WindDownPlan.TIERS } ?: WindDownPlan.FULL).apply()
 
     /**
-     * Tonight's need from the sleep ledger (need plus debt owed, minutes) as the planner last read it; null with no
-     * ledger. Persisted so the scheduler, which never reads the ledger, leads the same bed-by the screen shows.
+     * Tonight's need as the core last gave it, in minutes; null before the first answer. Persisted so the scheduler, which
+     * never asks the core, leads the same bed-by the screen shows.
      */
     var ledgerTonightMinutes: Int?
         get() = prefs.getInt(KEY_LEDGER_TONIGHT, 0).takeIf { it > 0 }
@@ -89,7 +89,7 @@ class WindDownStore(private val prefs: SharedPreferences) {
          */
         fun inferHabitualMidsleepMinutes(
             sessions: List<Pair<Long, Long>>,
-            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+            zoneId: java.time.ZoneId = GooseSessionClocks.current().zone,
         ): Int? {
             val day = 24 * 60
             // Center offsets around 03:00 (180m) so late-night / early-morning midsleeps stay contiguous.
@@ -147,28 +147,35 @@ object WindDownPlan {
     /** Tonight's minutes in bed at 100 %: the ledger's need plus debt when there is a ledger, else the planner need. */
     fun tonightMinutes(ledgerTonightMinutes: Int?, plannerNeedMinutes: Int): Int = ledgerTonightMinutes ?: plannerNeedMinutes
 
-    /** The sleep a tier gives: [tierPercent] of [tonightMinutes], rounded to the minute. */
-    fun sleepMinutes(tonightMinutes: Int, tierPercent: Int): Int = Math.round(tonightMinutes * tierPercent / 100.0).toInt()
+    data class Resolved internal constructor(val sleepMinutes: Int, val bedBy: ZonedDateTime)
 
-    /** `wake − tonight × tier`, on the real timeline, so a clocks-change night still gives exactly that much sleep. */
+    /** The tier is elapsed time before a specific wake, including across a change of UTC offset. */
+    fun resolve(wake: ZonedDateTime, tonightMinutes: Int, tierPercent: Int): Resolved {
+        val minutes = Math.round(tonightMinutes * tierPercent / 100.0).toInt()
+        return Resolved(minutes, wake.minusMinutes(minutes.toLong()))
+    }
+
     fun bedBy(wake: ZonedDateTime, tonightMinutes: Int, tierPercent: Int): ZonedDateTime =
-        wake.minusMinutes(sleepMinutes(tonightMinutes, tierPercent).toLong())
+        resolve(wake, tonightMinutes, tierPercent).bedBy
 
-    /** The only wind-down formula: the chosen bed-by minus the lead. */
-    fun windDownAt(wake: ZonedDateTime, tonightMinutes: Int, tierPercent: Int, leadMinutes: Int): ZonedDateTime =
-        bedBy(wake, tonightMinutes, tierPercent).minusMinutes(leadMinutes.toLong())
+    fun reminder(bedBy: ZonedDateTime, leadMinutes: Int): ZonedDateTime =
+        bedBy.minusMinutes(leadMinutes.toLong())
 
-    /**
-     * [windDownAt] on the wall clock for a repeating alarm: minute of day and days before the wake (-1 = the evening
-     * before). shortcut: worked out on a day with no clock change, so on a clocks-change night itself the nudge is an
-     * hour off [windDownAt] (on spring-forward it can land after the bed-by). [WindDownReceiver] reschedules from the
-     * wall clock after every fire, so the offset never outlives that one night. Upgrade by scheduling one nudge per
-     * night from [windDownAt] if that night matters.
-     */
-    fun windDownWallClock(wakeMinutes: Int, tonightMinutes: Int, tierPercent: Int, leadMinutes: Int): Pair<Int, Int> {
-        val m = Math.floorMod(wakeMinutes, 24 * 60)
-        val wake = ZonedDateTime.of(LocalDate.of(2026, 1, 15), LocalTime.of(m / 60, m % 60), ZoneOffset.UTC)
-        val at = windDownAt(wake, tonightMinutes, tierPercent, leadMinutes)
-        return (at.hour * 60 + at.minute) to ChronoUnit.DAYS.between(wake.toLocalDate(), at.toLocalDate()).toInt()
+    /** Native alarm registration takes a wall minute and weekday shift. Resolve the next nudge
+     * first, as the next wake may already be inside its wind-down period. */
+    fun windDownWallClock(
+        wakeMinutes: Int, tonightMinutes: Int, tierPercent: Int, leadMinutes: Int,
+        reading: ReadContext = GooseSessionClocks.current().capture(),
+    ): Pair<Int, Int> {
+        val wakeTime = LocalTime.ofSecondOfDay(Math.floorMod(wakeMinutes, 24 * 60) * 60L)
+        var day = reading.civilDate
+        while (true) {
+            val wake = day.atTime(wakeTime).atZone(reading.zone)
+            val at = reminder(resolve(wake, tonightMinutes, tierPercent).bedBy, leadMinutes)
+            if (at.toInstant() > reading.instant) {
+                return (at.hour * 60 + at.minute) to ChronoUnit.DAYS.between(day, at.toLocalDate()).toInt()
+            }
+            day = day.plusDays(1)
+        }
     }
 }

@@ -29,17 +29,17 @@ import WhoopStore
 // through the points the log actually holds.
 
 /// One measured best, with the day it happened on.
-public struct StrengthRecordPoint: Equatable, Sendable {
+struct StrengthRecordPoint: Equatable, Sendable {
     /// Kilograms for a load record, kilogram-reps for a volume record.
-    public let value: Double
-    public let day: String
-    public let startTs: Int
-    public let workoutId: String
+    let value: Double
+    let day: String
+    let startTs: Int
+    let workoutId: String
     /// Reps of the set that set the record, when the record is about a single set. Nil for a
     /// session-level record, where "reps" would mean nothing.
-    public let reps: Int?
+    let reps: Int?
 
-    public init(value: Double, day: String, startTs: Int, workoutId: String, reps: Int?) {
+    init(value: Double, day: String, startTs: Int, workoutId: String, reps: Int?) {
         self.value = value
         self.day = day
         self.startTs = startTs
@@ -53,10 +53,10 @@ public struct StrengthRecordPoint: Equatable, Sendable {
 /// Bands rather than a single "best set", because 100 kg × 3 and 70 kg × 12 are both bests and neither
 /// is comparable to the other. The cut points are the conventional strength / hypertrophy / endurance
 /// split; they decide only how records are GROUPED, never how anything is scored.
-public enum StrengthRepBand: String, CaseIterable, Sendable, Codable {
+enum StrengthRepBand: String, CaseIterable, Sendable, Codable {
     case oneToThree, fourToSix, sevenToTwelve, thirteenPlus
 
-    public static func of(reps: Int) -> StrengthRepBand? {
+    static func of(reps: Int) -> StrengthRepBand? {
         switch reps {
         case ..<1:   return nil
         case 1...3:  return .oneToThree
@@ -67,7 +67,7 @@ public enum StrengthRepBand: String, CaseIterable, Sendable, Codable {
     }
 
     /// A locale-stable label. The display layer localizes; this is a key.
-    public var label: String {
+    var label: String {
         switch self {
         case .oneToThree:    return "1–3"
         case .fourToSix:     return "4–6"
@@ -78,18 +78,18 @@ public enum StrengthRepBand: String, CaseIterable, Sendable, Codable {
 }
 
 /// Everything measured about one exercise's history, plus the one estimate, clearly separated.
-public struct ExerciseRecords: Equatable, Sendable {
-    public let templateId: String
+struct ExerciseRecords: Equatable, Sendable {
+    let templateId: String
     /// The heaviest working set ever logged. Measured.
-    public let heaviestSet: StrengthRecordPoint?
+    let heaviestSet: StrengthRecordPoint?
     /// The best single session's volume load for this exercise. Measured.
-    public let bestSessionVolume: StrengthRecordPoint?
+    let bestSessionVolume: StrengthRecordPoint?
     /// The heaviest working set inside each rep band. Measured.
-    public let bestByRepBand: [StrengthRepBand: StrengthRecordPoint]
+    let bestByRepBand: [StrengthRepBand: StrengthRecordPoint]
     /// The best ESTIMATED one-rep max. The only modelled entry here, and the UI must label it as such.
-    public let bestE1RM: StrengthRecordPoint?
+    let bestE1RM: StrengthRecordPoint?
 
-    public init(templateId: String, heaviestSet: StrengthRecordPoint?,
+    init(templateId: String, heaviestSet: StrengthRecordPoint?,
                 bestSessionVolume: StrengthRecordPoint?,
                 bestByRepBand: [StrengthRepBand: StrengthRecordPoint],
                 bestE1RM: StrengthRecordPoint?) {
@@ -102,24 +102,24 @@ public struct ExerciseRecords: Equatable, Sendable {
 
     /// Whether anything at all was recorded — an exercise with no weighted set has no records to show,
     /// and a card of four dashes is worse than no card.
-    public var isEmpty: Bool {
+    var isEmpty: Bool {
         heaviestSet == nil && bestSessionVolume == nil && bestByRepBand.isEmpty && bestE1RM == nil
     }
 }
 
 /// A robust line through a series, in units per week.
-public struct StrengthTrendLine: Equatable, Sendable {
+struct StrengthTrendLine: Equatable, Sendable {
     /// Theil–Sen: the MEDIAN of every pairwise slope. Units per week (kg/week for an e1RM series).
-    public let slopePerWeek: Double
+    let slopePerWeek: Double
     /// The middle half of those pairwise slopes, p25…p75 — how much they agree with each other.
-    public let slopeSpread: ClosedRange<Double>
-    public let pointCount: Int
-    public let spanDays: Int
+    let slopeSpread: ClosedRange<Double>
+    let pointCount: Int
+    let spanDays: Int
     /// The fitted value at the first and last point, for drawing the line itself.
-    public let firstValue: Double
-    public let lastValue: Double
+    let firstValue: Double
+    let lastValue: Double
 
-    public init(slopePerWeek: Double, slopeSpread: ClosedRange<Double>, pointCount: Int,
+    init(slopePerWeek: Double, slopeSpread: ClosedRange<Double>, pointCount: Int,
                 spanDays: Int, firstValue: Double, lastValue: Double) {
         self.slopePerWeek = slopePerWeek
         self.slopeSpread = slopeSpread
@@ -132,30 +132,30 @@ public struct StrengthTrendLine: Equatable, Sendable {
     /// True when the middle half of the pairwise slopes straddles zero: the points do not agree on a
     /// direction. A statement about the EVIDENCE — never render it as "plateau" or as a verdict on the
     /// training.
-    public var directionIsUnclear: Bool {
+    var directionIsUnclear: Bool {
         slopeSpread.lowerBound <= 0 && slopeSpread.upperBound >= 0
     }
 
     /// The change the line implies over its own span, in the series' units. Reported instead of a
     /// per-cent change because a per cent of an ESTIMATED 1RM compounds one estimate into another.
-    public var changeOverSpan: Double {
+    var changeOverSpan: Double {
         slopePerWeek * Double(spanDays) / 7.0
     }
 }
 
-public enum StrengthProgress {
+enum StrengthProgress {
 
     // MARK: - Records
 
     /// Below this many points a trend line is not offered at all. Four sessions is the least that can
     /// disagree with itself; three points make a "trend" out of a good day and a bad one.
-    public static let minimumTrendPoints = 4
+    static let minimumTrendPoints = 4
 
     /// Every measured best for one exercise, over the sessions given.
     ///
     /// Warmups are excluded throughout — `workingSets` is the only set list read — so a heavy single
     /// taken as a warmup ramp never becomes a "record".
-    public static func records(templateId: String,
+    static func records(templateId: String,
                                workouts: [HevyWorkout],
                                templates: [String: HevyExerciseTemplate],
                                tzOffsetSeconds: Int = 0) -> ExerciseRecords {
@@ -208,7 +208,7 @@ public enum StrengthProgress {
     ///
     /// Deliberately NOT named "days stagnant". How long a best has stood is a fact; whether that is a
     /// problem depends on the block someone is running, and this file has no way to know that.
-    public static func daysSinceHeaviestSet(_ records: ExerciseRecords, today: String) -> Int? {
+    static func daysSinceHeaviestSet(_ records: ExerciseRecords, today: String) -> Int? {
         guard let record = records.heaviestSet else { return nil }
         return StrengthSession.daysBetween(record.day, and: today)
     }
@@ -223,7 +223,7 @@ public enum StrengthProgress {
     ///
     /// Returns nil below `minimumTrendPoints` usable points, or when every point shares one day (no
     /// span to take a slope over).
-    public static func trend(_ points: [ExercisePerformancePoint],
+    static func trend(_ points: [ExercisePerformancePoint],
                              value: (ExercisePerformancePoint) -> Double?,
                              minimumPoints: Int = minimumTrendPoints) -> StrengthTrendLine? {
         let series: [(ts: Int, value: Double)] = points
@@ -259,14 +259,14 @@ public enum StrengthProgress {
     }
 
     /// The e1RM trend, the series the exercise card draws.
-    public static func e1rmTrend(_ points: [ExercisePerformancePoint]) -> StrengthTrendLine? {
+    static func e1rmTrend(_ points: [ExercisePerformancePoint]) -> StrengthTrendLine? {
         trend(points, value: { $0.bestE1RMKg })
     }
 
     /// The volume trend — the honest fallback for a movement no e1RM is defined for (a plank, a
     /// bodyweight row), where "am I doing more of it" is the only progression question the log can
     /// answer.
-    public static func volumeTrend(_ points: [ExercisePerformancePoint]) -> StrengthTrendLine? {
+    static func volumeTrend(_ points: [ExercisePerformancePoint]) -> StrengthTrendLine? {
         trend(points, value: { $0.volumeLoadKg > 0 ? $0.volumeLoadKg : nil })
     }
 }

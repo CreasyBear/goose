@@ -1,10 +1,10 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.biohack.GooseJournalImpactInputs
-import com.noop.ui.biohack.JournalImpactEvaluation
-import com.noop.ui.biohack.JournalImpactRevision
-import com.noop.ui.biohack.JournalImpactSelection
+import com.noop.data.GooseJournalImpactInputs
+import com.noop.data.JournalImpactEvaluation
+import com.noop.data.JournalImpactRevision
+import com.noop.data.JournalImpactSelection
 import com.noop.biohack.JournalBehaviorRow
 import com.noop.core.CoreReaderScope
 import org.junit.Assert.assertNotNull

@@ -32,7 +32,6 @@ class HealthVitalsLogicTest {
         )
         assertEquals(VitalDirection.FAVORABLE, hrvDir)
         assertEquals(VitalDirection.FAVORABLE, rhrDir)
-        assertEquals(0, countAdverseVitals(listOf(hrvDir, rhrDir)))
 
         // -2.4σ HRV -> ADVERSE, outOfRangeCount == 1
         val hrvMinus24 = hrvState.baseline - 2.4 * 1.253 * hrvState.spread
@@ -40,7 +39,6 @@ class HealthVitalsLogicTest {
             VitalMetricKind.HRV, hrvMinus24, hrvHist, 40.0..120.0, Baselines.hrvCfg,
         )
         assertEquals(VitalDirection.ADVERSE, adverseHrv)
-        assertEquals(1, countAdverseVitals(listOf(adverseHrv, rhrDir)))
     }
 
     @Test
@@ -68,7 +66,6 @@ class HealthVitalsLogicTest {
             isEstimate = true,
         )
         assertEquals(VitalDirection.NO_DATA, dir)
-        assertEquals(0, countAdverseVitals(listOf(dir)))
 
         // Calibrated SpO2 == 92.0% -> clinical ADVERSE
         val calBand = spo2BandForDisplay(calibratedSpo2Pct = 92.0)

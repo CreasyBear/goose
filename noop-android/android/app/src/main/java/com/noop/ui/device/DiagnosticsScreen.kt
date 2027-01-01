@@ -1,270 +1,213 @@
 package com.noop.ui.device
 
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.noop.R
-import com.noop.ble.PuffinExperiment
-import com.noop.prefs.NoopPrefs
-import com.noop.ui.AppViewModel
-import com.noop.ui.LogExport
-import com.noop.ui.designsystem.GooseConfirmDialog
-import com.noop.ui.designsystem.GooseGhostButton
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePageShell
-import com.noop.ui.designsystem.GooseSection
-import com.noop.ui.designsystem.GooseSwitchRow
-import com.noop.ui.designsystem.GooseTextDoor
-import com.noop.ui.designsystem.GooseType
-import com.noop.ui.designsystem.GooseUnderlineTabs
-import kotlinx.coroutines.launch
+import com.noop.NoopApplication
+import com.noop.ble.StrapResume
+import com.noop.ble.WhoopBleClient
+import com.noop.ble.control.StrapOperationalTruth.Status
+import com.noop.biohack.format.GooseFormatter
+import com.noop.domain.GooseSessionClocks
+import com.noop.core.StrapNativeSession
+import com.noop.corebridge.DiagnosticsAdapter
+import com.noop.data.ToolsAndMoreStore
 import com.noop.testcentre.DisplayPerformanceMonitor
 import com.noop.testcentre.TestCentre
 import com.noop.testcentre.TestDomain
+import com.noop.ui.AppViewModel
+import com.noop.ui.DiagnosticsPage
+import com.noop.ui.DiagnosticsPageIntent
+import com.noop.ui.DiagnosticsRead
+import com.noop.ui.designsystem.GooseConfirmModal
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseHeader
+import com.noop.ui.designsystem.components.GooseSettingsPage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-/** The three pages of Diagnostics. */
-internal enum class DiagnosticsTab(val label: String) {
-    Link("Link & Packets"),
-    Sensors("ECG & IMU"),
-    System("System"),
-}
-
-/** A strap-changing switch asks first: what it does, and the word on the button that turns it on. */
 internal class GateConfirm(val title: String, val body: String, val confirmLabel: String, val onConfirm: () -> Unit)
 
-/**
- * A switch backed by a stored flag that nothing else on the page reads: it remembers [initial] and writes each change.
- */
-@Composable
-internal fun StoredFlagSwitch(
-    title: String,
-    subtitle: String,
-    initial: Boolean,
-    enabled: Boolean = true,
-    subtitleMaxLines: Int = 4,
-    onChange: (Boolean) -> Unit,
-) {
-    var on by remember { mutableStateOf(initial) }
-    GooseSwitchRow(
-        title = title,
-        subtitle = subtitle,
-        checked = on,
-        enabled = enabled,
-        subtitleMaxLines = subtitleMaxLines,
-        onCheckedChange = {
-            on = it
-            onChange(it)
-        },
-    )
-    GooseHairlineDivider()
+/** The selection token changes even for A → B → A. Never persist it or put an ID on a page. */
+internal class DiagnosticsSession(private val context: Context, private val ble: WhoopBleClient) {
+    private val admission = NoopApplication.writerAdmissionOrNull(context)
+    private val generation = admission?.currentGeneration()
+    private val selection = StrapNativeSession.activeSelection
+    val device = ble.imuSession.deviceKey
+
+    fun current() = !ecgSampleActive(context) && admission != null && !admission.isSampleMode &&
+        !ble.assembly.disposed && !admission.isQuarantined && admission.isStartupBarrierOpen && admission.currentGeneration() == generation &&
+        selection === StrapNativeSession.activeSelection && device == ble.imuSession.deviceKey &&
+        (selection.id == null || selection.id == device)
+
+    fun read(
+        mg: Boolean = ble.whoop5VariantFlow.value.isMG,
+        ecgBusy: Boolean = ble.ecgMayBeRunning,
+    ): DiagnosticsAdapter.Read {
+        val live = ble.state.value
+        val truth = ble.strapOperationalTruth.value
+        val controller = ble.imuSession
+        val state = controller.state.value
+        return DiagnosticsAdapter.diagnostics(DiagnosticsAdapter.Query(
+            sample = admission?.isSampleMode == true,
+            current = current(),
+            permission = StrapResume.permitted(context) && truth != Status.REVOKED,
+            connected = live.connected && ble.activeDeviceIsWhoop && when (truth) {
+                Status.OTHER_DEVICE, Status.DISCONNECTED, Status.RADIO_OFF, Status.DEFERRED -> false
+                else -> true
+            },
+            encrypted = live.encryptedBond,
+            mg = mg,
+            consent = ble.assembly.puffinExperiment.imuEnabled,
+            historyBlocked = live.historyCaptureBlocked,
+            ecgBusy = ecgBusy,
+            active = state.active, pending = state.pending,
+            ownsSession = controller.producerBelongsTo(device),
+            rateHz = state.reading.rates.lastOrNull(),
+        ))
+    }
 }
 
-/**
- * Diagnostics: every strap, link and research tool in one place, on three pages. Every gate that writes to the strap
- * or speeds up the link is off by default, and the ones that change the strap ask before they turn on.
- */
 @Composable
-fun DiagnosticsScreen(
+internal fun rememberDiagnosticsSession(ble: WhoopBleClient): DiagnosticsSession {
+    val context = LocalContext.current
+    val generation = NoopApplication.writerAdmissionOrNull(context)?.currentGeneration()
+    // Observe identity changes without discarding a running capture on a link retry.
+    val selection by ble.assembly.projection.operationalSelection.collectAsStateWithLifecycle()
+    return remember(context, ble, selection, generation, ble.imuSession.deviceKey) { DiagnosticsSession(context, ble) }
+}
+
+private enum class Section(val title: String) {
+    Overview("Diagnostics"), Sensors("Sensors"), System("System and logs"), Bluetooth("Advanced Bluetooth")
+}
+
+// Existing fixture entry. Live routing supplies the dedicated archive destination.
+@Composable
+fun DiagnosticsScreen(viewModel: AppViewModel, onBack: () -> Unit, onOpenStrapHub: () -> Unit, onOpenBackupSync: () -> Unit) =
+    DiagnosticsRoute(viewModel, onBack, onOpenStrapHub, onOpenBackupSync, null)
+
+@Composable
+fun DiagnosticsRoute(
     viewModel: AppViewModel,
     onBack: () -> Unit,
+    onOpenStrapHub: () -> Unit,
+    onOpenBackupSync: () -> Unit,
+    onOpenEcg: (() -> Unit)?,
 ) {
-    val context = LocalContext.current
-    var tab by rememberSaveable { mutableStateOf(DiagnosticsTab.Link) }
-    var pendingGate by remember { mutableStateOf<GateConfirm?>(null) }
-    val testCentre = remember { TestCentre.from(context) }
-
-    // The display test mode samples frame timing for as long as this page is open.
-    DisposableEffect(Unit) {
-        if (testCentre.active(TestDomain.DISPLAY)) startDisplayMonitor(context, viewModel)
-        onDispose { DisplayPerformanceMonitor.stop() }
+    if (ecgInSample()) {
+        GooseSettingsPage(header = GooseHeader("Diagnostics", back = GooseAction("Back", run = onBack)),
+            sections = emptyList(), card = { DiagnosticsPage(DiagnosticsRead(sample = true)) {} })
+        return
     }
-    LaunchedEffect(Unit) {
-        if (testCentre.active(TestDomain.DISPLAY)) DisplayPerformanceMonitor.emitDataVolume()
-    }
-
-    GoosePageShell(title = "Diagnostics", subtitle = "Every gate is off by default", onBack = onBack) {
-        item(key = "tabs") {
-            GooseUnderlineTabs(items = DiagnosticsTab.entries.map { it to it.label }, selected = tab, onSelect = { tab = it })
-        }
-        when (tab) {
-            DiagnosticsTab.Link -> item(key = "link") { DiagnosticsLink(viewModel) { pendingGate = it } }
-            DiagnosticsTab.Sensors -> item(key = "sensors") { DiagnosticsSensors(viewModel) }
-            DiagnosticsTab.System -> item(key = "system") { DiagnosticsSystem(viewModel, testCentre) { pendingGate = it } }
-        }
-    }
-
-    pendingGate?.let { gate ->
-        GooseConfirmDialog(
-            onDismissRequest = { pendingGate = null },
-            title = { Text(gate.title) },
-            text = { Text(gate.body, style = GooseType.Body) },
-            confirmButton = {
-                GooseTextDoor(text = gate.confirmLabel, onClick = {
-                    gate.onConfirm()
-                    pendingGate = null
-                })
-            },
-            dismissButton = { GooseTextDoor(text = "Cancel", onClick = { pendingGate = null }) },
-        )
+    val selected by viewModel.authoritativeDeviceIdFlow.collectAsStateWithLifecycle()
+    val session = rememberDiagnosticsSession(viewModel.ble)
+    key(session, selected) {
+        DiagnosticsHost(viewModel, session, onBack, onOpenStrapHub, onOpenBackupSync, onOpenEcg)
     }
 }
 
-/** Link & Packets: the four safety gates, the pairing and bond-repair switches, raw packet capture and the logs. */
 @Composable
-private fun DiagnosticsLink(viewModel: AppViewModel, confirm: (GateConfirm) -> Unit) {
+private fun DiagnosticsHost(
+    viewModel: AppViewModel,
+    session: DiagnosticsSession,
+    onBack: () -> Unit,
+    onOpenStrapHub: () -> Unit,
+    onOpenBackupSync: () -> Unit,
+    onOpenEcg: (() -> Unit)?,
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val ble = viewModel.ble
     val live by viewModel.live.collectAsStateWithLifecycle()
-    val puffin = remember(context) { PuffinExperiment.from(context) }
-    var historyAck by remember { mutableStateOf(NoopPrefs.historyAckEnabled(context)) }
-    var strapWrites by remember { mutableStateOf(NoopPrefs.strapSettingWritesEnabled(context)) }
-    var fastHistorySync by remember { mutableStateOf(NoopPrefs.fastHistorySync(context)) }
-    var fastLinkPhy by remember { mutableStateOf(NoopPrefs.fastLinkPhy(context)) }
-    var rawCaptureBusy by remember { mutableStateOf(false) }
-    var rawAndLogBusy by remember { mutableStateOf(false) }
-    val armed = listOf(historyAck, strapWrites, fastHistorySync, fastLinkPhy).count { it }
+    val chrome by viewModel.strapStatusChrome.collectAsStateWithLifecycle()
+    val motion by ble.imuSession.state.collectAsStateWithLifecycle()
+    val centre = remember(context) { TestCentre.from(context) }
+    var section by rememberSaveable { mutableStateOf(Section.Overview) }
+    var showMotion by remember { mutableStateOf(false) }
+    var pending by remember(live.connected, live.encryptedBond, section) { mutableStateOf<GateConfirm?>(null) }
+    val back: () -> Unit = { if (section == Section.Overview) onBack() else section = Section.Overview }
+    BackHandler(enabled = section != Section.Overview, onBack = back)
+    val confirm: (GateConfirm) -> Unit = { gate ->
+        val link = ble.assembly.history.connectGeneration
+        pending = GateConfirm(gate.title, gate.body, gate.confirmLabel) {
+            if (session.current() && link == ble.assembly.history.connectGeneration) gate.onConfirm()
+        }
+    }
 
-    GooseSection(title = "Strap safety gates", trailingDoor = if (armed == 0) "All off" else "$armed on") {
-        GooseSwitchRow(
-            title = "History ACK (0x17)",
-            subtitle = "Tells the strap synced history was received, so it can free that memory.",
-            checked = historyAck,
-            subtitleMaxLines = 4,
-            onCheckedChange = { wantOn ->
-                if (wantOn) confirm(GateConfirm(
-                    "Enable History ACK (0x17)",
-                    "Acknowledging history tells the strap those bursts were consumed and advances its trim pointer. Keep off when sharing the strap with another client.",
-                    "Enable",
-                ) {
-                    NoopPrefs.setHistoryAckEnabled(context, true)
-                    historyAck = true
-                }) else {
-                    NoopPrefs.setHistoryAckEnabled(context, false)
-                    historyAck = false
+    var monitor by remember { mutableStateOf(centre.active(TestDomain.DISPLAY)) }
+    if (monitor && session.current()) {
+        DisposableEffect(session) {
+            DisplayPerformanceMonitor.dataVolumeProvider = {
+                withContext(Dispatchers.IO) {
+                    if (!session.current()) return@withContext null
+                    ToolsAndMoreStore.readDataVolumeSnapshot(viewModel.repoHandle, session.device)
+                        .takeIf { session.current() }
                 }
-            },
-        )
-        GooseHairlineDivider()
-        GooseSwitchRow(
-            title = "Strap setting writes",
-            subtitle = "Allows persistent configuration writes to the strap (rename, device config).",
-            checked = strapWrites,
-            subtitleMaxLines = 4,
-            onCheckedChange = { wantOn ->
-                if (wantOn) confirm(GateConfirm(
-                    "Enable strap setting writes",
-                    "Permits writes that alter strap settings (rename 77/140, SET_DEVICE_CONFIG 119, SET_CONFIG 120). Turn off to keep the strap read-only.",
-                    "Enable",
-                ) {
-                    NoopPrefs.setStrapSettingWritesEnabled(context, true)
-                    strapWrites = true
-                }) else {
-                    NoopPrefs.setStrapSettingWritesEnabled(context, false)
-                    strapWrites = false
-                }
-            },
-        )
-        GooseHairlineDivider()
-        GooseSwitchRow(
-            title = "Fast history sync",
-            subtitle = "Requests a high-priority connection while history downloads.",
-            checked = fastHistorySync,
-            subtitleMaxLines = 4,
-            onCheckedChange = { wantOn ->
-                if (wantOn) confirm(GateConfirm(
-                    "Enable fast history sync",
-                    "Switches the connection priority to high during history download. Uses more strap battery while it runs.",
-                    "Enable",
-                ) {
-                    NoopPrefs.setFastHistorySync(context, true)
-                    fastHistorySync = true
-                }) else {
-                    NoopPrefs.setFastHistorySync(context, false)
-                    fastHistorySync = false
-                    // The 2M link only runs with fast sync, so it goes off with it.
-                    if (fastLinkPhy) {
-                        NoopPrefs.setFastLinkPhy(context, false)
-                        fastLinkPhy = false
+            }
+            DisplayPerformanceMonitor.start(context) { line ->
+                if (session.current()) ble.externalLog(line, TestDomain.DISPLAY)
+            }
+            onDispose {
+                DisplayPerformanceMonitor.stop()
+                DisplayPerformanceMonitor.dataVolumeProvider = null
+            }
+        }
+        LaunchedEffect(session) { DisplayPerformanceMonitor.emitDataVolume() }
+    }
+
+    key(section) {
+        GooseSettingsPage(header = GooseHeader(title = section.title, back = GooseAction("Back", run = back)),
+            sections = emptyList(), card = {
+                Column {
+                    when (section) {
+                        Section.Overview -> DiagnosticsPage(DiagnosticsRead(
+                            sample = false, link = chrome.state(sample = false).text,
+                            battery = live.batteryPct?.takeIf { live.connected && !live.batteryIsOld && it in 0.0..100.0 }
+                                ?.let { "${it.roundToInt()}%" },
+                            bond = if (live.connected && live.encryptedBond) "Encrypted" else null,
+                            synced = chrome.syncAtForStatus?.takeIf { it > 0 }?.let { at ->
+                                val clock = GooseSessionClocks.current()
+                                GooseFormatter.synced(at, clock.nowSec(), clock.zone)
+                            },
+                            archive = onOpenEcg != null && session.read().archive,
+                            note = when {
+                                motion.pending -> "Stop pending"
+                                motion.active -> "Recording"
+                                else -> "Off"
+                            },
+                        )) { intent ->
+                            when (intent) {
+                                DiagnosticsPageIntent.Strap -> onOpenStrapHub()
+                                DiagnosticsPageIntent.Archive -> if (session.read().archive) onOpenEcg?.invoke()
+                                DiagnosticsPageIntent.Motion -> showMotion = true
+                                DiagnosticsPageIntent.Bluetooth -> section = Section.Bluetooth
+                                DiagnosticsPageIntent.Sensors -> section = Section.Sensors
+                                DiagnosticsPageIntent.System -> section = Section.System
+                            }
+                        }
+                        Section.Sensors -> SensorTools(viewModel, session)
+                        Section.Bluetooth -> BluetoothControls(viewModel, session, confirm)
+                        Section.System -> {
+                            SystemHealthRow(viewModel, onOpenStrapHub, onOpenBackupSync)
+                            DiagnosticReports(viewModel, centre, session, confirm) { monitor = it }
+                            PacketLogs(viewModel, session)
+                        }
                     }
                 }
-            },
-        )
-        GooseHairlineDivider()
-        GooseSwitchRow(
-            title = "2M PHY fast link",
-            subtitle = "Requests LE 2M PHY during history download (needs fast history sync).",
-            checked = fastLinkPhy,
-            enabled = fastHistorySync || fastLinkPhy,
-            subtitleMaxLines = 4,
-            onCheckedChange = { wantOn ->
-                if (wantOn) confirm(GateConfirm(
-                    "Enable 2M PHY fast link",
-                    "Requests LE 2M PHY on supported phones during history download. Turn off if the link drops mid-sync.",
-                    "Enable",
-                ) {
-                    NoopPrefs.setFastLinkPhy(context, true)
-                    fastLinkPhy = true
-                }) else {
-                    NoopPrefs.setFastLinkPhy(context, false)
-                    fastLinkPhy = false
-                }
-            },
-        )
+            })
     }
-
-    GooseSection(title = "Pairing and bond repair", trailingDoor = if (live.whoop5Detected) "5 / MG detected" else null) {
-        StoredFlagSwitch(stringResource(R.string.raw_diag_protocol_probes), stringResource(R.string.raw_diag_protocol_probes_detail), puffin.isEnabled) { puffin.isEnabled = it }
-        StoredFlagSwitch(stringResource(R.string.raw_diag_pair), "Asks Android to bond explicitly, for 5/MG link tests.", puffin.explicitBond) { puffin.explicitBond = it }
-        StoredFlagSwitch(stringResource(R.string.raw_diag_clear_stale_bond), "Removes a stale phone bond automatically after repeated fast connect drops.", puffin.clearStaleBond) { puffin.clearStaleBond = it }
-        StoredFlagSwitch(stringResource(R.string.raw_diag_unbonded_offload), "Subscribes on an unbonded link and reads the clock once per link.", puffin.unbondedOffload) { puffin.unbondedOffload = it }
-        StoredFlagSwitch("Client hello despite refusal", "Sends the hello even after this strap refused a bond.", puffin.helloDespiteBondRefusal) { puffin.helloDespiteBondRefusal = it }
-        StoredFlagSwitch(stringResource(R.string.raw_diag_broadcast_hr), "Writes the reversible 5/MG advertising flag for external monitors.", puffin.broadcastHr) {
-            puffin.broadcastHr = it
-            viewModel.ble.setBroadcastHr(it)
-        }
-        StoredFlagSwitch(stringResource(R.string.raw_diag_hr_service), "Controls the strap's standard heart rate service (0x180D).", puffin.standardHrService) {
-            puffin.standardHrService = it
-            viewModel.ble.setStandardHrService(it)
-        }
-        GooseGhostButton(text = "Probe advertising name", enabled = live.connected, onClick = { viewModel.ble.probeAdvertisingName() })
-    }
-
-    GooseSection(title = "Packets and logs", showBottomRule = false) {
-        StoredFlagSwitch(stringResource(R.string.raw_diag_passive), "Captures raw frames already arriving during history sync.", puffin.isCaptureEnabled) { puffin.isCaptureEnabled = it }
-        StoredFlagSwitch("Debug log mirror", "Mirrors the strap connection log to Android logcat.", NoopPrefs.debugLogging(context)) { viewModel.setDebugLogging(it) }
-        StoredFlagSwitch("Rolling detailed capture", "Keeps a rolling strap log file across app restarts.", NoopPrefs.detailedCapture(context)) { viewModel.setDetailedCapture(it) }
-        StoredFlagSwitch("Polar debug logging", "Logs capability details when a Polar band connects.", NoopPrefs.polarDebugLogging(context)) { viewModel.setPolarDebugLogging(it) }
-        StoredFlagSwitch("Oura 0x49 onset keying", "Experimental onset keying for the Oura sleep stages.", NoopPrefs.ouraOnsetKeying(context)) { viewModel.setOuraOnsetKeying(it) }
-        StoredFlagSwitch("Oura full notification mask", "Sends 1c 01 ff instead of 3f on the next Oura connect.", NoopPrefs.ouraNotifyMaskFull(context)) { viewModel.setOuraNotifyMaskFull(it) }
-        GooseGhostButton(text = "Share raw capture", enabled = !rawCaptureBusy, onClick = {
-            rawCaptureBusy = true
-            scope.launch {
-                try {
-                    LogExport.shareWhoop5Capture(context, live.whoop5Detected, live.encryptedBond)
-                } finally {
-                    rawCaptureBusy = false
+    if (showMotion) MotionRoute(ble) { showMotion = false }
+    pending?.let { gate ->
+        GooseConfirmModal(title = gate.title, message = gate.body, confirmLabel = gate.confirmLabel,
+            onConfirm = {
+                if (pending === gate) {
+                    pending = null
+                    gate.onConfirm()
                 }
-            }
-        })
-        GooseGhostButton(text = stringResource(R.string.raw_diag_export_log), enabled = !rawAndLogBusy, onClick = {
-            rawAndLogBusy = true
-            scope.launch {
-                try {
-                    LogExport.shareRawAndLog(context, viewModel.ble.exportLogText(), live.whoop5Detected, live.encryptedBond)
-                } finally {
-                    rawAndLogBusy = false
-                }
-            }
-        })
+            }, onDismiss = { pending = null })
     }
 }

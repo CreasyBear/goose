@@ -1,0 +1,9 @@
+{
+  "compoundId": "semaglutide",
+  "recommendedWashoutDays": 26,
+  "exactWashoutHours": 835.0,
+  "steadyStateRampDays": 30,
+  "isTissueStored": false,
+  "isNonKinetic": false,
+  "rationale": "Washout 26 d (5 half-lives)"
+}

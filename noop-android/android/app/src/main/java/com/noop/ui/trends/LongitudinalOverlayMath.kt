@@ -1,25 +1,26 @@
 package com.noop.ui.trends
 
+import com.noop.domain.ChartBand
+import com.noop.domain.ChartMarkStyle
+import com.noop.domain.ChartMarker
+import com.noop.domain.ChartPoint
+import com.noop.domain.DatasetKey
+import com.noop.domain.LongitudinalDepotPoint
+import com.noop.domain.LongitudinalExposureOverlay
+import com.noop.domain.LongitudinalForecastPoint
+import com.noop.domain.PointQuality
+import com.noop.domain.PositionedXTick
+import com.noop.domain.RegimenPhaseSpan
+import com.noop.domain.ScrubReadout
+import com.noop.domain.YAxisDomain
+
 import com.noop.biohack.PkMultiWeekStepMarkersSnapshot
 import com.noop.biohack.PkOverlaySnapshot
 import com.noop.biohack.pk.DoseUnit
-import com.noop.ui.designsystem.GooseChartColorRole
-import com.noop.ui.designsystem.GooseChartSeries
-import com.noop.ui.goose.ChartBand
-import com.noop.ui.goose.ChartMarkStyle
-import com.noop.ui.goose.ChartMarker
-import com.noop.ui.goose.ChartPoint
-import com.noop.ui.goose.DatasetKey
-import com.noop.ui.goose.LongitudinalDepotPoint
-import com.noop.ui.goose.LongitudinalExposureOverlay
-import com.noop.ui.goose.LongitudinalForecastPoint
+import com.noop.domain.GooseChartColorRole
+import com.noop.domain.GooseChartSeries
 import com.noop.ui.biohack.PkBiometricMetric
 import com.noop.ui.biohack.PkOverlayChartModel
-import com.noop.ui.goose.PointQuality
-import com.noop.ui.goose.PositionedXTick
-import com.noop.ui.goose.RegimenPhaseSpan
-import com.noop.ui.goose.ScrubReadout
-import com.noop.ui.goose.YAxisDomain
 import com.noop.ui.biohack.buildPkOverlayChartModel
 import com.noop.ui.biohack.formatCanonicalForUnit
 import com.noop.ui.biohack.formatDayShort
@@ -34,7 +35,7 @@ import kotlin.math.roundToInt
  *
  * Bridges multi-week PK depot bands (`[trough_low, peak_high]`), titration step markers,
  * optional `+14D` adherent forecast tails, and non-kinetic regimen phase spans directly onto
- * [GooseScrubbableChart] across `14D / 30D / 90D` for ANY [GooseMetricKey] and `GoosePkScreen`.
+ * [GoosePlot] across `14D / 30D / 90D` for ANY [GooseMetricKey] and `GoosePkScreen`.
  */
 object GooseLongitudinalOverlayMath {
 
@@ -211,7 +212,7 @@ object GooseLongitudinalOverlayMath {
 
     /**
      * Builds a unified [GooseChartSeries] + [PkOverlayChartModel] for `GoosePkScreen`'s
-     * `30D–90D` view so it renders natively through [GooseScrubbableChart] +
+     * `30D–90D` view so it renders natively through [GoosePlot] +
      * [LongitudinalExposureOverlay] with zero duplicate chart surface.
      */
     internal fun buildPkOverlaySeries(

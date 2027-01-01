@@ -236,14 +236,14 @@ object ActivityFileImporter {
         // contributed steps (a foot sport); a cycling import leaves the day's step total untouched.
         var dayStepsWritten = false
         if (activity.steps != null && activity.steps > 0) {
-            val zone = java.time.ZoneId.systemDefault()
-            val localDate = Instant.ofEpochSecond(activity.startTs).atZone(zone).toLocalDate()
-            val dayStart = localDate.atStartOfDay(zone).toEpochSecond()
-            val dayEnd = localDate.plusDays(1).atStartOfDay(zone).toEpochSecond()
-            val daySteps = repo.sumWorkoutSteps(deviceId, dayStart, dayEnd)
+            val zone = com.noop.domain.GooseSessionClocks.current().zone
+            // The day it began on, from 04:00 to 04:00, as the core counts sessions (`GooseDay`).
+            val day = com.noop.domain.logicalDay(Instant.ofEpochSecond(activity.startTs), zone)
+            val window = com.noop.biohack.BiologicalDayWindow.of(day, zone)
+            val daySteps = repo.sumWorkoutSteps(deviceId, window.startEpochSec, window.endEpochSec)
             if (daySteps > 0) {
                 repo.upsertDailyMetrics(
-                    listOf(DailyMetric(deviceId = deviceId, day = localDayString(activity.startTs), steps = daySteps)),
+                    listOf(DailyMetric(deviceId = deviceId, day = day.toString(), steps = daySteps)),
                 )
                 dayStepsWritten = true
             }
@@ -573,9 +573,6 @@ object ActivityFileImporter {
 
     private fun dayString(ts: Long): String =
         Instant.ofEpochSecond(ts).atOffset(ZoneOffset.UTC).toLocalDate().toString()
-
-    private fun localDayString(ts: Long): String =
-        Instant.ofEpochSecond(ts).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
 
     private fun displayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { c ->

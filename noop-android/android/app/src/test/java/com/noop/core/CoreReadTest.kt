@@ -6,7 +6,7 @@ import org.junit.Test
 
 class CoreReadTest {
     /** The literal the Swift core writes for this day (NoopCore CoreReadTests pins the same text). */
-    private val dayJson = """{"charge":72,"day":"2026-10-02","deepMinutes":80,"efficiency":0.9,"effort":42,"heroSource":[],"hrv":62,"lightMinutes":230,"remMinutes":90,"rest":88,"restingHr":52,"sleepMinutes":402}"""
+    private val dayJson = """{"charge":72,"chargeBaselineNights":1,"chargeConfidence":"calibrating","day":"2026-10-02","deepMinutes":80,"editedSleep":false,"efficiency":0.9,"effort":42,"feverFlagged":false,"heroSource":[],"hrv":62,"lightMinutes":230,"remMinutes":90,"rest":88,"restingHr":52,"sleepMinutes":402,"sleepSettled":true}"""
 
     @Test fun aDayReadsEveryValueAndLeavesMissingOnesNull() {
         val day = CoreRead.parseDay(dayJson)!!
@@ -17,6 +17,21 @@ class CoreReadTest {
         assertEquals(402.0, day.sleepMinutes!!, 0.0)
         assertNull(day.spo2)
         assertNull(day.steps)
+    }
+
+    @Test fun incompleteOrUnknownSettlementNeverConfirmsANightAndKeepsItsOxygenSource() {
+        for (value in listOf("true", "false", "null", null)) {
+            val dayField = value?.let { ""","sleepSettled":$it""" }.orEmpty()
+            val nightField = value?.let { ""","settled":$it""" }.orEmpty()
+            val day = requireNotNull(CoreRead.parseDay(
+                """{"day":"2026-10-02","spo2":98.5,"spo2Source":"strap","restingHr":51$dayField}"""))
+            val night = CoreRead.parseNights(
+                """[{"edited":false,"startTs":1000,"endTs":2000,"stages":[],"restingHr":51$nightField}]""").single()
+            assertEquals(value == "true", day.sleepSettled)
+            assertEquals(value == "true", night.settled)
+            assertEquals(98.5, requireNotNull(day.spo2), 0.0)
+            assertEquals("strap", day.spo2Source)
+        }
     }
 
     @Test fun noDayIsNull() {

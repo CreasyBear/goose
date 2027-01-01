@@ -54,7 +54,7 @@ extension WhoopStore {
     /// Shared decoder, JSONDecoder is stateless across decodes and was previously allocated once
     /// per event row. Battery events are dense (~every 8 min), so a multi-year read decodes
     /// thousands of rows; reusing one decoder removes that per-row allocation.
-    fileprivate static let eventDecoder = JSONDecoder()
+    static let eventDecoder = JSONDecoder()
 
     /// Raw HR samples over `[from, to]`, measured-first with PPG-derived fallback.
     ///
@@ -109,9 +109,9 @@ extension WhoopStore {
 
     /// Standard-BLE sensor-contact readings recorded alongside generic HR samples. Rows before this
     /// feature have no contact event, so this intentionally returns no invented legacy values.
-    public func standardHRContacts(deviceId: String, from: Int, to: Int,
-                                   limit: Int) async throws -> [StandardHRContactSample] {
-        try syncRead { db in
+    public nonisolated func standardHRContacts(deviceId: String, from: Int, to: Int,
+                                               limit: Int) async throws -> [StandardHRContactSample] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT ts, payloadJSON FROM event
                 WHERE deviceId = ? AND kind = ? AND ts >= ? AND ts <= ?
@@ -120,6 +120,31 @@ extension WhoopStore {
                 .map { row in
                     let json: String = row["payloadJSON"]
                     return try StandardHRMapping.contactSample(ts: row["ts"], payloadJSON: json)
+                }
+        }
+    }
+
+    /// The last word about contact at or before `ts`; nil when there was none.
+    public nonisolated func lastStandardHRContact(deviceId: String, at ts: Int) async throws -> StandardHRContactSample? {
+        try await asyncRead { db in
+            try Row.fetchOne(db, sql: """
+                SELECT ts, payloadJSON FROM event WHERE deviceId = ? AND kind = ? AND ts <= ? ORDER BY ts DESC LIMIT 1
+                """, arguments: [deviceId, StandardHRMapping.contactEventKind, ts])
+                .map { try StandardHRMapping.contactSample(ts: $0["ts"], payloadJSON: $0["payloadJSON"]) }
+        }
+    }
+
+    /// What the strap said about being worn: its own WRIST_OFF and WRIST_ON, and each change of skin contact.
+    public nonisolated func wearEvents(deviceId: String, from: Int, to: Int) async throws -> [WhoopEvent] {
+        try await asyncRead { db in
+            try Row.fetchAll(db, sql: """
+                SELECT ts, kind, payloadJSON FROM event
+                WHERE deviceId = ? AND ts >= ? AND ts <= ? AND (kind = ? OR kind LIKE 'WRIST_O%') ORDER BY ts ASC, kind ASC
+                """, arguments: [deviceId, from, to, StandardHRMapping.contactEventKind])
+                .map { row in
+                    let json: String = row["payloadJSON"]
+                    let payload = (try? WhoopStore.eventDecoder.decode([String: ParsedValue].self, from: Data(json.utf8))) ?? [:]
+                    return WhoopEvent(ts: row["ts"], kind: row["kind"], payload: payload)
                 }
         }
     }
@@ -166,14 +191,14 @@ extension WhoopStore {
     /// because an hrSample shares its ts implies hrSample is non-empty, so "union non-empty" is exactly
     /// "hrSample non-empty OR ppgHrSample non-empty". OR short-circuits, so the common case is one probe.
     /// Twin of Kotlin's `WhoopDao.hasHrInWindow`.
-    public func hasHrInWindow(deviceId: String, from: Int, to: Int) async throws -> Bool {
+    public nonisolated func hasHrInWindow(deviceId: String, from: Int, to: Int) async throws -> Bool {
         // Counted HERE rather than at the call site, mirroring the Kotlin repository: the resolver this
         // serves is `nonisolated static`, so it has nowhere to accumulate, and the steps loop that drives
         // most of these runs inside a detached task. One call site each makes the count unambiguous.
         // See `StoreProbeTally` (StrandAnalytics). Instrumentation only.
         let probeStarted = DispatchTime.now().uptimeNanoseconds
         defer { StoreProbeRecorder.record(.ownerHr, nanos: DispatchTime.now().uptimeNanoseconds &- probeStarted) }
-        return try syncRead { db in
+        return try await asyncRead { db in
             let hot = try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(SELECT 1 FROM hrSample WHERE deviceId = ? AND ts >= ? AND ts <= ?)
                     OR EXISTS(SELECT 1 FROM ppgHrSample WHERE deviceId = ? AND ts >= ? AND ts <= ?)
@@ -192,11 +217,11 @@ extension WhoopStore {
     /// stream moves and at no other time. Scalar subqueries keep the pair in ONE SQLite statement/snapshot
     /// while letting MAX seek the `(deviceId, ts)` index endpoint instead of updating an aggregate for
     /// every counted row. COUNT still walks the range.
-    public func gravityFingerprint(deviceId: String, from: Int, to: Int) async throws -> (count: Int, maxTs: Int) {
+    public nonisolated func gravityFingerprint(deviceId: String, from: Int, to: Int) async throws -> (count: Int, maxTs: Int) {
         // Counted for the same reason as `hasHrInWindow` above; see `StoreProbeTally`.
         let probeStarted = DispatchTime.now().uptimeNanoseconds
         defer { StoreProbeRecorder.record(.gravityFp, nanos: DispatchTime.now().uptimeNanoseconds &- probeStarted) }
-        return try syncRead { db in
+        return try await asyncRead { db in
             let coldBlocks = try Self.fetchColdBlocks(db, deviceId: deviceId, from: from, to: to)
             if !coldBlocks.isEmpty {
                 return try Self.hydrateGravityFingerprint(
@@ -223,14 +248,15 @@ extension WhoopStore {
     /// re-point it when the active strap changes), so on a non-WHOOP install the fingerprint read 0 rows,
     /// the watermark never advanced, and the idle-tick / post-offload gates always skipped. This mirrors the
     /// Kotlin twin `WhoopRepository.hrFingerprint()`, which already has no device filter.
-    public func hrFingerprint() async throws -> (count: Int, maxTs: Int) {
-        try syncRead { db in
+    public nonisolated func hrFingerprint() async throws -> (count: Int, maxTs: Int) {
+        let storeKey = revisionInstanceToken
+        return try await asyncRead { db in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT COUNT(*) AS c, COALESCE(MAX(ts), 0) AS m FROM hrSample
                 """) else { return (0, 0) }
             var c: Int = row["c"]
             var m: Int = row["m"]
-            if let cold = try Self.coldAnalysisFingerprintSummary(db, storeKey: revisionInstanceToken) {
+            if let cold = try Self.coldAnalysisFingerprintSummary(db, storeKey: storeKey) {
                 c += cold.hrCount
                 m = max(m, cold.hrMaxTs)
             }
@@ -249,8 +275,9 @@ extension WhoopStore {
     /// `v3` also witnesses authoritative WHOOP 5 RR promotions and registry-only source-policy changes.
     /// The version changes the persisted watermark once so the normal recent window is recomputed.
     /// Older persisted scores remain until explicitly rescored; raw legacy intervals stay on disk.
-    public func analysisFingerprint() async throws -> String {
-        try syncRead { db in
+    public nonisolated func analysisFingerprint() async throws -> String {
+        let storeKey = revisionInstanceToken
+        return try await asyncRead { db in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT
                   (SELECT COUNT(*) FROM hrSample) AS hc,
@@ -279,7 +306,7 @@ extension WhoopStore {
             var w7Count: Int = row["w7"]
             var w5TaggedCount: Int = row["w5tagged"]
             var w4HistoryCount: Int = row["w4history"]
-            let cold = try Self.coldAnalysisFingerprintSummary(db, storeKey: revisionInstanceToken)
+            let cold = try Self.coldAnalysisFingerprintSummary(db, storeKey: storeKey)
             if let cold {
                 hc += cold.hrCount
                 hm = max(hm, cold.hrMaxTs)
@@ -341,13 +368,13 @@ extension WhoopStore {
     ///
     /// Returned as an opaque string: it is only ever compared to itself in memory, so no cross-platform or
     /// cross-launch byte identity is required. The Kotlin twin is `WhoopDao.dayStreamFingerprint`.
-    public func dayStreamFingerprint(deviceId: String, from: Int, to: Int) async throws -> String {
+    public nonisolated func dayStreamFingerprint(deviceId: String, from: Int, to: Int) async throws -> String {
         // `rrIntervals` chooses beats per whole five-minute segment, so a row just outside the window can
         // change which beats inside it are scored. Witness R-R over the same whole segments.
         let segment = RRTransportReconciler.segmentSeconds
         let rrFrom = from > Int.min + segment ? RRTransportReconciler.segmentStart(from) : from
         let rrTo = to < Int.max - segment ? RRTransportReconciler.segmentEnd(to) : to
-        return try syncRead { db in
+        return try await asyncRead { db in
             // Every sub-select is COUNT/COALESCE(MAX(...), 0), so each column is non-null and the aggregate
             // query always returns exactly one row — same idiom as `analysisFingerprint` above.
             guard let row = try Row.fetchOne(db, sql: """
@@ -498,6 +525,7 @@ extension WhoopStore {
     /// stays continuous through v26-heavy stretches. The fallback rows are `bpm REAL` and only appear
     /// where the device genuinely had no measured HR for that second (anti-join), never doubling a beat.
     public nonisolated func hrBuckets(deviceId: String, from: Int, to: Int, bucketSeconds: Int) async throws -> [HRBucket] {
+        guard from <= to else { return [] }
         let bucket = max(1, bucketSeconds)
         return try await asyncRead { db in
             let coldBlocks = try Self.fetchColdBlocks(db, deviceId: deviceId, from: from, to: to)
@@ -506,32 +534,44 @@ extension WhoopStore {
                     db, deviceId: deviceId, from: from, to: to, bucket: bucket, coldBlocks: coldBlocks
                 )
             }
-            // MIN(conf) per bucket: measured rows contribute 1.0, PPG fallback rows their stored
-            // autocorrelation conf — so a bucket touched by ANY weak-optical estimate reads as weak
-            // (conservative), and a purely-measured bucket stays 1.0. Purely additive projection:
-            // the bpm aggregate and the anti-join semantics are byte-identical. (ryanAtriumAi #988)
-            return try Row.fetchAll(db, sql: """
-                SELECT (ts / ?) * ? AS bucket, AVG(bpm) AS avgBpm, MIN(conf) AS minConf,
-                       COUNT(DISTINCT ts) AS sampleSeconds, MIN(bpm) AS minBpm, MAX(bpm) AS maxBpm FROM (
-                    SELECT ts, bpm, 1.0 AS conf FROM hrSample
+            // Each aggregate walks two indexed ranges. The timestamp primary keys and the
+            // anti-join make each second unique, so no sort or DISTINCT is needed.
+            let statement = try db.makeStatement(sql: """
+                SELECT AVG(bpm) AS avgBpm, MIN(conf) AS minConf,
+                       COUNT(*) AS sampleSeconds, MIN(bpm) AS minBpm, MAX(bpm) AS maxBpm FROM (
+                    SELECT bpm, 1.0 AS conf FROM hrSample
                     WHERE deviceId = ? AND ts >= ? AND ts <= ? AND bpm > 0
                     UNION ALL
-                    SELECT p.ts, p.bpm, p.conf FROM ppgHrSample p
+                    SELECT p.bpm, p.conf FROM ppgHrSample p
                     WHERE p.deviceId = ? AND p.ts >= ? AND p.ts <= ? AND p.bpm > 0
                       AND NOT EXISTS (
                         SELECT 1 FROM hrSample h
                         WHERE h.deviceId = p.deviceId AND h.ts = p.ts)
                 )
-                GROUP BY ts / ?
-                ORDER BY bucket ASC
-                """, arguments: [bucket, bucket,
-                                 deviceId, from, to,
-                                 deviceId, from, to,
-                                 bucket])
-                .map { HRBucket(ts: $0["bucket"], bpm: $0["avgBpm"],
-                                minBpm: $0["minBpm"], maxBpm: $0["maxBpm"],
-                                conf: $0["minConf"] ?? 1.0,
-                                sampleSeconds: $0["sampleSeconds"] ?? 0) }
+                """)
+            let seek = try db.makeStatement(sql: """
+                SELECT MIN(ts) FROM (
+                    SELECT MIN(ts) AS ts FROM hrSample WHERE deviceId = ? AND ts BETWEEN ? AND ?
+                    UNION ALL
+                    SELECT MIN(ts) AS ts FROM ppgHrSample WHERE deviceId = ? AND ts BETWEEN ? AND ?
+                )
+                """)
+            var rows: [HRBucket] = []
+            var cursor = from
+            // Skip gaps, including ranges with no rows or a caller's open-ended upper bound.
+            while let start = try Int.fetchOne(seek, arguments: [deviceId, cursor, to, deviceId, cursor, to]) {
+                let label = (start / bucket) * bucket
+                // SQLite integer division truncates toward zero, including pre-epoch dates.
+                let end = min(to, start <= -bucket ? label : label + min(bucket - 1, Int.max - max(0, label)))
+                if let row = try Row.fetchOne(statement, arguments: [deviceId, start, end, deviceId, start, end]),
+                   let average: Double = row["avgBpm"] {
+                    rows.append(HRBucket(ts: label, bpm: average, minBpm: row["minBpm"], maxBpm: row["maxBpm"],
+                                         conf: row["minConf"] ?? 1, sampleSeconds: row["sampleSeconds"] ?? 0))
+                }
+                if end == to { break }
+                cursor = end + 1
+            }
+            return rows
         }
     }
 
@@ -751,8 +791,8 @@ extension WhoopStore {
     /// has to know whether the strap was last seen ON the charger, so it needs the column the existing read
     /// leaves behind rather than a new one.
     ///
-    public func latestBattery(deviceId: String) async throws -> (ts: Int, soc: Double?, charging: Bool?)? {
-        try syncRead { db in
+    public nonisolated func latestBattery(deviceId: String) async throws -> (ts: Int, soc: Double?, charging: Bool?)? {
+        try await asyncRead { db in
             try Row.fetchOne(db, sql: """
                 SELECT ts, soc, charging FROM battery
                 WHERE deviceId = ? AND source <> 'std_2a19'
@@ -852,9 +892,9 @@ extension WhoopStore {
     }
 
     /// Kotlin twin: `WhoopDao.stepSamplesPage`.
-    public func stepSamplesPage(deviceId: String, afterExclusive: Int, endExclusive: Int,
-                                limit: Int) async throws -> [StepSample] {
-        try syncRead { db in
+    public nonisolated func stepSamplesPage(deviceId: String, afterExclusive: Int, endExclusive: Int,
+                                            limit: Int) async throws -> [StepSample] {
+        try await asyncRead { db in
             if afterExclusive < endExclusive - 1 {
                 let fromInclusive = afterExclusive + 1
                 let toInclusive = endExclusive - 1
@@ -877,8 +917,8 @@ extension WhoopStore {
 
     /// Last counter sample before a cycle boundary, used to attribute the first in-cycle delta correctly.
     /// Kotlin twin: `WhoopDao.stepSampleBefore`.
-    public func stepSampleBefore(deviceId: String, before: Int) async throws -> StepSample? {
-        try syncRead { db in
+    public nonisolated func stepSampleBefore(deviceId: String, before: Int) async throws -> StepSample? {
+        try await asyncRead { db in
             let hot = try Row.fetchOne(db, sql: """
                 SELECT ts, counter, activityClass FROM stepSample
                 WHERE deviceId = ? AND ts < ? ORDER BY ts DESC LIMIT 1
@@ -896,8 +936,8 @@ extension WhoopStore {
     }
 
     /// Kotlin twin: `WhoopDao.hasStepActivityClasses`.
-    public func hasStepActivityClasses(deviceId: String, from: Int, to: Int) async throws -> Bool {
-        try syncRead { db in
+    public nonisolated func hasStepActivityClasses(deviceId: String, from: Int, to: Int) async throws -> Bool {
+        try await asyncRead { db in
             let hot = try Int.fetchOne(db, sql: """
                 SELECT EXISTS(SELECT 1 FROM stepSample
                 WHERE deviceId = ? AND ts >= ? AND ts < ? AND activityClass IS NOT NULL)
@@ -908,8 +948,8 @@ extension WhoopStore {
     }
 
     /// How many migrations the store records as applied (`grdb_migrations`, upstream identifiers included).
-    public func appliedMigrationCount() async throws -> Int {
-        try syncRead { db in
+    public nonisolated func appliedMigrationCount() async throws -> Int {
+        try await asyncRead { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM grdb_migrations") ?? 0
         }
     }
@@ -917,8 +957,8 @@ extension WhoopStore {
     /// The oldest heart-rate sample of any device, nil on an empty table: where the raw history an analysis
     /// rebuild can score from begins. Walks the distinct device ids through the primary key, one seek each,
     /// instead of scanning the table.
-    public func earliestHeartRateSampleTs() async throws -> Int? {
-        try syncRead { db in
+    public nonisolated func earliestHeartRateSampleTs() async throws -> Int? {
+        try await asyncRead { db in
             let hotMin = try Int.fetchOne(db, sql: """
                 WITH RECURSIVE ids(id) AS (
                     SELECT MIN(deviceId) FROM hrSample
@@ -938,10 +978,22 @@ extension WhoopStore {
         }
     }
 
+    /// Where the heart rate of one strap begins, nil when there is none. An archived hour counts from its start.
+    public nonisolated func firstHeartRateTs(deviceId: String) async throws -> Int? {
+        try await asyncRead { db in
+            try Int.fetchOne(db, sql: """
+                SELECT MIN(m) FROM (
+                    SELECT (SELECT MIN(ts) FROM hrSample WHERE deviceId = ?) AS m
+                    UNION ALL SELECT (SELECT MIN(ts) FROM ppgHrSample WHERE deviceId = ?)
+                    UNION ALL SELECT (SELECT MIN(hourTs) FROM coldHourBlock WHERE deviceId = ? AND sampleCount > 0))
+                """, arguments: [deviceId, deviceId, deviceId])
+        }
+    }
+
     /// Kotlin twin: `WhoopRepository.stepTimestampCoverage`.
-    public func stepTimestampCoverage(deviceId: String, from: Int, to: Int) async throws
+    public nonisolated func stepTimestampCoverage(deviceId: String, from: Int, to: Int) async throws
         -> (first: Int?, last: Int?) {
-        try syncRead { db in
+        try await asyncRead { db in
             let row = try Row.fetchOne(db, sql: """
                 SELECT MIN(ts) AS firstTs, MAX(ts) AS lastTs FROM stepSample
                 WHERE deviceId = ? AND ts >= ? AND ts < ?
@@ -960,9 +1012,9 @@ extension WhoopStore {
         "\(revisionInstanceToken):\(deviceId):\(stepDataRevision.signature(deviceId: deviceId, from: from, to: to))"
     }
 
-    public func stepDiagnosticMotionCounts(deviceId: String, from: Int, to: Int) async throws
+    public nonisolated func stepDiagnosticMotionCounts(deviceId: String, from: Int, to: Int) async throws
         -> (gravity: Int, aux: Int) {
-        try syncRead { db in
+        try await asyncRead { db in
             let gravity: Int
             if from < to {
                 let coldBlocks = try Self.fetchColdBlocks(db, deviceId: deviceId, from: from, to: to - 1)
@@ -1165,8 +1217,8 @@ extension WhoopStore {
     /// all three — counted in the total, named in the breakdown, and healed. Best-effort
     /// per table: an unreadable count is omitted rather than reported as zero, because a zero here reads
     /// as "this table is empty" and that is a different claim from "this table could not be read".
-    public func storageRowCounts() async throws -> [String: Int] {
-        try syncRead { db in
+    public nonisolated func storageRowCounts() async throws -> [String: Int] {
+        try await asyncRead { db in
             var out: [String: Int] = [:]
             for (key, table) in Self.rawTableKeys {
                 if let n = try? Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") { out[key] = n }
@@ -1194,9 +1246,9 @@ extension WhoopStore {
     /// `COUNT(*)` pass over every table. That matters here more than it usually would: this diagnostic is
     /// read on the multi-gigabyte stores it exists to explain, where each count is a full scan, so a tool
     /// that counts the same thirteen tables three times is slowest exactly where it is needed.
-    public func storageByteEstimates(sampleRows: Int = 500,
-                                     rowCounts: [String: Int]? = nil) async throws -> [String: Int] {
-        try syncRead { db in
+    public nonisolated func storageByteEstimates(sampleRows: Int = 500,
+                                                 rowCounts: [String: Int]? = nil) async throws -> [String: Int] {
+        try await asyncRead { db in
             var out: [String: Int] = [:]
             for (key, table) in Self.rawTableKeys {
                 let known = rowCounts?[key]
@@ -1247,8 +1299,8 @@ extension WhoopStore {
     /// `storageStats()` returns these beside a 13-table `COUNT(*)` sweep, and the Test Centre probe was
     /// calling it purely for `rawBytes` and discarding the rest - thirteen full scans, on the large stores
     /// where a scan is least free, for two numbers that touch a different table entirely.
-    public func rawOutboxStats() async throws -> (batches: Int, bytes: Int) {
-        try syncRead { try Self.rawOutbox($0) }
+    public nonisolated func rawOutboxStats() async throws -> (batches: Int, bytes: Int) {
+        try await asyncRead { try Self.rawOutbox($0) }
     }
 
     /// The outbox pair against an OPEN database, so `storageStats()` and `rawOutboxStats()` share one
@@ -1262,8 +1314,8 @@ extension WhoopStore {
     }
 
     /// Aggregate storage footprint: total decoded rows, raw batch count, total raw byteSize.
-    public func storageStats() async throws -> (decodedRows: Int, rawBatches: Int, rawBytes: Int) {
-        try syncRead { db in
+    public nonisolated func storageStats() async throws -> (decodedRows: Int, rawBatches: Int, rawBytes: Int) {
+        try await asyncRead { db in
             // The COMPLETE set of accumulating decoded raw streams, from `rawTableKeys` — no longer a
             // "keep in sync with TimestampHeal" instruction, because that copy is gone and the heal now
             // reads the same list. Android's `WhoopRepository.storageRowCounts` is the one that still has

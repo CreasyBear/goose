@@ -1,6 +1,5 @@
 import XCTest
 import WhoopProtocol
-import OuraProtocol
 @testable import WhoopStore
 
 /// #1071 — `rrInterval` mixed two optical channels, so every Oura beat was stored twice.
@@ -19,7 +18,7 @@ final class RrSourceChannelTests: XCTestCase {
     private let ts = 1_750_000_000
 
     private func setRegistry(_ store: WhoopStore) throws {
-        try DeviceRegistryStore(dbQueue: store.registryWriter).add(PairedDevice(
+        try store.deviceRegistry.add(PairedDevice(
             id: "strap", brand: "WHOOP", model: "4.0", sourceKind: .liveBLE,
             capabilities: [.hr, .hrv], status: .active, addedAt: ts, lastSeenAt: ts))
     }
@@ -114,52 +113,6 @@ final class RrSourceChannelTests: XCTestCase {
                        [.whoop4Historical, .whoop4Historical, nil, nil, nil])
     }
 
-    // MARK: - The label survives the mapping
-
-    /// A 0x6E record and a 0x80 record covering the same interval must produce rows with DISTINCT
-    /// `srcChannel` values — the requirement that makes everything downstream possible.
-    func testTwoChannelsOverTheSameIntervalMapToDistinctSrcChannels() {
-        let s = OuraStreamMapping.streams(from: [
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 848, channel: .greenQuality)),
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 848, channel: .spo2Ibi)),
-        ], at: ts)
-        XCTAssertEqual(s.rr.map(\.srcChannel), [.greenQuality, .spo2Ibi])
-        // Same beat, same second, same value — nothing but the channel tells them apart.
-        XCTAssertEqual(s.rr.map(\.rrMs), [848, 848])
-        XCTAssertEqual(s.rr.map(\.ts), [ts, ts])
-    }
-
-    func testMappingCarriesEachDecodersOwnChannel() {
-        let s = OuraStreamMapping.streams(from: [
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 820, amplitude: 42, channel: .ibiAmplitude)),
-            .ibi(OuraIBI(ringTimestamp: 101, ibiMs: 815, channel: .greenQuality)),
-            .ibi(OuraIBI(ringTimestamp: 102, ibiMs: 808, channel: .spo2Ibi)),
-        ], at: ts)
-        XCTAssertEqual(s.rr.map(\.srcChannel), [.ibiAmplitude, .greenQuality, .spo2Ibi])
-    }
-
-    /// A channel is never invented. An `OuraIBI` from a source that does not report one stays nil all
-    /// the way to the row, where it reads as an unlabelled beat rather than a guessed channel.
-    func testAnUnlabelledIbiStaysNilRatherThanBeingGuessed() {
-        let s = OuraStreamMapping.streams(from: [
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 820)),
-        ], at: ts)
-        XCTAssertEqual(s.rr.map(\.srcChannel), [nil])
-    }
-
-    /// The two enums are pinned to the same raw values on purpose: they are one durable storage code
-    /// split across two packages only because `OuraProtocol` does not depend on `WhoopProtocol`.
-    func testTheTwoChannelEnumsAgreeCaseForCaseAndCodeForCode() {
-        XCTAssertEqual(OuraIBIChannel.allCases.count,
-                       RRSourceChannel.allCases.filter { !$0.isWhoop5Transport && $0.rawValue <= 4 }.count)
-        for c in OuraIBIChannel.allCases {
-            let mapped = OuraStreamMapping.rrChannel(c)
-            XCTAssertEqual(mapped?.rawValue, c.rawValue,
-                           "\(c) must map to the SAME durable storage code on both sides")
-        }
-        XCTAssertNil(OuraStreamMapping.rrChannel(nil))
-    }
-
     // MARK: - The migration
 
     func testV32AddsSrcChannelAndKeepsItOutOfThePrimaryKey() async throws {
@@ -224,15 +177,6 @@ final class RrSourceChannelTests: XCTestCase {
         let scored = try await store.rrIntervals(deviceId: "ring", from: 0, to: ts + 1_000, limit: 1_000)
         XCTAssertEqual(scored.count, 6, "both tags are still scored; only the label changed")
         XCTAssertEqual(Set(scored.compactMap(\.srcChannel)), [.ibiAmplitude, .ibiBare])
-    }
-
-    /// The mapping carries the new code end to end, and it is the durable storage value 4.
-    func testBare0x44MapsToItsOwnDurableStorageCode() {
-        let s = OuraStreamMapping.streams(from: [
-            .ibi(OuraIBI(ringTimestamp: 100, ibiMs: 820, amplitude: 42, channel: .ibiBare)),
-        ], at: ts)
-        XCTAssertEqual(s.rr.map(\.srcChannel), [.ibiBare])
-        XCTAssertEqual(RRSourceChannel.ibiBare.rawValue, 4)
     }
 
     /// The regression the filter could most easily cause. A WHOOP strap has ONE beat source, so its

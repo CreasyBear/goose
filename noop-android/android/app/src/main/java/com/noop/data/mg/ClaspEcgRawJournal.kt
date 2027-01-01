@@ -1,27 +1,45 @@
 package com.noop.data.mg
 
 import java.io.*
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.util.zip.CRC32
 
 /** Single writer on Dispatchers.IO. Each complete record is independently replayable after process death. */
 internal class ClaspEcgRawJournal(private val file: File) {
-    companion object { const val MAX_BYTES = 256 * 1024L }
+    companion object {
+        const val MAX_BYTES = 256 * 1024L
+        const val OVERHEAD = 16 // length, receipt time and CRC
+    }
 
     data class Frame(val receivedMs: Long, val raw: ByteArray)
 
     fun append(receivedMs: Long, frame: ByteArray) {
-        require(frame.size in 1..65535)
-        if (file.length() + frame.size + 16 > MAX_BYTES) throw IOException("R17 journal limit reached")
-        FileOutputStream(file, true).use { stream ->
-            val out = DataOutputStream(stream)
-            val payload = ByteArrayOutputStream().apply {
-                DataOutputStream(this).apply { writeLong(receivedMs); write(frame) }
-            }.toByteArray()
-            out.writeInt(payload.size)
-            out.write(payload)
-            out.writeInt(CRC32().apply { update(payload) }.value.toInt())
-            out.flush()
-            stream.fd.sync()
+        appendAt(file.length(), Frame(receivedMs, frame))
+    }
+
+    /** Retry the same record after a short write or an uncertain sync. Never create a purged file. */
+    fun appendAt(offset: Long, frame: Frame) {
+        val size = frame.raw.size + OVERHEAD
+        if (frame.raw.size !in 1..65535 || offset !in 0..(MAX_BYTES - size))
+            throw IOException("R17 journal limit reached")
+        val record = ByteBuffer.allocate(size)
+        record.putInt(size - 8).putLong(frame.receivedMs).put(frame.raw)
+        record.putInt(CRC32().apply { update(record.array(), 4, size - 8) }.value.toInt())
+        FileChannel.open(file.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE).use { channel ->
+            val existing = channel.size() - offset
+            if (existing !in 0L..size.toLong()) throw IOException("Unexpected ECG journal length")
+            channel.position(offset)
+            if (existing > 0) {
+                val tail = ByteBuffer.allocate(existing.toInt())
+                while (tail.hasRemaining()) if (channel.read(tail) <= 0) throw EOFException()
+                if (!tail.array().contentEquals(record.array().copyOf(existing.toInt())))
+                    throw IOException("Unexpected ECG journal tail")
+            }
+            record.position(existing.toInt())
+            while (record.hasRemaining()) if (channel.write(record) <= 0) throw IOException("ECG write stalled")
+            channel.force(true)
         }
     }
 
@@ -41,7 +59,7 @@ internal class ClaspEcgRawJournal(private val file: File) {
     }
 }
 
-/** Shared by the main-looper producer and IO consumer. Retries cannot extend the first Stop deadline. */
+/** Ingress only. Retries cannot extend the first Stop deadline. */
 internal class CaptureJournalAdmission(private val now: () -> Long) {
     @Volatile private var until = Long.MAX_VALUE
     val accepts get() = now() < until

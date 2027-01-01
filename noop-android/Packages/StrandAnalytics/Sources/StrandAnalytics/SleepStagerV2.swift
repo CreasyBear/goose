@@ -1,25 +1,22 @@
 import Foundation
 import WhoopProtocol
 
-// SleepStagerV2.swift — the DEFAULT sleep-staging recipe. It became the default over the older
-// percentile-band stager `SleepStager` (V1) after a 44-subject cross-subject benchmark; V1 stays available
-// behind the PuffinExperiment flag.
+// SleepStagerV2.swift — the sleep-staging recipe, for `SleepStager.Method` v2 and v3 alike. It took over from
+// a percentile-band stager (V1) after a 44-subject cross-subject benchmark. V1 is gone.
 //
 // Reimplemented clean from @sunny-noop's contributor recipe (pre-fork PR #600 — NOT this repo's #600,
 // which is an iOS notification). We took only the
 // per-session STAGING engine, not the CLI runner the PR shipped with it. Session DETECTION (the in-bed
-// `[start, end]` spans) still comes entirely from V1 — this file only re-stages a window someone already
-// decided is sleep, so it is a true drop-in for `SleepStager.stageSession(start:end:grav:hr:rr:resp:)`:
-// SAME signature, SAME `[StageSegment]` return shape.
+// `[start, end]` spans) comes from `SleepStager` — this file only stages a window someone already decided
+// is sleep.
 //
-// HONEST HEDGING (same spirit as V1): these stages are APPROXIMATIONS, not PSG-validated, not medical
+// HONEST HEDGING: these stages are APPROXIMATIONS, not PSG-validated, not medical
 // advice. The recipe first shipped with only its author's n=1 validation; it is now the default because a
 // 44-subject leave-one-subject-out benchmark (AAUWSS + Walch sleep-accel) showed it strictly dominates V1
 // (kappa 0.35 vs 0.03, deep recall 55% vs 1%). The per-epoch coefficients are still fixed a-priori from
 // sleep physiology + population base rates, not fit to labels.
 //
-// Where V1 runs a percentile-band classifier + median smoothing + physiology re-imposition over a
-// Cole–Kripke actigraphy grid, V2 stages each 30 s epoch from:
+// It stages each 30 s epoch from:
 //   1. per-night z-scored cardiorespiratory emissions (HR / HR-variability / movement);
 //   2. a per-night DEEP gate on the 11-min HR-flatness percentile (the strongest deep-vs-light separator);
 //   3. a soft sleep-cycle prior (deep concentrated early as a fraction of the session; REM rising with that
@@ -33,11 +30,10 @@ import WhoopProtocol
 public enum SleepStagerV2 {
 
     /// Build a 30 s hypnogram for `[start, end]` with this recipe and return `StageSegment`s tiling the
-    /// span. DROP-IN: same signature + return type as `SleepStager.stageSession`, so a caller can switch
-    /// V1↔V2 on a flag with no other change. `resp` (raw resp ADC) is accepted for signature-parity but not
+    /// span. `resp` (raw resp ADC) is accepted but not
     /// consumed — respiration regularity is recovered from the R-R stream (RSA), the path available on both
     /// WHOOP 4 and 5. The recipe stages "wake" naturally (no separate pre-onset / post-wake forcing).
-    public static func stageSession(start: Int, end: Int, grav: [GravitySample],
+    package static func stageSession(start: Int, end: Int, grav: [GravitySample],
                                     hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> [StageSegment] {
         stageSessionWithLattice(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp).segments
     }
@@ -45,7 +41,7 @@ public enum SleepStagerV2 {
     /// Stage `[start, end]` once and return both the tiled `StageSegment`s (with hole abstention) and the
     /// exact Pass-2 `StagedLattice` used to produce them, avoiding a redundant second V2 staging pass when
     /// `SleepProvenanceBuilder` requests posteriors for the same unmasked session.
-    public static func stageSessionWithLattice(start: Int, end: Int, grav: [GravitySample],
+    static func stageSessionWithLattice(start: Int, end: Int, grav: [GravitySample],
                                                hr: [HRSample], rr: [RRInterval],
                                                resp: [RespSample]) -> (segments: [StageSegment], lattice: StagedLattice) {
         let stableOrder: (Int, (Int) -> Int) -> [Int]? = { count, tsAt in
@@ -135,8 +131,8 @@ public enum SleepStagerV2 {
     private static let evalCounter = EvalCounter()
 
     /// Count of uncached V2 feature+Viterbi evaluations (for regression tests verifying single-pass reuse).
-    public static var uncachedEvaluationsForTesting: Int { evalCounter.read() }
-    public static func resetUncachedEvaluationsForTesting() { evalCounter.reset() }
+    package static var uncachedEvaluationsForTesting: Int { evalCounter.read() }
+    package static func resetUncachedEvaluationsForTesting() { evalCounter.reset() }
 
     /// ≈ a couple of weeks of distinct nights (incl. re-staged edits); FIFO-evicted, result-only.
     private static let stageCache = AnalyticsMemoCache<V2Key, V2CachedResult>(capacity: 24)
@@ -158,7 +154,7 @@ public enum SleepStagerV2 {
 
         // Tile [start, end] with one segment per staged epoch. The first segment back-fills [start, firstEpoch)
         // and the last extends to `end`; an interior coverage gap is carried by the preceding label. "awake"
-        // is renamed to the canonical "wake" used by V1 / StageSegment.
+        // is renamed to the canonical "wake" of StageSegment.
         var segments: [StageSegment] = []
         for (i, f) in feats.enumerated() {
             let stage = labels[i] == "awake" ? "wake" : labels[i]
@@ -222,7 +218,7 @@ public enum SleepStagerV2 {
     /// to push it awake is held. Motion (`zmvv`) and the jerk gate — which by construction cannot fire on a
     /// quiescent epoch (`jerkMax ≤ floor × gateMult`) — still drive wake on any epoch that actually moved.
     static func motionQuiescent(_ f: Epoch) -> Bool {
-        f.moveFrac <= 0.0 && f.jerkMax <= f.jerkScale * jerkFloorGateMult
+        f.isMotionRead && f.moveFrac <= 0.0 && f.jerkMax <= f.jerkScale * jerkFloorGateMult
     }
 
     /// Weight of the RSA respiration-regularity term (regular → deep, irregular → REM).
@@ -276,6 +272,9 @@ public enum SleepStagerV2 {
         /// guard reads it — the deep term and the REM ramp stay fractions of the session, which is what they
         /// are (see `cyclePrior`).
         let minutesSinceOnset: Double
+        /// False for an epoch without a movement reading in a night that has them (`features`). Nobody knows then whether the wrist
+        /// was still, so its movement counts for neither side and a raised heart rate speaks for itself.
+        var isMotionRead = true
     }
 
     // MARK: - Feature extraction
@@ -411,6 +410,11 @@ public enum SleepStagerV2 {
         }()
         let moveThr = jerkScale * jerkFloorMoveMult
 
+        // A strap that hands over movement now and then, or none in the whole night, is taken as before: there an epoch without any is
+        // the rule. Where most epochs have it, one without is a hole.
+        let read = raws.reduce(0) { $0 + ($1.jerks.isEmpty ? 0 : 1) }
+        let isMotionTheRule = read * 2 >= raws.count
+
         // PASS 2 — move fraction against the night-relative threshold; carry the floor on each epoch so the
         // wake gate in stageEpochs() can be night-relative too.
         var feats: [Epoch] = []
@@ -420,7 +424,8 @@ public enum SleepStagerV2 {
             feats.append(Epoch(
                 start: r.start, hr: r.hr, hrVar: r.hrVar, hrFlat11: r.hrFlat11,
                 moveFrac: Double(moves) / Double(r.gapSec), jerkMax: r.jerkMax, respReg: r.respReg,
-                clock: r.clock, jerkScale: jerkScale, minutesSinceOnset: r.minutes))
+                clock: r.clock, jerkScale: jerkScale, minutesSinceOnset: r.minutes,
+                isMotionRead: !r.jerks.isEmpty || !isMotionTheRule))
         }
         return feats
     }
@@ -699,7 +704,7 @@ public enum SleepStagerV2 {
         }
         let zhr = zfun(feats.map { $0.hr })
         let zhv = zfun(feats.map { $0.hrVar })
-        let zmv = zfun(feats.map { Optional($0.moveFrac) })
+        let zmv = zfun(feats.map { $0.isMotionRead ? $0.moveFrac : nil })
         let zrg = zfun(feats.map { $0.respReg })
 
         // HR-flatness percentile rank within the night (bisect_right / n), neutral 0.5 when missing.
@@ -714,7 +719,7 @@ public enum SleepStagerV2 {
         var seq: [[String: Double]] = []
         seq.reserveCapacity(feats.count)
         for f in feats {
-            let zhrv = zhr(f.hr), zhvv = zhv(f.hrVar), zmvv = zmv(f.moveFrac)
+            let zhrv = zhr(f.hr), zhvv = zhv(f.hrVar), zmvv = zmv(f.isMotionRead ? f.moveFrac : nil)
             let gate = deepGateSlope * max(0.0, fpct(f.hrFlat11) - deepGateThresh)
             // Cardiac contribution to the AWAKE emission. On a motion-quiescent epoch the wrist did not move,
             // so a raised HR / HR-variability alone must NOT promote wake — clamp the cardiac term to ≤ 0,
@@ -754,24 +759,24 @@ public enum SleepStagerV2 {
     /// Exposed Pass-2 lattice output for W5.3 forward-backward posterior confidence without altering
     /// `stageEpochs` / Viterbi label output (`I1` byte-identity invariant).
     public struct StagedLattice: Sendable, Equatable {
-        public let epochStarts: [Int]
+        package let epochStarts: [Int]
         public let labels: [String]
-        public let emissions: [[String: Double]]
+        let emissions: [[String: Double]]
         public let hr: [Double?]
-        public let moveFrac: [Double]
-        public let respReg: [Double?]
+        let moveFrac: [Double]
+        package let respReg: [Double?]
     }
 
     /// Run Pass-1 and Pass-2 feature extraction + Viterbi (reusing `stageCache` when identical inputs were
     /// already staged) and return both the exact Pass-2 emissions and decoded labels on the observed epochs.
-    public static func stageLattice(
+    package static func stageLattice(
         start: Int, end: Int, grav: [GravitySample], hr: [HRSample], rr: [RRInterval]
     ) -> StagedLattice {
         stageSessionWithLattice(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: []).lattice
     }
 
     /// Compute forward-backward posteriors on the exact Pass-2 V2 lattice (uniform start, `floorZeroTransitions: true`).
-    public static func posteriors(
+    package static func posteriors(
         for lattice: StagedLattice, invalidEpochStarts: Set<Int> = []
     ) -> [SleepEpochConfidence.PosteriorResult] {
         let n = lattice.emissions.count

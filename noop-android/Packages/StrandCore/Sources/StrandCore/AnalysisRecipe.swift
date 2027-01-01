@@ -4,7 +4,7 @@ import WhoopStore
 /// The fork's analysis recipe lineage (AI-n): which version the stored derived values mean, and what a
 /// migration from an older recipe has to redo. Moved out of `IntelligenceEngine` (Android plan B3 step 2) so
 /// every platform reads one recipe; the rules for bumping it are in `docs/fork/AGENT_RULES.md`.
-public enum AnalysisRecipe {
+package enum AnalysisRecipe {
     /// Version of the *meaning* of persisted derived scores. App marketing/build versions are
     /// deliberately unrelated: bump this only when an analytics change makes existing scores stale.
     // v2: RyanBR v11 changes persisted analysis inputs/outputs (including absolute nightly skin
@@ -246,16 +246,65 @@ public enum AnalysisRecipe {
     // (`WorkoutHeartRateFills.fillHealthConnect`), as Apple Health's workouts get theirs; the `.workoutHeartRate` step
     // runs it over the whole history. It rides on AI-35, which is in no release or testing build yet.
     // The full rebuild re-derives every day; no stored input is rewritten.
-    public static let currentVersion = 35
+    // AI-36 (2026-12-23, Goose) is one recipe for everything the scores changed in this release:
+    //   • Nothing is scored for a person nobody entered (K069). The made-up body of 30 years, 70 kg and 175 cm is
+    //     taken out: without an age there is no maximum heart rate, no Effort, no Fitness Age and no Body Age. A measured
+    //     maximum counts only with an age.
+    //   • Effort is never scored against 60 bpm at rest (K296). A day without a rate of its own takes the median of the
+    //     nights around it, and has no Effort when there are none.
+    //   • One rule for a heart-rate zone, between the resting and the maximum rate (K096): the minutes per zone of days,
+    //     workouts and AgeLess, and the load of a detected bout.
+    //   • The open day at the end of the day cycle no longer takes the Effort of the days after it.
+    //   • A nap the wearer added no longer hides the night the strap found, with readings or without (SLEEP-022).
+    //   • A WHOOP 4.0's skin temperature offset comes from its newest 21 days in the window, however long that is.
+    //   • Time without skin contact is time off the wrist for sleep, regularity and energy (`OffWristSpan`).
+    // The full rebuild re-derives every day with raw heart rate; a day without it keeps what it has. It is the first
+    // rebuild any phone runs (`lastUnwrittenVersion`), and it runs in slices (`DailyAnalysis.prepareAnalysisRecipe`).
+    // AI-37 (2026-12-24, Goose) works the energy of older workouts out again (`RebuildStep.workoutEnergy`). The released
+    // builds priced a finished workout with Keytel and wrote down nowhere that they had; the rescore and the detector fell
+    // back to the table of what a sport usually costs on a day without an aerobic ceiling, and marked both the same. Now a
+    // workout's own heart rate or pace gives its energy, with that written beside it, or it stores none. Its own number
+    // because gate builds have finished AI-36: a store at 36 would never do the step.
+    // AI-38 (2026-12-24, Goose) is the rule for how much has to be measured before there is a figure (`MeasuredEnough`):
+    //   • A night has an HRV, an SDNN and a resting heart rate from five five-minute windows on, 25 minutes. One window, and
+    //     for the resting rate one reading, was enough. Such a night has no Recovery and is in no baseline.
+    //   • A workout has an average, a peak and zones when its heart rate covers 70 % of its minutes, also a short one.
+    //   • An hour of the week's rhythm needs twenty minutes with a reading.
+    // Each scored night stores what was counted (`NightReadingKeys`). An imported day, and a day whose raw heart rate is
+    // gone, is not scored again: it keeps its figures and has no count.
+    // AI-39 (2026-12-24, Goose) works the same history out once more, because AI-38 was in the one tree before these were:
+    //   • The first way to stage a night (v1) is gone. A phone that was on it stages with v3.
+    //   • A night's figures come from the main night alone, and one that has too little in it is no measure for the others.
+    //   • Movement that was not read is not a still wrist, and time between two parts of a night that was not read is not awake.
+    //   • What is learned from the nights before is the sleep that was staged in them, from fourteen nights on.
+    //   • Vitality and Fitness Age need four of the seven days for each input, AgeLess fourteen, the stress score four nights.
+    //   • A workout's average, peak and strain that rested on too little of it go.
+    //   • A watch's SDNN makes no Recovery any more (`AppleHealthDay`; the store takes the old ones out itself). A day that a ring
+    //     measured too is scored from the ring.
+    // A day whose raw heart rate is gone is not scored again and keeps what it has (`StoredDays`).
+    // AI-40 (2026-12-24, Goose): a day is from 04:00 to 04:00 where the wearer was (`GooseDay`), for everything done on it.
+    //   • Strain, steps, the energy of the strap and the number of sessions ran from one sleep to the next, and from midnight on a day
+    //     without a sleep and on the day that goes on. So a workout at 00:30 was on two days, or on none.
+    //   • Each day's strain is taken against the maximum heart rate of that day, and not against today's.
+    //   • The energy by the hour (`WhoopDailyEnergyEstimate.modelVersion`), the movement behind the step estimate, and the minutes in
+    //     the zones for AgeLess are of the same hours.
+    //   • A workout after midnight takes the resting heart rate of the day it is on.
+    // Sleep, Recovery and Rest are what they were: a night is still told by the date on which it ends. A day whose raw heart rate is gone
+    // keeps the figures it has.
+    package static let currentVersion = 40
+
+    /// Up to this recipe no Goose phone wrote down which one its scores were made with: nothing called
+    /// `prepareAnalysisRecipe`. A store without a cursor that holds scores is on this one or an older one.
+    package static let lastUnwrittenVersion = 35
 
     /// The first recipe whose migration is the full rebuild. A store below it may still owe the legacy
     /// repairs of older recipes, which fix stored inputs rather than derive anything (`LegacyRepair`).
-    public static let oneRuleRecipe = 31
+    package static let oneRuleRecipe = 31
 
     /// The work every recipe bump does, in order. A step is done for one target recipe once its cursor
     /// position says so, so an interrupted rebuild resumes at the step it was in; the recipe cursor itself
     /// moves only after the last step.
-    public enum RebuildStep: Int, CaseIterable, Sendable {
+    package enum RebuildStep: Int, CaseIterable, Sendable {
         /// Legacy input repairs a store below `oneRuleRecipe` still owes (`legacyRepairs(from:)`).
         case legacyRepairs
         /// Every AgeLess week is deleted, so the daily pass rebuilds them all from the banked inputs.
@@ -263,7 +312,7 @@ public enum AnalysisRecipe {
         /// Each day's sustained workout peak over the whole raw history, which the daily step reads for the
         /// measured maximum heart rate (`MaxHeartRate.measuredLevels`).
         case workoutPeaks
-        /// Every day that has raw strap data, scored again in one pass.
+        /// Every day that has raw strap data, scored again, from today back in pieces (`runDailyHistoryPass`).
         case dailyHistory
         /// The Saturday-keyed weekly scores (Fitness Age, VO2max estimate, Vitality, Body Age) for every
         /// week the raw history covers.
@@ -278,16 +327,45 @@ public enum AnalysisRecipe {
         case cardioLoad
         /// The energy history over every day with raw strap data, at least the standard refresh window.
         case energyHistory
+        /// The energy that older builds stored with a workout, worked out again (`EnergyCorrections`). After the energy
+        /// history, which writes the ceiling of each day that heart rate is priced against.
+        case workoutEnergy
         /// The screens' snapshot, refreshed before the recipe cursor moves.
         case publish
     }
 
     /// Where the rebuild for a target recipe stands: `target * 100 + next step`. Kept in its own cursor so
     /// the recipe cursor keeps meaning "fully applied".
-    public static let rebuildCursor = "noopai:analysisRebuildPosition"
+    package static let rebuildCursor = "noopai:analysisRebuildPosition"
+
+    /// How far the daily step is for a target recipe: `target * 100 000 + days back from today that are scored again`.
+    /// The step goes on from there, and a page can say how far the rebuild is.
+    package static let rebuildDaysCursor = "noopai:analysisRebuildDays"
+
+    package static func rebuiltDaysPosition(target: Int, days: Int) -> Int { target * 100_000 + min(max(days, 0), 99_999) }
+
+    package static func rebuiltDays(target: Int, storedPosition: Int?) -> Int {
+        guard let storedPosition, storedPosition / 100_000 == target else { return 0 }
+        return storedPosition % 100_000
+    }
+
+    /// How far the workout step is for a target recipe: `target * 10^10 + the latest start it has not looked at`. It goes
+    /// from the newest back.
+    package static let rebuildWorkoutsCursor = "noopai:analysisRebuildWorkouts"
+
+    /// The cursor value once every workout from `startTs` on is done.
+    package static func rebuiltWorkoutsPosition(target: Int, before startTs: Int) -> Int {
+        target * 10_000_000_000 + min(max(startTs - 1, 0), 9_999_999_999)
+    }
+
+    /// The latest start to go on from, or the end of time when none is done for `target`.
+    package static func rebuiltWorkouts(target: Int, storedPosition: Int?) -> Int {
+        guard let storedPosition, storedPosition / 10_000_000_000 == target else { return 9_999_999_999 }
+        return storedPosition % 10_000_000_000
+    }
 
     /// The cursor value once `step` is done for `target`.
-    public static func rebuildPosition(target: Int, after step: RebuildStep) -> Int {
+    package static func rebuildPosition(target: Int, after step: RebuildStep) -> Int {
         target * 100 + step.rawValue + 1
     }
 
@@ -295,7 +373,7 @@ public enum AnalysisRecipe {
     /// done (the position after the last step: a rebuild stopped between that write and the recipe cursor's
     /// only has the recipe cursor left to write). A position written for another target (an older bump that
     /// never finished, or none) starts the rebuild from the beginning.
-    public static func firstOwedStep(target: Int, storedPosition: Int?) -> RebuildStep? {
+    package static func firstOwedStep(target: Int, storedPosition: Int?) -> RebuildStep? {
         guard let storedPosition, storedPosition / 100 == target else { return .legacyRepairs }
         let next = storedPosition % 100
         if next > RebuildStep.allCases.last!.rawValue { return nil }
@@ -304,24 +382,21 @@ public enum AnalysisRecipe {
 
     /// Repairs of stored INPUTS that older recipes shipped. They fix rows the rebuild reads, so a store that
     /// predates them still runs them first; the rebuild covers everything the other old recipes derived.
-    public enum LegacyRepair: Equatable, Sendable {
-        /// AI-13 to AI-15: session energy NOOP stored with Keytel, priced again by the current model.
-        case workoutEnergy
+    package enum LegacyRepair: Equatable, Sendable {
         /// AI-19: Apple daily projections retained from before their repair.
         case healthProjections
     }
 
     /// The legacy repairs a migration from `from` still owes, in order.
-    public static func legacyRepairs(from: Int) -> [LegacyRepair] {
+    package static func legacyRepairs(from: Int) -> [LegacyRepair] {
         var repairs: [LegacyRepair] = []
-        if from < 15 { repairs.append(.workoutEnergy) }
         if from < 19 { repairs.append(.healthProjections) }
         return repairs
     }
 
     /// Days the daily step must walk so it reaches the oldest day with raw strap data: from that local day
     /// through `today`, never fewer than the standard 21. No raw data at all keeps the standard window.
-    public static func rebuildDays(earliestRawDay: String?, today: String, standard: Int = 21) -> Int {
+    package static func rebuildDays(earliestRawDay: String?, today: String, standard: Int = 21) -> Int {
         // Day keys are calendar dates; counting them in UTC keeps a DST change from shifting the span.
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
@@ -339,24 +414,24 @@ public enum AnalysisRecipe {
     /// therefore lives under a fork namespace, and is shown as "AI-n", so that an upstream counter
     /// introduced later under a plain name can never be read as one of these numbers — a store carried
     /// over from upstream would otherwise look up to date and skip a rescore it still owes.
-    public static let cursor = "noopai:analysisRecipeVersion"
+    package static let cursor = "noopai:analysisRecipeVersion"
     /// Where recipes 1–8 were stored before the rename. Read once and adopted, never written.
-    public static let legacyCursor = "analysis:recipeVersion"
+    package static let legacyCursor = "analysis:recipeVersion"
     /// The last recipe this fork wrote under the legacy name. A larger value there did not come from
     /// this fork and is ignored.
-    public static let lastLegacyVersion = 8
+    package static let lastLegacyVersion = 8
 
     /// "AI-8": the recipe as Settings and the logs name it.
-    public static func label(_ version: Int) -> String { "AI-\(version)" }
+    package static func label(_ version: Int) -> String { "AI-\(version)" }
 
     /// The legacy cursor's value when this fork could have written it, otherwise nil.
-    public static func adoptableLegacy(_ legacy: Int?) -> Int? {
+    package static func adoptableLegacy(_ legacy: Int?) -> Int? {
         guard let legacy, (1...lastLegacyVersion).contains(legacy) else { return nil }
         return legacy
     }
 
     /// The stored recipe, adopting a pre-rename value into the fork-namespaced cursor the first time.
-    public static func storedVersion(_ store: WhoopStore) async throws -> Int? {
+    package static func storedVersion(_ store: WhoopStore) async throws -> Int? {
         if let stored = try await store.cursor(Self.cursor) { return stored }
         guard let legacy = adoptableLegacy(try await store.cursor(legacyCursor)) else {
             return nil
@@ -365,9 +440,27 @@ public enum AnalysisRecipe {
         return legacy
     }
 
-    public enum Decision: Equatable {
-        /// Existing installs predate the cursor. Trust their current rows and establish the baseline
-        /// without turning an ordinary reinstall into a historical reanalysis.
+    /// The recipe the stored scores were made with, written down when nobody has yet. Asked before a pass adds scores
+    /// of its own, so that a new install is told from one whose scores are older than the cursor.
+    package static func anchoredVersion(_ store: WhoopStore) async throws -> Int {
+        if let stored = try await storedVersion(store) { return stored }
+        let version: Int
+        switch decision(storedVersion: nil, openedFromUpstream: try await store.openedFromUpstreamMigrations(),
+                        holdsScores: try await holdsScores(store)) {
+        case .migrate(let from, _): version = from
+        case .anchorCurrent, .upToDate: version = currentVersion
+        }
+        try await store.setCursor(Self.cursor, version)
+        return version
+    }
+
+    /// Whether the store has any day that a pass scored.
+    static func holdsScores(_ store: WhoopStore) async throws -> Bool {
+        try await store.hasComputedDailyMetrics()
+    }
+
+    package enum Decision: Equatable {
+        /// Nothing is scored yet, so there is nothing to score again.
         case anchorCurrent
         case upToDate
         case migrate(from: Int, to: Int)
@@ -377,9 +470,14 @@ public enum AnalysisRecipe {
     /// no cursor for the same reason a pre-coordinator install has none, but its rows were NOT scored by
     /// this fork: upstream 11.6/11.7 persisted nights with sleep and no HRV or Charge. Anchoring would
     /// freeze those blanks, so it migrates from 0 instead.
-    public static func decision(storedVersion: Int?, openedFromUpstream: Bool = false) -> Decision {
+    ///
+    /// `holdsScores`: a pass of this fork has scored days in it, by a recipe nobody wrote down (`lastUnwrittenVersion`).
+    /// Anchoring would take the old scores for new ones, on every phone there is.
+    package static func decision(storedVersion: Int?, openedFromUpstream: Bool = false,
+                                holdsScores: Bool = false) -> Decision {
         guard let storedVersion else {
-            return openedFromUpstream ? .migrate(from: 0, to: currentVersion) : .anchorCurrent
+            if openedFromUpstream { return .migrate(from: 0, to: currentVersion) }
+            return holdsScores ? .migrate(from: lastUnwrittenVersion, to: currentVersion) : .anchorCurrent
         }
         guard storedVersion < currentVersion else { return .upToDate }
         return .migrate(from: storedVersion, to: currentVersion)

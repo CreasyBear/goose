@@ -140,6 +140,17 @@ final class MotionCorroboratedWakeTests: XCTestCase {
         XCTAssertFalse(SleepStagerV2.motionQuiescent(moved))
     }
 
+    /// Movement that was not read is not a still wrist, in a night that has it. A night without any movement is taken as it was.
+    func testAHoleInTheMovementIsNoStillWrist() {
+        let start = 1_790_000_010, end = start + 2 * 3_600, hole = (start + 3_600)..<(start + 5_400)
+        let hr = (start..<end).map { HRSample(ts: $0, bpm: 60) }
+        let still = (start..<end).filter { !hole.contains($0) }.map { GravitySample(ts: $0, x: 0, y: 0, z: 1) }
+        let night = SleepStagerV2.features(start: start, end: end, grav: still, hr: hr, rr: [])
+        XCTAssertEqual(night.filter { !SleepStagerV2.motionQuiescent($0) }.map(\.start), night.map(\.start).filter(hole.contains))
+        let without = SleepStagerV2.features(start: start, end: end, grav: [], hr: hr, rr: [])
+        XCTAssertTrue(without.allSatisfy(SleepStagerV2.motionQuiescent))
+    }
+
     // MARK: - detection level: confirmSleepWithHR motion corroboration
 
     /// A supplement night whose whole in-bed run is motionless but HR-elevated (median ~58 vs baseline 48,

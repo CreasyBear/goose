@@ -28,14 +28,14 @@ package com.noop.protocol
 // it with [payloadLimitOf], which never returns more than the frame size, so passing it is at least
 // as safe as the old size-only bound and never reads a byte that is not there.
 
-private fun ByteArray.u8(off: Int, limit: Int): Int? =
+internal fun ByteArray.u8(off: Int, limit: Int): Int? =
     if (off >= 0 && off + 1 <= limit) this[off].toInt() and 0xFF else null
 
-private fun ByteArray.u16(off: Int, limit: Int): Int? =
+internal fun ByteArray.u16(off: Int, limit: Int): Int? =
     if (off >= 0 && off + 2 <= limit) (this[off].toInt() and 0xFF) or ((this[off + 1].toInt() and 0xFF) shl 8)
     else null
 
-private fun ByteArray.u32(off: Int, limit: Int): Long? {
+internal fun ByteArray.u32(off: Int, limit: Int): Long? {
     if (off < 0 || off + 4 > limit) return null
     return (this[off].toLong() and 0xFFL) or
         ((this[off + 1].toLong() and 0xFFL) shl 8) or
@@ -123,6 +123,38 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
     internal var noStartDrops = 0
         private set
 
+    /** How many start-of-frame bytes were dropped because no frame can be as long as they declared. */
+    private var tooLongDrops = 0
+
+    /**
+     * How many times bytes were dropped that belong to no frame: a whole piece without a start, what follows a frame, or what
+     * stands before the next start. They are the rest of a frame whose first piece was lost. A run of zeros alone is not
+     * counted: a strap may fill up a piece with them, and a frame ends in its checksum.
+     */
+    private var strayDrops = 0
+
+    /** Each time bytes were dropped here, for whichever reason: the stream was read out of step, and a frame is missing. */
+    internal val outOfStep: Int get() = belowMinimumLengthDrops + headerChecksumDrops + tooLongDrops + strayDrops
+
+    /** Whether a frame has come out of here yet. What comes on a channel that never brought one can be something else. */
+    internal var hasBroughtFrame = false
+        private set
+
+    /** Bytes were lost here during a sync, before anybody could know that this channel carries frames. */
+    internal var hasUnheardLoss = false
+
+    private var isOverdue = false
+
+    /**
+     * Whether half a frame waits here for its rest. One that has got nothing more since this was last asked is dropped: its
+     * rest is lost, and it would swallow the frame that comes next.
+     */
+    internal fun noteHalfFrame(): Boolean {
+        if (tail == head) return false
+        if (isOverdue) reset() else isOverdue = true
+        return true
+    }
+
     /**
      * Drop any partial-frame remnant. Called on (re)connect so a stalled or garbage frame from one
      * session can't wedge the live stream in the next. The macOS BLEManager achieves the same by
@@ -131,6 +163,8 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
     fun reset() {
         head = 0
         tail = 0
+        isOverdue = false
+        hasUnheardLoss = false
         currentFrameFirstElapsedMs = Long.MIN_VALUE
         currentFrameAcceptanceEpoch = 0L
     }
@@ -142,33 +176,53 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
     /**
      * Feed one fragment arriving at monotonic [elapsedMs]; return zero or more complete [TimedFrame]s,
      * each carrying the monotonic ingress timestamp of the first fragment that contributed to it.
+     *
+     * An empty one stands in each place where bytes were dropped. One piece can end a block and begin the next, so only the place says
+     * which of the two may lack a frame. Twin of the core's `feedMarkingLoss`.
      */
     fun feedTimed(
         fragment: ByteArray, elapsedMs: Long, acceptanceEpoch: Long = 0L,
         onRejectedMetadata: ((ByteArray) -> Unit)? = null,
-    ): List<TimedFrame> = feedFrames(fragment, elapsedMs, acceptanceEpoch, onRejectedMetadata, ::TimedFrame)
+    ): List<TimedFrame> = feedFrames(fragment, elapsedMs, acceptanceEpoch, onRejectedMetadata, marksLoss = true, frame = ::TimedFrame)
 
     private inline fun <T> feedFrames(
         fragment: ByteArray,
         elapsedMs: Long,
         acceptanceEpoch: Long,
         noinline onRejectedMetadata: ((ByteArray) -> Unit)? = null,
-        frame: (ByteArray, Long, Long) -> T,
+        marksLoss: Boolean = false,
+        crossinline frame: (ByteArray, Long, Long) -> T,
     ): List<T> {
         val prevTail = tail
+        isOverdue = false
         append(fragment)
         val out = ArrayList<T>()
+        var heard = outOfStep
+        var endsInLoss = false
+        // What was dropped since the last look stood behind the last frame of [out] and in front of the next.
+        val markLoss = {
+            if (marksLoss && outOfStep > heard && !endsInLoss) {
+                out.add(frame(ByteArray(0), elapsedMs, acceptanceEpoch))
+                endsInLoss = true
+            }
+            heard = outOfStep
+        }
         while (true) {
+            markLoss()
             val sof = indexOfSof()
             if (sof < 0) {
                 // No SOF left in the window: nothing here is salvageable, so drop it all.
                 if (head == 0 && tail > 0) noStartDrops += 1
+                noteStray(until = tail)
+                markLoss()
                 head = 0
                 tail = 0
                 break
             }
             // Skip any leading bytes ahead of the SOF instead of physically removing them.
-            if (sof > head) head = sof
+            noteStray(until = sof)
+            markLoss()
+            head = sof
             val avail = tail - head
             if (avail < 4) break
             // Frame length is encoded differently per family: WHOOP4 = u16 @[1..3], total = length + 4;
@@ -193,6 +247,7 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
                 // for bytes that can never arrive over BLE — the live stream would freeze until a
                 // reconnect. The largest real WHOOP frame is ~1920 B, so anything past the 8 KB ceiling
                 // is garbage: drop this 0xAA and resync to the next one.
+                tooLongDrops += 1
                 head += 1
                 continue
             }
@@ -234,12 +289,14 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
                 continue
             }
             if (avail < total) break
+            hasBroughtFrame = true
             val retained = head < prevTail
             out.add(frame(
                 data.copyOfRange(head, head + total),
                 if (retained) currentFrameFirstElapsedMs else elapsedMs,
                 if (retained) currentFrameAcceptanceEpoch else acceptanceEpoch,
             ))
+            endsInLoss = false
             head += total
         }
         if (tail > head && head >= prevTail) {
@@ -248,6 +305,14 @@ class Reassembler(private val family: DeviceFamily = DeviceFamily.WHOOP4) {
         }
         compact()
         return out
+    }
+
+    /** The bytes from [head] to [until] are about to be dropped. */
+    private fun noteStray(until: Int) {
+        for (i in head until until) if (data[i] != 0.toByte()) {
+            strayDrops += 1
+            return
+        }
     }
 
     /** Index of the first 0xAA at or after [head] in the live window, or -1 if none remain. */
@@ -321,6 +386,9 @@ enum class FrameRejectReason {
 
     /** The payload CRC32 was computed and disagreed. */
     PAYLOAD_CRC_MISMATCH,
+
+    /** A verified 5/MG envelope carried an unrecognised routing word. */
+    INVALID_ROUTING,
 }
 
 /**
@@ -580,7 +648,15 @@ object Framing {
             "exact WHOOP 5.0 frame must include its CRC32 trailer"
         }
         val crc32Ok = Crc.crc32(frame, 8, payloadEnd) == gotCrc32
-        val reason = integrityRejectReason(headerCrcOk = headerOk, payloadCrcOk = crc32Ok)
+        val routing = frame.u16(4, 6)
+        val integrityReason = integrityRejectReason(headerCrcOk = headerOk, payloadCrcOk = crc32Ok)
+        // 0 is used by existing CRC-valid offload replays, including ACK durability tests.
+        val validRouting = routing == 0 || routing == 1 || routing == 0x0100
+        val reason = if (integrityReason == FrameRejectReason.NONE && !validRouting) {
+            FrameRejectReason.INVALID_ROUTING
+        } else {
+            integrityReason
+        }
         return FrameCheck(
             ok = reason == FrameRejectReason.NONE,
             length = declaredLength,
@@ -600,6 +676,67 @@ object Framing {
             DeviceFamily.WHOOP4 -> verifyWhoop4(frame)
             DeviceFamily.WHOOP5 -> verifyWhoop5(frame)
         }
+
+    /**
+     * Packet types that ALWAYS require a known offset-4 routing word (`0`, `1`, or `0x0100`):
+     * commands/responses (`35..38`), live streams (`40`, `41`, `43`, `51`), and history metadata
+     * (`49` / MG alias `56`, so an unfamiliar-routing frame can never spoof `HISTORY_START`,
+     * `HISTORY_END`, or `HISTORY_COMPLETE`).
+     */
+    val STRICT_ROUTING_REQUIRED_TYPES: Set<Int> = setOf(
+        PacketType.COMMAND.rawValue,                   // 35
+        PacketType.COMMAND_RESPONSE.rawValue,          // 36
+        PacketType.PUFFIN_COMMAND.rawValue,            // 37
+        PacketType.PUFFIN_COMMAND_RESPONSE.rawValue,   // 38
+        PacketType.REALTIME_DATA.rawValue,             // 40
+        PacketType.LIVE_STEPS.rawValue,                // 41
+        PacketType.REALTIME_RAW_DATA.rawValue,         // 43
+        PacketType.METADATA.rawValue,                  // 49
+        PacketType.REALTIME_IMU_DATA_STREAM.rawValue,  // 51
+        PacketType.PUFFIN_METADATA.rawValue,           // 56
+    )
+
+    /**
+     * Known WHOOP 5/MG Format 1 Puffin auxiliary wrapper packet types (`53`, `54`, `55`).
+     */
+    val PUFFIN_HISTORY_WRAPPER_TYPES: Set<Int> = setOf(
+        PacketType.RELATIVE_PUFFIN_EVENTS.rawValue,             // 53
+        PacketType.PUFFIN_EVENTS_FROM_STRAP.rawValue,           // 54
+        PacketType.RELATIVE_BATTERY_PACK_CONSOLE_LOGS.rawValue, // 55
+    )
+
+    /**
+     * Returns `true` IFF [frame] is a wire-valid WHOOP 5/MG Format 1 non-control, non-metadata
+     * historical body frame (covering `47`, `48`, `50`, `52`, `53`, `54`, `55`, and any future
+     * CRC-valid auxiliary wrapper — strictly EXCLUDING [STRICT_ROUTING_REQUIRED_TYPES]):
+     * - [family] == [DeviceFamily.WHOOP5],
+     * - SOF == `0xAA`, Format == `0x01`, exact declared length >= [FrameLimits.WHOOP5_MINIMUM_FRAME_BYTES],
+     * - CRC-16-Modbus header checksum AND zlib CRC-32 payload checksum BOTH verify
+     *   (so strict [verifyFrame] either passed or failed ONLY with [FrameRejectReason.INVALID_ROUTING]),
+     * - inner packet type `frame[8]` is NOT in [STRICT_ROUTING_REQUIRED_TYPES].
+     *
+     * Strict routing remains enforced by [verifyFrame] everywhere else (commands, metadata `49`/`56`,
+     * live consumers, WHOOP 4, and any non-`W5_DATA_05` channel).
+     */
+    fun isWireValidWhoop5HistoryBodyFrame(frame: ByteArray, family: DeviceFamily): Boolean {
+        if (family != DeviceFamily.WHOOP5) return false
+        if (frame.size < FrameLimits.WHOOP5_MINIMUM_FRAME_BYTES) return false
+        if (frame[1] != 0x01.toByte()) return false
+        val rawType = frame[8].toInt() and 0xFF
+        if (rawType in STRICT_ROUTING_REQUIRED_TYPES) return false
+        val check = verifyFrame(frame, family)
+        return check.headerCrcOk == true &&
+            check.crc32Ok == true &&
+            (check.reason == FrameRejectReason.NONE || check.reason == FrameRejectReason.INVALID_ROUTING)
+    }
+
+    /**
+     * Returns `true` IFF [frame] satisfies [isWireValidWhoop5HistoryBodyFrame] AND its inner type
+     * is one of the known Puffin wrapper types (`53`, `54`, `55`).
+     */
+    fun isWireValidPuffinHistoryWrapper(frame: ByteArray, family: DeviceFamily): Boolean =
+        isWireValidWhoop5HistoryBodyFrame(frame, family) &&
+            (frame[8].toInt() and 0xFF) in PUFFIN_HISTORY_WRAPPER_TYPES
 
     /**
      * Family-aware envelope + CRC check — true only when the envelope, the structural length and BOTH
@@ -633,9 +770,7 @@ object Framing {
      * Canonical packet-type name, aliasing the Whoop 5.0 "puffin" types onto their base names: the enum
      * name, or `type<N>` for a byte nothing names, exactly as Swift's `canonicalTypeName` does.
      *
-     * Internal rather than private since #891 — the unhandled-packet-type census in `HistoricalStreams`
-     * renders through this so the two platforms report the same string for the same byte, instead of
-     * keeping a second copy of the rules that could drift.
+     * Internal, so that whatever names a type on this phone gives a byte the name that the core gives it (#891).
      */
     internal fun typeName(t: Int): String = when (t) {
         PuffinPacketType.PUFFIN_COMMAND_RESPONSE -> "COMMAND_RESPONSE"
@@ -740,6 +875,14 @@ object Framing {
         // their per-type 5.0 offsets are confirmed on hardware — we don't invent offsets.
         when (name) {
             "REALTIME_DATA" -> decodeRealtimeWhoop5(frame, limit, parsed)
+            "LIVE_STEPS" -> if (check.ok && frame.size == 36) {
+                val steps = Whoop5LiveSteps.decodeVerified(frame)
+                parsed["packet_counter"] = steps.packetCounter
+                parsed["unix"] = steps.unixTime
+                parsed["header_word"] = steps.headerWord
+                parsed["step_count"] = steps.stepCount
+                parsed["status"] = steps.status
+            }
             "METADATA" -> decodeMetadataWhoop5(frame, limit, parsed)
             "EVENT" -> decodeEventWhoop5(frame, limit, parsed)
             "COMMAND_RESPONSE" -> decodeCommandResponseWhoop5(frame, limit, check.ok, parsed)
@@ -810,23 +953,29 @@ object Framing {
         val cmd = frame.u8(10, limit) ?: return
         parsed["resp_cmd"] = commandLabel(cmd)
         frame.u8(11, limit)?.let { parsed["resp_seq"] = it }
-        frame.u8(12, limit)?.let { parsed["result"] = commandResultLabel(it) }
+        val result = frame.u8(12, limit)
+        result?.let { parsed["result"] = commandResultLabel(it) }
         if (CommandNumber.fromRaw(cmd) == CommandNumber.GET_BATTERY_LEVEL) {
             frame.u8(13, limit)?.let { pct -> if (pct <= 100) parsed["battery_pct"] = pct.toDouble() }
         }
         // GET_HELLO (145): HelloDecoder is the only reader of the body, which starts at 13 (after echo and
         // result) and ends where the CRC32 trailer starts (D7). Firmware is published only from a decoded
-        // 107-byte body; a pending reply says nothing and an unknown shape keeps its length and the decoder's
+        // recognised body; a pending reply says nothing and an unknown shape keeps its length and the decoder's
         // bounded window. The identity blocks are never read here: no serial, no token. This is a deliberate
         // divergence from the Swift Interpreter, which still reads the serial (noop-android/PROVENANCE.md).
         if (cmd == 145 && verified) {
-            val hello = HelloDecoder.decode(frame, 13, (limit - 13).coerceAtLeast(0))
+            val hello = HelloDecoder.decode(frame, 13, (limit - 13).coerceAtLeast(0), result)
             parsed["hello_len"] = hello.length
             when (hello) {
                 is HelloDecoder.Hello.Decoded -> {
                     parsed["hello_state"] = "decoded"
                     parsed["fw_version"] = hello.firmwareString
                     parsed["hello_prep_bits"] = hello.preparationBits
+                    parsed["hello_battery_pct"] = hello.batteryPercent
+                    parsed["hello_charging"] = hello.charging
+                    parsed["hello_on_wrist"] = hello.onWrist
+                    hello.lockState?.let { parsed["hello_lock_state"] = it.name }
+                    hello.lockCounter?.let { parsed["hello_lock_counter"] = it }
                 }
                 is HelloDecoder.Hello.Pending -> parsed["hello_state"] = "pending"
                 is HelloDecoder.Hello.Unknown -> {
@@ -882,15 +1031,15 @@ object Framing {
      * METADATA (PUFFIN_METADATA, type 56) for WHOOP 5.0/MG — the 4.0 METADATA layout + 4 (the inner
      * record starts at byte 8 vs 4): meta_type@10 (u8), and for a HISTORY_END additionally unix@11
      * (u32), subsec@15 (u16), trim_cursor@21 (u32). Without this, parseWhoop5 left every 5/MG METADATA
-     * frame field-less, so classifyHistoricalMeta could never recognise HISTORY_END/COMPLETE → the
-     * Backfiller never acked/trimmed → 5/MG offload never completed. Offsets verified against real
+     * frame field-less, so nothing could recognise HISTORY_END/COMPLETE and a 5/MG offload never
+     * completed. Offsets verified against real
      * WHOOP 5 HISTORY_END frames (Swift decodeWhoop5Metadata, Interpreter.swift:407). (#78)
      */
     private fun decodeMetadataWhoop5(frame: ByteArray, limit: Int, parsed: MutableMap<String, Any?>) {
         val mt = HistoryMetadata.subtype(frame, DeviceFamily.WHOOP5, limit) ?: return
         parsed["meta_type"] = metaLabel(mt)
         // Only a HISTORY_END carries unix/subsec/trim; the u-reads null out on the shorter
-        // START/COMPLETE frames, so classifyHistoricalMeta keys those off meta_type alone.
+        // START/COMPLETE frames, so those are told by meta_type alone.
         frame.u32(11, limit)?.let { parsed["unix"] = it.toInt() }
         frame.u16(15, limit)?.let { parsed["subsec"] = it }
         frame.u32(21, limit)?.let { parsed["trim_cursor"] = it.toInt() }

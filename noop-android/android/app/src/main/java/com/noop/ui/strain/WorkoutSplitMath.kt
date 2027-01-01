@@ -1,9 +1,11 @@
 package com.noop.ui.strain
 
+import com.noop.biohack.pk.GooseSeriesStats
+import com.noop.domain.TimedDatum
+
 import com.noop.analytics.RouteMath
 import com.noop.location.RoutePoint
 import com.noop.prefs.UnitSystem
-import com.noop.ui.goose.TimedDatum
 import com.noop.ui.strain.GooseWorkoutHrMath.ZoneModel
 import kotlin.math.abs
 import kotlin.math.max
@@ -200,8 +202,8 @@ internal object WorkoutSplitMath {
         if (activeS < MIN_DECOUPLING_ACTIVE_S) return null
         val fullPaces = splits.filter { it.full }.mapNotNull { it.paceSecPerKm }
         if (fullPaces.size < 2) return null
-        val mean = fullPaces.average()
-        val cv = sqrt(fullPaces.sumOf { (it - mean) * (it - mean) } / fullPaces.size) / mean
+        // How steady the pace was, as the engine measures spread relative to level.
+        val cv = GooseSeriesStats.coefficientOfVariation(fullPaces) ?: return null
         if (cv > MAX_STEADY_PACE_CV) return null
         fun ratio(p: Piece): Double? {
             val (covered, beats, _) = cover(p.spans, intervals, null)
@@ -223,7 +225,7 @@ internal object WorkoutSplitMath {
         val split = result?.splits?.lastOrNull { it.full } ?: return null
         return listOfNotNull(
             "${split.index}",
-            com.noop.ui.UnitFormatter.paceFromSecPerKm(split.paceSecPerKm, system),
+            com.noop.domain.UnitFormatter.paceFromSecPerKm(split.paceSecPerKm, system),
             splitBpm(split)?.let { "$it bpm" },
         ).joinToString(" · ")
     }

@@ -13,6 +13,8 @@ import com.noop.ble.SyntheticStrap
 import com.noop.ble.SyntheticStrapGattOps
 import com.noop.ble.WhoopBleClient
 import com.noop.ble.WhoopModel
+import com.noop.ble.lastClockOffsetMeasurement
+import com.noop.ble.lastLiveBiometricObservation
 import com.noop.protocol.CommandNumber
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
@@ -358,21 +360,18 @@ class LinkLedgerScenarioFixturesTest {
     fun accumulatorPersists1700msLagZeroClockSentinelAndRejectsBrokenRrWindows() {
         val store = InMemoryLinkLedger()
         val acc = LinkSessionAccumulator("acc-clock-1", 1_800_000_000_000L, "AA:BB:CC:DD:EE:FF", "whoop5")
-        // Pre-SET_CLOCK measurement must not touch the row.
+        // An answer that matches none of our requests must not touch the row.
         assertFalse(
             acc.recordClockMeasurement(
-                ClockOffsetCalculator.compute(
-                    sendAtMs = 1_800_000_000_000L,
-                    recvAtMs = 1_800_000_000_040L,
-                    strapClockMs = 1_800_000_000_000L,
-                    postSetClock = false,
+                ClockSyncExchangeTracker().onGetClockReply(
+                    strapClockSec = 1_800_000_000L, wallRecvMs = 1_800_000_000_040L, monoRecvMs = 40L, respSeq = 7,
                 ),
             ),
         )
         assertNull(acc.snapshot().clockStatus)
         assertNull(acc.snapshot().clockOffsetMs)
 
-        // Post-SET_CLOCK 1700 ms lag lands and persists.
+        // A 1700 ms lag lands and persists.
         assertTrue(
             acc.recordClockMeasurement(
                 ClockOffsetCalculator.compute(
@@ -492,8 +491,8 @@ class LinkLedgerScenarioFixturesTest {
             bleLooper = Looper.getMainLooper(),
         )
         client.diagnosticLinkLedger = ledger
-        client.firmwareCapabilityStore = fwStore
-        client.linkClock = testClock
+        client.assembly.diagnostics.firmwareCapabilityStore = fwStore
+        client.assembly.diagnostics.linkClock = testClock
 
         priv("startScan", arrayOf(WhoopModel::class.java, Boolean::class.java), arrayOf(WhoopModel.WHOOP5_MG, false))
         priv("connectToDevice", arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java), arrayOf(device, false, true))
@@ -504,7 +503,6 @@ class LinkLedgerScenarioFixturesTest {
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         set("cmdCharacteristic", cmd)
         set("connectedFamily", DeviceFamily.WHOOP5)
-        set("reassembler", com.noop.protocol.Reassembler(DeviceFamily.WHOOP5))
         set("sessionStarted", true)
         client.onBondStateChanged(BluetoothDevice.BOND_BONDING, BluetoothDevice.BOND_BONDED, addr)
 
@@ -515,7 +513,9 @@ class LinkLedgerScenarioFixturesTest {
         ShadowLooper.idleMainLooper(3, TimeUnit.SECONDS)
 
         // Issue SET_CLOCK + GET_CLOCK through real client.send() and let SyntheticStrap reply on fd4b0003.
-        client.send(CommandNumber.SET_CLOCK, byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0), withResponse = true)
+        client.assembly.commands.strapClock.write {
+            client.send(CommandNumber.SET_CLOCK, byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0), withResponse = true)
+        }
         client.send(CommandNumber.GET_CLOCK, byteArrayOf(), withResponse = true)
         ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
 
@@ -527,13 +527,13 @@ class LinkLedgerScenarioFixturesTest {
         ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
 
         // Verify live provenance tagging before disconnect.
-        val lastObs = client.lastLiveBiometricObservation()
+        val lastObs = client.assembly.lastLiveBiometricObservation()
         assertNotNull("Expected live 0x2A37 observation tagged", lastObs)
         assertEquals(TsSource.PHONE_LIVE_RX, lastObs!!.tsSource)
         assertTrue(lastObs.phoneRxAtMs > 0L)
 
         // Verify post-SET_CLOCK RTT midpoint offset was captured within +/-1 ms of 1700 ms lag.
-        val clockMeas = client.lastClockOffsetMeasurement()
+        val clockMeas = client.assembly.lastClockOffsetMeasurement()
         assertNotNull("Expected GET_CLOCK RTT offset measurement", clockMeas)
         assertTrue("Clock measurement should be valid: $clockMeas", clockMeas!!.valid)
         assertTrue(clockMeas.postSetClock)
@@ -649,8 +649,8 @@ class LinkLedgerScenarioFixturesTest {
             bleLooper = Looper.getMainLooper(),
         )
         client.diagnosticLinkLedger = ledger
-        client.firmwareCapabilityStore = fwStore
-        client.linkClock = manualClock
+        client.assembly.diagnostics.firmwareCapabilityStore = fwStore
+        client.assembly.diagnostics.linkClock = manualClock
 
         priv("startScan", arrayOf(WhoopModel::class.java, Boolean::class.java), arrayOf(WhoopModel.WHOOP5_MG, false))
         priv("connectToDevice", arrayOf(BluetoothDevice::class.java, Boolean::class.java, Boolean::class.java), arrayOf(device, false, true))
@@ -661,11 +661,10 @@ class LinkLedgerScenarioFixturesTest {
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
         set("cmdCharacteristic", cmd)
         set("connectedFamily", DeviceFamily.WHOOP5)
-        set("reassembler", com.noop.protocol.Reassembler(DeviceFamily.WHOOP5))
         set("sessionStarted", true)
 
         // A 600 ms ATT queue delay must not be counted in the RTT of the accepted GET_CLOCK.
-        client.send(CommandNumber.SET_CLOCK, ByteArray(8), withResponse = true)
+        client.assembly.commands.strapClock.write { client.send(CommandNumber.SET_CLOCK, ByteArray(8), withResponse = true) }
         client.send(CommandNumber.GET_CLOCK, byteArrayOf(), withResponse = true)
         ShadowLooper.idleMainLooper()
         fun clockTrace() = ops.writes.map { it[10].toInt() and 0xFF }
@@ -751,6 +750,6 @@ class LinkLedgerScenarioFixturesTest {
         // Disconnect clears pending clock tracker state cleanly.
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
         client.awaitDiagnosticWrites()
-        assertNull(client.lastClockOffsetMeasurement())
+        assertNull(client.assembly.lastClockOffsetMeasurement())
     }
 }

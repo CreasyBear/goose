@@ -4,52 +4,52 @@ import WhoopStore
 /// Bounded, window-scoped facts for the Strength overview. It deliberately contains no relative
 /// training-load interpretation: that belongs to Training Load, while this type answers how often,
 /// how long and how much resistance training was recorded in the selected period.
-public struct StrengthOverview: Equatable, Sendable {
-    public struct PersonalRecord: Identifiable, Equatable, Sendable {
-        public let exerciseId: String
-        public let exerciseTitle: String
-        public let workoutId: String
-        public let timestamp: Int
-        public let estimatedOneRepMaxKg: Double
+struct StrengthOverview: Equatable, Sendable {
+    struct PersonalRecord: Identifiable, Equatable, Sendable {
+        let exerciseId: String
+        let exerciseTitle: String
+        let workoutId: String
+        let timestamp: Int
+        let estimatedOneRepMaxKg: Double
 
-        public var id: String { "\(workoutId)|\(exerciseId)" }
+        var id: String { "\(workoutId)|\(exerciseId)" }
     }
 
-    public let sessionCount: Int
-    public let trainingDayCount: Int
-    public let workingSetCount: Int
-    public let ratedSetCount: Int
-    public let volumeLoadKg: Double
-    public let volumeSetCount: Int
-    public let durationSeconds: Int
-    public let durationSessionCount: Int
-    public let sessionsPerWeek: Double
+    let sessionCount: Int
+    let trainingDayCount: Int
+    let workingSetCount: Int
+    let ratedSetCount: Int
+    let volumeLoadKg: Double
+    let volumeSetCount: Int
+    let durationSeconds: Int
+    let durationSessionCount: Int
+    let sessionsPerWeek: Double
     /// Mean recorded RPE of the rated working sets, or nil when none carries a rating. An unrated set
     /// never enters as an assumed effort; `rpeCoverage` states how much of the work this describes.
-    public let averageRPE: Double?
+    let averageRPE: Double?
     /// Calendar weeks, aligned to the wearer's week start, that contain at least one session.
-    public let activeWeekCount: Int
+    let activeWeekCount: Int
     /// Calendar weeks from the first session in the window through the window end. Counting from the
     /// first session keeps a long all-time window from reading as years of missed training.
-    public let observedWeekCount: Int
+    let observedWeekCount: Int
     /// The longest run of consecutive active weeks inside the window.
-    public let longestActiveWeekStreak: Int
-    public let personalRecords: [PersonalRecord]
+    let longestActiveWeekStreak: Int
+    let personalRecords: [PersonalRecord]
 
-    public var rpeCoverage: Double {
+    var rpeCoverage: Double {
         workingSetCount > 0 ? Double(ratedSetCount) / Double(workingSetCount) : 0
     }
 
-    public var durationCoverage: Double {
+    var durationCoverage: Double {
         sessionCount > 0 ? Double(durationSessionCount) / Double(sessionCount) : 0
     }
 
-    public var weeklyConsistency: Double {
+    var weeklyConsistency: Double {
         observedWeekCount > 0 ? Double(activeWeekCount) / Double(observedWeekCount) : 0
     }
 
     /// `firstWeekday` follows `Calendar`: 1 = Sunday, 2 = Monday.
-    public static func calculate(workouts: [HevyWorkout],
+    static func calculate(workouts: [HevyWorkout],
                                  templates: [String: HevyExerciseTemplate],
                                  from: Int, to: Int,
                                  tzOffsetSeconds: Int = 0,

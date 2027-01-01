@@ -5,13 +5,25 @@ import WhoopStore
 
 /// The one body-measurement resolver, assembled from every store that holds a reading (moved from `Repository`,
 /// Android plan B3 step 4). Weight goes through `WeightSeries`, the canonical weight resolver; every other
-/// measurement is a `LabMarkerRow` in the `bodyMeasurement` category under the active strap or Apple Health; and
-/// Apple Health's body fat and lean mass are daily metric points under `apple-health`, read under their own source.
-public enum BodyMetricsReader {
-    /// Apple Health body readings stored as daily metric points rather than markers.
-    public static let appleHealthBodyKeys = ["body_fat", "lean_mass"]
+/// measurement is a `LabMarkerRow` in the `bodyMeasurement` category under the active strap or the phone's health store;
+/// and the body fat and lean mass of that store are daily metric points, read under their own source.
+package enum BodyMetricsReader {
+    /// The phone's health store: Apple Health, or Health Connect on Android. A phone has one or the other.
+    static let healthStores = [MetricResolver.appleHealthSource, MetricResolver.healthConnectSource]
+    /// Its body readings that are stored as daily metric points rather than markers.
+    package static let appleHealthBodyKeys = ["body_fat", "lean_mass"]
 
-    public static func read(reader: StoreReader, activeDeviceId: String, days: Int, now: Date = Date()) async -> BodyMetrics {
+    package static func read(reader: StoreReader, activeDeviceId: String, days: Int, now: Date = Date()) async -> BodyMetrics {
+        (try? await collect(reader: reader, activeDeviceId: activeDeviceId, days: days, now: now) { _ in }) ?? BodyMetrics(readings: [:])
+    }
+
+    /// `read`, throwing when a source of a measurement could not be read: a stored figure must not rest on the older one of another.
+    package static func readChecked(reader: StoreReader, activeDeviceId: String, days: Int, now: Date = Date()) async throws -> BodyMetrics {
+        try await collect(reader: reader, activeDeviceId: activeDeviceId, days: days, now: now) { throw $0 }
+    }
+
+    private static func collect(reader: StoreReader, activeDeviceId: String, days: Int, now: Date,
+                                failed: (any Error) throws -> Void) async throws -> BodyMetrics {
         var readings: [String: [BodyReading]] = [:]
         let from = StoreReader.localDayKey(now.addingTimeInterval(-Double(days) * 86_400))
         let to = StoreReader.localDayKey(now.addingTimeInterval(86_400))
@@ -30,10 +42,9 @@ public enum BodyMetricsReader {
         // waist HealthKit imports lands under `apple-health`. Reading only one silently hid a whole
         // source — and it hid the Apple one, which is exactly the sync the Body page promises.
         var rows: [LabMarkerRow] = []
-        for scope in Set([activeDeviceId, MetricResolver.appleHealthSource]) {
-            rows += (try? await store.labMarkers(
-                deviceId: scope,
-                category: LabMarkerCategory.bodyMeasurement.rawValue)) ?? []
+        for scope in Set([activeDeviceId] + healthStores) {
+            do { rows += try await store.labMarkers(deviceId: scope, category: LabMarkerCategory.bodyMeasurement.rawValue) }
+            catch { try failed(error) }
         }
         for row in rows {
             // A qualitative entry has no number and cannot answer a body question.
@@ -45,15 +56,17 @@ public enum BodyMetricsReader {
                 BodyReading(day: row.day, takenAt: row.takenAt, value: value,
                             source: row.source, id: row.id))
         }
-        for key in appleHealthBodyKeys {
-            for point in (try? await store.metricSeries(deviceId: MetricResolver.appleHealthSource, key: key,
-                                                        from: from, to: to)) ?? [] {
+        for source in healthStores { for key in appleHealthBodyKeys {
+            var points: [MetricPoint] = []
+            do { points = try await store.metricSeries(deviceId: source, key: key, from: from, to: to) }
+            catch { try failed(error) }
+            for point in points {
                 let instant = WeightSeries.date(forDay: point.day).map { Int($0.timeIntervalSince1970) } ?? 0
                 readings[key, default: []].append(
                     BodyReading(day: point.day, takenAt: instant, value: point.value,
-                                source: MetricResolver.appleHealthSource))
+                                source: source))
             }
-        }
+        } }
 
         return BodyMetrics(readings: readings)
     }

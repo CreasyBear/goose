@@ -93,9 +93,38 @@ final class StrainScorerTests: XCTestCase {
         XCTAssertNil(StrainScorer.banisterAverageTRIMP(minutes: 0, averageHR: 125, maxHR: 190, restingHR: 60, sex: "male"))
     }
 
-    func testTanakaAndDefaultMax() {
+    func testTanaka() {
         XCTAssertEqual(StrainScorer.tanakaHRmax(age: 30), 187.0, accuracy: 1e-9)
-        XCTAssertEqual(StrainScorer.defaultMaxHR(age: 30), 190)
+    }
+
+    /// Without a maximum heart rate there is no strain, no zones and no curve, and the reason is named. An hour hard
+    /// on the heart must not be scored against a maximum nobody has.
+    func testWithoutAMaximumThereIsNoStrainAndTheReasonIsNamed() {
+        let hour = hr(150, 3_600)
+        XCTAssertNil(StrainScorer.strain(hour, maxHR: nil, restingHR: 60, lowIntensity: .counted))
+        let result = StrainScorer.score(hour, maxHR: nil, restingHR: 60, lowIntensity: .counted)
+        XCTAssertNil(result.value)
+        XCTAssertNil(result.zoneSeconds)
+        XCTAssertEqual(result.refusal, .noMaximumHeartRate)
+        XCTAssertEqual(result.hrMax, 0)
+        XCTAssertEqual(StrainScorer.score(hour, maxHR: 0, restingHR: 60, lowIntensity: .counted).refusal, .noMaximumHeartRate)
+        let start = hour[0].ts
+        XCTAssertTrue(StrainScorer.effortCurve(hour, start: start, cuts: [start + 1_800, start + 3_600], maxHR: nil,
+                                               restingHR: 60).isEmpty)
+        // A day without a reading says so first: an age would not help it.
+        XCTAssertEqual(StrainScorer.score([], maxHR: nil, restingHR: 60).refusal, .noHeartRate)
+    }
+
+    /// Without a measured resting heart rate there is no strain, no zones and no curve, and the reason is named.
+    func testWithoutARestingRateThereIsNoStrainAndTheReasonIsNamed() {
+        let hour = hr(150, 3_600)
+        XCTAssertNil(StrainScorer.strain(hour, maxHR: 190, lowIntensity: .counted))
+        let result = StrainScorer.score(hour, maxHR: 190, lowIntensity: .counted)
+        XCTAssertNil(result.value)
+        XCTAssertNil(result.zoneSeconds)
+        XCTAssertEqual(result.refusal, .noRestingHeartRate)
+        XCTAssertEqual(result.restingHR, 0)
+        XCTAssertTrue(StrainScorer.effortCurve(hour, start: 0, cuts: [1_800, 3_600], maxHR: 190).isEmpty)
     }
 
     func testTrimpToStrainCeilingMapsTo100() {
@@ -213,14 +242,21 @@ final class StrainScorerTests: XCTestCase {
         XCTAssertNil(StrainScorer.strain(tooFew, maxHR: 190, restingHR: 60))
     }
 
-    func testLightDayHonestlyScoresZeroNotFabricated() {
-        // #482: HR that never crosses ~50% HRR earns ZERO Effort, by design. With max 184 / rest 60,
-        // zone 1 starts at 122 bpm; a day spent at 82–110 stays below it. The fix must NOT invent
-        // load to make the gauge "look alive" — both a dense (4.0) and a sparse (5/MG) light day = 0.
+    func testLightStretchEarnsExactlyTheStaticSubFloorShareNotFabricated() throws {
+        // #482: the gauge must never invent load to "look alive". With max 184 / rest 60, 105 bpm is
+        // 36% HRR, below the 50% floor: since `effort.curve2438.v2` such time outside a workout weighs the
+        // static 0.30 share of its curve weight, and nothing more — the same for a dense (4.0) and a
+        // sparse (5/MG) stream of the same 20 minutes.
         let denseLight = hr(105, 1200, start: 0)                     // 4.0-style, 20 min at 1 Hz
         let sparseLight = hrEvery(105, 40)                           // 5/MG-style, 40 × 30 s
-        XCTAssertEqual(StrainScorer.strain(denseLight, maxHR: 184, restingHR: 60), 0.0)
-        XCTAssertEqual(StrainScorer.strain(sparseLight, maxHR: 184, restingHR: 60), 0.0)
+        let weight = StrainScorer.effortWeight(pctHRR: 45.0 / 124.0 * 100)
+        let expected = StrainScorer.effortValue(load: 20 * weight * StrainScorer.effortOutsideWorkoutSubFloorWeight)
+        let dense = try XCTUnwrap(StrainScorer.strain(denseLight, maxHR: 184, restingHR: 60))
+        XCTAssertEqual(dense, expected, accuracy: 0.011)
+        XCTAssertEqual(try XCTUnwrap(StrainScorer.strain(sparseLight, maxHR: 184, restingHR: 60)), expected, accuracy: 0.011)
+        // The same minutes logged as a workout carry their full weight.
+        let asWorkout = try XCTUnwrap(StrainScorer.strain(denseLight, maxHR: 184, restingHR: 60, lowIntensity: .counted))
+        XCTAssertGreaterThan(asWorkout, dense * 2)
     }
 
     func testSparseStreamScoresRealWorkout() {

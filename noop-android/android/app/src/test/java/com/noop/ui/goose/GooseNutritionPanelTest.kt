@@ -1,26 +1,31 @@
 package com.noop.ui.goose
 
 
-import com.noop.ui.displayName
-import com.noop.ui.nutrition.extractNutritionDaySummary
-import com.noop.ui.biohack.*
-import com.noop.biohack.BiohackStoreProvider
 import com.noop.biohack.BiohackTrialStoreOps
 import com.noop.biohack.BiomarkerBand
 import com.noop.biohack.BiomarkerPanel
 import com.noop.biohack.BiomarkerReading
 import com.noop.biohack.BiomarkerVault
-import com.noop.biohack.ConfounderType
 import com.noop.biohack.InMemoryBiohackStore
 import com.noop.biohack.JournalImpactRow
 import com.noop.biohack.JournalImpactStatus
 import com.noop.biohack.MealTimingClass
 import com.noop.biohack.MealTimingSource
-import com.noop.biohack.MetabolicDayLog
 import com.noop.biohack.Nof1ProtocolEngine
 import com.noop.biohack.Pharmacokinetics
 import com.noop.biohack.ProtocolState
-import com.noop.core.CoreFood
+import com.noop.biohack.seedSyntheticBiohackDemo
+import com.noop.core.Result
+import com.noop.corebridge.FoodAdapter
+import com.noop.data.ToolsAndMoreStore.extractPromotableJournalFindings
+import com.noop.data.ToolsAndMoreStore.formatActiveProtocolHeadline
+import com.noop.data.ToolsAndMoreStore.mergeVoiceDictationNote
+import com.noop.readmodel.FoodDayRequest
+import com.noop.readmodel.FoodDayState
+import com.noop.ui.biohack.buildUnitSafeBloodworkSummary
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -33,7 +38,7 @@ import java.time.ZoneOffset
 class GooseNutritionPanelTest {
 
     @Test
-    fun extractNutritionDaySummaryComputesMacrosChronologicalMealsAndLatestMealTimestamp() {
+    fun extractNutritionDaySummaryComputesMacrosChronologicalMealsAndLatestMealTimestamp() = runBlocking {
         val zone = ZoneOffset.UTC
         val day = LocalDate.of(2026, 11, 20)
         val breakfastTs = day.atTime(8, 15).toEpochSecond(zone)
@@ -42,88 +47,214 @@ class GooseNutritionPanelTest {
         val dessertEntryTs = day.atTime(19, 45).toEpochSecond(zone)
         val bedtimeTs = day.atTime(23, 0).toEpochSecond(zone)
 
-        val coreDay = CoreFood.Day(
-            day = "2026-11-20",
-            meals = listOf(
-                CoreFood.Meal(
-                    kind = "dinner",
-                    start = dinnerTs,
-                    entries = listOf(
-                        CoreFood.Entry(
-                            id = "e3", loggedAt = dinnerTs, day = "2026-11-20", meal = "dinner",
-                            foodId = null, name = "Grilled Salmon", brand = null, grams = 220.0,
-                            portionLabel = null, totals = mapOf("energy_kcal" to 480.0, "protein_g" to 46.0),
-                            per100g = null, origin = "quick", healthId = null,
-                        ),
-                        CoreFood.Entry(
-                            id = "e4", loggedAt = dessertEntryTs, day = "2026-11-20", meal = "dinner",
-                            foodId = null, name = "Blueberries", brand = null, grams = 100.0,
-                            portionLabel = null, totals = mapOf("energy_kcal" to 60.0, "protein_g" to 1.0),
-                            per100g = null, origin = "quick", healthId = null,
-                        ),
+        val dayJson = JSONObject()
+            .put("day", "2026-11-20")
+            .put(
+                "totals",
+                JSONObject()
+                    .put("energy_kcal", 1470.0)
+                    .put("protein_g", 110.0)
+                    .put("carbs_g", 145.0)
+                    .put("fat_g", 48.0),
+            )
+            .put(
+                "meals",
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("kind", "dinner")
+                            .put("start", dinnerTs)
+                            .put("totals", JSONObject().put("energy_kcal", 540.0).put("protein_g", 47.0))
+                            .put(
+                                "entries",
+                                JSONArray()
+                                    .put(
+                                        JSONObject()
+                                            .put("id", "e3")
+                                            .put("loggedAt", dinnerTs)
+                                            .put("day", "2026-11-20")
+                                            .put("meal", "dinner")
+                                            .put("name", "Grilled Salmon")
+                                            .put("grams", 220.0)
+                                            .put("origin", "quick")
+                                            .put("totals", JSONObject().put("energy_kcal", 480.0).put("protein_g", 46.0)),
+                                    )
+                                    .put(
+                                        JSONObject()
+                                            .put("id", "e4")
+                                            .put("loggedAt", dessertEntryTs)
+                                            .put("day", "2026-11-20")
+                                            .put("meal", "dinner")
+                                            .put("name", "Blueberries")
+                                            .put("grams", 100.0)
+                                            .put("origin", "quick")
+                                            .put("totals", JSONObject().put("energy_kcal", 60.0).put("protein_g", 1.0)),
+                                    ),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("kind", "breakfast")
+                            .put("start", breakfastTs)
+                            .put("totals", JSONObject().put("energy_kcal", 310.0).put("protein_g", 11.0))
+                            .put(
+                                "entries",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", "e1")
+                                        .put("loggedAt", breakfastTs)
+                                        .put("day", "2026-11-20")
+                                        .put("meal", "breakfast")
+                                        .put("name", "Oats")
+                                        .put("grams", 80.0)
+                                        .put("origin", "quick")
+                                        .put("totals", JSONObject().put("energy_kcal", 310.0).put("protein_g", 11.0)),
+                                ),
+                            ),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("kind", "lunch")
+                            .put("start", lunchTs)
+                            .put("totals", JSONObject().put("energy_kcal", 620.0).put("protein_g", 52.0))
+                            .put(
+                                "entries",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", "e2")
+                                        .put("loggedAt", lunchTs)
+                                        .put("day", "2026-11-20")
+                                        .put("meal", "lunch")
+                                        .put("name", "Chicken Bowl")
+                                        .put("grams", 350.0)
+                                        .put("origin", "quick")
+                                        .put("totals", JSONObject().put("energy_kcal", 620.0).put("protein_g", 52.0)),
+                                ),
+                            ),
                     ),
-                    totals = mapOf("energy_kcal" to 540.0, "protein_g" to 47.0),
-                ),
-                CoreFood.Meal(
-                    kind = "breakfast",
-                    start = breakfastTs,
-                    entries = listOf(
-                        CoreFood.Entry(
-                            id = "e1", loggedAt = breakfastTs, day = "2026-11-20", meal = "breakfast",
-                            foodId = null, name = "Oats", brand = null, grams = 80.0,
-                            portionLabel = null, totals = mapOf("energy_kcal" to 310.0, "protein_g" to 11.0),
-                            per100g = null, origin = "quick", healthId = null,
-                        ),
-                    ),
-                    totals = mapOf("energy_kcal" to 310.0, "protein_g" to 11.0),
-                ),
-                CoreFood.Meal(
-                    kind = "lunch",
-                    start = lunchTs,
-                    entries = listOf(
-                        CoreFood.Entry(
-                            id = "e2", loggedAt = lunchTs, day = "2026-11-20", meal = "lunch",
-                            foodId = null, name = "Chicken Bowl", brand = null, grams = 350.0,
-                            portionLabel = null, totals = mapOf("energy_kcal" to 620.0, "protein_g" to 52.0),
-                            per100g = null, origin = "quick", healthId = null,
-                        ),
-                    ),
-                    totals = mapOf("energy_kcal" to 620.0, "protein_g" to 52.0),
-                ),
-            ),
-            totals = mapOf("energy_kcal" to 1470.0, "protein_g" to 110.0, "carbs_g" to 145.0, "fat_g" to 48.0),
-            otherKcal = null,
-            otherSource = null,
-        )
+            )
 
-        val summary = extractNutritionDaySummary(coreDay, "2026-11-20", zone)
-        assertTrue(summary.hasLoggedMeals)
-        assertEquals(1470.0, summary.totalKcal, 1e-6)
-        assertEquals(110.0, summary.proteinG, 1e-6)
-        assertEquals(145.0, summary.carbsG, 1e-6)
-        assertEquals(48.0, summary.fatG, 1e-6)
-        assertEquals(listOf("BREAKFAST", "LUNCH", "DINNER"), summary.meals.map { it.label })
-        assertEquals("8:15\u00A0AM", summary.meals[0].timeLabel)
-        assertEquals("7:45\u00A0PM", summary.meals[2].timeLabel)
-        assertEquals(dessertEntryTs, summary.latestMealEpochSec)
+        FoodAdapter.resetForTest()
+        try {
+            FoodAdapter.runtimeAvailable = { true }
+            FoodAdapter.runtimeCall = { op, _ ->
+                if (op == "food.day") dayJson.toString() else null
+            }
+            val res = FoodAdapter.foodDay(
+                FoodDayRequest(
+                    generation = 1L,
+                    sessionId = "live",
+                    sourceRevision = 1L,
+                    nowSec = bedtimeTs,
+                    dayISO = "2026-11-20",
+                    zoneID = "UTC",
+                    fromSec = day.atStartOfDay().toEpochSecond(zone),
+                    throughSec = day.plusDays(1).atStartOfDay().toEpochSecond(zone),
+                ),
+            )
+            assertTrue(res is Result.Ok)
+            val proj = (res as Result.Ok).value
+            val state = FoodDayState(
+                generation = proj.generation,
+                sourceRevision = proj.sourceRevision,
+                dayISO = proj.dayISO,
+                zoneID = proj.zoneID,
+                source = proj.source,
+                missingReasons = proj.missingReasons,
+                mealIds = proj.mealIds,
+                energyKcal = proj.energyKcal,
+                proteinG = proj.proteinG,
+                goalKcal = proj.goalKcal,
+                mealTimesSec = proj.mealTimesSec,
+                fedState = proj.fedState,
+                traceEpochSec = proj.traceEpochSec,
+                eatenKcal = proj.eatenKcal,
+                burnedKcal = proj.burnedKcal,
+                complete = proj.complete,
+                undoTokens = proj.undoTokens,
+                meals = proj.meals,
+            )
 
-        val resolved = Pharmacokinetics.resolveMealTiming(
-            foodLogLastMealEpochSec = summary.latestMealEpochSec,
-            manualOverrideEpochSec = null,
-            bedtimeEpochSec = bedtimeTs,
-        )
-        assertNotNull(resolved)
-        assertEquals(MealTimingSource.FOOD_LOG, resolved!!.source)
-        assertEquals(MealTimingClass.OPTIMAL_FASTED, resolved.assessment.classification)
-        assertEquals(3.25, resolved.assessment.lastMealToBedtimeHours, 0.01)
+            assertEquals(3, proj.mealIds.size)
+            assertEquals(3, proj.meals.size)
+            assertEquals(1470.0, requireNotNull(proj.energyKcal), 1e-6)
+            assertEquals(110.0, requireNotNull(proj.proteinG), 1e-6)
+            assertEquals(
+                listOf("Oats", "Chicken Bowl", "Grilled Salmon, Blueberries"),
+                state.meals.map { it.title },
+            )
+            assertEquals(listOf("breakfast", "lunch", "dinner"), state.meals.map { it.slot })
+            assertEquals(listOf(310.0, 620.0, 540.0), state.meals.map { it.kcal })
+            assertEquals("20:45", com.noop.ui.formatEpochHm(day.atTime(20, 45).toEpochSecond(zone), "UTC"))
+            assertEquals("08:15", com.noop.ui.formatEpochHm(state.meals[0].epochSec, "UTC"))
+            assertEquals("19:45", com.noop.ui.formatEpochHm(state.meals[2].epochSec, "UTC"))
+            assertEquals(dessertEntryTs, state.latestMealEpochSec)
+
+            val resolved = Pharmacokinetics.resolveMealTiming(
+                foodLogLastMealEpochSec = state.latestMealEpochSec,
+                manualOverrideEpochSec = null,
+                bedtimeEpochSec = bedtimeTs,
+            )
+            assertNotNull(resolved)
+            assertEquals(MealTimingSource.FOOD_LOG, resolved!!.source)
+            assertEquals(MealTimingClass.OPTIMAL_FASTED, resolved.assessment.classification)
+            assertEquals(3.25, resolved.assessment.lastMealToBedtimeHours, 0.01)
+        } finally {
+            FoodAdapter.resetForTest()
+        }
     }
 
     @Test
-    fun extractNutritionDaySummaryHandlesEmptyAndNullDaysCleanly() {
-        val empty = extractNutritionDaySummary(null, "2026-11-20", ZoneOffset.UTC)
-        assertFalse(empty.hasLoggedMeals)
-        assertNull(empty.latestMealEpochSec)
-        assertEquals("2026-11-20", empty.dayKey)
+    fun extractNutritionDaySummaryHandlesEmptyAndNullDaysCleanly() = runBlocking {
+        val zone = ZoneOffset.UTC
+        val day = LocalDate.of(2026, 11, 20)
+        FoodAdapter.resetForTest()
+        try {
+            FoodAdapter.runtimeAvailable = { true }
+            FoodAdapter.runtimeCall = { op, _ ->
+                if (op == "food.day") """{"day":"2026-11-20","meals":[],"totals":{}}""" else null
+            }
+            val res = FoodAdapter.foodDay(
+                FoodDayRequest(
+                    generation = 1L,
+                    sessionId = "live",
+                    sourceRevision = 1L,
+                    nowSec = day.atTime(12, 0).toEpochSecond(zone),
+                    dayISO = "2026-11-20",
+                    zoneID = "UTC",
+                    fromSec = day.atStartOfDay().toEpochSecond(zone),
+                    throughSec = day.plusDays(1).atStartOfDay().toEpochSecond(zone),
+                ),
+            )
+            val proj = (res as Result.Ok).value
+            val emptyState = FoodDayState(
+                generation = proj.generation,
+                sourceRevision = proj.sourceRevision,
+                dayISO = proj.dayISO,
+                zoneID = proj.zoneID,
+                source = proj.source,
+                missingReasons = proj.missingReasons,
+                mealIds = proj.mealIds,
+                energyKcal = proj.energyKcal,
+                proteinG = proj.proteinG,
+                goalKcal = proj.goalKcal,
+                mealTimesSec = proj.mealTimesSec,
+                fedState = proj.fedState,
+                traceEpochSec = proj.traceEpochSec,
+                eatenKcal = proj.eatenKcal,
+                burnedKcal = proj.burnedKcal,
+                complete = proj.complete,
+                undoTokens = proj.undoTokens,
+            )
+            assertTrue("no_meals" in emptyState.missingReasons)
+            assertTrue(emptyState.mealIds.isEmpty())
+            assertTrue(proj.meals.isEmpty())
+            assertNull(emptyState.energyKcal)
+            assertNull(emptyState.latestMealEpochSec)
+            assertEquals("2026-11-20", emptyState.dayISO)
+        } finally {
+            FoodAdapter.resetForTest()
+        }
     }
 
     @Test
@@ -169,7 +300,7 @@ class GooseNutritionPanelTest {
         // H2 regression: repeated promotions from seeded demo (T-104 active, E-101..E-103) must
         // mint strictly monotonic T-105 -> T-106, close every prior active trial, and never overwrite T-105.
         val store = InMemoryBiohackStore()
-        BiohackStoreProvider.seedSyntheticDemoIfEmpty(store, LocalDate.of(2026, 11, 20))
+        seedSyntheticBiohackDemo(store, LocalDate.of(2026, 11, 20))
         assertEquals("T-104", store.activeTrial()?.protocol?.trialId)
 
         val finding1 = JournalImpactRow(
@@ -204,66 +335,6 @@ class GooseNutritionPanelTest {
         val archivedT105 = store.listTrials().first { it.protocol.trialId == "T-105" }
         assertEquals("Magnesium", archivedT105.protocol.compound)
         assertEquals(ProtocolState.INCONCLUSIVE, archivedT105.state)
-    }
-
-    @Test
-    fun applyQuickMealLogToMetabolicPreservesManualOverrideBedtimeAndNeverRewindsCoreOff() {
-        // M4 regression
-        val zone = ZoneOffset.UTC
-        val day = LocalDate.of(2026, 11, 20)
-        val breakfast0800 = day.atTime(8, 0).toEpochSecond(zone)
-        val dinner1900 = day.atTime(19, 0).toEpochSecond(zone)
-        val late2100 = day.atTime(21, 0).toEpochSecond(zone)
-        val late2130 = day.atTime(21, 30).toEpochSecond(zone)
-        val customBed2215 = day.atTime(22, 15).toEpochSecond(zone)
-        val defaultBed2300 = day.atTime(23, 0).toEpochSecond(zone)
-
-        // 1. Core-on: logging breakfast at 08:00 does NOT clobber later 21:00 manual override or 22:15 bedtime
-        val withManualLate = MetabolicDayLog(
-            date = "2026-11-20",
-            lastMealEpochSec = late2100,
-            bedtimeEpochSec = customBed2215,
-        )
-        val afterBreakfastCoreOn = applyQuickMealLogToMetabolic(
-            log = withManualLate,
-            mealEpochSec = breakfast0800,
-            persistedInCoreFood = true,
-            fallbackBedtimeSec = defaultBed2300,
-        )
-        assertEquals(late2100, afterBreakfastCoreOn.lastMealEpochSec)
-        assertEquals(customBed2215, afterBreakfastCoreOn.bedtimeEpochSec)
-        assertTrue(ConfounderType.LATE_MEAL in afterBreakfastCoreOn.confounders)
-
-        // 2. Core-on: logging a LATER dinner at 21:30 clears earlier 19:00 manual override so Food Log drives timing
-        val withEarlierManual = MetabolicDayLog(
-            date = "2026-11-20",
-            lastMealEpochSec = dinner1900,
-            bedtimeEpochSec = customBed2215,
-        )
-        val afterLateDinnerCoreOn = applyQuickMealLogToMetabolic(
-            log = withEarlierManual,
-            mealEpochSec = late2130,
-            persistedInCoreFood = true,
-            fallbackBedtimeSec = defaultBed2300,
-        )
-        assertNull(afterLateDinnerCoreOn.lastMealEpochSec)
-        assertEquals(customBed2215, afterLateDinnerCoreOn.bedtimeEpochSec)
-        assertTrue(ConfounderType.LATE_MEAL in afterLateDinnerCoreOn.confounders)
-
-        // 3. Core-off: logging 08:00 breakfast after 21:30 dinner NEVER rewinds lastMealEpochSec backwards
-        val coreOffAfterDinner = MetabolicDayLog(
-            date = "2026-11-20",
-            lastMealEpochSec = late2130,
-            bedtimeEpochSec = customBed2215,
-        )
-        val coreOffAfterBreakfast = applyQuickMealLogToMetabolic(
-            log = coreOffAfterDinner,
-            mealEpochSec = breakfast0800,
-            persistedInCoreFood = false,
-            fallbackBedtimeSec = defaultBed2300,
-        )
-        assertEquals(late2130, coreOffAfterBreakfast.lastMealEpochSec)
-        assertEquals(customBed2215, coreOffAfterBreakfast.bedtimeEpochSec)
     }
 
     @Test

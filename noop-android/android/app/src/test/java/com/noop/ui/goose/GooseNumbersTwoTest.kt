@@ -1,7 +1,10 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.nutrition.measuredDayBurnKcal
+import com.noop.core.Result
+import com.noop.corebridge.FoodAdapter
+import com.noop.domain.EpochWindow
+import com.noop.domain.TimedDatum
+import com.noop.readmodel.FoodEnergyRequest
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
 import com.noop.ui.strain.GooseWorkoutHrMath
@@ -10,6 +13,8 @@ import com.noop.data.DemoSeeder
 import com.noop.data.WorkoutRow
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -17,6 +22,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GooseNumbersTwoTest {
+    @After
+    fun tearDown() {
+        FoodAdapter.resetForTest()
+    }
     private val window = EpochWindow(0L, 86_400L)
     private fun row(zones: String?, start: Long = 1_000L, minutes: Int = 60) = WorkoutRow(
         deviceId = "d", startTs = start, endTs = start + minutes * 60L, sport = "Run", source = "import",
@@ -27,13 +36,13 @@ class GooseNumbersTwoTest {
     @Test fun importedDayZonesAreSessionPercentOfEachWorkoutDuration() {
         val a = row("""{"z1":10,"z2":20,"z3":15,"z4":5,"z5":0}""", minutes = 60) // sums to 50 %
         val b = row("""{"z1":50,"z2":0,"z3":0,"z4":0,"z5":0}""", start = 9_000L, minutes = 30)
-        val zones = strainDayZones(null, window, GooseWorkoutHrMath.ZoneModel(190.0), listOf(a, b)) { emptyList() }
+        val zones = strainDayZones(null, window, com.noop.ui.strain.CannedZones.OF_190, listOf(a, b)) { emptyList() }
         assertEquals(listOf(6.0 + 15.0, 12.0, 9.0, 3.0, 0.0), zones.map { it.minutes })
         assertEquals(45.0, zones.sumOf { it.minutes }, 1e-9)
     }
 
     @Test fun importedDayWithNothingStoredStaysEmptyForTheNoDataText() {
-        val zones = strainDayZones(null, window, GooseWorkoutHrMath.ZoneModel(190.0), listOf(row(null))) { emptyList() }
+        val zones = strainDayZones(null, window, com.noop.ui.strain.CannedZones.OF_190, listOf(row(null))) { emptyList() }
         assertTrue(zones.none { it.minutes > 0.0 })
         assertNull(GooseWorkoutHrMath.storedZoneMinutes("""{"z1":0}""", 30.0))
         assertNull(GooseWorkoutHrMath.storedZoneMinutes("not json", 30.0))
@@ -44,23 +53,40 @@ class GooseNumbersTwoTest {
         assertEquals(listOf(4.0, 12.0, 0.0, 0.0, 0.0), m)
     }
 
-    // 2. The cell says what the number is.
-    @Test fun activeCellLabelMatchesItsNumber() {
-        val noHr = summarizeDayStrainMetrics(50.0, null, emptyList(), 90.0, EpochWindow(0L, 86_400L), 0L)
-        assertEquals("Active", noHr.activeLabel)
-        assertEquals("1h 30m", noHr.activeDurationText)
-        assertEquals("No data", summarizeDayStrainMetrics(null, null, emptyList(), 0.0, EpochWindow(0L, 86_400L), 0L).activeDurationText)
-    }
-
     // Food & Energy and the Strain day share one burn rule, including a day older than the 30-day Energy reads.
-    @Test fun oldDayBurnReadsTheSameOnFoodAndStrainAndNoneSaysNoData() {
+    @Test fun oldDayBurnReadsTheSameOnFoodAndStrainAndNoneSaysNoData() = runBlocking {
         val day = java.time.LocalDate.now().minusDays(60).toString()
-        val stored = com.noop.core.CoreEnergyDetail.DailyBurn(day, 2410.0, 900.0)
-        // Food has no summary for that day (selected null) and falls back to the stored burn; Strain passes it directly.
-        assertEquals(2410.0, measuredDayBurnKcal(null, null, day, stored)!!, 0.0)
-        assertNull(measuredDayBurnKcal(null, null, day, com.noop.core.CoreEnergyDetail.DailyBurn(day, null, null)))
-        assertNull(measuredDayBurnKcal(null, null, day, com.noop.core.CoreEnergyDetail.DailyBurn(day, 0.0, null)))
-        assertNull(measuredDayBurnKcal(null, null, day, null))
+        suspend fun readOldBurn(burnsJson: String): Double? {
+            FoodAdapter.runtimeAvailable = { true }
+            FoodAdapter.runtimeCall = { op, _ ->
+                when (op) {
+                    "food.day" -> """{"day":"$day","meals":[],"totals":{}}"""
+                    "energy.detail" -> """{"today":"2026-12-20","day":"$day","summaries":[]}"""
+                    "energy.plan" -> """{"available":true,"today":"2026-12-20","burnedByDay":{}}"""
+                    "energy.burns" -> burnsJson
+                    else -> """{}"""
+                }
+            }
+            val res = FoodAdapter.foodEnergy(
+                FoodEnergyRequest(
+                    generation = 1L,
+                    sessionId = "live:1",
+                    sourceRevision = 1L,
+                    nowSec = 1_766_220_000L,
+                    dayISO = day,
+                    zoneID = "UTC",
+                    profileId = "default",
+                    comparisonDayISO = null,
+                ),
+            )
+            assertTrue(res is Result.Ok)
+            return (res as Result.Ok).value.expendedKcal
+        }
+
+        assertEquals(2410.0, readOldBurn("""{"burns":[{"day":"$day","total":2410.0,"active":900.0}]}""")!!, 0.0)
+        assertNull(readOldBurn("""{"burns":[{"day":"$day"}]}"""))
+        assertNull(readOldBurn("""{"burns":[{"day":"$day","total":0.0}]}"""))
+        assertNull(readOldBurn("""{"burns":[]}"""))
     }
 
     // 3. One source for header and readout.

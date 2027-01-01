@@ -1,10 +1,11 @@
 package com.noop.ui.goose
 
+import com.noop.domain.GooseLogic
+import com.noop.domain.PacketTone
+import com.noop.domain.StrapPacketReadout
+import com.noop.domain.StrapPacketRow
 
-import com.noop.ui.GooseLogic
-import com.noop.ui.PacketTone
-import com.noop.ui.StrapPacketReadout
-import com.noop.ui.StrapPacketRow
+
 import com.noop.ui.strain.matches
 import com.noop.ble.ledger.PacketInventory
 import com.noop.ble.ledger.PacketSeen

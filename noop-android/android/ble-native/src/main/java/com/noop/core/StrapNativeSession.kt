@@ -16,6 +16,42 @@ data class StrapReceiptOwner(val id: String, val writer: StrapFrameWriter?)
 data class StrapLiveFrameOwner(val deviceId: String, val offeredToCore: Boolean)
 
 /**
+ * Wire integer provenance codes for inbound BLE frames crossing JNI into Swift `FrameOrigin`.
+ * Fail-closed default is [UNKNOWN] (`0`), which never grants historical event credit.
+ */
+object StrapFrameOrigin {
+    const val UNKNOWN = 0
+    const val DATA_CHANNEL = 1
+    const val EVENT_CHANNEL = 2
+    const val COMMAND_CHANNEL = 3
+    const val AUX_CHANNEL = 4
+}
+
+/**
+ * What the records of one history block are judged by: whether their time can be right, and what it becomes. Two
+ * readers see each block, Kotlin's and the core's. A record that only one of them refuses is either stored on a wrong
+ * day or kept nowhere, so the core gets the values Kotlin uses, with the block's END. Twin of Swift `HistoryBasis`.
+ */
+@Deprecated("Legacy frame fixture surface")
+data class StrapHistoryBasis(
+    /** What the strap said its clock was, and the phone's time then; null when it has not said. A guess is no answer. */
+    val clockDevice: Long?,
+    val clockWall: Long?,
+    /** The strap's own oldest and newest record, when it has said. */
+    val oldestUnix: Long?,
+    val newestUnix: Long?,
+    /** The time now. No record can be younger. */
+    val nowUnix: Long,
+    /**
+     * How many frames Kotlin has kept for itself since the last START or END and not given to the core: none. Null when nobody
+     * counted them, and then the core cannot say whether every frame of the block came.
+     */
+    val keptElsewhere: Int? = null,
+    /** Wire provenance code ([StrapFrameOrigin]) for stand-in test readers sharing the 4-arg interface. */
+    val originCode: Int = StrapFrameOrigin.UNKNOWN,
+)
+
+/**
  * Public scoped native strap-session surface exported by `:ble-native` (`RC-H4 Wave 2`).
  *
  * Supplies writer selection, live frame ingress, and scoped history attempt begin/frame/end/await/close
@@ -64,21 +100,506 @@ object StrapNativeSession {
 
     fun offloadFrame(frame: ByteArray) = CoreShadow.offloadFrame(frame)
 
-    fun beginAttempt(attempt: Long, continued: Boolean): Boolean =
-        CoreShadow.beginAttempt(attempt, continued)
+    /** Starts sync [sync]. The core takes every frame of it, stores the rows, and archives what becomes no row. */
+    fun syncBegin(sync: Long, whoop5: Boolean, continued: Boolean, offWrist: Boolean): Boolean =
+        CoreShadow.syncBegin(sync, whoop5, continued, offWrist)
 
-    fun offerAttemptFrame(attempt: Long, frame: ByteArray): Boolean =
-        CoreShadow.offerAttemptFrame(attempt, frame)
+    /**
+     * Supplies verified attempt-scoped `GET_DATA_RANGE` ring state (`readPointer`, `writePointer`,
+     * `capacity`) to native `ShadowSession` / `Backfiller`. Pass `readPointer < 0` to clear.
+     */
+    fun setExternalRange(sync: Long, readPointer: Long, writePointer: Long, capacity: Long): Boolean =
+        CoreShadow.setExternalRange(sync, readPointer, writePointer, capacity)
 
-    fun offerAttemptEnd(attempt: Long, receipt: Long, frame: ByteArray): Boolean =
-        CoreShadow.offerAttemptEnd(attempt, receipt, frame)
+    /**
+     * Hands over any history frame. [block] counts the blocks of the sync; [basis] is what an END is judged by. An empty
+     * [frame] says that something came from the strap just here and became no frame.
+     */
+    @Deprecated("Use HistoryAdmission.receive for a live attempt")
+    fun syncFrame(
+        sync: Long,
+        block: Long,
+        frame: ByteArray,
+        basis: StrapHistoryBasis,
+        originCode: Int = StrapFrameOrigin.UNKNOWN,
+    ): StrapFrameKind = CoreShadow.syncFrame(sync, block, frame, basis, originCode)
 
-    fun awaitReceipt(attempt: Long, receipt: Long, timeoutMs: Long): Boolean =
-        CoreShadow.awaitReceipt(attempt, receipt, timeoutMs)
+    /** Waits for what became of [block]. Never on the main thread. */
+    @Deprecated("Use HistoryAdmission.finish for a live attempt")
+    fun syncAnswer(sync: Long, block: Long, timeoutMs: Long): StrapBlockAnswer =
+        CoreShadow.syncAnswer(sync, block, timeoutMs)
 
-    fun offloadEnded(attempt: Long) = CoreShadow.offloadEnded(attempt)
+    /** A live grant can only come from the writer which opened and received this attempt. */
+    fun beginHistory(sync: Long, source: String, generation: Int, whoop5: Boolean,
+                     continued: Boolean, offWrist: Boolean): HistoryAdmission? = withFrameWriter { writer ->
+        if (writer == null || writer.id != source || !CoreShadow.syncBegin(sync, whoop5, continued, offWrist)) null
+        else HistoryAdmission(sync, writer, activeSelection, generation, whoop5)
+    }
+
+    fun syncEnd(sync: Long) = CoreShadow.syncEnd(sync)
+
+    /** Ends sync [sync] and waits for what became of all of it. Never on the main thread. */
+    fun syncEnd(sync: Long, timeoutMs: Long): StrapSyncAnswer = CoreShadow.syncEnd(sync, timeoutMs)
 
     fun flush() = CoreShadow.flush()
 
     fun resetTally() = CoreShadow.resetTally()
+}
+
+/**
+ * Owned by one HistorySync ingestion queue.
+ * Enforces both bridge handoff integrity (`answer.frames == count`) and the strap's declared wire count
+ * from `HISTORY_END` against actual intact frames received, latching holdback on any loss, damage, or mismatch.
+ */
+class HistoryAdmission internal constructor(
+    private val handle: Long,
+    private val writer: StrapFrameWriter,
+    private val selection: StrapActiveSelection,
+    private val generation: Int,
+    private val whoop5: Boolean,
+) {
+    private val bytes = java.security.MessageDigest.getInstance("SHA-256")
+    private val encoder = java.util.Base64.getEncoder()
+    private var sequence = 1L
+    private var count = 0
+    private var brokenCount = 0
+    private val pieceIntactNonEvent = HashSet<String>()
+    private val pieceEventOrigins = HashMap<String, MutableSet<Int>>()
+    private val pieceEventTimestamps = HashMap<String, Long?>()
+    private val pieceEventNormalizedKeys = HashMap<String, String>()
+    private val pieceLiveEventKeys = HashSet<String>()
+    private var pieceNewestRecordUnix: Long? = null
+    private var declaredWireFrames: Long? = null
+    private var pieceEndUnix: Long? = null
+    private var pieceEndUnixSentinel = false
+    private var endIdentity: ByteArray? = null
+    private var lastAcceptedEndIdentity: ByteArray? = null
+    private var sawStartSinceLastEnd = false
+    private var closed = false
+    private var held = false
+
+    private fun current() = StrapNativeSession.withFrameWriter {
+        it === writer && StrapNativeSession.activeSelection === selection
+    }
+
+    /** Forwards verified attempt-scoped `GET_DATA_RANGE` ring state to the native session, or clears with `readPointer < 0`. */
+    fun setExternalRange(readPointer: Long, writePointer: Long, capacity: Long): Boolean {
+        if (!current()) return false
+        return CoreShadow.setExternalRange(handle, readPointer, writePointer, capacity)
+    }
+
+    fun receive(
+        block: Long,
+        frame: ByteArray,
+        oldest: Long?,
+        newest: Long?,
+        now: Long,
+        originCode: Int = StrapFrameOrigin.UNKNOWN,
+    ): StrapFrameKind {
+        if (closed || block != sequence || !current()) {
+            held = true
+            return StrapFrameKind.REFUSED
+        }
+        val kind = CoreShadow.syncFrame(handle, block, frame, StrapHistoryBasis(null, null, oldest, newest, now, 0), originCode)
+        if (kind == StrapFrameKind.REFUSED) held = true
+        // Empty frame is a stray-byte loss marker from Reassembler: StrandCore's Backfiller does not
+        // append it to chunk/digest/broken and decides whether to excuse it on a complete verified block
+        // or hold as frameMissed. Do NOT pollute bytes/count/brokenCount/held here — defer to CoreShadow.syncAnswer.
+        if (frame.isEmpty()) return kind
+        when (kind) {
+            StrapFrameKind.START -> {
+                pieceIntactNonEvent.clear()
+                pieceEventOrigins.clear()
+                pieceEventTimestamps.clear()
+                pieceEventNormalizedKeys.clear()
+                pieceLiveEventKeys.clear()
+                pieceNewestRecordUnix = null
+                sawStartSinceLastEnd = true
+            }
+            StrapFrameKind.RECORD -> {
+                val unfamiliarUnadmittedRouting = whoop5 &&
+                    frame.size >= WHOOP5_MINIMUM_FRAME_BYTES &&
+                    hasUnfamiliarWhoop5Routing(frame) &&
+                    !isWireValidWhoop5HistoryBodyFrame(frame, whoop5 = true, originCode = originCode)
+                if (unfamiliarUnadmittedRouting) {
+                    bytes.update(encoder.encode(frame))
+                    bytes.update(','.code.toByte())
+                    count++
+                    brokenCount++
+                    held = true
+                } else {
+                    val isEvent = isEventFrame(frame, whoop5)
+                    val isLiveChannelEvent = isEvent && originCode == StrapFrameOrigin.EVENT_CHANNEL
+                    if (isLiveChannelEvent) {
+                        // Intact EVENT_CHANNEL (2) type-48 frames are live-channel traffic: Backfiller records
+                        // only their normalized event key for cross-channel duplicate detection without adding to
+                        // chunk, answer.frames, or HistoryBlockReceipt digest.
+                        pieceLiveEventKeys.add(eventKey(frame, whoop5))
+                    } else {
+                        val encoded = encoder.encode(frame)
+                        bytes.update(encoded)
+                        bytes.update(','.code.toByte())
+                        count++
+                        val key = String(encoded, Charsets.US_ASCII)
+                        if (isEvent) {
+                            pieceEventOrigins.getOrPut(key) { HashSet() }.add(originCode)
+                            if (!pieceEventTimestamps.containsKey(key)) {
+                                pieceEventTimestamps[key] = eventUnix(frame, whoop5)
+                            }
+                            if (!pieceEventNormalizedKeys.containsKey(key)) {
+                                pieceEventNormalizedKeys[key] = eventKey(frame, whoop5)
+                            }
+                        } else {
+                            pieceIntactNonEvent.add(key)
+                            recordUnix(frame, whoop5)?.let { recUnix ->
+                                val prev = pieceNewestRecordUnix
+                                if (prev == null || recUnix > prev) pieceNewestRecordUnix = recUnix
+                            }
+                        }
+                    }
+                }
+            }
+            StrapFrameKind.BROKEN -> {
+                bytes.update(encoder.encode(frame))
+                bytes.update(','.code.toByte())
+                count++
+                brokenCount++
+                held = true
+            }
+            StrapFrameKind.END -> {
+                closed = true
+                declaredWireFrames = declaredWireFrameCount(frame, whoop5)
+                pieceEndUnix = endUnix(frame, whoop5)
+                pieceEndUnixSentinel = hasInvalidSentinelEndUnix(frame, whoop5)
+                endIdentity = endIdentityBytes(frame, whoop5)
+            }
+            else -> Unit
+        }
+        return kind
+    }
+
+    fun finish(block: Long, timeoutMs: Long, expectedEnd: String?): HistoryOutcome {
+        if (!closed || sequence != block || !current()) {
+            held = true
+            return HistoryOutcome(StrapBlockAnswer.held(StrapBlockAnswer.SYNC_OVER), null)
+        }
+        val answer = CoreShadow.syncAnswer(handle, block, timeoutMs)
+        val token = answer.endData
+        val counts = classifyBlockCounts(
+            nonEventIntact = pieceIntactNonEvent.size.toLong(),
+            eventOrigins = pieceEventOrigins,
+            eventTimestamps = pieceEventTimestamps,
+            newestRecordUnix = pieceNewestRecordUnix,
+            endUnix = pieceEndUnix,
+            liveChannelEventKeys = pieceLiveEventKeys,
+            eventNormalizedKeys = pieceEventNormalizedKeys,
+            endUnixIsSentinel = pieceEndUnixSentinel,
+        )
+        val isRepeatedEnd = !held && pieceIntactNonEvent.isEmpty() && !counts.hasNonLiveEvents &&
+            brokenCount == 0 && !sawStartSinceLastEnd &&
+            lastAcceptedEndIdentity != null && endIdentity != null &&
+            endIdentity!!.contentEquals(lastAcceptedEndIdentity)
+        val declared = if (isRepeatedEnd) null else declaredWireFrames
+        val wireCountMismatch = declared != null && (counts.verifiedIntact != declared || counts.actualAll != declared)
+        val brokenInBlock = brokenCount > 0
+        if (token == null || token != expectedEnd || !token.matches(Regex("[0-9a-f]{16}")) ||
+            answer.isStalled || answer.heldBecause != null || answer.neverCame != 0 ||
+            brokenInBlock || answer.frames != count || wireCountMismatch || !current()
+        ) {
+            held = true
+        }
+        val effectiveAnswer = if (held && answer.heldBecause == null) {
+            val reason = when {
+                brokenInBlock -> "frameBroken"
+                wireCountMismatch || answer.neverCame != 0 -> "frameMissed"
+                else -> StrapBlockAnswer.SYNC_OVER
+            }
+            answer.copy(endData = null, heldBecause = reason)
+        } else {
+            answer
+        }
+        val grant = if (held || token == null) null else {
+            lastAcceptedEndIdentity = endIdentity
+            val end = token.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val digest = bytes.digest(encoder.encode(end)).joinToString("") { "%02x".format(it) }
+            HistoryGrant(handle, sequence, writer.id, generation, digest, token)
+        }
+        bytes.reset()
+        sequence++
+        closed = false
+        count = 0
+        brokenCount = 0
+        pieceIntactNonEvent.clear()
+        pieceEventOrigins.clear()
+        pieceEventTimestamps.clear()
+        pieceEventNormalizedKeys.clear()
+        pieceLiveEventKeys.clear()
+        pieceNewestRecordUnix = null
+        declaredWireFrames = null
+        pieceEndUnix = null
+        pieceEndUnixSentinel = false
+        endIdentity = null
+        sawStartSinceLastEnd = false
+        return HistoryOutcome(effectiveAnswer, grant)
+    }
+
+    data class BlockFrameCounts(
+        val verifiedIntact: Long,
+        val actualAll: Long,
+        val verifiedEvents: Int,
+        val hasNonLiveEvents: Boolean,
+    )
+
+    companion object {
+        val STRICT_ROUTING_REQUIRED_TYPES: Set<Int> = setOf(
+            35, 36, 37, 38, // commands and responses
+            40, 41, 43, 51, // live HR, steps, raw data, motion
+            49, 56,         // METADATA / PUFFIN_METADATA (START / END / COMPLETE)
+        )
+        val PUFFIN_HISTORY_WRAPPER_TYPES: Set<Int> = setOf(53, 54, 55)
+        private const val WHOOP5_MINIMUM_FRAME_BYTES = 13
+        private const val WHOOP5_RAW_IMU_BUFFER_LENGTH = 1244
+        private const val WHOOP5_RAW_IMU_SAMPLE_COUNT = 100
+        private const val WHOOP5_RAW_IMU_TS_OFFSET = 15
+        private const val WHOOP5_RAW_IMU_COUNT_A_OFFSET = 24
+        private const val WHOOP5_RAW_IMU_COUNT_B_OFFSET = 630
+
+        private fun crc16Modbus(data: ByteArray, from: Int, to: Int): Int {
+            var crc = 0xFFFF
+            var i = from
+            while (i < to) {
+                crc = crc xor (data[i].toInt() and 0xFF)
+                repeat(8) {
+                    crc = if ((crc and 1) == 1) (crc ushr 1) xor 0xA001 else (crc ushr 1)
+                }
+                i++
+            }
+            return crc and 0xFFFF
+        }
+
+        private fun crc32(data: ByteArray, from: Int, to: Int): Long {
+            val checksum = java.util.zip.CRC32()
+            checksum.update(data, from, to - from)
+            return checksum.value
+        }
+
+        private fun hasUnfamiliarWhoop5Routing(frame: ByteArray): Boolean {
+            if (frame.size < 6) return false
+            val routing = readU16Le(frame, 4)
+            return routing != 0 && routing != 1 && routing != 0x0100
+        }
+
+        /**
+         * Returns `true` IFF [frame] is a wire-valid WHOOP 5/MG Format 1 non-control, non-metadata
+         * historical body frame (covering `47`, `48`, `50`, `52`, `53`, `54`, `55`, and any future
+         * CRC-valid auxiliary wrapper — strictly EXCLUDING [STRICT_ROUTING_REQUIRED_TYPES]) arriving
+         * strictly on [StrapFrameOrigin.DATA_CHANNEL]:
+         * - [whoop5] == `true` and [originCode] == [StrapFrameOrigin.DATA_CHANNEL],
+         * - SOF == `0xAA`, Format == `0x01`, exact declared length >= 13 bytes,
+         * - inner packet type `frame[8]` is NOT in [STRICT_ROUTING_REQUIRED_TYPES],
+         * - CRC-16-Modbus header checksum matches `frame[6..7]`,
+         * - zlib CRC-32 payload checksum over `frame[8 until total - 4]` matches trailer.
+         *
+         * Mirrors `Framing.isWireValidWhoop5HistoryBodyFrame` and Lane 1 `StrandCore` parity without
+         * weakening routing enforcement for WHOOP 4, non-`DATA_CHANNEL` origins, commands/live/metadata
+         * (`49`/`56`), or any CRC/length error.
+         */
+        fun isWireValidWhoop5HistoryBodyFrame(
+            frame: ByteArray,
+            whoop5: Boolean,
+            originCode: Int,
+        ): Boolean {
+            if (!whoop5 || originCode != StrapFrameOrigin.DATA_CHANNEL) return false
+            if (frame.size < WHOOP5_MINIMUM_FRAME_BYTES ||
+                frame[0] != 0xAA.toByte() ||
+                frame[1] != 0x01.toByte()
+            ) return false
+            val declaredLength = readU16Le(frame, 2)
+            val total = declaredLength + 8
+            if (total < WHOOP5_MINIMUM_FRAME_BYTES || total != frame.size) return false
+            val rawType = frame[8].toInt() and 0xFF
+            if (rawType in STRICT_ROUTING_REQUIRED_TYPES) return false
+            if (crc16Modbus(frame, 0, 6) != readU16Le(frame, 6)) return false
+            val payloadEnd = total - 4
+            return crc32(frame, 8, payloadEnd) == readU32Le(frame, payloadEnd)
+        }
+
+        /**
+         * Returns `true` IFF [frame] satisfies [isWireValidWhoop5HistoryBodyFrame] AND its inner
+         * packet type is in [PUFFIN_HISTORY_WRAPPER_TYPES] (`{53, 54, 55}`).
+         */
+        fun isWireValidPuffinHistoryWrapper(
+            frame: ByteArray,
+            whoop5: Boolean,
+            originCode: Int,
+        ): Boolean = isWireValidWhoop5HistoryBodyFrame(frame, whoop5, originCode) &&
+            (frame[8].toInt() and 0xFF) in PUFFIN_HISTORY_WRAPPER_TYPES
+
+        private fun payloadLimit(frame: ByteArray, whoop5: Boolean): Int {
+            val trailerLimit = (frame.size - 4).coerceAtLeast(0)
+            val declaredLimit = if (whoop5) {
+                if (frame.size >= 4) {
+                    (((frame[2].toInt() and 0xFF) or ((frame[3].toInt() and 0xFF) shl 8)) + 4)
+                } else 0
+            } else {
+                if (frame.size >= 3) {
+                    (frame[1].toInt() and 0xFF) or ((frame[2].toInt() and 0xFF) shl 8)
+                } else 0
+            }
+            return minOf(trailerLimit, declaredLimit.coerceAtLeast(0))
+        }
+
+        private fun readU16Le(frame: ByteArray, offset: Int): Int =
+            (frame[offset].toInt() and 0xFF) or ((frame[offset + 1].toInt() and 0xFF) shl 8)
+
+        private fun readU32Le(frame: ByteArray, offset: Int): Long =
+            (frame[offset].toLong() and 0xFFL) or
+                ((frame[offset + 1].toLong() and 0xFFL) shl 8) or
+                ((frame[offset + 2].toLong() and 0xFFL) shl 16) or
+                ((frame[offset + 3].toLong() and 0xFFL) shl 24)
+
+        /**
+         * Classifies distinct intact type-48 EVENT frames for declared-count enforcement (Build 10 V3 contract).
+         *
+         * - Pure `EVENT_CHANNEL (2)` events (`W4_EVENT_04` / `W5_EVENT_04` only) are live-channel traffic and
+         *   are excluded from both [BlockFrameCounts.verifiedIntact] and [BlockFrameCounts.actualAll].
+         * - Every intact `DATA_CHANNEL (1)` event (`W4_DATA_05` / `W5_DATA_05`, including recordless off-wrist
+         *   blocks, post-record charging events, and caught-up live-mirrored events) receives `1:1` credit in
+         *   both [BlockFrameCounts.verifiedIntact] and [BlockFrameCounts.actualAll] UNLESS either mixed with an
+         *   unverified channel (`UNKNOWN`, `COMMAND_CHANNEL`, `AUX_CHANNEL`) OR `HISTORY_END` carries an invalid
+         *   sentinel clock ([endUnixIsSentinel] == `true`, i.e. raw `0` or `0xFFFF_FFFF` / `UInt32.max`).
+         * - Every `UNKNOWN (0)`, `COMMAND_CHANNEL (3)`, or `AUX_CHANNEL (4)` type-48 event fails closed:
+         *   `0` credit in [BlockFrameCounts.verifiedIntact] and `+1` in [BlockFrameCounts.actualAll].
+         */
+        fun classifyBlockCounts(
+            nonEventIntact: Long,
+            eventOrigins: Map<String, Set<Int>>,
+            eventTimestamps: Map<String, Long?>,
+            newestRecordUnix: Long?,
+            endUnix: Long?,
+            liveChannelEventKeys: Set<String> = emptySet(),
+            eventNormalizedKeys: Map<String, String> = emptyMap(),
+            endUnixIsSentinel: Boolean = false,
+        ): BlockFrameCounts {
+            var verifiedEvents = 0
+            var allNonLiveEvents = 0
+            var hasNonLiveEvents = false
+            for ((_, origins) in eventOrigins) {
+                if (origins.isEmpty()) continue
+                val onlyLiveEventChannel = origins.size == 1 && origins.first() == StrapFrameOrigin.EVENT_CHANNEL
+                if (onlyLiveEventChannel) continue
+                hasNonLiveEvents = true
+                allNonLiveEvents += 1
+                val hasUnverifiedOrigin = origins.any {
+                    it != StrapFrameOrigin.DATA_CHANNEL && it != StrapFrameOrigin.EVENT_CHANNEL
+                }
+                if (!endUnixIsSentinel && !hasUnverifiedOrigin && StrapFrameOrigin.DATA_CHANNEL in origins) {
+                    verifiedEvents += 1
+                }
+            }
+            return BlockFrameCounts(
+                verifiedIntact = nonEventIntact + verifiedEvents,
+                actualAll = nonEventIntact + allNonLiveEvents,
+                verifiedEvents = verifiedEvents,
+                hasNonLiveEvents = hasNonLiveEvents,
+            )
+        }
+
+        /**
+         * Normalized key for an intact type-48 EVENT frame: payload bytes excluding framing header,
+         * type byte, outer transport `seq` byte, and 4-byte CRC32 trailer. Mirrors Lane 1 `Backfiller`
+         * so cross-channel duplicates between `EVENT_04` and `DATA_05` are caught even when `seq` differs.
+         */
+        fun eventKey(frame: ByteArray, whoop5: Boolean): String {
+            val payloadStart = if (whoop5) 10 else 6
+            val limit = payloadLimit(frame, whoop5)
+            val slice = if (payloadStart < limit) frame.copyOfRange(payloadStart, limit) else frame
+            return java.util.Base64.getEncoder().encodeToString(slice)
+        }
+
+        /**
+         * Declared frame count embedded in a verified `HISTORY_END` wire frame
+         * (little-endian uint32 at byte 17 on WHOOP 5/MG and byte 13 on WHOOP 4).
+         * Returns null when absent, truncated before the CRC32 trailer, or zero.
+         */
+        fun declaredWireFrameCount(endFrame: ByteArray, whoop5: Boolean): Long? {
+            val start = if (whoop5) 17 else 13
+            if (payloadLimit(endFrame, whoop5) < start + 4) return null
+            val value = readU32Le(endFrame, start)
+            return if (value > 0L) value else null
+        }
+
+        /**
+         * Strap unix timestamp embedded in a verified `HISTORY_END` wire frame
+         * (little-endian uint32 at byte 11 on WHOOP 5/MG and byte 7 on WHOOP 4).
+         */
+        fun endUnix(endFrame: ByteArray, whoop5: Boolean): Long? {
+            val start = if (whoop5) 11 else 7
+            if (payloadLimit(endFrame, whoop5) < start + 4) return null
+            return readU32Le(endFrame, start).takeIf { it in 1L..0xFFFF_FFFEL }
+        }
+
+        /**
+         * True when a verified `HISTORY_END` carries an explicit timestamp field whose raw uint32
+         * value is an invalid clock sentinel (`0` or `0xFFFF_FFFF` / `UInt32.max`).
+         */
+        fun hasInvalidSentinelEndUnix(endFrame: ByteArray, whoop5: Boolean): Boolean {
+            val start = if (whoop5) 11 else 7
+            if (payloadLimit(endFrame, whoop5) < start + 4) return false
+            val raw = readU32Le(endFrame, start)
+            return raw == 0L || raw == 0xFFFF_FFFFL
+        }
+
+        /**
+         * Strap event timestamp embedded in a verified type-48 `EVENT` wire frame
+         * (little-endian uint32 at byte 12 on WHOOP 5/MG and byte 8 on WHOOP 4).
+         */
+        fun eventUnix(frame: ByteArray, whoop5: Boolean): Long? {
+            if (!isEventFrame(frame, whoop5)) return null
+            val start = if (whoop5) 12 else 8
+            if (payloadLimit(frame, whoop5) < start + 4) return null
+            return readU32Le(frame, start).takeIf { it in 1L..0xFFFF_FFFEL }
+        }
+
+        /**
+         * Strap record unix timestamp embedded in a verified historical record frame:
+         * - Type-47 `HISTORICAL_DATA`: little-endian uint32 at byte 15 (WHOOP 5/MG) or byte 11 (WHOOP 4).
+         * - Type-52 `HISTORICAL_IMU_DATA_STREAM` (WHOOP 5/MG only): exact 1,244-byte `Whoop5RawImu` shape
+         *   (`countA@24 == 100`, `countB@630 == 100`, payload limit >= 1,240), `baseTs` u32 LE at byte 15.
+         * Rejects `0` and `0xFFFF_FFFF` (`UInt32.max`) as invalid clock sentinels.
+         */
+        fun recordUnix(frame: ByteArray, whoop5: Boolean): Long? {
+            val kindOffset = if (whoop5) 8 else 4
+            if (frame.size <= kindOffset) return null
+            return when (frame[kindOffset].toInt() and 0xFF) {
+                47 -> {
+                    val start = if (whoop5) 15 else 11
+                    if (payloadLimit(frame, whoop5) < start + 4) null
+                    else readU32Le(frame, start).takeIf { it in 1L..0xFFFF_FFFEL }
+                }
+                52 -> {
+                    if (!whoop5 || frame.size != WHOOP5_RAW_IMU_BUFFER_LENGTH) return null
+                    if (payloadLimit(frame, whoop5 = true) < WHOOP5_RAW_IMU_BUFFER_LENGTH - 4) return null
+                    if (readU16Le(frame, WHOOP5_RAW_IMU_COUNT_A_OFFSET) != WHOOP5_RAW_IMU_SAMPLE_COUNT ||
+                        readU16Le(frame, WHOOP5_RAW_IMU_COUNT_B_OFFSET) != WHOOP5_RAW_IMU_SAMPLE_COUNT
+                    ) return null
+                    readU32Le(frame, WHOOP5_RAW_IMU_TS_OFFSET).takeIf { it in 1L..0xFFFF_FFFEL }
+                }
+                else -> null
+            }
+        }
+
+        private fun isEventFrame(frame: ByteArray, whoop5: Boolean): Boolean {
+            val kindOffset = if (whoop5) 8 else 4
+            return frame.size > kindOffset && (frame[kindOffset].toInt() and 0xFF) == 48
+        }
+
+        /** Identity slice of `HISTORY_END` (unix + pad + declared count + 8-byte token) to detect repeated ENDs. */
+        fun endIdentityBytes(endFrame: ByteArray, whoop5: Boolean): ByteArray? {
+            val start = if (whoop5) 11 else 7
+            val end = if (whoop5) 29 else 25
+            if (payloadLimit(endFrame, whoop5) < end) return null
+            return endFrame.copyOfRange(start, end)
+        }
+    }
 }

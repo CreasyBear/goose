@@ -6,7 +6,9 @@ import android.os.UserManager
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Immutable snapshot of the smart-alarm arming state observed by long-lived collectors. */
 data class SmartAlarmSchedule(
@@ -52,6 +54,9 @@ class SmartAlarmStore(
     var targetMinutes: Int
         get() = prefs.getInt(KEY_TARGET, DEFAULT_TARGET).coerceIn(0, MINUTES_PER_DAY - 1)
         set(v) = prefs.edit().putInt(KEY_TARGET, v.coerceIn(0, MINUTES_PER_DAY - 1)).apply()
+
+    /** True once the wearer has set [targetMinutes]; until then it is the factory time. */
+    val wakeTimeChosen: Boolean get() = prefs.contains(KEY_TARGET)
 
     /** Window length in minutes — how long after [targetMinutes] the guaranteed hard deadline sits.
      *  Clamped 5..60; default 30. A 0 window would collapse smart + fallback into one exact alarm,
@@ -118,6 +123,73 @@ class SmartAlarmStore(
 
     /** The earliest-wake minute for [dayOfWeek] — its override, else the single [targetMinutes]. */
     fun targetFor(dayOfWeek: Int): Int = targetOverrides[dayOfWeek] ?: targetMinutes
+
+    /**
+     * Exports `goose.sleepPlanner.wakeMinutes` (`0..1439`) for portable v2 only when explicitly chosen (`DC-DUR-043`).
+     */
+    fun exportPortableWakeMinutes(): Int? =
+        if (prefs.contains(KEY_TARGET)) prefs.getInt(KEY_TARGET, DEFAULT_TARGET).takeIf { it in 0 until MINUTES_PER_DAY } else null
+
+    /**
+     * Applies portable v2 `goose.sleepPlanner.wakeMinutes` (`0..1439`) with synchronous `commit()`,
+     * NEVER modifying [enabled], [scheduledDeadlineMs], or arming any OS/strap alarm (`DC-DUR-043`).
+     */
+    fun applyPortableWakeMinutes(minutes: Int): Boolean {
+        if (minutes !in 0 until MINUTES_PER_DAY) return false
+        return prefs.edit().putInt(KEY_TARGET, minutes).commit()
+    }
+
+    /**
+     * Exports `alarm.weekdays` in portable v2 with explicit `Calendar.SUNDAY=1 .. Calendar.SATURDAY=7` mapping
+     * only when explicitly stored (`DC-DUR-045`).
+     */
+    fun exportPortableWeekdays(): List<Int>? {
+        if (!prefs.contains(KEY_WEEKDAYS)) return null
+        val raw = prefs.getStringSet(KEY_WEEKDAYS, emptySet()).orEmpty()
+        val parsed = ArrayList<Int>(raw.size)
+        for (token in raw) {
+            val day = token.toIntOrNull() ?: return null
+            if (day !in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) return null
+            parsed.add(day)
+        }
+        return parsed.distinct().sorted()
+    }
+
+    /**
+     * Applies portable v2 `alarm.weekdays` (`Calendar.SUNDAY=1 .. Calendar.SATURDAY=7`) with synchronous `commit()`,
+     * rejecting out-of-range days without partial mutation and NEVER activating or arming an alarm (`DC-DUR-045`).
+     */
+    fun applyPortableWeekdays(days: Collection<Int>): Boolean {
+        if (days.any { it !in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY }) return false
+        val encoded = days.distinct().sorted().map { it.toString() }.toSet()
+        return prefs.edit().putStringSet(KEY_WEEKDAYS, encoded).commit()
+    }
+
+    /**
+     * Exports `targetOverrides` in portable v2 as sparse deadline-day (`1..7`) to `WakeMinute` (`0..1439`)
+     * only when explicitly stored (`DC-DUR-046`).
+     */
+    fun exportPortableTargetOverrides(): Map<Int, Int>? {
+        if (!prefs.contains(KEY_TARGET_OVERRIDES)) return null
+        return targetOverrides.toSortedMap()
+    }
+
+    /**
+     * Applies portable v2 `targetOverrides` (`1..7 -> 0..1439`) with synchronous `commit()`,
+     * rejecting invalid days or minutes without partial mutation and NEVER arming an alarm on restore (`DC-DUR-046`).
+     */
+    fun applyPortableTargetOverrides(overrides: Map<Int, Int>): Boolean {
+        if (overrides.any { (day, minute) ->
+                day !in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY || minute !in 0 until MINUTES_PER_DAY
+            }) {
+            return false
+        }
+        val encoded = overrides.entries
+            .sortedBy { it.key }
+            .map { (d, m) -> "$d:$m" }
+            .toSet()
+        return prefs.edit().putStringSet(KEY_TARGET_OVERRIDES, encoded).commit()
+    }
 
     /** The wall-clock epoch (ms) of the currently-scheduled HARD deadline, or 0 if none. Persisted so
      *  the boot receiver can re-arm the exact alarm after a restart without recomputing intent. */
@@ -192,21 +264,22 @@ class SmartAlarmStore(
 
     /** Reactive arming snapshot driven by [SharedPreferences.OnSharedPreferenceChangeListener] so
      *  background collectors stay dormant while disabled instead of reading prefs at 1 Hz. */
-    fun observeSchedule(): Flow<SmartAlarmSchedule> = callbackFlow {
-        fun snapshot() = SmartAlarmSchedule(
+    fun observeSchedule(): Flow<SmartAlarmSchedule> = changes().map {
+        SmartAlarmSchedule(
             enabled = enabled,
             windowStartMs = scheduledWindowStartMs,
             deadlineMs = scheduledDeadlineMs,
         )
-        // L2: register listener BEFORE sending the initial snapshot so concurrent edits between
-        // initial read and registration are never missed (.distinctUntilChanged() deduplicates).
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            trySend(snapshot())
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        trySend(snapshot())
-        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }.distinctUntilChanged()
+
+    /** Once now, and again after each change of this store, whoever made it. */
+    fun changes(): Flow<Unit> = callbackFlow {
+        // L2: register listener BEFORE the first word so concurrent edits between the first read and the registration are never missed.
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(Unit)
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate()
 
     companion object {
         private const val PREFS = "noop_smart_alarm"

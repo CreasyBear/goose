@@ -1,17 +1,25 @@
 import Foundation
+import GooseAppState
+import GooseCore
 import GRDB
 import StrandAnalytics
 import StrandCore
-import StrandTraining
 import WhoopProtocol
 import WhoopStore
+import enum WhoopStore.CoreStoreError
 
 /// One door for the Android screens into the shared code (Android parity plan 1.2): an operation name and its
 /// arguments as a JSON object in, a JSON answer out, so a new screen adds an operation here instead of a JNI
 /// function. Runs against the store the shadow session opened; `{"error": …}` when there is none.
-public enum CoreCall {
+package enum CoreCall {
+    private struct SleepReadRequest: Decodable { let nightRef: NightRef? }
+
     /// Read-only RPCs that must never mutate `CoreDefaults` or SQLite state.
-    public static let pureReadOps: Set<String> = [
+    package static let pureReadOps: Set<String> = benchOps.union([
+        "battery.timeline", "biohack.programEditor", "sleep.editor",
+        "sleep.checkWindow", "sleep.tonightNeed", "sleep.bedtime", "workout.readRunning", "workout.readRating", "live.read",
+        "read.body", "read.heartRateZones", "read.nightOfDay", "read.usualRange", "read.historyRebuild", "read.scores", "read.nightsRecorded", "read.daysLeftOut", "read.workoutEnergy", "read.runningWorkoutEnergy",
+        "read.weekBaselines",
         "read.chargeProvenance",
         "read.chargeProvenanceRange",
         "read.sleepProvenance",
@@ -22,21 +30,162 @@ public enum CoreCall {
         "read.sleepNapCandidates",
         "sleep.listOverrides",
         "workout.decoupling",
+        "diagnostics.nightFunnels",
         "analysis.witness",
         "analysis.passLog",
         "analysis.background",
         "math.hrMax",
+        "math.rest",
         "restMode.latest",
         "energy.burns",
+        "food.daysInRange",
         "store.hrSamples",
         "store.hrBuckets",
+        "store.hrBucketsForNights",
         "store.hrWindowStats",
         "store.timedSamples",
         "store.rrIntervals",
         "store.sensorSamples",
         "store.stepQuery",
         "store.meta",
-    ]
+        // R6-02b `GooseAppState` snapshot ops (`CoreGoose`): pure builders over the arguments, no store, no defaults.
+        "goose.todayCore",
+        "goose.substancesCore",
+        "goose.doseDetailCore",
+        "goose.foodDay",
+        "goose.trends",
+        "goose.spacetimeMicro",
+        "goose.phaseLock",
+        "goose.hardwareConsole",
+        "goose.phaseLockNightCurves",
+        "goose.spacetime36h",
+        "goose.rrWindow",
+        CoreV4OpName.gooseDoseCommitPreview,
+        "goose.doseAmountCheck",
+        "goose.doseUnitChange",
+        "goose.injectedRoutes",
+        "goose.syringeDraws",
+        "goose.newCompoundAssumes",
+        "goose.doseNights",
+        CoreV4OpName.gooseVitalBands,
+        "goose.foodTargets",
+        "goose.checkinSummary",
+        "biohack.snapshot24h",
+        "biohack.overlay",
+        "biohack.levelChoice",
+        "biohack.compoundPlaces",
+        "biohack.doseDetail",
+        "biohack.doseDetailPaged",
+        "biohack.channelCurveForBiologicalDay",
+        "biohack.dueGroups",
+        "biohack.doorBundle",
+        "biohack.programHorizon",
+        "biohack.programHorizonDraftPreview",
+        "biohack.programOverview",
+        "biohack.programResponseRollup",
+        "biohack.adherenceCalendar",
+        "biohack.vialLots",
+        "biohack.vialDraft",
+        "biohack.usableLots",
+        "biohack.doseHabit", "biohack.doseUnits", "biohack.recipeDoses", "biohack.daySlots", "biohack.slotsFilledBy",
+        "biohack.stackShortfalls",
+        "biohack.doseVial",
+        "biohack.undoList",
+        "biohack.journalCopies",
+        "biohack.journalHold", "biohack.journalFile", "biohack.journalIsOlder", "biohack.restoreHold",
+        "biohack.siteRotation",
+        "biohack.stackRecipes",
+        "biohack.hasPendingRecovery",
+        "biohack.twinRead",
+        "biohack.listAllDoses",
+        "biohack.doseExportPayloads",
+        "biohack.vaultExport",
+        "biohack.vaultOffer",
+        "biohack.vialBench",
+        "biohack.bloodworkVault",
+        "biohack.journalRevision",
+        "biohack.catalogRead",
+        "biohack.doseRead",
+        "biohack.doseRead.window",
+        "biohack.recoveryRead",
+        "biohack.unfinishedMealWrite", "biohack.journalHasEntries",
+        "biohack.foodDoseSync.read",
+        "biohack.noteRead",
+        "biohack.scheduleRead",
+        "biohack.programRead",
+        "biohack.behaviourRead",
+        "biohack.supplyRead",
+        "biohack.trialRead",
+        "biohack.metabolicRead",
+        "biohack.archiveRead",
+        "biohack.biomarkerRead",
+        CoreV4OpName.biohackOpenReceipts,
+        // The four PK ops that open the dose journal, as the nine above it do: `goose_biohack.sqlite` is the app's own
+        // file (the Kotlin side hands it over for the call), never the core's store, and none of them writes a row.
+        "biohack.caffeineAtBedtime",
+        "biohack.caffeineOnBoard",
+        "biohack.mealTiming",
+        "biohack.dosePreview",
+        "biohack.steadyState",
+        "biohack.trialProtocolAdvice",
+        "biohack.regimeShifts",
+        "biohack.spo2Deviation",
+        "capture.suggestions",
+        "capture.dayHandles",
+        // Reads the Android app may still make while its core-store latch is set (Kotlin `CoreRuntime.readsWhileLatched`).
+        "storeFile.verify",
+        "storeFile.foodRows",
+        "storeFile.snapshot",
+    ]).union(StoreRead.allCases.map(\.rawValue))
+
+    #if NOOP_BENCH
+    private static let benchOps: Set<String> = ["goose.benchSnapshot"]
+    #else
+    private static let benchOps: Set<String> = []
+    #endif
+
+    struct SeedSampleArgs: Decodable {
+        /// The text of `spec/sample-person.json`.
+        let json: String
+        /// The sample's own journal, new and empty. The strap's store is the one that is open.
+        let dbPath: String
+        /// `file`: the day in the file, for a gate. `phone`: the file moved so that its day is today, up to now.
+        let clock: String
+        let nowEpochSec: Int64
+        let zone: GooseZoneRecord
+        let variant: String?
+    }
+
+    /// Fills the two empty stores of the sample from the one sample person, and answers what a phone keeps as a setting.
+    private static func seedSample(_ args: SeedSampleArgs) async throws -> GooseSampleSettings {
+        let clock: GooseSampleClock
+        switch args.clock {
+        case "file": clock = .file
+        case "phone": clock = .phone(now: args.nowEpochSec, zone: args.zone.pkZone)
+        default: throw GooseSnapshotError.invalid("clock")
+        }
+        let resolvedVariant: SampleVariant
+        switch args.variant {
+        case nil, "base":
+            resolvedVariant = .base
+        case "area5":
+            resolvedVariant = .area5
+        default:
+            throw GooseSnapshotError.invalid("variant")
+        }
+        // Without its own path the journal beside the open store would be taken.
+        guard !args.dbPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw GooseSnapshotError.invalid("dbPath") }
+        guard let (strap, _) = ShadowSession.storeAndPath else { throw GooseSnapshotError.invalid("the strap's store is not open") }
+        let journal = try CoreBiohack.openStore(dbPath: args.dbPath, zone: args.zone.pkZone, nowEpochSec: args.nowEpochSec)
+        defer { CoreBiohack.closeBeforeAnswering(journal) }
+        return try await GooseSamplePerson.seed(
+            json: args.json,
+            journal: journal,
+            strap: strap,
+            clock: clock,
+            variant: resolvedVariant
+        )
+    }
 
     private static func resolvedFoodLanguage(_ args: [String: Any]) -> String {
         let raw = (args["language"] as? String)?
@@ -46,7 +195,13 @@ public enum CoreCall {
         return base == "de" ? "de" : "en"
     }
 
-    public static func run(_ op: String, _ argsJSON: String) async -> String {
+    package static func run(_ op: String, _ argsJSON: String) async -> String {
+        // Reject retired namespaces before defaults, parsing, session lookup or writer admission.
+        if op.hasPrefix("sql.") { return #"{"error":"unknownOp"}"# }
+        // A pure call (`CorePk`, ADR-002): arithmetic over its arguments, before anything that could open a store or
+        // touch the defaults. It never reaches `perform`, which needs a session.
+        if op == "battery.timeline" { return CoreBatteryTimeline.run(argsJSON) }
+        if op.hasPrefix(CorePk.prefix) { return CorePk.run(op, argsJSON) }
         // Whatever the shared code wrote to UserDefaults during the call reaches the disk (`CoreDefaults`).
         defer {
             if !pureReadOps.contains(op) { CoreDefaults.save() }
@@ -55,15 +210,44 @@ public enum CoreCall {
     }
 
     private static func perform(_ op: String, _ argsJSON: String) async -> String {
-        if op == "training.plates" {
-            // The plate calculator's loading per side (`PlateCalculator`); null below the bar weight.
-            let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8)) as? [String: Any]) ?? [:]
-            let plates = (args["platesKg"] as? [NSNumber])?.map(\.doubleValue) ?? []
-            guard let total = (args["totalKg"] as? NSNumber)?.doubleValue, let bar = (args["barKg"] as? NSNumber)?.doubleValue,
-                  let loading = PlateCalculator.loading(totalKg: total, barKg: bar, availablePairsKg: plates) else { return "null" }
-            struct Wire: Encodable { let platesPerSideKg: [Double]; let achievableTotalKg: Double; let remainderKg: Double }
-            return CoreRead.json(Wire(platesPerSideKg: loading.platesPerSideKg,
-                                      achievableTotalKg: loading.achievableTotalKg, remainderKg: loading.remainderKg))
+        #if NOOP_BENCH
+        // R6-02a honest-floor latency bench (`CoreGooseBench`): pure, store-free; bench builds only, called from androidTest
+        // and `NoopCoreCheck bench` (tools/perf/p07_main_thread.py refuses it in production Kotlin).
+        if op == "goose.benchSnapshot" { return CoreGooseBench.run(argsJSON) }
+        #endif
+        // Internal JNI lifecycle hook: checkpoints & closes the process-shared Swift biohack store before Kotlin SQLite opens it.
+        // Intentionally NOT in `pureReadOps` or `CoreV4OpName.admittedOps`.
+        if op == CoreInternalLifecycleHook.releaseStore {
+            return CoreBiohack.releaseCachedStore(argsJSON)
+        }
+        if op.hasPrefix("goose."), let answer = CoreGoose.run(op, argsJSON) { return answer }
+        if op.hasPrefix("storePort.") { return await CoreStorePort.dispatch(op, json: argsJSON) }
+        switch op {
+        case "biohack.programEditor", "sleep.editor", "sleep.commit":
+            return await editor(op, Data(argsJSON.utf8))
+        case "read.weekBaselines":
+            if Task.isCancelled {
+                return weekBaselinesErrorJSON(.unavailable("cancelled"))
+            }
+            guard let request = try? JSONDecoder().decode(WeekBaselinesRequest.self, from: Data(argsJSON.utf8)) else {
+                return weekBaselinesErrorJSON(.invalidArgument("invalid_request"))
+            }
+            let result = await GooseCore.weekBaselines(request)
+            if Task.isCancelled {
+                return weekBaselinesErrorJSON(.unavailable("cancelled"))
+            }
+            switch result {
+            case .success(let reply):
+                return CoreRead.json(reply)
+            case .failure(let err):
+                return weekBaselinesErrorJSON(err)
+            }
+        default:
+            break
+        }
+        if op.hasPrefix("biohack."), let answer = await CoreBiohack.run(op, argsJSON) { return answer }
+        if op == "core.seedSample" {
+            return await CoreBiohack.decodeAndRun(argsJSON) { (input: SeedSampleArgs) in try await seedSample(input) }
         }
         if op == "tile.delta" {
             // A Today measure tile's change against the wearer's usual and its colour (`MeasureTileReading`).
@@ -75,8 +259,9 @@ public enum CoreCall {
                                       tone: MeasureTileReading.tone(key: key, values: values)?.rawValue,
                                       summary: MeasureTileReading.summary(key: key, values: values)))
         }
+        let clock = ShadowSession.captureClock()
         if op == "momentum.day" {
-            return CoreRead.json(["day": LogicalDay.key(Date())])
+            return CoreRead.json(["day": clock.logicalDayKey])
         }
         if op == "ble.strapChoice" {
             // Which strap a scan may take while the WHOOP entry names none (`StrapClaim`). Pure: the host
@@ -96,6 +281,7 @@ public enum CoreCall {
             // Validate the protocol asset before any notification can reach the collector. Android has no
             // SwiftPM bundle; asking Bundle.module on the first bonded event otherwise terminates the app.
             let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8)) as? [String: Any]) ?? [:]
+            let configuration = ShadowSession.beginResourceInstall(sampleNowMs: (args["sampleClockNowMs"] as? NSNumber)?.int64Value)
             guard let dir = args["dir"] as? String else { return #"{"error":"resourceDirectoryMissing"}"# }
             // Foundation finds Application Support and UserDefaults' file under HOME, which an Android app process
             // lacks; the coach keeps its conversations and settings there.
@@ -116,12 +302,12 @@ public enum CoreCall {
             let directory = URL(fileURLWithPath: dir)
             do {
                 try installSchema(from: directory.appendingPathComponent("whoop_protocol.json"))
-                BundledExerciseCatalog.resourceDirectory = directory
                 FoodCatalog.resourceDirectory = directory
                 FoodCatalog.nameLanguage = resolvedFoodLanguage(args)
                 await FoodCatalog.shared.invalidateNameCache()
                 // The wearer's language for the text the shared code writes; none keeps the English source.
                 CoreLocalization.load((args["l10n"] as? String).map { URL(fileURLWithPath: $0) })
+                ShadowSession.finishResourceInstall(configuration)
                 return #"{"ok":true}"#
             } catch {
                 return #"{"error":"protocolSchemaUnavailable"}"#
@@ -130,6 +316,8 @@ public enum CoreCall {
         if op == "core.setTimeZone" {
             let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8)) as? [String: Any]) ?? [:]
             applyTimeZoneArgs(args)
+            // What happened before a journey stays on the day of the place where it happened. A store that opens later notes it then.
+            if HostTimeZone.isConfigured, let store = ShadowSession.storeAndPath?.store { await ZoneHistory.follow(in: store) }
             struct Wire: Encodable { let ok: Bool; let tzId: String; let offsetSec: Int }
             return CoreRead.json(Wire(ok: true, tzId: HostTimeZone.currentIdentifier,
                                       offsetSec: HostTimeZone.currentOffsetSec()))
@@ -151,6 +339,22 @@ public enum CoreCall {
             return #"{"ok":true}"#
         }
         switch op {
+        case "capture.suggestions", "capture.quickLog", "capture.undo", "capture.nudgeTime", "capture.dayHandles":
+            guard let reader = ShadowSession.reader else { return #"{"error":"noStore"}"# }
+            return await CoreCapture.run(op, json: argsJSON, reader: reader)
+        case "write.ingestBatch", "write.importHealthDay", "write.sleepMutation", "write.custody":
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            return await CoreWrite.run(op, json: argsJSON, store: store)
+        case "clock.answer": return await CoreDataOps.clockAnswer(argsJSON, store: ShadowSession.storeAndPath?.0)
+        case "history.aboutNothing": return CoreDataOps.aboutNothing(argsJSON)
+        case "strapAlarm": return CoreStrapAlarm.run(argsJSON)
+        case "history.importFrames", "live.storeReadings", "live.storeFrames":
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            return await CoreDataOps.run(op, json: argsJSON, store: store)
+        case "sleep.writeSessions", "sleep.deleteSession", "sleep.writeDismissals", "sleep.deleteDismissal",
+             "sleep.delete", "sleep.undoDelete":
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            return await CoreSleepActions.mutate(op, json: argsJSON, store: store)
         case "sleep.confirmWake", "sleep.clearWakeConfirm", "sleep.mergeSplit", "sleep.unmergeSplit", "sleep.listOverrides":
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             return await CoreSleepActions.run(op, json: argsJSON, store: store)
@@ -167,18 +371,18 @@ public enum CoreCall {
             // the store off the main actor, as `read.dayEffort` does (on Android the main actor is the UI thread); with
             // none, the main-actor variant reads only the in-memory host mirror, no SQLite.
             let o = (args["hrMaxOverride"] as? NSNumber)?.intValue ?? 0, a = (args["age"] as? NSNumber)?.intValue ?? 0
-            let r = if let store = ShadowSession.storeAndPath?.store {
-                CoreAnalysis.passHRmax(overrideBpm: o, age: a,
-                                       storedLevel: store.coreHostStateString(forKey: MaxHeartRate.measuredLevelKey))
-            } else { await CoreAnalysis.passHRmax(overrideBpm: o, age: a) }
+            let r: MaxHeartRate.Resolved
+            if let store = ShadowSession.storeAndPath?.store {
+                do { r = try CoreAnalysis.passHRmax(overrideBpm: o, age: a, storedLevel: store.getThrowing(MaxHeartRate.measuredLevelKey)) }
+                catch { return #"{"error":"storeFailed"}"# }
+            } else { r = await CoreAnalysis.passHRmax(overrideBpm: o, age: a) }
             struct Wire: Encodable { let bpm: Int; let source: String }
             return CoreRead.json(Wire(bpm: r.wholeBpm, source: r.source.rawValue))
         }
         if op.hasPrefix("math."), let answer = CoreMath.run(op, args) { return answer }
-        if op.hasPrefix("workout.voice."), let answer = CoreWorkoutVoice.run(op, args) { return answer }
         // The Roadmap page needs no store and no session: it reads two files from the repository.
-        if op.hasPrefix("project."), let answer = await CoreProject.run(op, args) { return answer }
-        if op.hasPrefix("donation."), let answer = await CoreDonation.run(op, args) { return answer }
+        if op.hasPrefix("project."), let answer = await CoreProject.run(op, args, clock: ShadowSession.sessionClock) { return answer }
+        if op.hasPrefix("donation."), let answer = await CoreDonation.run(op, args, clock: ShadowSession.sessionClock) { return answer }
         func string(_ k: String) -> String { args[k] as? String ?? "" }
         func int(_ k: String, _ fallback: Int) -> Int { (args[k] as? NSNumber)?.intValue ?? fallback }
         func ok(_ done: Bool) -> String { done ? #"{"ok":true}"# : #"{"ok":false}"# }
@@ -205,26 +409,13 @@ public enum CoreCall {
                 return ok(true)
             }
             return CoreRead.json(["value": store.coreHostStateString(forKey: key)])
-        case "sleep.restage":
-            // A night the wearer added or edited, staged from the strap's raw streams with the wearer's stager,
-            // as the Apple apps do (`EditedSleepHeal.restage`); null when the window has too little raw data.
-            // W5.3: default method is `.v3`, and `method: "nap2"` runs two-class binary nap staging.
-            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
-            let rawMethod = string("method")
-            if rawMethod == "nap2" {
-                do {
-                    let stages = try await EditedSleepHeal.restageNap(
-                        store: store, deviceId: string("deviceId"), start: int("start", 0), end: int("end", 0))
-                    return CoreRead.json(["stages": stages])
-                } catch {
-                    return #"{"error":"restageFailed"}"#
-                }
+        case "diagnostics.nightFunnels":
+            guard let window = try? JSONDecoder().decode(CoreNightFunnels.Window.self, from: Data(argsJSON.utf8)) else {
+                return #"{"error":"invalidWindow"}"#
             }
-            let method = SleepStager.Method(rawValue: rawMethod) ?? .v3
-            let stages = await EditedSleepHeal.restage(
-                store: store, deviceId: string("deviceId"), start: int("start", 0), end: int("end", 0),
-                staging: .init(method: method, motionAwareWake: args["motionAwareWake"] as? Bool ?? false))
-            return CoreRead.json(["stages": stages])
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            do { return CoreRead.json(try await CoreNightFunnels.read(window, store: store)) }
+            catch { return #"{"error":"nightFunnelsFailed"}"# }
         case "nap.evaluate":
             // Android's nap review card (CORE-ONLY-PLAN, decision 6): the core's NapDetector over the strap's
             // gravity and heart rate in [from, to], with the wearer's settings.
@@ -243,15 +434,21 @@ public enum CoreCall {
             struct Wire: Encodable {
                 let verdict: String; let gravityRows: Int
                 let start: Int?; let end: Int?; let meanHr: Int?; let confidence: Double?
+                /// The share of its minutes with a reading, and why `meanHr` is missing.
+                let heartRatePercent: Int?; let meanHrMissing: MissingFigure?
             }
+            let missing = d.candidate.flatMap { $0.meanHr == nil ? MeasuredEnough.whyNoAverage(percent: $0.heartRatePercent) : nil }
             return CoreRead.json(Wire(verdict: d.verdict.rawValue, gravityRows: gravity.count,
                                       start: d.candidate?.start, end: d.candidate?.end,
-                                      meanHr: d.candidate?.meanHr, confidence: d.candidate?.confidence))
+                                      meanHr: d.candidate?.meanHr, confidence: d.candidate?.confidence,
+                                      heartRatePercent: d.candidate?.heartRatePercent, meanHrMissing: missing))
         case "import.file":
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             return await CoreImport.run(kind: string("kind"), path: string("path"), deviceId: string("deviceId"), store: store)
-        case "sql.query": return await CoreSql.query(args)
-        case "sql.exec": return await CoreSql.exec(args)
+        // The app's reads of the live core store, on the core's own SQLite (`CoreStoreFile`); no session needed.
+        case "storeFile.snapshot": return CoreStoreFile.snapshot(args)
+        case "storeFile.verify": return CoreStoreFile.verify(args)
+        case "storeFile.foodRows": return CoreStoreFile.foodRows(args)
         case let hydratedOp where CoreHydratedStore.ops.contains(hydratedOp):
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             return await CoreHydratedStore.run(hydratedOp, args: args, store: store)
@@ -278,13 +475,24 @@ public enum CoreCall {
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             do { try await store.reKeyDeviceData(from: from, to: to); return #"{"ok":true}"# }
             catch { return #"{"error":"reKeyFailed"}"# }
+        case "device.setActive":
+            let id = string("id")
+            guard !id.isEmpty else { return #"{"error":"invalid"}"# }
+            guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            let now = (args["now"] as? NSNumber)?.intValue
+            do {
+                let promoted = try await CoreStorePort(store: store).promote(id, pin: nil, now: now).promoted
+                return promoted ? #"{"ok":true}"# : #"{"error":"notFound"}"#
+            } catch {
+                return #"{"error":"setActiveFailed"}"#
+            }
         case "device.whoopMergeOffer":
             // One WHOOP entry: whether extra WHOOP entries can be folded in, and which strap stays
             // connected. The rule is `WhoopRowFold.keeper`, the same one the Apple Devices screen asks.
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             struct Wire: Encodable { let needed: Bool; let keeperId: String?; let keeperName: String?; let identityFrom: String? }
             do {
-                let offer = try DeviceRegistryStore(dbQueue: store.registryWriter).whoopFoldOffer()
+                let offer = try store.deviceRegistry.whoopFoldOffer()
                 return CoreRead.json(Wire(needed: offer.needed, keeperId: offer.keeperId,
                                           keeperName: offer.keeperName, identityFrom: offer.identityFrom))
             } catch { return #"{"error":"offerFailed"}"# }
@@ -293,9 +501,8 @@ public enum CoreCall {
             // the live link can be re-targeted and nothing is written under an id being emptied.
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             let identity = args["identityFrom"] as? String
-            let writer = store.registryWriter
             do {
-                try await Task.detached { try WhoopRowFold.bind(writer: writer, identityFrom: identity) }.value
+                try await Task.detached { try store.bindWhoopFold(identityFrom: identity) }.value
                 return #"{"ok":true}"#
             } catch { return #"{"error":"bindFailed"}"# }
         case "device.whoopMergeStep":
@@ -305,11 +512,10 @@ public enum CoreCall {
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             let identity = args["identityFrom"] as? String
             let chunk = max(1, int("chunk", WhoopRowFold.defaultChunkSize))
-            let writer = store.registryWriter
             struct Wire: Encodable { let moved: Int; let done: Bool }
             do {
                 let step = try await Task.detached(priority: .utility) {
-                    try WhoopRowFold.foldStep(writer: writer, identityFrom: identity, chunkSize: chunk)
+                    try store.foldWhoopStep(identityFrom: identity, chunkSize: chunk)
                 }.value
                 return CoreRead.json(Wire(moved: step.moved, done: step.done))
             } catch { return #"{"error":"mergeFailed"}"# }
@@ -321,34 +527,14 @@ public enum CoreCall {
             guard let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
             struct Wire: Encodable { let took: Bool; let retarget: Bool }
             do {
-                let outcome = try WhoopRowFold.takeOver(writer: store.registryWriter, peripheralId: peripheralId,
-                                                        model: string("model"), nickname: args["nickname"] as? String,
-                                                        makeActive: args["makeActive"] as? Bool ?? false)
+                let outcome = try store.takeOverWhoopEntry(peripheralId: peripheralId,
+                                                           model: string("model"),
+                                                           nickname: args["nickname"] as? String,
+                                                           makeActive: args["makeActive"] as? Bool ?? false)
                 return CoreRead.json(Wire(took: outcome.took, retarget: outcome.needsRetarget))
             } catch { return #"{"error":"takeOverFailed"}"# }
-        case "media.configure":
-            guard let root = args["root"] as? String, root.hasPrefix("/") else { return #"{"error":"mediaRootMissing"}"# }
-            return CoreRead.json(await CoreExerciseMedia.shared.configure(root: URL(fileURLWithPath: root), disabled: args["disabled"] as? Bool ?? false))
-        case "media.info": return CoreRead.json(await CoreExerciseMedia.shared.info())
-        case "media.install":
-            return CoreRead.json(await CoreExerciseMedia.shared.install(archive: URL(fileURLWithPath: string("archive"))))
-        case "media.cancel": await CoreExerciseMedia.shared.cancel(); return ok(true)
-        case "media.disabled": await CoreExerciseMedia.shared.setDisabled(args["disabled"] as? Bool ?? false); return ok(true)
-        case "media.delete": return ok(await CoreExerciseMedia.shared.delete())
         case "prefs.read": return CorePrefs.readJSON()
         case "prefs.write": return ok(CorePrefs.write(key: string("key"), value: args["value"]))
-        case "provider.defaults": return CoreRead.json(CoreExerciseProvider.Defaults())
-        case "provider.invalidate": await CoreExerciseProvider.shared.invalidate(); return ok(true)
-        case "hevy.verify":
-            do { try await CoreHevyClient(key: string("key")).verify(); return ok(true) }
-            catch let error as HevyImportError { return CoreRead.json(["error": error.rawValue]) }
-            catch { return #"{"error":"network"}"# }
-        case "hevy.syncStatus": return CoreRead.json(await CoreHevy.shared.read())
-        case "hevy.cancelSync": return CoreRead.json(await CoreHevy.shared.cancel(id: string("id")))
-        case "hevy.stopSync":
-            await CoreHevy.shared.cancelAndWait()
-            await CoreHevyRoutines.shared.invalidate()
-            return ok(true)
         case "analysis.background":
             // The app went to the background or came to the front; in front, a post-offload pass put off in the
             // background runs now, as Apple settles its debt on the next foreground.
@@ -363,123 +549,14 @@ public enum CoreCall {
         }
         guard let reader = ShadowSession.reader else { return #"{"error":"noStore"}"# }
         let store = reader.store
+        if let answer = await CoreRecordOps.run(op, args: args, reader: reader, store: store) { return answer }
         if op.hasPrefix("input.") || op.hasPrefix("lanes.") { return await CoreUserInputs.run(op, json: argsJSON, store: store) }
-        // The coach and the goal screens built on its stores run over the persisted goals (`CoreGoalHost`).
-        if op.hasPrefix("coach.") || op.hasPrefix("goals.onboarding") || op.hasPrefix("goals.editor") {
-            return await CoreGoalHost.with(store) {
-                if op.hasPrefix("coach.drafts.goal") { return CoreRead.json(await CoreGoalReview.run(op, args)) }
-                if op.hasPrefix("coach.drafts") { return CoreRead.json(await CoreCoachDrafts.run(op, args, store: reader.store)) }
-                if op.hasPrefix("goals.onboarding") {
-                    return CoreRead.json(await CoreGoalOnboarding.run(op, args, weightKg: (args["weightKg"] as? NSNumber)?.doubleValue ?? 0))
-                }
-                if op.hasPrefix("goals.editor") {
-                    return CoreRead.json(await CoreGoalEditor.run(op, args, weightKg: (args["weightKg"] as? NSNumber)?.doubleValue ?? 0))
-                }
-                return await CoreCoach.run(op, args: args, reader: reader)
-            }
-        }
+        if op.hasPrefix("undo.") { return await CoreUndoOps.run(op, json: argsJSON, store: store) }
         if op.hasPrefix("ecg.") { return await CoreEcg.run(op, args: args, store: store) }
         if op.hasPrefix("food.plan") { return await CoreDietPlan.run(op, args: args, store: store, reader: reader) }
         if op.hasPrefix("food.") { return await CoreFood.run(op, args: args, store: store) }
+        if let answer = await CoreScoreOps.run(op, args: args, reader: reader, store: store, snapshot: clock) { return answer }
         switch op {
-        case "hevy.startSync": return CoreRead.json(await CoreHevy.shared.start(store: store, key: string("key"), routinesOnly: args["routinesOnly"] as? Bool ?? false))
-        case "hevy.info":
-            do { return CoreRead.json(["storedWorkouts": try await store.hevyWorkoutCount()]) }
-            catch { return #"{"error":"storeUnavailable"}"# }
-        case "hevy.resetSync":
-            await CoreHevy.shared.cancelAndWait()
-            await CoreHevyRoutines.shared.invalidate()
-            do { try await store.resetHevySyncState(); return ok(true) }
-            catch { return #"{"error":"storeUnavailable"}"# }
-        case "hevy.routines":
-            do { return CoreRead.json(try await CoreHevyRoutines.shared.preview(store: store, restSeconds: int("restSeconds", 120))) }
-            catch { return #"{"error":"routinesUnavailable"}"# }
-        case "hevy.importRoutines":
-            return ok((try? await CoreHevyRoutines.shared.accept(store: store, token: string("token"), ids: args["ids"] as? [String] ?? [])) ?? false)
-        case "hevy.forget":
-            await CoreHevy.shared.cancelAndWait()
-            await CoreHevyRoutines.shared.invalidate()
-            do { try await store.deleteAllHevyData(); return ok(true) }
-            catch { return #"{"error":"storeUnavailable"}"# }
-        case "training.sessionReminders":
-            return CoreRead.json(await SessionRatingReminders.candidates(reader: reader,
-                prompt: SessionRatingPrompt(rawValue: string("prompt")) ?? .whenUseful,
-                maxHR: (args["maxHR"] as? NSNumber)?.doubleValue,
-                dismissed: args["dismissedWorkouts"] as? [String] ?? [],
-                forDelivery: args["forDelivery"] as? Bool ?? false))
-        case "training.exerciseMedia":
-            let exercise = (try? await store.trainingExercises())?.first { $0.id == string("id") }
-            guard let mediaId = exercise?.mediaId,
-                  let path = await CoreExerciseMedia.shared.resolve(mediaId: mediaId, still: args["still"] as? Bool ?? false)
-            else { return #"{"available":false}"# }
-            return CoreRead.json(CoreExerciseMedia.Resolved(path: path))
-        case "provider.preview":
-            do { return CoreRead.json(try await CoreExerciseProvider.shared.preview(store: store,
-                endpoint: string("endpoint"), key: args["key"] as? String, header: args["header"] as? String)) }
-            catch is CancellationError { return #"{"error":"cancelled"}"# }
-            catch let error as ExerciseDBProviderError { return CoreRead.json(["error": error.rawValue]) }
-            catch { return #"{"error":"invalidResponse"}"# }
-        case "provider.accept":
-            return ok((try? await CoreExerciseProvider.shared.accept(store: store, requested: string("token"),
-                ids: args["ids"] as? [String] ?? [])) ?? false)
-        case "goals.snapshot", "goals.setup":
-            let settings = CoreGoalEnergy.settings(args)
-            do {
-                return op == "goals.snapshot"
-                    ? CoreRead.json(try await CoreGoals.snapshot(reader: reader, settings: settings))
-                    : CoreRead.json(try await CoreGoals.setup(reader: reader, settings: settings))
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
-        case "goals.lines":
-            do {
-                return CoreRead.json(try await CoreGoals.lines(reader: reader, settings: CoreGoalEnergy.settings(args),
-                    workoutId: args["workoutId"] as? String, day: args["day"] as? String,
-                    draft: args["draft"] as? Bool ?? false))
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
-        case "goals.addPeriod":
-            return CoreRead.json(await CoreGoals.addPeriodGoal(store: store, metric: string("metric"),
-                period: string("period"), target: (args["target"] as? NSNumber)?.doubleValue ?? 0,
-                threshold: (args["threshold"] as? NSNumber)?.doubleValue, habitKey: args["habitKey"] as? String,
-                habitWantsYes: args["habitWantsYes"] as? Bool ?? true))
-        case "goals.changePeriod":
-            return CoreRead.json(await CoreGoals.changePeriodGoal(store: store, id: string("id"), action: string("action"),
-                target: (args["target"] as? NSNumber)?.doubleValue, reason: args["reason"] as? String))
-        case "goals.saveDaily":
-            return CoreRead.json(await CoreGoals.saveDaily(store: store, slot: string("slot"),
-                value: (args["value"] as? NSNumber)?.doubleValue ?? 0, runs: string("runs"),
-                endsOn: args["endsOn"] as? String, weekdays: (args["weekdays"] as? [NSNumber])?.map(\.intValue) ?? Array(1...7),
-                showsAsRing: args["showsAsRing"] as? Bool ?? true))
-        case "goals.turnOffDaily":
-            return CoreRead.json(await CoreGoals.turnOffDaily(store: store, slot: string("slot")))
-        case "goals.catalog", "goals.ltDraft", "goals.ltCreate":
-            let settings = CoreGoalEnergy.settings(args)
-            let weight = (args["profileWeightKg"] as? NSNumber)?.doubleValue ?? 0
-            let state = (args["state"] as? String).flatMap {
-                try? JSONDecoder().decode(CoreLongTermGoals.State.self, from: Data($0.utf8))
-            } ?? CoreLongTermGoals.State()
-            do {
-                switch op {
-                case "goals.catalog":
-                    return CoreRead.json(try await CoreLongTermGoals.catalog(reader: reader, settings: settings,
-                                                                             profileWeightKg: weight))
-                case "goals.ltDraft":
-                    return CoreRead.json(try await CoreLongTermGoals.draft(reader: reader, settings: settings,
-                        profileWeightKg: weight, state: state, action: string("action")))
-                default:
-                    return CoreRead.json(await CoreLongTermGoals.create(reader: reader, settings: settings,
-                        profileWeightKg: weight, state: state, replacing: args["replacing"] as? String,
-                        keepBoth: args["keepBoth"] as? Bool ?? false, riskReason: args["riskReason"] as? String))
-                }
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
-        case "goals.changeLongTerm":
-            return CoreRead.json(await CoreLongTermGoals.change(store: store, id: string("id"), action: string("action"),
-                                                                reason: args["reason"] as? String,
-                                                                value: (args["value"] as? NSNumber)?.doubleValue))
         case "diagnostics.skinTempBackfill":
             // #1853: the Test Centre's on-demand fill of NULL skin-temperature absolutes, as Apple runs it.
             let result = await SkinTempBackfillWalker(store: store).runBackfill()
@@ -487,76 +564,30 @@ public enum CoreCall {
         case "stress.day":
             return CoreRead.json(await CoreStress.day(reader: reader,
                                                       personalBaseline: args["personal"] as? Bool ?? false,
-                                                      day: args["day"] as? String))
+                                                      day: args["day"] as? String, now: clock.instant))
         case "stress.fingerprint":
-            return CoreRead.json(["fingerprint": await CoreStress.fingerprint(reader: reader)])
-        case "read.day":
-            let day = string("day").isEmpty ? LogicalDay.key(Date()) : string("day")
-            guard let result = await CoreRead.day(day, reader: reader) else { return "null" }
-            return CoreRead.json(result)
-        case "charge.drivers":
-            let day = string("day").isEmpty ? LogicalDay.key(Date()) : string("day")
-            return CoreRead.json(await CoreRead.chargeDrivers(day, reader: reader))
-        case "read.chargeProvenance":
-            let day = string("day").isEmpty ? LogicalDay.key(Date()) : string("day")
-            guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
-            return CoreRead.json(await CoreRead.chargeProvenance(day, reader: reader))
-        case "read.chargeProvenanceRange":
-            let fallbackDay = LogicalDay.key(Date())
-            let fromDay = string("from").isEmpty ? fallbackDay : string("from")
-            let toDay = string("to").isEmpty ? fromDay : string("to")
-            guard let first = ChargeProvenanceKeys.isoEpochDay(fromDay),
-                  let last = ChargeProvenanceKeys.isoEpochDay(toDay), first <= last else {
-                return CoreRead.json(["error": "invalid day range"])
-            }
-            return CoreRead.json(await CoreRead.chargeProvenanceRange(from: fromDay, to: toDay, reader: reader))
-        case "read.sleepProvenance":
-            let day = string("day")
-            guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
-            return CoreRead.json(await CoreRead.sleepProvenance(day, reader: reader))
-        case "read.sleepProvenanceRange":
-            let fromDay = string("from")
-            let toDay = string("to")
-            guard let first = ChargeProvenanceKeys.isoEpochDay(fromDay),
-                  let last = ChargeProvenanceKeys.isoEpochDay(toDay), first <= last else {
-                return CoreRead.json(["error": "invalid day range"])
-            }
-            return CoreRead.json(await CoreRead.sleepProvenanceRange(from: fromDay, to: toDay, reader: reader))
+            return CoreRead.json(["fingerprint": await CoreStress.fingerprint(reader: reader, now: clock.instant)])
         case "read.sleepEpochs":
             let day = string("day")
             guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
             let startOpt = (args["start"] as? NSNumber)?.intValue
             let feats = (args["features"] as? NSNumber)?.intValue == 1 || (args["features"] as? Bool) == true
+            guard let request = try? JSONDecoder().decode(SleepReadRequest.self, from: Data(argsJSON.utf8))
+            else { return CoreRead.json(["error": "invalid nightRef"]) }
             do {
                 return CoreRead.json(try await CoreRead.sleepEpochs(day: day, startTs: startOpt,
-                                                                   includeFeatures: feats, reader: reader))
+                    includeFeatures: feats, nightRef: request.nightRef, reader: reader))
             } catch {
                 return CoreRead.json(["error": "sleep data unavailable"])
             }
-        case "read.sleepRegularity":
-            let day = string("day")
-            guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
-            return CoreRead.json(await CoreRead.sleepRegularity(day: day, windowDays: int("window", 7), reader: reader))
         case "read.sleepAbCompare":
             let day = string("day")
             guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
             let methods = args["methods"] as? [String] ?? []
             return CoreRead.json(await CoreRead.sleepAbCompare(day: day, methods: methods, reader: reader))
-        case "read.sleepNapCandidates":
-            let day = string("day")
-            guard ChargeProvenanceKeys.isoEpochDay(day) != nil else { return CoreRead.json(["error": "invalid day"]) }
-            let dismissed = args["dismissed"] as? [String] ?? []
-            let cfg = NapDetector.Config(
-                enabled: true,
-                minNapMinutes: int("minNapMinutes", 20),
-                maxNapMinutes: int("maxNapMinutes", 90),
-                stillThresholdG: (args["stillThresholdG"] as? NSNumber)?.doubleValue ?? 0.08,
-                hrSettleMarginBpm: int("hrSettleMarginBpm", 8),
-                smoothWindowSeconds: (args["smoothWindowSeconds"] as? NSNumber)?.doubleValue ?? 120
-            )
-            return CoreRead.json(await CoreRead.sleepNapCandidates(day: day, dismissedIds: dismissed, config: cfg, reader: reader))
         case "restMode.latest", "restMode.sync", "restMode.close":
-            guard argsJSON.utf8.count <= 512, let owner = SleepOverrideDevice(reader.activeDeviceId),
+            guard argsJSON.utf8.count <= 512, args["priorClosedMs"] == nil,
+                  let owner = SleepOverrideDevice(reader.activeDeviceId),
                   string("deviceToken") == owner.token else { return #"{"error":"invalidArguments"}"# }
             let record: SleepOverrideDevice.RestWindow?
             do {
@@ -565,9 +596,9 @@ public enum CoreCall {
             } catch { return #"{"error":"invalidArguments"}"# }
             do {
                 if op == "restMode.latest" {
-                    return try JournalRead.latestRestWindow(store: store, owner: owner, now: Date()).map(CoreRead.json) ?? "{}"
+                    return try JournalRead.latestRestWindow(store: store, owner: owner, now: clock.instant).map(CoreRead.json) ?? "{}"
                 }
-                try JournalRead.updateRestWindow(store: store, owner: owner, record: record, now: Date())
+                try JournalRead.updateRestWindow(store: store, owner: owner, record: record, now: ShadowSession.commitInstant())
                 return ok(true)
             } catch { return #"{"error":"storeFailed"}"# }
         case "journal.insertIfAbsent":
@@ -589,54 +620,27 @@ public enum CoreCall {
             do {
                 return CoreRead.json(["inserted": try await store.insertDefaultIfAbsent(
                     deviceId: r.source, day: r.day, question: r.question, answeredYes: r.answeredYes,
-                    importedSources: reader.importedReadIds, aliases: aliases)])
+                    importedSources: reader.sourceIDs(for: .imported).map(\.value), aliases: aliases)])
             } catch { return #"{"error":"journalWriteFailed"}"# }
         case "analysis.witness": return CoreRead.json(ShadowSession.analysisWitness)
-        case "journal.day":
-            let fallbackDay = LogicalDay.key(Date())
+        case "journal.day", "journal.impactDays":
+            let fallbackDay = clock.logicalDayKey
             let singleDay = string("day").isEmpty ? fallbackDay : string("day")
             let fromDay = string("from").isEmpty ? singleDay : string("from")
             let toDay = string("to").isEmpty ? fromDay : string("to")
             let entries: [JournalEntry]
             do {
-                entries = try await JournalRead.entriesThrowing(reader: reader, from: fromDay, to: toDay,
-                                                               aliases: [:], aliasOrder: [:])
+                let read = op == "journal.impactDays" ? JournalRead.impactEntries : JournalRead.entriesThrowing
+                entries = try await read(reader, fromDay, toDay, [:], [:])
             } catch { return #"{"error":"journalReadFailed"}"# }
             struct Wire: Encodable { let day: String; let from: String; let to: String; let entries: [JournalEntry] }
             return CoreRead.json(Wire(day: singleDay, from: fromDay, to: toDay, entries: entries))
-        case "journal.write":
-            let day = string("day")
-            let question = string("question")
-            let state = string("state").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !day.isEmpty, !question.isEmpty else { return #"{"error":"invalid"}"# }
-            let notes = args["notes"] as? String
-            let numericValue = (args["numericValue"] as? NSNumber)?.doubleValue
-            do {
-                switch state {
-                case "yes", "no":
-                    let entry = JournalEntry(day: day, question: question, answeredYes: state == "yes",
-                                             notes: notes, numericValue: numericValue)
-                    _ = try await store.upsertJournal([entry], deviceId: JournalRead.nativeSource)
-                case "skip", "clear":
-                    _ = try await store.deleteJournal(deviceId: JournalRead.nativeSource,
-                                                      day: day, question: question)
-                default:
-                    return #"{"error":"invalidState"}"#
-                }
-                struct Wire: Encodable { let ok: Bool; let day: String; let question: String; let state: String }
-                return CoreRead.json(Wire(ok: true, day: day, question: question, state: state))
-            } catch {
-                return #"{"error":"journalWriteFailed"}"#
-            }
         case "analysis.rescoreAfterEdit":
-            let day = string("day").isEmpty ? LogicalDay.key(Date()) : string("day")
+            let day = string("day").isEmpty ? clock.logicalDayKey : string("day")
             let days = int("days", 21)
             let effectiveDays = CoreAnalysis.rescoreEditDays(day: day, minimumDays: days)
             let profile = CoreAnalysis.loadLastProfile(from: store)
-            var settings = CoreAnalysis.Settings.standard
-            settings.rawMutation = false
-            settings.afterOffload = false
-            settings.backstop = false
+            let settings = CoreAnalysis.editSettings(from: store)
             let done = await ShadowSession.enqueueAnalysisAsync(
                 owner: reader.activeDeviceId,
                 profile: profile,
@@ -663,7 +667,7 @@ public enum CoreCall {
         case "storage.compactColdHours":
             let olderThanDays = int("olderThanDays", 14)
             let maxHoursPerRun = int("maxHoursPerRun", 48)
-            let nowSec = (args["nowSec"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970)
+            let nowSec = (args["nowSec"] as? NSNumber)?.int64Value ?? clock.epochSeconds
             do {
                 let report = try await store.compactColdHours(
                     olderThanDays: olderThanDays,
@@ -686,52 +690,27 @@ public enum CoreCall {
                 struct ErrWire: Encodable { let ok: Bool; let error: String }
                 return CoreRead.json(ErrWire(ok: false, error: error.localizedDescription))
             }
-        case "goals.motivation":
-            return CoreRead.json(await CoreGoals.changeMotivation(store: store, seen: args["seen"] as? [String] ?? [],
-                                                                  enabled: args["enabled"] as? Bool))
-        case "goals.notices":
-            let host = CoreGoalNotices.Host(kinds: args["kinds"] as? [String] ?? [], quiet: args["quiet"] as? Bool ?? false,
-                eveningMinute: int("eveningMinute", 19 * 60), workoutInProgress: args["workoutInProgress"] as? Bool ?? false,
-                appIsActive: args["appIsActive"] as? Bool ?? false, state: args["noticeState"] as? String)
-            do {
-                return CoreRead.json(try await CoreGoalNotices.evaluate(reader: reader, settings: CoreGoalEnergy.settings(args),
-                                                                        host: host))
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
-        case "goals.journey":
-            do {
-                return CoreRead.json(try await CoreLongTermGoals.journey(reader: reader, settings: CoreGoalEnergy.settings(args),
-                                                                         id: string("id")))
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
-        case "goals.longTermPage":
-            do {
-                return CoreRead.json(try await CoreLongTermGoals.page(reader: reader, settings: CoreGoalEnergy.settings(args),
-                                                                      id: string("id")))
-            } catch {
-                return #"{"error":"goalState"}"#
-            }
         case "body.snapshot":
-            return CoreRead.json(await CoreBody.snapshot(reader: reader, days: int("days", 120),
-                comparisonDays: int("comparisonDays", 42), equation: NavyEquation(rawValue: string("equation"))))
+            // Windows past a century would push the day keys out of `Int` and trap; clamp them at the boundary.
+            let window = { (k: String, fallback: Int) in min(max(int(k, fallback), 0), 36_500) }
+            return CoreRead.json(await CoreBody.snapshot(reader: reader, days: window("days", 120),
+                comparisonDays: window("comparisonDays", 42), equation: NavyEquation(rawValue: string("equation"))))
         case "body.rows":
             let values = ((args["values"] as? [String: Any]) ?? [:]).compactMapValues { ($0 as? NSNumber)?.doubleValue }
-            let epoch = (args["takenAt"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970
+            let epoch = (args["takenAt"] as? NSNumber)?.doubleValue ?? clock.instant.timeIntervalSince1970
             return CoreRead.json(CoreBody.rows(values: values, deviceId: string("deviceId"),
                                                takenAt: Date(timeIntervalSince1970: epoch), note: args["note"] as? String))
         case "body.logWeight":
             guard let kg = (args["kg"] as? NSNumber)?.doubleValue else { return #"{"error":"invalid"}"# }
-            let epoch = (args["takenAt"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970
+            let epoch = (args["takenAt"] as? NSNumber)?.doubleValue ?? ShadowSession.commitInstant().timeIntervalSince1970
             return ok(await CoreBody.logWeight(store: store, kg: kg, at: Date(timeIntervalSince1970: epoch), note: args["note"] as? String))
         case "body.deleteWeight":
             return ok(await CoreBody.deleteWeight(store: store, id: string("id")))
         case "energy.plan":
-            let settings = CoreGoalEnergy.settings(args)
+            let settings = CoreEnergyPlan.settings(args)
             return CoreRead.json(await CoreEnergyPlan.plan(reader: reader, settings: settings,
                 activity: ActivityLevel(rawValue: string("activity")) ?? .light,
-                targetKgPerWeek: (args["targetKgPerWeek"] as? NSNumber)?.doubleValue ?? 0))
+                targetKgPerWeek: (args["targetKgPerWeek"] as? NSNumber)?.doubleValue ?? 0, now: clock.instant))
         case "charge.usualRange":
             // A Charge driver's usual range (`DriverUsualRange`): the middle half of the nights before, the night placed
             // on a 0 to 100 track. `null` under seven nights, where the row keeps its single usual value.
@@ -754,35 +733,6 @@ public enum CoreCall {
             return CoreRead.json(await CoreMetricDetail.insights(reader: reader, catalogKey: string("key"),
                 catalogSource: string("source"), series: points("series"), windowed: points("windowed"),
                 isAll: (args["isAll"] as? Bool) ?? false, revision: int("revision", 0)))
-        case "read.workoutEffort":
-            return CoreRead.json(await CoreRead.workoutEffort(
-                start: int("start", 0),
-                end: int("end", 0),
-                source: string("source"),
-                deviceId: string("deviceId"),
-                sport: string("sport"),
-                hrMaxOverride: int("hrMaxOverride", 0),
-                age: int("age", StrainScorer.defaultAge),
-                restingHr: (args["restingHr"] as? NSNumber)?.intValue,
-                isAuthoritativeCessation: (args["isAuthoritativeCessation"] as? Bool) ?? false,
-                resumedAtTs: (args["resumedAtTs"] as? NSNumber)?.intValue,
-                hasContinuousContact: (args["hasContinuousContact"] as? Bool) ?? true,
-                reader: reader))
-        case "read.dayEffort":
-            let targetDay = string("day").isEmpty ? LogicalDay.key(Date()) : string("day")
-            return CoreRead.json(await CoreRead.dayEffort(
-                day: targetDay,
-                hrMaxOverride: int("hrMaxOverride", 0),
-                age: int("age", StrainScorer.defaultAge),
-                restingHr: (args["restingHr"] as? NSNumber)?.intValue,
-                dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? [],
-                curve: (args["curve"] as? Bool) ?? false,
-                reader: reader))
-        case "read.hasAnyDay":
-            // The first-run question, as one boolean: "is there any day at all" (`CoreRead.hasAnyDay`).
-            return CoreRead.json(["any": await CoreRead.hasAnyDay(reader: reader)])
-        case "read.dailyRows":
-            return CoreRead.json(await CoreRead.dailyRows(from: string("from"), to: string("to"), reader: reader))
         case "read.resolvedSeries":
             // `Repository.resolvedSeries`: one metric across every compatible source, first candidate wins per day.
             let r = await MetricResolver.resolve(store: reader.store, key: string("key"), preferredSource: string("source"),
@@ -811,44 +761,48 @@ public enum CoreCall {
         case "read.sleepSessions":
             // `StoreReader.unionSleepSessions` and its computed twin: every block of the union with near-identical
             // nights collapsed, naps kept, as `Repository` reads them for the Sleep screens.
-            let from = int("from", 0), to = int("to", Int(Date().timeIntervalSince1970)), limit = int("limit", 4000)
+            let from = int("from", 0), to = int("to", Int(clamping: clock.epochSeconds)), limit = int("limit", 4000)
             let sessions = int("computed", 0) == 1
                 ? await reader.unionComputedSleepSessions(from: from, to: to, limit: limit)
                 : await reader.unionSleepSessions(from: from, to: to, limit: limit)
             return CoreRead.json(["sessions": sessions])
         case "read.habitualMidsleep":
             // `Repository.habitualMidsleepSec`: the learned habitual midsleep, nil during the cold start (#547).
-            let value = await reader.habitualMidsleepSec(from: int("from", 0), to: int("to", Int(Date().timeIntervalSince1970)),
-                                                         offsetSec: int("offsetSec", HostTimeZone.currentOffsetSec()))
+            let value = await reader.habitualMidsleepSec(from: int("from", 0), to: int("to", Int(clamping: clock.epochSeconds)),
+                                                         offsetSec: int("offsetSec", clock.offsetSeconds))
             return CoreRead.json(CoreRead.OptionalValue(value: value))
         case "export.route":
             return await CoreRouteExport.run(args, reader: reader)
         case "read.workouts":
             return CoreRead.json(await CoreRead.workouts(days: (args["days"] as? Int) ?? 4000,
                                                          dismissed: args["dismissedWorkouts"] as? [String] ?? [], reader: reader))
-        case "sleep.debt":
-            return CoreRead.json(await CoreSleepDebt.read(reader: reader, historyFrom: args["from"] as? String))
         case "energy.burns":
-            let burns = await CoreEnergyDetail.burns(reader: reader, settings: CoreGoalEnergy.settings(args),
-                                                     from: string("from"), to: string("to"))
-            return CoreRead.json(["burns": burns])
+            let burns = await CoreEnergyDetail.burns(reader: reader, settings: CoreEnergyPlan.settings(args),
+                                                     from: string("from"), to: string("to"), now: clock.instant)
+            // Label the open bar with the same instant the shared summaries just used.
+            struct Window: Encodable {
+                let today: String
+                let cutoffSec: Int64
+                let burns: [CoreEnergyDetail.DailyBurn]
+            }
+            return CoreRead.json(Window(today: GooseDay(of: clock.instant).iso, cutoffSec: clock.epochSeconds, burns: burns))
         case "energy.detail":
-            return CoreRead.json(await CoreEnergyDetail.read(reader: reader, settings: CoreGoalEnergy.settings(args),
-                                                             day: string("day"), comparison: string("comparison")))
+            return CoreRead.json(await CoreEnergyDetail.read(reader: reader, settings: CoreEnergyPlan.settings(args),
+                                                             day: string("day"), comparison: string("comparison"), now: clock.instant))
         case "energy.switchFormula":
             // Append-only, as `EnergyPlanStore.switchFormula` does on Apple: the switch applies from today.
             guard let formula = BasalFormula(rawValue: string("formula")) else { return #"{"error":"invalid"}"# }
-            let next = BmrFormulaLog.decode(string("log")).appending(formula, effectiveFrom: StoreReader.localDayKey(Date()))
+            let next = BmrFormulaLog.decode(string("log")).appending(formula, effectiveFrom: clock.civilDayKey)
             return CoreRead.json(["log": next.encodedJSON()])
         case "energy.recordIntake":
             guard let kcal = (args["kcal"] as? NSNumber)?.doubleValue else { return #"{"error":"invalid"}"# }
             return ok(await CoreEnergyPlan.recordIntake(store: store, kcal: kcal))
         case "health.planExports", "health.commitExports", "health.invalidateExports":
-            return await CoreHealthExport.run(op, args: args, store: store)
+            return await CoreHealthExport.run(op, args: args, store: store, versionFloor: Int(clamping: clock.epochSeconds))
         case "healthConnect.workoutHeartRate":
             // Health Connect sessions' heart rate, filed by the minute beside each session, then their Effort from
             // the shared fill (`WorkoutHeartRateFills.fillHealthConnect`), as iOS fills Apple Health's workouts.
-            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR())
+            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? 0
             var starts: [Int] = []
             for w in args["workouts"] as? [[String: Any]] ?? [] {
                 guard let start = (w["startTs"] as? NSNumber)?.intValue, let sport = w["sport"] as? String else { continue }
@@ -890,23 +844,11 @@ public enum CoreCall {
             try? await DailyAnalysis.deleteHealthspanWeeks(store: store, deviceId: reader.activeDeviceId)
             return ok(true)
         case "ageless.snapshot":
-            return CoreRead.json(await CoreAgeLess.snapshot(reader: reader, age: int("age", 0), sex: string("sex")))
-        case "momentum.feed":
-            let settings = CoreGoalEnergy.settings(args)
-            do {
-                return CoreRead.json(try await CoreMomentum.feed(reader: reader, settings: settings,
-                    hrvEpoch: (args["hrvEpoch"] as? NSNumber)?.doubleValue ?? 0,
-                    recoveryEpoch: (args["recoveryEpoch"] as? NSNumber)?.doubleValue ?? 0,
-                    snoozedRaw: string("snoozed"), lastKind: string("lastKind"),
-                    lastAt: (args["lastAt"] as? NSNumber)?.doubleValue ?? 0,
-                    healthAlertCopy: (args["healthAlert"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                    strapHoursRemaining: (args["strapHoursRemaining"] as? NSNumber)?.doubleValue,
-                    cyclePhase: args["cyclePhase"] as? String,
-                    cycleDayLow: (args["cycleDayLow"] as? NSNumber)?.intValue,
-                    cycleDayHigh: (args["cycleDayHigh"] as? NSNumber)?.intValue))
-            } catch {
-                return #"{"error":"goalState"}"#
+            var age = await CoreAgeLess.snapshot(reader: reader, age: int("age", 0), sex: string("sex"), now: clock.instant)
+            if args["sample"] as? Bool == true {
+                age.sampleEstimate = sampleHealthspanEstimate(reader: reader, day: string("day"))
             }
+            return CoreRead.json(age)
         case "timeline.admit":
             // The new design's Today notices through the one admission rule Apple uses (`TimelineFeed.admit`): a
             // topic speaks at most once a week unless it got clearly worse. The log stays opaque to the host.
@@ -917,7 +859,7 @@ public enum CoreCall {
             }
             let log = string("log").data(using: .utf8).flatMap { try? JSONDecoder().decode([TimelineFeed.Shown].self, from: $0) } ?? []
             let lessOften = Set(args["lessOften"] as? [String] ?? [])
-            let now = Date(timeIntervalSince1970: (args["now"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970)
+            let now = Date(timeIntervalSince1970: (args["now"] as? NSNumber)?.doubleValue ?? clock.instant.timeIntervalSince1970)
             let result = TimelineFeed.admit(candidates, log: log, day: string("day"), now: now) { topic in
                 lessOften.contains(topic.rawValue) ? 2 * TimelineFeed.cooldownDays : TimelineFeed.cooldownDays
             }
@@ -926,197 +868,113 @@ public enum CoreCall {
             struct Out: Encodable { let admitted: [Admitted]; let log: String }
             return CoreRead.json(Out(admitted: result.admitted.map { Admitted(key: $0.candidate.key, at: $0.at.timeIntervalSince1970) },
                                      log: encoded))
-        case "momentum.snooze":
-            return CoreRead.json(["snoozed": await CoreMomentum.snooze(kind: string("kind"), snoozedRaw: string("snoozed"))])
-        case "goals.toggleAction":
-            return CoreRead.json(await CoreGoals.toggleAction(store: store, actionId: string("actionId"), day: string("day")))
-        case "training.snapshot":
-            let start = TrainingWeekStart(rawValue: args["weekStartsOn"] as? String ?? "") ?? .monday
-            let dismissed = args["dismissedWorkouts"] as? [String] ?? []
-            return CoreRead.json(await CoreTraining.snapshot(reader: reader, days: int("days", 4_000),
-                                                             weekStartsOn: start, dismissedWorkoutSpans: dismissed))
-        case "training.saveRoutine": return ok(await CoreTraining.saveRoutine(store: store, json: string("routine")))
-        case "training.createRoutine":
-            return ok(await CoreTraining.createRoutine(store: store, id: args["id"] as? String, title: string("title"),
-                                                       exerciseIds: args["exerciseIds"] as? [String] ?? [],
-                                                       weekdays: args["weekdays"] as? [Int]))
-        case "training.duplicateRoutine":
-            return ok(await CoreTraining.duplicateRoutine(store: store, id: string("id"), title: string("title")))
-        // Plans (Apple: the Training page's plan list, the plan page, the builder and the ready-made
-        // plans). The deciding and the counting stay in the core; Kotlin asks and draws.
-        case "plans.snapshot":
-            return CoreRead.json(await CorePlans.snapshot(store: store, today: string("day")))
-        case "plans.review":
-            let asked = (args["minutes"] as? NSNumber)?.intValue
-            guard let review = await CorePlans.review(store: store, planId: string("id"),
-                                                      askedMinutes: asked)
-            else { return #"{"error":"noPlan"}"# }
-            return CoreRead.json(review)
-        case "plans.save":
-            guard let id = await CorePlans.save(store: store, args: args) else { return ok(false) }
-            return CoreRead.json(["id": id])
-        case "plans.activate":
-            return ok(await CorePlans.activate(store: store, id: string("id"), day: string("day")))
-        case "plans.deactivate":
-            return ok(await CorePlans.deactivate(store: store, id: string("id"), day: string("day")))
-        case "plans.delete":
-            return ok(await CorePlans.delete(store: store, id: string("id")))
-        case "plans.duplicate":
-            guard let id = await CorePlans.duplicate(store: store, id: string("id"),
-                                                     title: string("title")) else { return ok(false) }
-            return CoreRead.json(["id": id])
-        case "plans.build":
-            guard let preview = await CorePlans.build(store: store, args: args, today: string("day"))
-            else { return #"{"error":"noPlan"}"# }
-            return CoreRead.json(preview)
-        case "plans.useTemplate":
-            guard let id = await CorePlans.useTemplate(
-                store: store, id: string("id"),
-                weightStepKg: (args["weightStepKg"] as? NSNumber)?.doubleValue ?? 2.5)
-            else { return ok(false) }
-            return CoreRead.json(["id": id])
-        case "plans.blockRuns":
-            return CoreRead.json(await CorePlans.blockRuns(store: store, planId: string("id"),
-                                                           today: string("day")))
-        case "plans.routine":
-            guard let detail = await CorePlans.routine(store: store, id: string("id"))
-            else { return #"{"error":"noRoutine"}"# }
-            return CoreRead.json(detail)
-        case "plans.createRoutine":
-            guard let id = await CorePlans.createRoutine(store: store, title: string("title"),
-                                                        planId: args["planId"] as? String)
-            else { return ok(false) }
-            return CoreRead.json(["id": id])
-        case "plans.editRoutine":
-            return ok(await CorePlans.editRoutine(store: store, args: args))
-        case "plans.routineFromWorkout":
-            return ok(await CorePlans.routineFromWorkout(store: store, workoutId: string("workoutId"),
-                                                         title: string("title"),
-                                                         planId: args["planId"] as? String))
         case "activity.list":
-            return CoreRead.json(await CoreActivity.list(reader: reader, args: args))
+            return CoreRead.json(await CoreActivity.list(reader: reader, args: args, snapshot: clock))
         case "activity.answer":
-            do { return ok(try await CoreActivity.answer(reader: reader, args: args)) }
+            do { return ok(try await CoreActivity.answer(reader: reader, args: args, snapshot: clock)) }
             catch ActivityConfirmationError.workoutKeyConflict { return #"{"error":"workoutKeyConflict"}"# }
+            catch let refusal as WorkoutWriteRefusal { return CoreRead.json(refusal) }
             catch { return #"{"error":"storeFailed"}"# }
         case "activity.undo":
             return ok(await CoreActivity.undo(reader: reader, args: args))
-        case "today.status":
-            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR())
-            return CoreRead.json(await CoreTodayStatus.read(reader: reader, maxHR: maxHR, sex: string("sex"),
-                                                            dismissedWorkoutSpans: args["dismissedWorkouts"] as? [String] ?? []))
-        case "today.setActivity":
-            return ok(CoreTodayStatus.setActivity(state: string("state"), duration: string("duration"),
-                                                  customUntil: (args["until"] as? NSNumber)?.intValue))
-        case "training.load":
-            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR())
-            return CoreRead.json(await CoreTrainingLoad.read(reader: reader, maxHR: maxHR, sex: string("sex"),
-                                                             dismissedWorkoutSpans: args["dismissedWorkouts"] as? [String] ?? [],
-                                                             exerciseVO2max: args["exerciseVO2max"] as? Bool ?? false))
-        case "training.decidePair":
-            return ok(await CoreTrainingLoad.decidePair(store: store, ids: args["ids"] as? [String] ?? [],
-                                                        merge: args["merge"] as? Bool ?? false))
-        case "training.history":
-            return CoreRead.json(await CoreTrainingHistory.read(reader: reader, span: string("span"),
-                jumpDay: args["jumpDay"] as? String, lifts: args["lifts"] as? [String] ?? [],
-                maxHR: (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR()),
-                sex: string("sex"), dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.strength":
-            return CoreRead.json(await CoreTrainingReports.strength(reader: reader, days: int("days", 120),
-                weekOffset: int("weekOffset", 0), exerciseId: args["exerciseId"] as? String,
-                firstWeekday: int("firstWeekday", 2), dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.cardio":
-            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR())
-            let edges = (args["zoneBpmEdges"] as? [NSNumber])?.map(\.doubleValue)
-            let zones = edges.map { HRZones.zones(bpmEdges: $0, maxHR: maxHR) } ?? HRZones.zones(maxHR: maxHR)
-            return CoreRead.json(await CoreTrainingReports.cardio(reader: reader, maxHR: maxHR, sex: string("sex"),
-                days: int("days", 120), weekOffset: int("weekOffset", 0), sport: args["sport"] as? String,
-                zoneSet: zones, dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.sessionDetail":
-            let maxHR = (args["maxHR"] as? NSNumber)?.doubleValue ?? Double(StrainScorer.defaultMaxHR())
-            let edges = (args["zoneBpmEdges"] as? [NSNumber])?.map(\.doubleValue)
-            let zones = edges.map { HRZones.zones(bpmEdges: $0, maxHR: maxHR) } ?? HRZones.zones(maxHR: maxHR)
-            return CoreRead.json(await CoreTrainingSession.read(reader: reader, id: string("id"), zoneSet: zones,
-                dismissed: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.sessionRating":
-            return ok(await CoreTrainingSession.rate(reader: reader, id: string("id"),
-                rpe: (args["rpe"] as? NSNumber)?.doubleValue, remove: args["remove"] as? Bool ?? false,
-                dismissed: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.strengthSession":
-            return CoreRead.json(await CoreTrainingReports.session(reader: reader, id: string("id")))
-        case "training.saveStrengthDetails":
-            return CoreRead.json(["result": await CoreTrainingReports.saveDetails(reader: reader,
-                sessionId: string("sessionId"), drafts: args["drafts"] as? [[String: Any]] ?? [],
-                dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? [])])
-        case "training.mapStrengthExercise":
-            return ok(await CoreTrainingReports.saveMapping(store: store, title: string("title"),
-                primary: string("primary"), secondary: args["secondary"] as? [String] ?? []))
-        case "training.muscleFeedback":
-            return ok(await CoreTrainingReports.recordFeedback(store: store, muscle: string("muscle"),
-                feeling: int("feeling", -1)))
-        case "training.library":
-            guard let library = try? await CoreTrainingLibrary.catalog(store: store, availableEquipment: Set(args["availableEquipment"] as? [String] ?? [])) else { return #"{"error":"libraryUnavailable"}"# }
-            return CoreRead.json(library)
-        case "training.exerciseDetail":
-            return CoreRead.json(await CoreTrainingLibrary.detail(reader: reader, id: string("id"),
-                dismissedWorkouts: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.createExercise":
-            let id = await CoreTrainingLibrary.create(store: store, title: string("title"), mode: string("mode"),
-                primary: string("primary"), equipment: string("equipment"), instruction: string("instruction"),
-                unilateral: args["unilateral"] as? Bool ?? false)
-            return id.map { CoreRead.json(["id": $0]) } ?? #"{"error":"exerciseNotSaved"}"#
-        case "training.importCatalog":
-            let count = await CoreTrainingLibrary.importCatalog(store: store, json: string("archive"))
-            return count.map { CoreRead.json(["count": $0]) } ?? #"{"error":"catalogNotImported"}"#
-        case "training.importLifting":
-            guard string("data").utf8.count <= (LiftingHistoryImport.maximumBytes + 2) / 3 * 4,
-                  let zone = TimeZone(identifier: string("timeZone")),
-                  let data = Data(base64Encoded: string("data")), data.count <= LiftingHistoryImport.maximumBytes else {
-                return #"{"error":"invalidImport"}"#
-            }
-            do {
-                let imported = try await LiftingHistoryImport.run(data: data, store: store, zone: zone)
-                struct ImportResult: Encodable {
-                    let sessions: Int, skipped: Int
-                    let workouts: [WorkoutRow]
-                }
-                return CoreRead.json(ImportResult(sessions: imported.sessionCount, skipped: imported.skipped,
-                    workouts: LiftingHistoryImport.workoutRows(imported)))
-            } catch LiftingHistoryImport.ImportError.noWorkouts {
-                return #"{"error":"noWorkouts"}"#
-            } catch { return #"{"error":"importFailed"}"# }
-        case "training.starters": return CoreRead.json(await CoreTraining.starters(store: store))
-        case "training.addStarter": return ok(await CoreTraining.addStarter(store: store, index: int("index", -1)))
-        case "training.setSchedule":
-            return ok(await CoreTraining.setSchedule(store: store, days: args["days"] as? [String: [String]] ?? [:]))
-        case "training.deleteRoutine": return ok(await CoreTraining.deleteRoutine(store: store, id: string("id")))
-        case "training.saveSchedule": return ok(await CoreTraining.saveSchedule(store: store, json: string("schedule")))
-        case "training.saveExercise": return ok(await CoreTraining.saveExercise(store: store, json: string("exercise")))
-        case "training.saveDraft": return ok(await CoreTraining.saveDraft(store: store, json: string("draft")))
-        case "training.discardDraft": return ok(await CoreTraining.discardDraft(store: store, id: string("id")))
-        case "training.finishWorkout": return ok(await CoreTraining.finishWorkout(store: store, json: string("workout")))
-        case "training.startDraft":
-            let ids = args["routineIds"] as? [String] ?? []
-            let dismissed = args["dismissedWorkouts"] as? [String] ?? []
-            return CoreRead.json(await CoreTraining.startDraft(reader: reader, routineIds: ids,
-                                                               dismissedWorkoutSpans: dismissed))
-        case "training.previousSets":
-            return CoreRead.json(await CoreTraining.previousSets(store: store, reader: reader,
-                                                                 dismissedWorkoutSpans: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.draftFigures":
-            return CoreRead.json(await CoreTraining.draftFigures(store: store))
-        case "training.strapStep":
-            return CoreRead.json(await CoreTraining.strapStep(store: store))
-        case "training.changeDraft":
-            return CoreRead.json(await CoreTraining.changeDraft(store: store, args: args, reader: reader,
-                                                                dismissedWorkoutSpans: args["dismissedWorkouts"] as? [String] ?? []))
-        case "training.finishDraft":
-            let rpe = (args["sessionRPE"] as? NSNumber)?.doubleValue
-            let finished = await CoreTraining.finishDraft(store: store, sessionRPE: rpe)
-            struct Wire: Encodable { let saved: Bool; let reason: String }
-            return CoreRead.json(Wire(saved: finished.workout != nil, reason: finished.outcome.rawValue))
         default:
             return #"{"error":"unknownOp"}"#
+        }
+    }
+
+    private struct ProgramRequest: Decodable {
+        let dbPath: String
+        let nowEpochSec: Int64
+        let zone: GooseZoneRecord
+        let revision: UInt64
+        let start: String
+        let scheduleId: String?
+    }
+
+    private struct SleepDraftRequest: Decodable {
+        let ref: NightRef
+        let draft: SleepEditIntent
+        let now: Int
+        let zoneIdentifier: String
+    }
+
+    private struct SleepCommitRequest: Decodable {
+        let ref: NightRef
+        let intent: SleepEditIntent
+        let expectedGeneration: Int64
+        let now: Int
+        let zoneIdentifier: String
+        let actionId: String
+    }
+
+    private static func editor(_ op: String, _ data: Data) async -> String {
+        let invalid = #"{"error":"invalid"}"#
+        let stale = #"{"error":"stale","detail":"The source has changed."}"#
+        do {
+            try Task.checkCancellation()
+            if op == "biohack.programEditor" {
+                let request = try JSONDecoder().decode(ProgramRequest.self, from: data)
+                let path = request.dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !path.isEmpty, path == request.dbPath, path != ":memory:",
+                      !path.utf8.contains(0), (-64800...64800).contains(request.zone.offsetSec),
+                      (0..<253_402_300_799).contains(request.nowEpochSec) else { return invalid }
+                let start: ProgramEditorStart
+                switch (request.start, request.scheduleId) {
+                case ("list", nil): start = .list
+                case ("new", nil): start = .new
+                case ("edit", let id?) where !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+                    start = .edit(id: id)
+                default: return invalid
+                }
+                let journal = try CoreBiohack.openReadOnlyStore(dbPath: path, zone: request.zone.pkZone,
+                                                               nowEpochSec: request.nowEpochSec)
+                defer { CoreBiohack.closeBeforeAnswering(journal) }
+                let query = ProgramEditQuery(journal: journal, nowEpochSec: request.nowEpochSec,
+                                             zone: request.zone, revision: request.revision, start: start)
+                return CoreRead.json(try await GooseCore.programEditor(query))
+            }
+
+            // Bind the handle and the generation before reading the draft. A closing session can
+            // retain its store while draining, but can no longer supply a store port.
+            let revision = ShadowSession.sessionClock.sessionRevision
+            guard let generation = Int64(exactly: revision), ShadowSession.storePort != nil,
+                  let (store, _) = ShadowSession.storeAndPath else { return #"{"error":"noStore"}"# }
+            guard ShadowSession.sessionClock.sessionRevision == revision else { return stale }
+            switch op {
+            case "sleep.editor":
+                let request = try JSONDecoder().decode(SleepDraftRequest.self, from: data)
+                let editor = SleepEditor(store: store, now: request.now, zoneIdentifier: request.zoneIdentifier)
+                let read = try await editor.sleepEditor(request.ref, draft: request.draft)
+                guard ShadowSession.sessionClock.sessionRevision == revision else { return stale }
+                let encoded = try JSONEncoder().encode(read)
+                guard var reply = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+                    return #"{"error":"decode"}"#
+                }
+                reply["generation"] = generation
+                return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
+            case "sleep.commit":
+                let request = try JSONDecoder().decode(SleepCommitRequest.self, from: data)
+                guard request.expectedGeneration == generation,
+                      ShadowSession.sessionClock.sessionRevision == revision else { return stale }
+                let editor = SleepEditor(store: store, now: request.now, zoneIdentifier: request.zoneIdentifier)
+                let receipt = try await editor.commitSleepEdit(request.ref, intent: request.intent,
+                    expectedGeneration: request.expectedGeneration, actualGeneration: generation, actionId: request.actionId)
+                return CoreRead.json(receipt)
+            default:
+                return #"{"error":"unknownOp"}"#
+            }
+        } catch ScheduleEditorError.staleRevision, SleepEditorError.stale {
+            return stale
+        } catch ScheduleEditorError.notFound {
+            return #"{"error":"refused","detail":"The schedule is no longer available."}"#
+        } catch let refusal as SleepWriteRefusal {
+            return CoreRead.json(["error": "refused", "detail": refusal.reason])
+        } catch is DecodingError {
+            return invalid
+        } catch is CancellationError {
+            return #"{"error":"unavailable"}"#
+        } catch {
+            return op == "sleep.commit" ? #"{"error":"unknownCommit"}"# : #"{"error":"storage"}"#
         }
     }
 
@@ -1137,5 +995,13 @@ public enum CoreCall {
     private static func stored<T: Encodable>(_ read: () async throws -> T) async -> String {
         guard let value = try? await read() else { return "null" }
         return CoreRead.json(value)
+    }
+
+    private static func weekBaselinesErrorJSON(_ error: CoreStoreError) -> String {
+        struct WireError: Encodable {
+            let error: String
+            let cause: String
+        }
+        return CoreRead.json(WireError(error: error.wireCode, cause: error.cause))
     }
 }

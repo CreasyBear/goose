@@ -36,7 +36,7 @@ final class RealDataLabPassTests: XCTestCase {
             stepsHasBankedMotion: flag("profile.stepsHasBankedMotion"))
         var settings = CoreAnalysis.Settings.standard
         settings.effortBanister = flag("noopBanisterEffort")
-        settings.sleepStagerV2 = flag("noopExperimentalSleepV2", fallback: true)
+        settings.sleepStagerMethod = .stored(prefs["noopSleepStagerMethod"] as? String)
         settings.motionAwareWake = flag("noopMotionAwareWake")
         settings.deepHrvWindow = prefs["hrv.window"] as? String == "deep"
         settings.dayCycleMode = prefs["noop.dayCycleMode"] as? String

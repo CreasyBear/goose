@@ -1,5 +1,6 @@
 package com.noop
 
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -65,6 +66,52 @@ class CrashCaptureTest {
         val shown = com.noop.ble.redactStrapLogPii(raw)
         assertFalse("a full MAC must not survive to the clipboard", shown.contains("FD:12:34:56:78:9A"))
         assertTrue("and the masked shape is what the rest of the export uses", shown.contains("••"))
+    }
+
+    private class OddError(said: String) : Exception(said)
+
+    private fun frame(owner: String, method: String, file: String, line: Int) = StackTraceElement(owner, method, file, line)
+
+    /** What leaves the phone names the errors and the lines of code, and nothing that an error said. */
+    @Test fun aSharedCrashHasNoWordsOfTheError() {
+        val looper = frame("android.os.Looper", "nativePoll", "Looper.java", -2)
+        val file = IOException("/storage/emulated/0/Anna/plan.pdf")
+        file.stackTrace = arrayOf(frame("com.noop.data.Files", "open", "Files.kt", 7))
+        val cause = OddError("Anna Smith")
+        cause.stackTrace = arrayOf(frame("com.noop.data.Vault", "read", "Vault.kt", 9), looper)
+        val error = IllegalStateException("no export for Anna Smith\nweight 60.5 kg\n\tat home with(Anna Smith)", cause)
+        error.stackTrace = arrayOf(frame("com.noop.ui.Export", "write", "Export.kt", 41), looper)
+        error.addSuppressed(file)
+        assertEquals(
+            """
+            |java.lang.IllegalStateException
+            |	at com.noop.ui.Export.write(Export.kt:41)
+            |	at android.os.Looper.nativePoll(Native Method)
+            |	Suppressed: java.io.IOException
+            |		at com.noop.data.Files.open(Files.kt:7)
+            |Caused by: ${OddError::class.java.name}
+            |	at com.noop.data.Vault.read(Vault.kt:9)
+            |	... 1 more
+            |
+            """.trimMargin(),
+            CrashCapture.withoutWords(error),
+        )
+    }
+
+    /** What an error said can look like a trace itself. */
+    @Test fun wordsThatLookLikeATraceDoNotLeave() {
+        val said = "x\n\tat com.noop.Anna.Smith(Anna.kt:60)\nCaused by: Anna.Smith\n\tSuppressed: Anna.Smith: 60.5 kg\n\t... 60 more"
+        val shared = CrashCapture.withoutWords(IllegalStateException(said, OddError(said)))
+        assertFalse(shared.contains("Anna"))
+        assertFalse(shared.contains("60 more"))
+        assertTrue(shared.contains("Caused by: ${OddError::class.java.name}"))
+    }
+
+    /** Two errors can name each other. */
+    @Test fun aRingOfErrorsEnds() {
+        val first = IllegalStateException("Anna Smith")
+        first.initCause(OddError("Anna Smith").also { it.addSuppressed(first) })
+        assertFalse(CrashCapture.withoutWords(first).contains("Anna"))
     }
 
     // ---- pre-upgrade suppression ----

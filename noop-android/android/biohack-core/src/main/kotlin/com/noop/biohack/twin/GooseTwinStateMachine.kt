@@ -50,13 +50,14 @@ object GooseTwinStateMachine {
 
         // 1. Sustained cardiac & optical timers (reset cleanly on backward clock skew)
         val bpm = snap.liveBpm
-        val z4ExitBpm = snap.z4ThresholdBpm - SchmittHysteresisResolver.Z4_EXIT_DELTA_BPM
+        // Without zones there is no zone judgement: no rate is in zone 4, and no chosen target zone counts.
+        val z4 = snap.z4ThresholdBpm
         val z4AboveSince = when {
-            bpm != null && bpm >= snap.z4ThresholdBpm -> prev.z4AboveSinceMs?.takeIf { it <= nowMs } ?: nowMs
+            z4 != null && bpm != null && bpm >= z4 -> prev.z4AboveSinceMs?.takeIf { it <= nowMs } ?: nowMs
             else -> null
         }
         val z4BelowSince = when {
-            bpm == null || bpm <= z4ExitBpm -> prev.z4BelowSinceMs?.takeIf { it <= nowMs } ?: nowMs
+            z4 == null || bpm == null || bpm <= z4 - SchmittHysteresisResolver.Z4_EXIT_DELTA_BPM -> prev.z4BelowSinceMs?.takeIf { it <= nowMs } ?: nowMs
             else -> null
         }
         val opticalSince = if (
@@ -127,7 +128,9 @@ object GooseTwinStateMachine {
         }
 
         val wasSprinting = prev.committedState == TwinStateId.Z4_Z5_SPRINT
-        val z4Active = if (wasSprinting) {
+        val z4Active = if (z4 == null) {
+            false
+        } else if (wasSprinting) {
             val exitedLongEnough = (snap.activeWorkoutZone ?: 0) < 4 &&
                 z4BelowSince != null &&
                 (nowMs - z4BelowSince) >= SchmittHysteresisResolver.Z4_EXIT_SUSTAIN_MS
@@ -354,7 +357,7 @@ object GooseTwinStateMachine {
         // Derived HEAD+(1,+2) eye-bridge overlay stacks orthogonally beneath crown hats (never duplicated into sockets[HEAD])
         val eyeOverlay: TwinPropId? = when {
             trialActive -> TwinPropId.LAB_GOGGLES
-            finiteChargePct >= 67.0 && snap.localMinuteOfDay in 480..1080 &&
+            finiteChargePct >= SchmittHysteresisResolver.GREEN_CHARGE_ENTER_PCT && snap.localMinuteOfDay in 480..1080 &&
                 c.isUnlocked(TwinPropId.POLARIZED_YACHT_SHADES) -> TwinPropId.POLARIZED_YACHT_SHADES
             else -> null
         }

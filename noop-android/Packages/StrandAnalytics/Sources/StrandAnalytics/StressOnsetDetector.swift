@@ -28,24 +28,24 @@ import Foundation
 //
 // All `ts`/`nowSec` are wall-clock unix SECONDS. Outputs are APPROXIMATE, not medical advice.
 
-public enum StressOnsetDetector {
+enum StressOnsetDetector {
 
     // MARK: - Tunables (evaluateStress parity + the new fast/gate pieces)
 
     /// Slow-baseline EMA weight on the prior value (the shipped 0.98). New RMSSD gets `1 − this`.
-    public static let baselineEmaAlpha: Double = 0.98
+    static let baselineEmaAlpha: Double = 0.98
     /// Fast RMSSD must drop below `baseline × this` to count as a dip (the shipped 0.6 threshold).
-    public static let dropRatio: Double = 0.6
+    static let dropRatio: Double = 0.6
     /// Resting HR band — outside it the dip is treated as metabolic (workout), not stress (the shipped
     /// 55–100 bpm gate).
-    public static let restingHRLow: Double = 55.0
-    public static let restingHRHigh: Double = 100.0
+    static let restingHRLow: Double = 55.0
+    static let restingHRHigh: Double = 100.0
     /// Beats in the FAST short window (the latest clean beats) used for the momentary RMSSD.
-    public static let fastWindowBeats: Int = 60
+    static let fastWindowBeats: Int = 60
     /// Minimum clean beats before either RMSSD is trusted (mirrors `HRVAnalyzer.minBeats`).
-    public static let minBeats: Int = HRVAnalyzer.minBeats
+    static let minBeats: Int = HRVAnalyzer.minBeats
     /// Rate limit — at most one fire per this many seconds (the shipped 900 s = 15 min).
-    public static let minSecondsBetweenFires: Int = 900
+    static let minSecondsBetweenFires: Int = 900
     /// SUSTAIN: after a fresh crossing the dip must STILL be below the threshold this many seconds
     /// later before it earns a nudge. A genuine autonomic stress response holds for minutes; a
     /// momentary dip in a `fastWindowBeats`-wide RMSSD window is far more often a beat-detection
@@ -55,29 +55,29 @@ public enum StressOnsetDetector {
     /// the dip to hold cuts that to ~1×/day WITHOUT relaxing what counts as a dip, which lowering
     /// `dropRatio` alone cannot do (it only makes an equally momentary trigger rarer). 0 disables the
     /// requirement and restores the pre-sustain edge-only behaviour.
-    public static let sustainSeconds: Int = 60
+    static let sustainSeconds: Int = 60
     /// Recent smoothed wrist-motion (g) at/above this means "moving" → exercise gate suppresses the fire
     /// (reuses the `SedentaryDetector` move threshold so the two gates agree on what "moving" is).
-    public static let motionGateG: Double = SedentaryDetector.defaultMoveThresholdG
+    static let motionGateG: Double = SedentaryDetector.defaultMoveThresholdG
 
     // MARK: - Config
 
     /// The L3 master/sub toggles + quiet-hours window, passed in as plain values so the engine stays pure.
     /// All default OFF / safe — manual-first ethos (the feature is opt-in per layer).
-    public struct Config: Equatable, Sendable {
+    struct Config: Equatable, Sendable {
         /// Master "stress check-ins (haptic)" toggle (default OFF). Inert when off.
-        public var enabled: Bool
+        var enabled: Bool
         /// Auto-nudge sub-toggle (default OFF) — when off the detector still reports state but never fires.
-        public var autoNudge: Bool
+        var autoNudge: Bool
         /// Suppress fires during quiet hours.
-        public var quietHoursEnabled: Bool
+        var quietHoursEnabled: Bool
         /// Quiet-hours window, local minute-of-day [0,1440) (defaults 22:00 → 07:00).
-        public var quietStartMinutes: Int
-        public var quietEndMinutes: Int
+        var quietStartMinutes: Int
+        var quietEndMinutes: Int
         /// Buzz strength (loops) for the confirming buzz — one light pulse, like evaluateStress.
-        public var buzzLoops: Int
+        var buzzLoops: Int
 
-        public init(enabled: Bool = false,
+        init(enabled: Bool = false,
                     autoNudge: Bool = false,
                     quietHoursEnabled: Bool = false,
                     quietStartMinutes: Int = SedentaryDetector.defaultQuietStartMin,
@@ -98,21 +98,21 @@ public enum StressOnsetDetector {
     /// verbatim and feeds the prior value back in, exactly like `SedentaryState`. A fresh user starts from
     /// `.initial`. Carries the slow EMA baseline (so it survives relaunch), the edge state (was the fast
     /// RMSSD below the threshold on the previous tick?), and the rate-limit clock.
-    public struct State: Equatable, Sendable {
+    struct State: Equatable, Sendable {
         /// Slow RMSSD baseline (EMA), ms. 0 = uninitialised (seeds from the first trusted fast RMSSD).
-        public var baselineRMSSD: Double
+        var baselineRMSSD: Double
         /// Whether the fast RMSSD was BELOW the drop threshold on the previous evaluation — drives the
         /// EDGE (we fire only on a fresh above→below crossing, not every tick it stays below).
-        public var wasBelow: Bool
+        var wasBelow: Bool
         /// Unix-seconds of the last fire (0 = never) — the rate limiter.
-        public var lastFireAt: Int
+        var lastFireAt: Int
         /// Unix-seconds of the ARMED crossing awaiting confirmation (0 = nothing armed) — the
         /// `sustainSeconds` clock. Set when a fresh edge crosses below, cleared when the dip
         /// recovers before it holds, and consumed once the sustain is satisfied. Persisted with the
         /// rest of the state so a relaunch mid-dip cannot double-arm.
-        public var pendingEdgeAt: Int
+        var pendingEdgeAt: Int
 
-        public init(baselineRMSSD: Double = 0, wasBelow: Bool = false, lastFireAt: Int = 0,
+        init(baselineRMSSD: Double = 0, wasBelow: Bool = false, lastFireAt: Int = 0,
                     pendingEdgeAt: Int = 0) {
             self.baselineRMSSD = baselineRMSSD
             self.wasBelow = wasBelow
@@ -121,13 +121,13 @@ public enum StressOnsetDetector {
         }
 
         /// Cold-start state (no baseline, not below, never fired).
-        public static let initial = State()
+        static let initial = State()
     }
 
     // MARK: - Decision
 
     /// Why the detector did / didn't nudge — drives logs and the honest card copy.
-    public enum Reason: String, Equatable, Sendable {
+    enum Reason: String, Equatable, Sendable {
         /// A fresh non-metabolic HRV dip — offer a minute to breathe.
         case onset
         /// Disabled / auto-nudge off.
@@ -150,21 +150,21 @@ public enum StressOnsetDetector {
     /// The decision returned each evaluation: whether to nudge, why, and the next state to persist. Mirrors
     /// `SedentaryDecision`: the caller acts on `shouldNudge` and stores `nextState` (always advanced) so a
     /// replayed window can't re-fire.
-    public struct Decision: Equatable, Sendable {
+    struct Decision: Equatable, Sendable {
         /// True if the app should offer the breathing cue now (single confirming buzz + passive card).
-        public let shouldNudge: Bool
+        let shouldNudge: Bool
         /// Why (whether or not it nudged).
-        public let reason: Reason
+        let reason: Reason
         /// Buzz loops to play when `shouldNudge` (the confirming buzz).
-        public let buzzLoops: Int
+        let buzzLoops: Int
         /// The fast short-window RMSSD this tick (ms), or nil when insufficient — for logs / the card.
-        public let fastRMSSD: Double?
+        let fastRMSSD: Double?
         /// The slow baseline RMSSD this tick (ms), or nil when uninitialised.
-        public let baselineRMSSD: Double?
+        let baselineRMSSD: Double?
         /// The state to persist for the next evaluation (always carries the advanced EMA / edge / clock).
-        public let nextState: State
+        let nextState: State
 
-        public init(shouldNudge: Bool, reason: Reason, buzzLoops: Int,
+        init(shouldNudge: Bool, reason: Reason, buzzLoops: Int,
                     fastRMSSD: Double?, baselineRMSSD: Double?, nextState: State) {
             self.shouldNudge = shouldNudge; self.reason = reason; self.buzzLoops = buzzLoops
             self.fastRMSSD = fastRMSSD; self.baselineRMSSD = baselineRMSSD; self.nextState = nextState
@@ -188,7 +188,7 @@ public enum StressOnsetDetector {
     /// motion at/above `motionGateG`. A missing HR is treated as out-of-band (can't confirm resting);
     /// missing motion alone does NOT gate (HR-band can carry it — gravity is offloaded and lags, spec Q3),
     /// so the resting-HR band is the real-time gate and motion is a secondary confirm when present.
-    public static func evaluate(rrBuffer: [Int],
+    static func evaluate(rrBuffer: [Int],
                                 currentHR: Double?,
                                 recentMotionG: Double?,
                                 sessionActive: Bool,

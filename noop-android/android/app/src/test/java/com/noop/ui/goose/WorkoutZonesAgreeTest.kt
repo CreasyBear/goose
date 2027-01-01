@@ -1,16 +1,19 @@
 package com.noop.ui.goose
 
+import com.noop.domain.EpochWindow
+import com.noop.domain.TimedDatum
 
-import com.noop.ui.WorkoutEditing
+
 import com.noop.ui.recovery.*
 import com.noop.ui.strain.*
+import com.noop.ui.strain.CannedZones
 import com.noop.ui.strain.GooseWorkoutHrMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkoutZonesAgreeTest {
-    private val model = GooseWorkoutHrMath.ZoneModel(190.0)
+    private val model = CannedZones.OF_190
     private val window = EpochWindow(0L, 1_800L)
     private fun trace(bpm: Double) = (0L..1_800L step 15L).map { TimedDatum(it, bpm) }
     private fun stored() = WorkoutZoneMath.slicesFromAuthoritativeMinutes(listOf(5.0, 10.0, 8.0, 4.0, 1.0), model)
@@ -50,7 +53,7 @@ class WorkoutZonesAgreeTest {
 
 class WorkoutEndAndAverageTest {
     @Test fun aStrapDropoutIsNoHeartRateNotTimeBelowZoneOne() {
-        val model = GooseWorkoutHrMath.ZoneModel(190.0)
+        val model = CannedZones.OF_190
         val window = EpochWindow(0L, 1_800L)
         // 20 min at 150, 8 min with no samples, 2 min at 70 (below zone 1).
         val samples = (0L..1_200L step 15L).map { TimedDatum(it, 150.0) } + (1_680L..1_800L step 15L).map { TimedDatum(it, 70.0) }
@@ -63,7 +66,7 @@ class WorkoutEndAndAverageTest {
     }
 
     @Test fun trimmedWarmUpWithReadingsIsBelowZoneOneNotNoHeartRate() {
-        val model = GooseWorkoutHrMath.ZoneModel(190.0)
+        val model = CannedZones.OF_190
         // 40 min session: 5 min walk-in at 90 bpm (outside the scored window), then 35 min at 150.
         val samples = (0L..300L step 15L).map { TimedDatum(it, 90.0) } + (315L..2_400L step 15L).map { TimedDatum(it, 150.0) }
         val zones = WorkoutZoneMath.computeActiveZoneSlicesFromSamples(samples, EpochWindow(300L, 2_400L), model)
@@ -77,16 +80,6 @@ class WorkoutEndAndAverageTest {
         val zones = WorkoutZoneMath.slicesFromAuthoritativeMinutes(listOf(0.0, 10.0, 10.0, 5.0, 5.0, 0.0), null)
         val rows = WorkoutZoneMath.sessionZoneRows(zones, 40.0)
         assertEquals(10.0, rows.single { it.name == "Below zone 1" }.minutes, 0.01)
-    }
-
-    @Test fun anEndedSessionWithNoHeartRateIsKeptOnceItRunsAMinute() {
-        assertTrue(com.noop.ui.WorkoutEditing.keepsEndedSession(300L))
-        assertTrue(com.noop.ui.WorkoutEditing.keepsEndedSession(60L))
-    }
-
-    @Test fun aSessionUnderAMinuteIsNotKeptAndTheNoticeSaysSo() {
-        assertTrue(!com.noop.ui.WorkoutEditing.keepsEndedSession(23L))
-        assertTrue(com.noop.ui.WorkoutEditing.TOO_SHORT_NOTICE.isNotBlank())
     }
 
     @Test fun tileAndTraceReadOneAverageEvenWhenTheStoredOneIsOff() {

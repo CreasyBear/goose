@@ -419,8 +419,8 @@ extension WhoopStore {
 
     /// The user's exercises, most recently used first and never-used ones after, alphabetical within
     /// each. This is the picker's list — built entirely from what they have typed.
-    public func liftExercises(deviceId: String) async throws -> [LiftExerciseRow] {
-        try syncRead { db in
+    public nonisolated func liftExercises(deviceId: String) async throws -> [LiftExerciseRow] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM liftExercise
                 WHERE deviceId = ?
@@ -468,8 +468,8 @@ extension WhoopStore {
 
     /// Programs for a device, most recently touched first. `includeArchived` defaults false so the
     /// picker shows only live programs.
-    public func liftPrograms(deviceId: String, includeArchived: Bool = false) async throws -> [LiftProgramRow] {
-        try syncRead { db in
+    public nonisolated func liftPrograms(deviceId: String, includeArchived: Bool = false) async throws -> [LiftProgramRow] {
+        try await asyncRead { db in
             let sql = includeArchived
                 ? """
                   SELECT * FROM liftProgram
@@ -524,8 +524,8 @@ extension WhoopStore {
     }
 
     /// A program's exercise lines in program order.
-    public func liftProgramItems(programId: String) async throws -> [LiftProgramItemRow] {
-        try syncRead { db in
+    public nonisolated func liftProgramItems(programId: String) async throws -> [LiftProgramItemRow] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM liftProgramItem
                 WHERE programId = ?
@@ -567,8 +567,8 @@ extension WhoopStore {
     }
 
     /// Sessions for a device that started within `[fromTs, toTs]` inclusive, most recent first.
-    public func liftSessions(deviceId: String, fromTs: Int, toTs: Int) async throws -> [LiftSessionRow] {
-        try syncRead { db in
+    public nonisolated func liftSessions(deviceId: String, fromTs: Int, toTs: Int) async throws -> [LiftSessionRow] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM liftSession
                 WHERE deviceId = ? AND startTs >= ? AND startTs <= ?
@@ -647,8 +647,8 @@ extension WhoopStore {
     }
 
     /// Every set in a session, in the order they were performed.
-    public func liftSets(sessionId: String) async throws -> [LiftSetRow] {
-        try syncRead { db in
+    public nonisolated func liftSets(sessionId: String) async throws -> [LiftSetRow] {
+        try await asyncRead { db in
             try Row.fetchAll(db, sql: """
                 SELECT * FROM liftSet
                 WHERE sessionId = ?
@@ -665,8 +665,8 @@ extension WhoopStore {
     /// `startTs`) so a running session never pre-fills from itself. Sets with zero reps were not
     /// performed (`LiftMetrics.isPerformed`) and are skipped, so a discarded set never becomes the next
     /// session's grey numbers, and a session holding only such sets is not "last time" for the exercise.
-    public func lastLiftSets(deviceId: String, exercise: String, before: Int? = nil) async throws -> [LiftSetRow] {
-        try syncRead { db in
+    public nonisolated func lastLiftSets(deviceId: String, exercise: String, before: Int? = nil) async throws -> [LiftSetRow] {
+        try await asyncRead { db in
             // Two steps rather than a correlated subquery: find the latest qualifying session, then
             // read its sets in order. Served by idx_liftSet_device_exercise + idx_liftSession_natural.
             let cutoff = before ?? Int.max
@@ -704,12 +704,12 @@ extension WhoopStore {
     /// derived from unfiltered working-set counts, and filtering here would quietly compare a
     /// smaller number against a scale built from a larger one. Proximity to failure is reported
     /// separately by `LiftMetrics.rpeProfile` instead, where it can inform without corrupting the count.
-    public func liftSetCounts(
+    public nonisolated func liftSetCounts(
         deviceId: String,
         fromTs: Int,
         toTs: Int
     ) async throws -> (fractional: [LiftMuscle: Double], direct: [LiftMuscle: Int], indirect: [LiftMuscle: Int]) {
-        try syncRead { db in
+        try await asyncRead { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT s.primaryMuscle AS primaryMuscle, s.secondaryMuscles AS secondaryMuscles
                 FROM liftSet s

@@ -1,15 +1,15 @@
 package com.noop.ui.biohack
 
 import com.noop.biohack.Pk24hSnapshot
+import com.noop.biohack.format.GooseFormatter
 import com.noop.biohack.pk.DoseQuantity
-import com.noop.biohack.pk.DoseWikiCatalogParser
 import com.noop.biohack.pk.KineticModel
 import com.noop.biohack.pk.MultiCompoundYAxisMode
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.pk.PkCurveResult
 import com.noop.biohack.pk.PkEthanolModel
 import com.noop.biohack.pk.PkProvenanceTier
-import com.noop.ui.today.GooseUnifiedDayProfileMath
+import com.noop.ui.daytimeline.GooseUnifiedDayProfileMath
 import java.time.ZoneId
 
 internal fun resolveActiveKineticPkEntries(snapshot: Pk24hSnapshot): List<PkActiveKineticEntry> {
@@ -320,11 +320,11 @@ internal fun buildPk24hChartModel(
     val activeIds = filteredEntries.map { it.spec.id }.toSet()
     val doseTicks = snapshot.todayDoses
         .mapNotNull { ev ->
-            val resolvedId = PkCompoundCatalog.findByIdOrAlias(ev.compoundId)?.id
-                ?: DoseWikiCatalogParser.findByIdOrAlias(snapshot.allCompounds, ev.compoundId)?.id
+            val resolvedId = ClinicalCatalog.findByIdOrAlias(ev.compoundId)?.id
+                ?: ClinicalCatalog.findByIdOrAlias(snapshot.allCompounds, ev.compoundId)?.id
                 ?: ev.compoundId
             if (activeIds.isNotEmpty() && resolvedId !in activeIds) return@mapNotNull null
-            val qty = if (ev.doseUnknown) "unrecorded" else DoseQuantity(ev.doseAmount, ev.doseUnit).formatCompact()
+            val qty = if (ev.unreadable != null) com.noop.biohack.DOSE_CANNOT_BE_READ else if (ev.doseUnknown) "unrecorded" else GooseFormatter.amount(ev.doseAmount, ev.doseUnit).text
             PkDoseTick(
                 doseId = ev.id,
                 compoundId = resolvedId,

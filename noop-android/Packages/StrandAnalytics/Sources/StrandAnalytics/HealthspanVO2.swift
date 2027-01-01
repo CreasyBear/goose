@@ -25,24 +25,24 @@ public enum HealthspanVO2 {
         case manual = 1, appleHealth = 2
     }
 
-    public struct Resolved: Equatable, Sendable {
+    package struct Resolved: Equatable, Sendable {
         /// The VO₂max behind the week's age: the six-month median, or the entered value.
-        public let window: Double
+        package let window: Double
         /// The VO₂max behind the week's pace.
-        public let recent: Double
-        public let source: Source
+        package let recent: Double
+        package let source: Source
         /// Readings behind `window` (1 for an entered value).
-        public let readings: Int
+        package let readings: Int
         /// The day of the newest reading behind `window`, or the day an entered value was measured.
-        public let latestDay: String
+        package let latestDay: String
     }
 
     /// An entered value counts for a year from the day it was measured.
-    public static let manualValidDays = 365
+    static let manualValidDays = 365
     /// Readings the last 30 days need before they, rather than the six-month value, drive the pace.
-    public static let minimumRecentReadings = 2
+    static let minimumRecentReadings = 2
 
-    public static func resolve(manual: (day: String, value: Double)?,
+    package static func resolve(manual: (day: String, value: Double)?,
                                appleHealth: [(day: String, value: Double)],
                                endingOn end: String) -> Resolved? {
         if let entry = validManual(manual, on: end) {
@@ -61,7 +61,7 @@ public enum HealthspanVO2 {
 
     /// The readings a VO₂max goal follows on `today`: the entered value while it counts, else every Apple Health
     /// reading up to today. Oldest first.
-    public static func goalReadings(manual: (day: String, value: Double)?,
+    static func goalReadings(manual: (day: String, value: Double)?,
                                     appleHealth: [(day: String, value: Double)],
                                     today: String) -> [(day: String, value: Double)] {
         if let entry = validManual(manual, on: today) { return [entry] }
@@ -81,25 +81,25 @@ public enum HealthspanVO2 {
     public struct LongSession: Equatable, Sendable {
         public let day: String
         /// The session's oxygen cost, ml/kg/min (ACSM, with the measured climb when there is one).
-        public let oxygenCost: Double
+        let oxygenCost: Double
         public init(day: String, oxygenCost: Double) { self.day = day; self.oxygenCost = oxygenCost }
     }
 
     /// Sessions at least this long count: over an hour or more the share of VO₂max a person sustains is bounded.
-    public static let floorMinimumMinutes = 60.0
+    static let floorMinimumMinutes = 60.0
     /// ASSUMPTION: the share of VO₂max an untrained adult sustains over one to several hours, the upper end of the
     /// 50–60 % range in endurance physiology. The bound holds only for a session at or below this share; someone who
     /// sustains more would read high. Walks only: at walking pace the cost is low, so a fit walker sits far below
     /// 60 % and the bound is merely weak, while a run of an hour can reach 75–85 % of a trained runner's VO₂max and
     /// would overstate it.
-    public static let sustainableShare = 0.6
+    static let sustainableShare = 0.6
     /// Long sessions in the window before a bound is stated.
-    public static let floorMinimumSessions = 3
+    static let floorMinimumSessions = 3
 
     /// The oxygen cost of a walk if it qualifies for the floor: at least `floorMinimumMinutes`, at a walking speed
     /// the ACSM equation covers, with the measured climb when known. Runs never qualify (see `sustainableShare`).
     /// Stops in the session lower the average speed and so the cost, which keeps the bound conservative.
-    public static func longSessionCost(distanceM: Double, durationS: Double, ascentM: Double?) -> Double? {
+    package static func longSessionCost(distanceM: Double, durationS: Double, ascentM: Double?) -> Double? {
         let minutes = durationS / 60
         guard minutes >= floorMinimumMinutes, distanceM > 0 else { return nil }
         let speed = distanceM / minutes
@@ -110,7 +110,7 @@ public enum HealthspanVO2 {
 
     /// The least VO₂max the long sessions of the six months ending on `end` allow: the median over those sessions of
     /// cost ÷ `sustainableShare`. Nil with fewer than `floorMinimumSessions`.
-    public static func enduranceFloor(_ sessions: [LongSession], endingOn end: String) -> Double? {
+    package static func enduranceFloor(_ sessions: [LongSession], endingOn end: String) -> Double? {
         let start = HealthspanWindow.dayKey(end, plus: -(HealthspanWindow.ageWindowDays - 1))
         let floors = sessions.filter { $0.day >= start && $0.day <= end && $0.oxygenCost > 0 }
             .map { $0.oxygenCost / sustainableShare }
@@ -119,12 +119,12 @@ public enum HealthspanVO2 {
     }
 
     /// Lean mass as a share of body mass from the latest body-fat reading of the past year, on or before `end`.
-    public static func leanMassPct(bodyFat: [(day: String, value: Double)], endingOn end: String) -> Double? {
+    static func leanMassPct(bodyFat: [(day: String, value: Double)], endingOn end: String) -> Double? {
         latestBodyFat(bodyFat, endingOn: end).map { 100 - $0.value }
     }
 
     /// The body-fat reading lean mass is taken from: the latest plausible one of the past year, on or before `end`.
-    public static func latestBodyFat(_ bodyFat: [(day: String, value: Double)],
+    package static func latestBodyFat(_ bodyFat: [(day: String, value: Double)],
                                      endingOn end: String) -> (day: String, value: Double)? {
         let start = HealthspanWindow.dayKey(end, plus: -(manualValidDays - 1))
         return bodyFat.filter { $0.day >= start && $0.day <= end && $0.value > 0 && $0.value < 100 }
@@ -134,7 +134,7 @@ public enum HealthspanVO2 {
     /// A session's measured average heart rate from the band's trace, weighted by each sample's (gap-capped)
     /// duration; nil when the trace covers less than `minimumCoverage` of the session, so a session the band
     /// mostly missed is not priced on a fragment.
-    public static func bandAverageHR(_ hr: [HRSample], sessionSeconds: Double,
+    static func bandAverageHR(_ hr: [HRSample], sessionSeconds: Double,
                                      minimumCoverage: Double = 0.8) -> Double? {
         guard sessionSeconds > 0, !hr.isEmpty else { return nil }
         let minutes = StrainScorer.sampleDurationsMinutes(hr)
@@ -143,7 +143,7 @@ public enum HealthspanVO2 {
         return zip(hr, minutes).reduce(0) { $0 + Double($1.0.bpm) * $1.1 } / covered
     }
 
-    public static func median(_ xs: [Double]) -> Double? {
+    static func median(_ xs: [Double]) -> Double? {
         guard !xs.isEmpty else { return nil }
         let s = xs.sorted(), m = s.count / 2
         return s.count % 2 == 1 ? s[m] : (s[m - 1] + s[m]) / 2

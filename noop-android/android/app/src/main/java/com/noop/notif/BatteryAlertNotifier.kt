@@ -11,7 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.noop.R
 import com.noop.prefs.NoopPrefs
-import com.noop.ui.appLaunchIntent
+import com.noop.domain.appLaunchIntent
 
 /**
  * Whether a strap NOBODY has heard from is worth warning about (#2556).
@@ -169,7 +169,7 @@ object BatteryAlertNotifier {
      * #368: persisted flag advances even when delivery is deferred; no-ops when battery alerts are
      * off. iOS/macOS twin: BatteryNotifier.onRuntimeEstimate.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onRuntimeEstimate(context: Context, remainingHours: Double?, charging: Boolean?) {
         if (remainingHours == null) return
         if (!NoopPrefs.batteryAlerts(context)) return
@@ -183,7 +183,7 @@ object BatteryAlertNotifier {
             // ALWAYS persist the updated gate — re-arming must stick even when nothing fired.
             NoopPrefs.setBatteryRuntimeAlerted(context, decision.newAlerted)
             if (!decision.fire) return
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             val label = com.noop.analytics.BatteryEstimator.label(remainingHours)
             val n = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -209,7 +209,7 @@ object BatteryAlertNotifier {
      *
      * Shares `batteryAlerts` with the live alerts, so turning battery alerts off silences this too.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onStrapNotSeen(
         context: Context,
         lastSocPct: Int?,
@@ -220,7 +220,7 @@ object BatteryAlertNotifier {
     ) {
         if (!NoopPrefs.batteryAlerts(context)) return
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             val decision = StaleBatteryAlertPolicy.evaluate(
                 lastSocPct = lastSocPct,
                 lastTsSec = lastTsSec,
@@ -253,13 +253,13 @@ object BatteryAlertNotifier {
         }
     }
 
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onBatteryUpdate(context: Context, currPct: Int?, charging: Boolean?) {
         if (currPct == null) return
         if (!NoopPrefs.batteryAlerts(context)) return
         // Defensive: never let a notify() throw (revoked POST_NOTIFICATIONS, OEM quirk) crash a collector.
         runCatching {
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             val decision = BatteryAlertPolicy.evaluate(
                 pct = currPct,
@@ -321,7 +321,7 @@ object BatteryAlertNotifier {
      * Rides the plain battery-alerts toggle, NOT the predictive sub-gate: this is a measured SoC
      * crossing like the 15% alert, not a forecast.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onCriticalBattery(context: Context, currPct: Int?, charging: Boolean?) {
         if (currPct == null) return
         if (!NoopPrefs.batteryAlerts(context)) return
@@ -334,7 +334,7 @@ object BatteryAlertNotifier {
             // ALWAYS persist the updated gate — re-arming must stick even when nothing fired.
             NoopPrefs.setBatteryCriticalAlerted(context, decision.newAlerted)
             if (!decision.fire) return
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             val body = context.getString(R.string.battery_critical_body, currPct)
             val n = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -370,7 +370,7 @@ object BatteryAlertNotifier {
      *
      * Rides the predictive sub-gate as well as the battery toggle: it IS a prediction.
      */
-    @SuppressLint("MissingPermission") // guarded by areNotificationsEnabled() + runCatching
+    @SuppressLint("MissingPermission") // guarded by mayNotify() + runCatching
     fun onBedtimeRunway(
         context: Context,
         nowSecOfDay: Int,
@@ -394,7 +394,7 @@ object BatteryAlertNotifier {
             NoopPrefs.setBatteryBedtimeAlerted(context, decision.newAlerted)
             val runway = decision.runway
             if (!decision.fire || runway == null) return
-            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (!mayNotify(context)) return
             ensureChannel(context)
             val body = context.getString(
                 R.string.battery_bedtime_body,

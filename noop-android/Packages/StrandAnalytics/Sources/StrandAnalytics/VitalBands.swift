@@ -16,7 +16,7 @@ import Foundation
 /// APPROXIMATE — informational, not a diagnosis.
 public enum VitalBands {
 
-    public enum Band: String, Equatable, Sendable { case inRange, outOfRange, noData }
+    package enum Band: String, Equatable, Sendable { case inRange, outOfRange, noData }
 
     /// Directional vital evaluation (`favorable | inRange | adverse | noData`).
     public enum DirectionalStatus: String, Equatable, Sendable, Codable {
@@ -24,7 +24,7 @@ public enum VitalBands {
     }
 
     /// Physiological directionality of a vital sign.
-    public enum Direction: String, Equatable, Sendable {
+    package enum Direction: String, Equatable, Sendable {
         /// Higher is favorable (e.g. HRV): only `z < -sigmaK` is adverse; `z > +sigmaK` is favorable.
         case higherIsBetter
         /// Lower is favorable (e.g. RHR, Resp): only `z > +sigmaK` is adverse; `z < -sigmaK` is favorable.
@@ -38,16 +38,27 @@ public enum VitalBands {
         case hrv, restingHR, respiration, skinTemp, spo2
     }
 
-    /// How the band was judged — drives the tile's caption wording.
-    public enum Basis: String, Equatable, Sendable { case personal, population }
+    /// Classify the already resolved usual range without estimating a second baseline.
+    public static func status(metric: Metric, value: Double, low: Double, high: Double) -> DirectionalStatus {
+        guard value.isFinite, low.isFinite, high.isFinite, low <= high else { return .noData }
+        if (low...high).contains(value) { return .inRange }
+        switch metric {
+        case .hrv, .spo2: return value > high ? .favorable : .adverse
+        case .restingHR, .respiration: return value < low ? .favorable : .adverse
+        case .skinTemp: return .adverse
+        }
+    }
 
-    public struct Result: Equatable, Sendable {
-        public let band: Band
-        public let status: DirectionalStatus
-        public let basis: Basis
+    /// How the band was judged — drives the tile's caption wording.
+    package enum Basis: String, Equatable, Sendable { case personal, population }
+
+    package struct Result: Equatable, Sendable {
+        package let band: Band
+        package let status: DirectionalStatus
+        package let basis: Basis
         /// Valid nights backing the personal baseline (0 when none).
-        public let nights: Int
-        public init(band: Band, basis: Basis, nights: Int, status: DirectionalStatus? = nil) {
+        package let nights: Int
+        package init(band: Band, basis: Basis, nights: Int, status: DirectionalStatus? = nil) {
             self.band = band
             self.basis = basis
             self.nights = nights
@@ -65,12 +76,12 @@ public enum VitalBands {
 
     /// |z| at or below this is in-range vs the personal baseline — about 95% of the user's
     /// own normal nights.
-    public static let sigmaK: Double = 2.0
+    package static let sigmaK: Double = 2.0
 
     /// Band a named vital metric with canonical `ln(ms)` transform (for HRV) and directional rules:
     /// HRV (`z < -2.0` adverse, `z > +2.0` favorable), RHR & Resp (`z > +2.0` adverse, `z < -2.0` favorable),
     /// Skin Temp two-sided (`|z| > 2.0` adverse).
-    public static func band(metric: Metric,
+    package static func band(metric: Metric,
                             value: Double?,
                             history: [Double?],
                             populationRange: ClosedRange<Double>) -> Result {
@@ -98,7 +109,7 @@ public enum VitalBands {
     }
 
     /// Band a single vital `value`.
-    public static func band(value: Double?,
+    package static func band(value: Double?,
                             history: [Double?],
                             populationRange: ClosedRange<Double>,
                             cfg: MetricCfg?,
@@ -178,7 +189,7 @@ public enum VitalBands {
     /// Keep only history entries of the SAME kind (absolute vs deviation) as the displayed
     /// `value`; entries of the other kind become nil (missing nights) so the baseline that
     /// `band` folds isn't computed across two incompatible scales.
-    public static func skinTempHistory(matching value: Double, in history: [Double?]) -> [Double?] {
+    package static func skinTempHistory(matching value: Double, in history: [Double?]) -> [Double?] {
         let absolute = isAbsoluteSkinTemp(value)
         return history.map { v in
             guard let v else { return nil }
@@ -189,7 +200,7 @@ public enum VitalBands {
     /// Deviation-semantics config for on-device skin-temp rows: ±°C around the personal mean,
     /// guarded to a physically sane ±8 °C. (The standard `skin_temp` config in `Baselines`
     /// is the ABSOLUTE-°C one, used for CSV-imported rows.)
-    public static let skinTempDeviationCfg = MetricCfg(
+    static let skinTempDeviationCfg = MetricCfg(
         minVal: -8.0, maxVal: 8.0, floorSpread: 0.3, halfLifeB: 14.0, halfLifeS: 21.0)
 
     // MARK: - Calendar padding
@@ -199,7 +210,7 @@ public enum VitalBands {
     /// simply skip days the strap wasn't worn; without padding, a user returning after two months
     /// would be banded against an ancient still-"trusted" baseline. Malformed day keys are dropped.
     /// Pure: fixed UTC math over the day keys only (no device clock).
-    public static func calendarSeries(_ rows: [(day: String, value: Double?)]) -> [Double?] {
+    static func calendarSeries(_ rows: [(day: String, value: Double?)]) -> [Double?] {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")

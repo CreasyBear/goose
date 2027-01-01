@@ -51,34 +51,34 @@ import Foundation
 /// here therefore fails closed: a frame whose CRCs don't pass, whose type isn't COMMAND_RESPONSE, or
 /// whose record is short is REJECTED rather than guessed at, and an implausible flag count is reported
 /// but never trusted as a loop bound.
-public enum FeatureFlagProbe {
+package enum FeatureFlagProbe {
 
     // MARK: - Wire constants
 
     /// START_FF_KEY_EXCHANGE (117 / 0x75) — ask the strap how many feature flags it knows. Read-only.
-    public static let startKeyExchangeCmd: UInt8 = 117
+    package static let startKeyExchangeCmd: UInt8 = 117
     /// SEND_NEXT_FF (118 / 0x76) — advance the strap's own cursor and report one key name. Read-only.
-    public static let sendNextFlagCmd: UInt8 = 118
+    package static let sendNextFlagCmd: UInt8 = 118
 
     /// Request body for both commands: the inner b3 byte `0x01`, the convention GET_HELLO and the
     /// SET_CONFIG family use. `BLEManager.send` carries it as the first payload byte.
-    public static let requestBody: [UInt8] = [0x01]
+    package static let requestBody: [UInt8] = [0x01]
 
     /// Hard ceiling on 118 round-trips in one probe, independent of the count the strap reports. A
     /// firmware that answers with a nonsense count (or never advances its cursor) must not be able to
     /// drive an unbounded write loop on the command characteristic. The published 4.0 dump enumerated
     /// 11 flags; 128 leaves generous headroom for a 5/MG's larger R22-era list.
-    public static let maxFlags = 128
+    package static let maxFlags = 128
 
     /// Longest key name accepted from a reply. The SET side NUL-pads names to 32 bytes
     /// (`Whoop5Config.payloadBody`), so a longer run of printable bytes means we are reading padding or
     /// a mis-anchored record, not a key.
-    public static let maxKeyLength = 32
+    package static let maxKeyLength = 32
 
     /// START_DEVICE_CONFIG_KEY_EXCHANGE (115 / 0x73) — the device-config twin of 117. Read-only.
-    public static let startDeviceConfigKeyExchangeCmd: UInt8 = 115
+    package static let startDeviceConfigKeyExchangeCmd: UInt8 = 115
     /// SEND_NEXT_DEVICE_CONFIG (116 / 0x74) — the device-config twin of 118. Read-only.
-    public static let sendNextDeviceConfigCmd: UInt8 = 116
+    package static let sendNextDeviceConfigCmd: UInt8 = 116
 
     /// How many consecutive `validKey = 0` replies the walk steps over before it gives up on the
     /// EMPTY-SLOT reading (see `NextResponse.isEmptySlot`).
@@ -88,7 +88,7 @@ public enum FeatureFlagProbe {
     /// `validKey = 0`. A firmware that instead exposes its holes would show them as runs of that size,
     /// so eight is four times the largest hole ever observed and still a hard bound: the empty-slot
     /// experiment can cost at most eight extra round-trips beyond where the walk used to stop.
-    public static let maxConsecutiveEmptySlots = 8
+    package static let maxConsecutiveEmptySlots = 8
 
     /// Extra `SEND_NEXT` replies the walk takes AFTER the strap's announced count is satisfied, so the
     /// strap — not our arithmetic — gets to end its own list.
@@ -98,13 +98,13 @@ public enum FeatureFlagProbe {
     /// came back valid and named. So the list was not observed to end; the client stopped asking. The
     /// same strap served indices up to **18** while announcing **16**, which is the calibration: an
     /// allowance of four is twice that observed excess, and still bounded by `maxFlags`.
-    public static let countOvershootAllowance = 4
+    package static let countOvershootAllowance = 4
 
     /// Ceiling on record bytes rendered as hex in one trace line. Records are short (`revision`, `index`,
     /// `validKey`, a ≤32-byte name, padding), so anything past this is already evidence that the record
     /// is not the documented layout — and the byte COUNT is always reported even when the tail is elided,
     /// so the finding survives the elision.
-    public static let maxRawHexBytes = 64
+    package static let maxRawHexBytes = 64
 
     // MARK: - Namespaces
 
@@ -117,20 +117,20 @@ public enum FeatureFlagProbe {
     /// Reusing this decoder for 115/116 ASSUMES the two share a record layout — an inference from the
     /// naming symmetry in that table, not an observation. It fails closed: a mismatch surfaces as
     /// `.truncated` or as a count `countIsPlausible` rejects.
-    public struct Namespace: Equatable, Sendable {
-        public let startCmd: UInt8
-        public let nextCmd: UInt8
-        public let startLabel: String
-        public let nextLabel: String
+    package struct Namespace: Equatable, Sendable {
+        package let startCmd: UInt8
+        package let nextCmd: UInt8
+        package let startLabel: String
+        package let nextLabel: String
         /// Report title, e.g. `FEATURE-FLAG ENUMERATION PROBE`.
-        public let title: String
+        package let title: String
         /// What the namespace is called in prose, e.g. `feature-flag`.
-        public let noun: String
+        package let noun: String
         /// What ONE entry is called in prose, e.g. `flag`.
-        public let entryNoun: String
+        package let entryNoun: String
         /// Heading for the collected list, e.g. `Flags`.
-        public let listHeading: String
-        public init(startCmd: UInt8, nextCmd: UInt8, startLabel: String, nextLabel: String,
+        package let listHeading: String
+        package init(startCmd: UInt8, nextCmd: UInt8, startLabel: String, nextLabel: String,
                     title: String, noun: String, entryNoun: String, listHeading: String) {
             self.startCmd = startCmd
             self.nextCmd = nextCmd
@@ -144,14 +144,14 @@ public enum FeatureFlagProbe {
     }
 
     /// 117/118 — the feature-flag key list.
-    public static let featureFlagNamespace = Namespace(
+    package static let featureFlagNamespace = Namespace(
         startCmd: startKeyExchangeCmd, nextCmd: sendNextFlagCmd,
         startLabel: "START_FF_KEY_EXCHANGE", nextLabel: "SEND_NEXT_FF",
         title: "FEATURE-FLAG ENUMERATION PROBE", noun: "feature-flag", entryNoun: "flag",
         listHeading: "Flags")
 
     /// 115/116 — the device-config key list.
-    public static let deviceConfigNamespace = Namespace(
+    package static let deviceConfigNamespace = Namespace(
         startCmd: startDeviceConfigKeyExchangeCmd, nextCmd: sendNextDeviceConfigCmd,
         startLabel: "START_DEVICE_CONFIG_KEY_EXCHANGE", nextLabel: "SEND_NEXT_DEVICE_CONFIG",
         title: "DEVICE-CONFIG ENUMERATION PROBE", noun: "device-config", entryNoun: "config key",
@@ -160,7 +160,7 @@ public enum FeatureFlagProbe {
     /// Why a walk stopped. A STRING reason reads well in a log and a CODE can be asserted on, and both
     /// are always set together: a truncated walk that reports no reason at all is precisely how a partial
     /// key list gets mistaken for a complete one.
-    public enum StopCode: String, Equatable, Sendable {
+    package enum StopCode: String, Equatable, Sendable {
         /// The strap served `index = 0xFF`. The one terminator this project has ever seen unambiguously.
         case endMarker
         /// A `validKey = 0` reply repeated the previous reply's index: the cursor did not advance, so
@@ -186,7 +186,7 @@ public enum FeatureFlagProbe {
 
     /// Why a frame was not decoded. Distinct cases so the probe can say *what* went wrong in the log
     /// instead of silently dropping a reply.
-    public enum ParseFailure: String, Error, Equatable, Sendable {
+    package enum ParseFailure: String, Error, Equatable, Sendable {
         /// A CRC did not verify. Bad bytes never drive state (BLE safety contract §2).
         case crc
         /// Not a COMMAND_RESPONSE frame, or too short to hold the envelope.
@@ -198,27 +198,27 @@ public enum FeatureFlagProbe {
     }
 
     /// Decoded `START_FF_KEY_EXCHANGE` reply.
-    public struct StartResponse: Equatable, Sendable {
+    package struct StartResponse: Equatable, Sendable {
         /// Result code byte (`pay[1]`). Labelled only on 5/MG, where the codebase has already pinned its
         /// meaning (0 FAILURE / 1 SUCCESS / 2 PENDING / 3 UNSUPPORTED); nil on WHOOP 4.0, where the same
         /// byte's semantics are not established.
-        public let resultCode: Int?
+        package let resultCode: Int?
         /// Record `revision` — the layout version the firmware answers with.
-        public let revision: Int
+        package let revision: Int
         /// `numberOfFeatureFlags` read as u16 LE (`record[1] | record[2] << 8`). NOT trusted as a loop
         /// bound on its own, and NOT the only defensible reading of those bytes — see `singleByteCount`.
-        public let count: Int
+        package let count: Int
         /// The raw record bytes this response was decoded from, kept so the report can print them.
         /// Parsed fields are a claim about the layout; these bytes are the evidence for it.
-        public let record: [UInt8]
-        public init(resultCode: Int?, revision: Int, count: Int, record: [UInt8] = []) {
+        package let record: [UInt8]
+        package init(resultCode: Int?, revision: Int, count: Int, record: [UInt8] = []) {
             self.resultCode = resultCode
             self.revision = revision
             self.count = count
             self.record = record
         }
         /// True when the count is inside the range a real key list could plausibly occupy.
-        public var countIsPlausible: Bool { count > 0 && count <= FeatureFlagProbe.maxFlags }
+        package var countIsPlausible: Bool { count > 0 && count <= FeatureFlagProbe.maxFlags }
 
         /// The same field read as a SINGLE byte — i.e. on the reading where `record[2]` is padding
         /// rather than the count's high byte.
@@ -229,27 +229,27 @@ public enum FeatureFlagProbe {
         /// the report says plainly when they agree (no evidence either way) and when they differ (which
         /// is itself the finding). Guessing one and discarding the other is how a walk gets bounded by a
         /// number nobody checked.
-        public var singleByteCount: Int? { record.count >= 2 ? Int(record[1]) : nil }
+        package var singleByteCount: Int? { record.count >= 2 ? Int(record[1]) : nil }
         /// The byte a u16 reading treats as the count's high half. `0x00` means the two readings agree.
-        public var countHighByte: Int? { record.count >= 3 ? Int(record[2]) : nil }
+        package var countHighByte: Int? { record.count >= 3 ? Int(record[2]) : nil }
         /// True when the u16 and single-byte readings return the same number, i.e. this reply is silent
         /// on the field's width.
-        public var countReadingsAgree: Bool { countHighByte == 0 }
+        package var countReadingsAgree: Bool { countHighByte == 0 }
     }
 
     /// Decoded `SEND_NEXT_FF` reply.
-    public struct NextResponse: Equatable, Sendable {
-        public let resultCode: Int?
-        public let revision: Int
+    package struct NextResponse: Equatable, Sendable {
+        package let resultCode: Int?
+        package let revision: Int
         /// The cursor position the strap reports for this entry. `0xFF` marks the walk finished.
-        public let index: Int
+        package let index: Int
         /// The firmware's own "this entry is a real key" flag.
-        public let validKey: Bool
+        package let validKey: Bool
         /// The key name, when one decodes as printable ASCII; nil when the entry carries none.
-        public let key: String?
+        package let key: String?
         /// The raw record bytes this response was decoded from, kept so the report can print them.
-        public let record: [UInt8]
-        public init(resultCode: Int?, revision: Int, index: Int, validKey: Bool, key: String?,
+        package let record: [UInt8]
+        package init(resultCode: Int?, revision: Int, index: Int, validKey: Bool, key: String?,
                     record: [UInt8] = []) {
             self.resultCode = resultCode
             self.revision = revision
@@ -280,12 +280,12 @@ public enum FeatureFlagProbe {
         /// the identical failure `isSkippable` exists to prevent, one condition over, and one that would
         /// silently shorten every published key list including this project's own. `isEmptySlot` is that
         /// case, and the walk now steps over it and records what comes next.
-        public var isExhausted: Bool { index == 0xFF }
+        package var isExhausted: Bool { index == 0xFF }
 
         /// `validKey = 0` WITHOUT the 0xFF end marker — the ambiguous case, and the one this probe exists
         /// to resolve. Recorded, stepped over, and bounded by `maxConsecutiveEmptySlots`; what the strap
         /// serves next is the evidence that separates "end of list" from "empty slot".
-        public var isEmptySlot: Bool { !validKey && index != 0xFF }
+        package var isEmptySlot: Bool { !validKey && index != 0xFF }
 
         /// The firmware calls this a real key but the name did not decode. Record it and KEEP WALKING.
         ///
@@ -293,7 +293,7 @@ public enum FeatureFlagProbe {
         /// count bounds it further, so skipping can only spend budget that already exists. And it matters
         /// most on the run that matters most — the first real capture is the expensive one to obtain, so
         /// truncating it on our own strictness is the worst possible time to lose entries.
-        public var isSkippable: Bool { validKey && index != 0xFF && key == nil }
+        package var isSkippable: Bool { validKey && index != 0xFF && key == nil }
     }
 
     // MARK: - Parsing
@@ -304,7 +304,7 @@ public enum FeatureFlagProbe {
     /// `expecting` defaults to 117 and exists so the DEVICE-CONFIG twin
     /// `START_DEVICE_CONFIG_KEY_EXCHANGE` (115) is decoded by this same code — the reuse contract
     /// documented on `Namespace`.
-    public static func parseStart(frame: [UInt8], family: DeviceFamily,
+    package static func parseStart(frame: [UInt8], family: DeviceFamily,
                                   expecting: UInt8 = startKeyExchangeCmd)
         -> Result<StartResponse, ParseFailure> {
         switch record(frame: frame, family: family, expecting: expecting) {
@@ -320,7 +320,7 @@ public enum FeatureFlagProbe {
     /// Decode a `SEND_NEXT_FF` COMMAND_RESPONSE. CRC-gated like `parseStart`.
     /// `expecting` defaults to 118 and carries the same reuse contract: 116
     /// (`SEND_NEXT_DEVICE_CONFIG`) walks the device-config namespace through this decoder.
-    public static func parseNext(frame: [UInt8], family: DeviceFamily,
+    package static func parseNext(frame: [UInt8], family: DeviceFamily,
                                  expecting: UInt8 = sendNextFlagCmd)
         -> Result<NextResponse, ParseFailure> {
         switch record(frame: frame, family: family, expecting: expecting) {
@@ -393,7 +393,7 @@ public enum FeatureFlagProbe {
     /// record layout cannot be re-checked, or contradicted, from the fields that layout produced. Over
     /// `maxRawHexBytes` the tail is elided and the true length is printed, so the elision itself is
     /// visible and a suspiciously long record still reads as one.
-    public static func hex(_ bytes: [UInt8]) -> String {
+    package static func hex(_ bytes: [UInt8]) -> String {
         if bytes.isEmpty { return "(empty)" }
         let shown = bytes.prefix(maxRawHexBytes)
         var out = shown.map { String(format: "%02x", $0) }.joined(separator: " ")
@@ -421,45 +421,45 @@ public enum FeatureFlagProbe {
 /// the whole report without a strap. Kotlin twin: `FeatureFlagProbeReport` in
 /// `android/…/protocol/FeatureFlagProbe.kt`; the rendered text is byte-identical across platforms so a
 /// shared strap log reads the same either side.
-public struct FeatureFlagProbeReport: Equatable, Sendable {
+package struct FeatureFlagProbeReport: Equatable, Sendable {
 
     /// Which family the probe ran against (labels only).
-    public let family: DeviceFamily
+    package let family: DeviceFamily
     /// Which enumerate pair this walk drives — 117/118 or 115/116. The walk logic is identical; only
     /// the opcodes and the words differ, so neither namespace can drift from the other's terminator rules.
-    public let namespace: FeatureFlagProbe.Namespace
+    package let namespace: FeatureFlagProbe.Namespace
     /// Key names collected, in the order the strap reported them.
-    public private(set) var keys: [String] = []
+    package private(set) var keys: [String] = []
     /// Trace lines: one per reply plus any failure notes.
-    public private(set) var trace: [String] = []
+    package private(set) var trace: [String] = []
     /// SEND_NEXT replies seen. Bounds the walk (see `noteNext`).
-    public private(set) var steps = 0
+    package private(set) var steps = 0
     /// The count the strap reported for the START verb, when it answered.
-    public private(set) var reportedCount: Int?
+    package private(set) var reportedCount: Int?
     /// The same count read as a single byte (`record[1]`), when the record carried one.
-    public private(set) var reportedCountSingleByte: Int?
+    package private(set) var reportedCountSingleByte: Int?
     /// `record[2]` — the byte a u16 reading treats as the count's high half.
-    public private(set) var reportedCountHighByte: Int?
+    package private(set) var reportedCountHighByte: Int?
     /// Result code of the START reply on 5/MG (nil on 4.0, or before it lands).
-    public private(set) var startResult: Int?
+    package private(set) var startResult: Int?
     /// Entries the strap flagged as real keys whose NAME did not decode, and which the walk stepped over
     /// rather than stopping at. Surfaced in the report so a dump with holes never reads as a complete list.
-    public private(set) var skipped = 0
+    package private(set) var skipped = 0
     /// Replies carrying `validKey = 0` WITHOUT the 0xFF end marker, which the walk stepped over.
-    public private(set) var emptySlots = 0
+    package private(set) var emptySlots = 0
     /// True once any `validKey = 0` reply arrived without the 0xFF marker.
-    public private(set) var sawEmptySlot = false
+    package private(set) var sawEmptySlot = false
     /// True once `index = 0xFF` arrived.
-    public private(set) var sawEndMarker = false
+    package private(set) var sawEndMarker = false
     /// True when the 0xFF reply ALSO carried `validKey = 0` — i.e. both terminator conditions fired on
     /// one frame, and that run cannot say which one the firmware meant. This is what a 5/MG served on
     /// 115/116, and the reason the two have never been separated.
-    public private(set) var endMarkerAlsoCarriedInvalidFlag = false
+    package private(set) var endMarkerAlsoCarriedInvalidFlag = false
     /// Replies the strap served AFTER the first `validKey = 0`. Any value above zero is the decisive
     /// observation: the list did not end there.
-    public private(set) var repliesAfterFirstEmptySlot = 0
+    package private(set) var repliesAfterFirstEmptySlot = 0
     /// Key names collected after the first `validKey = 0` — keys a walk that stopped there would have lost.
-    public private(set) var keysAfterFirstEmptySlot = 0
+    package private(set) var keysAfterFirstEmptySlot = 0
     /// Replies after the first `validKey = 0` that the FIRMWARE flagged as real entries, whether or not
     /// this parser could decode their names.
     ///
@@ -467,29 +467,29 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     /// applies to the conclusion as much as to the walk: if the strap named an entry past the hole and our
     /// ASCII filter declined it, the list still continued, and reporting "inconclusive" there would be our
     /// parser's limitation deciding a question about the firmware.
-    public private(set) var validEntriesAfterFirstEmptySlot = 0
+    package private(set) var validEntriesAfterFirstEmptySlot = 0
     /// Replies taken past the strap's announced count, under `countOvershootAllowance`.
-    public private(set) var repliesPastAnnouncedCount = 0
+    package private(set) var repliesPastAnnouncedCount = 0
     /// Set once the walk stopped for a reason we can name.
-    public private(set) var stopReason: String?
+    package private(set) var stopReason: String?
     /// The same reason as a code, so a caller (or a test) can branch on it rather than on prose.
-    public private(set) var stopCode: FeatureFlagProbe.StopCode?
+    package private(set) var stopCode: FeatureFlagProbe.StopCode?
     /// True once the walk has a reason to stop. The BLE driver consults this after EVERY reply, so a
     /// refusal recorded on the START reply ends the run instead of being stepped over into the next verb.
-    public var hasStopped: Bool { stopCode != nil }
+    package var hasStopped: Bool { stopCode != nil }
     /// The index the previous reply carried, for spotting a cursor that stopped advancing.
     private var lastIndex: Int?
     /// Length of the current unbroken run of `validKey = 0` replies, reset by any valid entry.
     private var consecutiveEmptySlots = 0
 
-    public init(family: DeviceFamily,
+    package init(family: DeviceFamily,
                 namespace: FeatureFlagProbe.Namespace = FeatureFlagProbe.featureFlagNamespace) {
         self.family = family
         self.namespace = namespace
     }
 
     /// Record the START reply.
-    public mutating func noteStart(_ r: FeatureFlagProbe.StartResponse) {
+    package mutating func noteStart(_ r: FeatureFlagProbe.StartResponse) {
         reportedCount = r.count
         reportedCountSingleByte = r.singleByteCount
         reportedCountHighByte = r.countHighByte
@@ -517,7 +517,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     /// overshoot), and each one names itself in `stopCode` so a walk that ended on our arithmetic can
     /// never be read as a walk the strap ended.
     @discardableResult
-    public mutating func noteNext(_ r: FeatureFlagProbe.NextResponse) -> Bool {
+    package mutating func noteNext(_ r: FeatureFlagProbe.NextResponse) -> Bool {
         steps += 1
         if sawEmptySlot { repliesAfterFirstEmptySlot += 1 }
         var line = "\(namespace.nextLabel)(\(namespace.nextCmd)) → index=\(r.index) validKey=\(r.validKey)"
@@ -612,7 +612,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
 
     /// Record a reply that could not be decoded. `frame`, when supplied, is logged in full: a frame that
     /// failed its CRC is still the only evidence of what the strap actually put on the wire.
-    public mutating func noteFailure(_ f: FeatureFlagProbe.ParseFailure, command: Int,
+    package mutating func noteFailure(_ f: FeatureFlagProbe.ParseFailure, command: Int,
                                      frame: [UInt8] = []) {
         let why: String
         switch f {
@@ -631,7 +631,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     }
 
     /// Record the strap answering nothing at all within the probe's window.
-    public mutating func noteTimeout(command: Int, seconds: Int) {
+    package mutating func noteTimeout(command: Int, seconds: Int) {
         trace.append("no COMMAND_RESPONSE for opcode \(command) within \(seconds)s")
         if stopReason == nil {
             stopReason = "strap served no reply to opcode \(command) within \(seconds)s"
@@ -643,7 +643,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
 
     /// What this run established about the two terminator conditions — the question the probe exists to
     /// answer, stated in the report rather than left for a reader to reconstruct from the trace.
-    public var terminatorFinding: String {
+    package var terminatorFinding: String {
         if sawEmptySlot && (validEntriesAfterFirstEmptySlot > 0 || sawEndMarker) {
             var s = "DECISIVE — validKey=0 is an EMPTY/RETIRED SLOT on this firmware, not the end of the "
             s += "list: the strap served \(repliesAfterFirstEmptySlot) further repl(ies) after the first "
@@ -688,7 +688,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     }
 
     /// What the announced count actually says, including the reading it does not settle.
-    public var countFinding: String? {
+    package var countFinding: String? {
         guard let count = reportedCount else { return nil }
         var s = "u16 LE read = \(count)"
         if let single = reportedCountSingleByte, let high = reportedCountHighByte {
@@ -713,7 +713,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     }
 
     /// The full copyable report.
-    public func render() -> String {
+    package func render() -> String {
         let fam = family == .whoop5 ? "WHOOP 5/MG" : "WHOOP 4.0"
         var sb = "#761 \(namespace.title) — \(fam)\n"
         sb += "Read-only: \(namespace.startLabel)(\(namespace.startCmd)) + "
@@ -755,7 +755,7 @@ public struct FeatureFlagProbeReport: Equatable, Sendable {
     }
 
     /// One-line summary of what the probe established.
-    public var verdict: String {
+    package var verdict: String {
         if let startResult, startResult == 3 {
             return "opcode \(namespace.startCmd) REJECTED by firmware (UNSUPPORTED) — this strap does not serve the enumerate verb"
         }

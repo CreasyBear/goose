@@ -1,46 +1,53 @@
 package com.noop.ui.biohack
 
-import android.content.Context
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import com.noop.food.FoodEditRecoveryCore
+import com.noop.food.removeMeals
+import com.noop.core.CoreFood
+import com.noop.biohack.orSay
+import com.noop.biohack.sayUnless
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import com.noop.ui.designsystem.Action
+import com.noop.ui.designsystem.GooseState
+import com.noop.ui.designsystem.StateSpec
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseDockSize
+import com.noop.ui.designsystem.components.GooseNotice
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import com.noop.NoopApplication
+import com.noop.ProcessWriterAdmission
 import com.noop.biohack.BiohackStore
 import com.noop.biohack.BiohackStoreValidation
-import com.noop.biohack.DoseEvent
-import com.noop.biohack.PendingFoodWrite
 import com.noop.biohack.PkCompoundOverride
-import com.noop.biohack.PkFoodSyncEngine
-import com.noop.biohack.PkFoodSyncResult
-import com.noop.biohack.isFoodDerived
-import com.noop.core.CoreFood
+import com.noop.biohack.StackRecipe
+import com.noop.biohack.StackUndoOutcome
+import com.noop.biohack.StackUndoStatus
+import com.noop.biohack.whyNotUndone
+import com.noop.biohack.pk.DoseSourceKind
+import com.noop.core.CoreBiohack
+import com.noop.core.CoreBiohackException
+import com.noop.core.CoreGooseWire
+import com.noop.domain.GooseSessionClocks
 import com.noop.core.runCatchingCancellable
-import com.noop.ingest.FoodHealthConnect
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GoosePrimaryButton
-import com.noop.ui.designsystem.GooseSectionLabel
-import com.noop.ui.designsystem.GooseShapes
-import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStepperRow
-import com.noop.ui.designsystem.GooseTextDoor
-import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseUndoSnackbar
-import com.noop.ui.today.CaptureReversal
-import com.noop.ui.today.CaptureSaveFailure
+import com.noop.data.JournalFoodCartLine
+import com.noop.data.JournalFoodEdit
+import com.noop.data.JournalFoodEntry
+import com.noop.data.JournalFoodReversal
+import com.noop.data.JournalStore
+import com.noop.ui.capture.CaptureReversal
+import com.noop.ui.capture.CaptureSaveFailure
 import com.noop.ui.designsystem.rememberUndoTouchGuard
-import com.noop.ui.today.stackRecipe
-import com.noop.ui.nutrition.FoodEditRecovery
-import com.noop.ui.nutrition.FoodRemoval
+import com.noop.ui.capture.stackRecipe
+import com.noop.ui.presenter.doseWhenWire
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -52,18 +59,30 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+/** Measured foods already include the count in totalGrams. A portion needs its own count. */
+internal fun StagedIntakeItem.Food.toCartLine(): JournalFoodCartLine {
+    val selected = requireNotNull(item)
+    return JournalFoodCartLine(
+        selected, totalGrams, if (count == 1) portionLabel else null, origin,
+        portions = if (selected.portionTotals != null) count else 1,
+    )
+}
+
 /** Pure JVM testable storage adapter over [CoreFood] and [FoodHealthConnect]. */
 interface IntakeFoodBackend {
-    fun logCart(lines: List<CoreFood.CartLine>, atEpochSec: Long, mealSlot: String?, origin: String): List<CoreFood.Entry>
-    fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String): List<CoreFood.Entry>
-    fun deleteEntries(ids: List<String>): List<CoreFood.Entry>
-    fun editEntry(id: String, grams: Double?, atEpochSec: Long?, mealSlot: String?, changeMeal: Boolean): CoreFood.Edit? = null
-    fun revertEdit(expected: String, previous: String, recovering: Boolean): CoreFood.Reversal? = null
-    fun entriesForDay(dayKey: String): List<CoreFood.Entry>
-    suspend fun onEntriesWritten(entries: List<CoreFood.Entry>) {}
-    suspend fun onEntriesDeleted(entries: List<CoreFood.Entry>) {}
-    suspend fun onEntryReplaced(old: CoreFood.Entry, new: CoreFood.Entry) {}
-    suspend fun mirrorEdit(edit: CoreFood.Edit): CoreFood.Edit {
+    fun logCart(lines: List<JournalFoodCartLine>, atEpochSec: Long, mealSlot: String?, origin: String): List<JournalFoodEntry>
+    fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String): List<JournalFoodEntry>
+    /** Removes meals, and with them the doses they gave. */
+    fun deleteEntries(ids: List<String>): CoreFood.Removed
+    /** The Undo of one save, its meals and typed [doses] together. It is no removal: nothing offers them again. */
+    fun takeBack(ids: List<String>, doses: List<String>): CoreFood.TakenBack
+    fun editEntry(id: String, grams: Double?, atEpochSec: Long?, mealSlot: String?, changeMeal: Boolean): JournalFoodEdit? = null
+    fun revertEdit(expected: String, previous: String, recovering: Boolean): JournalFoodReversal? = null
+    fun entriesForDay(dayKey: String): List<JournalFoodEntry>
+    suspend fun onEntriesWritten(entries: List<JournalFoodEntry>) {}
+    suspend fun onEntriesDeleted(entries: List<JournalFoodEntry>) {}
+    suspend fun onEntryReplaced(old: JournalFoodEntry, new: JournalFoodEntry) {}
+    suspend fun mirrorEdit(edit: JournalFoodEdit): JournalFoodEdit {
         onEntryReplaced(edit.previous, edit.updated)
         return edit
     }
@@ -71,45 +90,118 @@ interface IntakeFoodBackend {
 
 interface RecoverableIntakeFoodBackend : IntakeFoodBackend {
     fun snapshotEntries(ids: List<String>): String
-    fun restoreEntries(snapshot: String): List<CoreFood.Entry>
+    fun restoreEntries(snapshot: String): List<JournalFoodEntry>
 }
 
 class CoreFoodIntakeBackend(private val context: Context) : RecoverableIntakeFoodBackend {
-    override fun snapshotEntries(ids: List<String>): String = CoreFood.snapshotEntries(ids)
-    override fun restoreEntries(snapshot: String): List<CoreFood.Entry> = CoreFood.restoreEntries(snapshot)
-    override fun logCart(lines: List<CoreFood.CartLine>, atEpochSec: Long, mealSlot: String?, origin: String): List<CoreFood.Entry> =
-        CoreFood.logCart(lines, atEpochSec, mealSlot, origin = origin)
-    override fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String): List<CoreFood.Entry> =
-        CoreFood.quick(name = name, kcal = kcal, protein = proteinG, carbs = carbsG, fat = fatG, atEpoch = atEpochSec, meal = mealSlot, origin = origin)
-    override fun deleteEntries(ids: List<String>): List<CoreFood.Entry> =
-        if (ids.isEmpty()) emptyList() else CoreFood.delete(ids)
-    override fun editEntry(id: String, grams: Double?, atEpochSec: Long?, mealSlot: String?, changeMeal: Boolean): CoreFood.Edit? =
-        CoreFood.edit(id = id, grams = grams, atEpoch = atEpochSec, meal = mealSlot, changeMeal = changeMeal)
-    override fun revertEdit(expected: String, previous: String, recovering: Boolean): CoreFood.Reversal? =
-        CoreFood.revertEdit(expected, previous, recovering)
-    override fun entriesForDay(dayKey: String): List<CoreFood.Entry> =
-        checkNotNull(CoreFood.day(dayKey)) { "Could not read the saved meal." }.meals.flatMap { it.entries }
-    override suspend fun onEntriesWritten(entries: List<CoreFood.Entry>) {
-        if (entries.isNotEmpty()) FoodHealthConnect.wrote(context, entries)
+    override fun snapshotEntries(ids: List<String>): String = JournalStore.snapshotFoodEntriesBlocking(ids)
+    override fun restoreEntries(snapshot: String): List<JournalFoodEntry> = JournalStore.restoreFoodEntriesBlocking(snapshot)
+    override fun logCart(lines: List<JournalFoodCartLine>, atEpochSec: Long, mealSlot: String?, origin: String): List<JournalFoodEntry> =
+        JournalStore.logFoodCartBlocking(lines, atEpochSec, mealSlot, origin = origin)
+    override fun logQuick(name: String, kcal: Double, proteinG: Double?, carbsG: Double?, fatG: Double?, atEpochSec: Long, mealSlot: String?, origin: String): List<JournalFoodEntry> =
+        JournalStore.logFoodQuickBlocking(name = name, kcal = kcal, proteinG = proteinG, carbsG = carbsG, fatG = fatG, atEpochSec = atEpochSec, mealSlot = mealSlot, origin = origin)
+    override fun deleteEntries(ids: List<String>): CoreFood.Removed =
+        if (ids.isEmpty()) CoreFood.Removed(emptyList(), null, withDoses = false) else JournalStore.deleteFoodEntriesBlocking(ids)
+    override fun takeBack(ids: List<String>, doses: List<String>): CoreFood.TakenBack = JournalStore.takeBackFoodEntriesBlocking(ids, doses)
+    override fun editEntry(id: String, grams: Double?, atEpochSec: Long?, mealSlot: String?, changeMeal: Boolean): JournalFoodEdit? =
+        JournalStore.editFoodEntryBlocking(id = id, grams = grams, atEpoch = atEpochSec, meal = mealSlot, changeMeal = changeMeal)
+    override fun revertEdit(expected: String, previous: String, recovering: Boolean): JournalFoodReversal? =
+        JournalStore.revertFoodEditBlocking(expected, previous, recovering)
+    override fun entriesForDay(dayKey: String): List<JournalFoodEntry> =
+        JournalStore.readFoodDayBlocking(dayKey).orSay { "Could not read the saved meal." }.meals.flatMap { it.entries }
+    override suspend fun onEntriesWritten(entries: List<JournalFoodEntry>) {
+        JournalStore.applyFoodHealthConnectWroteBlocking(context, entries)
     }
-    override suspend fun onEntriesDeleted(entries: List<CoreFood.Entry>) {
-        if (entries.isNotEmpty()) FoodHealthConnect.removed(context, entries)
+    override suspend fun onEntriesDeleted(entries: List<JournalFoodEntry>) {
+        JournalStore.applyFoodHealthConnectRemovedBlocking(context, entries)
     }
-    override suspend fun onEntryReplaced(old: CoreFood.Entry, new: CoreFood.Entry) {
-        FoodHealthConnect.replaced(context, old = old, new = new)
+    override suspend fun onEntryReplaced(old: JournalFoodEntry, new: JournalFoodEntry) {
+        JournalStore.applyFoodHealthConnectReplacedBlocking(context, old = old, new = new)
     }
-    override suspend fun mirrorEdit(edit: CoreFood.Edit): CoreFood.Edit {
+    override suspend fun mirrorEdit(edit: JournalFoodEdit): JournalFoodEdit {
         onEntryReplaced(edit.previous, edit.updated)
-        return CoreFood.versionAfterMirror(edit)
+        return JournalStore.versionAfterMirrorBlocking(edit)
     }
 }
 
-internal fun IntakeFoodBackend.reconcileFoodDay(day: String, store: BiohackStore, zone: ZoneId): PkFoodSyncResult =
-    PkFoodSyncEngine.reconcileDay(day, store, zone) { entriesForDay(day) }
-
-/** Atomic transactional commit & 5-second `UNDO` rollback engine. */
+/** Atomic transactional commit & dual-clock Undo rollback engine (5s monotonic toast vs `[0, 900_000) ms` persisted grace). */
 object IntakeCommitExecutor {
+    /** In-app toast display timeout — strictly monotonic clock (`uptimeMs`). */
     const val UNDO_WINDOW_MS: Long = 5_000L
+
+    /** Durable backend Undo grace window `[0, 900_000) ms` measured from persisted `commitUtcMs`. */
+    const val BACKEND_UNDO_GRACE_MS: Long = 900_000L
+
+    /** Maps every authoritative [StackUndoStatus] explicitly (NEVER infers `ALREADY_UNDONE` from count `0`). */
+    fun mapStackUndoOutcome(outcome: StackUndoOutcome, zone: ZoneId = GooseSessionClocks.current().zone): IntakeUndoResult = when (outcome.status) {
+        StackUndoStatus.UNDONE -> IntakeUndoResult.Undone(
+            deletedDoseCount = outcome.removedCount,
+            deletedFoodCount = 0,
+            restoredInventoryCount = 0,
+        )
+        StackUndoStatus.EXPIRED -> IntakeUndoResult.WindowExpired
+        StackUndoStatus.ALREADY_UNDONE -> IntakeUndoResult.AlreadyUndone
+        StackUndoStatus.OWNERSHIP_MISMATCH ->
+            IntakeUndoResult.Failed("Undo refused: ownership mismatch (${StackUndoStatus.OWNERSHIP_MISMATCH.name}).")
+        StackUndoStatus.STALE_GENERATION ->
+            IntakeUndoResult.Failed("Undo refused: store generation changed (${StackUndoStatus.STALE_GENERATION.name}).")
+        StackUndoStatus.CORRUPT_OR_MISSING_RECEIPT ->
+            IntakeUndoResult.Failed("Undo refused: missing or corrupt receipt (${StackUndoStatus.CORRUPT_OR_MISSING_RECEIPT.name}).")
+        StackUndoStatus.CHANGED_SINCE ->
+            IntakeUndoResult.Failed(outcome.whyNotUndone(zone) ?: "Not undone. This dose was changed since.", isChangedSince = true)
+    }
+
+    /** Executes authoritative millisecond Undo via Swift `biohack.undoStackBatch` with its explicit statuses. */
+    suspend fun undoStackBatchAuthoritative(
+        dbPath: String,
+        stackCaptureId: String,
+        zone: ZoneId = GooseSessionClocks.current().zone,
+        operationId: String? = null,
+        committedAtMs: Long? = null,
+        expectedGeneration: Long? = null,
+        nowUtcMs: Long = GooseSessionClocks.current().nowMs(),
+    ): StackUndoOutcome {
+        val zoneWire = CoreGooseWire.ZoneRecord.of(zone, Instant.ofEpochMilli(nowUtcMs))
+        return CoreBiohack.undoStackBatch(
+            dbPath = dbPath,
+            zone = zoneWire,
+            stackCaptureId = stackCaptureId,
+            operationId = operationId,
+            committedAtMs = committedAtMs,
+            expectedGeneration = expectedGeneration,
+            nowMs = nowUtcMs,
+        )
+    }
+
+    private suspend fun <T> runLiveMutationAdmitted(
+        biohackStore: BiohackStore,
+        foodBackend: IntakeFoodBackend,
+        block: suspend () -> T,
+    ): T {
+        // Fail closed on explicit READ_ONLY store handles regardless of caller path.
+        if (JournalStore.isReadOnlyBiohackStore(biohackStore)) {
+            throw IllegalStateException("Live intake mutation blocked on READ_ONLY store handle.")
+        }
+        val touchesLiveStore = JournalStore.isLiveBiohackStore(biohackStore) || foodBackend is CoreFoodIntakeBackend
+        if (!touchesLiveStore) return block()
+        val ctx = JournalStore.liveBiohackStoreOwnerContext(biohackStore) ?: NoopApplication.instanceOrNull()
+        val admission = ctx?.let { NoopApplication.writerAdmissionOrNull(it) } ?: return block()
+        if (admission.isSampleMode) {
+            throw IllegalStateException("Live intake mutation blocked while Sample Mode is active.")
+        }
+        if (admission.hasActiveAdmissionLease(kotlin.coroutines.coroutineContext)) {
+            return block()
+        }
+        return when (val result = admission.admit(ProcessWriterAdmission.Kind.LIVE_MUTATION) { block() }) {
+            is ProcessWriterAdmission.AdmissionResult.Executed -> result.value
+            is ProcessWriterAdmission.AdmissionResult.RejectedSampleMode ->
+                throw IllegalStateException("Live intake mutation blocked while Sample Mode is active.")
+            is ProcessWriterAdmission.AdmissionResult.RejectedStaleGeneration ->
+                throw IllegalStateException("Live intake mutation rejected because store generation changed.")
+            is ProcessWriterAdmission.AdmissionResult.RejectedNestedReentry ->
+                throw IllegalStateException("Live intake mutation rejected due to nested writer lease (${result.outerKind}).")
+        }
+    }
 
     suspend fun commit(
         items: List<StagedIntakeItem>,
@@ -118,17 +210,26 @@ object IntakeCommitExecutor {
         mealSlot: String?,
         biohackStore: BiohackStore,
         foodBackend: IntakeFoodBackend,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = GooseSessionClocks.current().zone,
         nowEpochMs: Long? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         namedStack: String? = null,
         replay: Boolean = false,
+        groupDoses: Boolean = false,
     ): UndoableCommitReceipt {
         require(items.isNotEmpty()) { "Cannot commit an empty staging tray" }
 
-        val receipt = withContext(ioDispatcher) {
+        val receipt = withContext(ioDispatcher + GooseSessionClocks.element()) {
+            runLiveMutationAdmitted(biohackStore, foodBackend) {
+            val committedAtMs = nowEpochMs ?: GooseSessionClocks.current().nowMs()
             val doseItems = items.filterIsInstance<StagedIntakeItem.Dose>()
             val alreadySaved = HashSet<String>()
+            // A dose that was saved under the tray's own id: a group, or one that a build before this one stored. The core
+            // names a dose of a stack otherwise, so without this an update half way through a save would store it twice.
+            for (d in doseItems) {
+                sayUnless(!biohackStore.doseRetired(d.occurrenceId)) { "This dose was removed." }
+                if (biohackStore.getDoseById(d.occurrenceId) != null) alreadySaved += d.occurrenceId
+            }
             val written = if (replay) foodBackend.entriesForDay(dayKey).filter { it.loggedAt == takenAtEpochSec }.map { it.name }.toSet() else emptySet()
             val foodItems = items.filterIsInstance<StagedIntakeItem.Food>().filterNot { f ->
                 (f.item?.name ?: f.label) in written && alreadySaved.add(f.key)
@@ -145,50 +246,53 @@ object IntakeCommitExecutor {
             val offset = zone.rules.getOffset(Instant.ofEpochSecond(takenAtEpochSec)).totalSeconds
             val named = namedStack?.takeIf { doseItems.isNotEmpty() && doseItems.all { it.scheduleId == null } }
                 ?.let { stackRecipe(it, doseItems) }
-            val groups = doseItems.filter { it.scheduleId == null && (named != null || it.stackRecipe != null) }
-                .groupBy { requireNotNull(named ?: it.stackRecipe) }
-            val groupedIds = groups.values.flatten().mapTo(HashSet()) { it.occurrenceId }
+            // Doses saved together from the tray are one group, named by what is in it when the wearer gave no name.
+            val loose = doseItems.filter { it.scheduleId == null && it.stackRecipe == null && it.sourceKind == DoseSourceKind.MANUAL }
+            val together = if (groupDoses && named == null && loose.size > 1) stackRecipe(unnamedStackName(loose), loose) else null
+            val recipeByOccurrence = doseItems.filter { it.scheduleId == null }.mapNotNull { d ->
+                (named ?: d.stackRecipe ?: together?.takeIf { d in loose })?.let { d.occurrenceId to it }
+            }.toMap()
+            val groups = doseItems.filter { it.occurrenceId in recipeByOccurrence }
+                .groupBy { recipeByOccurrence.getValue(it.occurrenceId) }
             val accepted = (items.singleOrNull() as? StagedIntakeItem.Dose)?.takeIf { it.scheduleId == null && groups.isEmpty() }?.let {
-                AcceptedDose.begin(it, takenAtEpochSec, mealSlot, dayKey, nowEpochMs ?: System.currentTimeMillis(), biohackStore, offset)
+                AcceptedDose.begin(it, takenAtEpochSec, mealSlot, dayKey, committedAtMs, biohackStore, offset, zone.id)
             }
 
             accepted?.savedOffer()?.let { saved ->
-                val dose = doseItems.single()
-                biohackStore.logDose(buildDoseEventFromStaged(dose, takenAtEpochSec, accepted.utcOffsetSeconds))
-                return@withContext CaptureReversal.receipt("rcpt_${dose.occurrenceId}", saved, biohackStore, foodBackend, zone, ioDispatcher)
+                // The save had happened, and the offer names what it stored.
+                val stored = saved.getJSONArray("doses")
+                sayUnless((0 until stored.length()).all { biohackStore.getDoseById(stored.getString(it)) != null }) { "This dose was removed." }
+                return@runLiveMutationAdmitted CaptureReversal.receipt(
+                    "rcpt_${doseItems.single().occurrenceId}", saved, biohackStore, foodBackend, zone, ioDispatcher,
+                )
             }
-            val captureOffset = if (accepted == null) offset else accepted.utcOffsetSeconds
             val appliedOverrides = LinkedHashMap<String, PkCompoundOverride?>()
             val insertedDoseIds = mutableListOf<String>()
             val insertedDoseCompoundKeys = LinkedHashSet<String>()
-            val insertedFoodEntries = mutableListOf<CoreFood.Entry>()
+            val insertedFoodEntries = mutableListOf<JournalFoodEntry>()
 
-            val pendingFood = if (foodItems.isEmpty()) null else PendingFoodWrite.begin(biohackStore, listOf(dayKey))
+            var writing: String? = null
+            // The tray's ids of the doses this call stored, so that a retry after they were taken back gives them new ones.
+            val storedNow = HashSet<String>()
             try {
-                for ((recipe, members) in groups) {
-                    val events = members.map { buildDoseEventFromStaged(it, takenAtEpochSec, captureOffset) }
-                    if (biohackStore.logDoseStack(recipe, events)) {
-                        events.mapTo(insertedDoseIds) { it.id }
-                        events.mapTo(insertedDoseCompoundKeys) { BiohackStoreValidation.normalizeCompoundKey(it.compoundId) }
+                // Everything one tap saves goes to the core in one write, which stores all of it or none.
+                val fresh = doseItems.filterNot { it.occurrenceId in alreadySaved }
+                if (fresh.isNotEmpty()) {
+                    val oneGroup = groups.entries.singleOrNull()?.takeIf { it.value.size == doseItems.size && it.key != together }
+                    writing = oneGroup?.key?.name ?: fresh.joinToString(", ") { it.label }
+                    val stored = commitStack(biohackStore, fresh, doseItems, recipeByOccurrence, takenAtEpochSec, zone, committedAtMs)
+                    if (stored.isEmpty()) {
+                        fresh.mapTo(alreadySaved) { it.occurrenceId }
                     } else {
-                        events.mapTo(alreadySaved) { it.id }
+                        insertedDoseIds += stored
+                        fresh.mapTo(storedNow) { it.occurrenceId }
+                        fresh.mapTo(insertedDoseCompoundKeys) { BiohackStoreValidation.normalizeCompoundKey(it.compoundSpec.id) }
                     }
                 }
                 for (d in doseItems) {
                     if (d.occurrenceId in alreadySaved) continue
+                    writing = d.label
                     val compoundKey = BiohackStoreValidation.normalizeCompoundKey(d.compoundSpec.id)
-                    if (d.scheduleId != null && d.scheduleSlotKey != null) {
-                        val event = buildDoseEventFromStaged(d, takenAtEpochSec, captureOffset)
-                        if (biohackStore.confirmScheduledDose(d.scheduleId, d.scheduleSlotKey, event)) {
-                            insertedDoseIds += event.id
-                            insertedDoseCompoundKeys += compoundKey
-                        }
-                    } else if (d.occurrenceId !in groupedIds) {
-                        val event = buildDoseEventFromStaged(d, takenAtEpochSec, captureOffset)
-                        biohackStore.logDose(event)
-                        insertedDoseIds += event.id
-                        insertedDoseCompoundKeys += compoundKey
-                    }
                     val overrideHours = d.overrideHalfLifeHours
                     if (overrideHours != null && overrideHours.isFinite() && overrideHours > 0.0) {
                         val updated = PkCompoundOverride(d.compoundSpec.id, overrideHours, d.note.trim().ifBlank { "Personal override" }, takenAtEpochSec)
@@ -200,14 +304,13 @@ object IntakeCommitExecutor {
                     }
                 }
 
+                writing = foodItems.takeIf { it.isNotEmpty() }?.joinToString(", ") { it.label }
                 val stockCount = insertedDoseCompoundKeys.count { biohackStore.getInventory(it) != null }
                 val cartFoods = foodItems.filter { it.item != null }
                 val quickFoods = foodItems.filter { it.item == null && it.quickKcal != null }
 
                 if (cartFoods.isNotEmpty()) {
-                    val lines = cartFoods.map { food ->
-                        CoreFood.CartLine(food.item!!, food.totalGrams, if (food.count == 1) food.portionLabel else null, food.origin)
-                    }
+                    val lines = cartFoods.map { it.toCartLine() }
                     val fallbackOrigin = lines.mapNotNull { it.origin }.distinct().singleOrNull() ?: "search"
                     insertedFoodEntries += foodBackend.logCart(lines, takenAtEpochSec, mealSlot, fallbackOrigin)
                 }
@@ -220,21 +323,12 @@ object IntakeCommitExecutor {
                 }
                 if (insertedFoodEntries.isNotEmpty()) foodBackend.onEntriesWritten(insertedFoodEntries)
 
-                var syncResult: PkFoodSyncResult? = null
-                var derivedDoseIds: List<String> = emptyList()
-                if (insertedFoodEntries.isNotEmpty()) {
-                    val localDate = LocalDate.parse(dayKey)
-                    val dayStart = localDate.atStartOfDay(zone).toEpochSecond()
-                    val dayEnd = localDate.plusDays(1).atStartOfDay(zone).toEpochSecond() - 1L
-                    val beforeIds = biohackStore.dosesForWindow(dayStart, dayEnd).map { it.id }.toSet()
-                    syncResult = foodBackend.reconcileFoodDay(dayKey, biohackStore, zone)
-                    derivedDoseIds = biohackStore.dosesForWindow(dayStart, dayEnd).filter { it.id !in beforeIds && it.sourceKind.isFoodDerived }.map { it.id }
-                }
-
                 val wholeStack = groups.entries.singleOrNull()?.takeIf { it.value.size == items.size }
-                val committedAtMs = nowEpochMs ?: System.currentTimeMillis()
+                val pinnedGeneration = JournalStore.biohackStoreGeneration(biohackStore)
                 UndoableCommitReceipt(
                     receiptId = when {
+                        // The record that finishes this save after a kill is kept under this id, and Undo must meet it.
+                        accepted != null -> "rcpt_${doseItems.single().occurrenceId}"
                         wholeStack != null -> "rcpt_stack_${wholeStack.value.first().occurrenceId}"
                         items.size == 1 && insertedDoseIds.size == 1 -> "rcpt_${insertedDoseIds.single()}"
                         else -> "rcpt_${UUID.randomUUID()}"
@@ -244,26 +338,28 @@ object IntakeCommitExecutor {
                     undoWindowMs = if (alreadySaved.size == items.size) 0 else UNDO_WINDOW_MS,
                     summaryLabel = when {
                         alreadySaved.size == items.size -> "Already logged"
-                        wholeStack != null -> wholeStack.key.name
+                        wholeStack != null && wholeStack.key != together -> wholeStack.key.name
                         else -> IntakeStagingReducer.formatCommittedSummaryLabel(items)
                     },
                     insertedDoseIds = insertedDoseIds,
                     insertedFoodIds = insertedFoodEntries.map { it.id },
-                    derivedFoodDoseIds = derivedDoseIds,
                     stockCount = stockCount,
                     previousOverrides = preOverridesByKey.filterKeys(appliedOverrides::containsKey),
                     appliedOverrides = appliedOverrides,
-                    foodSyncResult = syncResult,
-                ).also { offer ->
-                    accepted?.offer(offer, biohackStore)
-                    pendingFood?.let(biohackStore::deleteRecovery)
-                }
+                    commitUtcMs = committedAtMs,
+                    undoDeadlineUtcMs = committedAtMs + BACKEND_UNDO_GRACE_MS,
+                    toastCreatedUptimeMs = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.nanoTime() / 1_000_000L },
+                    expectedGeneration = pinnedGeneration,
+                ).also { offer -> accepted?.offer(offer, biohackStore) }
             } catch (t: Throwable) {
+                if (accepted != null && insertedDoseIds.isEmpty() && (t as? CoreBiohackException)?.refusal != null) {
+                    runCatchingCancellable { accepted.withdraw(biohackStore) }
+                }
                 if (accepted != null || (insertedDoseIds.isEmpty() && insertedFoodEntries.isEmpty() && appliedOverrides.isEmpty())) throw t
                 val partial = UndoableCommitReceipt(
-                    receiptId = pendingFood ?: "rcpt_${UUID.randomUUID()}",
+                    receiptId = "rcpt_${UUID.randomUUID()}",
                     dayKey = dayKey,
-                    committedAtEpochMs = nowEpochMs ?: System.currentTimeMillis(),
+                    committedAtEpochMs = committedAtMs,
                     summaryLabel = "Intake partly saved",
                     insertedDoseIds = insertedDoseIds.toList(),
                     insertedFoodIds = insertedFoodEntries.map { it.id },
@@ -271,11 +367,10 @@ object IntakeCommitExecutor {
                     appliedOverrides = appliedOverrides,
                 )
                 CaptureReversal.bind(partial, biohackStore, foodBackend, zone, ioDispatcher)
-                withContext(NonCancellable) { partial.undo(enforceWindow = false) }
+                val takenBack = withContext(NonCancellable) { partial.undo(enforceWindow = false) }
                 if (t is CancellationException) throw t
-                throw CaptureSaveFailure(partial, t)
-            } finally {
-                pendingFood?.let(PendingFoodWrite::release)
+                throw CaptureSaveFailure(partial, t, writing, rolledBack = takenBack is IntakeUndoResult.Undone, takenBackItems = storedNow)
+            }
             }
         }
 
@@ -287,129 +382,96 @@ object IntakeCommitExecutor {
         receipt: UndoableCommitReceipt,
         biohackStore: BiohackStore,
         foodBackend: IntakeFoodBackend,
-        zone: ZoneId = ZoneId.systemDefault(),
-        nowEpochMs: Long = System.currentTimeMillis(),
+        zone: ZoneId = GooseSessionClocks.current().zone,
+        nowEpochMs: Long = GooseSessionClocks.current().nowMs(),
         enforceWindow: Boolean = true,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): IntakeUndoResult = CaptureReversal.reverse(receipt, biohackStore, foodBackend, zone, nowEpochMs, enforceWindow, ioDispatcher)
 
     suspend fun commitDeleteFoodEntries(
-        entriesToDelete: List<CoreFood.Entry>,
+        entriesToDelete: List<JournalFoodEntry>,
         dayKey: String,
         biohackStore: BiohackStore,
         foodBackend: RecoverableIntakeFoodBackend,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = GooseSessionClocks.current().zone,
         summaryLabel: String? = null,
         nowEpochMs: Long? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    ): UndoableCommitReceipt = withContext(ioDispatcher) {
-        FoodRemoval.begin(entriesToDelete, dayKey, biohackStore, foodBackend, zone, summaryLabel, nowEpochMs, ioDispatcher)
+    ): UndoableCommitReceipt = withContext(ioDispatcher + GooseSessionClocks.element()) {
+        runLiveMutationAdmitted(biohackStore, foodBackend) {
+            removeMeals(entriesToDelete, dayKey, biohackStore, foodBackend, zone, summaryLabel, nowEpochMs, ioDispatcher)
+        }
     }
 
     suspend fun commitEditFoodEntry(
-        entry: CoreFood.Entry,
+        entry: JournalFoodEntry,
         newGrams: Double?,
         newAtEpochSec: Long?,
         newMealSlot: String?,
         changeMeal: Boolean,
         biohackStore: BiohackStore,
         foodBackend: IntakeFoodBackend,
-        zone: ZoneId = ZoneId.systemDefault(),
+        zone: ZoneId = GooseSessionClocks.current().zone,
         nowEpochMs: Long? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    ): UndoableCommitReceipt? = withContext(ioDispatcher) {
-        val targetDay = newAtEpochSec?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate().toString() } ?: entry.day
-        FoodEditRecovery.writing {
-            PendingFoodWrite.track(biohackStore, listOf(targetDay, entry.day), entry.id) {
-                val edit = foodBackend.editEntry(entry.id, newGrams, newAtEpochSec, newMealSlot, changeMeal) ?: return@track null
+    ): UndoableCommitReceipt? = withContext(ioDispatcher + GooseSessionClocks.element()) {
+        runLiveMutationAdmitted(biohackStore, foodBackend) {
+            FoodEditRecoveryCore.writing {
+                val edit = foodBackend.editEntry(entry.id, newGrams, newAtEpochSec, newMealSlot, changeMeal) ?: return@writing null
                 val mirrored = foodBackend.mirrorEdit(edit)
-                val receipt = FoodEditRecovery.offer(mirrored, biohackStore, foodBackend, zone, nowEpochMs ?: System.currentTimeMillis(), ioDispatcher)
-                foodBackend.reconcileFoodDay(edit.updated.day, biohackStore, zone)
-                if (edit.previous.day != edit.updated.day) foodBackend.reconcileFoodDay(edit.previous.day, store = biohackStore, zone = zone)
-                FoodEditRecovery.settleLegacyUndos(biohackStore, setOf(edit.updated.day, edit.previous.day))
+                val editView = FoodEditRecoveryCore.toEditView(mirrored)
+                val receipt = FoodEditRecoveryCore.offer(
+                    editView,
+                    biohackStore,
+                    foodBackend,
+                    nowEpochMs ?: GooseSessionClocks.current().nowMs(),
+                    ioDispatcher,
+                )
+                FoodEditRecoveryCore.settleLegacyUndos(biohackStore, setOf(editView.updated.day, editView.previous.day))
                 receipt
             }
         }
     }
 
-    private fun buildDoseEventFromStaged(staged: StagedIntakeItem.Dose, takenAtEpochSec: Long, utcOffsetSeconds: Int?): DoseEvent =
-        createDoseEventForSpec(
-            id = staged.occurrenceId, spec = staged.compoundSpec, quantity = staged.totalQuantity,
-            takenAtEpochSec = takenAtEpochSec, route = staged.route, formulation = staged.formulation,
-            fedState = staged.fedState, scheduleId = staged.scheduleId, doseUnknown = staged.doseUnknown,
-            note = staged.note, overrideHalfLifeHours = staged.overrideHalfLifeHours,
-        ).copy(
-            utcOffsetSeconds = utcOffsetSeconds,
-            compoundName = staged.enteredName ?: staged.compoundSpec.name,
-            journalQuantity = staged.journalQuantity?.times(staged.count),
-            sourceKind = staged.sourceKind,
-            externalRefId = staged.scheduleSlotKey,
-        )
-}
-
-@Composable
-internal fun IntakeStagingHost(
-    state: IntakeStagingState,
-    inspectedDoseKey: String?,
-    onStepCount: (key: String, delta: Int) -> Unit,
-    onToggleInspectDose: (key: String) -> Unit,
-    onClear: () -> Unit,
-    onCommit: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val items = state.stagedItems
-    if (items.isEmpty()) return
-    val tokens = GooseTheme.tokens
-    val isCommitting = state is IntakeStagingState.Committing
-    val ctaLabel = remember(items) { IntakeStagingReducer.formatPrimaryCtaLabel(items) }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(tokens.surfaceElevated, GooseShapes.Control)
-            .padding(horizontal = GooseSpacing.S16, vertical = GooseSpacing.S12),
-    ) {
-        GooseSectionLabel(title = "Stack · ${items.size}", trailing = "Clear", onTrailingClick = if (!isCommitting) onClear else null)
-        Spacer(Modifier.height(GooseSpacing.S8))
-        items.forEach { item ->
-            key(item.key) {
-                val inspected = item.key == inspectedDoseKey
-                val label = when (item) {
-                    is StagedIntakeItem.Dose -> item.formatChipText()
-                    is StagedIntakeItem.Food -> item.formatChipText()
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(GooseSpacing.S8),
-                ) {
-                    GooseStepperRow(
-                        title = label,
-                        subtitle = null,
-                        valueText = "${item.count}×",
-                        onDecrement = { onStepCount(item.key, -1) },
-                        onIncrement = { onStepCount(item.key, +1) },
-                        canDecrement = !isCommitting,
-                        canIncrement = !isCommitting,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (item is StagedIntakeItem.Dose && item.journalQuantity == null) {
-                        GooseTextDoor(if (inspected) "Less" else "Details", if (isCommitting) null else ({ onToggleInspectDose(item.key) }))
-                    }
-                }
-                GooseHairlineDivider()
-            }
+    /**
+     * [fresh] in one `biohack.commitDoseStack`, each in the group [groups] names for it. The ids it stored, none when the
+     * same save was answered before.
+     */
+    private suspend fun commitStack(
+        store: BiohackStore,
+        fresh: List<StagedIntakeItem.Dose>,
+        tray: List<StagedIntakeItem.Dose>,
+        groups: Map<String, StackRecipe>,
+        takenAtEpochSec: Long,
+        zone: ZoneId,
+        committedAtMs: Long,
+    ): List<String> {
+        // The tray's own time and never "now": the save after a kill must send what the first one sent.
+        val whenDraft = doseWhenWire(false, takenAtEpochSec, Math.floorDiv(committedAtMs, 1_000L))
+        val schedules = if (fresh.any { it.scheduleId != null }) store.activeSchedules() else emptyList()
+        val doses = fresh.map { dose ->
+            val programId = dose.programId ?: schedules.firstOrNull { it.id == dose.scheduleId }?.programId
+            StackDose(
+                dose.toDraft(whenDraft, zone.id, programId),
+                journalQuantity = dose.journalQuantity?.times(dose.count),
+                group = groups[dose.occurrenceId],
+                // A dose from a vial has its vial's preset in the draft.
+                presetId = dose.presetId?.takeIf { it.isNotBlank() && dose.lotId.isNullOrBlank() },
+            )
         }
-        Spacer(Modifier.height(GooseSpacing.S12))
-        GoosePrimaryButton(
-            text = if (isCommitting) "Logging..." else ctaLabel,
-            enabled = !isCommitting,
-            onClick = onCommit,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        val answer = store.saveAsStack(doses, stackRequestId(tray), zone)
+        return if (answer.status == "REPLAYED") emptyList() else answer.doseIds
     }
+
+    /** `Caffeine + L-Theanine`, or `Caffeine + 3 more`: what a group is called when the wearer did not name it. */
+    internal fun unnamedStackName(doses: List<StagedIntakeItem.Dose>): String =
+        if (doses.size <= 2) doses.joinToString(" + ") { it.label } else "${doses.first().label} + ${doses.size - 1} more"
 }
 
+/**
+ * The notice of one [receipt], with its Undo. [undoInFlight] is the caller's: [onUndo] starts it, and nothing is taken away
+ * while it runs. With [floating] it stands 16 above where the dock is, else where the caller puts it.
+ */
 @Composable
 internal fun IntakeUndoHost(
     receipt: UndoableCommitReceipt,
@@ -417,22 +479,48 @@ internal fun IntakeUndoHost(
     onUndo: () -> Unit,
     onExpired: () -> Unit,
     modifier: Modifier = Modifier,
+    floating: Boolean = false,
 ) {
-    val guard = rememberUndoTouchGuard(receipt.receiptId)
+    // Strictly monotonic 5,000 ms notice timer (never derived from wall clock or backend 900,000 ms grace).
+    val deadline = remember(receipt.receiptId) {
+        val baseUptime = if (receipt.toastCreatedUptimeMs > 0L) receipt.toastCreatedUptimeMs else android.os.SystemClock.elapsedRealtime()
+        baseUptime + receipt.undoWindowMs.coerceAtLeast(0L)
+    }
+    val latestExpiry by rememberUpdatedState(onExpired)
     LaunchedEffect(receipt.receiptId, undoInFlight, receipt.recoveryMessage) {
         if (undoInFlight || receipt.recoveryMessage != null) return@LaunchedEffect
-        while (true) {
-            val remainingMs = receipt.expiresAtMs - System.currentTimeMillis()
-            if (remainingMs <= 0) break
-            delay((remainingMs - 1) % 1_000 + 1)
-        }
+        delay((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         runCatchingCancellable { receipt.releaseExpiredOffer?.invoke() }
-        onExpired()
+        latestExpiry()
     }
-    GooseUndoSnackbar(
-        message = listOfNotNull(receipt.summaryLabel, receipt.secondaryFailure, receipt.recoveryMessage).joinToString(" · "),
-        onUndo = { if (!undoInFlight) guard.claim(onUndo) },
-        modifier = modifier.then(guard.position),
-        undoLabel = if (undoInFlight) "UNDOING" else if (receipt.recoveryMessage != null) "RETRY" else "UNDO",
-    )
+    val recovery = receipt.recoveryMessage
+    if (recovery != null) {
+        val guard = rememberUndoTouchGuard(receipt.receiptId)
+        Box(modifier.then(guard.position)) {
+            GooseState(StateSpec(StateSpec.Kind.ErrorRetry, recovery, Action(receipt.receiptId, "Retry", !undoInFlight))) {
+                guard.claim(onUndo)
+            }
+        }
+        return
+    }
+    val notice: @Composable () -> Unit = {
+        key(receipt.receiptId) {
+            GooseNotice(
+                title = receipt.summaryLabel,
+                detail = receipt.secondaryFailure,
+                // This receipt's own clock, above, decides when it goes, and waits for an Undo that runs.
+                gone = {},
+                undo = GooseAction(label = "Undo", spoken = "Undo, ${receipt.summaryLabel}") {
+                    if (!undoInFlight && android.os.SystemClock.elapsedRealtime() < deadline) onUndo()
+                }.takeIf { receipt.undoOffered },
+            )
+        }
+    }
+    if (floating) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.padding(bottom = GooseDockSize.top)) { notice() }
+        }
+    } else {
+        Box(modifier) { notice() }
+    }
 }

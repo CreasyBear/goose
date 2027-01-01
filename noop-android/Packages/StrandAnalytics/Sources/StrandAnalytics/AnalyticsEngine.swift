@@ -15,36 +15,18 @@ import WhoopStore   // OuraRespScale: the one place a ring's milli-bpm respirati
 
 public enum AnalyticsEngine {
 
-    /// Pair the strap's WRIST_OFF/WRIST_ON events into off-wrist `[start, end)` intervals for the sleep
-    /// detector's fractional wear filter (#500; design credited to j0b-dev's #504). Each WRIST_OFF opens
-    /// an interval that closes at the next WRIST_ON, or at `windowEnd` if the strap is still off at the
-    /// end of the read window. An unmatched tail may end earlier when sustained valid HR resumes;
-    /// explicit OFF/ON pairs are never shortened. Events need not be pre-sorted; kinds are formatted "NAME(n)" (e.g.
-    /// "WRIST_OFF(10)"), matched by prefix. Repeated OFFs/ONs without a partner are coalesced.
-    /// Kotlin twin: `AnalyticsEngine.offWristIntervals`.
-    public static func offWristIntervals(events: [WhoopEvent], windowEnd: Int,
+    /// When the strap was off the wrist, as `[start, end)` by time (`OffWristSpan`). `hr` are heart rates by the rule of
+    /// `SkinContact`: a number without skin contact is none, so a strap that lies on a table cannot end its own stretch.
+    package static func offWristIntervals(events: [WhoopEvent], windowEnd: Int,
                                          hr: [HRSample] = []) -> [(start: Int, end: Int)] {
-        let wear = events
-            .filter { $0.kind.hasPrefix("WRIST_OFF") || $0.kind.hasPrefix("WRIST_ON") }
-            .sorted { $0.ts < $1.ts }
-        var intervals: [(start: Int, end: Int)] = []
-        var offStart: Int? = nil
-        var lastOff: Int? = nil
-        for e in wear where e.ts <= windowEnd {
-            if e.kind.hasPrefix("WRIST_OFF") {
-                if offStart == nil { offStart = e.ts }
-                lastOff = e.ts // a repeated OFF invalidates evidence before it
-            } else {                                              // WRIST_ON closes an open off-wrist span
-                if let s = offStart, e.ts > s { intervals.append((start: s, end: e.ts)) }
-                offStart = nil
-            }
-        }
-        if let s = offStart, windowEnd > s {
-            let end = WristWearRecovery.firstSustainedHR(hr, after: lastOff ?? s, before: windowEnd)
-                ?? windowEnd
-            if end > s { intervals.append((start: s, end: end)) }
-        }
-        return intervals
+        OffWristSpan.merged(OffWristSpan.all(events, windowEnd: windowEnd).map { span in
+            // A shorter stretch has no room for the five minutes, and a loose strap can give many of them.
+            guard let after = span.endsWithHeartAfter, span.end - after > WristWearRecovery.confirmationSeconds,
+                  let worn = WristWearRecovery.firstSustainedHR(hr, after: after, before: span.end) else { return span }
+            var ended = span
+            ended.end = worn
+            return ended
+        })
     }
 
     /// Baselines passed in by the caller (built from prior nights via Baselines).
@@ -67,23 +49,23 @@ public enum AnalyticsEngine {
     /// modify here). The individual analyzer result types in this package ARE
     /// `Sendable`.
     public struct DayResult {
-        public let sessionCells: [Int: SleepCells]
+        package let sessionCells: [Int: SleepCells]
         /// Pass-2 V2 `StagedLattice` per matched detected session start timestamp when V2 staging ran in `analyzeDay`.
-        /// Empty when V1 ran or for caller-provided sessions, so `SleepProvenanceBuilder` reuses it when unmasked
+        /// Empty for caller-provided sessions, so `SleepProvenanceBuilder` reuses it when unmasked
         /// and falls back cleanly otherwise.
-        public let sessionV2Lattices: [Int: SleepStagerV2.StagedLattice]
+        package let sessionV2Lattices: [Int: SleepStagerV2.StagedLattice]
         /// DailyMetric in the WhoopStore cache shape (recovery/strain/sleep rolled up).
         public let daily: DailyMetric
         /// Detected sleep sessions (rich, with stage segments).
         public let sleepSessions: [SleepSession]
         /// CachedSleepSession cache rows (one per detected session).
-        public let cachedSleep: [CachedSleepSession]
+        package let cachedSleep: [CachedSleepSession]
         /// Detected workout/exercise sessions.
         public let workouts: [ExerciseSession]
         /// #1545: where the detector lost every candidate workout on this day. nil only when detection did
         /// not run. Always populated otherwise — including (especially) when `workouts` is empty, which is
         /// the case the counts exist to explain.
-        public let detectionFunnel: WorkoutDetector.DetectionFunnel?
+        let detectionFunnel: WorkoutDetector.DetectionFunnel?
         /// Recovery / "Charge" score [0,100] or nil (cold-start / no HRV baseline).
         public let recovery: Double?
         /// Ordered Charge driver breakdown (one row per real term that fed the score, biggest
@@ -93,43 +75,45 @@ public enum AnalyticsEngine {
         /// A5: skin temperature as a RELATIVE deviation-from-baseline marker (a trend, never a
         /// clinical absolute), or nil when no deviation is available. Carries the signed °C
         /// deviation + the relative tier (cooler / typical / warmer) for the UI to present.
-        public let skinTempRelative: SkinTempRelative?
+        package let skinTempRelative: SkinTempRelative?
         /// Day strain / "Effort" [0,100] or nil (insufficient HR samples / invalid HRR).
         public let strain: Double?
         /// Rest composite [0,100] or nil (no asleep time). This is the value the
         /// `sleep_performance` metric key carries (duration-vs-need 0.50 + efficiency
         /// 0.20 + restorative share 0.20 + consistency 0.10). The downstream metric-series
         /// builder reads it from here; the Charge "Rest quality" term reads it ÷100.
-        public let restScore: Double?
+        let restScore: Double?
         /// Per-score confidence tiers (Charge / Effort / Rest) for the small label under
         /// each score. Always present (worst case `.calibrating`).
-        public let chargeConfidence: ScoreConfidence
-        public let effortConfidence: ScoreConfidence
-        public let restConfidence: ScoreConfidence
+        package let chargeConfidence: ScoreConfidence
+        let effortConfidence: ScoreConfidence
+        let restConfidence: ScoreConfidence
         /// Wear-gated mean in-bed skin temperature (°C) for this night, or nil when no worn
         /// in-bed samples were available. Baseline-INDEPENDENT (like avgHrv): the caller seeds
         /// a personal skin-temp baseline from these nightly means and re-derives
         /// `DailyMetric.skinTempDevC` in a second pass. APPROXIMATE.
-        public let nightlySkinTempC: Double?
+        package let nightlySkinTempC: Double?
         /// Per-session per-epoch MOTION magnitudes (H8), keyed by each matched session's detected start
         /// (`SleepSession.start`), on the same 30 s epoch grid as that session's `stagesJSON`. The caller
         /// persists these via `WhoopStore.persistSessionMotion` after upserting the sleep-session rows. A
         /// session with too little gravity to grid is OMITTED (no key), so the caller never persists a
         /// fabricated zero series. (H8)
-        public let sessionMotionByStart: [Int: [Double]]
+        package let sessionMotionByStart: [Int: [Double]]
         /// Per-session per-epoch BAND sleep_state (#175), keyed by each matched session's detected start,
         /// on the same 30 s grid as `stagesJSON` / `sessionMotionByStart`. The strap's OWN @81 code
         /// (0 wake/1 still/2 asleep/3 up) gridded per session, for the caller to persist via
         /// `WhoopStore.persistSessionSleepState`. A session with no band-state samples is OMITTED (no key),
         /// so the caller persists NULL there rather than a fabricated array. Feeds the H7 re-onset CONFIRM
         /// guard on the NEXT pass; never overrides the derived hypnogram. Empty on a WHOOP 4.0. (#175)
-        public let sessionSleepStateByStart: [Int: [Int]]
+        package let sessionSleepStateByStart: [Int: [Int]]
         /// The bounds of the day's MAIN-night group, the SAME `mainGroup` the sleep aggregates and the
         /// refused-main-night HRV rule use; empty when the day has no main night. Exposed so the `hrv diag`
         /// line can describe the night the #1118 gate actually judged instead of re-deriving it (#2425).
-        public let mainNightBlocks: [SleepStageTotals.NightBlock]
-        public let mainHrvRefusedOvercount: Bool
-        public let respEstimatedFromRr: Bool
+        package let mainNightBlocks: [SleepStageTotals.NightBlock]
+        package let mainHrvRefusedOvercount: Bool
+        package let respEstimatedFromRr: Bool
+        /// How many windows the day's HRV and resting heart rate rest on, or fell short with.
+        package let nightReadings: NightReadings
 
         public init(daily: DailyMetric, sleepSessions: [SleepSession],
                     cachedSleep: [CachedSleepSession], workouts: [ExerciseSession],
@@ -145,6 +129,7 @@ public enum AnalyticsEngine {
                     detectionFunnel: WorkoutDetector.DetectionFunnel? = nil,
                     mainNightBlocks: [SleepStageTotals.NightBlock] = [],
                     mainHrvRefusedOvercount: Bool = false, respEstimatedFromRr: Bool = false,
+                    nightReadings: NightReadings = .notCounted,
                     sessionCells: [Int: SleepCells] = [:],
                     sessionV2Lattices: [Int: SleepStagerV2.StagedLattice] = [:]) {
             self.sessionCells = sessionCells
@@ -153,6 +138,7 @@ public enum AnalyticsEngine {
             self.mainNightBlocks = mainNightBlocks
             self.mainHrvRefusedOvercount = mainHrvRefusedOvercount
             self.respEstimatedFromRr = respEstimatedFromRr
+            self.nightReadings = nightReadings
             self.cachedSleep = cachedSleep; self.workouts = workouts
             self.detectionFunnel = detectionFunnel
             self.recovery = recovery; self.strain = strain
@@ -177,7 +163,7 @@ public enum AnalyticsEngine {
     }()
 
     /// Format a unix-seconds timestamp as a UTC YYYY-MM-DD day string.
-    public static func dayString(_ ts: Int) -> String {
+    package static func dayString(_ ts: Int) -> String {
         isoDay.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
     }
 
@@ -191,7 +177,7 @@ public enum AnalyticsEngine {
     /// date is the UTC date of `(ts + offsetSec)`: shifting the instant by the offset turns the
     /// fixed-UTC formatter into a local-calendar formatter. `offsetSec == 0` is byte-identical to
     /// the UTC `dayString(_:)` above, so pure-function callers/tests on UTC are unchanged.
-    public static func dayString(_ ts: Int, offsetSec: Int) -> String {
+    package static func dayString(_ ts: Int, offsetSec: Int) -> String {
         dayString(ts + offsetSec)
     }
 
@@ -205,81 +191,10 @@ public enum AnalyticsEngine {
     /// instead of throwing, so a single bad day key can never take down a whole scoring pass on either
     /// platform (nil-tolerant over fail-fast, per the #996 review).
     ///
-    /// This is a UTC midnight that callers pair with one captured offset and fixed 86,400-second blocks,
-    /// so every boundary beyond a clock change sits an hour from the local midnight it names.
-    /// `LocalDayWindows` is the zone-rule-correct primitive built to replace that, and is deliberately
-    /// called by nothing yet. This function remains the shipped answer; the two disagree by an hour on
-    /// the far side of a transition, and `LocalDayWindowsTests` pins both answers so the difference is
-    /// visible rather than discovered.
-    ///
-    /// THE 24-HOUR DAY IS NOW A DECISION RATHER THAN AN OPEN QUESTION (#2517). A transition day stays
-    /// 86,400 seconds wide and the hour it misplaces is RECORDED instead of corrected, by
-    /// `dayWindowSkewLine` below. What that buys is stated plainly on that function: scoring keeps
-    /// one definition of a day, the per-sample integer window keeps its cost, and no stored day row moves.
+    /// The night of a date is told by the date on which it ends, and one captured offset is enough for that. What was done on a day is
+    /// not counted here but between the moments of `GooseDay`, which are as far apart as the clock made them.
     static func dayStartUtcSeconds(_ day: String) -> Int {
         Int(isoDay.date(from: day)?.timeIntervalSince1970 ?? 0)
-    }
-
-    /// The line a scored day emits when the local day it names is NOT the 86,400 seconds the day window
-    /// assumes (#2517). `nil` on every ordinary day, which is the point: this costs one integer compare
-    /// on the 363 days a year that have nothing to say.
-    ///
-    /// ALWAYS-ON rather than Test-Centre gated, and deliberately so. A clock change is the textbook
-    /// rare-event evidence the contribution guide says to leave always-on: it costs nothing when nothing
-    /// happens, it is exactly what is missing when somebody reports a strange day without a diagnostic
-    /// profile enabled, and it happens twice a year rather than twice a minute.
-    ///
-    /// WHAT IT ASSERTS, and no more. The day window is 86,400 seconds; the local day is
-    /// `86400 + (offsetAtStart - offsetAtFixedEnd)` seconds, because an offset that drops by an hour
-    /// lengthens the day by one. So the line names the real length, the window's length, and the signed
-    /// difference. It does NOT say which samples moved or which day they landed in: knowing that needs a
-    /// scan of the samples, this is derived from two offsets, and a line that claimed it would be
-    /// asserting more than it observed.
-    ///
-    /// Offsets rather than a zone identifier, and integers rather than names, for two reasons. A strap
-    /// log already carries the UTC offset, so this adds no new location detail about the person reading
-    /// it, where a zone name would. And the arithmetic is exact for any transition size, including the
-    /// 30- and 45-minute ones, which a hardcoded 3,600 would quietly get wrong.
-    ///
-    /// Cross-checked against `LocalDayWindows`, which computes the same length from the zone rules
-    /// instead: `AnalyticsEngineDayWindowSkewTests` asserts this arithmetic reproduces the 90,000 and
-    /// 82,800 second days that the committed `local_day_windows_oracle.json` already pins, so the cheap
-    /// path and the correct one are held to the same answer. Kotlin twin: `dayWindowSkewLine`.
-    public static func dayWindowSkewLine(day: String, offsetAtStart: Int,
-                                             offsetAtFixedEnd: Int) -> String? {
-        guard offsetAtStart != offsetAtFixedEnd else { return nil }
-        let realSeconds = 86_400 + (offsetAtStart - offsetAtFixedEnd)
-        let skewMin = (realSeconds - 86_400) / 60
-        return "day-window-skew day=\(day) realS=\(realSeconds) windowS=86400 skewMin=\(skewMin) "
-            + "offsetStart=\(offsetAtStart) offsetEnd=\(offsetAtFixedEnd) policy=keep-24h"
-    }
-
-    /// Skip the redundant calendar-day re-read in analyzeRecent's per-day scan (#997, ryanbr). For a
-    /// PAST day the night window `[nightLo, nightHi]` reads through to the NEXT local midnight, so the
-    /// calendar day `[dayLo, dayHi]` is a strict SUBSET of the hr/steps/gravity streams already in
-    /// memory — the dayHr/daySteps/dayGravity re-reads (~60 per pass, including the big ~86k-row HR
-    /// ones) re-query rows the caller already holds. When the day span is a NON-truncated subset of the
-    /// night window, return the day's samples by filtering the night list in memory; return nil when
-    /// the shortcut is unsafe and the caller must read the store directly:
-    ///   - TODAY: its calendar day runs past the 18 h night cap (`dayHi > nightHi`).
-    ///   - a caller that deliberately supplied a finite read `limit` can still pass it here; a full
-    ///     semantic read uses the default `Int.max` and is therefore never treated as truncated.
-    /// Byte-identical to the direct read: same owner (the caller reads both windows from one device),
-    /// same INCLUSIVE `[dayLo, dayHi]` bounds (matching the store's `ts >= from AND ts <= to` range),
-    /// same order (the night list came from the SAME ts-ASC store method, and filtering preserves
-    /// order), and the store's HR coalesce (measured ∪ v26 PPG, #156) dedups on a range-INDEPENDENT
-    /// `h.ts = p.ts` anti-join, so coalescing-then-filtering equals coalescing over the day range. The
-    /// guards are self-protecting — a DST-shifted `dayLo`/`dayHi` simply falls outside the window and
-    /// declines — so the shortcut can only ever DECLINE to a direct read, never return wrong data.
-    /// Mirrors Kotlin `AnalyticsEngine.daySliceFromNight`; lives here (like `offWristIntervals`)
-    /// so the pure logic is package-testable. (#997)
-    public static func daySliceFromNight<T>(_ night: [T],
-                                            nightLo: Int, nightHi: Int,
-                                            dayLo: Int, dayHi: Int,
-                                            limit: Int = Int.max,
-                                            ts: (T) -> Int) -> [T]? {
-        guard dayLo >= nightLo, dayHi <= nightHi, night.count < limit else { return nil }
-        return night.filter { ts($0) >= dayLo && ts($0) <= dayHi }
     }
 
     /// JSON-encode stage segments to the verbatim array shape CachedSleepSession stores.
@@ -297,7 +212,7 @@ public enum AnalyticsEngine {
     /// Inverse of `encodeStages`: decode a stored `stagesJSON` back to `[StageSegment]`. Only the on-device
     /// SEGMENT-ARRAY shape (`[{start,end,stage}]`) decodes; the imported minute-dict shape
     /// (`{light,deep,rem,awake}`) is not a segment timeline and yields `[]` (key-order-independent). (#804)
-    public static func decodeStages(_ json: String?) -> [StageSegment] {
+    package static func decodeStages(_ json: String?) -> [StageSegment] {
         guard let json, let data = json.data(using: .utf8),
               let stages = try? JSONDecoder().decode([StageSegment].self, from: data) else { return [] }
         return stages
@@ -310,7 +225,7 @@ public enum AnalyticsEngine {
     /// none), and passes `restingHR`/`avgHRV` through as stored — nil for a ring night, which `analyzeDay`
     /// then re-derives from that day's hr/rr over this window. Returns nil when the row has no decodable
     /// stage timeline, so a non-hypnogram (minute-dict) row is never injected. (#804 Fix A)
-    public static func sleepSession(fromProvided c: CachedSleepSession) -> SleepSession? {
+    package static func sleepSession(fromProvided c: CachedSleepSession) -> SleepSession? {
         let stages = decodeStages(c.stagesJSON)
         guard !stages.isEmpty else { return nil }
         let efficiency: Double
@@ -354,7 +269,7 @@ public enum AnalyticsEngine {
     ///     and it would enter the personal baseline as though it were.
     ///   * the median must land inside `SleepStager.respPlausibleRangeBpm` (8–25), the SAME band the RSA
     ///     path is clamped to, so one corrupt record can never publish an impossible rate.
-    public static func vendorRespRateBpm(_ rows: [RespSample],
+    static func vendorRespRateBpm(_ rows: [RespSample],
                                          sessions: [(start: Int, end: Int)]) -> Double? {
         guard !rows.isEmpty, !sessions.isEmpty else { return nil }
         let inSession = rows.filter { r in sessions.contains { r.ts >= $0.start && r.ts <= $0.end } }
@@ -367,9 +282,9 @@ public enum AnalyticsEngine {
     /// Minimum span (seconds) a night's vendor respiration rows must cover before their median is taken
     /// as the night's rate. One hour: enough that the value describes the night rather than a fragment,
     /// and low enough to keep a partially-drained night. Twin of the Kotlin constant.
-    public static let vendorRespMinSpanS = 3_600
+    static let vendorRespMinSpanS = 3_600
 
-    public static func analyzeDay(day: String,
+    package static func analyzeDay(day: String,
                                   // Optional sink for the Effort funnel line. Nil (the default) builds
                                   // nothing at all — see StrainScorer.strain. A parameter rather than a
                                   // field so this engine stays pure.
@@ -445,6 +360,9 @@ public enum AnalyticsEngine {
                                   baselines: ProfileBaselines = ProfileBaselines(),
                                   maxHROverride: Double? = nil,
                                   maxHR: MaxHeartRate.Resolved? = nil,
+                                  // The resting heart rate the day is scored with when this night gives none
+                                  // (`RestingHeartRate`: the wearer's own nights around it). nil → no strain.
+                                  restingWithoutNight: RestingHeartRate? = nil,
                                   // Wall-clock UTC offset (seconds) for the sleep detector's daytime
                                   // false-sleep guard (#90). Default 0 keeps pure-function callers/tests
                                   // on UTC; IntelligenceEngine passes the device's real offset.
@@ -482,15 +400,11 @@ public enum AnalyticsEngine {
                                   // pure-function callers/tests free of it; IntelligenceEngine threads the
                                   // night window's persisted band state. (#531 / H8 consume)
                                   bandSleepState: [(ts: Int, state: Int)] = [],
-                                  // Legacy phase-engine selector. An explicit `method` selects the complete
-                                  // V1/V2/V3 pipeline; nil keeps this Boolean API unchanged. Product hosts
-                                  // pass the resolved method, whose default is V3.
-                                  useSleepStagerV2: Bool = false,
                                   // Opt-in motion-aware wake refinement (#364 "Proposal 2" follow-up; density
                                   // gate precedent #345). When true, `WakeMotionRefinement` re-derives each
                                   // detected session's stages, reclassifying a hot-but-still WAKE segment to
                                   // `light` when it shows no locomotion and a stable posture outside isolated
-                                  // burst minutes; it only ever runs AFTER V1/V2 staging and self-gates on the
+                                  // burst minutes; it only ever runs AFTER staging and self-gates on the
                                   // observed gravity + step density, so it is a no-op on a sparse (e.g. WHOOP
                                   // 4.0) night regardless of this flag. Default false keeps every pure-function
                                   // caller/test byte-identical; IntelligenceEngine threads
@@ -550,19 +464,20 @@ public enum AnalyticsEngine {
                                   // bout's calories are priced on the same curve as the day's workouts.
                                   // Nil prices bouts from the table MET of an unnamed session.
                                   workoutPeakMET: Double? = nil,
-                                  method: SleepStager.Method? = nil,
-                                  evidence: SleepEvidence = SleepEvidence()) -> DayResult {
-        let method = method ?? (useSleepStagerV2 ? .v2 : .v1)
-
+                                  method: SleepStager.Method = .v2,
+                                  evidence: SleepEvidence = SleepEvidence(),
+                                  dismissedSleep: [Range<Int>] = [],
+                                  // False for the night alone. The daily pass measures what was done on a day over the
+                                  // app's day, from 04:00 to 04:00 (`DayActivityWorker`), with the same functions.
+                                  measuresActivity: Bool = true) -> DayResult {
         // Precompute the day's UTC bounds ONCE (#996). `dayString(ts, offsetSec:)` formats the UTC
         // calendar day of (ts + offset) with a FIXED offset, so "== day" is exactly membership in
         // [dayStartUtc, +86400). That turns the day-bucketing filters below — otherwise a per-sample
         // DateFormatter over the full-day dayHr/daySteps streams (~86k 1 Hz samples each) once per
         // analyzeDay, ×maxDays every pass — into an integer range check. Byte-identical to the
         // formatter compare (locked by AnalyticsEngineDayBoundsTests, incl. fractional offsets).
-        let dayStartUtc = dayStartUtcSeconds(day)
-        let dayEndUtc = dayStartUtc + 86_400
-        func tsInDay(_ ts: Int) -> Bool { (ts + tzOffsetSeconds) >= dayStartUtc && (ts + tzOffsetSeconds) < dayEndUtc }
+        let wakeDayBounds = civilWakeDayBounds(for: day, offsetSec: tzOffsetSeconds)
+        func tsInDay(_ ts: Int) -> Bool { wakeDayBounds.contains(ts) }
 
         // ── Sleep detection + staging ─────────────────────────────────────────
         let sleepHR = evidence.admitHR(hr)
@@ -570,10 +485,14 @@ public enum AnalyticsEngine {
         let sleepDetection = SleepStager.detectSleepWithLattices(hr: sleepHR, rr: sleepRR, resp: resp, gravity: gravity,
                                                                  tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
                                                                  bandSleepState: bandSleepState,
-                                                                 useSleepStagerV2: useSleepStagerV2,
                                                                  traceSink: traceSink, method: method)
-        let detectedSessions = sleepDetection.sessions
-        // Motion-aware wake refinement (#364 follow-up) runs AFTER V1/V2 staging, over every detected
+        func isDismissed(_ session: SleepSession) -> Bool {
+            dismissedSleep.contains { session.start < $0.upperBound && $0.lowerBound < session.end }
+        }
+        let detectedSessions = dismissedSleep.isEmpty ? sleepDetection.sessions
+            : sleepDetection.sessions.filter { !isDismissed($0) }
+        let providedSleep = dismissedSleep.isEmpty ? providedSleep : providedSleep.filter { !isDismissed($0) }
+        // Motion-aware wake refinement (#364 follow-up) runs AFTER staging, over every detected
         // session (naps included — the same eligibility gates apply). `steps` is the SAME calendar-day/
         // night-window stream the caller passed for the rest of this analysis; the pass self-gates on its
         // observed density, so an empty/sparse `steps` (e.g. a WHOOP 4.0, which never emits StepSample at
@@ -598,14 +517,18 @@ public enum AnalyticsEngine {
                 // that measured a resting HR but no HRV (no R-R banked) would take the short-circuit and
                 // skip the fill every other session gets. The rule is uniform: fill what is missing.
                 guard s.restingHR == nil || s.avgHRV == nil else { return s }
-                let rhr = s.restingHR ?? SleepStager.sessionRestingHR(start: s.start, end: s.end, hr: sleepHR)
-                let hrv = s.avgHRV ?? SleepStager.sessionAvgHRV(start: s.start, end: s.end, rr: rrSorted)
+                // A figure the night came with stays, and stays uncounted. Only one worked out here is judged.
+                let figures = SleepStager.nightFigures(start: s.start, end: s.end, hr: sleepHR, rr: rrSorted)
+                let readings = NightReadings(
+                    heartRateWindows: s.restingHR == nil ? figures.readings.heartRateWindows : s.readings.heartRateWindows,
+                    hrvWindows: s.avgHRV == nil ? figures.readings.hrvWindows : s.readings.hrvWindows)
                 // `hrOnly` carried explicitly: unlike Kotlin's `copy`, this rebuilds the struct field by
                 // field, so a new flag is dropped by DEFAULT unless named here. #1884 removed the guard
                 // that used to keep HR-only nights away from this line, so this is now the only thing
                 // standing between the flag and silent loss rather than a belt.
-                return SleepSession(start: s.start, end: s.end, efficiency: s.efficiency,
-                                    stages: s.stages, restingHR: rhr, avgHRV: hrv, hrOnly: s.hrOnly)
+                return SleepSession(start: s.start, end: s.end, efficiency: s.efficiency, stages: s.stages,
+                                    restingHR: s.restingHR ?? figures.restingHR, avgHRV: s.avgHRV ?? figures.avgHRV,
+                                    hrOnly: s.hrOnly, readings: readings)
             }
             let keptDetected = refinedSessions.filter { d in
                 !enrichedProvided.contains { $0.start < d.end && d.start < $0.end }
@@ -648,9 +571,18 @@ public enum AnalyticsEngine {
         // excluded and we do NOT invent WASO for it). A day with no bridgeable gap collapses to the single
         // block the bare `mainNightIndex` would pick. Intelligence / the Ledger / the Sleep tab all read
         // this SAME group (the seam below passes the same `gapBridgeMaxMin`), so #525 does not regress.
-        let mainGroupIdx = SleepStageTotals.mainNightGroupIndices(
-            matched.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) },
-            offsetSec: tzOffsetSeconds, habitualMidsleepSec: habitualMidsleepSec) ?? []
+        let matchedCandidates = matched.enumerated().map { idx, s in
+            SleepStageTotals.NightCandidate(
+                id: "\(idx):\(s.start)",
+                block: SleepStageTotals.NightBlock(start: s.start, end: s.end),
+                edited: false
+            )
+        }
+        let mainGroupIdx = SleepStageTotals.mainNightGroupCandidates(
+            matchedCandidates,
+            offsetSec: tzOffsetSeconds,
+            habitualMidsleepSec: habitualMidsleepSec
+        )?.indices ?? []
         let mainGroup: [SleepSession] = mainGroupIdx.map { matched[$0] }
 
         // ── Daily sleep aggregates (AASM) SUMMED over the main-night GROUP (#525 / #561) ──
@@ -693,15 +625,9 @@ public enum AnalyticsEngine {
         let stageCoverage = HypnogramCoverage.fraction(coveredSeconds: coveredS, spanSeconds: spanS)
         var scoredGapSeconds = 0
         for (prev, next) in zip(mainGroup, mainGroup.dropFirst()) where next.start > prev.end {
-            let gap = next.start - prev.end
-            if gap >= 30 * SleepEpochConfidence.unscoredMinEpochs,
-               !sleepHR.contains(where: { $0.ts >= prev.end && $0.ts < next.start && (25...240).contains($0.bpm) }),
-               !gravity.contains(where: { $0.ts >= prev.end && $0.ts < next.start &&
-                   $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && ($0.x != 0 || $0.y != 0 || $0.z != 0) }) {
-                hasUnscored = true
-            } else {
-                scoredGapSeconds += gap
-            }
+            let unread = SleepEpochConfidence.unread(in: prev.end..<next.start, hr: sleepHR, gravity: gravity)
+            if !unread.isEmpty { hasUnscored = true }
+            scoredGapSeconds += next.start - prev.end - unread.reduce(0) { $0 + $1.count }
         }
         if scoredGapSeconds > 0 {
             inBedS += Double(scoredGapSeconds)
@@ -740,11 +666,11 @@ public enum AnalyticsEngine {
             }
             // #319: the motion-coverage + staging context behind the Rest number, so a high score on a poor
             // night can be explained from an export (WHOOP 4.0 banks motion coarsely → sparse=true → most
-            // epochs default to sleep → over-counted duration → high Rest). `stager` says whether V1/V2 ran.
+            // epochs default to sleep → over-counted duration → high Rest). `stager` is the method.
             traceSink(AnalyticsEngine.sleepMotionLine(
                 day: day, grav: gravity.count, hr: hr.count,
                 sparse: gravitySparse,
-                useSleepStagerV2: useSleepStagerV2, family: skinTempFamily, method: method))
+                family: skinTempFamily, method: method))
             // CAPTURE-C (#799): append the sleep PROVENANCE so an imported row winning the merge is visible
             // (not silently swapped for the measured night). hoursAsleep = the scored night's tst in minutes;
             // sourceRowId = the main-night's start ts for the measured path (stable per night), else the
@@ -771,15 +697,8 @@ public enum AnalyticsEngine {
             }
         }
 
-        // #525 NOTE: the sleep-DURATION figures above are main-night-only (the headline "your night"),
-        // but the physiological aggregates below (resting HR, HRV, respiration) intentionally stay over
-        // ALL matched sessions. This is deliberate, not an oversight: recovery should reflect the body's
-        // best resting physiology for the day, the main overnight dominates these anyway (it is far longer
-        // than any nap and HRV is in-bed-weighted by duration), and narrowing them to the main night would
-        // widen the change's blast radius into the recovery score right at a release boundary for a
-        // negligible shift. The Rest/sleep-quality term is main-night; the recovery physiology is
-        // day-best-resting, night-dominated. Keep these two definitions distinct on purpose.
-        // Daily resting HR = lowest per-session resting HR across matched sessions.
+        // A figure of the night is made from the night: from all the parts of the main night (`mainGroup`) together, and never from a
+        // nap. A nap has figures of its own. So the count that stands beside a figure is a count of the same sleep.
         // #1801/#1884: the sessions whose PHYSIOLOGY is folded into the day's aggregates. Motion-backed
         // sessions are PREFERRED; an HR-only night is used only when the day has no other kind.
         //
@@ -796,21 +715,42 @@ public enum AnalyticsEngine {
         // re-derive from `rr` over each session's own stages instead of reading restingHR/avgHRV, so the
         // only way to scope them is through the session set itself — which is precisely the "one forgotten
         // call site" a scattered filter invites.
-        let physiologyOnly = matched.filter { !$0.hrOnly }
-        let physiologySessions = physiologyOnly.isEmpty ? matched : physiologyOnly
-        // Resting heart rate: the lowest 5-min bin of the PRIMARY (longest) session. Taking the primary
-        // session is #2358's nap fix, so a short low-HR nap can no longer replace the main night. This fork
+        let physiologyOnly = mainGroup.filter { !$0.hrOnly }
+        let physiologySessions = physiologyOnly.isEmpty ? mainGroup : physiologyOnly
+        // Resting heart rate: the lowest 5-min bin of the night. This fork
         // keeps the nadir as the definition instead of #2358's whole-session mean (docs/fork/decisions.md,
         // 2026-09-28; ryanbr/noop#2522). The mean is still recorded beside it as the `rhr_primary_session`
-        // shadow metric. #804: a ring/device-provided resting HR for the primary session wins outright.
-        // No fallback to another session: a shorter nap must not supply the daily RHR when the main night
-        // has no HR (upstream #2522, adopted in the 2026-10-01 sync).
-        let primarySession = physiologySessions.max(by: { ($0.end - $0.start) < ($1.end - $1.start) })
+        // shadow metric. #804: a ring/device-provided resting HR for the longest part wins outright.
+        let physiologyCandidates = physiologySessions.enumerated().map { idx, s in
+            SleepStageTotals.NightCandidate(
+                id: String(idx),
+                block: SleepStageTotals.NightBlock(start: s.start, end: s.end),
+                edited: false
+            )
+        }
+        let primarySession: SleepSession? = SleepStageTotals.mainNightIndex(
+            physiologyCandidates,
+            offsetSec: tzOffsetSeconds,
+            habitualMidsleepSec: habitualMidsleepSec
+        ).flatMap { Int($0.id) }.flatMap { physiologySessions.indices.contains($0) ? physiologySessions[$0] : nil }
         let providedPrimaryRHR = primarySession
             .flatMap { p in providedSleep.first(where: { $0.start == p.start && $0.end == p.end })?.restingHR }
-        let restingHRDaily: Int? = providedPrimaryRHR ?? primarySession?.restingHR
+        let heartWindows: [Double]? = providedPrimaryRHR != nil ? nil : {
+            let parts = physiologySessions.compactMap { SleepStager.sessionHeartWindows(start: $0.start, end: $0.end, hr: sleepHR) }
+            return parts.isEmpty ? nil : parts.flatMap { $0 }
+        }()
+        // No part of the night has a reading: a rate that one of them came with is all there is.
+        let restingHRDaily: Int? = providedPrimaryRHR ?? heartWindows.map { MeasuredEnough.ofNight($0).min().map { Int($0.rounded()) } }
+            ?? primarySession?.restingHR
         // Daily avg HRV = in-bed-weighted mean of per-session avg HRV.
         var mainNightRefused = false
+        // The windows that were counted in the main night, all its parts together. Nil when none of them had a beat, and when one of
+        // them came with a figure of its own.
+        var hrvWindowsCounted: Int? = {
+            if mainGroup.contains(where: { $0.avgHRV != nil && $0.readings.hrvWindows == nil }) { return nil }
+            let counted = mainGroup.compactMap(\.readings.hrvWindows)
+            return counted.isEmpty ? nil : counted.reduce(0, +)
+        }()
         let avgHRVDaily: Double? = {
             if deepHrvWindow {
                 // #141: WHOOP-style HRV — pool RMSSD over DEEP-stage 5-min windows only (slow-wave sleep),
@@ -823,23 +763,23 @@ public enum AnalyticsEngine {
                     SleepStager.sessionHrvWindows(start: s.start, end: s.end, rr: rrSorted, stages: s.stages)
                         .filter { $0.stage == "deep" }.compactMap { $0.rmssd }
                 }
-                return deep.isEmpty ? nil : deep.reduce(0, +) / Double(deep.count)
+                hrvWindowsCounted = hrvWindowsCounted.map { _ in deep.count }
+                return MeasuredEnough.mean(MeasuredEnough.ofNight(deep))
             }
-            // A main night REFUSED by the #1118 over-count gate is not replaced by the day's naps. The
-            // day-wide pool below rests on "the main overnight dominates" (see `physiologySessions`), which
-            // holds only while that night has a value: once the gate makes it nil it carries zero weight,
-            // and a 26-minute nap became 100 % of the day's HRV and was folded into the baseline as a
-            // night. So when a main-group session's HRV is nil BECAUSE the gate refused it, only the main
-            // group is pooled, and the day holds (nil) unless another fragment of that night measured
-            // cleanly. A main night that simply banked no R-R is not refused, so #1884's fill-in from the
-            // day's other sessions is unchanged. Byte-parity twin of Kotlin `avgHRVDaily`.
+            // A part REFUSED by the #1118 over-count gate has no value, and the others that measured cleanly stand for the night.
+            // Without one the day holds (nil).
             mainNightRefused = mainGroup.contains { s in
                 s.avgHRV == nil && SleepStager.sessionHrvOverCounted(start: s.start, end: s.end, rr: sleepRR)
             }
-            let hrvPool = mainNightRefused
-                ? physiologySessions.filter { p in mainGroup.contains { $0.start == p.start && $0.end == p.end } }
-                : physiologySessions
-            let pairs = hrvPool.compactMap { s -> (Double, Double)? in
+            // A main night that has beats, but no part of it enough for a figure. Its parts are one night and are counted
+            // together.
+            if !mainNightRefused, hrvWindowsCounted != nil, mainGroup.allSatisfy({ $0.avgHRV == nil }) {
+                let rrSorted = sleepRR.sortedByTsStable()
+                return MeasuredEnough.mean(MeasuredEnough.ofNight(mainGroup.flatMap { s in
+                    SleepStager.sessionHrvWindows(start: s.start, end: s.end, rr: rrSorted, stages: []).compactMap(\.rmssd)
+                }))
+            }
+            let pairs = physiologySessions.compactMap { s -> (Double, Double)? in
                 s.avgHRV.map { ($0, Double(s.end - s.start)) }
             }
             guard !pairs.isEmpty else { return nil }
@@ -848,16 +788,17 @@ public enum AnalyticsEngine {
             return weight > 0 ? total / weight : nil
         }()
 
-        // Daily SDNN (ms) = the 5-min SDNN INDEX (Task Force) over the in-bed R-R across matched sessions —
+        // Daily SDNN (ms) = the 5-min SDNN INDEX (Task Force) over the in-bed R-R of the night —
         // the mean of per-5-min-segment SDNN, the BROAD autonomic-variability metric (both branches) and the
         // slow twin of the vagal RMSSD `avgHRVDaily` above. The index (not a single whole-night SD) is used
         // deliberately: whole-night SD is dominated by the slow HR drift across sleep stages and reads 2-3×
         // high, which would mislabel Apple Health (its SDNN samples are short-window) and make any cross-check
         // against a watch meaningless. The 5-min index is window-comparable to those. nil when no segment has
-        // enough clean beats (HRVAnalyzer's own gate). Keeps the R-R timestamps (segmentation needs them).
+        // enough clean beats (HRVAnalyzer's own gate), and with too few segments for a night. Keeps the R-R
+        // timestamps (segmentation needs them).
         let avgSDNNDaily: Double? = {
             let inBed = sleepRR.filter { r in physiologySessions.contains { r.ts >= $0.start && r.ts < $0.end } }
-            return inBed.isEmpty ? nil : HRVAnalyzer.sdnnIndex(inBed, segmentSec: 300)
+            return MeasuredEnough.mean(MeasuredEnough.ofNight(HRVAnalyzer.sdnnSegments(inBed, segmentSec: 300)))
         }()
 
         // ── HRV & Autonomic nightly trace (#141) ──────────────────────────────
@@ -906,7 +847,8 @@ public enum AnalyticsEngine {
             // Derived from the two existing calls rather than by re-classifying the beats. Inside
             // `sessionAvgHRV` the ONLY paths to nil are "no window yielded an RMSSD" and the gate, so
             // windows-with-RMSSD plus a nil value IS the gate, with nothing restated that could later
-            // disagree with it. It says `overCount` rather than naming a verdict because that function pins
+            // disagree with it. (A night with too few windows is told by `nWin` beside it.) It says `overCount`
+            // rather than naming a verdict because that function pins
             // every over-count to crossSecondOverCount internally to avoid a sort, so the specific label
             // would be a distinction it does not actually make.
             //
@@ -935,10 +877,10 @@ public enum AnalyticsEngine {
         // where shuffling or reversing the night returns the same 13.3333 bpm — it carries no breathing
         // information at all. A WHOOP night passes no `vendorResp`, so it keeps the RSA path verbatim.
         let vendorRespDaily = Self.vendorRespRateBpm(vendorResp,
-                                                    sessions: matched.map { (start: $0.start, end: $0.end) })
+                                                    sessions: mainGroup.map { (start: $0.start, end: $0.end) })
         let respRateDaily: Double? = {
             if let vendorRespDaily { return vendorRespDaily }
-            let perSession = matched
+            let perSession = mainGroup
                 .map { SleepStager.respRateFromRR(sleepRR, start: $0.start, end: $0.end) }
                 .filter { $0.isFinite }
             return perSession.isEmpty ? nil : HRVAnalyzer.median(perSession)
@@ -953,7 +895,7 @@ public enum AnalyticsEngine {
         // personal baseline. In pass 1 baselines.skinTemp is nil so the deviation is nil
         // and the mean is harvested; IntelligenceEngine seeds the baseline from those means
         // and re-derives the deviation in pass 2 (mirrors avgHrv→recovery). APPROXIMATE.
-        let nightlySkinTempC = wornNightlySkinTempC(matched, hr: sleepHR, skinTemp: skinTemp,
+        let nightlySkinTempC = wornNightlySkinTempC(mainGroup, hr: sleepHR, skinTemp: skinTemp,
                                                     family: skinTempFamily, anchorRaw: skinTempAnchorRaw,
                                                     wornToleranceSec: skinTempWornToleranceSec)
         let skinTempDevC: Double? = nightlySkinTempC.flatMap { (v: Double) -> Double? in
@@ -965,7 +907,7 @@ public enum AnalyticsEngine {
         // Nightly red/IR ADC means over the detected in-bed spans, or nil when the night carried no raw
         // SpO2 samples in any span. Baseline-independent (unlike skin temp): a RAW device reading, banked
         // as-is for the Health "Raw SpO₂" tile — NOT a calibrated blood-oxygen %. (#93)
-        let nightlySpo2Raw = nightlySpo2RawMeans(matched, spo2: spo2)
+        let nightlySpo2Raw = nightlySpo2RawMeans(mainGroup, spo2: spo2)
 
         // ── Recovery / "Charge" ───────────────────────────────────────────────
         var recovery: Double? = nil
@@ -1003,63 +945,41 @@ public enum AnalyticsEngine {
         // Integrate dayHr ([localMidnight, localMidnight+24h), clamped to `now` for today) when the
         // caller supplies it, so Effort covers the WHOLE day — an afternoon/evening workout lands in
         // today's Effort same-day instead of being cut off at the night window's ≈ noon bound, and
-        // the prior evening's HR (the night window's −30h tail) no longer bleeds in. Falls back to the
-        // night `hr` for pure-function callers/tests.
+        // the prior evening's HR (the night window's −30h tail) no longer bleeds in. A supplied `dayHr` is
+        // trimmed to the local day like the steps and calorie totals: since `effort.curve2438.v2` every reading
+        // carries load, so a neighbour day's readings in the read window would raise this day's Effort. Falls
+        // back to the whole night `hr` for pure-function callers/tests.
+        let effortHr = dayHr.map { day in day.filter { tsInDay($0.ts) } } ?? hr
         let resolvedMaxHR = maxHR ?? MaxHeartRate.resolve(override: maxHROverride, age: profile.age)
         let effMaxHR: Double? = resolvedMaxHR.bpm
-        let restForStrain = restingHRDaily.map(Double.init) ?? StrainScorer.defaultRestingHR
+        let restForStrain = restingHRDaily.map(Double.init) ?? restingWithoutNight?.bpm
         // ── Workouts ──────────────────────────────────────────────────────────
         // Detect over the full CALENDAR day (dayHr/dayGravity) when the caller supplies it, so a
         // current-day afternoon/evening workout is caught on its own day rather than lagging until
         // a later pass re-reads it through the next night window (which ends at ≈ noon). Falls back
-        // to the night window for pure-function callers/tests. restingHR still comes from the night's
-        // sleep sessions; nil → WorkoutDetector derives it from the day's own HR floor.
-        var detectionFunnel: WorkoutDetector.DetectionFunnel? = nil
-        let workouts = detectDayBouts(
-            hr: dayHr ?? hr, gravity: dayGravity ?? gravity,
-            restingHR: restingHRDaily.map(Double.init),
-            // #1545: the DAY's effective HRmax, not just the override. Passing `maxHROverride` meant an
-            // install with no override left the detector to fall back to `StrainScorer.estimateHRmax`,
-            // which returns max(observed p99.5, Tanaka) -- so every bout was measured against a HRmax at
-            // least as high as, and usually higher than, the one its own day used. A higher HRmax is a
-            // bigger reserve and therefore a SMALLER %HRR, so bouts were held to a stricter yardstick
-            // than the day containing them: for age 30 / RHR 60 with an observed 195, a 125 bpm minute is
-            // zone 1 for the day and zone 0 for the bout. That is the same
-            // day-disagrees-with-its-own-workouts failure #1562 fixed for the TRIMP method.
-            //
-            // This also feeds the z2+ qualification gate below, so it changes which bouts are DETECTED,
-            // not only how they score -- in the direction of no longer dropping a workout by a standard
-            // its own day never applied. Still nil for an age-less profile, where the detector's own
-            // estimate remains the only available fallback.
-            maxHR: effMaxHR,
-            profile: profile,
-            peakMET: workoutPeakMET,
-            funnel: { detectionFunnel = $0 })
-
-        // The Effort ring's own funnel. A nil sink builds nothing at all, so a caller that does not want
-        // diagnostics pays nothing; IntelligenceEngine passes its per-day recorder, the same one the
-        // `workout detect` and `sleep-detect` lines beside it already use.
+        // to the night window for pure-function callers/tests. Without a measured resting rate the detector finds
+        // a bout over the day's own HR floor and gives it no strain.
+        //
         // Scored after the workouts are known: below 50 % HRR only their time counts (#2438).
-        let effortSpans = Self.effortSpans(workouts: workoutSpans, detected: workouts, dismissed: dismissedBouts)
-        let strain = StrainScorer.strain(dayHr ?? hr, maxHR: effMaxHR, restingHR: restForStrain,
-                                         lowIntensity: .countedIn(effortSpans), strengthLoad: strengthLoad,
-                                         diag: strainDiag, day: day)
+        let effort = measuresActivity ? dayEffort(
+            hr: effortHr, boutHr: dayHr ?? hr, gravity: dayGravity ?? gravity, restingHR: restForStrain, maxHR: effMaxHR,
+            profile: profile, peakMET: workoutPeakMET, workoutSpans: workoutSpans, dismissedBouts: dismissedBouts,
+            strengthLoad: strengthLoad, strainDiag: strainDiag, day: day) : DayEffort()
+        let workouts = effort.bouts, strain = effort.strain, detectionFunnel = effort.funnel
         // #2438 step 0 asks two things of a contributed log: whether the day was scored against the
         // user's own setting or against the age formula, and how far the day's own heart rate ran above
         // that. The `effort score` line above answers neither — it collapses override and Tanaka into
         // one word, and never reports what the day reached. The branch is only visible HERE, because
         // `strain` is handed an HRmax with its provenance already gone. Built only when a sink is
         // attached, and it changes no score.
-        if let strainDiag {
-            let hrForPeak = dayHr ?? hr
+        if measuresActivity, let strainDiag {
+            let hrForPeak = effortHr
             strainDiag(StrainScorer.dayCalibrationLine(
-                // The value the day was actually scored against, which for an age-less profile is the
-                // one `strain` substitutes internally rather than nil. Reporting nil there would put
-                // this line in direct contradiction with the `effort score` line above it, which prints
-                // that substituted number, about the same day.
-                day: day, hrmax: effMaxHR ?? Double(StrainScorer.defaultMaxHR()),
+                // The value the day was scored against; nil when there is none and the day has no score.
+                day: day, hrmax: effMaxHR,
                 hrmaxSource: resolvedMaxHR.source.rawValue,
-                formula: MaxHeartRate.gellish(age: profile.age),
+                // A maximum that is missing means there is no age: the one in `profile` is then the assumed one.
+                formula: effMaxHR == nil ? nil : MaxHeartRate.gellish(age: profile.age),
                 observedPeak: hrForPeak.max(by: { $0.bpm < $1.bpm }).map { Double($0.bpm) },
                 restingHR: restForStrain)
                 // The raw peak is usually one isolated sample on a ring; this is the value held (#2438).
@@ -1078,7 +998,7 @@ public enum AnalyticsEngine {
         // many steps) both ignored the high byte and summed a running total — exploding the count to
         // ~10M/day. Decoding the full u16 and summing wrap-aware DELTAS yields a sane ~14k. ESTIMATE
         // only — not cloud/clinical parity.
-        let stepsTotal: Int? = {
+        let stepsTotal: Int? = !measuresActivity ? nil : {
             // Prefer the full-calendar-day stream for the additive total; fall back to the
             // night-window stream when the caller didn't supply one (pure-function callers/tests). The
             // day's read window may include adjacent-day samples, so filter to the LOCAL-day key first
@@ -1097,28 +1017,15 @@ public enum AnalyticsEngine {
         // Whole-day active+resting energy from the full HR window, using the same resting/active
         // per-second model the per-workout estimate uses (resting BMR below activeThreshold, Keytel
         // active above). effMaxHR + restingHRDaily are the same effective HRmax / resting baseline
-        // strain uses. Nil when there is no HR. A heart-rate ESTIMATE — not cloud/clinical parity.
+        // strain uses. Nil when there is no HR or no whole body to price. A heart-rate ESTIMATE — not cloud/clinical parity.
         // Whole-day additive totals (steps above, calories here) are summed over the full LOCAL
         // calendar day supplied by the caller (dayHr / daySteps), NOT the ~42h sleep-detection
         // window — which, anchored to the current time-of-day, would drop a past day's late hours
         // and double-count seconds shared with adjacent days. The filter uses the LOCAL-day key
         // (dayString(ts, tzOffset)) so it agrees with the bucket (#277). Fall back to the
-        // night-window hr for pure-function callers that don't supply dayHr. Strain keeps the full
-        // window (bounded log).
-        let dayHrFiltered = (dayHr ?? hr).filter { tsInDay($0.ts) }
-        // The whole-day model assigns one second to each timestamp. Defensive de-duplication keeps
-        // both the calorie total and its persisted coverage denominator on that same exact basis if
-        // two source windows happen to carry the same second.
-        var energySeconds = Set<Int>()
-        let dayHrForEnergy = dayHrFiltered.filter { energySeconds.insert($0.ts).inserted }
-        let activeKcalEst: Double? = dayHrForEnergy.isEmpty ? nil : Calories.estimateDayCalories(
-            dayHrForEnergy, profile: profile, hrmax: effMaxHR,
-            restingHR: restingHRDaily.map(Double.init))
-        // estimateDayCalories credits exactly one second per unique day-HR timestamp. Store the matching
-        // distinct-second denominator so downstream energy totals can fill only unobserved basal time.
-        let energyCoverageSeconds: Int? = dayHrForEnergy.isEmpty
-            ? nil
-            : energySeconds.count
+        // night-window hr for pure-function callers that don't supply dayHr.
+        let energy = measuresActivity ? dayEnergy(hr: (dayHr ?? hr).filter { tsInDay($0.ts) }, profile: profile,
+                                                  maxHR: effMaxHR, restingHR: restForStrain) : DayEnergy()
 
         // ── Assemble DailyMetric ──────────────────────────────────────────────
         let daily = DailyMetric(
@@ -1133,16 +1040,17 @@ public enum AnalyticsEngine {
             avgHrv: avgHRVDaily,
             recovery: recovery,
             strain: strain,
-            exerciseCount: workouts.count,
+            // Without a maximum heart rate no bout can be judged, so the count is unknown, not 0.
+            exerciseCount: effMaxHR == nil || !measuresActivity ? nil : workouts.count,
             spo2Pct: nil,
             skinTempDevC: skinTempDevC,
             respRateBpm: respRateDaily,
             steps: stepsTotal,
-            activeKcalEst: activeKcalEst,
+            activeKcalEst: energy.kcal,
             spo2Red: nightlySpo2Raw?.red,
             spo2Ir: nightlySpo2Raw?.ir,
             avgSdnn: avgSDNNDaily,
-            energyCoverageSeconds: energyCoverageSeconds,
+            energyCoverageSeconds: energy.coverageSeconds,
             // The ABSOLUTE this pass's deviation was derived from (#1636). Set HERE, beside
             // `skinTempDevC`, so the engine's own row is symmetric: any path that persists this
             // struct directly keeps both thermal values, not just the one.
@@ -1228,26 +1136,77 @@ public enum AnalyticsEngine {
                          mainNightBlocks: mainGroup.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) },
                          mainHrvRefusedOvercount: mainNightRefused && avgHRVDaily == nil,
                          respEstimatedFromRr: vendorRespDaily == nil && respRateDaily != nil,
+                         nightReadings: NightReadings(heartRateWindows: heartWindows?.count,
+                                                      hrvWindows: hrvWindowsCounted),
                          sessionCells: sessionCells,
                          sessionV2Lattices: sessionV2Lattices)
     }
 
+    /// The strain of a day and the bouts that were found in it.
+    package struct DayEffort: Sendable {
+        /// Nil without a resting or a maximum heart rate, and when too little was read.
+        package var strain: Double?
+        package var bouts: [ExerciseSession] = []
+        /// Why `bouts` is as short as it is (#1545).
+        package var funnel: WorkoutDetector.DetectionFunnel?
+        package init() {}
+    }
+
+    /// THE strain of a day, from the readings of that day and no other. `workoutSpans` are the recorded and imported workouts, in
+    /// which heart rate below 50 % HRR counts (#2438), as it does in the bouts found here. `boutHr` supplies the untrimmed
+    /// detection stream paired with `gravity` when `analyzeDay` trims `hr` (`effortHr`) to the day window.
+    package static func dayEffort(hr: [HRSample], boutHr: [HRSample]? = nil, gravity: [GravitySample],
+                                 restingHR: Double?, maxHR: Double?,
+                                 profile: UserProfile, peakMET: Double? = nil, workoutSpans: [Range<Int>],
+                                 dismissedBouts: [Range<Int>], strengthLoad: Double,
+                                 strainDiag: ((String) -> Void)? = nil, day: String = "") -> DayEffort {
+        var effort = DayEffort(), funnel: WorkoutDetector.DetectionFunnel?
+        // #1545: `maxHR` is the day's own. Held to a higher one, a bout would be measured by a stricter yardstick than the day it is in.
+        effort.bouts = detectDayBouts(hr: boutHr ?? hr, gravity: gravity, restingHR: restingHR, maxHR: maxHR, profile: profile,
+                                      peakMET: peakMET, funnel: { funnel = $0 })
+        effort.funnel = funnel
+        let spans = effortSpans(workouts: workoutSpans, detected: effort.bouts, dismissed: dismissedBouts)
+        effort.strain = StrainScorer.strain(hr, maxHR: maxHR, restingHR: restingHR, lowIntensity: .countedIn(spans),
+                                            strengthLoad: strengthLoad, diag: strainDiag, day: day)
+        return effort
+    }
+
+    /// What a day cost by its heart rate, and the seconds that says it.
+    package struct DayEnergy: Sendable {
+        /// Nil without heart rate, and without a whole body to price it with.
+        package var kcal: Double?
+        /// The energy totals fill only the time outside these seconds with energy at rest.
+        package var coverageSeconds: Int?
+        package init() {}
+    }
+
+    /// Every second counts once, also when two sources have it.
+    package static func dayEnergy(hr: [HRSample], profile: UserProfile, maxHR: Double?, restingHR: Double?) -> DayEnergy {
+        var energy = DayEnergy()
+        var seconds = Set<Int>()
+        let hr = hr.filter { seconds.insert($0.ts).inserted }
+        guard !hr.isEmpty else { return energy }
+        energy.coverageSeconds = seconds.count
+        if profile.isWhole { energy.kcal = Calories.estimateDayCalories(hr, profile: profile, hrmax: maxHR, restingHR: restingHR) }
+        return energy
+    }
+
     /// The day's workout detection (`WorkoutDetector.detect`) with the arguments `analyzeDay` gives it. The
     /// current-day activity refresh detects through here too, so its bouts are the ones the daily pass finds
-    /// from the same streams.
-    public static func detectDayBouts(hr: [HRSample], gravity: [GravitySample], restingHR: Double?,
+    /// from the same streams. `maxHR` is the day's own, resolved from the wearer's real age or missing; the age in
+    /// `profile` may be the one energy assumed, so it is never handed on as a way to a maximum.
+    static func detectDayBouts(hr: [HRSample], gravity: [GravitySample], restingHR: Double?,
                                       maxHR: Double?, profile: UserProfile, peakMET: Double? = nil,
                                       funnel: ((WorkoutDetector.DetectionFunnel) -> Void)? = nil) -> [ExerciseSession] {
         WorkoutDetector.detect(hr: hr, gravity: gravity, restingHR: restingHR, maxHR: maxHR,
-                               age: profile.age > 0 ? profile.age : nil, profile: profile,
-                               peakMET: peakMET, funnel: funnel)
+                               profile: profile, peakMET: peakMET, funnel: funnel)
     }
 
     /// The time in which heart rate below 50 % HRR counts toward Effort (#2438): the recorded and imported
     /// workouts, and the detected bouts except one the wearer dismissed (half-open overlap, the rule the
     /// Workouts list hides a dismissed row by). The daily pass, the activity refresh and the wake-day cycle
     /// all take it from here, so a dismissed bout leaves every one of them.
-    public static func effortSpans(workouts: [Range<Int>], detected: [ExerciseSession],
+    static func effortSpans(workouts: [Range<Int>], detected: [ExerciseSession],
                                    dismissed: [Range<Int>]) -> [Range<Int>] {
         workouts + detected.map { $0.start ..< $0.end }
             .filter { bout in !dismissed.contains { $0.overlaps(bout) } }
@@ -1268,7 +1227,7 @@ public enum AnalyticsEngine {
     /// disagree with the gate. A bridged multi-fragment night still spans its short bridge gap, which can
     /// only pull coverage DOWN. A day with no main night keeps the old pooled set (`fallback`), since there
     /// is no night to describe.
-    public static func hrvDiagnosticRows(_ rr: [RRInterval], mainNight: [SleepStageTotals.NightBlock],
+    package static func hrvDiagnosticRows(_ rr: [RRInterval], mainNight: [SleepStageTotals.NightBlock],
                                          fallback: [SleepStageTotals.NightBlock]) -> [RRInterval] {
         if mainNight.isEmpty {
             return rr.filter { r in fallback.contains { r.ts >= $0.start && r.ts < $0.end } }
@@ -1298,28 +1257,28 @@ public enum AnalyticsEngine {
     /// factor 1.0, identical to the prior pooled behaviour.
     public enum Rest {
         /// Default personal sleep need (hours) before the caller refines it.
-        public static let defaultNeedHours: Double = 8.0
+        package static let defaultNeedHours: Double = 8.0
         /// "Full marks" restorative (deep+REM) share of asleep time.
-        public static let restorativeTarget: Double = 0.50
+        static let restorativeTarget: Double = 0.50
         /// Deep-sleep share of asleep time that earns FULL restorative credit (~13% is the healthy
         /// floor for adults; below it the restorative term is scaled down toward `deepFloorFactor`).
-        public static let deepShareTarget: Double = 0.13
+        static let deepShareTarget: Double = 0.13
         /// The most the restorative term is scaled down by when deep is ~absent — half, never zero,
         /// so a low-deep night reads honestly without the whole night tanking.
-        public static let deepFloorFactor: Double = 0.5
+        static let deepFloorFactor: Double = 0.5
         /// Neutral consistency when the caller supplies no regularity signal.
-        public static let neutralConsistency: Double = 0.5
+        static let neutralConsistency: Double = 0.5
 
-        public static let wDuration: Double = 0.50
-        public static let wEfficiency: Double = 0.20
-        public static let wRestorative: Double = 0.20
-        public static let wConsistency: Double = 0.10
+        static let wDuration: Double = 0.50
+        static let wEfficiency: Double = 0.20
+        static let wRestorative: Double = 0.20
+        static let wConsistency: Double = 0.10
 
         /// Minimum trailing nights before a personal sleep-need estimate is trusted; below this the
         /// population default is used (cold-start honesty — never learn a need from a few nights).
-        public static let minNeedNights: Int = 7
+        public static let minNeedNights: Int = MeanStretch(days: needWindowDays).daysNeeded
         /// Hard cap on personalized need (h): beyond typical adult need even for genuine long sleepers.
-        public static let maxNeedHours: Double = 9.5
+        static let maxNeedHours: Double = 9.5
 
         /// Population TARGET nightly sleep need (hours) for an age (NSF/AASM recommended-range
         /// midpoint). Used as a FLOOR: the personal estimate can only adjust it UP for genuine long
@@ -1327,7 +1286,7 @@ public enum AnalyticsEngine {
         /// toward their own deficit (which would falsely erase their sleep debt and read a short night
         /// as "Strong"). Deliberately the target, not the minimum: flooring at the low end of the
         /// range would understate a sleep-deprived (vs genuinely short-sleeping) user's deficit.
-        public static func populationNeedFloorHours(age: Int?) -> Double {
+        static func populationNeedFloorHours(age: Int?) -> Double {
             guard let age, age > 0 else { return 8.0 }   // unknown → adult target
             switch age {
             case ..<18: return 9.0     // children/teens need more (NSF 8–12; target ~9)
@@ -1342,7 +1301,7 @@ public enum AnalyticsEngine {
         /// So it only ever ADJUSTS UP for genuine long sleepers, never below the target. Fewer
         /// than `minNeedNights` scorable nights → the population default (cold-start). Zero/negative
         /// entries (no-data days) are dropped and do not count toward the minimum.
-        public static func personalizedNeedHours(nightlyHours: [Double], age: Int?) -> Double {
+        static func personalizedNeedHours(nightlyHours: [Double], age: Int?) -> Double {
             let floor = populationNeedFloorHours(age: age)
             let xs = nightlyHours.filter { $0 > 0 }.sorted()
             guard xs.count >= minNeedNights else {
@@ -1356,14 +1315,14 @@ public enum AnalyticsEngine {
         }
 
         /// Calendar days of nights a night's personal need reads, counted back from the day before it (AI-34).
-        public static let needWindowDays: Int = 90
+        package static let needWindowDays: Int = 90
         /// Nights the sleep regularity reads, the last ones before the night itself (AI-34).
-        public static let consistencyNights: Int = 28
+        static let consistencyNights: Int = 28
 
         /// One night's main-sleep total, keyed by its local day (`yyyy-MM-dd`), in hours asleep.
         public struct Night: Equatable, Sendable {
             public let day: String
-            public let tstHours: Double
+            package let tstHours: Double
             public init(day: String, tstHours: Double) { self.day = day; self.tstHours = tstHours }
         }
 
@@ -1372,7 +1331,7 @@ public enum AnalyticsEngine {
         /// (AI-34). Before AI-34 the pass learned one need and one regularity for the whole run and stored
         /// neither, and every screen rebuilt Rest with a fixed 8 h need and a neutral regularity.
         public struct Inputs: Equatable, Sendable {
-            public let needHours: Double
+            package let needHours: Double
             /// 0…1, nil while there are too few nights (the composite then uses `neutralConsistency`).
             public let consistency: Double?
             public init(needHours: Double, consistency: Double?) {
@@ -1381,7 +1340,7 @@ public enum AnalyticsEngine {
 
             /// The cold-start inputs: the population need and no regularity signal. What a night with no
             /// stored traits reads (an imported night, or one the pass has not reached yet).
-            public static let coldStart = Inputs(needHours: defaultNeedHours, consistency: nil)
+            package static let coldStart = Inputs(needHours: defaultNeedHours, consistency: nil)
 
             /// The traits as stored: `sleep_need_min` in minutes, `sleep_consistency` in percent. A missing
             /// need is the cold start's, a missing regularity stays nil.
@@ -1397,7 +1356,7 @@ public enum AnalyticsEngine {
         /// depend on fixed calendar windows rather than on how many days a pass scores. (Before AI-34 the pass
         /// learned both once from whatever its read window held, so a full rebuild and a 21-day pass gave the
         /// same night different needs.)
-        public static func inputs(forDay day: String, nights: [Night], age: Int?) -> Inputs {
+        package static func inputs(forDay day: String, nights: [Night], age: Int?) -> Inputs {
             let from = HealthspanWindow.dayKey(day, plus: -needWindowDays)
             let before = nights.filter { $0.day >= from && $0.day < day }.sorted { $0.day < $1.day }
             let hours = before.map(\.tstHours)
@@ -1409,7 +1368,7 @@ public enum AnalyticsEngine {
         /// Build the composite. `tstSeconds` = total sleep time, `restorativeSeconds` = deep+REM
         /// seconds, `deepSeconds` = deep-stage seconds (nil → no deep-adequacy adjustment, pooled
         /// behaviour). Returns a value in [0,100].
-        public static func composite(tstSeconds: Double,
+        package static func composite(tstSeconds: Double,
                                      inBedSeconds: Double,
                                      efficiency: Double,
                                      restorativeSeconds: Double,
@@ -1447,10 +1406,10 @@ public enum AnalyticsEngine {
         /// "Rest quality" term agree. `inputs` are that night's traits: the pass passes what it scored with
         /// (`inputs(forDay:nights:age:)`), a screen the stored ones (`Inputs.stored`). No default on purpose:
         /// the old default (8 h, neutral regularity) is how every screen used to drop the personal need.
-        public static func composite(daily d: DailyMetric, inputs: Inputs) -> Double? {
+        package static func composite(daily d: DailyMetric, inputs: Inputs) -> Double? {
             guard let tstMin = d.totalSleepMin, tstMin > 0, let eff = d.efficiency else { return nil }
             let tstSec = tstMin * 60.0
-            let deepSec = (d.deepMin ?? 0) * 60.0
+            let deepSec = d.deepMin.map { $0 * 60.0 }
             let restorativeSec = (d.deepMin ?? 0) * 60.0 + (d.remMin ?? 0) * 60.0
             return composite(tstSeconds: tstSec, inBedSeconds: tstSec / max(eff, 0.01),
                              efficiency: eff, restorativeSeconds: restorativeSec,
@@ -1464,7 +1423,7 @@ public enum AnalyticsEngine {
 
     /// Min worn, in-bed skin-temp samples (1 Hz ⇒ seconds) before a nightly mean is trusted.
     /// ~5 min guards against a few stray samples fabricating a baseline value.
-    public static let minSkinTempSamples = 300
+    package static let minSkinTempSamples = 300
 
     /// Plausible worn skin-temperature range (°C). Off-wrist/charging samples drift to ambient
     /// and are excluded; the strap's own decode gate is the looser 5–45.
@@ -1552,7 +1511,7 @@ public enum AnalyticsEngine {
     /// value in range is positive (70...100), so round-half-up and round-half-away-from-zero agree —
     /// no platform-divergence risk from the rounding rule itself. Byte-parity twin of the Kotlin
     /// `nightlySpo2CandidateMean`.
-    public static func nightlySpo2CandidateMean(_ sessions: [SleepSession],
+    package static func nightlySpo2CandidateMean(_ sessions: [SleepSession],
                                          aux: [V18AuxSample]) -> (mean: Int, samples: Int)? {
         guard !sessions.isEmpty, !aux.isEmpty else { return nil }
         var sum = 0, kept = 0
@@ -1570,7 +1529,7 @@ public enum AnalyticsEngine {
     /// OURA_PROTOCOL.md §6.5.0.1) by three orders of magnitude, same bounds as
     /// `Repository.spo2SingleChannelPlausible` (kept in sync manually — the app layer cannot be
     /// imported here, so that display gate should read from this one instead of redefining it).
-    public static let spo2SingleChannelPlausible = 50...110
+    static let spo2SingleChannelPlausible = 50...110
 
     /// Nightly **ceiling@100** mean of the Oura ring's own decoded SpO2 (`spo2Sample.red`, `0x6F`)
     /// over the detected in-bed `sessions`, with the sample count it rests on — or nil when no
@@ -1599,7 +1558,7 @@ public enum AnalyticsEngine {
     /// but the shipped `sum / kept` Int division floored it to 97, a spurious miss). All values here
     /// are positive too, so the rounding-rule choice is again inert. Byte-parity twin of the Kotlin
     /// `nightlySpo2CeilingMean`.
-    public static func nightlySpo2CeilingMean(_ sessions: [SleepSession],
+    package static func nightlySpo2CeilingMean(_ sessions: [SleepSession],
                                         spo2: [SpO2Sample]) -> (mean: Int, samples: Int)? {
         guard !sessions.isEmpty, !spo2.isEmpty else { return nil }
         var sum = 0, kept = 0
@@ -1618,7 +1577,7 @@ public enum AnalyticsEngine {
     /// (`daily.restingHr`) as "rhr_primary_session" — instrumentation only, never shown, never scored — so
     /// the mean-vs-floor comparison #1169 asks for can be evaluated from exports without a headline switch.
     /// Byte-parity twin of the Kotlin `primarySessionRestingHR`.
-    public static func primarySessionRestingHR(
+    static func primarySessionRestingHR(
         sessions: [SleepSession], hr: [HRSample],
         validBpm: ClosedRange<Int> = PrimarySessionRestingHR.defaultValidBpm,
         minValidSamples: Int = PrimarySessionRestingHR.defaultMinValidSamples) -> Double? {
@@ -1630,7 +1589,7 @@ public enum AnalyticsEngine {
     /// duration). Builds the SAME per-session inputs as `primarySessionRestingHR` and delegates to
     /// `PrimarySessionRestingHR.coverage`, so it is `nil` in lockstep with the mean. Byte-parity twin of the
     /// Kotlin `primarySessionRestingHRCoverage`.
-    public static func primarySessionRestingHRCoverage(
+    static func primarySessionRestingHRCoverage(
         sessions: [SleepSession], hr: [HRSample],
         validBpm: ClosedRange<Int> = PrimarySessionRestingHR.defaultValidBpm,
         minValidSamples: Int = PrimarySessionRestingHR.defaultMinValidSamples) -> PrimarySessionRestingHR.Coverage? {
@@ -1641,6 +1600,11 @@ public enum AnalyticsEngine {
     /// Window `hr` to each session's `[start, end)` once — the shared input BOTH the #1169 mean and its coverage
     /// average over. Extracted so a caller that needs both windows the samples a SINGLE time (this is O(sessions
     /// × hr); doing it once per metric is pure duplicate work). Twin of the Kotlin `primarySessions`.
+    static func civilWakeDayBounds(for day: String, offsetSec: Int) -> Range<Int> {
+        let dayStartUtc = dayStartUtcSeconds(day)
+        return (dayStartUtc - offsetSec)..<((dayStartUtc + 86_400) - offsetSec)
+    }
+
     private static func primarySessions(sessions: [SleepSession], hr: [HRSample]) -> [PrimarySessionRestingHR.Session] {
         sessions.map { s in
             var low = 0, high = hr.count
@@ -1664,7 +1628,7 @@ public enum AnalyticsEngine {
     /// Byte-identical to calling `primarySessionRestingHR` + `primarySessionRestingHRCoverage` separately, but
     /// windows the per-session samples once instead of twice — the only caller (IntelligenceEngine) needs both.
     /// Twin of the Kotlin `primarySessionRestingHRWithCoverage`.
-    public static func primarySessionRestingHRWithCoverage(
+    package static func primarySessionRestingHRWithCoverage(
         sessions: [SleepSession], hr: [HRSample],
         validBpm: ClosedRange<Int> = PrimarySessionRestingHR.defaultValidBpm,
         minValidSamples: Int = PrimarySessionRestingHR.defaultMinValidSamples)
@@ -1690,40 +1654,40 @@ public enum AnalyticsEngine {
     /// `wornNightlySkinTempC` applies (not-worn → out-of-window → out-of-range → kept), so the four drop
     /// buckets plus `kept` sum to `totalSamples`. Pure + deterministic; shares the exact gate logic with the
     /// real computation, so it explains the SAME mean the app uses. (#752)
-    public struct SkinTempFunnelDiagnostic: Equatable, Sendable {
+    package struct SkinTempFunnelDiagnostic: Equatable, Sendable {
         /// Raw skin-temp samples seen for the night (the funnel's mouth).
-        public let totalSamples: Int
+        package let totalSamples: Int
         /// Dropped because no concurrent worn-HR second (the strap streams HR only on-wrist).
-        public let droppedNotWorn: Int
+        let droppedNotWorn: Int
         /// Worn, but the sample's timestamp fell in no detected in-bed session span.
-        public let droppedOutOfWindow: Int
+        let droppedOutOfWindow: Int
         /// Worn + in-window, but the value was outside the plausible worn range (28–42 °C) - likely
         /// off-wrist/charging drift to ambient.
-        public let droppedOutOfRange: Int
+        let droppedOutOfRange: Int
         /// Samples that passed every gate and fed the nightly mean.
-        public let kept: Int
+        package let kept: Int
         /// Minimum kept samples required before a nightly mean is trusted (the last gate).
-        public let minSamples: Int
+        let minSamples: Int
         /// The nightly mean (°C) the gates produced, or nil when `kept < minSamples` (or no input).
-        public let mean: Double?
+        package let mean: Double?
         // #skin-diag: raw-ADC visibility so an absent WHOOP 4.0 skin temp explains WHY (anchor mis-map
         // vs genuinely no worn data). Pure observations of the input — they do NOT affect `mean`/gates.
         /// Min / median / max of the night's RAW skin-temp ADC values (nil when no samples). The WHOOP
         /// 4.0 worn band is ~550–2040; this tells whether the strap streamed a plausible worn band at all.
-        public let rawMin: Int?
-        public let rawMedian: Int?
-        public let rawMax: Int?
+        let rawMin: Int?
+        let rawMedian: Int?
+        let rawMax: Int?
         /// Raw samples inside the worn ADC band (`Whoop4SkinTemp.wornMin…wornMaxRaw`). ≥100 lets the
         /// per-device anchor (#938/#404) learn; below that it falls back to the global 826 anchor.
-        public let inBandCount: Int
+        let inBandCount: Int
         /// The anchor raw actually used for the °C map — the caller's per-device anchor if supplied, else
         /// the global 826. nil on 5/MG (centidegree path, no anchor).
-        public let resolvedAnchorRaw: Double?
+        let resolvedAnchorRaw: Double?
         /// What °C the median raw maps to under `resolvedAnchorRaw`. If this sits outside 28–42 °C, EVERY
         /// worn sample is gated out — the #404 anchor-mismap signature. nil on 5/MG or when no samples.
-        public let medianMappedC: Double?
+        let medianMappedC: Double?
 
-        public init(totalSamples: Int, droppedNotWorn: Int, droppedOutOfWindow: Int,
+        package init(totalSamples: Int, droppedNotWorn: Int, droppedOutOfWindow: Int,
                     droppedOutOfRange: Int, kept: Int, minSamples: Int, mean: Double?,
                     rawMin: Int? = nil, rawMedian: Int? = nil, rawMax: Int? = nil,
                     inBandCount: Int = 0, resolvedAnchorRaw: Double? = nil, medianMappedC: Double? = nil) {
@@ -1736,11 +1700,11 @@ public enum AnalyticsEngine {
         }
 
         /// True when the night produced no usable mean - the case this diagnostic exists to triage.
-        public var isAbsent: Bool { mean == nil }
+        var isAbsent: Bool { mean == nil }
 
         /// Human-readable line(s) for the caller to LOG. No I/O here - the engine stays pure. When raw
         /// samples exist, a second `skin-temp-raw:` line surfaces the ADC band + resolved anchor mapping.
-        public var summary: String {
+        package var summary: String {
             var s = "skin-temp-funnel: \(totalSamples) samples → kept \(kept)/\(minSamples) "
                 + "(mean=\(mean.map { String(format: "%.2f°C", $0) } ?? "absent")); "
                 + "dropped[notWorn=\(droppedNotWorn), outOfWindow=\(droppedOutOfWindow), "
@@ -1765,13 +1729,13 @@ public enum AnalyticsEngine {
     /// coincide exactly by chance. A ±2 s window alone recovered every real (non-fragment) night comfortably
     /// past the floor (622-635 kept); this default carries margin. See `worklog/BOARD.md` queue 11b and
     /// `worklog/analysis/2026-08-19-1745-oura-app-skintemp-groundtruth-check.txt`.
-    public static let defaultOuraWornToleranceSec = 5
+    package static let defaultOuraWornToleranceSec = 5
 
     /// Read-only skin-temp funnel for one night (#752). Re-runs the SAME wear/window/range gates
     /// `wornNightlySkinTempC` uses (and produces the IDENTICAL mean), additionally counting where each
     /// sample dropped, so an absent skin temp is self-explaining. The public `wornNightlySkinTempC` is a
     /// thin wrapper over this, so the two can never disagree. Pure + deterministic. (#752)
-    public static func skinTempFunnel(_ sessions: [SleepSession],
+    package static func skinTempFunnel(_ sessions: [SleepSession],
                                       hr: [HRSample],
                                       skinTemp: [SkinTempSample],
                                       family: DeviceFamily = .whoop5,

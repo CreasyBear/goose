@@ -1,17 +1,19 @@
 package com.noop.ui.goose
 
+import com.noop.ui.designsystem.GooseDarkTokens
+import com.noop.ui.designsystem.GooseType
+import com.noop.ui.designsystem.SpineType
+import com.noop.ui.designsystem.gooseColorScheme
+import com.noop.ui.designsystem.resolveGooseTokens
+
 import androidx.compose.ui.graphics.Color
-import com.noop.biohack.pk.PkCompoundCatalog
-import com.noop.ui.designsystem.GooseCompoundColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.sqrt
 
 /**
  * Contract verification for Neural-Cortex `#030406` OLED void (`surfaceVoid == surfaceCanvas`) and
@@ -62,6 +64,23 @@ class GoosePaletteContrastTest {
 
         val ctaRatio = contrastRatio(t.surfaceActionPrimary, t.contentOnActionPrimary)
         assertTrue("Primary CTA contrast ($ctaRatio) must meet WCAG AAA (>= 7.0:1)", ctaRatio >= 7.0)
+    }
+
+    /** `colour.md`, "Text" and "Floors": every text colour reads at 4.5:1 on every surface it can sit on. */
+    @Test
+    fun gooseUiTextMeetsItsFloorOnTheFourSurfaces() {
+        for (highContrast in listOf(false, true)) {
+            val t = resolveGooseTokens(highContrast = highContrast)
+            val surfaces = listOf("page" to t.page, "sheet" to t.sheet, "raised" to t.raised, "pressed" to t.pressed)
+            val texts = listOf(
+                "textPrimary" to t.textPrimary, "textSecondary" to t.textSecondary, "textTertiary" to t.textTertiary,
+            )
+            for ((textName, text) in texts) for ((surfaceName, surface) in surfaces) {
+                val ratio = contrastRatio(text, surface)
+                assertTrue("$textName on $surfaceName ($ratio) must be >= 4.5:1", ratio >= 4.5)
+            }
+            assertTrue("textOnMain on the main button", contrastRatio(t.textOnMain, t.textPrimary) >= 4.5)
+        }
     }
 
     @Test
@@ -115,116 +134,33 @@ class GoosePaletteContrastTest {
     }
 
     @Test
-    fun pureOledModeOverridesAllSurfacesToTrueBlack() {
+    fun pureOledModeOverridesGroundToTrueBlackAndStepsObsidianSurfaces() {
         val t = resolveGooseTokens(pureOled = true, highContrast = true)
         val pureBlack = Color(0xFF000000)
         assertEquals(pureBlack, t.surfaceCanvas)
         assertEquals(pureBlack, t.surfaceVoid)
-        assertEquals(pureBlack, t.surfaceInstrument)
-        assertEquals(pureBlack, t.surfaceSlab)
-        assertEquals(pureBlack, t.surfaceElevated)
-        assertEquals(pureBlack, t.surfaceDock)
+        assertEquals(Color(0xFF05070A), t.surfaceInstrument)
+        assertEquals(Color(0xFF0B0E14), t.surfaceSlab)
+        assertEquals(Color(0x0FFFFFFF), t.surfaceSlabWash)
+        assertEquals(Color(0xFF121720), t.surfaceElevated)
+        assertEquals(Color(0xEB0D1118), t.surfaceDock)
+        assertEquals(Color(0x26FFFFFF), t.surfaceHairlineRim)
+        assertEquals(Color(0x26FFFFFF), t.borderHairline)
+        assertEquals(Color(0x33FFFFFF), t.borderDock)
         assertEquals(pureBlack, t.surfaceScrimBottomSolid)
         assertEquals(pureBlack, t.chartHaloKnockout)
+        assertEquals(pureBlack, t.contentOnActionPrimary)
         assertEquals(Color(0xEB000000), t.surfaceScrimBottomMid)
         assertTrue(contrastRatio(t.contentTertiary, t.surfaceCanvas) >= 8.0)
-    }
-
-    private fun hueDegrees(c: Color): Double {
-        val r = c.red.toDouble()
-        val g = c.green.toDouble()
-        val b = c.blue.toDouble()
-        val maxC = max(r, max(g, b))
-        val minC = min(r, min(g, b))
-        val delta = maxC - minC
-        if (delta == 0.0) return 0.0
-        val raw = when (maxC) {
-            r -> ((g - b) / delta) % 6.0
-            g -> ((b - r) / delta) + 2.0
-            else -> ((r - g) / delta) + 4.0
-        }
-        return ((raw * 60.0) + 360.0) % 360.0
-    }
-
-    private fun hueSeparation(a: Color, b: Color): Double {
-        val d = abs(hueDegrees(a) - hueDegrees(b)) % 360.0
-        return min(d, 360.0 - d)
-    }
-
-    private fun oklabDeltaE(a: Color, b: Color): Double {
-        fun oklab(c: Color): DoubleArray {
-            val r = srgbChannelToLinear(c.red)
-            val g = srgbChannelToLinear(c.green)
-            val bl = srgbChannelToLinear(c.blue)
-            val l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * bl)
-            val m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * bl)
-            val s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * bl)
-            return doubleArrayOf(
-                0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-            )
-        }
-        val p = oklab(a)
-        val q = oklab(b)
-        return sqrt((p[0] - q[0]).pow(2) + (p[1] - q[1]).pow(2) + (p[2] - q[2]).pow(2))
-    }
-
-    @Test
-    fun caffeineAndTirzepatideMeetContrastHueAndOklabSeparationContracts() {
-        val t = GooseDarkTokens
-        val pureBlack = Color(0xFF000000)
-        val caffeine = GooseCompoundColors.forCompound(PkCompoundCatalog.CAFFEINE.id, t)
-        val tirzepatide = GooseCompoundColors.forCompound(PkCompoundCatalog.TIRZEPATIDE_SC.id, t)
-        val lTheanine = GooseCompoundColors.forCompound(PkCompoundCatalog.L_THEANINE.id, t)
-        val ethanol = GooseCompoundColors.forCompound(PkCompoundCatalog.ETHANOL.id, t)
-
-        for ((name, color) in listOf("Caffeine" to caffeine, "Tirzepatide" to tirzepatide)) {
-            val voidRatio = contrastRatio(color, t.surfaceVoid)
-            val pureRatio = contrastRatio(color, pureBlack)
-            assertTrue("$name contrast on #030406 ($voidRatio) must be >= 4.5:1", voidRatio >= 4.5)
-            assertTrue("$name contrast on #000000 ($pureRatio) must be >= 4.5:1", pureRatio >= 4.5)
-        }
-
-        val distinctFromCaffeine = listOf(
-            "signalRecoveryHigh" to t.signalRecoveryHigh,
-            "signalRecoveryMid" to t.signalRecoveryMid,
-            "signalRecoveryLow" to t.signalRecoveryLow,
-            "signalAmber" to t.signalAmber,
-            "Ethanol" to ethanol,
-            "signalStrain" to t.signalStrain,
-            "signalLabActive" to t.signalLabActive,
-            "contentDoor" to t.contentDoor,
-            "L-Theanine" to lTheanine,
-            "Tirzepatide" to tirzepatide,
-        )
-        for ((peerName, peer) in distinctFromCaffeine) {
-            val dHue = hueSeparation(caffeine, peer)
-            val dE = oklabDeltaE(caffeine, peer)
-            assertTrue("Caffeine vs $peerName hue sep ($dHue deg) must be >= 30 deg", dHue >= 30.0)
-            assertTrue("Caffeine vs $peerName OKLab deltaE ($dE) must be >= 0.08", dE >= 0.08)
-        }
-
-        val tirzHueVsLTheanine = hueSeparation(tirzepatide, lTheanine)
-        val tirzDeVsLTheanine = oklabDeltaE(tirzepatide, lTheanine)
-        assertTrue("Tirzepatide vs L-Theanine hue sep ($tirzHueVsLTheanine deg) must be >= 30 deg", tirzHueVsLTheanine >= 30.0)
-        assertTrue("Tirzepatide vs L-Theanine OKLab deltaE ($tirzDeVsLTheanine) must be >= 0.08", tirzDeVsLTheanine >= 0.08)
-
-        for (i in t.compoundPalette.indices) {
-            for (j in i + 1 until t.compoundPalette.size) {
-                val dE = oklabDeltaE(t.compoundPalette[i], t.compoundPalette[j])
-                assertTrue("compoundPalette[$i] vs [$j] OKLab deltaE ($dE) must be >= 0.08", dE >= 0.08)
-            }
-        }
     }
 
     @Test
     fun typographyZeroTrackingUnder18SpAndCoordinateMeets12SpFloor() {
         assertTrue(
-            "Coordinate fontSize (${GooseType.Coordinate.fontSize.value}) must meet >= ${GooseType.MIN_READABLE_SP}",
-            GooseType.Coordinate.fontSize.value >= GooseType.MIN_READABLE_SP,
+            "Coordinate fontSize (${GooseType.Coordinate.fontSize.value}) must meet >= ${SpineType.MIN_READABLE_SP}",
+            GooseType.Coordinate.fontSize.value >= SpineType.MIN_READABLE_SP,
         )
-        for ((role, style) in GooseType.roles) {
+        for ((role, style) in SpineType.roles) {
             if (style.fontSize.value <= 18f) {
                 assertEquals(
                     "$role (${style.fontSize}) must use zero letterSpacing",

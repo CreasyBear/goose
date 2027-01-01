@@ -6,9 +6,9 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
-import androidx.work.WorkManager
 import androidx.work.await
 import com.noop.R
+import com.noop.stability.WorkManagerAccess
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -66,7 +66,7 @@ object SelfHostedPushScheduler {
     fun destinationChanged(context: Context) {
         val app = context.applicationContext
         PushRunSignal.clear(app)
-        WorkManager.getInstance(app).cancelUniqueWork(UNIQUE_WORK)
+        WorkManagerAccess.orNull(app, "push destination change")?.cancelUniqueWork(UNIQUE_WORK)
         enqueueExternal(app)
     }
 
@@ -74,7 +74,7 @@ object SelfHostedPushScheduler {
     fun networkPolicyChanged(context: Context) {
         val app = context.applicationContext
         PushRunSignal.clear(app)
-        WorkManager.getInstance(app).cancelUniqueWork(UNIQUE_WORK)
+        WorkManagerAccess.orNull(app, "push network policy change")?.cancelUniqueWork(UNIQUE_WORK)
         enqueueExternal(app)
     }
 
@@ -98,9 +98,9 @@ object SelfHostedPushScheduler {
             requeuePending = { enqueueExternal(app) },
         )
         return try {
-            val operation = WorkManager.getInstance(app).enqueueUniqueWork(
-                UNIQUE_WORK, CONTINUATION_WORK_POLICY, request,
-            )
+            // No WorkManager settles as a failed enqueue, through the catch below.
+            val operation = checkNotNull(WorkManagerAccess.orNull(app, "push continuation")) { "WorkManager unavailable" }
+                .enqueueUniqueWork(UNIQUE_WORK, CONTINUATION_WORK_POLICY, request)
             operation.await()
             completion.success()
             true
@@ -119,7 +119,7 @@ object SelfHostedPushScheduler {
         // Disabled settings make the UI idle now and cause all late worker status writes to no-op.
         SelfHostedPushSettings.from(app).setEnabled(false)
         PushRunSignal.clear(app)
-        WorkManager.getInstance(app).cancelUniqueWork(UNIQUE_WORK)
+        WorkManagerAccess.orNull(app, "push cancel")?.cancelUniqueWork(UNIQUE_WORK)
     }
 
     private fun enqueueExternal(context: Context) {
@@ -140,7 +140,9 @@ object SelfHostedPushScheduler {
         )
         try {
             settings.recordPushStarted()
-            val operation = WorkManager.getInstance(app).enqueueUniqueWork(UNIQUE_WORK, EXISTING_WORK_POLICY, request)
+            // No WorkManager settles as a failed enqueue, through the catch below.
+            val operation = checkNotNull(WorkManagerAccess.orNull(app, "push enqueue")) { "WorkManager unavailable" }
+                .enqueueUniqueWork(UNIQUE_WORK, EXISTING_WORK_POLICY, request)
             enqueueObserverScope.launch {
                 try {
                     operation.await()

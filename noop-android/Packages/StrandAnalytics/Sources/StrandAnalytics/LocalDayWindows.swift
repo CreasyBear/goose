@@ -7,28 +7,28 @@ import Foundation
 /// helper must not lean on: the day-window rules in this file are stated explicitly so that a future
 /// change of library behaviour cannot move a day boundary silently. So the date is carried as its own
 /// value type and converted to and from a day number with proleptic-Gregorian arithmetic.
-public struct LocalCalendarDate: Hashable, Comparable, Sendable {
+package struct LocalCalendarDate: Hashable, Comparable, Sendable {
 
     /// The proleptic Gregorian year, negative before year 1.
-    public let year: Int
+    package let year: Int
 
     /// The month, 1...12.
-    public let month: Int
+    package let month: Int
 
     /// The day of the month, 1...31. No validation happens here: an out-of-range day is normalised by
     /// the day-number conversion, the same way `java.time` would reject it and callers here never
     /// construct one.
-    public let day: Int
+    package let day: Int
 
     /// Build a date from its components.
-    public init(year: Int, month: Int, day: Int) {
+    package init(year: Int, month: Int, day: Int) {
         self.year = year
         self.month = month
         self.day = day
     }
 
     /// Build the date that lies `daysSinceEpoch` days after 1970-01-01.
-    public init(daysSinceEpoch: Int) {
+    package init(daysSinceEpoch: Int) {
         // Howard Hinnant's civil_from_days, which is exact over the whole Int range and needs no
         // calendar object. Divisions truncate toward zero in Swift as they do in C, which is what the
         // era shifts below are written for.
@@ -46,7 +46,7 @@ public struct LocalCalendarDate: Hashable, Comparable, Sendable {
     }
 
     /// The number of days from 1970-01-01 to this date, negative before it.
-    public var daysSinceEpoch: Int {
+    package var daysSinceEpoch: Int {
         // Howard Hinnant's days_from_civil, the exact inverse of the initialiser above.
         let y = year - (month <= 2 ? 1 : 0)
         let era = (y >= 0 ? y : y - 399) / 400
@@ -57,18 +57,18 @@ public struct LocalCalendarDate: Hashable, Comparable, Sendable {
     }
 
     /// The date rendered as `YYYY-MM-DD`, which is also the day key this helper hands out.
-    public var key: String {
+    package var key: String {
         let y = year < 0 ? "-" + Self.pad(-year, 4) : Self.pad(year, 4)
         return "\(y)-\(Self.pad(month, 2))-\(Self.pad(day, 2))"
     }
 
     /// The date `count` days after this one, negative counts moving backward.
-    public func adding(days count: Int) -> LocalCalendarDate {
+    package func adding(days count: Int) -> LocalCalendarDate {
         LocalCalendarDate(daysSinceEpoch: daysSinceEpoch + count)
     }
 
     /// Order dates the way the calendar does.
-    public static func < (lhs: LocalCalendarDate, rhs: LocalCalendarDate) -> Bool {
+    package static func < (lhs: LocalCalendarDate, rhs: LocalCalendarDate) -> Bool {
         if lhs.year != rhs.year { return lhs.year < rhs.year }
         if lhs.month != rhs.month { return lhs.month < rhs.month }
         return lhs.day < rhs.day
@@ -84,28 +84,28 @@ public struct LocalCalendarDate: Hashable, Comparable, Sendable {
 }
 
 /// One local day as a half-open window, with the UTC offset that was in effect when it began.
-public struct LocalDayWindow: Hashable, Sendable {
+package struct LocalDayWindow: Hashable, Sendable {
 
     /// The date this window belongs to.
-    public let date: LocalCalendarDate
+    package let date: LocalCalendarDate
 
     /// The first instant of the date.
-    public let start: Date
+    package let start: Date
 
     /// The start of the next date that exists in the zone, which is where this window ends. It is not
     /// always `start` plus 24 hours, and where a calendar date is skipped entirely it is more than a
     /// day away.
-    public let nextStart: Date
+    let nextStart: Date
 
     /// The UTC offset in effect at `start`, in seconds east of UTC.
     ///
     /// It describes the window's start only. A time of day anywhere else inside the window is derived
     /// from the zone, never by adding this number, because a transition inside the window would make
     /// that wrong by an hour.
-    public let utcOffsetSeconds: Int
+    package let utcOffsetSeconds: Int
 
     /// Build a window from its parts.
-    public init(date: LocalCalendarDate, start: Date, nextStart: Date, utcOffsetSeconds: Int) {
+    package init(date: LocalCalendarDate, start: Date, nextStart: Date, utcOffsetSeconds: Int) {
         self.date = date
         self.start = start
         self.nextStart = nextStart
@@ -114,22 +114,22 @@ public struct LocalDayWindow: Hashable, Sendable {
 
     /// How long the window lasts — 23, 24 or 25 hours in the fixture zones, and longer where the zone
     /// skips a calendar date.
-    public var duration: TimeInterval {
+    package var duration: TimeInterval {
         nextStart.timeIntervalSince(start)
     }
 }
 
 /// One entry of a backward run: a date that exists in the zone, with the start resolved for it.
-public struct LocalDayStart: Hashable, Sendable {
+struct LocalDayStart: Hashable, Sendable {
 
     /// The date.
-    public let date: LocalCalendarDate
+    let date: LocalCalendarDate
 
     /// The first instant of that date in the zone.
-    public let start: Date
+    let start: Date
 
     /// Build an entry from its parts.
-    public init(date: LocalCalendarDate, start: Date) {
+    init(date: LocalCalendarDate, start: Date) {
         self.date = date
         self.start = start
     }
@@ -157,7 +157,7 @@ public struct LocalDayStart: Hashable, Sendable {
 ///
 /// Both the zone and the reference instant are injectable and default to the named accessors
 /// `defaultTimeZone` and `defaultReferenceInstant`, so every rule below is provable without a device.
-public struct LocalDayWindows: Sendable {
+package struct LocalDayWindows: Sendable {
 
     /// The zone used when none is given: the auto-updating current zone, which follows a change of
     /// device zone during the process's life. The Kotlin twin's default is the system default zone id,
@@ -165,21 +165,21 @@ public struct LocalDayWindows: Sendable {
     ///
     /// The zone is bound when the helper is constructed; a caller that must follow a device-zone change
     /// during the process's life constructs a new helper.
-    public static var defaultTimeZone: TimeZone { TimeZone.autoupdatingCurrent }
+    package static var defaultTimeZone: TimeZone { TimeZone.autoupdatingCurrent }
 
     /// The reference instant used when none is given: the current `Date`. The Kotlin twin's default is
     /// the current `Instant`.
-    public static var defaultReferenceInstant: Date { Date() }
+    package static var defaultReferenceInstant: Date { Date() }
 
     /// The zone whose rules every operation reads.
-    public let timeZone: TimeZone
+    package let timeZone: TimeZone
 
     /// The instant that stands for "now" — it clamps the sleep read window and nothing else. No start,
     /// window, key or run depends on it.
-    public let referenceInstant: Date
+    let referenceInstant: Date
 
     /// Build a helper for a zone and a reference instant, both defaulting to the named accessors.
-    public init(timeZone: TimeZone = LocalDayWindows.defaultTimeZone,
+    package init(timeZone: TimeZone = LocalDayWindows.defaultTimeZone,
                 referenceInstant: Date = LocalDayWindows.defaultReferenceInstant) {
         self.timeZone = timeZone
         self.referenceInstant = referenceInstant
@@ -202,7 +202,7 @@ public struct LocalDayWindows: Sendable {
     /// zone in the database violates that today.
     ///
     /// The result does not depend on `referenceInstant`.
-    public func start(of date: LocalCalendarDate) -> Date? {
+    package func start(of date: LocalCalendarDate) -> Date? {
         let localMidnight = Int64(date.daysSinceEpoch) * 86_400
         let offsetBefore = offsetSeconds(atEpochSeconds: localMidnight - Self.probeWindow)
         let offsetAfter = offsetSeconds(atEpochSeconds: localMidnight + Self.probeWindow)
@@ -228,7 +228,7 @@ public struct LocalDayWindows: Sendable {
     ///
     /// `nextStart` is the start of the next date that *exists*, so a window that precedes a skipped
     /// calendar date spans more than a day rather than ending at an instant that never happened.
-    public func window(of date: LocalCalendarDate) -> LocalDayWindow? {
+    package func window(of date: LocalCalendarDate) -> LocalDayWindow? {
         guard let dayStart = start(of: date) else { return nil }
         var next = date.adding(days: 1)
         var nextStart: Date?
@@ -250,7 +250,7 @@ public struct LocalDayWindows: Sendable {
 
     /// The start of the local day that contains `instant`, as an instant and without formatting a date
     /// on the way.
-    public func startOfDay(containing instant: Date) -> Date {
+    package func startOfDay(containing instant: Date) -> Date {
         let date = localDate(of: instant)
         // `instant` lies on `date` by construction, so the date exists and has a start. The fallback
         // is unreachable and exists only to keep the operation total.
@@ -262,12 +262,12 @@ public struct LocalDayWindows: Sendable {
     ///
     /// The key and the window agree by construction: the key names the date whose window contains the
     /// instant, because both are derived from the same zone lookup.
-    public func dayKey(for instant: Date) -> String {
+    package func dayKey(for instant: Date) -> String {
         localDate(of: instant).key
     }
 
     /// The local calendar date that contains `instant` in this zone.
-    public func localDate(of instant: Date) -> LocalCalendarDate {
+    package func localDate(of instant: Date) -> LocalCalendarDate {
         localDate(ofEpochSeconds: Int64(instant.timeIntervalSince1970.rounded(.down)))
     }
 
@@ -277,7 +277,7 @@ public struct LocalDayWindows: Sendable {
     /// A date the zone skipped is omitted rather than replaced, so the run can be shorter than
     /// requested; if `date` itself does not exist, the newest entry is the latest existing date before
     /// it.
-    public func backwardRun(endingAt date: LocalCalendarDate, count: Int) -> [LocalDayStart] {
+    func backwardRun(endingAt date: LocalCalendarDate, count: Int) -> [LocalDayStart] {
         guard count > 0 else { return [] }
         let endDay = date.daysSinceEpoch
         var run: [LocalDayStart] = []
@@ -298,13 +298,13 @@ public struct LocalDayWindows: Sendable {
     /// For a date that begins after the reference instant the end precedes the start — an empty,
     /// inverted window — by the D7 contract; a caller wanting a non-empty window must not ask for a
     /// future date.
-    public func sleepReadWindowEnd(of date: LocalCalendarDate) -> Date? {
+    func sleepReadWindowEnd(of date: LocalCalendarDate) -> Date? {
         guard let window = window(of: date) else { return nil }
         return min(window.nextStart, referenceInstant)
     }
 
     /// The UTC offset in effect at `instant`, in seconds east of UTC.
-    public func offsetSeconds(at instant: Date) -> Int {
+    package func offsetSeconds(at instant: Date) -> Int {
         timeZone.secondsFromGMT(for: instant)
     }
 
@@ -312,7 +312,7 @@ public struct LocalDayWindows: Sendable {
     ///
     /// Only Darwin exposes one; on Linux the Foundation port has no equivalent, and saying so is the
     /// point — a faked value would claim a fact nobody checked.
-    public static var observedTimeZoneDataVersion: String? {
+    static var observedTimeZoneDataVersion: String? {
         #if canImport(Darwin)
         return NSTimeZone.timeZoneDataVersion
         #else
@@ -327,7 +327,7 @@ public struct LocalDayWindows: Sendable {
     /// toolchain bump must not redden unrelated work. The note exists to make a *value* difference
     /// explicable. It is a pure function so that its content can be asserted; where a platform cannot
     /// observe its own version, the note says so in place of a version rather than omitting it.
-    public static func timeZoneDataVersionNote(recorded: String, observed: String?) -> String {
+    static func timeZoneDataVersionNote(recorded: String, observed: String?) -> String {
         let observedText = observed.map { "observes \($0)" }
             ?? "cannot observe its own time-zone database version"
         return "time-zone database version: the oracle records \(recorded); this platform \(observedText)."

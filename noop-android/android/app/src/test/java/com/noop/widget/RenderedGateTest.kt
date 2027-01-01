@@ -30,7 +30,7 @@ class RenderedGateTest {
     ) = WidgetSnapshot(
         recoveryPct = recovery,
         restPct = 80,
-        effortPct = 40,
+        strainTenths = 40,
         heartRate = hr,
         heartRateStale = stale,
         batteryPct = battery,
@@ -126,7 +126,7 @@ class RenderedGateTest {
     fun theStampAloneDoesNotSend() {
         RenderedGate.changed(snap(), dark = false)
         val later = WidgetSnapshot(
-            recoveryPct = 70, restPct = 80, effortPct = 40,
+            recoveryPct = 70, restPct = 80, strainTenths = 40,
             heartRate = 62, heartRateStale = false, batteryPct = 80, connected = true,
             hrSeries = listOf(HrPoint(ts = 1000, bpm = 62)),
             updatedAtMs = 1_700_000_900_000L,          // fifteen minutes later, same everything else

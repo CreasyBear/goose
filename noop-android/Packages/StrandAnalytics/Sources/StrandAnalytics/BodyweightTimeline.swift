@@ -18,24 +18,24 @@ import Foundation
 // it cannot. Ties go to the EARLIER measurement, so the answer never depends on iteration order.
 
 /// The wearer's measured weight over time, queryable at an instant.
-public struct BodyweightTimeline: Sendable {
+struct BodyweightTimeline: Sendable {
 
     /// How far a weigh-in may be from a session and still be used for it. Two months: body weight moves
     /// slowly enough that a measurement inside that window is worth more than no figure at all, and far
     /// enough that a stale one cannot follow a training history around forever.
-    public static let maximumGapDays = 60
+    static let maximumGapDays = 60
 
     /// Ascending by day.
     private let points: [(day: String, kg: Double)]
 
-    public init(points: [(day: String, kg: Double)]) {
+    init(points: [(day: String, kg: Double)]) {
         self.points = points.filter { $0.kg > 0 }.sorted { $0.day < $1.day }
     }
 
-    public var isEmpty: Bool { points.isEmpty }
+    var isEmpty: Bool { points.isEmpty }
 
     /// The measured weight to use for `day`, or nil when nothing was recorded near enough.
-    public func kg(onDay day: String) -> Double? {
+    func kg(onDay day: String) -> Double? {
         guard !points.isEmpty else { return nil }
 
         // Binary search for the first point not before `day`; the answer is that point or its
@@ -64,7 +64,7 @@ public struct BodyweightTimeline: Sendable {
     }
 
     /// The measured weight to use for a session starting at `ts`, in the given local offset.
-    public func kg(at ts: Int, tzOffsetSeconds: Int = 0) -> Double? {
+    func kg(at ts: Int, tzOffsetSeconds: Int = 0) -> Double? {
         kg(onDay: AnalyticsEngine.dayString(ts, offsetSec: tzOffsetSeconds))
     }
 }

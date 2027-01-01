@@ -42,33 +42,54 @@ final class CoreLiveEffortTests: XCTestCase {
                        MaxHeartRate.resolve(overrideBpm: 0, age: 40, measured: nil).bpm)
     }
 
-    /// The window is the logical day's own, so an hour recorded yesterday evening is not today's Effort.
-    func testTheWindowStartsAtTheLogicalDay() {
+    /// The window is the day's own, from 04:00, so an hour recorded yesterday evening is not today's Effort.
+    func testTheWindowBeginsAtFour() throws {
         let now = Date()
         let (from, to) = LiveEffortScore.window(now: now)
         XCTAssertLessThanOrEqual(from, to)
         XCTAssertEqual(to, Int(now.timeIntervalSince1970))
-        let dayStart = Calendar.current.startOfDay(for: LogicalDay.date(now))
-        XCTAssertEqual(from, Int(dayStart.timeIntervalSince1970))
-        // Workout rows reach a day back, so a session begun before midnight still counts inside the window.
-        XCTAssertEqual(LiveEffortScore.workoutWindow(now: now).from, from - 86_400)
+        XCTAssertEqual(from, GooseDay(of: now).span?.lowerBound)
+        XCTAssertEqual(GooseDay.clockHour(of: from), 4)
+    }
+
+    /// A workout at 00:30, asleep from 01:45, and seven quiet hours. The workout is on the evening before, also while no pass has found
+    /// the sleep, so today has the quiet hours and nothing else.
+    func testAWorkoutAfterMidnightIsNotInTodaysStrain() async throws {
+        let store = try await WhoopStore.inMemory()
+        let midnight = try XCTUnwrap(HostTimeZone.startOfDayEpoch(forDayKey: "2026-12-17"))
+        func hour(_ from: Int, _ bpm: Int) -> [HRSample] { stride(from: from, to: from + 3_600, by: 5).map { HRSample(ts: $0, bpm: bpm) } }
+        let start = midnight + 1_800, quiet = (6...12).flatMap { hour(midnight + $0 * 3_600, 70) }
+        try await store.insert(Streams(hr: hour(start, 160) + quiet), deviceId: "my-whoop", clock: .strapClockRaw)
+        _ = try await store.upsertWorkouts([WorkoutRow(startTs: start, endTs: start + 3_600, sport: "Running", source: "manual",
+            durationS: 3_600, energyKcal: nil, avgHr: 160, maxHr: 165, strain: nil, distanceM: nil, zonesJSON: nil, notes: nil, steps: nil)],
+            deviceId: "my-whoop")
+        func strain(at now: Int) async -> Double? {
+            await CoreRead.liveEffort(reader: reader(store), hrMaxOverride: 185, age: 40, restingHr: 55, storedEffort: nil,
+                                      now: Date(timeIntervalSince1970: Double(now)))
+        }
+        // They have a strain of their own, 1.26: below half of the reserve a reading outside a workout weighs 0.3
+        // (`effortOutsideWorkoutSubFloorWeight`), and not nothing.
+        let morning = LiveEffortScore.score(hr: quiet, workoutRows: [], maxHR: 185, restingHr: 55)
+        XCTAssertNotNil(morning)
+        let today = await strain(at: midnight + 14 * 3_600), before = await strain(at: midnight + 3 * 3_600)
+        XCTAssertEqual(today, morning)
+        XCTAssertGreaterThan(before ?? 0, 10, "at 03:00 it is still the evening of the workout")
     }
 
     /// Worn heart rate scores, and the answer never falls below what the stored row already earned.
     func testAWornDayScoresAndNeverFallsBelowTheStoredRow() async throws {
         let store = try await WhoopStore.inMemory()
-        let (from, to) = LiveEffortScore.window(now: Date())
-        guard to - from > 3_600 else {
-            throw XCTSkip("run before 01:00 local: the logical day is too short to lay down an hour of heart rate")
-        }
+        let fixedNow = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14, minute: 0)))
+        let (from, to) = LiveEffortScore.window(now: fixedNow)
+        XCTAssertGreaterThan(to - from, 3_600)
         let samples = (0..<3_600).map { HRSample(ts: from + $0, bpm: 150) }
         try await store.insert(Streams(hr: samples), deviceId: "my-whoop")
         let live = await CoreRead.liveEffort(reader: reader(store), hrMaxOverride: 190, age: 40,
-                                             restingHr: 55, storedEffort: nil)
+                                             restingHr: 55, storedEffort: nil, now: fixedNow)
         let scored = try XCTUnwrap(live)
         XCTAssertGreaterThan(scored, 0)
         let floored = await CoreRead.liveEffort(reader: reader(store), hrMaxOverride: 190, age: 40,
-                                                restingHr: 55, storedEffort: scored + 10)
+                                                restingHr: 55, storedEffort: scored + 10, now: fixedNow)
         XCTAssertEqual(floored, scored + 10, "the stored row is a floor, never lowered by a live refinement")
     }
 
@@ -76,11 +97,9 @@ final class CoreLiveEffortTests: XCTestCase {
     /// day keeps its stored row. The row's stored value is below what the heart rate earns.
     func testDayAndSeriesReturnTheSameEffortForToday() async throws {
         let store = try await WhoopStore.inMemory()
-        let now = Date()
+        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14, minute: 0)))
         let (from, to) = LiveEffortScore.window(now: now)
-        guard to - from > 3_600 else {
-            throw XCTSkip("run before 01:00 local: the logical day is too short to lay down an hour of heart rate")
-        }
+        XCTAssertGreaterThan(to - from, 3_600)
         try await store.insert(Streams(hr: (0..<3_600).map { HRSample(ts: from + $0, bpm: 150) }), deviceId: "my-whoop")
         let today = LogicalDay.key(now)
         let past = LogicalDay.key(now.addingTimeInterval(-3 * 86_400))
@@ -88,14 +107,29 @@ final class CoreLiveEffortTests: XCTestCase {
             effortRow(today, 1.0),
             effortRow(past, 33.0)], deviceId: "my-whoop-noop")
         let r = reader(store)
-        let live = try XCTUnwrap(await CoreRead.liveEffort(reader: r, hrMaxOverride: 0, age: StrainScorer.defaultAge,
-                                                           restingHr: 55, storedEffort: 1.0, now: now))
+        CoreAnalysis.saveBodyDetails(BodyDetails(ageYears: 40), to: store)
+        let liveEffort = await CoreRead.liveEffort(reader: r, hrMaxOverride: 0, age: 40,
+                                                  restingHr: 55, storedEffort: 1.0, now: now)
+        let live = try XCTUnwrap(liveEffort)
         XCTAssertGreaterThan(live, 1.0)
         let day = await CoreRead.day(today, reader: r, now: now)
         let series = await CoreRead.series(.effort, from: past, to: today, reader: r, now: now)
         XCTAssertEqual(day?.effort, live)
         XCTAssertEqual(series.last?.value, live)
         XCTAssertEqual(series.first?.value, 33.0, "a past day is its stored row")
+        XCTAssertEqual(series.map(\.isOpen), [false, true], "today's strain so far is not a finished day")
+    }
+
+    /// The same day for a wearer nobody has asked: no age and no maximum, so today's heart rate earns no strain and
+    /// the stored row stands as it is.
+    func testWithoutABodyTodayIsNotScoredLive() async throws {
+        let store = try await WhoopStore.inMemory()
+        let now = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14, minute: 0)))
+        let (from, _) = LiveEffortScore.window(now: now)
+        try await store.insert(Streams(hr: (0..<3_600).map { HRSample(ts: from + $0, bpm: 150) }), deviceId: "my-whoop")
+        let live = await CoreRead.liveEffort(reader: reader(store), hrMaxOverride: 0, age: 0, restingHr: 55,
+                                             storedEffort: nil, now: now)
+        XCTAssertNil(live)
     }
 
     private func effortRow(_ day: String, _ strain: Double) -> DailyMetric {

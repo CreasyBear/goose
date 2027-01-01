@@ -4,11 +4,10 @@ import com.noop.protocol.CommandNumber
 import com.noop.protocol.DataRangeReply
 import com.noop.protocol.DeviceFamily
 import com.noop.protocol.Framing
-import com.noop.protocol.HistoricalMeta
-import com.noop.protocol.classifyHistoricalMeta
+import com.noop.protocol.HistoryMetadata
+import com.noop.protocol.MetadataType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SyntheticStrapHistoryTest {
@@ -35,8 +34,8 @@ class SyntheticStrapHistoryTest {
 
         // START + 4 R18 records + 1 END = 6 data-char frames
         assertEquals(6, firstAttempt.size)
-        assertTrue(classifyHistoricalMeta(Framing.parseFrame(firstAttempt.first(), DeviceFamily.WHOOP5)) is HistoricalMeta.Start)
-        assertTrue(classifyHistoricalMeta(Framing.parseFrame(firstAttempt.last(), DeviceFamily.WHOOP5)) is HistoricalMeta.End)
+        assertEquals(MetadataType.HISTORY_START.rawValue, HistoryMetadata.subtype(firstAttempt.first(), DeviceFamily.WHOOP5))
+        assertEquals(MetadataType.HISTORY_END.rawValue, HistoryMetadata.subtype(firstAttempt.last(), DeviceFamily.WHOOP5))
 
         // Advance virtual clock across 4 END resends (2 s each) + 5th drop -> strap transitions to IDLE with 0 COMPLETE.
         val resends = strap.advance(12_000L)
@@ -44,7 +43,7 @@ class SyntheticStrapHistoryTest {
             .filter { it.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR }
         assertEquals(4, resends.size)
         resends.forEach { ev ->
-            assertTrue(classifyHistoricalMeta(Framing.parseFrame(ev.value, DeviceFamily.WHOOP5)) is HistoricalMeta.End)
+            assertEquals(MetadataType.HISTORY_END.rawValue, HistoryMetadata.subtype(ev.value, DeviceFamily.WHOOP5))
         }
         assertEquals(SyntheticStrapHistory.State.IDLE, strap.historyModel!!.currentState)
         assertEquals(1_000L, strap.historyModel!!.trimPage)
@@ -129,7 +128,7 @@ class SyntheticStrapHistoryTest {
             .filter { it.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR }
             .map { it.value }
         assertEquals(1_020L, strap.historyModel!!.trimPage)
-        assertTrue(classifyHistoricalMeta(Framing.parseFrame(complete.single(), DeviceFamily.WHOOP5)) is HistoricalMeta.Complete)
+        assertEquals(MetadataType.HISTORY_COMPLETE.rawValue, HistoryMetadata.subtype(complete.single(), DeviceFamily.WHOOP5))
 
         // Dynamic GET_DATA_RANGE after drain shows backlog = 0 pages.
         val afterRangeEv = strap.onWrite(
@@ -170,6 +169,6 @@ class SyntheticStrapHistoryTest {
         ).filterIsInstance<SyntheticStrap.StrapEvent.Notification>()
             .filter { it.charUuid == SyntheticStrap.WHOOP5_DATA_CHAR }
         assertEquals(1, emptyEvs.size)
-        assertTrue(classifyHistoricalMeta(Framing.parseFrame(emptyEvs.single().value, DeviceFamily.WHOOP5)) is HistoricalMeta.Complete)
+        assertEquals(MetadataType.HISTORY_COMPLETE.rawValue, HistoryMetadata.subtype(emptyEvs.single().value, DeviceFamily.WHOOP5))
     }
 }

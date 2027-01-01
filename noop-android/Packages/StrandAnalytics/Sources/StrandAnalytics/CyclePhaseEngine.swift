@@ -21,29 +21,29 @@ public enum CyclePhaseEngine {
     /// Weights for the fused luteal index z = wTemp·zTemp + wRHR·zRHR + wHRV·(−zHRV). Temperature is
     /// dominant (it is the pillar's signal); RHR and HRV corroborate. The HRV term is NEGATED so a drop
     /// pushes the index UP (luteal-ward), matching temp ↑ and RHR ↑.
-    public static let wTemp: Double = 0.6
-    public static let wRHR: Double = 0.2
-    public static let wHRV: Double = 0.2
+    static let wTemp: Double = 0.6
+    static let wRHR: Double = 0.2
+    static let wHRV: Double = 0.2
 
     /// A night counts as "elevated" (luteal-ward) when its fused index sits at least this many spreads
     /// above the personal series mean. Robust spread = the series' median absolute deviation (MAD), so a
     /// few extreme nights don't widen the gate.
-    public static let elevationK: Double = 0.5
+    static let elevationK: Double = 0.5
 
     /// Plausibility clamp on the estimated cycle length (days). Anything outside is treated as "no clear
     /// pattern" rather than a fabricated cadence.
-    public static let minCycleDays: Int = 21
-    public static let maxCycleDays: Int = 40
+    static let minCycleDays: Int = 21
+    static let maxCycleDays: Int = 40
     /// Typical cycle length used as the prior for the next-period WINDOW when the personal median isn't
     /// yet reliable. Deliberately a textbook average, not a claim about this user.
-    public static let defaultCycleDays: Int = 28
+    package static let defaultCycleDays: Int = 28
 
     /// Minimum number of nights of usable data before the engine will classify at all (~1.5 cycles).
-    public static let minNightsToClassify: Int = 42
+    static let minNightsToClassify: Int = 42
 
     /// Half-width (days) of the peri-ovulatory band around the estimated elevation onset — the days
     /// straddling the follicular→luteal temperature shift.
-    public static let periOvulatoryHalfWidth: Int = 2
+    static let periOvulatoryHalfWidth: Int = 2
 
     // MARK: - Inputs
 
@@ -51,12 +51,12 @@ public enum CyclePhaseEngine {
     /// `Baselines.deviation` against each metric's personal baseline (the caller computes them so the
     /// engine stays I/O-free). `day` is a "yyyy-MM-dd" key, oldest→newest in the array. A missing signal
     /// is nil and simply doesn't contribute to that night's fused index.
-    public struct Night: Equatable, Sendable {
-        public let day: String
-        public let tempZ: Double?
-        public let rhrZ: Double?
-        public let hrvZ: Double?
-        public init(day: String, tempZ: Double?, rhrZ: Double?, hrvZ: Double?) {
+    package struct Night: Equatable, Sendable {
+        package let day: String
+        let tempZ: Double?
+        let rhrZ: Double?
+        let hrvZ: Double?
+        package init(day: String, tempZ: Double?, rhrZ: Double?, hrvZ: Double?) {
             self.day = day; self.tempZ = tempZ; self.rhrZ = rhrZ; self.hrvZ = hrvZ
         }
     }
@@ -85,8 +85,8 @@ public enum CyclePhaseEngine {
 
     /// A probabilistic next-period WINDOW. Always a range of days, never a single confident date.
     public struct NextPeriodWindow: Equatable, Sendable {
-        public let earliestDay: String
-        public let latestDay: String
+        package let earliestDay: String
+        package let latestDay: String
         public init(earliestDay: String, latestDay: String) {
             self.earliestDay = earliestDay; self.latestDay = latestDay
         }
@@ -96,14 +96,14 @@ public enum CyclePhaseEngine {
         public let phase: Phase
         public let confidence: Confidence
         /// Inclusive cycle-day estimate as a RANGE, not a point (nil when unknown/learning).
-        public let cycleDayLow: Int?
-        public let cycleDayHigh: Int?
+        package let cycleDayLow: Int?
+        package let cycleDayHigh: Int?
         /// Estimated personal cycle length in days (nil until a repeat is seen).
-        public let cycleLengthDays: Int?
+        package let cycleLengthDays: Int?
         /// Probabilistic next-period window (nil unless a usable cadence + recent elevation exist).
-        public let nextPeriodWindow: NextPeriodWindow?
+        package let nextPeriodWindow: NextPeriodWindow?
         /// Temperature-shift onsets across the window (oldest→newest) for the detail curve.
-        public let shiftMarkers: [ShiftMarker]
+        package let shiftMarkers: [ShiftMarker]
         /// A short, non-clinical status line.
         public let note: String
 
@@ -118,7 +118,7 @@ public enum CyclePhaseEngine {
     }
 
     /// Standing awareness-only line shown on every cycle surface (legal/ethical framing).
-    public static let awarenessLine =
+    static let awarenessLine =
         "For awareness only. Not a medical device, not contraception, not a substitute for professional care."
 
     // MARK: - Classify
@@ -132,7 +132,7 @@ public enum CyclePhaseEngine {
     ///   - loggedPeriodStarts: optional "yyyy-MM-dd" period-start days the user logged. When present, the
     ///     most recent one anchors cycle-day 1 and we CROSS-VALIDATE it against the detected shift, flagging
     ///     a mistimed log rather than trusting it blindly. Optional — the engine works temperature-only.
-    public static func classify(_ nights: [Night],
+    package static func classify(_ nights: [Night],
                                 baselineUsable: Bool,
                                 loggedPeriodStarts: [String] = []) -> Result {
         // Gate: need a usable baseline and ~1.5 cycles of data.
@@ -265,7 +265,7 @@ public enum CyclePhaseEngine {
 
     /// Weighted fused luteal index for one night. The HRV z is negated (a drop is luteal-ward). Weights
     /// are renormalised over only the signals that are present, so a temp-only night still scores.
-    public static func fusedIndex(tempZ: Double?, rhrZ: Double?, hrvZ: Double?) -> Double? {
+    package static func fusedIndex(tempZ: Double?, rhrZ: Double?, hrvZ: Double?) -> Double? {
         var weighted = 0.0
         var wSum = 0.0
         if let t = tempZ { weighted += wTemp * t; wSum += wTemp }

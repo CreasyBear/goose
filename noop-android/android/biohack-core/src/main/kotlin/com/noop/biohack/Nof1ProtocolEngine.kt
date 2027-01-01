@@ -1,5 +1,7 @@
 package com.noop.biohack
 
+import com.noop.biohack.format.GooseMissing
+import com.noop.biohack.pk.DoseUnit
 import java.time.LocalDate
 
 /**
@@ -46,6 +48,8 @@ data class FrozenTrialProtocol(
     val hypothesisStatement: String,
     val competingHypothesis: String,
     val compound: String,
+    /** 0 when the wearer gave none. Ask [hasDose] before it is printed. */
+    /** In [doseUnit]. The name is from when every dose here was in mg. */
     val doseMg: Double,
     val timingRule: String,
     val primaryMetric: PrimaryMetric,
@@ -59,6 +63,7 @@ data class FrozenTrialProtocol(
     val notes: String = "",
     /** Number of A-B crossover blocks (`1` = single non-repeating A-B; `>= 2` = ABAB crossover). */
     val crossoverBlocks: Int = 1,
+    val doseUnit: DoseUnit = DoseUnit.MG,
 ) {
     /** True when the trial uses a single non-repeating A-B block lacking ABAB crossover replication. */
     val requiresCrossover: Boolean
@@ -67,11 +72,23 @@ data class FrozenTrialProtocol(
     val singleBlockWarning: Boolean
         get() = requiresCrossover
 
+    /**
+     * Whether the wearer gave this trial a dose. One made from a finding of the journal has none. Until 24 December 2026 it was stored
+     * with 1 mg that nobody had typed, and that is none either (Swift `FrozenTrialProtocol.dose`).
+     */
+    val hasDose: Boolean
+        get() = doseMg > 0.0 && !(doseMg == 1.0 && notes.startsWith(PROMOTED_NOTES))
+
+    companion object {
+        /** How the notes of a trial begin that was made from a finding of the journal. */
+        const val PROMOTED_NOTES = "Promoted from Journal Impact:"
+    }
+
     init {
         require(trialId.isNotBlank()) { "trialId must not be blank" }
         require(hypothesisId.isNotBlank()) { "hypothesisId must not be blank" }
         require(compound.isNotBlank()) { "compound must not be blank" }
-        require(doseMg > 0.0) { "doseMg must be positive" }
+        require(doseMg >= 0.0) { "doseMg must not be negative" }
         require(baselineDaysRequired >= 3) { "baselineDaysRequired must be >= 3" }
         require(activeDaysRequired >= 3) { "activeDaysRequired must be >= 3" }
         require(washoutDays >= 0) { "washoutDays must be >= 0" }
@@ -104,6 +121,7 @@ data class EvidenceEntry(
     val trialId: String,
     val hypothesisId: String,
     val compound: String,
+    /** In [doseUnit], as in the trial's plan. */
     val doseMg: Double,
     val primaryMetric: PrimaryMetric,
     val expectedDirection: EffectDirection,
@@ -118,10 +136,16 @@ data class EvidenceEntry(
     /** Explicit flag for single non-repeating A-B blocks lacking ABAB crossover replication. */
     val singleBlockWarning: Boolean = false,
     val requiresCrossover: Boolean = singleBlockWarning,
+    /** Days of the two phases whose night is a rest or sick day, so they are on neither side. */
+    val leftOut: Int = 0,
+    val doseUnit: DoseUnit = DoseUnit.MG,
 ) {
     val isPreservedNegative: Boolean
         get() = verdict == ProtocolState.NEGATIVE
 }
+
+/** The rest and sick days could not be read, so there is no comparison (Swift `DaysNotLoaded`). */
+class DaysNotLoaded : IllegalStateException(GooseMissing.NotLoaded.text)
 
 data class TrialRecord(
     val protocol: FrozenTrialProtocol,
@@ -315,13 +339,14 @@ object Nof1ProtocolEngine {
      *
      * Refuses `Building` candidates, underpowered cohorts, and unmapped outcomes so observational
      * associations cannot bypass statistical gating or silently substitute an unrelated endpoint.
+     *
+     * The trial has no dose: the finding is about a yes or a no of the journal, and nobody has typed an amount.
      */
     fun promoteFromJournalImpact(
         finding: JournalImpactRow,
         trialId: String,
         hypothesisId: String,
         frozenAtEpochSec: Long,
-        doseMg: Double = 1.0,
         timingRule: String? = null,
         baselineDaysRequired: Int = 14,
         activeDaysRequired: Int = 14,
@@ -350,7 +375,7 @@ object Nof1ProtocolEngine {
             hypothesisStatement = "$intervention ($lagLabel) shifts ${metric.displayName} (journal obs $signedDelta, n=${finding.nYes}/${finding.nNo})",
             competingHypothesis = "H0: Observational journal association reflects confounding or seasonal drift",
             compound = intervention,
-            doseMg = doseMg,
+            doseMg = 0.0,
             timingRule = resolvedTiming,
             primaryMetric = metric,
             expectedDirection = direction,
@@ -358,7 +383,7 @@ object Nof1ProtocolEngine {
             activeDaysRequired = activeDaysRequired,
             washoutDays = washoutDays,
             frozenAtEpochSec = frozenAtEpochSec,
-            notes = "Promoted from Journal Impact: ${finding.canonical} -> ${finding.outcome} ($lagLabel, Δ=$signedDelta, fdr=${finding.fdrSignificant})",
+            notes = "${FrozenTrialProtocol.PROMOTED_NOTES} ${finding.canonical} -> ${finding.outcome} ($lagLabel, Δ=$signedDelta, fdr=${finding.fdrSignificant})",
         )
         return if (openBaselineGate) beginBaselineGate(trial, frozenAtEpochSec) else trial
     }
@@ -381,10 +406,9 @@ object Nof1ProtocolEngine {
         }
         ProtocolState.WASHOUT -> {
             val updated = upsertByDate(trial.washoutObservations, obs)
-            val breachDelta = if (obs.doseTaken == true) 1 else 0
             trial.copy(
                 washoutObservations = updated,
-                washoutBreachCount = trial.washoutBreachCount + breachDelta,
+                washoutBreachCount = updated.count { it.doseTaken == true },
             )
         }
         else -> throw IllegalStateException("Cannot record observation while in state ${trial.state}")
@@ -447,11 +471,14 @@ object Nof1ProtocolEngine {
         nowSec: Long,
         seed: Long = 42L,
         bootstrapIterations: Int = BlockBootstrapStats.DEFAULT_ITERATIONS,
+        /** The core's rest and sick days. Null when they could not be read: it throws [DaysNotLoaded] and the trial waits. */
+        leftOut: Set<String>? = emptySet(),
     ): TrialRecord {
         check(trial.state == ProtocolState.VERDICT_AUDIT) {
             "Cannot finalize verdict from ${trial.state}; must be in VERDICT_AUDIT"
         }
         require(evidenceId.isNotBlank()) { "evidenceId must not be blank" }
+        if (leftOut == null) throw DaysNotLoaded()
 
         val trialSeries = (trial.baselineObservations + trial.activeObservations + trial.washoutObservations)
             .associate { it.date to it.metricValue }
@@ -465,17 +492,20 @@ object Nof1ProtocolEngine {
 
         val baselineDates = trial.baselineObservations.map { it.date }.toSet()
         val activeDates = trial.activeObservations.map { it.date }.toSet()
-        val feverDates = (trial.baselineObservations + trial.activeObservations + trial.washoutObservations)
+        // A day of the trial is named after its dose, and the night that answers it is filed a day later.
+        val nightLeftOut = combined.map { it.date }.filter { date ->
+            runCatching { java.time.LocalDate.parse(date).plusDays(1).toString() in leftOut }.getOrDefault(false)
+        }.toSet()
+        val notCounted = nightLeftOut + (trial.baselineObservations + trial.activeObservations + trial.washoutObservations)
             .filter { ConfounderType.FEVER in it.confounders }
             .map { it.date }
-            .toSet()
 
         val detrended = BlockBootstrapStats.detrendCausalTrailingMedian(
             series = combined,
-            excludedBaselineDates = activeDates + feverDates,
+            excludedBaselineDates = activeDates + notCounted,
         )
-        val baseRes = detrended.filter { !it.abstained && it.date in baselineDates && it.date !in feverDates }.map { it.residual }
-        val actRes = detrended.filter { !it.abstained && it.date in activeDates && it.date !in feverDates }.map { it.residual }
+        val baseRes = detrended.filter { !it.abstained && it.date in baselineDates && it.date !in notCounted }.map { it.residual }
+        val actRes = detrended.filter { !it.abstained && it.date in activeDates && it.date !in notCounted }.map { it.residual }
 
         val stats = if (baseRes.isNotEmpty() && actRes.isNotEmpty()) {
             BlockBootstrapStats.movingBlockBootstrap(
@@ -548,7 +578,8 @@ object Nof1ProtocolEngine {
             trialId = trial.protocol.trialId,
             hypothesisId = trial.protocol.hypothesisId,
             compound = trial.protocol.compound,
-            doseMg = trial.protocol.doseMg,
+            doseMg = if (trial.protocol.hasDose) trial.protocol.doseMg else 0.0,
+            doseUnit = trial.protocol.doseUnit,
             primaryMetric = trial.protocol.primaryMetric,
             expectedDirection = trial.protocol.expectedDirection,
             verdict = verdict,
@@ -561,6 +592,7 @@ object Nof1ProtocolEngine {
             rationale = rationale,
             singleBlockWarning = singleBlock,
             requiresCrossover = singleBlock,
+            leftOut = (baselineDates + activeDates).count { it in nightLeftOut },
         )
 
         return trial.transitionTo(verdict, nowSec, rationale).copy(evidence = evidence)

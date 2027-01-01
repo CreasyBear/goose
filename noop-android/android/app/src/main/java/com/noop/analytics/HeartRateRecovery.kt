@@ -53,7 +53,14 @@ object HeartRateRecovery {
             val target = workoutEnd + minutes * 60L
             val values = sorted.filter { abs(it.ts - target) <= measurementToleranceSeconds }.map { it.bpm }
             if (values.size < minimumSamplesPerReading) return null
-            return endHr - (StatsMath.medianInt(values) ?: return null)
+            val sortedVals = values.sorted()
+            val mid = sortedVals.size / 2
+            val med = if (sortedVals.size % 2 == 0) {
+                ((sortedVals[mid - 1].toDouble() + sortedVals[mid].toDouble()) / 2.0).roundToInt()
+            } else {
+                sortedVals[mid]
+            }
+            return endHr - med
         }
 
         return Result(

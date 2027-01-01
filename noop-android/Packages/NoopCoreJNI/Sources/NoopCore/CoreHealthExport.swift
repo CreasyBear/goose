@@ -7,25 +7,25 @@ import WhoopStore
 /// Android keys are namespaced with `"hc|"` inside the shared `healthExportVersion` table so a `.noopbak`
 /// backup round-tripped between Apple HealthKit and Android Health Connect never collides, and the default
 /// `versionFloor` is in epoch seconds to match Health Connect `Metadata.clientRecordVersion` units.
-public enum CoreHealthExport {
-    public static let prefix = "hc|"
+enum CoreHealthExport {
+    static let prefix = "hc|"
 
-    public struct Planned: Encodable, Equatable, Sendable {
-        public let id: String
-        public let revision: Int
-        public let needsSave: Bool
+    struct Planned: Encodable, Equatable, Sendable {
+        let id: String
+        let revision: Int
+        let needsSave: Bool
 
-        public init(id: String, revision: Int, needsSave: Bool) {
+        init(id: String, revision: Int, needsSave: Bool) {
             self.id = id
             self.revision = revision
             self.needsSave = needsSave
         }
     }
 
-    public static func plan(
+    static func plan(
         store: WhoopStore,
         items: [(id: String, fingerprint: String)],
-        versionFloor: Int = Int(Date().timeIntervalSince1970)
+        versionFloor: Int
     ) async throws -> [Planned] {
         let valid = items.filter { !$0.id.isEmpty }
         guard !valid.isEmpty else { return [] }
@@ -38,7 +38,7 @@ public enum CoreHealthExport {
         }
     }
 
-    public static func commit(
+    static func commit(
         store: WhoopStore,
         versions: [(id: String, revision: Int)]
     ) async throws {
@@ -50,7 +50,7 @@ public enum CoreHealthExport {
         try await store.commitHealthExports(scoped)
     }
 
-    public static func invalidate(
+    static func invalidate(
         store: WhoopStore,
         ids: [String]
     ) async throws {
@@ -59,7 +59,7 @@ public enum CoreHealthExport {
         try await store.invalidateHealthExports(ids: scoped)
     }
 
-    static func run(_ op: String, args: [String: Any], store: WhoopStore) async -> String {
+    static func run(_ op: String, args: [String: Any], store: WhoopStore, versionFloor: Int) async -> String {
         switch op {
         case "health.planExports":
             let rawItems = args["items"] as? [[String: Any]] ?? []
@@ -68,7 +68,7 @@ public enum CoreHealthExport {
                 let fp = row["fingerprint"] as? String ?? ""
                 return (id: id, fingerprint: fp)
             }
-            let floor = (args["versionFloor"] as? NSNumber)?.intValue ?? Int(Date().timeIntervalSince1970)
+            let floor = (args["versionFloor"] as? NSNumber)?.intValue ?? versionFloor
             do {
                 let planned = try await plan(store: store, items: items, versionFloor: floor)
                 struct Wire: Encodable { let versions: [Planned] }

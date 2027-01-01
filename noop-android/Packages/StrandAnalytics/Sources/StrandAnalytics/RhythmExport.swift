@@ -17,11 +17,11 @@ import Foundation
 // byte-identical across platforms: the numbers come from the same pure RhythmScreener, and `num`
 // pre-rounds so the FORMATTING matches too (a user comparing an iPhone and an Android export of
 // the same night sees the same file). Pure + deterministic; no clock, no I/O.
-public enum RhythmExport {
+enum RhythmExport {
 
     /// The disclaimer stamped on every export, verbatim from the Rhythm screen's own copy, so a
     /// shared file can never be read as a medical assessment on its own.
-    public static let disclaimer: String =
+    static let disclaimer: String =
         "NOOP Rhythm export — experimental wellness visualization, NOT a diagnosis. Not an ECG and "
         + "not a medical device; it cannot detect any heart condition. Beat-to-beat variation has many "
         + "ordinary, benign causes (breathing, movement, an imperfect optical reading, or the occasional "
@@ -34,7 +34,7 @@ public enum RhythmExport {
     /// Build the CSV text for a night: a commented disclaimer + summary block, then one row per
     /// window (1-indexed in night order; the engine's WindowResult carries no wall-clock stamp).
     /// A nil statistic (an unreadable window) exports as an empty field, never a fabricated 0.
-    public static func csv(summary: RhythmScreener.NightRhythmSummary,
+    static func csv(summary: RhythmScreener.NightRhythmSummary,
                            windows: [RhythmScreener.WindowResult]) -> String {
         var lines: [String] = []
         for chunk in disclaimer.split(separator: "\n", omittingEmptySubsequences: false) {

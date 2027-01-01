@@ -49,7 +49,7 @@ class VitalBandsTest {
     @Test
     fun personal_justInside2Sigma_inRange() {
         val hist: List<Double?> = List(30) { 35.0 }
-        val state = Baselines.foldHistory(hist, hrvCfg)
+        val state = Baselines.History.window(hist).fold(hrvCfg)
         // 1.99σ in σ-space (1.253×spread ≈ σ): strictly inside the 2σ gate.
         val edge = state.baseline + 1.99 * 1.253 * state.spread
         assertEquals(VitalBands.Band.IN_RANGE, VitalBands.band(edge, hist, hrvPop, hrvCfg).band)

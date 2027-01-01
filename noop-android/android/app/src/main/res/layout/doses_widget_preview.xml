@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The private 2 × 1 placeholder at the provider's 40 dp minimum height. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/GooseWidgetPreviewCard"
+    android:gravity="center_vertical|start"
+    android:orientation="horizontal"
+    android:padding="10dp">
+    <ImageView
+        android:layout_width="11dp"
+        android:layout_height="12dp"
+        android:contentDescription="@string/doses_w_goose_mark"
+        android:src="@drawable/ic_widget_goose"
+        android:tint="#E7ECF2" />
+    <TextView
+        style="@style/GooseWidgetPreviewDetail"
+        android:layout_marginStart="6dp"
+        android:layout_marginTop="0dp"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:text="@string/doses_w_title"
+        android:textSize="12sp" />
+</LinearLayout>

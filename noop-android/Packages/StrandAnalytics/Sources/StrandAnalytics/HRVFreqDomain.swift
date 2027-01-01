@@ -37,50 +37,50 @@ import WhoopProtocol
 //
 // APPROXIMATE, non-clinical. Units are ms^2 (power of an R-R series in ms), the conventional HRV unit.
 
-public enum HRVFreqDomain {
+enum HRVFreqDomain {
 
     // MARK: - Band edges (Hz) and span gates (s), pinned by test, mirrored in the Kotlin twin.
 
     /// VLF lower edge (Hz). Folded into total power; not reported alone.
-    public static let vlfLowHz: Double = 0.0033
+    static let vlfLowHz: Double = 0.0033
     /// LF band: [0.04, 0.15] Hz.
-    public static let lfLowHz: Double = 0.04
-    public static let lfHighHz: Double = 0.15
+    static let lfLowHz: Double = 0.04
+    static let lfHighHz: Double = 0.15
     /// HF band: [0.15, 0.40] Hz.
-    public static let hfLowHz: Double = 0.15
-    public static let hfHighHz: Double = 0.40
+    static let hfLowHz: Double = 0.15
+    static let hfHighHz: Double = 0.40
 
     /// Minimum R-R span (s) before ANY frequency-domain result is returned (HF needs at least this).
-    public static let minSpanForHFSec: Double = 60.0
+    static let minSpanForHFSec: Double = 60.0
     /// Minimum R-R span (s) before the LF band (and LF/HF, total power) is trusted; below this they are nil.
-    public static let minSpanForLFSec: Double = 250.0
+    static let minSpanForLFSec: Double = 250.0
 
     /// Minimum clean intervals before a spectrum is attempted at all (a handful of beats has no spectrum).
-    public static let minBeats: Int = 20
+    static let minBeats: Int = 20
 
     /// Frequency-grid resolution (Hz) at which the Lomb-Scargle periodogram is sampled within each band.
     /// 0.005 Hz puts ~22 grid points across LF and ~50 across HF, fine enough for a stable band integral
     /// without the cost of a full-resolution spectrum. The band power is a trapezoidal integral over the grid.
-    public static let freqStepHz: Double = 0.005
+    static let freqStepHz: Double = 0.005
 
     // MARK: - Result
 
     /// Frequency-domain HRV over a window. `lf` / `lfhf` are nil when the span is too short for the LF band
     /// (60 s <= span < 250 s gives HF only). `hf` and `totalPower` are present whenever the result is non-nil
     /// (i.e. span >= 60 s). All powers are in ms^2.
-    public struct Bands: Equatable, Sendable {
+    struct Bands: Equatable, Sendable {
         /// LF band power (0.04–0.15 Hz), ms^2. nil when span < 250 s.
-        public let lf: Double?
+        let lf: Double?
         /// HF band power (0.15–0.40 Hz), ms^2. Always present on a non-nil result.
-        public let hf: Double
+        let hf: Double
         /// LF / HF ratio (dimensionless). nil when LF is nil or HF == 0.
-        public let lfhf: Double?
+        let lfhf: Double?
         /// Total power across VLF+LF+HF (0.0033–0.40 Hz), ms^2. The wide band is only meaningful once the
         /// span supports LF; on a HF-only (short) window this reports the HF-band power so the field is never
         /// a misleading partial sum.
-        public let totalPower: Double
+        let totalPower: Double
 
-        public init(lf: Double?, hf: Double, lfhf: Double?, totalPower: Double) {
+        init(lf: Double?, hf: Double, lfhf: Double?, totalPower: Double) {
             self.lf = lf; self.hf = hf; self.lfhf = lfhf; self.totalPower = totalPower
         }
     }
@@ -91,7 +91,7 @@ public enum HRVFreqDomain {
     /// The series is cleaned with the SAME range + Malik ectopic pipeline the time-domain analyzer uses
     /// (`HRVAnalyzer.cleanRR`) before the tachogram is built, so an artifact beat cannot inject spurious
     /// power. Returns nil when there are too few clean beats or the R-R span is under `minSpanForHFSec`.
-    public static func freqDomain(rr: [RRInterval]) -> Bands? {
+    static func freqDomain(rr: [RRInterval]) -> Bands? {
         // Stable sort: same-second beats keep their #823 emission order (see sortedByTsStable).
         let raw = rr.sortedByTsStable().map { Double($0.rrMs) }
         return freqDomain(rawRR: raw)
@@ -100,7 +100,7 @@ public enum HRVFreqDomain {
     /// Frequency-domain HRV from a raw, time-ordered R-R series in milliseconds. The cumulative-sum of the
     /// CLEANED intervals (in seconds) forms each sample's timestamp on the tachogram; the cleaned R-R values
     /// (mean-removed) are the samples. Returns nil under the same gates as the `[RRInterval]` overload.
-    public static func freqDomain(rawRR: [Double]) -> Bands? {
+    static func freqDomain(rawRR: [Double]) -> Bands? {
         let clean = HRVAnalyzer.cleanRR(rawRR)
         guard clean.count >= minBeats else { return nil }
 

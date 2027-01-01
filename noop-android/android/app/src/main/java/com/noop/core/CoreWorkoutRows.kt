@@ -20,6 +20,13 @@ object CoreWorkoutRows {
         return parse(json)
     }
 
+    /** A row as the core reads one. A missing value is left out. */
+    fun json(row: WorkoutRow): JSONObject = JSONObject()
+        .put("startTs", row.startTs).put("endTs", row.endTs).put("sport", row.sport).put("source", row.source)
+        .putOpt("durationS", row.durationS).putOpt("energyKcal", row.energyKcal).putOpt("avgHr", row.avgHr).putOpt("maxHr", row.maxHr)
+        .putOpt("strain", row.strain).putOpt("distanceM", row.distanceM).putOpt("zonesJSON", row.zonesJSON)
+        .putOpt("notes", row.notes).putOpt("steps", row.steps)
+
     /**
      * Apple's rows carry no device id and no GPS route: the source names the row, and a route lives beside it.
      * The device id is set to the source here; [withRoomKeys] replaces it with the Room row's own. Null for
@@ -47,18 +54,19 @@ object CoreWorkoutRows {
      * Gives each core row the stored Room row it mirrors: Room's device id, which is part of Room's key and what
      * delete, dismiss and the HR lookups go by, and its GPS route, until routes have a core lane. Matched by
      * source, start and sport, then by source and start alone for a row whose sport the core normalised. The
-     * first stored row wins, as Room's union lists the active strap first. A row Room does not hold keeps its
-     * source as device id, which [compare] reports.
+     * first stored row wins, as Room's union lists the active strap first; of two that differ in their end alone, on
+     * two straps, the one with the core row's end does. A row Room does not hold keeps its source as device id, which
+     * [compare] reports.
      */
     fun withRoomKeys(core: List<WorkoutRow>, room: List<WorkoutRow>): List<WorkoutRow> {
-        val exact = HashMap<Triple<String, Long, String>, WorkoutRow>()
+        val exact = HashMap<Triple<String, Long, String>, MutableList<WorkoutRow>>()
         val bySpan = HashMap<Pair<String, Long>, MutableList<WorkoutRow>>()
         for (w in room) {
-            exact.putIfAbsent(Triple(w.source, w.startTs, w.sport), w)
+            exact.getOrPut(Triple(w.source, w.startTs, w.sport)) { mutableListOf() } += w
             bySpan.getOrPut(w.source to w.startTs) { mutableListOf() } += w
         }
         return core.map { r ->
-            val stored = exact[Triple(r.source, r.startTs, r.sport)]
+            val stored = exact[Triple(r.source, r.startTs, r.sport)]?.let { same -> same.firstOrNull { it.endTs == r.endTs } ?: same.first() }
                 ?: bySpan[r.source to r.startTs]?.takeIf { it.distinctBy { w -> w.sport }.size == 1 }?.first()
                 ?: return@map r
             r.copy(deviceId = stored.deviceId, routePolyline = stored.routePolyline)

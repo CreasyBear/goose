@@ -1,12 +1,10 @@
 package com.noop.ui.biohack
 
 import com.noop.biohack.BiohackStore
-import com.noop.biohack.PendingFoodWrite
 import com.noop.core.runCatchingCancellable
-import com.noop.ui.today.CaptureOption
-import com.noop.ui.today.CaptureReversal
+import com.noop.ui.capture.CaptureOption
+import com.noop.ui.capture.CaptureReversal
 import com.noop.ui.nutrition.FoodEditRecovery
-import com.noop.ui.nutrition.FoodRemoval
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -52,27 +50,8 @@ private fun pendingIntakeReceipt(
     val row = JSONObject(data)
     return when (IntakeRecoveryKind.of(row.getString("kind"))) {
         IntakeRecoveryKind.UnresolvedFood -> null
-        IntakeRecoveryKind.FoodSync -> {
-            if (PendingFoodWrite.isActive(id)) return null
-            val days = row.getJSONArray("days")
-            fun reconcile() {
-                for (i in 0 until days.length()) food.reconcileFoodDay(days.getString(i), store, zone)
-                store.deleteRecovery(id)
-            }
-            if (runCatchingCancellable { reconcile() }.isSuccess) return null
-            val receipt = UndoableCommitReceipt(
-                id, days.getString(0), now, summaryLabel = "Meal update incomplete",
-                insertedDoseIds = emptyList(), insertedFoodIds = emptyList(),
-            )
-            receipt.recoveryMessage = "Retry to refresh the meal and its doses."
-            receipt.boundFinish = {
-                withContext(io) {
-                    reconcile()
-                    IntakeUndoResult.Recovered(id)
-                }
-            }
-            receipt
-        }
+        // The core's own rows about meals: `biohack.mealDoses` finishes them at start and answers the removals.
+        IntakeRecoveryKind.FoodSync, IntakeRecoveryKind.FoodRemoval -> null
         IntakeRecoveryKind.RestoreDose -> deletedDoseReceipt(row.getString("dose"), row.getString("day"), id, row.getLong("at")) { action ->
             withContext(io) { action(store) }
         }.also { it.recoveryMessage = "Restore the deleted dose." }
@@ -87,18 +66,6 @@ private fun pendingIntakeReceipt(
             }
         }
         IntakeRecoveryKind.CaptureUndo -> CaptureReversal.receipt(id, row, store, food, zone, io)
-        IntakeRecoveryKind.FoodEdit -> FoodEditRecovery.reopen(id, store, food, zone, now, io)
-        IntakeRecoveryKind.FoodRemoval -> {
-            if (FoodRemoval.discardUnchangedOnReopen(id, store, food)) return null
-            val receipt = FoodRemoval.receipt(id, row, store, food, zone, io)
-            when {
-                row.getString("phase") != "removed" -> receipt.also { it.recoveryMessage = "The food change needs to finish." }
-                receipt.isUndoWindowOpen(now) -> receipt
-                else -> {
-                    store.deleteRecovery(id)
-                    null
-                }
-            }
-        }
+        IntakeRecoveryKind.FoodEdit -> FoodEditRecovery.reopen(id, store, food, now, io)
     }
 }

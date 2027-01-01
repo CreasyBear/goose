@@ -1,8 +1,11 @@
 package com.noop.ui.goose
 
+import com.noop.domain.ExclusionReason
+import com.noop.domain.GooseLogic
+import com.noop.domain.GooseSleepSummary
+import com.noop.domain.ValueState
 
-import com.noop.ui.GooseLogic
-import com.noop.ui.GooseSleepSummary
+
 import com.noop.ui.sleep.HypnogramStage
 import com.noop.ui.sleep.resolveHypnogramStage
 import com.noop.prefs.TemperatureUnit
@@ -494,7 +497,7 @@ class GooseSleepPolishTest {
         assertEquals("+15m", GooseSleepProvenanceText.formatSleepEditDelta(start, end, start, end + 900L))
         assertEquals("−10m", GooseSleepProvenanceText.formatSleepEditDelta(start, end, start + 600L, end))
 
-        assertEquals("45m nap duration", GooseSleepProvenanceText.formatNapDurationPreview(start, start + 45L * 60L))
+        assertEquals("45 min nap duration", GooseSleepProvenanceText.formatNapDurationPreview(start, start + 45L * 60L))
         assertEquals("1h 30m nap duration", GooseSleepProvenanceText.formatNapDurationPreview(start, start + 90L * 60L))
     }
 }

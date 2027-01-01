@@ -1,5 +1,7 @@
 package com.noop.ui.device
 
+import com.noop.domain.GooseSessionClocks
+
 import android.content.Context
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.runtime.Composable
@@ -9,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noop.core.CoreEcg
@@ -17,9 +18,10 @@ import com.noop.core.CoreReaderState
 import com.noop.core.runCatchingCancellable
 import com.noop.data.DailyMetric
 import com.noop.data.JournalEntry
-import com.noop.data.WhoopRepository
+import com.noop.data.ToolsAndMoreStore
 import com.noop.data.WorkoutRow
 import com.noop.data.mg.ClaspEcgArchive
+import com.noop.domain.logicalDay
 import com.noop.ecg.CoreEcgAnalysisParser
 import com.noop.mg.ecg.EcgPoincareAnalysis
 import com.noop.mg.ecg.EcgStripComparison
@@ -28,12 +30,11 @@ import com.noop.mgcore.EcgHonestyContract
 import com.noop.mgcore.EcgSignalAnalysis
 import com.noop.prefs.NoopPrefs
 import com.noop.prefs.TemperatureUnit
-import com.noop.prefs.UnitPrefs
 import com.noop.prefs.UnitSystem
 import com.noop.ui.AppViewModel
 import com.noop.ui.designsystem.GooseDateFormats
+import com.noop.ui.designsystem.rememberStoredTemperatureUnit
 import com.noop.ui.recovery.isUnwellJournalQuestion
-import com.noop.ui.readMergedJournal
 import com.noop.ui.trends.GooseMetricKey
 import java.time.Instant
 import java.time.LocalDate
@@ -48,11 +49,12 @@ internal const val KEY_ECG_BASELINE_READING_ID: String = "noop.ecgBaselineReadin
 internal fun readPinnedEcgBaselineId(context: Context): String? =
     NoopPrefs.of(context).getString(KEY_ECG_BASELINE_READING_ID, null)?.takeIf { it.isNotBlank() }
 
-internal fun writePinnedEcgBaselineId(context: Context, readingId: String?) {
+/** True once the choice is on the disk, so the page never shows a pin that a dead phone would forget. */
+internal fun writePinnedEcgBaselineId(context: Context, readingId: String?): Boolean {
     val edit = NoopPrefs.of(context).edit()
     if (readingId.isNullOrBlank()) edit.remove(KEY_ECG_BASELINE_READING_ID)
     else edit.putString(KEY_ECG_BASELINE_READING_ID, readingId)
-    edit.apply()
+    return edit.commit()
 }
 
 /**
@@ -66,7 +68,7 @@ internal fun deriveEcgStripContextChips(
     workouts: List<WorkoutRow> = emptyList(),
     journalByDay: Map<String, List<JournalEntry>> = emptyMap(),
     pinnedBaselineId: String? = null,
-    zoneId: ZoneId = ZoneId.systemDefault(),
+    zoneId: ZoneId = GooseSessionClocks.current().zone,
     temp: TemperatureUnit,
 ): List<String> {
     val chips = ArrayList<String>(4)
@@ -93,7 +95,8 @@ internal fun deriveEcgStripContextChips(
         chips.add("Temp ${GooseMetricKey.SkinTemp.formatValue(tempDev, system = UnitSystem.METRIC, temp = temp)}")
     }
 
-    val dayJournal = journalByDay[dayKey].orEmpty().filter { it.answeredYes }
+    // Journal answers are filed under the day that turns at 04:00, so a strip taken at 01:00 belongs to the evening's.
+    val dayJournal = journalByDay[logicalDay(zdt).toString()].orEmpty().filter { it.answeredYes }
     if (dayJournal.any { it.question.contains("caffeine", ignoreCase = true) }) {
         chips.add("Caffeine")
     }
@@ -159,7 +162,7 @@ internal suspend fun compareCachedStripsOffMain(
 internal suspend fun loadStripSnapshot(
     archive: ClaspEcgArchive,
     reading: CoreEcg.Reading,
-    dates: GooseDateFormats = GooseDateFormats(is24Hour = true),
+    dates: GooseDateFormats = GooseDateFormats(),
 ): EcgStripComparison.StripSnapshot? = archive.withReading(reading.id) { detail ->
     val buffer = EcgBuffer(100, EcgHonestyContract.R17_RATE, detail.samples)
     val sig = EcgSignalAnalysis.analyze(buffer)
@@ -172,7 +175,8 @@ internal suspend fun loadStripSnapshot(
         capturedAtEpochSec = reading.startTs,
         sampleRateHz = 100,
         samples = detail.samples,
-        meanHrBpm = parsed.meanHrBpm.takeIf { it > 0.0 },
+        // The strap's own figure, the one the strip's row prints: the difference is the difference between the two rows.
+        meanHrBpm = reading.averageHr?.toDouble(),
         meanRrMs = poincare.meanNnMs.takeIf { it > 0.0 },
         rmssdMs = parsed.rmssdMs,
         sdnnMs = parsed.sdnnMs,
@@ -187,9 +191,9 @@ internal suspend fun loadStripSnapshot(
 /** "5 Dec · 14:32": a strip's short label in the phone's date order and clock. */
 internal fun ecgStripLabel(
     startTs: Long,
-    dates: GooseDateFormats = GooseDateFormats(is24Hour = true),
+    dates: GooseDateFormats = GooseDateFormats(),
 ): String =
-    dates.dayTime(Instant.ofEpochSecond(startTs), ZoneId.systemDefault())
+    dates.dayTime(Instant.ofEpochSecond(startTs), GooseSessionClocks.current().zone)
 
 internal fun formatSignedDelta(delta: Double?, unit: String): String {
     if (delta == null || !delta.isFinite()) return "—"
@@ -222,7 +226,7 @@ internal fun resolveAllEcgStripContextChips(
     workouts: List<WorkoutRow>,
     journalByDay: Map<String, List<JournalEntry>>,
     pinnedBaselineId: String?,
-    zoneId: ZoneId = ZoneId.systemDefault(),
+    zoneId: ZoneId = GooseSessionClocks.current().zone,
     temp: TemperatureUnit,
 ): Map<String, List<String>> {
     if (readings.isEmpty()) return emptyMap()
@@ -259,43 +263,37 @@ internal fun rememberEcgStripContextById(
 ): Map<String, List<String>> {
     val days by viewModel.recentDays.collectAsStateWithLifecycle()
     val coreRevision by CoreReaderState.dataRevision.collectAsStateWithLifecycle()
-    var workoutsAndJournal by remember {
+    val zone = GooseSessionClocks.current().zone
+    val strap = viewModel.activeStrapId
+    var workoutsAndJournal by remember(zone, strap) {
         mutableStateOf<Pair<List<WorkoutRow>, Map<String, List<JournalEntry>>>>(emptyList<WorkoutRow>() to emptyMap())
     }
 
-    LaunchedEffect(readings, coreRevision) {
+    LaunchedEffect(readings, coreRevision, zone, strap) {
         val list = readings.orEmpty()
         val bounds = computeEcgContextQueryBounds(list)
         if (bounds == null) {
             workoutsAndJournal = emptyList<WorkoutRow>() to emptyMap()
             return@LaunchedEffect
         }
-        workoutsAndJournal = withContext(Dispatchers.IO) {
-            val (minTs, maxTs) = bounds
-            val zone = ZoneId.systemDefault()
-            val fromDay = Instant.ofEpochSecond(minTs).atZone(zone).toLocalDate().toString()
-            val toDay = Instant.ofEpochSecond(maxTs).atZone(zone).toLocalDate().toString()
-            val strapIds = WhoopRepository.importedSourceIdsFor(viewModel.activeStrapId)
-            val workouts = runCatchingCancellable {
-                strapIds.flatMap { dev -> viewModel.repo.workouts(dev, minTs, maxTs) }
-            }.getOrNull().orEmpty()
-            val journal = runCatchingCancellable {
-                readMergedJournal(viewModel.repo, viewModel.activeStrapId, fromDay, toDay)
-                    .groupBy { it.day }
-            }.getOrNull().orEmpty()
-            workouts to journal
-        }
+        workoutsAndJournal = ToolsAndMoreStore.readEcgWorkoutsAndJournal(
+            handle = viewModel.repoHandle,
+            activeStrapId = strap,
+            minTs = bounds.first,
+            maxTs = bounds.second,
+            zone = zone,
+        )
     }
 
-    val temp = UnitPrefs.temperature(LocalContext.current)
-    return remember(readings, days, workoutsAndJournal, pinnedBaselineId, temp) {
+    val temp = rememberStoredTemperatureUnit()
+    return remember(readings, days, workoutsAndJournal, pinnedBaselineId, temp, zone) {
         resolveAllEcgStripContextChips(
             readings = readings.orEmpty(),
             days = days,
             workouts = workoutsAndJournal.first,
             journalByDay = workoutsAndJournal.second,
             pinnedBaselineId = pinnedBaselineId,
-            zoneId = ZoneId.systemDefault(),
+            zoneId = zone,
             temp = temp,
         )
     }

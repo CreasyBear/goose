@@ -1,15 +1,26 @@
 package com.noop.ui.twin
 
+import com.noop.domain.GooseSessionClocks
+import com.noop.biohack.evaluateActiveCaffeineNowMg
+import com.noop.data.CoreDay
+import com.noop.data.CoreMetric
+import com.noop.data.GooseStoreGateway
+
+import com.noop.domain.GooseLogic
+import com.noop.domain.RecoveryTier
+
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
@@ -17,28 +28,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.coreUniformScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.noop.biohack.BiohackStore
-import com.noop.biohack.BiohackStoreProvider
 import com.noop.biohack.Pharmacokinetics
-import com.noop.biohack.pk.PkCompoundCatalog
+import com.noop.biohack.pk.ClinicalCatalog
 import com.noop.biohack.loadTwinState
 import com.noop.biohack.saveTwinState
-import com.noop.biohack.twin.ActivityUnlockLedger
 import com.noop.biohack.twin.ArchiveDayRecord
 import com.noop.biohack.twin.ArchiveWorkoutInput
 import com.noop.biohack.twin.GooseQuipCompiler
@@ -58,38 +77,37 @@ import com.noop.biohack.twin.TwinStateId
 import com.noop.biohack.twin.TwinTrialContext
 import com.noop.biohack.twin.TwinWearStatus
 import com.noop.biohack.twin.WorkoutProvenanceVerifier
-import com.noop.core.CoreCoach
-import com.noop.core.CoreRead
 import com.noop.data.WorkoutRow
 import com.noop.prefs.NoopPrefs
 import com.noop.prefs.ProfileStore
 import com.noop.ui.AppViewModel
-import com.noop.ui.CoachBriefScheduler
-import com.noop.ui.CoachBriefSettings
-import com.noop.ui.CoachTodayPrefs
 import com.noop.ui.GooseLandscapeBlocker
 import com.noop.ui.glossary.GooseGlossary
-import com.noop.ui.GooseLogic
 import com.noop.ui.recovery.GooseRestMode
+import com.noop.ui.designsystem.GooseSpacing
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.field.FieldFocusState
 import com.noop.ui.designsystem.field.PkFieldSeries
+import com.noop.ui.today.Circadian36hWindow
+import com.noop.ui.today.CircadianSleepStage
+import com.noop.ui.today.GooseCalibrationStage
+import com.noop.ui.today.GooseCalibrationStatus
 import com.noop.ui.today.GooseTodaySnapshot
-import com.noop.ui.RecoveryTier
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.UnscoredRecoveryReason
-import com.noop.ui.today.isTodayCoachStripVisible
-import com.noop.ui.today.rememberAskCoachAllowed
+import com.noop.ui.today.TodayCoreBase
+import com.noop.ui.today.TodayCoreStream
 import com.noop.ui.RegisterGooseLandscapeBlocker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -121,52 +139,75 @@ internal class TwinMachineHolder {
     }
 }
 
-/**
- * Pure Today Coach cue visibility gate matching [isTodayCoachStripVisible] (`coachEnabled &&
- * CoachTodayPrefs.shown && CoachTodayPrefs.banner`) so the `[···]` bubble and brief headline
- * never surface when the user hid Today Coach banners.
- */
-internal fun shouldSurfaceTwinCoachCue(
-    coachEnabled: Boolean,
-    uiShown: Boolean,
-    bannerEnabled: Boolean,
-): Boolean = isTodayCoachStripVisible(
-    coachEnabled = coachEnabled,
-    uiShown = uiShown,
-    bannerEnabled = bannerEnabled,
-)
+/** How often the readout under the dial may take a new live heart rate, so its digits never flicker. */
+internal const val TWIN_READOUT_HR_SAMPLE_MS: Long = 5_000L
+
+/** How long after the last measured sleep segment the wearer still counts as in their sleep window. */
+internal const val TWIN_SLEEP_WINDOW_GRACE_SEC: Long = 600L
+
+/** Milliseconds from [nowMs] to the next whole minute, so the Today clock turns over on the minute. */
+internal fun millisUntilNextMinute(nowMs: Long): Long = (60_000L - Math.floorMod(nowMs, 60_000L)).coerceIn(1_000L, 60_000L)
 
 /**
- * Pure off-Main helper evaluating true circulating central-compartment caffeine `A_central(now)`
- * via [Pharmacokinetics.assessCaffeineAtBedtimeBateman] over recent doses (returns `0.0` when
- * unavailable, never substituting bedtime residual).
+ * Today's wall clock in epoch seconds, re-read on every whole minute while [active] and the screen is started. The
+ * dial's Now hand, the sync line and the twin all read this one value, so none of them is left showing the minute
+ * the page was opened at.
  */
-internal fun evaluateActiveCaffeineNowMg(
-    store: BiohackStore,
-    nowEpochSec: Long,
-): Double = try {
-    val overrideHalfLife = store.getCompoundOverride(PkCompoundCatalog.CAFFEINE.id)?.overrideHalfLifeHours
-    val halfLife = overrideHalfLife ?: Pharmacokinetics.CAFFEINE_HALF_LIFE_HOURS
-    val lookbackSec = ceil(6.0 * halfLife * 3_600.0).toLong().coerceAtLeast(24L * 3_600L)
-    val startSec = (nowEpochSec - lookbackSec).coerceAtLeast(0L)
-    val doses = store.dosesForWindow(startSec, nowEpochSec)
-    val caffeineDoses = doses.filter {
-        it.compoundId.equals(PkCompoundCatalog.CAFFEINE.id, ignoreCase = true) &&
-            it.takenAtEpochSec <= nowEpochSec
+@Composable
+internal fun rememberTodayClockEpochSec(
+    active: Boolean = true,
+    clockMs: () -> Long = GooseSessionClocks.current()::nowMs,
+): Long {
+    var epochSec by remember { mutableLongStateOf(clockMs() / 1000L) }
+    val latestClock by rememberUpdatedState(clockMs)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(active, lifecycleOwner) {
+        if (!active) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                epochSec = latestClock() / 1000L
+                delay(millisUntilNextMinute(latestClock()))
+            }
+        }
     }
-    if (caffeineDoses.isEmpty()) {
-        0.0
-    } else {
-        val assessed = Pharmacokinetics.assessCaffeineAtBedtimeBateman(
-            doses = caffeineDoses,
-            bedtimeEpochSec = nowEpochSec,
-            overrideHalfLifeHours = overrideHalfLife,
-        )
-        assessed.base.residualMgAtBedtime.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-    }
-} catch (_: Throwable) {
-    0.0
+    return epochSec
 }
+
+/**
+ * True while the strap's own record says the wearer is asleep now: [nowEpochSec] falls inside a measured sleep
+ * segment that is not `AWAKE`, or within [TWIN_SLEEP_WINDOW_GRACE_SEC] after the newest one. An unstaged night
+ * counts, since it is still sleep; a planned bedtime never does.
+ */
+internal fun resolveTwinInSleepWindow(window: Circadian36hWindow?, nowEpochSec: Long): Boolean {
+    val segments = window?.sleepSegments.orEmpty()
+    if (segments.isEmpty()) return false
+    val newestEnd = segments.maxOf { it.endEpochSec }
+    if (nowEpochSec > newestEnd + TWIN_SLEEP_WINDOW_GRACE_SEC) return false
+    return segments.any { segment ->
+        segment.stage != CircadianSleepStage.AWAKE &&
+            nowEpochSec >= segment.startEpochSec &&
+            nowEpochSec <= segment.endEpochSec + TWIN_SLEEP_WINDOW_GRACE_SEC &&
+            segment.endEpochSec == newestEnd
+    }
+}
+
+/** Only a wrist event on the current link may say the strap is off the wrist; a dropped link says nothing. */
+internal fun resolveTwinStrapOffWrist(connected: Boolean, wristThisLink: Boolean?): Boolean =
+    connected && wristThisLink == false
+
+/**
+ * The line under the dial: a past day's own facts, the calibration state while Recovery is withheld, or the live
+ * `SM-25` state in plain words. With no calibration to hand it is [fallback], else the live state.
+ */
+internal fun resolveLiveTwinReadout(
+    calibration: GooseCalibrationStatus?,
+    fallback: TwinStateReadout?,
+    isToday: Boolean,
+    planState: TwinStateId,
+    signals: TwinStateReadout.Signals,
+): TwinStateReadout = calibration?.twinReadout(isPastDay = !isToday, liveState = planState, signals = signals)
+    ?: fallback
+    ?: if (isToday) TwinStateReadout.live(planState, signals) else TwinStateReadout.pastDay(signals)
 
 /**
  * The tier word set under the dial's Recovery figure, in the glossary's words.
@@ -192,7 +233,7 @@ internal fun compactDialThroatLabel(recoveryState: RecoveryUiState): String = wh
 internal fun assembleGooseTwinSignalSnapshot(
     selectedDate: LocalDate,
     matchedSnapshot: GooseTodaySnapshot?,
-    day: CoreRead.Day?,
+    day: CoreDay?,
     recoveryState: RecoveryUiState,
     dayWorkouts: List<WorkoutRow>,
     liveBpm: Int?,
@@ -206,13 +247,20 @@ internal fun assembleGooseTwinSignalSnapshot(
     caffeineActiveNowMg: Double = 0.0,
     plannedBedtimeMinutes: Int,
     habitualMidsleepMinutes: Int?,
-    z4ThresholdBpm: Int,
+    /** Zone 4's first beat from the core's zones, or null without zones. */
+    z4ThresholdBpm: Int?,
     honkTapImpulseId: Long,
     monotonicElapsedMs: Long,
     wallEpochSec: Long,
     localMinuteOfDay: Int,
+    /** Measured: the strap's record has the wearer asleep now ([resolveTwinInSleepWindow]). */
+    inSleepWindow: Boolean = false,
+    /** Measured: the strap reported off-wrist on the current link ([resolveTwinStrapOffWrist]). */
+    strapOffWrist: Boolean = false,
+    /** The day's baseline stage, so a twin with no score yet reads as calibrating instead of tierless. */
+    calibrationStage: GooseCalibrationStage? = null,
 ): GooseTwinSignalSnapshot {
-    val wearStatus = when (recoveryState) {
+    val scoredWearStatus = when (recoveryState) {
         is RecoveryUiState.Scored -> TwinWearStatus.SCORED
         is RecoveryUiState.Settling -> TwinWearStatus.SETTLING
         is RecoveryUiState.WarmingUp -> TwinWearStatus.WARMING_UP
@@ -222,7 +270,10 @@ internal fun assembleGooseTwinSignalSnapshot(
         }
         RecoveryUiState.Loading -> TwinWearStatus.SETTLING
     }
+    // The strap's own wrist event outranks anything inferred from last night's score.
+    val wearStatus = if (strapOffWrist) TwinWearStatus.OFF_WRIST else scoredWearStatus
     val dialScore = (recoveryState as? RecoveryUiState.Scored)?.score
+    val seeding = calibrationStage == GooseCalibrationStage.DAY0_EMPTY || calibrationStage == GooseCalibrationStage.SEEDING
     val tier = (recoveryState as? RecoveryUiState.Scored)?.tier?.let {
         when (it) {
             RecoveryTier.High -> TwinRecoveryTier.HIGH
@@ -230,7 +281,7 @@ internal fun assembleGooseTwinSignalSnapshot(
             RecoveryTier.Low -> TwinRecoveryTier.LOW
             RecoveryTier.Calibrating -> TwinRecoveryTier.CALIBRATING
         }
-    }
+    } ?: TwinRecoveryTier.CALIBRATING.takeIf { seeding }
     val feverFlagged = (recoveryState as? RecoveryUiState.Scored)?.feverFlagged == true
     val archiveWorkouts = dayWorkouts.map { it.toArchiveWorkoutInput() }
     val verifiedModalities = WorkoutProvenanceVerifier.resolveDayModalities(archiveWorkouts, dialScore)
@@ -246,19 +297,20 @@ internal fun assembleGooseTwinSignalSnapshot(
         localMinuteOfDay = localMinuteOfDay.coerceIn(0, 1439),
         plannedBedtimeMinuteOfDay = plannedBedtimeMinutes.coerceIn(0, 1439),
         habitualMidsleepMinuteOfDay = habitualMidsleepMinutes?.coerceIn(0, 1439),
+        inSleepWindow = inSleepWindow,
         wearStatus = wearStatus,
         chargePct = dialScore,
         recoveryTier = tier,
         hrvRmssdMs = day?.hrv,
-        hrvBaseline7dMs = matchedSnapshot?.baselines?.get(CoreRead.Metric.Hrv),
+        hrvBaseline7dMs = matchedSnapshot?.typedBaselines?.hrvRmssdMs?.value,
         restingHrBpm = day?.restingHr,
-        rhrBaseline7dBpm = matchedSnapshot?.baselines?.get(CoreRead.Metric.RestingHr),
+        rhrBaseline7dBpm = matchedSnapshot?.typedBaselines?.restingHrBpm?.value,
         sleepPerfPct = day?.rest,
         sleepMinutes = day?.sleepMinutes,
         dayStrain = GooseLogic.effortToWhoopStrain(day?.effort),
         feverFlagged = feverFlagged,
         liveBpm = liveBpm,
-        z4ThresholdBpm = z4ThresholdBpm.coerceIn(90, 220),
+        z4ThresholdBpm = z4ThresholdBpm,
         activeWorkoutModality = activeModality,
         activeWorkoutZone = activeWorkoutZone,
         caffeineActiveNowMg = activeCaffMg,
@@ -290,7 +342,7 @@ private fun WorkoutRow.toArchiveWorkoutInput(): ArchiveWorkoutInput {
         durationSec = dur,
         avgHr = avgHr,
         maxHr = maxHr,
-        strain = strain,
+        strain = GooseLogic.resolveSessionStrain21(this),
         distanceMeters = distanceM,
         hasZonesJson = !zonesJSON.isNullOrBlank(),
         hasRoutePolyline = !routePolyline.isNullOrBlank(),
@@ -354,27 +406,35 @@ internal fun TodayHeroTwinHost(
     listState: LazyListState,
     selectedDate: LocalDate,
     matchedSnapshot: GooseTodaySnapshot?,
-    day: CoreRead.Day?,
+    day: CoreDay?,
     recoveryState: RecoveryUiState,
     @Suppress("UNUSED_PARAMETER") recoveryTierLabel: String,
     /** The night the app already holds, shown in the dial while the new one is processed; null when there is none. */
-    provisionalScore: Double? = null,
     dayWorkouts: List<WorkoutRow>,
     isToday: Boolean,
     symbioteCoachOpen: Boolean,
     onToggleSymbioteCoach: () -> Unit,
     onCloseSymbioteCoach: () -> Unit,
     onOpenRecovery: () -> Unit,
-    onOpenCoach: () -> Unit,
     fieldSeries: PkFieldSeries? = null,
     fieldFocus: FieldFocusState = FieldFocusState(),
-    bedtimeCaffeineOverrideMg: Double? = null,
+    onOpenPondModal: (() -> Unit)? = null,
+    /** Today's ticking wall clock ([rememberTodayClockEpochSec]); the twin re-reads its signals when the minute turns. */
+    nowEpochSec: Long = GooseSessionClocks.current().nowSec(),
+    /** Where the page sets the twin's one-line readout, directly under the dial. */
+    readoutSlot: @Composable (TwinStateReadout) -> Unit = { TwinReadoutLine(it) },
     /**
      * Lets the page place the borderless centered goose and what goes with it. [quip] is the goose's honk line
      * while there is one, so the page can show it where it already has a line instead of making room. When
-     * [externalHeadline] is true, the page renders the Recovery numeral and tier word outside the aperture.
+     * [externalHeadline] is true, the page renders the Recovery numeral and tier word outside the aperture. [extras]
+     * is what the page draws for the twin when [pagePlacesWhisperAndCoach] is true, else [TwinPageExtras.None].
      */
-    dialHost: @Composable (dial: @Composable () -> Unit, quip: String?, externalHeadline: Boolean) -> Unit = { dial, _, _ -> dial() },
+    dialHost: @Composable (dial: @Composable () -> Unit, quip: String?, externalHeadline: Boolean, extras: TwinPageExtras) -> Unit = { dial, _, _, _ -> dial() },
+    /**
+     * True when the page draws the twin's whisper and its coach toggle itself (from [dialHost]'s `extras`): the twin
+     * then times the whisper without drawing its foot line, and draws no coach toggle. False draws both as always.
+     */
+    pagePlacesWhisperAndCoach: Boolean = false,
 ) {
     val context = LocalContext.current
     val initialTwinEnabled = remember(context) { NoopPrefs.gooseTwinEnabled(context) }
@@ -390,8 +450,7 @@ internal fun TodayHeroTwinHost(
 
     val readinessNote = when {
         matchedSnapshot == null -> ""
-        // The dial holds a provisional number and the caption under it says so; say nothing twice.
-        recoveryState is RecoveryUiState.Settling -> if (provisionalScore != null) "" else "${GooseGlossary.RECOVERY} after sleep is processed"
+        recoveryState is RecoveryUiState.Settling -> "${GooseGlossary.RECOVERY} after sleep is processed"
         // A scored day already shows its tier on the dial and its strain target beside the meters; only the no-score hint is left.
         else -> if (day?.charge == null) {
             val hasBaseline = matchedSnapshot.baselines.isNotEmpty() || matchedSnapshot.yesterdayCharge != null
@@ -400,7 +459,17 @@ internal fun TodayHeroTwinHost(
     }
 
     if (!twinEnabled) {
-        dialHost({ Box(Modifier.size(TWIN_PORTHOLE_DIAMETER_DP.dp)) }, null, true)
+        dialHost({ Box(Modifier.size(TWIN_PORTHOLE_DIAMETER_DP.dp)) }, null, true, TwinPageExtras.None)
+        // With the goose hidden the line still states the day: the snapshot's own readout, no live state machine.
+        readoutSlot(
+            resolveLiveTwinReadout(
+                calibration = null,
+                fallback = matchedSnapshot?.twinReadout,
+                isToday = isToday,
+                planState = TwinStateId.IDLE_PERCH,
+                signals = TwinStateReadout.Signals(restingHrBpm = day?.restingHr, sleepMinutes = day?.sleepMinutes),
+            ),
+        )
         TodayReadinessSlot(readinessNote)
         return
     }
@@ -419,11 +488,130 @@ internal fun TodayHeroTwinHost(
         onToggleSymbioteCoach = onToggleSymbioteCoach,
         onCloseSymbioteCoach = onCloseSymbioteCoach,
         onOpenRecovery = onOpenRecovery,
-        onOpenCoach = onOpenCoach,
         fieldSeries = fieldSeries,
         fieldFocus = fieldFocus,
-        bedtimeCaffeineOverrideMg = bedtimeCaffeineOverrideMg,
+        onOpenPondModal = onOpenPondModal,
+        nowEpochSec = nowEpochSec,
+        readoutSlot = readoutSlot,
         dialHost = dialHost,
+        pagePlacesWhisperAndCoach = pagePlacesWhisperAndCoach,
+    )
+}
+
+@Composable
+internal fun GoosePocketPondHost(
+    viewModel: AppViewModel,
+    selectedDate: LocalDate,
+    onOpenRecovery: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val sampleActive = com.noop.ui.today.GooseSampleSandbox.isSampleActive(context)
+    val initialMono1Bit = remember(context) { NoopPrefs.gooseTwinMono1Bit(context) }
+    val prefMono1Bit by remember(context) {
+        NoopPrefs.gooseTwinMono1BitFlow(context)
+    }.collectAsStateWithLifecycle(initialValue = initialMono1Bit)
+    var sampleMono1Bit by rememberSaveable(sampleActive) { mutableStateOf(initialMono1Bit) }
+    val monoLeica1Bit = if (sampleActive) sampleMono1Bit else prefMono1Bit
+    val days by viewModel.recentDays.collectAsStateWithLifecycle()
+    val workouts by viewModel.workouts.collectAsStateWithLifecycle()
+    val activeWorkout by viewModel.activeWorkout.collectAsStateWithLifecycle()
+    val zone = GooseSessionClocks.current().zone
+    val dayKey = selectedDate.toString()
+    val isToday = selectedDate == com.noop.biohack.logicalDayNow(zone)
+    val dayMetric = remember(days, dayKey) { days.firstOrNull { it.day == dayKey } }
+    val day = remember(dayMetric) {
+        dayMetric?.let { m ->
+            CoreDay(
+                day = m.day,
+                charge = m.recovery,
+                effort = m.strain,
+                rest = null,
+                sleepMinutes = m.totalSleepMin,
+                deepMinutes = m.deepMin,
+                remMinutes = m.remMin,
+                lightMinutes = m.lightMin,
+                efficiency = m.efficiency,
+                restingHr = m.restingHr,
+                hrv = m.avgHrv,
+                respRate = m.respRateBpm,
+                spo2 = m.spo2Pct,
+                skinTempDev = m.skinTempDevC,
+                steps = m.steps,
+            )
+        }
+    }
+    val dayWorkouts = remember(workouts, selectedDate, zone) {
+        workouts.filter { com.noop.biohack.logicalDay(Instant.ofEpochSecond(it.startTs).atZone(zone)) == selectedDate }
+    }
+    val tempUnit = remember(context) { com.noop.prefs.UnitPrefs.temperature(context) }
+    val recoveryState = remember(day, tempUnit) {
+        com.noop.ui.RecoveryStateReducer.reduce(loading = false, day = day, drivers = null, provenance = null, temp = tempUnit)
+    }
+    var sidecar by remember(selectedDate) { mutableStateOf(LoadedTwinSidecar()) }
+    LaunchedEffect(dayKey, dayWorkouts.size, day?.charge, isToday) {
+        sidecar = GooseStoreGateway.withBiohackStore(context, "the goose") { store ->
+            loadAndSyncTwinSidecarIo(
+                context = context,
+                store = store,
+                dayKey = dayKey,
+                day = day,
+                dialScore = day?.charge,
+                dayWorkouts = dayWorkouts,
+                isToday = isToday,
+                todayCore = null,
+            )
+        }.orNull() ?: LoadedTwinSidecar()
+    }
+    val restModeActive = remember(context, isToday, sampleActive) {
+        if (!isToday || sampleActive) false
+        else GooseRestMode(NoopPrefs.of(context)).read()?.active(GooseSessionClocks.current().nowMs()) == true
+    }
+    val nowEpochSec = rememberTodayClockEpochSec(active = isToday)
+    val localTime = Instant.ofEpochSecond(nowEpochSec).atZone(zone).toLocalTime()
+    val snapshot = assembleGooseTwinSignalSnapshot(
+        selectedDate = selectedDate,
+        matchedSnapshot = null,
+        day = day,
+        recoveryState = recoveryState,
+        dayWorkouts = dayWorkouts,
+        liveBpm = null,
+        activeWorkoutSportName = if (isToday) activeWorkout?.sport?.name else null,
+        activeWorkoutZone = if (isToday) activeWorkout?.targetZone else null,
+        restModeActive = restModeActive,
+        persisted = sidecar.persisted,
+        activeTrial = sidecar.activeTrial,
+        latestFalsifiedTrialId = sidecar.latestFalsifiedTrialId,
+        hasUnseenCoachCue = sidecar.hasUnseenCoachCue,
+        caffeineActiveNowMg = sidecar.caffeineActiveNowMg,
+        plannedBedtimeMinutes = NoopPrefs.caffeineBedtimeMinutes(context),
+        habitualMidsleepMinutes = NoopPrefs.habitualMidsleepMinutes(context),
+        z4ThresholdBpm = rememberCoreZone4Bpm(isToday, activeWorkout?.startMs, day?.restingHr),
+        honkTapImpulseId = 0L,
+        monotonicElapsedMs = SystemClock.elapsedRealtime(),
+        wallEpochSec = nowEpochSec,
+        localMinuteOfDay = localTime.hour * 60 + localTime.minute,
+        inSleepWindow = false,
+        strapOffWrist = false,
+        calibrationStage = null,
+    )
+    val machineHolder = remember { TwinMachineHolder() }
+    val plan = remember(snapshot) { machineHolder.advance(snapshot).plan }
+    val tokens = GooseTheme.tokens
+    GoosePondWorldModalHost(
+        viewModel = viewModel,
+        selectedDate = selectedDate,
+        snapshot = snapshot,
+        plan = plan,
+        vaultSeedHex = sidecar.persisted.vaultSeedHex,
+        monoLeica1Bit = monoLeica1Bit,
+        activeRimColor = tokens.coreFocus,
+        onToggleMono1Bit = {
+            if (sampleActive) sampleMono1Bit = !sampleMono1Bit else NoopPrefs.setGooseTwinMono1Bit(context, !monoLeica1Bit)
+        },
+        onOpenRecovery = onOpenRecovery,
+        onOpenSymbioteSlab = {},
+        onDismiss = onDismiss,
     )
 }
 
@@ -442,11 +630,36 @@ internal fun filterRelevantTwinLiveBpm(
     isToday: Boolean,
     isScored: Boolean,
     hasActiveWorkout: Boolean,
-    z4Bpm: Int,
+    /** Where zone 4 starts, or null without zones: then no heart rate counts as a sprint. */
+    z4Bpm: Int?,
 ): Int? {
     if (!isToday || heartRate == null) return null
-    if (hasActiveWorkout || heartRate >= z4Bpm - 5) return heartRate
+    if (hasActiveWorkout || (z4Bpm != null && heartRate >= z4Bpm - 5)) return heartRate
     return if (!isScored) TWIN_OPTICAL_LOCK_SENTINEL_BPM else null
+}
+
+/**
+ * Zone 4's first beat from the core's zones: the running workout's, else today's. Null when the core gives no zones, off
+ * today and for sample data: the goose then makes no zone judgement, and nothing stands in for the limit.
+ */
+@Composable
+private fun rememberCoreZone4Bpm(isToday: Boolean, workoutStartMs: Long?, restingHr: Int?): Int? {
+    val context = LocalContext.current
+    val sample = com.noop.ui.today.GooseSampleSandbox.isSampleActive(context)
+    // The zones move with the maximum and the resting heart rate, so a change of either asks again.
+    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle()
+    var z4 by remember(isToday, sample) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(isToday, sample, workoutStartMs, restingHr, resolvedHrMax) {
+        z4 = if (!isToday || sample) null else {
+            val zones = if (workoutStartMs != null) {
+                com.noop.data.TrendsAndPhysiologyStore.readWorkoutZones(context, workoutStartMs / 1000L)
+            } else {
+                com.noop.data.TrendsAndPhysiologyStore.readHeartZones(context, com.noop.biohack.logicalDayNow(GooseSessionClocks.current().zone))
+            }
+            zones?.zones?.firstOrNull { it.number == 4 }?.firstBpm
+        }
+    }
+    return z4
 }
 
 @Composable
@@ -455,7 +668,7 @@ private fun ActiveGooseTwinHero(
     listState: LazyListState,
     selectedDate: LocalDate,
     matchedSnapshot: GooseTodaySnapshot?,
-    day: CoreRead.Day?,
+    day: CoreDay?,
     recoveryState: RecoveryUiState,
     dayWorkouts: List<WorkoutRow>,
     isToday: Boolean,
@@ -464,29 +677,31 @@ private fun ActiveGooseTwinHero(
     onToggleSymbioteCoach: () -> Unit,
     onCloseSymbioteCoach: () -> Unit,
     onOpenRecovery: () -> Unit,
-    onOpenCoach: () -> Unit,
     fieldSeries: PkFieldSeries?,
     fieldFocus: FieldFocusState,
-    bedtimeCaffeineOverrideMg: Double?,
-    dialHost: @Composable (dial: @Composable () -> Unit, quip: String?, externalHeadline: Boolean) -> Unit = { dial, _, _ -> dial() },
+    onOpenPondModal: (() -> Unit)? = null,
+    nowEpochSec: Long,
+    readoutSlot: @Composable (TwinStateReadout) -> Unit,
+    dialHost: @Composable (dial: @Composable () -> Unit, quip: String?, externalHeadline: Boolean, extras: TwinPageExtras) -> Unit = { dial, _, _, _ -> dial() },
+    pagePlacesWhisperAndCoach: Boolean = false,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val sampleActive = com.noop.ui.today.GooseSampleSandbox.isSampleActive(context)
     val initialMono1Bit = remember(context) { NoopPrefs.gooseTwinMono1Bit(context) }
-    val monoLeica1Bit by remember(context) {
+    val prefMono1Bit by remember(context) {
         NoopPrefs.gooseTwinMono1BitFlow(context)
     }.collectAsStateWithLifecycle(initialValue = initialMono1Bit)
-    val resolvedHrMax by ProfileStore.resolvedHrMax.collectAsStateWithLifecycle() // the core's HRmax, refreshed off main
-    val z4Bpm = remember(context, resolvedHrMax) {
-        (ProfileStore.from(context).hrMax * 0.80).roundToInt().coerceIn(90, 220)
-    }
+    var sampleMono1Bit by rememberSaveable(sampleActive) { mutableStateOf(initialMono1Bit) }
+    val monoLeica1Bit = if (sampleActive) sampleMono1Bit else prefMono1Bit
     val activeWorkout by viewModel.activeWorkout.collectAsStateWithLifecycle()
+    val z4Bpm = rememberCoreZone4Bpm(isToday, activeWorkout?.startMs, day?.restingHr)
     val isScored = recoveryState is RecoveryUiState.Scored
     val hasActiveWorkout = activeWorkout != null
     val relevantLiveBpm by remember(viewModel, z4Bpm, isToday, isScored, hasActiveWorkout) {
-        viewModel.live.map { st ->
+        viewModel.liveBpm.map { bpm ->
             filterRelevantTwinLiveBpm(
-                heartRate = st.heartRate,
+                heartRate = bpm,
                 isToday = isToday,
                 isScored = isScored,
                 hasActiveWorkout = hasActiveWorkout,
@@ -494,7 +709,15 @@ private fun ActiveGooseTwinHero(
             )
         }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
-    val coachPrefsRev = CoachTodayPrefs.version
+    val strapOffWrist by remember(viewModel, isToday) {
+        viewModel.live.map { st -> isToday && resolveTwinStrapOffWrist(st.connected, st.wristThisLink) }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val calibration = matchedSnapshot?.calibrationStatus
+    // Minute resolution is all the state machine reads from the clock, so the twin re-evaluates once a minute.
+    val clockMinute = nowEpochSec / 60L
+    val inSleepWindow = remember(matchedSnapshot?.circadian36h, clockMinute, isToday, fieldFocus.active) {
+        (isToday || fieldFocus.active) && resolveTwinInSleepWindow(matchedSnapshot?.circadian36h, nowEpochSec)
+    }
 
     var sidecar by remember(selectedDate) { mutableStateOf(LoadedTwinSidecar()) }
     var honkSeq by remember { mutableIntStateOf(0) }
@@ -511,18 +734,21 @@ private fun ActiveGooseTwinHero(
     val dialScore = (recoveryState as? RecoveryUiState.Scored)?.score
     val pkCount = matchedSnapshot?.todayPkActivities?.size ?: 0
 
-    LaunchedEffect(dayKey, dayWorkouts.size, dialScore, coachPrefsRev, pkCount, isToday) {
-        val store = BiohackStoreProvider.get(context)
-        val loaded = loadAndSyncTwinSidecarIo(
-            context = context,
-            store = store,
-            dayKey = dayKey,
-            day = day,
-            dialScore = dialScore,
-            dayWorkouts = dayWorkouts,
-            isToday = isToday,
-        )
-        sidecar = loaded
+    val todayCore = matchedSnapshot?.todayCore
+    LaunchedEffect(dayKey, dayWorkouts.size, dialScore, pkCount, isToday, todayCore?.archive) {
+        val loaded = GooseStoreGateway.withBiohackStore(context) { store ->
+            loadAndSyncTwinSidecarIo(
+                context = context,
+                store = store,
+                dayKey = dayKey,
+                day = day,
+                dialScore = dialScore,
+                dayWorkouts = dayWorkouts,
+                isToday = isToday,
+                todayCore = todayCore,
+            )
+        }
+        sidecar = loaded.orNull() ?: LoadedTwinSidecar()
     }
 
     LaunchedEffect(honkSeq) {
@@ -545,7 +771,7 @@ private fun ActiveGooseTwinHero(
 
     val restModeActive = remember(context, isToday, dayKey) {
         if (!isToday) false
-        else GooseRestMode(NoopPrefs.of(context)).read()?.active(System.currentTimeMillis()) == true
+        else GooseRestMode(NoopPrefs.of(context)).read()?.active(GooseSessionClocks.current().nowMs()) == true
     }
     val plannedBedMin = remember(context) { NoopPrefs.caffeineBedtimeMinutes(context) }
     val midsleepMin = remember(context) { NoopPrefs.habitualMidsleepMinutes(context) }
@@ -558,14 +784,20 @@ private fun ActiveGooseTwinHero(
         dayWorkouts,
         relevantLiveBpm,
         activeWorkout,
+        z4Bpm,
         restModeActive,
         sidecar,
         honkSeq,
         honkSettleTick,
         relockSettleTick,
+        clockMinute,
+        inSleepWindow,
+        strapOffWrist,
+        fieldFocus,
+        nowEpochSec,
     ) {
-        val nowWallSec = System.currentTimeMillis() / 1000L
-        val localTime = Instant.ofEpochSecond(nowWallSec).atZone(ZoneId.systemDefault()).toLocalTime()
+        val nowWallSec = if (fieldFocus.active || !isToday) nowEpochSec else maxOf(nowEpochSec, GooseSessionClocks.current().nowSec())
+        val localTime = Instant.ofEpochSecond(nowWallSec).atZone(GooseSessionClocks.current().zone).toLocalTime()
         assembleGooseTwinSignalSnapshot(
             selectedDate = selectedDate,
             matchedSnapshot = matchedSnapshot,
@@ -588,6 +820,9 @@ private fun ActiveGooseTwinHero(
             monotonicElapsedMs = SystemClock.elapsedRealtime(),
             wallEpochSec = nowWallSec,
             localMinuteOfDay = localTime.hour * 60 + localTime.minute,
+            inSleepWindow = inSleepWindow,
+            strapOffWrist = strapOffWrist,
+            calibrationStage = calibration?.stage,
         )
     }
     val step = remember(snapshot) { machineHolder.advance(snapshot) }
@@ -597,7 +832,6 @@ private fun ActiveGooseTwinHero(
         snapshot,
         fieldSeries,
         fieldFocus,
-        bedtimeCaffeineOverrideMg,
         tokens,
         plan,
     ) {
@@ -605,7 +839,6 @@ private fun ActiveGooseTwinHero(
             snapshot = snapshot,
             fieldSeries = fieldSeries,
             fieldFocus = fieldFocus,
-            bedtimeCaffeineOverrideMg = bedtimeCaffeineOverrideMg,
             tokens = tokens,
             plan = plan,
         )
@@ -627,34 +860,40 @@ private fun ActiveGooseTwinHero(
         }
     }
     val showCoachBubble = sidecar.hasUnseenCoachCue || effectivePlan.hasConfounderStack || symbioteCoachOpen
-    val gazeOffset = remember(fieldFocus, fieldSeries, bedtimeCaffeineOverrideMg) {
-        resolveTwinFocusGaze(
-            fieldFocus = fieldFocus,
-            fieldSeries = fieldSeries,
-            whatIfActive = bedtimeCaffeineOverrideMg != null,
-        )
+    // The whisper the aperture reports when the page draws it (text, isCombo); null while none shows.
+    var pageWhisper by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val reportPageWhisper: (String?, Boolean) -> Unit = remember {
+        { text, isCombo -> pageWhisper = text?.takeIf { it.isNotBlank() }?.let { it to isCombo } }
+    }
+    val pageExtras = if (!pagePlacesWhisperAndCoach) TwinPageExtras.None else TwinPageExtras(
+        whisper = pageWhisper?.first,
+        whisperIsCombo = pageWhisper?.second == true,
+        coach = if (showCoachBubble) TwinPageCoach(symbioteCoachOpen, effectivePlan.hasConfounderStack, onToggleSymbioteCoach) else null,
+    )
+    val gazeOffset = remember(fieldFocus, fieldSeries) {
+        resolveTwinFocusGaze(fieldFocus = fieldFocus, fieldSeries = fieldSeries)
     }
 
-    dialHost({ GooseTwinDialOverlayShell(
+    dialHost({ GooseTwinDialOverlay(
         plan = effectivePlan,
         rimColor = activeRimColor,
         monoLeica1Bit = monoLeica1Bit,
         honkSeq = honkSeq,
         honkBurstActive = honkBurstActive,
         isModalOccluded = pondWorldOpen,
-        showCoachBubble = showCoachBubble,
+        showCoachBubble = showCoachBubble && !pagePlacesWhisperAndCoach,
         symbioteCoachOpen = symbioteCoachOpen,
         listState = listState,
         onOpenRecovery = onOpenRecovery,
         onToggleSymbioteCoach = onToggleSymbioteCoach,
         onOpenPond = {
             GoosePiezoSynth.play(context = context, patch = GoosePiezoPatch.UNLOCK_CHIRP, view = view)
-            pondWorldOpen = true
+            if (onOpenPondModal != null) onOpenPondModal() else pondWorldOpen = true
         },
         onHonkTap = {
             val nextSeq = honkSeq + 1
-            val freshWallSec = System.currentTimeMillis() / 1000L
-            val freshLocal = Instant.ofEpochSecond(freshWallSec).atZone(ZoneId.systemDefault()).toLocalTime()
+            val freshWallSec = GooseSessionClocks.current().nowSec()
+            val freshLocal = Instant.ofEpochSecond(freshWallSec).atZone(GooseSessionClocks.current().zone).toLocalTime()
             val outcome = evaluateHonkTapOutcome(
                 holder = machineHolder,
                 baseSnapshot = snapshot,
@@ -680,14 +919,15 @@ private fun ActiveGooseTwinHero(
                 snapshot = snapshot,
                 plan = effectivePlan,
                 fieldFocus = fieldFocus,
-                bedtimeCaffeineOverrideMg = bedtimeCaffeineOverrideMg,
             )
             comboWhisperSeq++
         },
         comboWhisperText = activeComboWhisper,
-    ) }, activeQuip?.text, true)
+        showsWhisperLine = !pagePlacesWhisperAndCoach,
+        onWhisper = reportPageWhisper.takeIf { pagePlacesWhisperAndCoach },
+    ) }, activeQuip?.text, true, pageExtras)
 
-    if (pondWorldOpen) {
+    if (pondWorldOpen && onOpenPondModal == null) {
         RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)
         GoosePondWorldModalHost(
             viewModel = viewModel,
@@ -697,8 +937,14 @@ private fun ActiveGooseTwinHero(
             vaultSeedHex = sidecar.persisted.vaultSeedHex,
             monoLeica1Bit = monoLeica1Bit,
             activeRimColor = activeRimColor,
+            onToggleMono1Bit = {
+                if (sampleActive) {
+                    sampleMono1Bit = !sampleMono1Bit
+                } else {
+                    NoopPrefs.setGooseTwinMono1Bit(context, !monoLeica1Bit)
+                }
+            },
             onOpenRecovery = onOpenRecovery,
-            onOpenCoach = onOpenCoach,
             onOpenSymbioteSlab = {
                 if (!symbioteCoachOpen) onToggleSymbioteCoach()
             },
@@ -706,12 +952,22 @@ private fun ActiveGooseTwinHero(
         )
     }
 
+    LiveTwinReadout(
+        viewModel = viewModel,
+        isToday = isToday,
+        calibration = calibration,
+        fallback = matchedSnapshot?.twinReadout,
+        planState = effectivePlan.state,
+        snapshot = snapshot,
+        readoutSlot = readoutSlot,
+    )
+
     TodayReadinessSlot(readinessNote)
 
     AnimatedVisibility(visible = symbioteCoachOpen) {
         Column {
-            Spacer(Modifier.height(12.dp))
-            GooseSymbioteCoachSlab(
+            Spacer(Modifier.height(GooseSpacing.S12))
+            GooseSymbioteCoach(
                 dayKey = dayKey,
                 plan = effectivePlan,
                 quip = activeQuip ?: GooseQuipCompiler.compile(snapshot, effectivePlan),
@@ -728,7 +984,6 @@ private fun ActiveGooseTwinHero(
                         )
                     }
                 },
-                onOpenCoach = onOpenCoach,
                 onDismiss = onCloseSymbioteCoach,
             )
         }
@@ -740,7 +995,7 @@ private fun ActiveGooseTwinHero(
  * unpilled `[···]` Coach toggle without any outer ring or container chrome.
  */
 @Composable
-private fun GooseTwinDialOverlayShell(
+private fun GooseTwinDialOverlay(
     plan: TwinRenderPlan,
     rimColor: Color,
     monoLeica1Bit: Boolean,
@@ -758,59 +1013,126 @@ private fun GooseTwinDialOverlayShell(
     onPetRub: (() -> Unit)? = null,
     onComboTap: (() -> Unit)? = null,
     comboWhisperText: String? = null,
+    showsWhisperLine: Boolean = true,
+    onWhisper: ((text: String?, isCombo: Boolean) -> Unit)? = null,
 ) {
-    Box(
-        modifier = Modifier.size(TWIN_DIAL_OUTER_DP.dp),
+    BoxWithConstraints(
         contentAlignment = Alignment.Center,
     ) {
-        GooseTwinDialAperture(
-            plan = plan,
-            kicker = "",
-            valueText = "",
-            compactTierText = "",
-            monoLeica1Bit = monoLeica1Bit,
-            honkSeq = honkSeq,
-            honkBurstActive = honkBurstActive,
-            listState = listState,
-            onHonkTap = onHonkTap,
-            onScoreTap = onOpenRecovery,
-            isModalOccluded = isModalOccluded,
-            onOpenPond = onOpenPond,
-            rimColor = rimColor,
-            gazeOffset = gazeOffset,
-            onPetRub = onPetRub,
-            onComboTap = onComboTap,
-            comboWhisperText = comboWhisperText,
-        )
-        if (showCoachBubble) {
-            GooseTwinCoachBubblePill(
-                expanded = symbioteCoachOpen,
-                hasConfounderAlert = plan.hasConfounderStack,
-                onClick = onToggleSymbioteCoach,
+        val avail = minOf(maxWidth, maxHeight)
+        val targetSide = if (avail.isSpecified && avail < TWIN_DIAL_OUTER_DP.dp) avail else TWIN_DIAL_OUTER_DP.dp
+        val scale = (targetSide / TWIN_DIAL_OUTER_DP.dp).coerceIn(0.45f, 1f)
+        Box(
+            modifier = Modifier.size(targetSide),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(
-                        top = TWIN_COACH_PILL_TOP_PADDING_DP.dp,
-                        end = TWIN_COACH_PILL_END_PADDING_DP.dp,
-                    ),
-            )
+                    .requiredSize(TWIN_DIAL_OUTER_DP.dp)
+                    .coreUniformScale(scale),
+                contentAlignment = Alignment.Center,
+            ) {
+                GooseTwinDialAperture(
+                    plan = plan,
+                    kicker = "",
+                    valueText = "",
+                    compactTierText = "",
+                    monoLeica1Bit = monoLeica1Bit,
+                    honkSeq = honkSeq,
+                    honkBurstActive = honkBurstActive,
+                    listState = listState,
+                    onHonkTap = onHonkTap,
+                    onScoreTap = onOpenRecovery,
+                    isModalOccluded = isModalOccluded,
+                    onOpenPond = onOpenPond,
+                    rimColor = rimColor,
+                    gazeOffset = gazeOffset,
+                    onPetRub = onPetRub,
+                    onComboTap = onComboTap,
+                    comboWhisperText = comboWhisperText,
+                    showsWhisperLine = showsWhisperLine,
+                    onWhisper = onWhisper,
+                )
+                if (showCoachBubble) {
+                    GooseTwinCoachBubblePill(
+                        expanded = symbioteCoachOpen,
+                        hasConfounderAlert = plan.hasConfounderStack,
+                        onClick = onToggleSymbioteCoach,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(
+                                top = TWIN_COACH_PILL_TOP_PADDING_DP.dp,
+                                end = TWIN_COACH_PILL_END_PADDING_DP.dp,
+                            ),
+                    )
+                }
+            }
         }
     }
 }
+
+/**
+ * The readout with its live heart rate. The rate is sampled here, in a leaf of its own, so a beat-by-beat stream
+ * redraws one line of text every [TWIN_READOUT_HR_SAMPLE_MS] and never the twin above it.
+ */
+@OptIn(FlowPreview::class)
+@Composable
+private fun LiveTwinReadout(
+    viewModel: AppViewModel,
+    isToday: Boolean,
+    calibration: GooseCalibrationStatus?,
+    fallback: TwinStateReadout?,
+    planState: TwinStateId,
+    snapshot: GooseTwinSignalSnapshot,
+    readoutSlot: @Composable (TwinStateReadout) -> Unit,
+) {
+    val sampledBpm by remember(viewModel, isToday) {
+        viewModel.liveBpm.map { bpm -> bpm.takeIf { isToday } }.distinctUntilChanged().sample(TWIN_READOUT_HR_SAMPLE_MS)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    val readout = remember(calibration, fallback, isToday, planState, snapshot, sampledBpm) {
+        val base = TwinStateReadout.Signals(snapshot)
+        resolveLiveTwinReadout(
+            calibration = calibration,
+            fallback = fallback,
+            isToday = isToday,
+            planState = planState,
+            // The state machine's own rate is zone-bucketed (and may be the optical-lock sentinel); the line reads the real one.
+            signals = base.copy(heartRateBpm = sampledBpm ?: base.heartRateBpm),
+        )
+    }
+    readoutSlot(readout)
+}
+
+/** The twin's one-line readout under the dial: one calm sentence, with the same facts in full for TalkBack. */
+@Composable
+internal fun TwinReadoutLine(readout: TwinStateReadout, modifier: Modifier = Modifier) {
+    Text(
+        text = readout.text,
+        style = GooseType.Body.copy(color = GooseTheme.tokens.contentPrimary, fontFeatureSettings = "tnum"),
+        textAlign = TextAlign.Center,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = GooseSpacing.PageEdge)
+            .testTag(TWIN_READOUT_TAG)
+            .semantics { contentDescription = readout.accessibilityLabel },
+    )
+}
+
+internal const val TWIN_READOUT_TAG: String = "twin-state-readout"
 
 internal fun dispatchPondPortalNavigation(
     portal: QuipPortal,
     onDismissPond: () -> Unit,
     onOpenRecovery: () -> Unit,
-    onOpenCoach: () -> Unit,
     onOpenSymbioteSlab: () -> Unit,
-    askCoachAllowed: Boolean = true,
 ) {
     onDismissPond()
     when (portal) {
         QuipPortal.NONE -> Unit
         QuipPortal.RECOVERY_DETAIL -> onOpenRecovery()
-        QuipPortal.PRIVATE_COACH -> if (askCoachAllowed) onOpenCoach()
+        QuipPortal.PRIVATE_COACH -> Unit
         QuipPortal.FLAG_TRIAL_CONFOUNDER -> onOpenSymbioteSlab()
         QuipPortal.SLEEP_DETAIL,
         QuipPortal.STRAIN_DETAIL,
@@ -818,7 +1140,7 @@ internal fun dispatchPondPortalNavigation(
         QuipPortal.FOOD_ENERGY,
         QuipPortal.NOF1_LAB,
         QuipPortal.SAILING_TELEMETRY,
-        -> TwinPortalNavBus.request(portal)
+        -> TwinPortalNavBus.request(if (portal == QuipPortal.SAILING_TELEMETRY) QuipPortal.NOF1_LAB else portal)
     }
 }
 
@@ -831,14 +1153,12 @@ private fun GoosePondWorldModalHost(
     vaultSeedHex: String,
     monoLeica1Bit: Boolean,
     activeRimColor: Color,
+    onToggleMono1Bit: () -> Unit,
     onOpenRecovery: () -> Unit,
-    onOpenCoach: () -> Unit,
     onOpenSymbioteSlab: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val workouts by viewModel.workouts.collectAsStateWithLifecycle()
-    val askCoachAllowed = rememberAskCoachAllowed()
 
     GoosePondWorldOverlay(
         selectedDate = selectedDate,
@@ -847,17 +1167,13 @@ private fun GoosePondWorldModalHost(
         vaultSeedHex = vaultSeedHex,
         workouts = workouts,
         monoLeica1Bit = monoLeica1Bit,
-        onToggleMono1Bit = {
-            NoopPrefs.setGooseTwinMono1Bit(context, !monoLeica1Bit)
-        },
+        onToggleMono1Bit = onToggleMono1Bit,
         onNavigatePortal = { portal ->
             dispatchPondPortalNavigation(
                 portal = portal,
                 onDismissPond = onDismiss,
                 onOpenRecovery = onOpenRecovery,
-                onOpenCoach = onOpenCoach,
                 onOpenSymbioteSlab = onOpenSymbioteSlab,
-                askCoachAllowed = askCoachAllowed,
             )
         },
         onDismiss = onDismiss,
@@ -892,10 +1208,11 @@ private suspend fun loadAndSyncTwinSidecarIo(
     context: Context,
     store: BiohackStore,
     dayKey: String,
-    day: CoreRead.Day?,
+    day: CoreDay?,
     dialScore: Double?,
     dayWorkouts: List<WorkoutRow>,
     isToday: Boolean,
+    todayCore: TodayCoreBase?,
 ): LoadedTwinSidecar {
     val persisted = store.loadTwinState() ?: GooseTwinPersistedState()
     val updatedPersisted = evaluateAndPersistTodayGear(
@@ -905,39 +1222,44 @@ private suspend fun loadAndSyncTwinSidecarIo(
         day = day,
         dialScore = dialScore,
         dayWorkouts = dayWorkouts,
+        todayCore = todayCore,
     )
     return withContext(Dispatchers.IO) {
         readNonTwinSidecarBlocking(context, store, dayKey, updatedPersisted, isToday)
     }
 }
 
-private suspend fun evaluateAndPersistTodayGear(
-    store: BiohackStore,
-    persisted: GooseTwinPersistedState,
-    dayKey: String,
-    day: CoreRead.Day?,
-    dialScore: Double?,
-    dayWorkouts: List<WorkoutRow>,
-): GooseTwinPersistedState {
-    val record = ArchiveDayRecord(
+/** Today's one twin-ledger row: what the twin host evaluates, and (without workouts) what Today sends Swift. */
+internal fun todayTwinGearRecord(dayKey: String, day: CoreDay?, dialScore: Double?, dayWorkouts: List<WorkoutRow>) =
+    ArchiveDayRecord(
         civilDateIso = dayKey,
         wristValid = dialScore != null || day != null,
         chargePct = dialScore,
         hrvRmssdMs = day?.hrv,
         restingHrBpm = day?.restingHr,
         sleepMinutes = day?.sleepMinutes,
-        dayStrain = day?.effort ?: 0.0,
+        dayStrain = GooseLogic.effortToWhoopStrain(day?.effort) ?: 0.0,
         workouts = dayWorkouts.map { it.toArchiveWorkoutInput() },
     )
-    val eval = ActivityUnlockLedger.evaluate(listOf(record))
-    val mergedMask = persisted.unlockedGearMask or eval.unlockedGearMask
+
+private suspend fun evaluateAndPersistTodayGear(
+    store: BiohackStore,
+    persisted: GooseTwinPersistedState,
+    dayKey: String,
+    day: CoreDay?,
+    dialScore: Double?,
+    dayWorkouts: List<WorkoutRow>,
+    todayCore: TodayCoreBase?,
+): GooseTwinPersistedState {
+    val dayMask = TodayCoreStream.todayGearMask(todayTwinGearRecord(dayKey, day, dialScore, dayWorkouts), todayCore)
+    val mergedMask = persisted.unlockedGearMask or dayMask
     if (mergedMask == persisted.unlockedGearMask && persisted.lastEvaluatedDayIso == dayKey) {
         return persisted
     }
     val next = persisted.copy(
         unlockedGearMask = mergedMask,
         lastEvaluatedDayIso = dayKey,
-        updatedEpochSec = System.currentTimeMillis() / 1000L,
+        updatedEpochSec = GooseSessionClocks.current().nowSec(),
     )
     store.saveTwinState(next)
     return next
@@ -971,35 +1293,16 @@ private fun readNonTwinSidecarBlocking(
         null
     }
     val activeCaffeineNowMg = if (isToday) {
-        evaluateActiveCaffeineNowMg(store = store, nowEpochSec = System.currentTimeMillis() / 1000L)
+        evaluateActiveCaffeineNowMg(store = store, nowEpochSec = GooseSessionClocks.current().nowSec())
     } else {
         0.0
-    }
-    var unseenCoach = false
-    var briefHeadline: String? = null
-    if (shouldSurfaceTwinCoachCue(
-            coachEnabled = NoopPrefs.coachEnabled(context),
-            uiShown = CoachTodayPrefs.shown(context),
-            bannerEnabled = CoachTodayPrefs.banner(context),
-        )
-    ) {
-        try {
-            CoreRead.open(context)
-            unseenCoach = CoreCoach.unseen()
-            val note = CoreCoach.notes(days = 1).firstOrNull()
-            val stored = CoachBriefSettings.from(context).storedBrief
-            briefHeadline = note?.headline?.trim()?.takeIf { it.isNotEmpty() }
-                ?: stored?.takeIf { it.isNotBlank() }?.let { CoachBriefScheduler.oneLineSummary(it, 110) }
-        } catch (_: Throwable) {
-            unseenCoach = false
-        }
     }
     return LoadedTwinSidecar(
         persisted = persisted,
         activeTrial = trial,
         latestFalsifiedTrialId = falsifiedId,
-        hasUnseenCoachCue = unseenCoach,
-        coachBriefHeadline = briefHeadline,
+        hasUnseenCoachCue = false,
+        coachBriefHeadline = null,
         caffeineActiveNowMg = activeCaffeineNowMg,
     )
 }

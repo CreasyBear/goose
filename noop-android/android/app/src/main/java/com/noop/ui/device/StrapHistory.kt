@@ -1,17 +1,26 @@
 package com.noop.ui.device
 
+import com.noop.domain.GooseSessionClocks
+
+import com.noop.domain.GooseLogic
+import com.noop.domain.StrapIdentityValue
+
+import android.content.Context
+import com.noop.ble.ledger.SqliteLinkLedger
 import com.noop.ble.offload.HistoryServedLatchState
 import com.noop.ble.offload.HistoryServedVerdict
 import com.noop.ble.offload.OffloadAttempt
 import com.noop.ble.offload.OffloadEnd
 import com.noop.ble.offload.OffloadMode
 import com.noop.ble.offload.OffloadSummary
+import com.noop.ble.offload.SqliteHistoryOffloadLedger
 import com.noop.core.DayKey
-import com.noop.ui.GooseLogic
-import com.noop.ui.StrapIdentityValue
+import com.noop.data.StoreFile
+import com.noop.data.mg.MgWaveIndexStore
+import com.noop.data.raw.SqliteRawOutbox
 import java.util.Locale
 
-/** Pure Strap Hub HISTORY instrument panel readout (W3.3, zero Android framework deps). */
+/** Pure Strap Hub HISTORY instrument panel readout (W3.3). */
 data class StrapHistoryReadout(
     val trailing: String,
     val mode: StrapIdentityValue,
@@ -31,12 +40,34 @@ data class StrapLastActivity(
     val delta: String,
 )
 
+/** A record of Goose's about the strap that was found damaged at [atMs] and put aside. A new one began then. */
+internal data class DamagedRecord(val name: String, val of: String, val atMs: Long) {
+    fun line(at: String) = "Goose's record of $of was found damaged on $at. The damaged file is still on this phone, and a new one began then."
+}
+
+/** Reads the folder of the stores, so not on the main thread. */
+internal fun damagedStrapRecords(context: Context): List<DamagedRecord> = listOf(
+    SqliteHistoryOffloadLedger.DEFAULT_DB_NAME to "earlier syncs",
+    SqliteLinkLedger.DEFAULT_DB_NAME to "earlier connections",
+    SqliteRawOutbox.DEFAULT_DB_NAME to "the raw data of earlier syncs",
+    MgWaveIndexStore.DATABASE to "the strap's own settings",
+).mapNotNull { (name, of) -> StoreFile.putAsideAtMs(context, name)?.let { DamagedRecord(name, of, it) } }
+
 object GooseStrapHistory {
 
     fun readout(
         attempt: OffloadAttempt?,
         latch: HistoryServedLatchState?,
+        /** The record of the syncs could not be read: that is not "no sync", and none is called zero. */
+        unreadable: Boolean = false,
+        /** The record of earlier syncs was damaged and put aside, so an empty one says nothing of them. */
+        damaged: Boolean = false,
     ): StrapHistoryReadout {
+        if (unreadable) {
+            val unknown = StrapIdentityValue("—", "Cannot be read now")
+            return StrapHistoryReadout(trailing = "CANNOT BE READ NOW", mode = unknown, decoded = unknown, backlog = unknown,
+                served = unknown, trim = unknown, end = unknown, peekFooter = null)
+        }
         val servedCell = when (latch?.verdict) {
             HistoryServedVerdict.YES -> StrapIdentityValue("YES", latch.firmware)
             HistoryServedVerdict.NO -> {
@@ -44,6 +75,11 @@ object GooseStrapHistory {
                 StrapIdentityValue("NO", "${latch.firmware}$dateSuffix")
             }
             HistoryServedVerdict.UNKNOWN, null -> StrapIdentityValue("—", latch?.firmware ?: "Unsettled")
+        }
+        if (attempt == null && damaged) {
+            val unknown = StrapIdentityValue("—", "Not known")
+            return StrapHistoryReadout(trailing = "EARLIER RECORD DAMAGED", mode = unknown, decoded = unknown, backlog = unknown,
+                served = if (latch == null) unknown else servedCell, trim = unknown, end = unknown, peekFooter = null)
         }
         if (attempt == null) {
             return StrapHistoryReadout(
@@ -112,7 +148,7 @@ object GooseStrapHistory {
         ackEnabled: Boolean,
         syncChunks: Int,
         decodedChunks: Int,
-        nowSec: Long = System.currentTimeMillis() / 1000L,
+        nowSec: Long = GooseSessionClocks.current().nowSec(),
     ): StrapLastActivity {
         val showPeek = when {
             lastAttempt?.mode == OffloadMode.PEEK -> true
@@ -128,27 +164,25 @@ object GooseStrapHistory {
             StrapLastActivity(
                 key = "LAST PEEK",
                 value = formatRelativePeek(effectivePeek, nowSec),
-                delta = "$chunks chunks",
+                delta = if (broughtNothing(lastAttempt)) NOTHING_CAME else "$chunks chunks",
             )
         } else {
             StrapLastActivity(
                 key = "LAST SYNC",
                 value = GooseLogic.formatRelativeSync(lastSyncAt, nowSec),
-                delta = "$syncChunks chunks",
+                delta = if (broughtNothing(lastAttempt)) NOTHING_CAME else "$syncChunks chunks",
             )
         }
     }
 
-    fun formatRelativePeek(lastPeekSec: Long?, nowSec: Long = System.currentTimeMillis() / 1000L): String {
-        if (lastPeekSec == null || lastPeekSec <= 0L) return "No peek yet"
-        val delta = (nowSec - lastPeekSec).coerceAtLeast(0L)
-        return when {
-            delta < 60L -> "Peeked just now"
-            delta < 3600L -> "Peeked ${delta / 60L}m ago"
-            delta < 86400L -> "Peeked ${delta / 3600L}h ago"
-            else -> "Peeked ${delta / 86400L}d ago"
-        }
-    }
+    private const val NOTHING_CAME = "the last try brought nothing"
+
+    /** The last attempt has ended and no record came. Then the time beside it is not the time anything was read. */
+    private fun broughtNothing(attempt: OffloadAttempt?) = attempt?.end != null && attempt.recordsDecoded <= 0
+
+    fun formatRelativePeek(lastPeekSec: Long?, nowSec: Long = GooseSessionClocks.current().nowSec()): String =
+        if (lastPeekSec == null || lastPeekSec <= 0L) "No peek yet"
+        else com.noop.ui.glossary.GooseSourceLabel.formatHistoryRecency(null, lastPeekSec, nowSec)
 
     private fun formatTrimCell(attempt: OffloadAttempt): StrapIdentityValue {
         val extDelta = attempt.externalTrimDeltaPages

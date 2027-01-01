@@ -5,19 +5,17 @@ import com.noop.biohack.pk.DoseSourceKind
 import com.noop.biohack.pk.DoseUnit
 import com.noop.biohack.pk.FedState
 import com.noop.biohack.pk.Formulation
-import com.noop.biohack.pk.PkCompoundCatalog
 import com.noop.biohack.pk.PkDoseInput
 import com.noop.biohack.pk.PkProvenanceTier
-import com.noop.biohack.pk.PkSolver
 import com.noop.biohack.pk.Route
+import com.noop.biohack.pk.UnitFamily
 import java.time.ZoneId
 import java.time.ZoneOffset
-import kotlin.math.pow
 
 /**
  * First-order pharmacokinetic reference profile for a supplement, nootropic, or stimulant.
  * Retained for 100% source compatibility with existing callers; new callers should prefer
- * [com.noop.biohack.pk.PkCompoundSpec] and [com.noop.biohack.pk.PkCompoundCatalog].
+ * [com.noop.biohack.pk.PkCompoundSpec] and [com.noop.biohack.pk.ClinicalCatalog].
  */
 data class CompoundPkProfile(
     val id: String,
@@ -51,6 +49,29 @@ data class JournalQuantity(val amount: String, val unit: String) {
     }
 }
 
+/** What the columns of a dose's row still say, when the rest of the row cannot be read (Swift `UnreadableDose`). */
+data class UnreadableDose(val amount: Double? = null, val unit: String? = null)
+
+/** Whether a stored dose carried an explicit known route, omitted the key, or held an unknown code (Swift `DoseRouteOrigin`). */
+sealed interface DoseRouteOrigin {
+    val recordedRoute: Route?
+
+    data class Recorded(val route: Route) : DoseRouteOrigin {
+        override val recordedRoute: Route get() = route
+    }
+
+    data object Omitted : DoseRouteOrigin {
+        override val recordedRoute: Route? get() = null
+    }
+
+    data class Unrecognized(val rawCode: String) : DoseRouteOrigin {
+        override val recordedRoute: Route? get() = null
+    }
+}
+
+/** Stands where the amount of a dose would, when its row cannot be read (Swift `DoseEvent.unreadableText`). */
+const val DOSE_CANNOT_BE_READ = "cannot be read"
+
 /**
  * Logged dose event. Original 6 fields are preserved unchanged for full backward compatibility
  * with `BiohackStore`, `GooseLabScreen`, `GooseJournalCheckIn`, and Mac Bridge queries.
@@ -78,6 +99,22 @@ data class DoseEvent(
     val journalQuantity: JournalQuantity? = null,
     val utcOffsetSeconds: Int? = null,
     val stack: DoseStack? = null,
+    val injectionSite: String? = null,
+    val injectionSiteSource: String? = null,
+    val lotId: String? = null,
+    val presetId: String? = null,
+    val programId: String? = null,
+    val scheduleStepIndex: Int? = null,
+    /**
+     * Set when the dose's row is there and cannot be read (Swift `DoseEvent.unreadable`). [doseUnknown] is true then as well, so
+     * no level and no sum takes it. The core refuses to change or delete it.
+     */
+    val unreadable: UnreadableDose? = null,
+    /**
+     * Non-null only when the stored payload omitted `"route"` or carried an unknown route code. Null means [route] was recorded,
+     * keeping `.copy(route = ...)` synchronized on recorded-route instances.
+     */
+    val routeOriginOverride: DoseRouteOrigin? = null,
 ) {
     init {
         require(utcOffsetSeconds == null || utcOffsetSeconds in -64_800..64_800)
@@ -92,11 +129,29 @@ data class DoseEvent(
         }
     }
 
+    val routeOrigin: DoseRouteOrigin
+        get() = if (routeOriginOverride != null && route == Route.ORAL) routeOriginOverride else DoseRouteOrigin.Recorded(route)
+
+    val recordedRoute: Route? get() = routeOrigin.recordedRoute
+
+    fun withRecordedRoute(newRoute: Route): DoseEvent = copy(route = newRoute, routeOriginOverride = null)
+
+    fun withRouteOrigin(origin: DoseRouteOrigin): DoseEvent = when (origin) {
+        is DoseRouteOrigin.Recorded -> withRecordedRoute(origin.route)
+        else -> copy(route = Route.ORAL, routeOriginOverride = origin)
+    }
+
     /** Returns the dose's recorded capture offset [ZoneId], falling back to [fallback] when unset. */
     fun captureZoneOr(fallback: ZoneId): ZoneId =
         utcOffsetSeconds?.let(ZoneOffset::ofTotalSeconds) ?: fallback
 
-    /** Converts this persisted [DoseEvent] into a typed [PkDoseInput] for [PkEngine]. */
+    /**
+     * The mass a dose typed in mL held, worked out from the strength of its own vial when it was saved (Swift `DoseEvent.heldMg`). Null for a
+     * dose in any other unit, and when no vial says how strong it was.
+     */
+    val heldMg: Double? get() = doseMg.takeIf { doseUnit.family == UnitFamily.VOLUME && lotId != null && !doseUnknown && it > 0.0 }
+
+    /** Converts this persisted [DoseEvent] into a typed [PkDoseInput]. */
     fun toPkDoseInput(): PkDoseInput = PkDoseInput(
         id = id,
         compoundId = compoundId,
@@ -109,13 +164,11 @@ data class DoseEvent(
         overrideHalfLifeHours = overrideHalfLifeHours,
         scheduleId = scheduleId,
         utcOffsetSeconds = utcOffsetSeconds,
+        isUnreadable = unreadable != null,
+        heldMg = heldMg,
+        isRouteUnrecorded = recordedRoute == null,
     )
 }
-
-internal data class PkCurvePoint(
-    val epochSec: Long,
-    val remainingMg: Double,
-)
 
 enum class CaffeineRiskTier(val label: String) {
     LOW("CLEAR"),
@@ -171,11 +224,10 @@ data class MealTimingAssessment(
 )
 
 /**
- * Compound half-life & active-window decay curves plus physiological meal-timing classification
- * relative to nocturnal resting heart rate (RHR) nadir.
+ * Shared compound reference defaults and physiological meal-timing classification relative to
+ * nocturnal resting heart rate (RHR) nadir.
  *
- * Existing methods preserve 100% backward compatibility with `:app` callers while new Bateman
- * 1-compartment helpers delegate directly to [com.noop.biohack.pk.PkEngine] and [com.noop.biohack.pk.PkSolver].
+ * Pharmacokinetic level arithmetic is owned exclusively by the Swift core (`CorePk` / `CoreBiohack`, ADR-002).
  */
 object Pharmacokinetics {
 
@@ -241,194 +293,6 @@ object Pharmacokinetics {
         OMEGA_3,
         MELATONIN,
     )
-
-    /**
-     * Exact instantaneous / IV first-order exponential decay: `doseMg * 0.5^(elapsedHours / halfLifeHours)`.
-     * Returns `0.0` for timestamps prior to ingestion.
-     */
-    fun instantaneousDecayFromSingleDose(
-        doseMg: Double,
-        takenAtEpochSec: Long,
-        targetEpochSec: Long,
-        halfLifeHours: Double,
-    ): Double {
-        require(halfLifeHours > 0.0) { "halfLifeHours must be positive" }
-        if (doseMg <= 0.0 || targetEpochSec < takenAtEpochSec) return 0.0
-        val elapsedHours = (targetEpochSec - takenAtEpochSec) / 3600.0
-        return doseMg * 0.5.pow(elapsedHours / halfLifeHours)
-    }
-
-    /** Legacy alias for [instantaneousDecayFromSingleDose]. */
-    internal fun residualFromSingleDose(
-        doseMg: Double,
-        takenAtEpochSec: Long,
-        targetEpochSec: Long,
-        halfLifeHours: Double,
-    ): Double = instantaneousDecayFromSingleDose(
-        doseMg = doseMg,
-        takenAtEpochSec = takenAtEpochSec,
-        targetEpochSec = targetEpochSec,
-        halfLifeHours = halfLifeHours,
-    )
-
-    /** Additive instantaneous residual mg across all doses of a given compound (or all provided doses). */
-    internal fun residualMgAt(
-        doses: List<DoseEvent>,
-        targetEpochSec: Long,
-        compoundIdFilter: String? = null,
-    ): Double = doses
-        .asSequence()
-        .filter { !it.doseUnknown && it.halfLifeHours > 0.0 }
-        .filter { compoundIdFilter == null || it.compoundId == compoundIdFilter }
-        .sumOf { d ->
-            instantaneousDecayFromSingleDose(
-                doseMg = d.doseMg,
-                takenAtEpochSec = d.takenAtEpochSec,
-                targetEpochSec = targetEpochSec,
-                halfLifeHours = d.overrideHalfLifeHours ?: d.halfLifeHours,
-            )
-        }
-
-    /** Generates a sampled active-window decay curve between [startEpochSec] and [endEpochSec]. */
-    internal fun decayCurve(
-        doses: List<DoseEvent>,
-        startEpochSec: Long,
-        endEpochSec: Long,
-        stepMinutes: Int = 30,
-        compoundIdFilter: String? = null,
-    ): List<PkCurvePoint> {
-        require(stepMinutes >= 1) { "stepMinutes must be >= 1" }
-        if (endEpochSec < startEpochSec) return emptyList()
-        val stepSec = stepMinutes * 60L
-        val points = mutableListOf<PkCurvePoint>()
-        var t = startEpochSec
-        while (t <= endEpochSec) {
-            points.add(PkCurvePoint(t, residualMgAt(doses, t, compoundIdFilter)))
-            t += stepSec
-        }
-        if (points.lastOrNull()?.epochSec != endEpochSec) {
-            points.add(PkCurvePoint(endEpochSec, residualMgAt(doses, endEpochSec, compoundIdFilter)))
-        }
-        return points
-    }
-
-    /**
-     * Evaluates residual caffeine burden at planned [bedtimeEpochSec] using Goose's legacy
-     * instantaneous 5.5 h half-life decay for full backward compatibility with existing `:app` callers.
-     * New callers wanting oral absorption (`Tmax = 0.75 h`, `F = 0.99`, fed lag, clear-by timestamp)
-     * should call [assessCaffeineAtBedtimeBateman].
-     */
-    fun assessCaffeineAtBedtime(
-        doses: List<DoseEvent>,
-        bedtimeEpochSec: Long,
-        cautionThresholdMg: Double = CAFFEINE_CAUTION_BEDTIME_MG,
-        highRiskThresholdMg: Double = CAFFEINE_HIGH_RISK_BEDTIME_MG,
-    ): CaffeineBedtimeAssessment {
-        val caffeineDoses = doses.filter {
-            it.compoundId.equals("caffeine", ignoreCase = true) && it.takenAtEpochSec <= bedtimeEpochSec
-        }
-        val residual = residualMgAt(caffeineDoses, bedtimeEpochSec)
-        val total = caffeineDoses.filter { !it.doseUnknown }.sumOf { it.doseMg }
-        val lastDoseSec = caffeineDoses.maxOfOrNull { it.takenAtEpochSec }
-        val hoursSinceLast = lastDoseSec?.let { (bedtimeEpochSec - it) / 3600.0 }
-        return buildCaffeineAssessment(
-            residual = residual,
-            total = total,
-            hoursSinceLast = hoursSinceLast,
-            cautionThresholdMg = cautionThresholdMg,
-            highRiskThresholdMg = highRiskThresholdMg,
-        )
-    }
-
-    /**
-     * Evaluates residual systemic caffeine `A_central(bedtime)` using the clean-room 1-compartment
-     * Bateman oral absorption model (`Tmax = 0.75 h`, `t½ = 5.5 h` or optional personal `USER_OVERRIDE`,
-     * `F = 0.99`, optional `CoreFood` meal-lag integration).
-     */
-    fun assessCaffeineAtBedtimeBateman(
-        doses: List<DoseEvent>,
-        bedtimeEpochSec: Long,
-        mealEpochsSec: List<Long> = emptyList(),
-        overrideHalfLifeHours: Double? = null,
-        cautionThresholdMg: Double = CAFFEINE_CAUTION_BEDTIME_MG,
-        highRiskThresholdMg: Double = CAFFEINE_HIGH_RISK_BEDTIME_MG,
-    ): CaffeineBatemanAssessment {
-        val caffeineEvents = doses.filter {
-            it.compoundId.equals("caffeine", ignoreCase = true) && it.takenAtEpochSec <= bedtimeEpochSec
-        }
-        val baseSpec = if (overrideHalfLifeHours != null) {
-            PkCompoundCatalog.CAFFEINE.withUserOverrideHalfLife(overrideHalfLifeHours)
-        } else {
-            PkCompoundCatalog.CAFFEINE
-        }
-        val inputs = caffeineEvents.map { ev ->
-            val explicitOverride = ev.overrideHalfLifeHours
-                ?: ev.halfLifeHours.takeIf { it > 0.0 && kotlin.math.abs(it - CAFFEINE_HALF_LIFE_HOURS) > 1e-6 }
-            ev.toPkDoseInput().copy(
-                overrideHalfLifeHours = overrideHalfLifeHours ?: explicitOverride,
-            )
-        }
-        val resolved = inputs.mapNotNull { PkSolver.resolveDoseKinetics(baseSpec, it, mealEpochsSec) }
-        val (centralAtBed, totalBodyAtBed) = PkSolver.evaluateSuperpositionAt(resolved, bedtimeEpochSec)
-        val depotAtBed = (totalBodyAtBed - centralAtBed).coerceAtLeast(0.0)
-        val clearBelowCaution = PkSolver.findClearBelowEpochSec(
-            resolvedDoses = resolved,
-            thresholdCanonical = cautionThresholdMg,
-            referenceEpochSec = caffeineEvents.minOfOrNull { it.takenAtEpochSec } ?: bedtimeEpochSec,
-        )
-        val total = inputs.filter { !it.doseUnknown }.sumOf { it.quantity.toCanonical() }
-        val lastDoseSec = caffeineEvents.maxOfOrNull { it.takenAtEpochSec }
-        val hoursSinceLast = lastDoseSec?.let { (bedtimeEpochSec - it) / 3600.0 }
-        val tier = if (overrideHalfLifeHours != null || resolved.any { it.dose.overrideHalfLifeHours != null }) {
-            PkProvenanceTier.USER_OVERRIDE
-        } else {
-            baseSpec.provenance.sourceTier
-        }
-        val base = buildCaffeineAssessment(
-            residual = centralAtBed,
-            total = total,
-            hoursSinceLast = hoursSinceLast,
-            cautionThresholdMg = cautionThresholdMg,
-            highRiskThresholdMg = highRiskThresholdMg,
-        )
-        return CaffeineBatemanAssessment(
-            base = base,
-            depotMgAtBedtime = depotAtBed,
-            totalBodyMgAtBedtime = totalBodyAtBed,
-            clearBelowCautionEpochSec = clearBelowCaution,
-            hasUnknownDose = caffeineEvents.any { it.doseUnknown },
-            provenanceTier = tier,
-        )
-    }
-
-    private fun buildCaffeineAssessment(
-        residual: Double,
-        total: Double,
-        hoursSinceLast: Double?,
-        cautionThresholdMg: Double,
-        highRiskThresholdMg: Double,
-    ): CaffeineBedtimeAssessment {
-        val tier = when {
-            residual >= highRiskThresholdMg -> CaffeineRiskTier.HIGH
-            residual >= cautionThresholdMg -> CaffeineRiskTier.MODERATE
-            else -> CaffeineRiskTier.LOW
-        }
-        val summary = when (tier) {
-            CaffeineRiskTier.LOW ->
-                "${"%.0f".format(residual)} mg residual at bedtime · below sleep-architecture threshold"
-            CaffeineRiskTier.MODERATE ->
-                "${"%.0f".format(residual)} mg residual at bedtime · may blunt slow-wave deep sleep"
-            CaffeineRiskTier.HIGH ->
-                "${"%.0f".format(residual)} mg residual at bedtime · elevated adenosine blockade risk"
-        }
-        return CaffeineBedtimeAssessment(
-            residualMgAtBedtime = residual,
-            totalDailyMg = total,
-            riskTier = tier,
-            hoursSinceLastDose = hoursSinceLast,
-            summary = summary,
-        )
-    }
 
     /**
      * Classifies last-meal-to-bedtime delta against autonomic digestion recovery and optional

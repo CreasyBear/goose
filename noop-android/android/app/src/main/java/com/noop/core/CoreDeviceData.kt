@@ -4,11 +4,55 @@ import com.noop.data.DeviceRegistry
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 
-/** Deletes and re-keys a device's rows in the shared core; a no-op success when this build has no core. */
+/** Device custody and WHOOP registry maintenance in the shared store. */
 object CoreDeviceData : DeviceRegistry.SharedCore {
-    override fun deleteData(id: String): Boolean = run("device.deleteData", JSONObject().put("id", id))
-    override fun reKey(from: String, to: String): Boolean =
-        run("device.reKey", JSONObject().put("from", from).put("to", to))
+    private val writes = CoreWrite()
+
+    override suspend fun forget(id: String) {
+        writes.custody(id, CoreWrite.Custody.DeleteDeviceData)
+    }
+
+    override suspend fun clearRecordings(id: String) {
+        StorePort.clearRecordings(ClearRecordingsRequest(id = DeviceId(id))).requireStore()
+    }
+
+    override suspend fun adoptSerial(from: String, to: String, peripheralId: String): Boolean =
+        StorePort.adoptSerial(AdoptSerialRequest(
+            from = DeviceId(from), to = DeviceId(to), peripheral = PeripheralId(peripheralId),
+        )).fold(onOk = { it.value.adopted }, onErr = { false })
+
+    override suspend fun setActive(id: String, now: Long) {
+        StorePort.setActive(SetActiveRequest(id = DeviceId(id), now = EpochSeconds(now))).requireStore()
+    }
+
+    /** Absence of the history table is an empty native answer. Any read failure must abort deletion. */
+    override suspend fun earlierIds(id: String): Set<String> =
+        StorePort.earlierIds(EarlierIdsRequest(id = DeviceId(id))).requireStore()
+            .value.mapTo(linkedSetOf()) { it.value }
+
+    /** EarlierIdsTest fixture only. Live reads always go through the Swift registry. */
+    internal const val SQL_EARLIER_IDS =
+        "WITH RECURSIVE given(earlier, later) AS (SELECT substr(key, length('device.idGiven.v1:') + 1), value " +
+            "FROM coreHostState WHERE key GLOB 'device.idGiven.v1:*'), " +
+            "ids(id) AS (SELECT :id UNION SELECT given.earlier FROM given JOIN ids ON given.later = ids.id " +
+            "WHERE given.earlier NOT IN (SELECT id FROM pairedDevice)) " +
+            "SELECT id FROM ids WHERE id <> :id"
+
+    /** Existing SQLite transaction fixture with an injected transport. */
+    internal fun setActiveWith(id: String, now: Long, invoker: (String, String) -> String?) {
+        val raw = invoker(
+            "device.setActive",
+            JSONObject().put("id", id).put("now", now).toString(),
+        ) ?: throw IllegalStateException("device.setActive unavailable")
+        val json = runCatching { JSONObject(raw) }.getOrNull()
+            ?: throw IllegalStateException("device.setActive malformed response")
+        if (json.has("error")) {
+            val error = json.optString("error")
+            if (error == "notFound") throw NoSuchElementException("device.setActive: $id notFound")
+            throw IllegalStateException("device.setActive failed: $error")
+        }
+        check(json.optBoolean("ok")) { "device.setActive rejected: $raw" }
+    }
 
     // MARK: - One WHOOP entry
     //
@@ -51,6 +95,7 @@ object CoreDeviceData : DeviceRegistry.SharedCore {
         }
     }
 
+    /** Null when the core could not do it. That there is no entry to take over is an answer: [TakeOver.took] false. */
     fun takeOver(peripheralId: String, model: String, nickname: String?, makeActive: Boolean): TakeOver? =
         answer("device.whoopTakeOver",
                JSONObject().put("peripheralId", peripheralId).put("model", model)

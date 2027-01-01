@@ -41,67 +41,67 @@ public enum NightlyVitals {
     }
 
     /// Bitmask of hardware-quality causes observed at a given second.
-    public struct Cause: OptionSet, Codable, Equatable, Hashable, Sendable {
-        public let rawValue: Int
-        public init(rawValue: Int) { self.rawValue = rawValue }
+    package struct Cause: OptionSet, Codable, Equatable, Hashable, Sendable {
+        package let rawValue: Int
+        package init(rawValue: Int) { self.rawValue = rawValue }
 
         /// R18 `@36` `hr_quality_flags` bit 7 clear (`(flags & 0x80) == 0`).
-        public static let hrQualityBit7Clear = Cause(rawValue: 1 << 0)
+        package static let hrQualityBit7Clear = Cause(rawValue: 1 << 0)
         /// Explicit WRIST_OFF..WRIST_ON event interval.
-        public static let wristOffEvent      = Cause(rawValue: 1 << 1)
+        static let wristOffEvent      = Cause(rawValue: 1 << 1)
         /// R18 `@108/@109` paired optical sentinel (`opticalAmpA == 128 && opticalAmpB == 128`).
-        public static let opticalMarker128   = Cause(rawValue: 1 << 2)
+        static let opticalMarker128   = Cause(rawValue: 1 << 2)
         /// Both R18 optical baselines at @106/@107 are zero.
-        public static let notOnWrist         = Cause(rawValue: 1 << 3)
+        static let notOnWrist         = Cause(rawValue: 1 << 3)
         /// Exactly one of `@108`/`@109` is 128 (inconsistent optical marker).
-        public static let opticalInconsistent = Cause(rawValue: 1 << 4)
+        static let opticalInconsistent = Cause(rawValue: 1 << 4)
     }
 
     /// Evaluation policy parameters.
-    public struct Rule: Codable, Equatable, Sendable {
-        public let id: String
-        public let version: Int
+    package struct Rule: Codable, Equatable, Sendable {
+        package let id: String
+        package let version: Int
         /// Scale applied ONCE to raw RR intervals at intake (`1.0` default; `1000.0/1024.0` comparison arm).
-        public let rrScale: Double
+        package let rrScale: Double
         /// Bin width in seconds (300 s = 5 min).
-        public let windowSec: Int
+        let windowSec: Int
         /// Minimum observed-normal NN beats per full bin.
-        public let minCleanBeats: Int
+        let minCleanBeats: Int
         /// Minimum legal successive pairs per full bin.
-        public let minLegalPairs: Int
+        let minLegalPairs: Int
         /// Minimum summed duration (ms) of observed-normal NN per full bin.
-        public let minNormalSumMs: Double
+        let minNormalSumMs: Double
         /// Exact rational per-bin artefact cap: `A * maxWindowArtefactDen <= N * maxWindowArtefactNum`.
-        public let maxWindowArtefactNum: Int
-        public let maxWindowArtefactDen: Int
+        let maxWindowArtefactNum: Int
+        let maxWindowArtefactDen: Int
         /// Exact rational whole-night artefact cap across ALL full bins: `sum(A) * den <= sum(N) * num`.
-        public let maxNightArtefactNum: Int
-        public let maxNightArtefactDen: Int
+        let maxNightArtefactNum: Int
+        let maxNightArtefactDen: Int
         /// Minimum number of qualifying full bins for a night.
-        public let minValidWindows: Int
+        let minValidWindows: Int
         /// Require `2 * validBins >= totalFullBins` (at least half of full primary-group bins).
-        public let requireHalfFullBins: Bool
+        let requireHalfFullBins: Bool
         /// Maximum allowed local/run pre-correction over-count ratio `sum(RR) / (1000 * span)`.
-        public let maxOverCountRatio: Double
+        let maxOverCountRatio: Double
         /// Optional per-window HR-vs-RR agreement tolerance in bpm (`|60000/meanNN - meanHR| <= tol`).
-        public let hrRrMaxDisagreementBpm: Double?
+        let hrRrMaxDisagreementBpm: Double?
         /// Optional per-record/second HR-vs-RR relative mismatch veto (`|60000/bpm - medianRR| / (60000/bpm) > tol`).
-        public let maxRecordHrRrRelMismatch: Double?
+        let maxRecordHrRrRelMismatch: Double?
         /// Enforced hardware-quality causes. Unenforced causes are still counted in `Audit`.
-        public let gates: Cause
+        package let gates: Cause
         /// Minimum distinct eligible 1-sec HR samples per 300 s bin for RHR (`240` for W5.2).
-        public let rhrMinBinSamples: Int
+        let rhrMinBinSamples: Int
         /// Consecutive qualifying 5-min bins required for `rhrLow30` (`6` = 30 min).
-        public let rhrLongWindowBins: Int
+        let rhrLongWindowBins: Int
         /// Inclusive valid HR bounds (bpm) for RHR and HR-vs-RR checks.
-        public let hrMinBpm: Int
-        public let hrMaxBpm: Int
+        let hrMinBpm: Int
+        let hrMaxBpm: Int
         /// Whether to reject raw 500-ms WHOOP 5/MG fill beats on channels 5/7 when same-second HR < 100.
-        public let rejectRaw500Fill: Bool
+        let rejectRaw500Fill: Bool
         /// Whether to run drop-only mode instead of bounded L-T repair (comparison arm).
-        public let dropOnly: Bool
+        let dropOnly: Bool
 
-        public init(
+        package init(
             id: String = "lt-v1",
             version: Int = 1,
             rrScale: Double = 1.0,
@@ -152,17 +152,17 @@ public enum NightlyVitals {
         }
 
         /// W5.2 default shadow rule (`lt-v1`).
-        public static let ltV1 = Rule()
+        package static let ltV1 = Rule()
 
         /// Strict-gate comparison arm enforcing all 4 R18/wear causes (+ inconsistent optical).
-        public static let ltV1Strict = Rule(
+        package static let ltV1Strict = Rule(
             id: "lt-v1-strict",
             version: 1,
             gates: [.hrQualityBit7Clear, .wristOffEvent, .opticalMarker128, .notOnWrist, .opticalInconsistent]
         )
 
         /// Legacy compatibility arm delegating directly to shipped `SleepStager` functions.
-        public static let malikV1 = Rule(
+        package static let malikV1 = Rule(
             id: "malik-v1",
             version: 0,
             minCleanBeats: HRVAnalyzer.minBeats,
@@ -184,12 +184,12 @@ public enum NightlyVitals {
     // MARK: - Hardware Quality Mask
 
     /// One half-open `[start, end)` second span with its active hardware-quality cause bitset.
-    public struct MaskSpan: Codable, Equatable, Sendable {
-        public let start: Int
-        public let end: Int
-        public let causes: Cause
+    package struct MaskSpan: Codable, Equatable, Sendable {
+        package let start: Int
+        package let end: Int
+        let causes: Cause
 
-        public init(start: Int, end: Int, causes: Cause) {
+        package init(start: Int, end: Int, causes: Cause) {
             self.start = start
             self.end = end
             self.causes = causes
@@ -197,29 +197,29 @@ public enum NightlyVitals {
     }
 
     /// Evidence-only hardware quality mask over a session/night window `[start, end)`.
-    public struct Mask: Codable, Equatable, Sendable {
+    package struct Mask: Codable, Equatable, Sendable {
         /// Sorted, disjoint half-open spans carrying at least one observed cause.
-        public let spans: [MaskSpan]
+        package let spans: [MaskSpan]
         /// Distinct seconds in `[start, end)` that carried positive quality/wear evidence.
-        public let evidenceSeconds: Int
+        let evidenceSeconds: Int
         /// Total integer seconds in the masked range (`max(0, end - start)`).
-        public let totalSeconds: Int
+        let totalSeconds: Int
         /// Transparent per-cause second counts across `[start, end)` (regardless of `Rule.gates`).
-        public let bit7ClearSeconds: Int
-        public let wristOffSeconds: Int
-        public let opticalMarker128Seconds: Int
-        public let opticalInconsistentSeconds: Int
-        public let notOnWristSeconds: Int
+        package let bit7ClearSeconds: Int
+        package let wristOffSeconds: Int
+        package let opticalMarker128Seconds: Int
+        package let opticalInconsistentSeconds: Int
+        package let notOnWristSeconds: Int
         private let unmaskedEvidenceSeconds: [Int]
 
-        public static let empty = Mask(
+        package static let empty = Mask(
             spans: [], evidenceSeconds: 0, totalSeconds: 0,
             bit7ClearSeconds: 0, wristOffSeconds: 0,
             opticalMarker128Seconds: 0, opticalInconsistentSeconds: 0,
             notOnWristSeconds: 0
         )
 
-        public init(
+        package init(
             spans: [MaskSpan],
             evidenceSeconds: Int,
             totalSeconds: Int,
@@ -242,7 +242,7 @@ public enum NightlyVitals {
         }
 
         /// Causes observed at integer second `ts` (binary search over sorted disjoint spans).
-        public func causes(at ts: Int) -> Cause {
+        func causes(at ts: Int) -> Cause {
             var lo = 0
             var hi = spans.count - 1
             while lo <= hi {
@@ -269,7 +269,7 @@ public enum NightlyVitals {
         }
 
         /// Count seconds inside `[winStart, winEnd)` where `causes` intersects `enabledGates`.
-        public func gatedSeconds(in winStart: Int, end winEnd: Int, gates: Cause) -> Int {
+        package func gatedSeconds(in winStart: Int, end winEnd: Int, gates: Cause) -> Int {
             guard winEnd > winStart, !gates.isEmpty else { return 0 }
             var total = 0
             var loIndex = 0
@@ -293,11 +293,11 @@ public enum NightlyVitals {
     }
 
     /// Builder for the evidence-only hardware quality mask.
-    public enum HardwareQuality {
+    package enum HardwareQuality {
 
         /// Build a sorted disjoint hardware-quality mask over `[start, end)`.
         /// Only observed aux and explicit OFF spans contribute to coverage.
-        public static func mask(
+        package static func mask(
             aux: [V18AuxSample],
             sleepState: [SleepStateSample],
             wristOff: [(start: Int, end: Int)],
@@ -330,7 +330,7 @@ public enum NightlyVitals {
                         c.insert(.opticalInconsistent)
                     }
                 }
-                let contact = OpticalContact(row)
+                let contact = SkinContact(row)
                 if contact != .unknown { hasEv = true }
                 if contact == .absent { c.insert(.notOnWrist) }
                 if hasEv { evidenceSecs.insert(row.ts) }
@@ -436,7 +436,7 @@ public enum NightlyVitals {
         /// Read-time WHOOP 5/MG raw-word 500 ms fill signature check.
         /// Checked on raw `rrMs == 500` BEFORE `rrScale` is applied, strictly for channels 5 or 7
         /// with observed same-second HR `< 100` (499, 501, HR == 100, missing HR, or word 512 do not trigger).
-        public static func isRawFillBeat(rrMs: Int, srcChannel: Int?, sameSecondHrBpm: Int?) -> Bool {
+        static func isRawFillBeat(rrMs: Int, srcChannel: Int?, sameSecondHrBpm: Int?) -> Bool {
             guard let ch = srcChannel, (ch == 5 || ch == 7) else { return false }
             guard rrMs == 500 else { return false }
             guard let bpm = sameSecondHrBpm, bpm > 0, bpm < 100 else { return false }
@@ -447,34 +447,34 @@ public enum NightlyVitals {
     // MARK: - Audit & Outcome
 
     public struct Audit: Codable, Equatable, Sendable {
-        public let ruleId: String
-        public let ruleVersion: Int
-        public let rrScale: Double
-        public let beatsIn: Int
-        public let beatsUsed: Int
-        public let affectedOriginals: Int
-        public let artefactFraction: Double
-        public let nEctopic: Int
-        public let nMissed: Int
-        public let nExtra: Int
-        public let nLongShort: Int
-        public let nRangeRejected: Int
-        public let nHardwareGated: Int
-        public let nHrRrMismatch: Int
-        public let nFillRejected: Int
-        public let windowsValid: Int
-        public let windowsTotal: Int
-        public let gatedSeconds: Int
-        public let maskCoverage: Double
-        public let bit7ClearSeconds: Int
-        public let wristOffSeconds: Int
-        public let opticalMarker128Seconds: Int
-        public let opticalInconsistentSeconds: Int
-        public let notOnWristSeconds: Int
-        public let jitterR1: Double?
-        public let rrHrRatio: Double?
+        package let ruleId: String
+        package let ruleVersion: Int
+        package let rrScale: Double
+        package let beatsIn: Int
+        package let beatsUsed: Int
+        package let affectedOriginals: Int
+        package let artefactFraction: Double
+        package let nEctopic: Int
+        package let nMissed: Int
+        package let nExtra: Int
+        package let nLongShort: Int
+        package let nRangeRejected: Int
+        package let nHardwareGated: Int
+        package let nHrRrMismatch: Int
+        package let nFillRejected: Int
+        package let windowsValid: Int
+        package let windowsTotal: Int
+        package let gatedSeconds: Int
+        package let maskCoverage: Double
+        package let bit7ClearSeconds: Int
+        package let wristOffSeconds: Int
+        package let opticalMarker128Seconds: Int
+        package let opticalInconsistentSeconds: Int
+        package let notOnWristSeconds: Int
+        package let jitterR1: Double?
+        package let rrHrRatio: Double?
         /// Counts of original full-bin beats by `RRInterval.transport` raw value (-1 = nil/legacy).
-        public let beatsByTransport: [Int: Int]
+        let beatsByTransport: [Int: Int]
 
         public init(
             ruleId: String,
@@ -535,20 +535,20 @@ public enum NightlyVitals {
         }
     }
 
-    public struct GapAudit: Codable, Equatable, Sendable {
-        public var observedBeats = 0, estimatedMissingBeats = 0, ambiguousEdgeCount = 0
-        public var mnarRiskFlag = false
+    package struct GapAudit: Codable, Equatable, Sendable {
+        package var observedBeats = 0, estimatedMissingBeats = 0, ambiguousEdgeCount = 0
+        package var mnarRiskFlag = false
     }
 
     public struct Outcome: Codable, Equatable, Sendable {
-        public var matchedMeanRrMs: Double?
-        public var gapAudit: GapAudit?
+        package var matchedMeanRrMs: Double?
+        package var gapAudit: GapAudit?
         public let hrvMs: Double?
-        public let hrvReason: Reason
-        public let rhrLow5: Double?
-        public let rhrLow30: Double?
-        public let rhrReason: Reason
-        public let audit: Audit
+        package let hrvReason: Reason
+        package let rhrLow5: Double?
+        package let rhrLow30: Double?
+        package let rhrReason: Reason
+        package let audit: Audit
 
         public init(
             hrvMs: Double?,
@@ -569,24 +569,52 @@ public enum NightlyVitals {
 
     // MARK: - Canonical Session & Ordering Helpers
 
-    /// Select the primary sleep session: longest duration (preferring non-hrOnly when available),
-    /// ties broken by earliest `start`.
-    public static func primarySession(from sessions: [SleepSession]) -> SleepSession? {
+    /// Select the primary sleep session using `SleepStageTotals.mainNightIndex` over bridged night candidates
+    /// (preferring non-hrOnly when available), rather than duration or recency alone.
+    static func primarySession(from sessions: [SleepSession]) -> SleepSession? {
+        primarySession(from: sessions, offsetSec: 0, habitualMidsleepSec: nil)
+    }
+
+    static func primarySession(from sessions: [SleepSession], offsetSec: Int,
+                               habitualMidsleepSec: Int? = nil) -> SleepSession? {
         guard !sessions.isEmpty else { return nil }
         let motion = sessions.filter { !$0.hrOnly }
         let pool = motion.isEmpty ? sessions : motion
-        return pool.min { a, b in
-            let durA = a.end - a.start
-            let durB = b.end - b.start
-            if durA != durB { return durA > durB }
-            return a.start < b.start
+        let candidates = pool.enumerated().map { idx, s in
+            SleepStageTotals.NightCandidate(
+                id: String(idx),
+                block: SleepStageTotals.NightBlock(start: s.start, end: s.end),
+                edited: false
+            )
         }
+        if let group = SleepStageTotals.mainNightGroupCandidates(
+            candidates, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec
+        ) {
+            let groupCandidates = group.indices.map { idx in
+                SleepStageTotals.NightCandidate(
+                    id: String(idx),
+                    block: SleepStageTotals.NightBlock(start: pool[idx].start, end: pool[idx].end),
+                    edited: false
+                )
+            }
+            if let picked = SleepStageTotals.mainNightIndex(
+                groupCandidates, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec
+            ), let idx = Int(picked.id), pool.indices.contains(idx) {
+                return pool[idx]
+            }
+        }
+        if let picked = SleepStageTotals.mainNightIndex(
+            candidates, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec
+        ), let idx = Int(picked.id), pool.indices.contains(idx) {
+            return pool[idx]
+        }
+        return pool.first
     }
 
     /// Resolve primary-night fragment blocks (`[(start, end)]`).
     /// Uses caller-supplied `mainNightBlocks`, even when empty. With no supplied selection,
     /// computes the same main-night group from the candidate sleep sessions.
-    public static func primaryNightFragments(
+    static func primaryNightFragments(
         sessions: [SleepSession],
         mainNightBlocks: [SleepStageTotals.NightBlock]? = nil,
         tzOffsetSec: Int = 0
@@ -597,16 +625,22 @@ public enum NightlyVitals {
         let motion = sessions.filter { !$0.hrOnly }
         let pool = motion.isEmpty ? sessions : motion
         guard !pool.isEmpty else { return [] }
-        let blocks = pool.map { SleepStageTotals.NightBlock(start: $0.start, end: $0.end) }
-        if let indices = SleepStageTotals.mainNightGroupIndices(blocks, offsetSec: tzOffsetSec) {
-            return indices.map { (pool[$0].start, pool[$0].end) }.sorted { $0.start < $1.start }
+        let candidates = pool.enumerated().map { idx, s in
+            SleepStageTotals.NightCandidate(
+                id: String(idx),
+                block: SleepStageTotals.NightBlock(start: s.start, end: s.end),
+                edited: false
+            )
         }
-        guard let primary = primarySession(from: pool) else { return [] }
+        if let group = SleepStageTotals.mainNightGroupCandidates(candidates, offsetSec: tzOffsetSec) {
+            return group.indices.map { (pool[$0].start, pool[$0].end) }.sorted { $0.start < $1.start }
+        }
+        guard let primary = primarySession(from: pool, offsetSec: tzOffsetSec) else { return [] }
         return [(primary.start, primary.end)]
     }
 
     /// Order by timestamp and proven ordinal. Two observations in one second require distinct ordinals.
-    public static func canonicalSortRR(_ rows: [RRInterval]) -> (sorted: [RRInterval], ambiguous: Bool) {
+    static func canonicalSortRR(_ rows: [RRInterval]) -> (sorted: [RRInterval], ambiguous: Bool) {
         guard rows.count > 1 else { return (rows, false) }
         var indexed = rows.enumerated().map { (orig: $0.offset, row: $0.element) }
         indexed.sort { a, b in
@@ -631,7 +665,7 @@ public enum NightlyVitals {
     // MARK: - Main Evaluation Entry Point
 
     /// Evaluate hardware-gated nightly HRV and named decimal RHR (`rhrLow5`, `rhrLow30`).
-    public static func evaluate(
+    package static func evaluate(
         sessions: [SleepSession],
         mainNightBlocks: [SleepStageTotals.NightBlock]? = nil,
         rr: [RRInterval],
@@ -646,7 +680,11 @@ public enum NightlyVitals {
             return evaluateLegacyMalik(sessions: sessions, rr: rr, hr: hr, mask: mask, rule: rule)
         }
 
-        let primary = primarySession(from: sessions)
+        // The parts of the main night, when the caller has chosen it: a longer sleep by day is not the night.
+        let night = mainNightBlocks.map { blocks in
+            sessions.filter { s in blocks.contains { $0.start == s.start && $0.end == s.end } }
+        } ?? sessions
+        let primary = primarySession(from: night.isEmpty ? sessions : night)
         let fragments = primaryNightFragments(
             sessions: sessions,
             mainNightBlocks: mainNightBlocks,

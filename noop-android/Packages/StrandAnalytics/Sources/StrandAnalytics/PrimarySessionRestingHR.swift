@@ -33,28 +33,49 @@ public enum PrimarySessionRestingHR {
     /// One sleep session for a wake day: its duration and its raw (possibly-invalid) HR samples in bpm.
     /// Wake-day assignment and session building stay in the caller (`AnalyticsEngine`); this type is the
     /// minimal input the pure metric needs, so it is testable with no engine, DB, or clock.
-    public struct Session: Sendable, Equatable {
-        public let durationSec: Double
-        public let bpm: [Int]
-        public init(durationSec: Double, bpm: [Int]) {
+    struct Session: Sendable, Equatable {
+        let durationSec: Double
+        let bpm: [Int]
+        init(durationSec: Double, bpm: [Int]) {
             self.durationSec = durationSec
             self.bpm = bpm
         }
     }
 
     /// The worn-HR range `AnalyticsEngine` uses when deciding a sample is real; reused so validity is one rule.
-    public static let defaultValidBpm: ClosedRange<Int> = 30...220
+    package static let defaultValidBpm: ClosedRange<Int> = 30...220
     /// Provisional minimum valid-sample coverage before a value is returned. A sample count is cadence-blind;
     /// the exact rule is a tuning parameter for the multi-participant validation the issue calls for.
-    public static let defaultMinValidSamples = 30
+    package static let defaultMinValidSamples = 30
 
-    /// Mean valid HR of the LONGEST session, or `nil` when no session clears `minValidSamples` valid samples.
-    public static func meanHR(sessions: [Session],
+    /// Route primary-session selection through `SleepStageTotals.mainNightIndex` while keeping
+    /// timestamp-free `Session` alignment uniform and preserving first-wins tie order.
+    private static func selectPrimary(_ sessions: [Session]) -> Session? {
+        guard !sessions.isEmpty else { return nil }
+        let anchorCenter = 86_400 + SleepStageTotals.coldStartAnchorSec
+        let candidates = sessions.enumerated().map { idx, session -> SleepStageTotals.NightCandidate in
+            let clamped = session.durationSec.isFinite ? min(max(0, session.durationSec), 864_000) : 0
+            let dur = Int(clamped.rounded())
+            let alignedStart = anchorCenter - (dur / 2)
+            return SleepStageTotals.NightCandidate(
+                id: String(idx),
+                block: SleepStageTotals.NightBlock(start: alignedStart, end: alignedStart + dur),
+                edited: false
+            )
+        }
+        guard let picked = SleepStageTotals.mainNightIndex(candidates, offsetSec: 0),
+              let idx = Int(picked.id),
+              sessions.indices.contains(idx) else {
+            return nil
+        }
+        return sessions[idx]
+    }
+
+    /// Mean valid HR of the primary sleep session, or `nil` when no session clears `minValidSamples` valid samples.
+    static func meanHR(sessions: [Session],
                               validBpm: ClosedRange<Int> = defaultValidBpm,
                               minValidSamples: Int = defaultMinValidSamples) -> Double? {
-        // Primary = longest by duration. `max(by:)` keeps the FIRST of equal-duration sessions (only a
-        // strictly-longer one replaces it); Kotlin `maxByOrNull` resolves ties the same way, so parity holds.
-        guard let primary = sessions.max(by: { $0.durationSec < $1.durationSec }) else { return nil }
+        guard let primary = selectPrimary(sessions) else { return nil }
         let valid = primary.bpm.filter { validBpm.contains($0) }
         guard valid.count >= minValidSamples else { return nil }
         return Double(valid.reduce(0, +)) / Double(valid.count)
@@ -64,12 +85,12 @@ public enum PrimarySessionRestingHR {
     /// duration. The fixed `minValidSamples` gate is cadence-blind, so the accruing shadow dataset needs to
     /// weight/filter each night's mean by how well-covered it was — but this deliberately records the raw
     /// inputs, NOT a derived coverage fraction, so the later multi-participant holdout can pick its own
-    /// coverage definition rather than inheriting one. Same longest-session selection + gate as `meanHR`
+    /// coverage definition rather than inheriting one. Same primary-session selection + gate as `meanHR`
     /// (returns `nil` in lockstep with it), so the mean and its coverage are always emitted together. Still
     /// pure + unwired — shadow instrumentation only. Twin of Kotlin `PrimarySessionRestingHR.coverage`.
     public struct Coverage: Sendable, Equatable {
         /// Valid HR samples in the primary session (the count the `minValidSamples` gate saw).
-        public let validSamples: Int
+        package let validSamples: Int
         /// The primary (longest) session's duration in seconds.
         public let durationSec: Double
         public init(validSamples: Int, durationSec: Double) {
@@ -80,10 +101,10 @@ public enum PrimarySessionRestingHR {
 
     /// The primary session's valid-sample count + duration, or `nil` in lockstep with `meanHR` (no session
     /// clears `minValidSamples`). Selection + gate mirror `meanHR` exactly.
-    public static func coverage(sessions: [Session],
+    static func coverage(sessions: [Session],
                                 validBpm: ClosedRange<Int> = defaultValidBpm,
                                 minValidSamples: Int = defaultMinValidSamples) -> Coverage? {
-        guard let primary = sessions.max(by: { $0.durationSec < $1.durationSec }) else { return nil }
+        guard let primary = selectPrimary(sessions) else { return nil }
         let valid = primary.bpm.filter { validBpm.contains($0) }
         guard valid.count >= minValidSamples else { return nil }
         return Coverage(validSamples: valid.count, durationSec: primary.durationSec)

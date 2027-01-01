@@ -40,14 +40,14 @@ public struct LabMarkerCsvRow: Sendable, Equatable {
     /// has no unit column for a known marker; empty for a unit-less custom marker.
     public var unit: String
     /// True when the marker name didn't match the catalog and imported as a custom marker.
-    public var isCustomMarker: Bool
+    var isCustomMarker: Bool
     /// Optional free-text note carried VERBATIM from the source (e.g. a vendor's own status
     /// column, source-attributed). nil for the generic (date,marker,value,unit) importer, which
     /// never annotates. Maps to `LabMarker.note`.
     public var note: String?
 
-    public init(markerKey: String, category: LabMarkerCategory, day: String,
-                value: Double, unit: String, isCustomMarker: Bool, note: String? = nil) {
+    init(markerKey: String, category: LabMarkerCategory, day: String,
+         value: Double, unit: String, isCustomMarker: Bool, note: String? = nil) {
         self.markerKey = markerKey
         self.category = category
         self.day = day
@@ -58,22 +58,25 @@ public struct LabMarkerCsvRow: Sendable, Equatable {
     }
 }
 
-/// Result of parsing a markers CSV: the readings (deduped per marker+day, last row
-/// wins — matching the store's latest-per-day projection), plus skip/bound reporting.
+/// Result of parsing a markers CSV: both the legacy last-row-wins `(markerKey, day)` projection (`rows`) and the
+/// lossless encounter-order stream (`readings`) for live conflict detection before projection, plus skip/bound reporting.
 public struct LabMarkerCsvResult: Sendable, Equatable {
     /// Parsed readings, sorted by (day, markerKey). One per (markerKey, day): when a
     /// file repeats a marker on the same day, the LAST row wins (the same rule as
     /// `LabBookProjection` latest-per-day and the nutrition importer's duplicate days).
     public var rows: [LabMarkerCsvRow]
+    /// Every valid parsed reading in exact file encounter order before `(markerKey, day)` last-row collapse,
+    /// retaining competing same-day readings and exact repeats so live importers can detect ambiguity losslessly.
+    public var readings: [LabMarkerCsvRow]
     /// Data rows dropped: unparseable/missing date, missing marker name, or a value
     /// that isn't a number. Reported, never fatal.
     public var skippedRows: Int
     /// Distinct `custom_<slug>` keys created for unrecognised marker names, sorted.
-    public var customMarkerKeys: [String]
-    public var earliestDay: String?
-    public var latestDay: String?
+    var customMarkerKeys: [String]
+    var earliestDay: String?
+    var latestDay: String?
     /// True when the row cap stopped the parse early (the tail was not read).
-    public var truncated: Bool
+    var truncated: Bool
     /// True when the file was rejected outright for exceeding the byte cap.
     public var fileTooLarge: Bool
     /// Rows a vendor export marked as NOT MEASURED (e.g. WHOOP's "--" / "No Data Available").
@@ -81,10 +84,11 @@ public struct LabMarkerCsvResult: Sendable, Equatable {
     /// broken. Always 0 for the generic importer.
     public var notMeasured: Int
 
-    public init(rows: [LabMarkerCsvRow], skippedRows: Int, customMarkerKeys: [String],
-                earliestDay: String?, latestDay: String?, truncated: Bool, fileTooLarge: Bool,
-                notMeasured: Int = 0) {
+    init(rows: [LabMarkerCsvRow], skippedRows: Int, customMarkerKeys: [String],
+         earliestDay: String?, latestDay: String?, truncated: Bool, fileTooLarge: Bool,
+         notMeasured: Int = 0, readings: [LabMarkerCsvRow]? = nil) {
         self.rows = rows
+        self.readings = readings ?? rows
         self.skippedRows = skippedRows
         self.customMarkerKeys = customMarkerKeys
         self.earliestDay = earliestDay
@@ -94,10 +98,10 @@ public struct LabMarkerCsvResult: Sendable, Equatable {
         self.notMeasured = notMeasured
     }
 
-    /// Number of readings imported.
-    public var importedReadings: Int { rows.count }
+    /// Number of readings imported in the legacy per-day projection.
+    var importedReadings: Int { rows.count }
     /// Number of distinct markers the readings cover.
-    public var distinctMarkers: Int { Set(rows.map(\.markerKey)).count }
+    var distinctMarkers: Int { Set(rows.map(\.markerKey)).count }
 }
 
 public enum LabMarkerCsvImport {
@@ -106,10 +110,10 @@ public enum LabMarkerCsvImport {
     public static let sourceId = "lab-csv"
 
     /// Byte cap — a markers CSV is a few KB in real life; 32 MB is already absurd.
-    public static let maxBytes = 32 << 20
+    static let maxBytes = 32 << 20
     /// Row cap — a lifetime of lab results is a few hundred rows; 50 000 bounds a
     /// hostile file without ever touching a real one.
-    public static let maxRows = 50_000
+    static let maxRows = 50_000
 
     /// Parse raw CSV bytes (UTF-8, BOM-tolerant, latin-1 fallback — same as `CSVTable`).
     /// Files over `maxBytes` are rejected outright (`fileTooLarge`).
@@ -117,13 +121,13 @@ public enum LabMarkerCsvImport {
         guard data.count <= maxBytes else {
             return LabMarkerCsvResult(rows: [], skippedRows: 0, customMarkerKeys: [],
                                       earliestDay: nil, latestDay: nil,
-                                      truncated: false, fileTooLarge: true)
+                                      truncated: false, fileTooLarge: true, readings: [])
         }
         return parseTable(CSVTable(data: data), maxRows: maxRows)
     }
 
     /// Parse CSV text.
-    public static func parse(text: String) -> LabMarkerCsvResult {
+    static func parse(text: String) -> LabMarkerCsvResult {
         parseTable(CSVTable(text: text), maxRows: maxRows)
     }
 
@@ -152,6 +156,7 @@ public enum LabMarkerCsvImport {
                               contains: ["unit"])
 
         var byCell: [String: LabMarkerCsvRow] = [:]   // (markerKey \u{1} day) → last row wins
+        var allReadings: [LabMarkerCsvRow] = []
         var skipped = 0
         var truncated = false
         var customKeys: Set<String> = []
@@ -178,12 +183,16 @@ public enum LabMarkerCsvImport {
             let resolved = resolveMarker(rawName)
             if resolved.isBloodPressureFamily, let pair = bloodPressurePair(rawValue) {
                 let unit = rawUnit ?? "mmHg"
-                store(&byCell, LabMarkerCsvRow(markerKey: bpSystolicKey, category: .bloodPressure,
+                let systolic = LabMarkerCsvRow(markerKey: bpSystolicKey, category: .bloodPressure,
                                                day: day, value: pair.systolic, unit: unit,
-                                               isCustomMarker: false))
-                store(&byCell, LabMarkerCsvRow(markerKey: bpDiastolicKey, category: .bloodPressure,
-                                               day: day, value: pair.diastolic, unit: unit,
-                                               isCustomMarker: false))
+                                               isCustomMarker: false)
+                let diastolic = LabMarkerCsvRow(markerKey: bpDiastolicKey, category: .bloodPressure,
+                                                day: day, value: pair.diastolic, unit: unit,
+                                                isCustomMarker: false)
+                allReadings.append(systolic)
+                allReadings.append(diastolic)
+                store(&byCell, systolic)
+                store(&byCell, diastolic)
                 continue
             }
 
@@ -203,9 +212,11 @@ public enum LabMarkerCsvImport {
                 unit = rawUnit ?? ""
                 customKeys.insert(key)
             }
-            store(&byCell, LabMarkerCsvRow(markerKey: key, category: category, day: day,
-                                           value: value, unit: unit,
-                                           isCustomMarker: MarkerCatalog.definition(for: key) == nil))
+            let parsedRow = LabMarkerCsvRow(markerKey: key, category: category, day: day,
+                                            value: value, unit: unit,
+                                            isCustomMarker: MarkerCatalog.definition(for: key) == nil)
+            allReadings.append(parsedRow)
+            store(&byCell, parsedRow)
         }
 
         let rows = byCell.values.sorted {
@@ -219,7 +230,8 @@ public enum LabMarkerCsvImport {
             earliestDay: days.min(),
             latestDay: days.max(),
             truncated: truncated,
-            fileTooLarge: false
+            fileTooLarge: false,
+            readings: allReadings
         )
     }
 
@@ -353,7 +365,7 @@ public enum LabMarkerCsvImport {
     /// neighbour already maps to "_"), so "LYMPH %", "LYMPH%" and "Lymph (%)" all give
     /// `custom_lymph_pct`. Names without "%" keep the keys they always had. Twin: `customKey`
     /// in android/app/src/main/java/com/noop/ingest/LabMarkerCsvImport.kt.
-    public static func customKey(_ name: String) -> String {
+    static func customKey(_ name: String) -> String {
         let lowered = Array(name.precomposedStringWithCanonicalMapping
             .trimmingCharacters(in: .whitespaces).lowercased())
         // Kotlin twin: `LabMarkerCsvImport.isWordChar`.

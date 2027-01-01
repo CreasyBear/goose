@@ -12,7 +12,7 @@ import Foundation
 // exact lines and the BLE layer simply gates the call behind TestCentre.active(.connection). No PII -
 // counts, durations and ISO dates only. No em-dashes. The Kotlin twin is ConnectionReadout.kt.
 
-public enum ConnectionTrace {
+package enum ConnectionTrace {
     /// The ` after <n>s` suffix on a `connect down` trace line, or empty when the session start is
     /// unknown (#1020).
     ///
@@ -25,7 +25,7 @@ public enum ConnectionTrace {
     /// are different diagnoses. Integer half-up quantization makes exact 50 ms ties deterministic, and
     /// rendering the whole and fractional digits directly keeps locale out of pasted logs. Twin of the
     /// Kotlin `ConnectionTrace.sessionHeldSuffix`.
-    public static func sessionHeldSuffix(millis: Int) -> String {
+    static func sessionHeldSuffix(millis: Int) -> String {
         guard millis >= 0 else { return "" }
         let tenths = millis / 100 + (millis % 100 >= 50 ? 1 : 0)
         return " after \(tenths / 10).\(tenths % 10)s"
@@ -49,7 +49,7 @@ public enum ConnectionTrace {
     ///   record naturally trails wall time by hours (unworn strap, backlog), so the default is 48 h;
     ///   beyond that the old line claimed "clockOk" at -363 days, hiding the exact clock fault the
     ///   reporter needed to see.
-    public static func clockDriftLine(oldestUnix: Int?,
+    static func clockDriftLine(oldestUnix: Int?,
                                       newestUnix: Int,
                                       wallNowUnix: Int,
                                       futureToleranceSeconds: Int = 120,
@@ -74,11 +74,11 @@ public enum ConnectionTrace {
     /// timestamp below this ceiling means "the clock never latched" (the #77/#91/#987 cluster tell:
     /// the strap banks nothing to flash until its clock is set). Public so the readout warning (#987)
     /// and the export line share ONE definition of "epoch-era".
-    public static let rtcEpochCeilingUnix = 63_072_000
+    package static let rtcEpochCeilingUnix = 63_072_000
 
     /// The default BEHIND drift tolerance (#990): ±48 h. Being a day or two behind is a strap that
     /// simply was not worn; beyond that the line must read as a clock warning, never "clockOk".
-    public static let behindToleranceDefault = 48 * 3_600
+    static let behindToleranceDefault = 48 * 3_600
 
     /// The strap-clock VERDICT token both clock-drift lines end with. One function so the Connection
     /// and the universal line can never disagree about what counts as a clock fault. Ordered most
@@ -102,13 +102,13 @@ public enum ConnectionTrace {
     /// The firmware-layout line for a HEALTHY sync: which historical record layout the strap emits
     /// (v18/v24/v25/v26). Surfaced once per distinct version so the connection report always reveals the
     /// firmware the strap hands over, not only when NOOP cannot decode it.
-    public static func firmwareLine(version: Int, decodable: Bool) -> String {
+    package static func firmwareLine(version: Int, decodable: Bool) -> String {
         "firmware layout=v\(version) \(decodable ? "decodable" : "UNMAPPED (no motion/HR decoded)")"
     }
 
     /// The trim / no-cursor sentinel line: the strap reported trim=0xFFFFFFFF, its "no valid flash cursor"
     /// marker, so it has no banked history to offload (a clock/charge state, not a decode bug).
-    public static func noCursorLine() -> String {
+    package static func noCursorLine() -> String {
         "offload trim=0xFFFFFFFF noCursor (strap has no banked history to offload)"
     }
 
@@ -136,7 +136,7 @@ public enum ConnectionReadout {
     /// disconnect, so the most recent connect-or-disconnect line tells us whether we are up and since
     /// when. `nowUnix` is injected so the readout is testable without a live clock. Returns a short
     /// human label ("3m 12s" / "not connected").
-    public static func uptimeLabel(taggedTail: [String], nowUnix: Int) -> String {
+    static func uptimeLabel(taggedTail: [String], nowUnix: Int) -> String {
         for line in taggedTail.reversed() {
             if line.contains("connect down") { return "not connected" }
             if let start = intField(line, key: "uptimeStart=") {
@@ -150,7 +150,7 @@ public enum ConnectionReadout {
     /// Reconnect count for the readout's `reconnectCount` id: the highest `reconnect n=<count>` seen in
     /// the tail this session (the reconnect-churn emitter increments it on each involuntary reconnect).
     /// 0 when no reconnect line is present.
-    public static func reconnectCount(taggedTail: [String]) -> Int {
+    static func reconnectCount(taggedTail: [String]) -> Int {
         var maxN = 0
         for line in taggedTail where line.contains("reconnect ") {
             if let n = intField(line, key: "n=") { maxN = max(maxN, n) }
@@ -163,7 +163,7 @@ public enum ConnectionReadout {
     /// only)", "idle-timeout after rows=17205", "stalled (idle timeout, rows=0)"). #1466: the last two are
     /// distinct on purpose — an idle timeout that banked rows is a productive end, and only rows=0 is a
     /// stall. nil when no offload has finished this session.
-    public static func lastOffloadResult(taggedTail: [String]) -> String? {
+    static func lastOffloadResult(taggedTail: [String]) -> String? {
         for line in taggedTail.reversed() {
             if let r = line.range(of: "offload result=") {
                 let frag = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -177,7 +177,7 @@ public enum ConnectionReadout {
     /// the newest `sessionRows=<n>` running total the per-chunk offload-progress emitter writes, falling
     /// back to the final `offload result= ... rows=<n>` when the session already summarised. nil when no
     /// offload has drained anything this session.
-    public static func sessionRows(taggedTail: [String]) -> Int? {
+    static func sessionRows(taggedTail: [String]) -> Int? {
         for line in taggedTail.reversed() {
             // A finished session's result line wins (it is the newest line). An "empty (console only)"
             // result carries no rows= field and honestly means 0, NOT an older session's running total.
@@ -192,7 +192,7 @@ public enum ConnectionReadout {
     /// ALL-TIME drained-rows tally. That summary is emitted UNCONDITIONALLY whenever rows landed (the
     /// #150 win-rate line), so the cumulative counter accrues on every session, not only while the
     /// Connection test mode is on. nil for any other line.
-    public static func drainedRowsFromSummary(_ line: String) -> Int? {
+    static func drainedRowsFromSummary(_ line: String) -> Int? {
         guard let r = line.range(of: "session persisted ") else { return nil }
         let rest = line[r.upperBound...]
         let digits = rest.prefix { $0.isNumber }
@@ -203,7 +203,7 @@ public enum ConnectionReadout {
     /// #987: the device-side clock value from the newest "Clock correlated: device=<d> wall=<w>" line
     /// the correlation path logs, or nil when no correlation happened this session. Parsed from the
     /// UNTAGGED log tail (correlation is not a test-mode emitter), so the caller passes the full log lines.
-    public static func clockCorrelatedDevice(logLines: [String]) -> Int? {
+    static func clockCorrelatedDevice(logLines: [String]) -> Int? {
         for line in logLines.reversed() where line.contains("Clock correlated:") {
             return intField(line, key: "device=")
         }
@@ -223,7 +223,7 @@ public enum ConnectionReadout {
     /// working one, because the one signal it checked structurally never populates for that family. The
     /// data-range reply is an equal-weight proof the strap answered with a working clock, not a downgrade
     /// — `rtcWarning` below already trusts it the same way.
-    public static func clockLatchedLabel(deviceClockUnix: Int?, strapNewestUnix: Int? = nil) -> String {
+    static func clockLatchedLabel(deviceClockUnix: Int?, strapNewestUnix: Int? = nil) -> String {
         if let d = deviceClockUnix {
             return d < ConnectionTrace.rtcEpochCeilingUnix ? "no (RTC reads 1970/71)" : "yes"
         }
@@ -241,7 +241,7 @@ public enum ConnectionReadout {
     /// #1818: at or above this charge the "charge it" remedy is already satisfied, so repeating it is
     /// noise. Twin of the Kotlin constant - the two must move together or the platforms give
     /// different advice for the same strap.
-    public static let rtcAlreadyChargedPct: Double = 95
+    static let rtcAlreadyChargedPct: Double = 95
 
     /// #987: a plain-words warning when the strap RTC reads epoch-era (~1970/71), from EITHER signal we
     /// hold: the correlated device clock or the strap's newest banked-record timestamp. nil when both
@@ -262,7 +262,7 @@ public enum ConnectionReadout {
     /// Callers MUST pass a reading from the CURRENT link (iOS: `batterySamples.last?.soc`, which is
     /// cleared on disconnect) and not a last-known charge that outlives it - a stale 100% would
     /// suppress the advice in the one case it is right, a strap that ran flat and reset its RTC.
-    public static func rtcWarning(deviceClockUnix: Int?, strapNewestUnix: Int?,
+    static func rtcWarning(deviceClockUnix: Int?, strapNewestUnix: Int?,
                                   batteryPct: Double? = nil) -> String? {
         let ceiling = ConnectionTrace.rtcEpochCeilingUnix
         let clockBad = deviceClockUnix.map { $0 > 0 && $0 < ceiling } ?? false
@@ -403,7 +403,7 @@ public enum ConnectionReadout {
 
     /// #987: freshness label for the "last frame" readout row: how long ago the most recent strap frame
     /// was routed ("12s ago"), or "no frames yet" before the first one. `nowUnix` injected for testability.
-    public static func lastFrameLabel(lastFrameUnix: Int?, nowUnix: Int) -> String {
+    static func lastFrameLabel(lastFrameUnix: Int?, nowUnix: Int) -> String {
         guard let t = lastFrameUnix else { return "no frames yet" }
         return durationLabel(max(0, nowUnix - t)) + " ago"
     }

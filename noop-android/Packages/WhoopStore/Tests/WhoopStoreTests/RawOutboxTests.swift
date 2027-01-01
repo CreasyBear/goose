@@ -24,6 +24,22 @@ final class RawOutboxTests: XCTestCase {
         XCTAssertEqual(got, frames)
     }
 
+    func testABatchWithADamagedLengthSaysThatFramesAreMissing() {
+        var runaway = [UInt8](WhoopStore.packFrames(frames))
+        runaway[4 + 4 + frames[0].count] = 0xFF             // the second frame now claims to run past the end
+        let cut = WhoopStore.unpackCounting(Data(runaway))
+        XCTAssertEqual(cut.frames, [frames[0]])
+        XCTAssertEqual(cut.missing, 2)
+
+        var wrongCount = [UInt8](WhoopStore.packFrames(frames))
+        wrongCount[3] = 0x7F                                // two thousand million frames
+        let whole = WhoopStore.unpackCounting(Data(wrongCount))
+        XCTAssertEqual(whole.frames, frames)
+        XCTAssertEqual(whole.missing, 1, "something is wrong, and nothing says how much")
+
+        XCTAssertEqual(WhoopStore.unpackCounting(WhoopStore.packFrames(frames)).missing, 0)
+    }
+
     func testRawFramesUnknownBatchIsEmpty() async throws {
         let store = try await WhoopStore.inMemory()
         let got = try await store.rawFrames(batchId: "nope")
@@ -84,6 +100,27 @@ final class RawOutboxTests: XCTestCase {
         try await store.enqueueRawBatch(m, frames: zeros)
         let gotZeros = try await store.rawFrames(batchId: "z")
         XCTAssertEqual(gotZeros, zeros)
+    }
+
+    func testPruneRawChunksEvictDeletesBeyondMaxSQLiteVariables() async throws {
+        let store = try await WhoopStore.inMemory()
+        try await store.upsertDevice(id: "dev1", mac: nil, name: nil)
+        let smallFrame: [[UInt8]] = [[0xAA, 0x01]]
+        let total = 1_200
+        for i in 0..<total {
+            let m = RawBatchMeta(batchId: "b-\(i)", deviceId: "dev1",
+                                 clockRef: ClockRef(device: i, wall: 1_700_000_000 + i),
+                                 capturedAt: 1_700_000_000 + i,
+                                 startTs: 1_700_000_000 + i, endTs: 1_700_000_001 + i,
+                                 frameCount: 1, byteSize: 100)
+            try await store.enqueueRawBatch(m, frames: smallFrame)
+        }
+        // Keep only the newest 50 batches (5_000 bytes) -> evicts 1_150 (> SQLite 999 variable limit).
+        let pruned = try await store.pruneRaw(now: 1_700_002_000, keepWindowSeconds: 86_400, maxUnsyncedBytes: 5_000)
+        XCTAssertEqual(pruned, 1_150)
+        let remaining = try await store.allBatchIdsForTest()
+        XCTAssertEqual(remaining.count, 50)
+        XCTAssertEqual(remaining.first, "b-1150")
     }
 }
 #endif

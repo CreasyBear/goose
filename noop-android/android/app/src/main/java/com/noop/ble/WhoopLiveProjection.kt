@@ -1,16 +1,66 @@
 package com.noop.ble
 
+import com.noop.biohack.format.GooseLinkState
+import com.noop.ble.control.StrapOperationalTruth.Status as LinkStatus
+import com.noop.ble.control.StrapOperationalTruth.Owner as LinkOwner
 import com.noop.ble.control.StrapOperationalTruth
+import com.noop.core.CoreLive
+import com.noop.core.HeartArrival
+import com.noop.core.LiveHeart
+import com.noop.core.LiveHeartReadings
 import com.noop.core.StrapNativeSession
 import com.noop.protocol.DeviceFamily
+import com.noop.protocol.StandardHrContact
 import com.noop.testcentre.ImuHistoryRepair
+import java.util.concurrent.CopyOnWriteArraySet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+
+private const val HEART_LOOK_MS = 2_000L
+
+/** A slow display may miss updates. A recorder takes ownership before publication and uses
+ * the display updates only to wake its drain. No waiting for the core on the BLE thread. */
+internal class HeartArrivalFeed {
+    private val updates = MutableSharedFlow<HeartArrival>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val flow = updates.asSharedFlow()
+    val subscriptionCount get() = updates.subscriptionCount
+    private val recorders = CopyOnWriteArraySet<(HeartArrival, Any) -> Unit>()
+    @Volatile var link = Any()
+        private set
+
+    fun endLink() { link = Any() }
+
+    fun tryEmit(arrival: HeartArrival): Boolean {
+        val source = link
+        for (offer in recorders) offer(arrival, source)
+        return updates.tryEmit(arrival)
+    }
+
+    suspend fun collectOrdered(offer: (HeartArrival, Any) -> Unit, drain: suspend () -> Unit) {
+        try {
+            flow.onSubscription { recorders.add(offer) }.collect { drain() }
+        } finally {
+            recorders.remove(offer)
+        }
+    }
+}
 
 internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
     // MARK: Published state — the single source of truth the UI observes. Seeded with the PERSISTED
@@ -29,6 +79,53 @@ internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
     internal val _state = MutableStateFlow(LiveState())
 
     val state: StateFlow<LiveState> = _state.asStateFlow()
+
+    /**
+     * Every live packet with the time it came. [state] has no heart rate: a number in it could not say how old it is, and a
+     * strap that fell silent would look like one that beats evenly.
+     */
+    internal val _heartArrivals = HeartArrivalFeed()
+    val heartArrivals: SharedFlow<HeartArrival> = _heartArrivals.flow
+
+    /** What came in the last two minutes. Nobody reads it as it stands: a number in it can be old. */
+    private val heart = LiveHeartReadings()
+
+    /**
+     * The live heart rate at this moment, for everything that is no page: null when the last one is too old, came with the
+     * strap off the wrist or without skin contact, or belongs to a link that has ended. All but the last is the core's rule
+     * (`live.read`), and no reader has one of its own. Blocking: never on the Bluetooth thread or the main thread.
+     */
+    internal fun liveBpm(): Int? = CoreLive.bpm(heart.last())
+
+    /** The same with the beats that came since the readings last stopped. Blocking. */
+    internal fun liveHeart(): LiveHeart = heart.read()
+
+    /** [contact] is what the strap said about skin with this packet, or last before it when the packet itself says nothing. */
+    internal fun noteHeart(bpm: Int?, rr: List<Int>, contact: StandardHrContact?) {
+        if (bpm == null && rr.isEmpty()) return
+        val arrival = HeartArrival(bpm, rr, System.currentTimeMillis(), worn = _state.value.wristThisLink != false, contact)
+        heart.add(arrival, bpm)
+        _heartArrivals.tryEmit(arrival)
+    }
+
+    /**
+     * A tick for each heart rate that comes, and one more when the last of them is not live any more. For what keeps a number
+     * on show and has to draw it again, such as the home-screen widget. The pause between two looks is no limit for the age:
+     * the core says whether the rate is live.
+     */
+    internal val heartTicks: Flow<Unit> = channelFlow {
+        heartArrivals.filter { it.bpm != null }.collectLatest {
+            send(Unit)
+            do { delay(HEART_LOOK_MS) } while (liveBpm() != null)
+            send(Unit)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /** The link has ended, or the strap has left the wrist. The last heart rate is over at once, and not only when it is old. */
+    internal fun endHeart() {
+        _heartArrivals.endLink()
+        heart.clear()
+    }
 
     internal val _groundTruthImuStatus = MutableStateFlow(GroundTruthImuStatus())
 
@@ -59,10 +156,12 @@ internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
         combine(state, environment, ecgPhase, a.capture.imuSession.state, owners) { live, (radio, service), phase, imu, ownerState ->
             val (selection, score, registry) = ownerState
             val owner = selection.first.id ?: a.deviceId
+            val observed = LinkOwner(owner, a.history.connectGeneration)
             val bound = a.target.whoopTarget.link
             val selected = selection.second && selection.first === StrapNativeSession.activeSelection && owner == a.deviceId &&
                 (registry == owner || (bound?.gatt === a.link.gatt && bound?.origin?.deviceId == owner) ||
                     com.noop.data.WhoopSerialIdentity.adoptedId(a.diagnostics.disSerial) == owner)
+            if (live.connected && !selection.second) return@combine com.noop.ble.control.StrapOperationalTruth.Status.OTHER_DEVICE
             val ecgBlocksHistory = selected && a.capture.claspEcg.blocksHistory
             val recording = phase == com.noop.mgcore.CapturePhase.Arming || phase == com.noop.mgcore.CapturePhase.Recording
             com.noop.ble.control.StrapOperationalTruth.project(com.noop.ble.control.StrapOperationalTruth.Snapshot(
@@ -75,7 +174,7 @@ internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
                 linkHasUnsettledHistoryAttempt = live.historyCaptureBlocked,
                 offloadBlocked = live.lastSyncError != null || (ecgBlocksHistory && recording),
                 syncing = live.backfilling, scoring = score?.takeIf { it.first == a.deviceId }?.second ?: com.noop.ble.control.StrapOperationalTruth.Scoring.UNKNOWN,
-            ))
+            ), observed, LinkOwner(StrapNativeSession.activeSelection.id ?: a.deviceId, a.history.connectGeneration))
         }.stateIn(a.ioScope, SharingStarted.Eagerly, com.noop.ble.control.StrapOperationalTruth.Status.DISCONNECTED)
     }
 
@@ -87,6 +186,9 @@ internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
 
     @Volatile internal var registryLinkOwner: String? = null
         set(value) { field = value; registryOwner.value = value }
+
+    /** Set while the device list has not said whose strap is on the link ([adoptSourceIdentity]); its live rows wait under it. */
+    @Volatile internal var waitingStrap: String? = null
 }
 
 /**
@@ -97,13 +199,13 @@ internal class WhoopLiveProjectionState(private val a: WhoopClientAssembly) {
  * This is a tiny ADDITIVE call site, not a change to any WHOOP logic: it is invoked ONLY while the
  * coordinator has paused WHOOP's own BLE (a non-WHOOP strap is the active device), so it can never
  * race the WHOOP scan/connect/parse/persist path. The WHOOP-active path never calls it. HR is range
- * gated exactly like [parseStandardHr]; R-R rides [LiveState.withRRIntervals] (rolling buffer + fresh
- * packet), matching how the WHOOP standard-HR notification surfaces live data. Mirrors the Swift
+ * gated exactly like [parseStandardHr], and both keep the reading through [WhoopLiveProjectionState.noteHeart]. Mirrors the Swift
  * StandardHRSource writing into the shared LiveState. Persistence is owned by the source's own
  * `persist` closure — this method touches only the live readout.
  */
-internal fun WhoopClientAssembly.publishExternalLiveHr(hr: Int, rr: List<Int>) {
+internal fun WhoopClientAssembly.publishExternalLiveHr(hr: Int, rr: List<Int>, contact: StandardHrContact? = null) {
     if (rr.isNotEmpty()) projection._state.update { it.withRRIntervals(rr) }
+    projection.noteHeart(hr.takeIf { it in 30..220 }, rr.filter { it > 0 }, contact)
     if (hr in 30..220) {
         // #56: a non-WHOOP source (the Oura ring, an FTMS machine, a generic HR strap) is actively
         // streaming live HR. Set streamingLiveHR so the Live console reads it as a trusted stream
@@ -111,15 +213,18 @@ internal fun WhoopClientAssembly.publishExternalLiveHr(hr: Int, rr: List<Int>) {
         // paused, so it never sets the flag for a WHOOP. `bonded` stays false (no encrypted bond), so
         // the buzz/alarm/HRV feature gates keep keying off the WHOOP bond. Twin of iOS OuraLiveSource
         // → LiveState.streamingLiveHR (PR #56).
-        // Skip the per-frame it.copy() once HR is steady AND both flags are already set — StateFlow drops
-        // the equal state anyway, so this only avoids the throwaway LiveState allocation. The guard still
-        // fires whenever ANY of the three isn't at its target, so the connected/streamingLiveHR
-        // transitions are never missed (matches the WHOOP live-HR paths).
         val s = projection._state.value
-        if (s.heartRate != hr || !s.connected || !s.streamingLiveHR) {
-            projection._state.update { it.copy(heartRate = hr, connected = true, streamingLiveHR = true) }
-        }
+        if (!s.connected || !s.streamingLiveHR) projection._state.update { it.copy(connected = true, streamingLiveHR = true) }
     }
+}
+
+/**
+ * The link of a strap, band or machine that is no WHOOP has ended. Nothing else would take back what [publishExternalLiveHr]
+ * said of it, and the pages would go on calling it connected.
+ */
+internal fun WhoopClientAssembly.publishExternalLinkEnded() {
+    projection.endHeart()
+    projection._state.update { it.linkEnded() }
 }
 
 /**
@@ -129,8 +234,9 @@ internal fun WhoopClientAssembly.publishExternalLiveHr(hr: Int, rr: List<Int>) {
  * non-WHOOP device is active), so it never races the WHOOP battery path. Out-of-range values are
  * ignored. Mirrors the Swift StandardHRSource→LiveState.setBattery wiring.
  */
-internal fun WhoopClientAssembly.publishExternalBattery(pct: Int) {
-    if (pct in 0..100) projection._state.update { it.copy(batteryPct = pct.toDouble()) }
+/** The level of an active device that is no WHOOP, or null when another one has just become active and said none yet. */
+internal fun WhoopClientAssembly.publishExternalBattery(pct: Int?) {
+    if (pct == null || pct in 0..100) projection._state.update { it.copy(batteryPct = pct?.toDouble(), batteryIsOld = false) }
 }
 
 internal fun WhoopClientAssembly.noteScore(owner: String, status: com.noop.ble.control.StrapOperationalTruth.Scoring) {
@@ -145,4 +251,14 @@ internal fun WhoopClientAssembly.refreshOperationalEnvironment() {
         else -> com.noop.ble.control.StrapOperationalTruth.Service.AVAILABLE
     }
     projection.environment.value = (!permitted || WhoopConnectionService.isBluetoothEnabled(context)) to service
+}
+
+/** Keep the pure formatter independent of the Android BLE module. */
+internal fun LinkStatus.presentation(): GooseLinkState = when (this) {
+    LinkStatus.REVOKED -> GooseLinkState.REVOKED
+    LinkStatus.RADIO_OFF -> GooseLinkState.RADIO_OFF
+    LinkStatus.DISCONNECTED, LinkStatus.DEFERRED -> GooseLinkState.DISCONNECTED
+    LinkStatus.READY, LinkStatus.OTHER_DEVICE -> GooseLinkState.READY
+    LinkStatus.SYNCING -> GooseLinkState.SYNCING
+    else -> GooseLinkState.CONNECTING
 }

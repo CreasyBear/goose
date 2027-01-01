@@ -41,32 +41,32 @@ import Foundation
 ///
 /// Pure: no CoreBluetooth, no I/O, no preferences. The app layer supplies the opt-in. Kotlin twin is
 /// `com.noop.protocol.GenericHrProfileGate` — keep them byte-identical.
-public enum GenericHrProfileGate {
+package enum GenericHrProfileGate {
 
     // MARK: - Opcode
 
     /// `TOGGLE_GENERIC_HR_PROFILE` (14 / 0x0E) — the only opcode this gate admits.
-    public static let toggleGenericHrProfileCmd: UInt8 = 14
+    package static let toggleGenericHrProfileCmd: UInt8 = 14
 
     /// `SET_DEVICE_CONFIG_VALUE` (119) — the OTHER route the Broadcast-HR switch uses on a 5/MG. Named
     /// here for one reason: so `admitsSend` can be proved to refuse it. The two are different settings and
     /// each keeps its own clause.
-    public static let setDeviceConfigValueCmd: UInt8 = 119
+    package static let setDeviceConfigValueCmd: UInt8 = 119
 
     // MARK: - Events (the only outcome worth reporting)
 
     /// Event 24: the strap says its heart-rate profile is now ON.
-    public static let enabledEvent = "BLE_HR_PROFILE_ENABLED"
+    package static let enabledEvent = "BLE_HR_PROFILE_ENABLED"
 
     /// Event 25: the strap says its heart-rate profile is now OFF.
-    public static let disabledEvent = "BLE_HR_PROFILE_DISABLED"
+    package static let disabledEvent = "BLE_HR_PROFILE_DISABLED"
 
     /// The state an event name reports, or nil when the name is neither of the two. Prefix-matched because
     /// the decoder appends the raw number to an event name.
     ///
     /// This is the NAME's meaning only. A caller that states the CURRENT service state must use
     /// `liveStateFromEvent(_:replayedOffload:)` instead, or it will report a banked event as the present.
-    public static func stateFromEvent(_ event: String) -> Bool? {
+    package static func stateFromEvent(_ event: String) -> Bool? {
         if event.hasPrefix(enabledEvent) { return true }
         if event.hasPrefix(disabledEvent) { return false }
         return nil
@@ -80,7 +80,7 @@ public enum GenericHrProfileGate {
     /// in the one always-on line someone reads when diagnosing a silent 0x2A37. The same discriminator the
     /// charging flag and the strap-driven-alarm event already consult (`shouldApplyChargingFromBatteryEvent`,
     /// `smartAlarmFiredForEvent`), as a rule rather than an inline `if`, so both platforms answer alike.
-    public static func liveStateFromEvent(_ event: String, replayedOffload: Bool) -> Bool? {
+    package static func liveStateFromEvent(_ event: String, replayedOffload: Bool) -> Bool? {
         guard !replayedOffload else { return nil }
         return stateFromEvent(event)
     }
@@ -89,13 +89,13 @@ public enum GenericHrProfileGate {
 
     /// The one-byte request body: `01` on, `00` off. Same form the WHOOP 4.0 takes; whether a 5/MG takes
     /// it is the hardware check this gate exists to make possible.
-    public static func body(on: Bool) -> [UInt8] { [on ? 0x01 : 0x00] }
+    package static func body(on: Bool) -> [UInt8] { [on ? 0x01 : 0x00] }
 
     /// The state a well-formed body asks for, or nil when the payload is not one of the two.
     ///
     /// Deliberately exact rather than "first byte wins": a longer or shorter body is not a request this
     /// app formed, and admitting it would widen the gate to whatever a future caller happens to pass.
-    public static func requestedState(inSendPayload payload: [UInt8]) -> Bool? {
+    package static func requestedState(inSendPayload payload: [UInt8]) -> Bool? {
         guard payload.count == 1 else { return nil }
         if payload[0] == 0x01 { return true }
         if payload[0] == 0x00 { return false }
@@ -124,7 +124,7 @@ public enum GenericHrProfileGate {
     /// what this app can switch on it must be able to switch off. Each is bound to a visible switch, so
     /// neither rides in on consent given for something else. [serviceOptIn] defaults to false and so fails
     /// CLOSED: a caller that forgets it gets a refusal, logged by the call site, never a silent widening.
-    public static func admitsSend(opcode: UInt8,
+    package static func admitsSend(opcode: UInt8,
                                   payload: [UInt8],
                                   broadcastHrOptIn: Bool,
                                   serviceOptIn: Bool = false) -> Bool {

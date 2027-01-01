@@ -33,13 +33,14 @@ import java.util.UUID
 
 /**
  * History acknowledgement (HISTORICAL_DATA_RESULT, 23) is off in a fresh install. A fake GATT transport sees a
- * synthetic HISTORY_START / data record / HISTORY_END sequence fed through Backfiller.ingest: zero 23 frames by default, exactly one per chunk once the owner's
- * setting (the same call the confirmed Test Centre action makes) is on, and zero again once it is turned off.
+ * synthetic HISTORY_START / data record / HISTORY_END sequence fed through [HistorySync.ingest]: zero 23 frames by default, exactly one per chunk once the owner's
+ * setting is on, zero again once it is turned off, and zero while the choice is not offered.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class HistoryAckGateTest {
+    @get:org.junit.Rule val historyAckOffered = HistoryAckOffered()
 
     private class CapturingOps(val writes: MutableList<ByteArray>) : GattOps {
         var accept = true
@@ -61,13 +62,18 @@ class HistoryAckGateTest {
         BleTestAccess.setField(client, name, value)
     }
 
-    private fun client(family: DeviceFamily, writes: MutableList<ByteArray>): WhoopBleClient {
-        val c = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
+    private fun client(
+        family: DeviceFamily,
+        writes: MutableList<ByteArray>,
+        admission: com.noop.ProcessWriterAdmission? = null,
+        core: HistoryCoreStandIn = HistoryCoreStandIn(),
+    ): WhoopBleClient {
+        val c = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper(), writerAdmission = admission)
         set(c, "gatt", Shadow.newInstanceOf(BluetoothGatt::class.java))
         set(c, "gattOps", CapturingOps(writes))
         set(c, "cmdCharacteristic", BluetoothGattCharacteristic(UUID.randomUUID(), 0, 0))
         set(c, "connectedFamily", family)
-        c.coreBankedForAck = { true }
+        c.historyCore = core
         c.historyOffloadLedger = InMemoryHistoryOffloadLedger()
         return c
     }
@@ -134,18 +140,18 @@ class HistoryAckGateTest {
         set(client, "activeOffloadAttemptId", id)
         set(client, "activeOffloadMode", mode)
         set(client, "offloadAckRevision", NoopPrefs.historyAckRevision())
-        val backfiller = field(client, "backfiller") as Backfiller
-        backfiller.begin(family, attemptId = id, generation = generation)
-        return checkNotNull(backfiller.activeIdentity)
+        val sync = field(client, "sync") as HistorySync
+        sync.begin(family, attemptId = id, generation = generation, mayTell = mode == OffloadMode.ACK)
+        return checkNotNull(sync.activeIdentity)
     }
 
-    /** Replay [chunks] synthetic chunks through the client's real offload path (Backfiller.ingest -> ackTrim -> send). */
+    /** Replay [chunks] synthetic chunks through the client's real offload path ([HistorySync.ingest], [sendHistoryAck], the queue of writes). */
     private fun replay(c: WhoopBleClient, family: DeviceFamily, chunks: Int, firstTrim: Long) {
-        val backfiller: Backfiller = BleTestAccess.getField(c, "backfiller")
+        val sync: HistorySync = BleTestAccess.getField(c, "sync")
         openAttempt(c, family)
         runBlocking {
             for (i in 0 until chunks) {
-                for (frame in chunk(family, firstTrim + i)) backfiller.ingest(frame)
+                for (frame in chunk(family, firstTrim + i)) sync.give(frame)
                 completeAllWrites(c)
             }
         }
@@ -194,24 +200,98 @@ class HistoryAckGateTest {
         }
     }
 
+    /** The choice is not offered, and an older build stored a yes. It is kept, and it sends nothing, by either way out. */
     @Test
-    fun declinedTransportLeavesOnlyTheLocalCursorAndDoesNotRetry() {
+    fun aStoredYesSendsNothingWhileTheChoiceIsNotOffered() {
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.historyAckOffered = false
+        for (family in DeviceFamily.entries) {
+            NoopPrefs.of(ctx).edit().clear().commit()
+            NoopPrefs.setHistoryAckEnabled(ctx, true)
+            val writes = mutableListOf<ByteArray>()
+            val c = client(family, writes)
+            replay(c, family, 5, 100)
+            c.send(CommandNumber.HISTORICAL_DATA_RESULT, byteArrayOf(1), withResponse = true)
+            completeAllWrites(c)
+            assertEquals("$family", 0, ackFrames(writes, family))
+            assertEquals("$family", com.noop.prefs.StrapMemoryChoice.ON, NoopPrefs.strapMemoryChoice(ctx))
+        }
+        NoopPrefs.historyAckOffered = true
+        assertTrue("and it counts again once the choice is offered", NoopPrefs.historyAckEnabled(ctx))
+    }
+
+    /**
+     * After the core's store was replaced (CoreStoreLatch) a history chunk is refused at admission, as the app wires it
+     * (NoopApplication: the latch counts as a quarantine): it is aborted before any sink and no 23 leaves, so the strap keeps
+     * the chunk and sends it again after the restart.
+     */
+    @Test
+    fun aChunkRefusedByTheStoreLatchIsNeverAcknowledged() {
+        val ctx = RuntimeEnvironment.getApplication()
+        for (family in DeviceFamily.entries) {
+            NoopPrefs.of(ctx).edit().clear().commit()
+            NoopPrefs.setHistoryAckEnabled(ctx, true)
+            val latch = com.noop.core.CoreStoreLatch()
+            val admission = com.noop.ProcessWriterAdmission(isRecoveryQuarantined = { latch.refusesWrites })
+            val writes = mutableListOf<ByteArray>()
+            val c = client(family, writes, admission)
+            replay(c, family, 1, 500)
+            assertEquals("open latch: the chunk is acknowledged, $family", 1, ackFrames(writes, family))
+            latch.replacing()
+            replay(c, family, 2, 600)
+            assertEquals("latched: no acknowledgement, $family", 1, ackFrames(writes, family))
+        }
+    }
+
+    /** The latch refuses live heart rate as well. Those readings were out of the buffer by then, and nobody had them. */
+    @Test
+    fun liveHeartRateTheStoreRefusesGoesBackToItsBuffer() {
+        val latch = com.noop.core.CoreStoreLatch()
+        val admission = com.noop.ProcessWriterAdmission(isRecoveryQuarantined = { latch.refusesWrites })
+        val c = client(DeviceFamily.WHOOP5, mutableListOf(), admission)
+        val core = LiveStoreStandIn()
+        com.noop.core.CoreRecord.callSeam = core::answer
+        try {
+            latch.replacing()
+            c.assembly.ingestStandardHr(72, emptyList(), com.noop.protocol.StandardHrContact.SUPPORTED_DETECTED,
+                1_760_000_010_000L, DeviceFamily.WHOOP5, "strap")
+            runBlocking { c.assembly.flushStandardHr() }
+            waitUntil("the reading is back") { c.waitingReadings().flatMap { it.readings }.map { it.bpm } == listOf(72) }
+            assertTrue("the core was not asked to write", core.asked.isEmpty())
+        } finally {
+            com.noop.core.CoreRecord.callSeam = null
+        }
+    }
+
+    /** The core holds these blocks, and nothing here answers in its place. */
+    @Test
+    fun aChunkTheCoreDidNotTakeIsNeverAcknowledged() {
+        val ctx = RuntimeEnvironment.getApplication()
+        for (family in DeviceFamily.entries) {
+            NoopPrefs.of(ctx).edit().clear().commit()
+            NoopPrefs.setHistoryAckEnabled(ctx, true)
+            val writes = mutableListOf<ByteArray>()
+            val core = HistoryCoreStandIn().apply { holds += listOf("cursorNotStored", "earlierBlockHeld") }
+            replay(client(family, writes, core = core), family, 2, 700)
+            assertEquals("acknowledged without the core, $family", 0, ackFrames(writes, family))
+        }
+    }
+
+    @Test
+    fun aDeclinedTransportIsNotCountedAndNotTriedAgain() {
         val ctx = RuntimeEnvironment.getApplication()
         NoopPrefs.setHistoryAckEnabled(ctx, true)
-        val cursors = ctx.getSharedPreferences("noop_backfill_cursors", android.content.Context.MODE_PRIVATE)
-        cursors.edit().clear().commit()
         val writes = mutableListOf<ByteArray>()
         val c = client(DeviceFamily.WHOOP5, writes)
         (field(c, "gattOps") as CapturingOps).accept = false
         replay(c, DeviceFamily.WHOOP5, 1, 400L)
         assertEquals(1, ackFrames(writes, DeviceFamily.WHOOP5))
-        assertEquals(400L, cursors.getLong(Backfiller.LAST_END_SEEN_CURSOR, -1))
-        assertFalse(cursors.contains(Backfiller.LAST_ACK_SENT_CURSOR))
+        assertEquals(0, (field(c, "sync") as HistorySync).totals.told)
         assertEquals("transport_declined", c.historyOffloadLedger.latestAttempt()!!.chunkRows.single().ackDisposition)
     }
 
     @Test
-    fun directSendHistoricalDataResultRefusedEvenWhenAckOnAndFailureAckUsesSameGate() = runBlocking {
+    fun aDirectSendIsRefusedAndAnAcknowledgementIsAskedAboutAtEachStepOfItsWay() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         for (family in DeviceFamily.entries) {
             NoopPrefs.of(ctx).edit().clear().commit()
@@ -225,41 +305,26 @@ class HistoryAckGateTest {
             completeAllWrites(c)
             assertEquals("direct send(23) must be refused even when ACK ON ($family)", 0, ackFrames(writes, family))
 
-            // Build a WithheldChunk and failure ACK [0x00, 0x00] behind the exact same gate.
-            val withheld = com.noop.ble.offload.ChunkCommitter.commit(
-                owner = owner, activeOwner = owner, activeGeneration = owner.generation,
-                chunkIndex = 1,
-                token = null,
-                frameCount = 1,
-                rejectedCount = 0,
-                receipts = com.noop.ble.offload.DurabilityReceipts(emptyMap()),
-            ) as com.noop.ble.offload.WithheldChunk
-            val failPayload = com.noop.ble.offload.HistoryAck23.failure(withheld)
+            fun ackFor(owner: com.noop.ble.offload.HistoryAttemptIdentity) = com.noop.ble.offload.HistoryAck23.positive(checkNotNull(
+                com.noop.ble.offload.ToldBlock.of(owner, com.noop.core.StrapBlockAnswer(endData = "0102030405060708", heldBecause = null))))
+            val stale = ackFor(owner)
 
-            // Gate OFF -> failure ACK refused (0 writes).
             NoopPrefs.setHistoryAckEnabled(ctx, false)
-            assertEquals(com.noop.ble.offload.AckDisposition.REFUSED_GATE_OFF, c.sendHistoryAck(failPayload))
+            assertEquals(com.noop.ble.offload.AckDisposition.REFUSED_GATE_OFF, c.sendHistoryAck(stale))
             completeAllWrites(c)
-            assertEquals("failure ACK must be refused when gate OFF ($family)", 0, ackFrames(writes, family))
+            assertEquals("refused when the gate is off ($family)", 0, ackFrames(writes, family))
 
-            // Gate ON -> failure ACK [00 00] admitted through sendHistoryAck.
             NoopPrefs.setHistoryAckEnabled(ctx, true)
-            val confirmed = openAttempt(c, family)
-            val confirmedPayload = com.noop.ble.offload.HistoryAck23.failure(
-                com.noop.ble.offload.ChunkCommitter.commit(
-                    confirmed, confirmed, confirmed.generation,
-                    1, null, 0, 0, com.noop.ble.offload.DurabilityReceipts(emptyMap()),
-                ) as com.noop.ble.offload.WithheldChunk,
-            )
+            val confirmedPayload = ackFor(openAttempt(c, family))
             assertEquals(AckDisposition.SENT, c.sendHistoryAck(confirmedPayload))
             completeAllWrites(c)
-            assertEquals("failure ACK admitted when gate ON ($family)", 1, ackFrames(writes, family))
+            assertEquals("sent when the gate is on ($family)", 1, ackFrames(writes, family))
             val wire = writes.single()
             val paramStart = if (family == DeviceFamily.WHOOP5) 11 else 7
-            assertEquals(listOf<Byte>(0, 0), wire.copyOfRange(paramStart, paramStart + 2).toList())
+            assertEquals(listOf<Byte>(1, 1, 2, 3, 4, 5, 6, 7, 8), wire.copyOfRange(paramStart, paramStart + 9).toList())
 
             // Stale generation -> refused before enqueue.
-            assertEquals(AckDisposition.REFUSED_STALE_ATTEMPT, c.sendHistoryAck(failPayload))
+            assertEquals(AckDisposition.REFUSED_STALE_ATTEMPT, c.sendHistoryAck(stale))
 
             val originalGatt = field(c, "gatt")
             set(c, "writeInFlight", true)
@@ -288,6 +353,78 @@ class HistoryAckGateTest {
             } finally {
                 queued.cancel()
             }
+        }
+    }
+
+    /** B1: Production offers the choice (`historyAckOffered == true`), while default `historyAckEnabled` stays `false` (`NOT_ASKED`). */
+    @Test
+    fun historyAckIsOfferedByDefaultWhileFreshPreferenceStaysFalse() {
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+        assertTrue("Production offers history ACK choice by default", NoopPrefs.historyAckOffered)
+        assertEquals(com.noop.prefs.StrapMemoryChoice.NOT_ASKED, NoopPrefs.strapMemoryChoice(ctx))
+        assertFalse("Default historyAckEnabled must remain false until wearer opts in", NoopPrefs.historyAckEnabled(ctx))
+
+        NoopPrefs.setHistoryAckEnabled(ctx, false)
+        assertEquals(com.noop.prefs.StrapMemoryChoice.OFF, NoopPrefs.strapMemoryChoice(ctx))
+        assertFalse(NoopPrefs.historyAckEnabled(ctx))
+
+        NoopPrefs.setHistoryAckEnabled(ctx, true)
+        assertEquals(com.noop.prefs.StrapMemoryChoice.ON, NoopPrefs.strapMemoryChoice(ctx))
+        assertTrue(NoopPrefs.historyAckEnabled(ctx))
+    }
+
+    /** B1: Sample mode never mutates live `NoopPrefs` and never emits opcode 23 (`WhoopHistoryAckSender`). */
+    @Test
+    fun sampleModeNeverMutatesPreferenceOrSendsHistoryAck() = runBlocking {
+        val ctx = RuntimeEnvironment.getApplication()
+        NoopPrefs.of(ctx).edit().clear().commit()
+
+        // 1. SampleContext & Sample process override cannot mutate live prefs or read historyAckEnabled = true.
+        val sampleCtx = com.noop.sample.SampleContext.of(ctx)
+        NoopPrefs.setHistoryAckEnabled(sampleCtx, true)
+        assertEquals(com.noop.prefs.StrapMemoryChoice.NOT_ASKED, NoopPrefs.strapMemoryChoice(ctx))
+        assertFalse(NoopPrefs.historyAckEnabled(sampleCtx))
+        assertFalse(NoopPrefs.historyAckEnabled(ctx))
+
+        NoopPrefs.setHistoryAckEnabled(ctx, true)
+        assertTrue("live control enabled", NoopPrefs.historyAckEnabled(ctx))
+
+        com.noop.data.GoldenFixtureBoot.processNameOverride = "com.noop" + com.noop.sample.SampleContext.PROCESS_SUFFIX
+        try {
+            assertFalse("sample process fences historyAckEnabled off", NoopPrefs.historyAckEnabled(ctx))
+            NoopPrefs.setHistoryAckEnabled(ctx, false)
+        } finally {
+            com.noop.data.GoldenFixtureBoot.processNameOverride = null
+        }
+        assertTrue("sample process did not overwrite live ON preference", NoopPrefs.historyAckEnabled(ctx))
+
+        // 2. Ephemeral Sample session in ProcessWriterAdmission refuses WhoopHistoryAckSender on an open attempt
+        //    even when live pref is ON, and blocks HistorySync.begin from opening any new sync.
+        for (family in DeviceFamily.entries) {
+            val admission = com.noop.ProcessWriterAdmission()
+            val writes = mutableListOf<ByteArray>()
+            val c = client(family, writes, admission = admission)
+            val owner = openAttempt(c, family)
+            val payload = com.noop.ble.offload.HistoryAck23.positive(
+                checkNotNull(
+                    com.noop.ble.offload.ToldBlock.of(
+                        owner,
+                        com.noop.core.StrapBlockAnswer(endData = "0102030405060708", heldBecause = null),
+                    ),
+                ),
+            )
+            admission.enterSampleMode(java.time.LocalDate.of(2026, 12, 30))
+            assertTrue(admission.isSampleMode)
+            assertEquals(AckDisposition.REFUSED_GATE_OFF, c.sendHistoryAck(payload))
+            completeAllWrites(c)
+            assertEquals("sample mode must emit 0 opcode-23 frames ($family)", 0, ackFrames(writes, family))
+
+            val sync = field(c, "sync") as HistorySync
+            assertFalse(
+                "HistorySync.begin must refuse a new sync while Sample mode is active ($family)",
+                sync.begin(family, attemptId = owner.id + 1L, generation = owner.generation + 1, mayTell = true),
+            )
         }
     }
 }

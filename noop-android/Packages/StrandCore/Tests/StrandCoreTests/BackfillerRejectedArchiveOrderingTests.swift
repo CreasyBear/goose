@@ -35,14 +35,13 @@ final class BackfillerRejectedArchiveOrderingTests: XCTestCase {
             [UInt8(value & 0xff), UInt8((value >> 8) & 0xff),
              UInt8((value >> 16) & 0xff), UInt8((value >> 24) & 0xff)]
         }
-        return frameFromPayload(le32(1_700_000_000) + [0, 0] + le32(0) + le32(trim),
+        return frameFromPayload(le32(1_700_000_000) + [0, 0] + le32(0) + le32(trim) + [1, 2, 3, 4],
                                 type: 49, seq: 0, cmd: 2)
     }
 
     private func rejectedRecord() -> [UInt8] {
-        var frame = frameFromPayload([1, 2, 3], type: 47, seq: 25)
-        frame[frame.count - 1] ^= 0xff // Keep the type; damage the CRC so this record needs archiving.
-        return frame
+        // Intact, and too short to say a time, so it needs archiving. A damaged one is held once for that alone.
+        frameFromPayload([1, 2, 3], type: 47, seq: 25)
     }
 
     func testArchiveSuspensionHoldsCursorAndAckUntilBytesAreDurable() async throws {

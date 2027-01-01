@@ -36,15 +36,15 @@ class HealthConnectHeightTest {
     fun `applying a reading stores it in the profile and follows later readings`() {
         val context = RuntimeEnvironment.getApplication()
         assertEquals(181.2, HealthConnectImporter.applyHeight(context, 1.812)!!, 1e-9)
-        assertEquals(181.2, ProfileStore.from(context).heightCm, 0.01)
+        assertEquals(181.2, ProfileStore.from(context).heightCm!!, 0.01)
 
         assertEquals(182.0, HealthConnectImporter.applyHeight(context, 1.82)!!, 1e-9)
-        assertEquals(182.0, ProfileStore.from(context).heightCm, 0.01)
+        assertEquals(182.0, ProfileStore.from(context).heightCm!!, 0.01)
 
         // The wearer edits it: Health Connect no longer moves it.
         ProfileStore.from(context).heightCm = 170.0
         assertNull(HealthConnectImporter.applyHeight(context, 1.85))
-        assertEquals(170.0, ProfileStore.from(context).heightCm, 0.01)
+        assertEquals(170.0, ProfileStore.from(context).heightCm!!, 0.01)
     }
 
     /** An undeclared permission is never asked for: active energy stays unwritten (DESIGN-SPEC-R5 §6.1). */

@@ -17,6 +17,7 @@ val FrameRejectReason.wireName: String
         FrameRejectReason.LENGTH_MISMATCH -> "lengthMismatch"
         FrameRejectReason.HEADER_CHECKSUM_MISMATCH -> "headerChecksumMismatch"
         FrameRejectReason.PAYLOAD_CRC_MISMATCH -> "payloadCRCMismatch"
+        FrameRejectReason.INVALID_ROUTING -> "invalidRouting"
     }
 
 data class BackfillCaptureRecord(

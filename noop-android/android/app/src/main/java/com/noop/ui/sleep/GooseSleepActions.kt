@@ -1,36 +1,41 @@
 package com.noop.ui.sleep
 
+import com.noop.domain.GooseLogic
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.noop.data.SleepSession
-import com.noop.core.CoreRead
-import com.noop.core.CoreSleepSessions
+import com.noop.core.NightRef
 import com.noop.core.SleepActions
 import com.noop.core.StrictJsonObject
-import org.json.JSONObject
+import com.noop.data.CoreReadSleepBlock
+import com.noop.data.CoreReadWakeTarget
+import com.noop.data.SleepSession
+import com.noop.data.TrendsAndPhysiologyStore
+import com.noop.ui.designsystem.Action
+import com.noop.ui.designsystem.CoreText
+import com.noop.ui.designsystem.GoosePill
+import com.noop.ui.designsystem.GooseRow
+import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseState
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.PillSpec
+import com.noop.ui.designsystem.RowSpec
+import com.noop.ui.designsystem.StateSpec
+import com.noop.ui.designsystem.rememberGooseDateFormats
+import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlinx.coroutines.launch
-import com.noop.ui.GooseLogic
-import com.noop.ui.designsystem.GooseGhostButton
-import com.noop.ui.designsystem.GooseSectionLabel
-import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStatusStrip
-import com.noop.ui.designsystem.GooseSwitchRow
-import com.noop.ui.designsystem.GooseTheme
-import com.noop.ui.designsystem.GooseType
-import java.time.Instant
-import com.noop.ui.designsystem.rememberGooseDateFormats
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 
 internal data class NightActions(
     val blocks: List<SleepActions.Block>,
@@ -78,15 +83,15 @@ private fun SleepSession.isBinaryNap(): Boolean? {
 }
 
 internal suspend fun loadNightActions(
-    date: LocalDate, zone: ZoneId, mergedSpans: List<Pair<Long, Long>>?, wakeTarget: CoreRead.WakeTarget?,
+    date: LocalDate, zone: ZoneId, mergedSpans: List<Pair<Long, Long>>?, wakeTarget: CoreReadWakeTarget?,
     actions: SleepActions = SleepActions.shared,
-    readLayer: (Boolean, Long, Long) -> List<SleepSession>? = { computed, from, to ->
-        CoreSleepSessions.union(computed, from, to, 4000, "")
+    readLayer: suspend (Boolean, Long, Long) -> List<SleepSession>? = { computed, from, to ->
+        TrendsAndPhysiologyStore.readSleepSessionsUnion(computed, from, to, 4000, "")
     },
 ): List<NightActions> {
     if (!actions.readerIntegrated || mergedSpans.isNullOrEmpty()) return emptyList()
     val dayStart = date.atStartOfDay(zone).toEpochSecond()
-    fun layer(computed: Boolean) = readLayer(computed, dayStart - 86_400, dayStart + 2 * 86_400)
+    suspend fun layer(computed: Boolean) = readLayer(computed, dayStart - 86_400, dayStart + 2 * 86_400)
     val imported = layer(false) ?: return emptyList()
     val computed = layer(true) ?: return emptyList()
     // Each union already applies StoreReader.dedupBlocks within its own layer.
@@ -105,6 +110,19 @@ internal suspend fun loadNightActions(
     }
 }
 
+internal suspend fun loadProjectedNightActions(
+    ref: NightRef?, blocks: List<CoreReadSleepBlock>, wakeTarget: CoreReadWakeTarget?,
+    actions: SleepActions = SleepActions.shared,
+): List<NightActions> {
+    if (ref == null || !ref.valid || blocks.isEmpty() || !actions.readerIntegrated) return emptyList()
+    val scope = SleepActions.Scope(ref.ownerId, LocalDate.parse(ref.logicalDay))
+    val rows = blocks.map { SleepActions.Block(scope, it.detectedStartTs, it.startTs, it.endTs) }
+    val wake = rows.singleOrNull { it.id == wakeTarget?.sessionId && it.end == wakeTarget.endTs }
+    return listOf(NightActions(rows, actions.list(scope), wake))
+}
+
+internal const val SLEEP_RECORD_UNAVAILABLE = "This sleep record is no longer available."
+
 internal enum class SleepControl { Process, Clear, Merge, Unmerge }
 
 internal fun SleepActions.controls(night: NightActions, wakeSlot: Boolean, settling: Boolean): Set<SleepControl> {
@@ -119,90 +137,13 @@ internal fun SleepActions.controls(night: NightActions, wakeSlot: Boolean, settl
     }
 }
 
-/** A night that is still settling: what is happening, and the one action the night allows (process now, or clear). */
-@Composable
-internal fun SleepSettlingStatus(
-    message: String,
-    wakeGroup: NightActions?,
-    actions: SleepActions = SleepActions.shared,
-) {
-    val tokens = GooseTheme.tokens
-    val scope = rememberCoroutineScope()
-    val owner = wakeGroup?.blocks?.firstOrNull()?.scope
-    val controls = remember(wakeGroup, actions) {
-        if (wakeGroup != null && actions.readerIntegrated) actions.controls(wakeGroup, wakeSlot = true, settling = true) else emptySet()
-    }
-    var busy by remember(owner) { mutableStateOf(false) }
-    var error by remember(wakeGroup) { mutableStateOf((wakeGroup?.overrides as? SleepActions.Result.Failure)?.reason) }
-
-    fun submit(action: suspend () -> SleepActions.Result) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            try { error = (action() as? SleepActions.Result.Failure)?.reason } finally { busy = false }
-        }
-    }
-
-    val wakeTarget = wakeGroup?.wakeTarget
-    val canProcess = SleepControl.Process in controls && wakeTarget != null
-    val canClear = SleepControl.Clear in controls && owner != null
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        GooseStatusStrip(
-            title = if (busy) "Updating sleep" else message,
-            detail = "Stages and Recovery appear once the night has synced",
-            detailMaxLines = 3,
-            dotColor = tokens.signalSleep,
-            actionLabel = when {
-                busy -> null
-                canProcess -> "Process now"
-                canClear -> "Clear"
-                else -> null
-            },
-            onAction = when {
-                busy -> null
-                canProcess -> ({ submit { actions.confirm(wakeTarget!!) } })
-                canClear -> ({ submit { actions.clear(owner!!) } })
-                else -> null
-            },
-        )
-        error?.let { GooseStatusStrip(it.message, dotColor = tokens.signalWarning) }
-    }
-}
-
-/** In the edit sheet: the merge, unmerge and confirmation controls the night allows; nothing when it allows none. */
-@Composable
-internal fun SleepEditOverrides(
-    nightActions: List<NightActions>,
-    actions: SleepActions = SleepActions.shared,
-) {
-    if (!actions.readerIntegrated || nightActions.isEmpty()) return
-    val actionable = remember(nightActions, actions) {
-        nightActions.filter { na ->
-            val mergeControls = actions.controls(na, wakeSlot = false, settling = false)
-            val wakeControls = actions.controls(na, wakeSlot = true, settling = false)
-            mergeControls.isNotEmpty() || SleepControl.Clear in wakeControls || na.overrides is SleepActions.Result.Failure
-        }
-    }
-    if (actionable.isEmpty()) return
-    Spacer(Modifier.height(GooseSpacing.S16))
-    GooseSectionLabel(title = "Split sleep")
-    Spacer(Modifier.height(GooseSpacing.S8))
-    actionable.forEach { na ->
-        if (SleepControl.Clear in actions.controls(na, wakeSlot = true, settling = false)) {
-            GooseSleepActions(na, wakeSlot = true, settling = false, actions = actions)
-            Spacer(Modifier.height(GooseSpacing.S8))
-        }
-        GooseSleepActions(na, wakeSlot = false, settling = false, actions = actions)
-    }
-}
-
 @Composable
 internal fun GooseSleepActions(
     night: NightActions,
     wakeSlot: Boolean,
     settling: Boolean = false,
     actions: SleepActions = SleepActions.shared,
+    execute: suspend (suspend () -> SleepActions.Result) -> SleepActions.Result = { it() },
 ) {
     val tokens = GooseTheme.tokens
     val dates = rememberGooseDateFormats()
@@ -220,50 +161,63 @@ internal fun GooseSleepActions(
         if (busy) return
         busy = true
         scope.launch {
-            try { error = (action() as? SleepActions.Result.Failure)?.reason } finally { busy = false }
+            try { error = (execute(action) as? SleepActions.Result.Failure)?.reason } finally { busy = false }
         }
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(GooseSpacing.S8)) {
         if (wakeSlot) {
             if (SleepControl.Clear in controls) {
-                GooseGhostButton(text = "Clear confirmation", enabled = !busy, onClick = { submit { actions.clear(owner) } }, modifier = Modifier.fillMaxWidth())
+                GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("clear_confirm", "Clear confirmation", enabled = !busy))), Modifier.fillMaxWidth()) {
+                    submit { actions.clear(owner) }
+                }
             }
             if (SleepControl.Process in controls && night.wakeTarget != null) {
-                GooseGhostButton(text = "Process now", enabled = !busy, onClick = { submit { actions.confirm(night.wakeTarget) } }, modifier = Modifier.fillMaxWidth())
+                GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("process_now", "Process now", enabled = !busy))), Modifier.fillMaxWidth()) {
+                    submit { actions.confirm(night.wakeTarget) }
+                }
             }
         } else if (SleepControl.Unmerge in controls) {
-            GooseGhostButton(text = "Unmerge", enabled = !busy, onClick = { submit { actions.unmerge(owner) } }, modifier = Modifier.fillMaxWidth())
+            GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("unmerge_sleep", "Unmerge", enabled = !busy))), Modifier.fillMaxWidth()) {
+                submit { actions.unmerge(owner) }
+            }
         } else if (SleepControl.Merge in controls) {
-            GooseGhostButton(text = "Merge split sleep", enabled = !busy, onClick = { preview = !preview }, modifier = Modifier.fillMaxWidth())
+            GoosePill(PillSpec(PillSpec.Kind.Glass, listOf(Action("merge_sleep_preview", "Merge split sleep", enabled = !busy))), Modifier.fillMaxWidth()) {
+                preview = !preview
+            }
             if (preview) {
                 var selected by remember(blocks) { mutableStateOf(blocks.take(2).map { it.id }.toSet()) }
                 val chosen = blocks.filter { it.id in selected }
                 blocks.forEach { block ->
                     val isChecked = block.id in selected
-                    GooseSwitchRow(
-                        title = dates.timeRange(Instant.ofEpochSecond(block.start), Instant.ofEpochSecond(block.end), zone),
-                        subtitle = null,
-                        checked = isChecked,
-                        onCheckedChange = { on -> selected = if (on) selected + block.id else selected - block.id },
-                        enabled = !busy && (isChecked || selected.size < 64),
-                    )
+                    val toggleEnabled = !busy && (isChecked || selected.size < 64)
+                    GooseRow(
+                        RowSpec(
+                            RowSpec.Mode.Standard,
+                            dates.timeRange(Instant.ofEpochSecond(block.start), Instant.ofEpochSecond(block.end), zone),
+                            accessory = RowSpec.Accessory.Switch(isChecked, Action("merge_block_${block.id}", "Select sleep block", enabled = toggleEnabled, selected = isChecked)),
+                        ),
+                        {},
+                        {},
+                    ) { if (toggleEnabled) selected = if (isChecked) selected - block.id else selected + block.id }
                 }
                 val gaps = chosen.zipWithNext { a, b -> b.start - a.end }
+                val totalGapSeconds = gaps.sum()
                 if (gaps.isNotEmpty()) {
-                    Text(
-                        text = if (gaps.any { it < 0 }) "Overlapping blocks" else "Gap · ${GooseLogic.formatDurationMinutes(gaps.sum() / 60.0)}",
-                        style = GooseType.Caption.copy(color = tokens.contentSecondary),
+                    CoreText(
+                        text = if (gaps.any { it < 0 }) "Overlapping blocks" else "Gap · ${GooseLogic.formatDurationMinutes(totalGapSeconds / 60.0)}",
+                        size = 12,
+                        color = tokens.contentSecondary,
                     )
                 }
-                GooseGhostButton(
-                    text = "Confirm merge",
-                    enabled = !busy && chosen.size >= 2 && gaps.none { it < 0 },
-                    onClick = { submit { actions.merge(owner, chosen) } },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                GoosePill(
+                    PillSpec(PillSpec.Kind.Glass, listOf(Action("confirm_merge", "Confirm merge", enabled = !busy && chosen.size >= 2 && gaps.none { it < 0 }))),
+                    Modifier.fillMaxWidth(),
+                ) { submit { actions.merge(owner, chosen) } }
             }
         }
-        if (busy) GooseStatusStrip("Updating sleep")
-        if (!wakeSlot || settling || overrides?.wake != null) error?.let { GooseStatusStrip(it.message, dotColor = tokens.signalWarning) }
+        if (busy) GooseState(StateSpec(StateSpec.Kind.Loading, message = "Updating sleep")) {}
+        if (!wakeSlot || settling || overrides?.wake != null) {
+            error?.let { GooseState(StateSpec(StateSpec.Kind.ErrorRetry, message = it.message, status = StateSpec.Status.Warning)) {} }
+        }
     }
 }

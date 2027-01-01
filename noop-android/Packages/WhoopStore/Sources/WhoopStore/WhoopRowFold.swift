@@ -17,19 +17,19 @@ import GRDB
 /// rows are deleted only after their last row has moved, which is also what keeps the fold discoverable
 /// until it is complete. A primary-key clash keeps the canonical row, the same rule `adoptSerialIdentity`
 /// applies; the source copy of a clashing row is the same strap's reading of the same second.
-public struct WhoopRowFold {
+package struct WhoopRowFold {
 
     /// The id every WHOOP folds into.
-    public static let canonicalId = "my-whoop"
+    package static let canonicalId = "my-whoop"
 
     /// Rows moved per transaction. Small enough that a write lock is held for well under a second on a
     /// phone, large enough that millions of samples take minutes, not hours.
-    public static let defaultChunkSize = 20_000
+    package static let defaultChunkSize = 20_000
 
     /// WHOOP ids other than the canonical one: registry rows plus ids that only survive in data (an old
     /// provisional `whoop-<uuid>` whose registry row was re-pointed long ago). `-noop` siblings are not
     /// listed; each source carries its own along.
-    public static func sourceIds(in db: Database) throws -> [String] {
+    package static func sourceIds(in db: Database) throws -> [String] {
         var ids = Set(try String.fetchAll(db, sql: "SELECT id FROM pairedDevice WHERE id LIKE 'whoop-%'"))
         for table in try deviceTables(in: db) {
             ids.formUnion(try distinctWhoopIds(table: table, in: db))
@@ -42,7 +42,7 @@ public struct WhoopRowFold {
     }
 
     /// True when the install has more than one WHOOP id, i.e. a fold has something to do.
-    public static func isNeeded(in db: Database) throws -> Bool {
+    package static func isNeeded(in db: Database) throws -> Bool {
         try !String.fetchAll(db, sql: "SELECT id FROM pairedDevice WHERE id LIKE 'whoop-%' LIMIT 1").isEmpty
     }
 
@@ -76,7 +76,7 @@ public struct WhoopRowFold {
     /// moves. The caller re-targets the live link right after, so new samples land under the canonical
     /// id while older rows are still being folded in, and the strap keeps recording throughout.
     /// Idempotent; `fold` calls it too.
-    public static func bind(writer: some DatabaseWriter, identityFrom: String?) throws {
+    package static func bind(writer: some DatabaseWriter, identityFrom: String?) throws {
         try writer.write { db in
             // The canonical row exists on every install (migration v15 seeds it), but a user may have
             // forgotten it; recreate it from the identity row so the fold always has a home.
@@ -104,6 +104,8 @@ public struct WhoopRowFold {
                 // cleared below, never wipes the canonical row's strap. The extra row must not keep the same strap: two rows on one peripheral make the
                 // connect-time id lookup ambiguous while the fold runs.
                 try db.execute(sql: "UPDATE pairedDevice SET peripheralId = NULL WHERE id = ?", arguments: [identityFrom])
+                // The strap that stays says the canonical id from now on. What the clocks of the others said stays theirs.
+                try StrapClockRows.move(db, from: identityFrom, to: canonicalId)
             }
             // Same rule when a pairing bound the canonical row to a strap an extra row also names.
             try db.execute(sql: """
@@ -133,10 +135,10 @@ public struct WhoopRowFold {
     ///   - progress: called after each chunk with the number of rows moved so far.
     /// - Returns: the source ids that were folded.
     @discardableResult
-    public static func fold(writer: some DatabaseWriter,
-                            identityFrom: String?,
-                            chunkSize: Int = defaultChunkSize,
-                            progress: ((Int) -> Void)? = nil) throws -> [String] {
+    package static func fold(writer: some DatabaseWriter,
+                             identityFrom: String?,
+                             chunkSize: Int = defaultChunkSize,
+                             progress: ((Int) -> Void)? = nil) throws -> [String] {
         let sources = try writer.read { try sourceIds(in: $0) }
         guard !sources.isEmpty else { return [] }
         var moved = 0
@@ -152,12 +154,12 @@ public struct WhoopRowFold {
     }
 
     /// What one `foldStep` did.
-    public struct Step: Equatable, Sendable {
+    package struct Step: Equatable, Sendable {
         /// Rows this step moved. 0 means it found nothing left to move.
-        public let moved: Int
+        package let moved: Int
         /// True once every source has been folded and retired; the caller stops asking.
-        public let done: Bool
-        public init(moved: Int, done: Bool) { self.moved = moved; self.done = done }
+        package let done: Bool
+        package init(moved: Int, done: Bool) { self.moved = moved; self.done = done }
     }
 
     /// One chunk of the fold, so a host that cannot take a progress closure can run it and report
@@ -165,9 +167,9 @@ public struct WhoopRowFold {
     /// closure cannot cross; `fold` above is the same work in a loop, so there is one implementation of
     /// the rule and not two. Safe to interrupt between steps, exactly as the whole fold is: every row is
     /// under one id at every moment, and the next step continues.
-    public static func foldStep(writer: some DatabaseWriter,
-                                identityFrom: String?,
-                                chunkSize: Int = defaultChunkSize) throws -> Step {
+    package static func foldStep(writer: some DatabaseWriter,
+                                 identityFrom: String?,
+                                 chunkSize: Int = defaultChunkSize) throws -> Step {
         let (sources, tables) = try writer.read { db in (try sourceIds(in: db), try deviceTables(in: db)) }
         guard !sources.isEmpty else { return Step(moved: 0, done: true) }
         // Idempotent, and the first thing every step does: the live strap records under the surviving id
@@ -199,7 +201,9 @@ public struct WhoopRowFold {
     /// Move at most `chunkSize` rows of one table in one transaction; returns how many moved.
     static func moveChunk(writer: some DatabaseWriter, table: String, from: String, to: String,
                           chunkSize: Int) throws -> Int {
-        try writer.write { db -> Int in
+        // Each goes with its workout, in the same transaction. There is none without one.
+        if table == "workoutRecording" { return 0 }
+        return try writer.write { db -> Int in
             if table == "coldHourBlock" {
                 // `coldHourBlock` is WITHOUT ROWID, PK (deviceId, hourTs) — move non-colliding
                 // hours directly and losslessly decode/merge colliding `(to, hourTs)` hours.
@@ -209,6 +213,7 @@ public struct WhoopRowFold {
                                             arguments: [from, chunkSize])
             guard !rowids.isEmpty else { return 0 }
             let list = rowids.map(String.init).joined(separator: ",")
+            if table == "workout" { try DeviceRegistryStore.moveRecordings(db, from: from, to: to, ofWorkouts: list) }
             try db.execute(sql: "UPDATE OR IGNORE \(table) SET deviceId = ? WHERE rowid IN (\(list))",
                            arguments: [to])
             // What the update ignored clashed with a canonical row; the canonical row wins.
@@ -216,33 +221,36 @@ public struct WhoopRowFold {
             // walked every remaining row of the source per chunk, quadratic on millions.
             try db.execute(sql: "DELETE FROM \(table) WHERE rowid IN (\(list)) AND +deviceId = ?",
                            arguments: [from])
+            if table == "workout" { try DeviceRegistryStore.followMovedWorkouts(db, from: from, to: to) }
             return rowids.count
         }
     }
 
     /// A folded source's last traces: its provenance moves onto the canonical id (provenance names the
-    /// source a computed day came from, so it must point at a live id) and its registry rows go.
+    /// source a computed day came from, so it must point at a live id) and its registry rows go. A note stays, for a
+    /// reading that still says the old id.
     static func retire(writer: some DatabaseWriter, source: String) throws {
         try writer.write { db in
             try db.execute(sql: "UPDATE scoreInputProvenance SET sourceId = ? WHERE sourceId = ?",
                            arguments: [canonicalId, source])
             try db.execute(sql: "DELETE FROM pairedDevice WHERE id = ?", arguments: [source])
             try db.execute(sql: "DELETE FROM device WHERE id = ?", arguments: [source])
+            try DeviceRegistryStore.noteNewId(db, of: source, is: canonicalId)
         }
     }
 
     /// What the Devices screen needs to make the offer: whether there is anything to fold, and which
     /// strap stays connected.
-    public struct Offer: Equatable, Sendable {
-        public let needed: Bool
-        public let keeperId: String?
+    package struct Offer: Equatable, Sendable {
+        package let needed: Bool
+        package let keeperId: String?
         /// The keeper as the screen names it in the confirmation.
-        public let keeperName: String?
+        package let keeperName: String?
         /// The row whose strap identity the canonical row takes on, i.e. what `bind` and `fold` want:
         /// nil when the keeper already IS the canonical row.
-        public let identityFrom: String?
-        public static let none = Offer(needed: false, keeperId: nil, keeperName: nil, identityFrom: nil)
-        public init(needed: Bool, keeperId: String?, keeperName: String?, identityFrom: String?) {
+        package let identityFrom: String?
+        package static let none = Offer(needed: false, keeperId: nil, keeperName: nil, identityFrom: nil)
+        package init(needed: Bool, keeperId: String?, keeperName: String?, identityFrom: String?) {
             self.needed = needed; self.keeperId = keeperId
             self.keeperName = keeperName; self.identityFrom = identityFrom
         }
@@ -251,7 +259,7 @@ public struct WhoopRowFold {
     /// The WHOOP whose strap stays connected after folding: the active WHOOP, which is the strap in use;
     /// with none active, the newest extra pairing. Pure, so the Apple app can ask it of the list it
     /// already publishes while `offer` asks it of the store — one rule, never two answers.
-    public static func keeper(among devices: [PairedDevice]) -> PairedDevice? {
+    package static func keeper(among devices: [PairedDevice]) -> PairedDevice? {
         let whoops = devices.filter { $0.id == canonicalId || $0.id.hasPrefix("whoop-") }
         return whoops.first(where: { $0.status == .active })
             ?? whoops.filter { $0.id.hasPrefix("whoop-") }.max(by: { $0.addedAt < $1.addedAt })
@@ -259,11 +267,11 @@ public struct WhoopRowFold {
 
     /// What `bind`/`fold` take as `identityFrom` for a keeper: nil when the keeper is the canonical row,
     /// which already holds its own strap identity.
-    public static func identity(of keeper: PairedDevice?) -> String? {
+    package static func identity(of keeper: PairedDevice?) -> String? {
         keeper?.id == canonicalId ? nil : keeper?.id
     }
 
-    public static func offer(in db: Database) throws -> Offer {
+    package static func offer(in db: Database) throws -> Offer {
         guard try isNeeded(in: db) else { return .none }
         let keeper = keeper(among: try DeviceRegistryStore.devices(db))
         return Offer(needed: true, keeperId: keeper?.id, keeperName: keeper?.displayName,
@@ -271,21 +279,21 @@ public struct WhoopRowFold {
     }
 
     /// Outcome of `takeOver`.
-    public struct TakeOver: Equatable, Sendable {
+    package struct TakeOver: Equatable, Sendable {
         /// False when there is no canonical row to take over, so the caller registers its own row.
-        public let took: Bool
+        package let took: Bool
         /// True when the canonical row was ALREADY the active one and now names another strap: no
         /// active-device change fires, so the host has to re-target the live link itself.
-        public let needsRetarget: Bool
-        public init(took: Bool, needsRetarget: Bool) { self.took = took; self.needsRetarget = needsRetarget }
+        package let needsRetarget: Bool
+        package init(took: Bool, needsRetarget: Bool) { self.took = took; self.needsRetarget = needsRetarget }
     }
 
     /// One WHOOP entry at pairing: a strap that replaces the previous one takes over the canonical row
     /// instead of becoming a second card, so replacing a strap never splits the list or the history.
     /// A strap that does not replace (a second person's strap) is not this path; the caller adds its own
-    /// row. Capabilities are deliberately left as they are, as the Apple app leaves them.
-    public static func takeOver(writer: some DatabaseWriter, peripheralId: String, model: String,
-                                nickname: String?, makeActive: Bool) throws -> TakeOver {
+    /// row. `nickname` is what the strap calls itself, and a name that the wearer gave the entry stays. Capabilities are deliberately left as they are, as the Apple app leaves them.
+    package static func takeOver(writer: some DatabaseWriter, peripheralId: String, model: String,
+                                 nickname: String?, makeActive: Bool) throws -> TakeOver {
         try writer.write { db in
             guard try Bool.fetchOne(db, sql: "SELECT 1 FROM pairedDevice WHERE id = ?",
                                     arguments: [canonicalId]) ?? false else {
@@ -296,9 +304,11 @@ public struct WhoopRowFold {
             let wasActive = try Bool.fetchOne(db, sql: "SELECT 1 FROM pairedDevice WHERE id = ? AND status = 'active'",
                                               arguments: [canonicalId]) ?? false
             let trimmed = nickname?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let given = WhoopSerialIdentity.givenName(
+                try String.fetchOne(db, sql: "SELECT nickname FROM pairedDevice WHERE id = ?", arguments: [canonicalId]))
             try db.execute(sql: "UPDATE pairedDevice SET peripheralId = ?, model = ?, nickname = ? WHERE id = ?",
                            arguments: [peripheralId, model,
-                                       (trimmed?.isEmpty == false) ? trimmed : nil, canonicalId])
+                                       given ?? ((trimmed?.isEmpty == false) ? trimmed : nil), canonicalId])
             guard makeActive, !wasActive else { return TakeOver(took: true, needsRetarget: makeActive && wasActive) }
             try db.execute(sql: "UPDATE pairedDevice SET status = 'paired' WHERE status = 'active'")
             try db.execute(sql: "UPDATE pairedDevice SET status = 'active', lastSeenAt = ? WHERE id = ?",

@@ -36,14 +36,14 @@ public enum BasalFormula: String, Codable, Equatable, Sendable, CaseIterable {
     case katchMcArdle
 
     /// Whether this formula needs a body-fat percentage. Only Katch-McArdle does.
-    public var needsBodyFat: Bool { self == .katchMcArdle }
+    package var needsBodyFat: Bool { self == .katchMcArdle }
 }
 
 /// One entry in the formula log: the day a formula took effect.
 public struct BmrFormulaEpoch: Equatable, Codable, Sendable {
     /// Local day (`yyyy-MM-dd`) from which this formula applies, inclusive.
-    public let effectiveFrom: String
-    public let formula: BasalFormula
+    let effectiveFrom: String
+    package let formula: BasalFormula
 
     public init(effectiveFrom: String, formula: BasalFormula) {
         self.effectiveFrom = effectiveFrom
@@ -56,7 +56,7 @@ public struct BmrFormulaLog: Equatable, Codable, Sendable {
 
     /// The seed date. Sorts before any real day key, so the seeded formula covers all history without
     /// anyone having to know when the wearer's data starts.
-    public static let beginningOfTime = "0000-01-01"
+    static let beginningOfTime = "0000-01-01"
 
     /// Ascending by day; entries appended on the same day keep their append order, so the later one
     /// wins. Never edited in place.
@@ -74,7 +74,7 @@ public struct BmrFormulaLog: Equatable, Codable, Sendable {
     }
 
     /// The formula in force on `day`.
-    public func formula(onDay day: String) -> BasalFormula {
+    package func formula(onDay day: String) -> BasalFormula {
         var answer = epochs[0].formula
         for epoch in epochs where epoch.effectiveFrom <= day { answer = epoch.formula }
         return answer
@@ -109,7 +109,7 @@ public struct BmrFormulaLog: Equatable, Codable, Sendable {
 
     /// The day the formula last changed, or nil for an untouched log. The chart marks this date, and
     /// the provenance sheet names it — an unexplained step of 50–200 kcal/day reads as a bug.
-    public var lastSwitchDay: String? {
+    var lastSwitchDay: String? {
         epochs.count > 1 ? epochs.last?.effectiveFrom : nil
     }
 
@@ -119,7 +119,7 @@ public struct BmrFormulaLog: Equatable, Codable, Sendable {
     ///
     /// Without this in the whitelist a restore silently reverts to Harris–Benedict and the curve steps
     /// a second time with nobody having changed anything.
-    public func encodedJSON() -> String {
+    package func encodedJSON() -> String {
         guard let data = try? JSONEncoder().encode(epochs),
               let text = String(data: data, encoding: .utf8) else { return "" }
         return text
@@ -143,7 +143,7 @@ public struct BmrFormulaLog: Equatable, Codable, Sendable {
 // `Calories` warns about. The other two are added at their published form.
 
 /// Evaluates a `BasalFormula` for one body.
-public enum BasalRate {
+package enum BasalRate {
 
     /// Basal rate in kcal/24 h, or nil when the inputs cannot support the chosen formula.
     ///
@@ -152,7 +152,7 @@ public enum BasalRate {
     /// Nil from Katch-McArdle means no body-fat reading was in force on that day, which the caller must
     /// handle deliberately — silently substituting another formula would put an unexplained step in the
     /// curve, which is precisely what the epoch log exists to prevent.
-    public static func kcalPerDay(_ formula: BasalFormula, weightKg: Double, heightCm: Double,
+    package static func kcalPerDay(_ formula: BasalFormula, weightKg: Double, heightCm: Double,
                                   age: Double, sex: String, bodyFatPercent: Double? = nil) -> Double? {
         guard weightKg > 0, heightCm > 0, age > 0,
               weightKg.isFinite, heightCm.isFinite, age.isFinite else { return nil }
@@ -188,7 +188,7 @@ public enum BasalRate {
     ///
     /// The chart marks the switch date and the sheet states this number. A step of this size with no
     /// explanation beside it reads as a bug, and the wearer is right to read it that way.
-    public static func switchDelta(from: BasalFormula, to: BasalFormula, weightKg: Double,
+    package static func switchDelta(from: BasalFormula, to: BasalFormula, weightKg: Double,
                                    heightCm: Double, age: Double, sex: String,
                                    bodyFatPercent: Double? = nil) -> Double? {
         guard let before = kcalPerDay(from, weightKg: weightKg, heightCm: heightCm, age: age,

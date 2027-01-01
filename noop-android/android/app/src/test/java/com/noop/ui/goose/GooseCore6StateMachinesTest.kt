@@ -1,21 +1,22 @@
 package com.noop.ui.goose
 
+import com.noop.domain.DatasetKey
+import com.noop.domain.GooseDayProvenance
+import com.noop.domain.GooseLogic
+import com.noop.domain.RecoveryTier
 
-import com.noop.ui.GooseDayProvenance
-import com.noop.ui.GooseLogic
+
+import com.noop.data.ReducedBehaviourImpact
+import com.noop.data.ToolsAndMoreStore
 import com.noop.ui.GooseTelemetryMath
 import com.noop.ui.HealthMonitorReducer
-import com.noop.ui.JournalImpactItemUi
-import com.noop.ui.JournalImpactUiReducer
 import com.noop.ui.RecoveryStateReducer
-import com.noop.ui.RecoveryTier
 import com.noop.ui.RecoveryUiState
 import com.noop.ui.SleepStateReducer
 import com.noop.ui.SleepUiState
 import com.noop.ui.StressStateReducer
 import com.noop.ui.StressUiState
 import com.noop.ui.UnscoredRecoveryReason
-import com.noop.ui.displayName
 import com.noop.ui.sleep.HypnogramStage
 import com.noop.ui.sleep.resolveHypnogramStage
 import com.noop.ui.today.GooseTodaySnapshot
@@ -183,8 +184,8 @@ class GooseCore6StateMachinesTest {
         assertEquals("—", GooseLogic.formatPercent(whileLoadingB?.day?.charge))
         assertEquals("—", GooseLogic.formatPercent(whileLoadingB?.day?.rest))
         assertEquals("—", GooseLogic.formatStrainFromEffort(whileLoadingB?.day?.effort))
-        assertEquals("— ms", GooseLogic.formatHrvMs(whileLoadingB?.day?.hrv))
-        assertEquals("— bpm", GooseLogic.formatBpm(whileLoadingB?.day?.restingHr))
+        assertEquals("—", GooseLogic.formatHrvMs(whileLoadingB?.day?.hrv))
+        assertEquals("—", GooseLogic.formatBpm(whileLoadingB?.day?.restingHr))
 
         // Same-date, same-strap, same-zone coreRevision updates preserve the matched snapshot
         // (stale-while-revalidate) so active sync/backfill never blanks Charge/Recovery to Loading,
@@ -224,9 +225,9 @@ class GooseCore6StateMachinesTest {
         assertEquals("Elevated skin temp (+1.3 °C)", scored.feverBannerTitle)
         assertEquals("Excluded from baseline & journal stats", scored.feverBannerDetail)
 
-        val target = GooseLogic.strainTargetBand(scored.score)
-        assertEquals(0.0, target.min, 0.01)
-        assertEquals(9.9, target.max, 0.01)
+        val target = requireNotNull(CoreRead.StrainTarget.ofRecovery(scored.score))
+        assertEquals(0.0, target.low, 0.01)
+        assertEquals(10.0, target.high, 0.01)
     }
 
     // =========================================================================
@@ -486,14 +487,14 @@ class GooseCore6StateMachinesTest {
                 status = JournalImpactStatus.Building(6, 12, 10),
             ),
         )
-        val mapped = JournalImpactUiReducer.mapRows(rows)
+        val mapped = ToolsAndMoreStore.reduceBehaviourImpact(rows)
         assertEquals(2, mapped.size)
-        val ranked = mapped[0] as JournalImpactItemUi.ImpactRanked
+        val ranked = mapped[0] as ReducedBehaviourImpact.Ranked
         assertTrue(ranked.excludesZero)
         assertTrue(ranked.isPositiveForOutcome)
         assertEquals("next morning", ranked.lagLabel)
 
-        val building = mapped[1] as JournalImpactItemUi.ImpactBuilding
+        val building = mapped[1] as ReducedBehaviourImpact.Building
         assertEquals(6, building.minGroupCount)
         assertEquals(10, building.target)
     }
@@ -501,6 +502,27 @@ class GooseCore6StateMachinesTest {
     // =========================================================================
     // SwiftCore Bridge Wrappers, TimeZone Transitions, Backup Prefs & Integrity
     // =========================================================================
+
+    /**
+     * RECOVERY-006: a strap still on after the wake is every ordinary day, and the core settles that night. Android goes by
+     * the core's `sleepSettled` alone, never by the reason beside it, so the score and the night both show.
+     */
+    @Test
+    fun aStrapWornAllDayKeepsItsScoreAndACutShortNightDoesNot() {
+        fun day(settled: Boolean, verdict: String) = CoreRead.parseDay(
+            """{"day":"2026-11-24","charge":64.0,"sleepMinutes":420.0,"chargeConfidence":"solid","chargeBaselineNights":28,
+               "sleepSettled":$settled,"sleepVerdict":"$verdict","wakeMayBeEarly":true}""",
+        )!!
+        val date = LocalDate.of(2026, 11, 24)
+        val worn = day(settled = true, verdict = "wakeLooksEarly")
+        val recovery = RecoveryStateReducer.reduce(loading = false, day = worn, temp = TemperatureUnit.CELSIUS)
+        assertEquals(64.0, (recovery as RecoveryUiState.Scored).score, 0.0)
+        assertFalse(SleepStateReducer.reduce(false, date, worn, null) is SleepUiState.Settling)
+
+        val cutShort = day(settled = false, verdict = "awaitingSync")
+        assertTrue(RecoveryStateReducer.reduce(loading = false, day = cutShort, temp = TemperatureUnit.CELSIUS) is RecoveryUiState.Settling)
+        assertTrue(SleepStateReducer.reduce(false, date, cutShort, null) is SleepUiState.Settling)
+    }
 
     @Test
     fun swiftCoreBridgeWrappersParseAdditiveContractsCleanly() {
@@ -538,9 +560,6 @@ class GooseCore6StateMachinesTest {
         assertEquals(1, drivers.drivers.size)
         assertEquals("64 ms", drivers.drivers.first().baselineText)
 
-        val writeArgs = CoreJournal.buildWriteArgs("2026-11-24", "Alcohol", "SKIP")
-        assertEquals("noop-journal", writeArgs.getString("deviceId"))
-        assertEquals("skip", writeArgs.getString("state"))
         val parsedEntries = CoreJournal.parseDayEntries("""{"entries":[{"day":"2026-11-24","question":"Alcohol","answeredYes":false}]}""")!!
         assertEquals(1, parsedEntries.size)
         assertEquals("Alcohol", parsedEntries.first().question)

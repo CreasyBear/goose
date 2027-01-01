@@ -1,0 +1,91 @@
+{
+  "dayIso": "2026-03-08",
+  "dayStartEpochSec": 1772946000,
+  "entries": [
+    {
+      "id": "a-oats",
+      "loggedAtEpochSec": 1772969400,
+      "name": "Rolled oats porridge",
+      "grams": 250,
+      "kcal": 380,
+      "proteinG": 13,
+      "carbsG": 62,
+      "fatG": 7.5,
+      "fiberG": 9
+    },
+    {
+      "id": "a-coffee",
+      "loggedAtEpochSec": 1772971200,
+      "name": "Coffee",
+      "grams": 250,
+      "kcal": 5,
+      "proteinG": 0.3,
+      "carbsG": 0,
+      "fatG": 0
+    },
+    {
+      "id": "a-salad",
+      "loggedAtEpochSec": 1772988300,
+      "name": "Lentil salad with spinach",
+      "grams": 320,
+      "kcal": 410,
+      "proteinG": 24,
+      "carbsG": 48,
+      "fatG": 12,
+      "fiberG": 14
+    },
+    {
+      "id": "a-beer",
+      "loggedAtEpochSec": 1773010800,
+      "name": "Beer",
+      "grams": 500,
+      "kcal": 215,
+      "proteinG": 2.5,
+      "carbsG": 18,
+      "fatG": 0,
+      "alcoholG": 19.5
+    },
+    {
+      "id": "a-salmon",
+      "loggedAtEpochSec": 1773012600,
+      "name": "Salmon with brown rice",
+      "grams": 380,
+      "kcal": 640,
+      "proteinG": 42,
+      "carbsG": 55,
+      "fatG": 24,
+      "fiberG": 4
+    }
+  ],
+  "activeEnergy": [
+    {
+      "span": {
+        "startEpochSec": 1772967600,
+        "endEpochSec": 1772971200
+      },
+      "kcal": 84
+    },
+    {
+      "span": {
+        "startEpochSec": 1772982000,
+        "endEpochSec": 1772983800
+      },
+      "kcal": 195
+    },
+    {
+      "span": {
+        "startEpochSec": 1772983800,
+        "endEpochSec": 1772987400
+      },
+      "kcal": 540
+    },
+    {
+      "span": {
+        "startEpochSec": 1773010800,
+        "endEpochSec": 1773012000
+      },
+      "kcal": 80
+    }
+  ],
+  "weekEntries": []
+}

@@ -21,27 +21,27 @@ import Foundation
 // NOOP's one addition, outside the port: `restartBaseline()`. A paused workout does not count height, so
 // after a pause the next reading becomes the new baseline (a lift ride during a pause is not a climb).
 
-public struct BarometricElevationCounter: Codable, Equatable, Sendable {
+struct BarometricElevationCounter: Codable, Equatable, Sendable {
 
     /// OpenTracks `ALTITUDE_CHANGE_DIFF_M`: everything above is a meaningful change in altitude.
-    public static let altitudeChangeThresholdM = 3.0
+    static let altitudeChangeThresholdM = 3.0
     /// OpenTracks `EXPONENTIAL_SMOOTHING`: the weight of the new reading.
-    public static let exponentialSmoothing = 0.3
+    static let exponentialSmoothing = 0.3
     /// Android `SensorManager.PRESSURE_STANDARD_ATMOSPHERE`, hPa.
-    public static let standardPressureHPa = 1013.25
+    static let standardPressureHPa = 1013.25
 
-    public private(set) var gainM = 0.0
-    public private(set) var lossM = 0.0
+    private(set) var gainM = 0.0
+    private(set) var lossM = 0.0
     /// OpenTracks `lastAcceptedSensorValue`, hPa.
     private var lastAcceptedHPa: Double?
     /// OpenTracks `Aggregator.previous`: the last raw reading seen, hPa.
     private var previousHPa: Double?
 
-    public init() {}
+    init() {}
 
     /// One pressure reading in hPa. Returns the gain and loss this reading added (each 0 or 3 m).
     @discardableResult
-    public mutating func add(pressureHPa current: Double) -> (gainM: Double, lossM: Double) {
+    mutating func add(pressureHPa current: Double) -> (gainM: Double, lossM: Double) {
         guard current.isFinite, current > 0 else { return (0, 0) }
         defer { previousHPa = current }
         guard let previous = previousHPa, let lastAccepted = lastAcceptedHPa else {
@@ -61,7 +61,7 @@ public struct BarometricElevationCounter: Codable, Equatable, Sendable {
     }
 
     /// The next reading becomes the baseline; totals are kept. Called when a paused workout resumes.
-    public mutating func restartBaseline() {
+    mutating func restartBaseline() {
         lastAcceptedHPa = nil
         previousHPa = nil
     }
@@ -70,7 +70,7 @@ public struct BarometricElevationCounter: Codable, Equatable, Sendable {
 
     /// OpenTracks `computeChanges`: nil below the threshold, otherwise exactly ±3 m and the pressure that
     /// height corresponds to.
-    public static func computeChange(lastAcceptedHPa: Double,
+    static func computeChange(lastAcceptedHPa: Double,
                                      currentHPa: Double) -> (altitudeChangeM: Double, acceptedHPa: Double)? {
         let last = altitudeM(pressureHPa: lastAcceptedHPa)
         let current = altitudeM(pressureHPa: currentHPa)
@@ -81,12 +81,12 @@ public struct BarometricElevationCounter: Codable, Equatable, Sendable {
     }
 
     /// Android `SensorManager.getAltitude(p0, p)`.
-    public static func altitudeM(pressureHPa p: Double) -> Double {
+    static func altitudeM(pressureHPa p: Double) -> Double {
         44330.0 * (1.0 - pow(p / standardPressureHPa, 1.0 / 5.255))
     }
 
     /// OpenTracks `getBarometricPressure`.
-    public static func pressureHPa(altitudeM h: Double) -> Double {
+    static func pressureHPa(altitudeM h: Double) -> Double {
         standardPressureHPa * pow(1.0 - 0.0065 * h / 288.15, 5.255)
     }
 }

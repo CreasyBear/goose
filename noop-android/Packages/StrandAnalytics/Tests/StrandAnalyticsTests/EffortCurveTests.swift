@@ -57,23 +57,36 @@ final class EffortCurveTests: XCTestCase {
         XCTAssertEqual(try score21(series([(60, 35)])), 5.2, accuracy: 0.1, "60 min easy walk at 35 % HRR")
     }
 
-    /// Below 50 % HRR only workout time counts: ten hours on one's feet at 25 % HRR are no Effort outside a
-    /// workout, and the curve's value inside one.
-    func testLowIntensityCountsOnlyInsideWorkouts() throws {
+    /// The 0–21 score of `minutes` at `pctHRR`, each minute weighing `share` of the curve's weight.
+    private func curve21(_ blocks: [(minutes: Double, pctHRR: Double, share: Double)]) -> Double {
+        let load = blocks.reduce(0) { $0 + $1.minutes * StrainScorer.effortWeight(pctHRR: $1.pctHRR) * $1.share }
+        return StrainScorer.effortValue(load: load) / StrainScorer.maxStrain * StrainScorer.whoopMaxStrain
+    }
+
+    /// `effort.curve2438.v2`: below 50 % HRR a minute weighs its full curve value inside a workout and the static
+    /// 0.30 share outside one, so ten hours on one's feet at 25 % HRR are a light day, not a false 0 and not a workout.
+    func testLowIntensityWeighsTheStaticShareOutsideWorkouts() throws {
+        XCTAssertEqual(StrainScorer.effortOutsideWorkoutSubFloorWeight, 0.30)
         let day = series([(600, 25)])
-        XCTAssertEqual(try score21(day, .countedIn([])), 0)
-        XCTAssertGreaterThan(try score21(day, .counted), 5)
+        let outside = try score21(day, .countedIn([])), inside = try score21(day, .counted)
+        XCTAssertEqual(outside, curve21([(600, 25, 0.30)]), accuracy: 0.01)
+        XCTAssertEqual(inside, curve21([(600, 25, 1)]), accuracy: 0.01)
+        XCTAssertGreaterThan(outside, 0)
+        XCTAssertLessThan(outside, inside * 0.6)
         let first = day[0].ts
         let oneHourInAWorkout = try score21(day, .countedIn([first ..< first + 3_600]))
-        XCTAssertEqual(oneHourInAWorkout, try score21(series([(60, 25)])), accuracy: 0.01)
+        XCTAssertEqual(oneHourInAWorkout, curve21([(60, 25, 1), (540, 25, 0.30)]), accuracy: 0.01)
         // From 50 % HRR every reading counts, workout or not.
         let tempo = series([(60, 75)])
         XCTAssertEqual(try score21(tempo, .countedIn([])), try score21(tempo, .counted), accuracy: 1e-9)
     }
 
-    /// A resting day scores nothing; a day held at the top for 24 hours stays below 21.
+    /// A resting day reads 0.0 (the faded-out weight at 0 % HRR leaves a few thousandths); a day held at the top for
+    /// 24 hours stays below 21.
     func testTheEndsOfTheScale() throws {
-        XCTAssertEqual(try score21(series([(600, 0)]), .countedIn([])), 0)
+        let resting = try score21(series([(600, 0)]), .countedIn([]))
+        XCTAssertEqual(resting, curve21([(600, 0, 0.30)]), accuracy: 1e-9)
+        XCTAssertLessThan(resting, 0.005)
         let allDay = try score21(zones([0, 0, 0, 0, 1_440]))
         XCTAssertEqual(allDay, 20.97, accuracy: 0.02)
         XCTAssertLessThan(allDay, 21)

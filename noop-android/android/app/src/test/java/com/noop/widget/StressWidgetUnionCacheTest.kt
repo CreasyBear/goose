@@ -1,5 +1,7 @@
 package com.noop.widget
 
+import com.noop.analytics.DaytimeStress
+import com.noop.core.CoreStress
 import com.noop.data.HrSample
 import com.noop.data.PairedDeviceRow
 import com.noop.data.WhoopDao
@@ -8,9 +10,10 @@ import java.lang.reflect.Proxy
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
@@ -19,12 +22,23 @@ class StressWidgetUnionCacheTest {
     private val now = Instant.parse("2026-10-01T12:00:00Z").epochSecond
     private val active = "whoop-active"
 
-    @Before fun reset() = StressWidgetProducer.resetForTest()
+    /** How often the core was asked to score the day. */
+    private var asked = 0
+
+    @Before fun reset() {
+        StressWidgetProducer.resetForTest()
+        asked = 0
+        StressWidgetProducer.scoreToday = {
+            asked++
+            CoreStress.Day(DaytimeStress.Result(emptyList(), sustainedHigh = false, sustainedRun = 0, dayMean = null, peak = null), it)
+        }
+    }
+
+    @After fun close() = StressWidgetProducer.resetForTest()
 
     private class Data {
         val rows = mutableMapOf<String, List<HrSample>>()
         val registered = mutableListOf<String>()
-        val rowReads = mutableListOf<String>()
 
         private fun device(id: String) = PairedDeviceRow(
             id = id, brand = "WHOOP", model = "4.0", nickname = null,
@@ -38,16 +52,12 @@ class StressWidgetUnionCacheTest {
             ) { _, method, args ->
                 when (method.name) {
                     "pairedDevices" -> registered.map(::device)
-                    "countHrInWindow", "maxHrTsInWindow", "hrSamples" -> {
+                    "countHrInWindow", "maxHrTsInWindow" -> {
                         val id = args[0] as String
                         val from = args[1] as Long
                         val to = args[2] as Long
                         val samples = rows[id].orEmpty().filter { it.ts in from..to }
-                        when (method.name) {
-                            "countHrInWindow" -> samples.size
-                            "maxHrTsInWindow" -> samples.maxOfOrNull { it.ts } ?: 0L
-                            else -> { rowReads += id; samples }
-                        }
+                        if (method.name == "countHrInWindow") samples.size else samples.maxOfOrNull { it.ts } ?: 0L
                     }
                     else -> throw UnsupportedOperationException("producer touched ${method.name}")
                 }
@@ -55,31 +65,25 @@ class StressWidgetUnionCacheTest {
         )
     }
 
-    // Below the scoring minimum deliberately: these tests measure whether a day's streams are read,
-    // not analytics outputs. A genuine empty curve is cached too and must invalidate on new HR.
+    // These measure whether the core is asked again, not what it answers. An empty curve is cached too.
     private fun curve(data: Data, id: String = active, personal: Boolean = false) = runBlocking {
         StressWidgetProducer.todayCurve(data.repo, id, personal, now, ZoneId.of("UTC"))
     }
 
-    @Test fun unchangedUnionReusesTheCurveWithoutFetchingRows() {
+    @Test fun unchangedUnionReusesTheCurveWithoutAskingAgain() {
         val data = Data()
         assertNotNull(curve(data))
-        val reads = data.rowReads.toList()
-        assertTrue(reads.isNotEmpty())
         assertNotNull(curve(data))
-        assertEquals(reads, data.rowReads)
+        assertEquals(1, asked)
     }
 
     @Test fun canonicalImportInvalidatesAnIdleActiveStrapsCurve() {
         val data = Data()
         assertNotNull(curve(data))
-        data.rowReads.clear()
         data.rows["my-whoop"] = listOf(HrSample("my-whoop", now - 60, 65))
         assertNotNull(curve(data))
-        assertEquals(listOf(active, "my-whoop"), data.rowReads)
-        data.rowReads.clear()
         assertNotNull(curve(data))
-        assertTrue("the refreshed curve must be memoized", data.rowReads.isEmpty())
+        assertEquals("asked again once, then memoized", 2, asked)
     }
 
     @Test fun archivedSourceBackfillInvalidatesEvenWhenNewestTimestampDoesNotMove() {
@@ -88,41 +92,33 @@ class StressWidgetUnionCacheTest {
         data.registered += alias
         data.rows[alias] = listOf(HrSample(alias, now - 60, 65))
         assertNotNull(curve(data))
-        data.rowReads.clear()
         data.rows[alias] = data.rows.getValue(alias) + HrSample(alias, now - 120, 64)
         assertNotNull(curve(data))
-        assertEquals(listOf(active, alias, "my-whoop"), data.rowReads)
-    }
-
-    @Test fun newlyRegisteredSourceInvalidatesThePreviouslyEmptyCurve() {
-        val data = Data()
-        assertNotNull(curve(data))
-        data.rowReads.clear()
-        data.registered += "whoop-restored"
-        data.rows["whoop-restored"] = listOf(HrSample("whoop-restored", now - 60, 65))
-        assertNotNull(curve(data))
-        assertEquals(listOf(active, "whoop-restored", "my-whoop"), data.rowReads)
+        assertEquals(2, asked)
     }
 
     @Test fun switchingActiveSourcesWithEqualCountsStillReloads() {
         val data = Data()
         assertNotNull(curve(data))
-        data.rowReads.clear()
         assertNotNull(curve(data, id = "whoop-other"))
-        assertEquals(listOf("whoop-other", "my-whoop"), data.rowReads)
+        assertEquals(2, asked)
     }
 
     @Test fun bothLensesKeepTheirOwnWarmUnionGate() {
         val data = Data()
-        assertNotNull(curve(data))
-        assertNotNull(curve(data, personal = true))
-        data.rowReads.clear()
-        assertNotNull(curve(data))
-        assertNotNull(curve(data, personal = true))
-        assertTrue(data.rowReads.isEmpty())
-        data.rows["my-whoop"] = listOf(HrSample("my-whoop", now - 60, 65))
-        assertNotNull(curve(data))
-        assertNotNull(curve(data, personal = true))
-        assertEquals(listOf(active, "my-whoop", active, "my-whoop"), data.rowReads)
+        repeat(2) {
+            assertNotNull(curve(data))
+            assertNotNull(curve(data, personal = true))
+        }
+        assertEquals(2, asked)
+    }
+
+    /** A core that does not answer leaves the widget what it had: no curve, and nothing remembered. */
+    @Test fun noAnswerIsNotAnEmptyDay() {
+        StressWidgetProducer.scoreToday = { asked++; null }
+        val data = Data()
+        assertNull(curve(data))
+        assertNull(curve(data))
+        assertEquals(2, asked)
     }
 }

@@ -46,11 +46,11 @@ data class ArchiveWorkoutInput(
  *   `strain = null, maxHr = null, zonesJSON = null` -> **REJECTED (`UNVERIFIED_MANUAL_ENTRY`)**.
  * - Car-speed GPX spoofing -> **REJECTED (`VELOCITY_IMPLAUSIBLE`)**.
  * - Flatline synthetic HR emulators -> **REJECTED (`FLATLINE_SYNTHETIC_HR`)**.
- * - Red recovery days (`morningChargePct < 34.0`) suppress high-strain modality grind -> **REJECTED (`SUPPRESSED_LOW_CHARGE`)**.
+ * - Red recovery days (`morningChargePct < 33.5`, printed as 33 or less) suppress high-strain modality grind -> **REJECTED (`SUPPRESSED_LOW_CHARGE`)**.
  */
 object WorkoutProvenanceVerifier {
     const val MIN_OPTICAL_HR_COVERAGE: Double = 0.65
-    const val RED_CHARGE_THRESHOLD_PCT: Double = 34.0
+    const val RED_CHARGE_THRESHOLD_PCT: Double = SchmittHysteresisResolver.LOW_CHARGE_ENTER_PCT
     const val RED_DAY_MAX_STRENGTH_STRAIN: Double = 8.0
     const val BRICK_MAX_TRANSITION_GAP_SEC: Long = 1_800L // 30 min T2 transition
 

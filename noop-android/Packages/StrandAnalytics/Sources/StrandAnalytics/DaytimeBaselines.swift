@@ -12,11 +12,11 @@ import WhoopProtocol
 // the daytime-specific `Baselines.daytimeHRCfg` / `daytimeRMSSDCfg` configs.
 //
 // The per-day aggregate is defined in terms of EXACTLY the hourly means the scorer references: it reuses
-// `DaytimeStress`'s own `floorDiv` / `bucketSeconds` / `isWakingHour` / `minHourHRSamples` /
+// `DaytimeStress`'s own `floorDiv` / `bucketSeconds` / `isWakingHour` /
 // `HRVAnalyzer` so "the value we fold into the baseline" and "the value we later z-score against that
 // baseline" are the same quantity, never two drifting definitions.
 
-public extension DaytimeStress {
+extension DaytimeStress {
 
     // MARK: - Per-day daytime aggregate
 
@@ -47,10 +47,10 @@ public extension DaytimeStress {
     /// Not `Sendable`: `HRSample` / `RRInterval` (WhoopProtocol) aren't `Sendable`, and this is a plain
     /// pure-function input built and consumed within one context — it is never sent across actors.
     struct DaytimeDayStreams: Equatable {
-        public let hr: [HRSample]
-        public let rr: [RRInterval]
-        public let tzOffsetSeconds: Int
-        public init(hr: [HRSample], rr: [RRInterval], tzOffsetSeconds: Int) {
+        let hr: [HRSample]
+        let rr: [RRInterval]
+        let tzOffsetSeconds: Int
+        init(hr: [HRSample], rr: [RRInterval], tzOffsetSeconds: Int) {
             self.hr = hr; self.rr = rr; self.tzOffsetSeconds = tzOffsetSeconds
         }
     }
@@ -58,29 +58,27 @@ public extension DaytimeStress {
     /// One day's daytime aggregates, computed with the SCORER's own hourly bucketing so the folded value
     /// matches what `.baselineRelative` later references:
     ///   - `hr`: the `daytimeHRAggregatePercentile` (P10) of the day's WAKING-hour mean HRs, where each
-    ///     hour's mean HR is gated at `minHourHRSamples` exactly like the scorer (a sparse/imported day
+    ///     hour's mean HR needs `MeasuredEnough.ofHour`, exactly like the scorer (a sparse/imported day
     ///     whose hours never clear the gate yields `nil` — it contributes no daytime-HR floor, honestly).
     ///   - `rmssd`: the `daytimeRMSSDAggregatePercentile` (P50) of the day's WAKING-hour RMSSDs, each run
     ///     through the same `HRVAnalyzer.analyze(rawRR:)` cleaner the scorer uses (so ectopic beats can't
     ///     fabricate variability); `nil` when no waking hour had enough clean R-R (e.g. an HR-only day).
     /// Either field is `nil` independently. Bucketing keys off the HR buckets (like the scorer), so an
     /// hour with R-R but no HR contributes neither.
-    static func dayDaytimeAggregate(hr: [HRSample], rr: [RRInterval],
+    package static func dayDaytimeAggregate(hr: [HRSample], rr: [RRInterval],
                                     tzOffsetSeconds: Int) -> (hr: Double?, rmssd: Double?) {
         guard !hr.isEmpty else { return (nil, nil) }
 
         struct BucketStats {
             var values: [Double] = []
-            var minTs: Int = Int.max
-            var maxTs: Int = Int.min
+            var minutes = Set<Int>()
         }
         var hrByBucket: [Int: BucketStats] = [:]
         for s in hr {
             let bucket = floorDiv(s.ts, bucketSeconds) * bucketSeconds
             var st = hrByBucket[bucket] ?? BucketStats()
             st.values.append(Double(s.bpm))
-            if s.ts < st.minTs { st.minTs = s.ts }
-            if s.ts > st.maxTs { st.maxTs = s.ts }
+            st.minutes.insert(floorDiv(s.ts, 60))
             hrByBucket[bucket] = st
         }
         var rrByBucket: [Int: [Double]] = [:]
@@ -94,19 +92,18 @@ public extension DaytimeStress {
         for (bucket, st) in hrByBucket {
             let localHour = localHourOfDay(bucket, offsetSec: tzOffsetSeconds)
             guard localHour >= wakingStartHour && localHour < wakingEndHour else { continue }
-            if passesHourCoverageGate(count: st.values.count, minTs: st.minTs, maxTs: st.maxTs),
-               let m = mean(st.values) {
-                wakingMeanHRs.append(m)
-            }
+            // The hours the scorer would score, and no others.
+            guard MeasuredEnough.ofHour(minutes: st.minutes.count) else { continue }
+            if let m = mean(st.values) { wakingMeanHRs.append(m) }
             if let rmssd = HRVAnalyzer.analyze(rawRR: rrByBucket[bucket] ?? []).rmssd {
                 wakingRMSSDs.append(rmssd)
             }
         }
 
-        let hrAgg = wakingMeanHRs.isEmpty
-            ? nil : quantile(wakingMeanHRs.sorted(), daytimeHRAggregatePercentile)
-        let rmssdAgg = wakingRMSSDs.isEmpty
-            ? nil : quantile(wakingRMSSDs.sorted(), daytimeRMSSDAggregatePercentile)
+        // An hour or two are not how the day usually is.
+        let hrHours = MeasuredEnough.ofDay(wakingMeanHRs), rmssdHours = MeasuredEnough.ofDay(wakingRMSSDs)
+        let hrAgg = hrHours.isEmpty ? nil : quantile(hrHours.sorted(), daytimeHRAggregatePercentile)
+        let rmssdAgg = rmssdHours.isEmpty ? nil : quantile(rmssdHours.sorted(), daytimeRMSSDAggregatePercentile)
         return (hrAgg, rmssdAgg)
     }
 
@@ -171,7 +168,7 @@ public extension DaytimeStress {
     /// `scoringMode(history:)` for days already reduced to aggregates. See `foldAggregates` for why
     /// (#2107). Named rather than overloaded, so the twin stays findable by name from either side.
     /// Twin of Kotlin `DaytimeBaselines.scoringModeFromAggregates`.
-    static func scoringModeFromAggregates(_ aggregates: [(hr: Double?, rmssd: Double?)]) -> ScoringMode {
+    package static func scoringModeFromAggregates(_ aggregates: [(hr: Double?, rmssd: Double?)]) -> ScoringMode {
         let baselines = foldAggregates(aggregates)
         guard baselines.hr.usable else { return .dayRelative }
         // RMSSD stays out of the LIVE score until it has its own validation pass — see

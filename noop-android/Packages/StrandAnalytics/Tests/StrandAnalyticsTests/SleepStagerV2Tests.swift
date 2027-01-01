@@ -139,26 +139,24 @@ final class SleepStagerV2Tests: XCTestCase {
         }
     }
 
-    /// Degenerate input (too little gravity to grid) must fall back to a single "light" block spanning the
-    /// window — exactly the shape V1's `stageSession` returns in the same case, so callers/encoders are safe.
-    func testDegenerateInputFallsBackToSingleLightBlock() {
+    /// Degenerate input (one gravity sample in an hour) may label only the 30 s epoch it observed: the rest of the
+    /// window is "unscored", never a fabricated hour of light sleep.
+    func testDegenerateInputAbstainsOutsideTheObservedEpoch() {
         let start = 1_700_000_000
         let end = start + 3_600
         let segs = SleepStagerV2.stageSession(
             start: start, end: end,
             grav: [GravitySample(ts: start, x: 0, y: 0, z: 1.0)],  // one sample → no epochs
             hr: [], rr: [], resp: [])
-        XCTAssertEqual(segs.count, 1)
-        XCTAssertEqual(segs.first?.stage, "light")
-        XCTAssertEqual(segs.first?.start, start)
-        XCTAssertEqual(segs.first?.end, end)
+        XCTAssertEqual(segs, [StageSegment(start: start, end: start + 30, stage: "light"),
+                              StageSegment(start: start + 30, end: end, stage: "unscored")])
+        let unobserved = SleepStagerV2.stageSession(start: start, end: end, grav: [], hr: [], rr: [], resp: [])
+        XCTAssertEqual(unobserved, [StageSegment(start: start, end: end, stage: "unscored")])
     }
 
-    func testEmptyWindowReturnsLightFallback() {
-        // end <= start → features() is empty → the single-segment fallback.
-        let segs = SleepStagerV2.stageSession(start: 100, end: 100, grav: [], hr: [], rr: [], resp: [])
-        XCTAssertEqual(segs.count, 1)
-        XCTAssertEqual(segs.first?.stage, "light")
+    func testEmptyWindowHasNoStages() {
+        // end <= start: there is no time to label.
+        XCTAssertEqual(SleepStagerV2.stageSession(start: 100, end: 100, grav: [], hr: [], rr: [], resp: []), [])
     }
 
     // MARK: - recipe invariants
@@ -277,7 +275,7 @@ final class SleepStagerV2Tests: XCTestCase {
         XCTAssertEqual(path, ["light"])
     }
 
-    // MARK: - 7.0.0: the V2 flag drives the NORMAL detected-night staging path
+    // MARK: - A detected night is staged with this recipe
 
     /// A regular R-R stream at ~1 Hz (steady ~1000 ms beats with a small respiratory sinus oscillation),
     /// long enough for the V2 recipe to express both early deep and later REM across the night.
@@ -288,11 +286,8 @@ final class SleepStagerV2Tests: XCTestCase {
         }
     }
 
-    /// 7.0.0 regression: the "Experimental sleep staging (V2)" toggle must affect a NORMAL detected
-    /// night — not only the userEdited self-heal restage. With the flag ON, `detectSleep` stages the
-    /// accepted window with V2 (deep + REM present); with the flag OFF it returns the EXACT V1 result, so
-    /// the byte-identical default (and the frozen-golden tests) is preserved.
-    func testDetectSleepThreadsV2FlagIntoNormalNight() {
+    /// `detectSleep` stages the window it accepts with this recipe, so a normal night has the same hypnogram as a direct call.
+    func testDetectSleepStagesANormalNightWithThisRecipe() {
         // A 3 h still overnight window (anchored at 01:00 UTC → center ~02:30, clear of the daytime
         // guard band at the default tzOffset=0) with sleep-band HR + a regular R-R stream.
         let start = 1_749_517_200            // 2026-06-10 01:00:00 UTC
@@ -301,34 +296,16 @@ final class SleepStagerV2Tests: XCTestCase {
         let hr = sleepHR(start: start, durationS: dur)
         let rr = regularRRLong(start: start, durationS: dur)
 
-        // Flag OFF (the default) — V1 path.
-        let v1Sessions = SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav)
-        XCTAssertEqual(v1Sessions.count, 1, "the still night must be detected")
-        let v1 = v1Sessions[0]
-        // The detected window's stages MUST equal a direct V1 stageSession over the same span (proof the
-        // default path is byte-identical and untouched by the new parameter).
-        let v1Direct = SleepStager.stageSession(start: v1.start, end: v1.end,
-                                                grav: grav, hr: hr, rr: rr, resp: [])
-        XCTAssertEqual(v1.stages.map { [$0.start, $0.end] }, v1Direct.map { [$0.start, $0.end] },
-                       "flag OFF must reproduce the exact V1 hypnogram boundaries")
-        XCTAssertEqual(v1.stages.map { $0.stage }, v1Direct.map { $0.stage },
-                       "flag OFF must reproduce the exact V1 hypnogram labels")
-
-        // Flag ON — the SAME detected window must now be staged by V2.
-        let v2Sessions = SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav, useSleepStagerV2: true)
-        XCTAssertEqual(v2Sessions.count, 1, "detection is unchanged by the staging flag")
+        let v2Sessions = SleepStager.detectSleep(hr: hr, rr: rr, gravity: grav)
+        XCTAssertEqual(v2Sessions.count, 1, "the still night must be detected")
         let v2 = v2Sessions[0]
-        // Same accepted window (detection is identical — only staging differs).
-        XCTAssertEqual(v2.start, v1.start)
-        XCTAssertEqual(v2.end, v1.end)
-        // The hypnogram is V2's: it matches a direct V2 stageSession over the accepted span, and (proof
-        // the flag actually flipped the engine) it expresses REM. This uniform synthetic night staged its only
+        // It expresses REM. This uniform synthetic night staged its only
         // deep right at onset, which the deep-latency guard now holds back, so deep is not asserted here; the
         // golden hypnogram below pins where deep lands.
         let v2Direct = SleepStagerV2.stageSession(start: v2.start, end: v2.end,
                                                   grav: grav, hr: hr, rr: rr, resp: [])
-        XCTAssertEqual(v2.stages.map { $0.stage }, v2Direct.map { $0.stage },
-                       "flag ON must produce the V2 hypnogram")
+        XCTAssertEqual(v2.stages.map { [$0.start, $0.end] }, v2Direct.map { [$0.start, $0.end] })
+        XCTAssertEqual(v2.stages.map { $0.stage }, v2Direct.map { $0.stage })
         let v2Stages = Set(v2.stages.map { $0.stage })
         XCTAssertTrue(v2Stages.contains("rem"), "V2 night should express REM")
     }

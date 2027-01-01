@@ -158,12 +158,11 @@ class ScanFailureRecoveryTest {
         try {
             val source = FtmsSource(app, {})
             repeat(4) { source.scan(); source.stopScan() }
-            val hr = StandardHrSource(app, "fixture", { _, _ -> }, { _, _, _ -> })
-            val huami = HuamiHrSource(app, "fixture", {})
-            val oura = OuraLiveSource(app, "fixture", com.noop.oura.OuraRingGen.GEN3, { _, _ -> }, { null })
+            val hr = StandardHrSource(app, "fixture", { _, _, _ -> }, { _, _ -> })
+            val huami = HuamiHrSource(app, "fixture", { _, _ -> })
             picker.scanForWhoops(WhoopModel.WHOOP4)
-            listOf(source, hr, huami, oura).forEach { it.scan() }
-            val scanning = listOf(source.scanning, hr.scanning, huami.scanning, oura.scanning)
+            listOf(source, hr, huami).forEach { it.scan() }
+            val scanning = listOf(source.scanning, hr.scanning, huami.scanning)
             assertEquals(4, RegisteredScanner.calls)
             assertTrue(picker.state.value.scanning && scanning.all { it.value })
 
@@ -183,6 +182,7 @@ class ScanFailureRecoveryTest {
 
     @Test
     fun duplicateFailureDoesNotLeaveEveryLaterWizardScanAlreadyStarted() {
+        grantScan()
         val client = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
         client.scanForWhoops(WhoopModel.WHOOP4)
         val first = RegisteredScanner.callback
@@ -207,6 +207,7 @@ class ScanFailureRecoveryTest {
 
     @Test
     fun permissionFailureAfterRegistrationIsCleanedBeforeRetry() {
+        grantScan()
         val client = WhoopBleClient(RuntimeEnvironment.getApplication(), bleLooper = Looper.getMainLooper())
         RegisteredScanner.denyAfterRegistration = true
         client.scanForWhoops(WhoopModel.WHOOP4)
@@ -224,10 +225,10 @@ class ScanFailureRecoveryTest {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
         val sources = listOf(
-            StandardHrSource(app, "fixture", { _, _ -> }, { _, _, _ -> }),
+            StandardHrSource(app, "fixture", { _, _, _ -> }, { _, _ -> }),
+            StandardHrSource(app, "fixture-2", { _, _, _ -> }, { _, _ -> }),
             FtmsSource(app, {}),
-            HuamiHrSource(app, "fixture", {}),
-            OuraLiveSource(app, "fixture", com.noop.oura.OuraRingGen.GEN3, { _, _ -> }, { null }),
+            HuamiHrSource(app, "fixture", { _, _ -> }),
         )
         for (source in sources) {
             source.scan()

@@ -130,7 +130,7 @@ final class RoomStoreAdoptionTests: XCTestCase {
         XCTAssertEqual(rows.map(\.charging), [false, nil])
     }
 
-    func testRowsTheCoreAlreadyHoldsWinAndLiftsAreLeftToACoreThatLogsThem() async throws {
+    func testRowsTheCoreAlreadyHoldsWinAndLiftsOfBothStay() async throws {
         let store = try await WhoopStore(path: tempPath("core"))
         try await store.dbWriter.write { db in
             try db.execute(sql: "INSERT INTO hrSample (deviceId, ts, bpm) VALUES ('S', 1760054400, 70)")
@@ -139,11 +139,52 @@ final class RoomStoreAdoptionTests: XCTestCase {
         let report = try await store.adoptRoomStore(atPath: try roomStore())
 
         XCTAssertEqual(report.copiedRows["hrSample"], 1)
-        XCTAssertEqual(report.skipped["liftExercise"], "coreHasRows")
         try await store.dbWriter.read { db in
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT bpm FROM hrSample WHERE ts = 1760054400"), 70)
-            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT name FROM liftExercise"), ["Bench"])
+            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT name FROM liftExercise ORDER BY name"), ["Bench", "Squat"])
         }
+    }
+
+    /// A phone can run out of space on the way. Here the readings stop it: this table is one that no build wrote.
+    func testAMoveThatStopsInTheReadingsHasMovedEverythingTheWearerMade() async throws {
+        let path = try roomStore()
+        let room = try DatabaseQueue(path: path)
+        try await room.write { db in
+            try db.execute(sql: """
+                CREATE TABLE hrSampleAlt (deviceId TEXT NOT NULL, ts INTEGER NOT NULL, bpm INTEGER NOT NULL);
+                CREATE TABLE workout (deviceId TEXT NOT NULL, startTs INTEGER NOT NULL, endTs INTEGER NOT NULL, sport TEXT NOT NULL,
+                    source TEXT NOT NULL, PRIMARY KEY (deviceId, startTs, sport));
+                INSERT INTO workout VALUES ('S-noop', 1760070000, 1760073600, 'detected', 'S-noop');
+                ALTER TABLE dismissedSleep DROP COLUMN managementVisible;
+                """)
+        }
+        let store = try await WhoopStore(path: tempPath("core"))
+        // The core found this night too. In Room the wearer had edited it.
+        try await store.dbWriter.write { db in
+            try db.execute(sql: "INSERT INTO sleepSession (deviceId, startTs, endTs) VALUES ('S-noop', 1760080000, 1760090000)")
+        }
+        do {
+            _ = try await store.adoptRoomStore(atPath: path)
+            XCTFail("the readings cannot be copied")
+        } catch let error as RoomStoreAdoption.AdoptionError {
+            XCTAssertEqual(error, .invalidTimestampProvenanceShape(table: "hrSampleAlt"))
+        }
+        func check() async throws {
+            try await store.dbWriter.read { db in
+                XCTAssertEqual(try String.fetchAll(db, sql: "SELECT name FROM liftExercise"), ["Squat"])
+                XCTAssertEqual(try Int.fetchAll(db, sql: "SELECT startTs FROM workout"), [1760070000], "nothing makes a detected workout again")
+                XCTAssertEqual(try Int.fetchAll(db, sql: "SELECT endTs FROM sleepSession ORDER BY startTs"), [1760020000, 1760100000])
+                XCTAssertEqual(try Int.fetchAll(db, sql: "SELECT managementVisible FROM dismissedSleep"), [1, 1])
+            }
+        }
+        try await check()
+
+        // The next start has room.
+        try await room.write { db in try db.execute(sql: "DROP TABLE hrSampleAlt") }
+        try room.close()
+        let report = try await store.adoptRoomStore(atPath: path)
+        XCTAssertEqual(report.copiedRows["battery"], 1)
+        try await check()
     }
 
     func testAFileThatIsNotARoomStoreIsRefusedAndLeavesTheStoreAlone() async throws {

@@ -44,8 +44,8 @@ object StressOnsetDetector {
     /** Beats in the FAST short window (the latest clean beats) used for the momentary RMSSD. */
     const val FAST_WINDOW_BEATS: Int = 60
 
-    /** Minimum clean beats before either RMSSD is trusted (mirrors [HrvAnalyzer.MIN_BEATS]). */
-    val MIN_BEATS: Int = HrvAnalyzer.MIN_BEATS
+    /** Minimum clean beats before either RMSSD is trusted. */
+    val MIN_BEATS: Int = HrvArtefacts.MIN_BEATS
 
     /** Rate limit — at most one fire per this many seconds (the shipped 900 s = 15 min). */
     const val MIN_SECONDS_BETWEEN_FIRES: Long = 900L
@@ -207,9 +207,9 @@ object StressOnsetDetector {
         }
 
         // 2) Fast RMSSD over the latest clean beats. Clean first (range + Malik), then take the tail.
-        val cleanAll = HrvAnalyzer.cleanRR(rrBuffer.map { it.toDouble() })
+        val cleanAll = HrvArtefacts.cleanRR(rrBuffer.map { it.toDouble() })
         val fastWindow = if (cleanAll.size > FAST_WINDOW_BEATS) cleanAll.takeLast(FAST_WINDOW_BEATS) else cleanAll
-        val fast = if (fastWindow.size >= MIN_BEATS) HrvAnalyzer.rmssdRaw(fastWindow) else null
+        val fast = if (fastWindow.size >= MIN_BEATS) HrvArtefacts.rmssdRaw(fastWindow) else null
         if (fast == null || fast <= 0.0) {
             // Not enough signal — report, don't guess. Edge state is preserved (no crossing observed).
             return Decision(

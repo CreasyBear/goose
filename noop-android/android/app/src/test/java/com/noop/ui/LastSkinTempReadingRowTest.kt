@@ -1,5 +1,6 @@
 package com.noop.ui
 
+import com.noop.biohack.lastSkinTempReadingRow
 import com.noop.data.DailyMetric
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -16,8 +17,6 @@ class LastSkinTempReadingRowTest {
     fun findsANightWithOnlyAnAbsolute() {
         val days = listOf(day("2026-09-01", dev = -0.3), day("2026-09-02", abs = 34.1))
         assertEquals("2026-09-02", lastSkinTempReadingRow(days, todayKey = "2026-09-03")?.day)
-        // The old deviation-only row would reach back past it to the older night.
-        assertEquals("2026-09-01", lastSkinTempRow(days, todayKey = "2026-09-03")?.day)
     }
 
     /** Both numbers come off the SAME row, so an absolute is never paired with another night's deviation. */

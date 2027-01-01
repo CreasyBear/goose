@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Network-free parsing. The shared sync engine and the explicit platform connection own transport
 /// and credential handling. Malformed elements are skipped and counted by these tolerant parsers.
-public enum HevyAPI {
+enum HevyAPI {
 
     // MARK: - Muscle groups
 
@@ -24,7 +24,7 @@ public enum HevyAPI {
     ///
     /// An unrecognised value parses to nil rather than to `.other`, because Hevy defines `other` as a
     /// real category and folding a newly-added group into it would silently mislabel it.
-    public enum MuscleGroup: String, Sendable, CaseIterable {
+    enum MuscleGroup: String, Sendable, CaseIterable {
         case abdominals
         case shoulders
         case biceps
@@ -51,27 +51,27 @@ public enum HevyAPI {
 
     /// One page of a paginated Hevy response. `pageCount` is the total number of pages, so a caller
     /// keeps going while `page < pageCount`.
-    public struct Page<Element: Sendable>: Sendable {
-        public let items: [Element]
-        public let page: Int
-        public let pageCount: Int
+    struct Page<Element: Sendable>: Sendable {
+        let items: [Element]
+        let page: Int
+        let pageCount: Int
         /// Elements that were present but unusable. Non-zero means the response was understood and
         /// something in it was not, which is different from an empty page.
-        public let skipped: Int
+        let skipped: Int
 
-        public var hasMore: Bool { page < pageCount }
+        var hasMore: Bool { page < pageCount }
     }
 
     /// An entry in Hevy's exercise catalogue. `equipment` and `type` stay raw strings: nothing in
     /// NOOP consumes them yet, and an enum would only add a drift risk when Hevy adds a value.
-    public struct ExerciseTemplate: Sendable, Equatable {
-        public let id: String
-        public let title: String
-        public let type: String?
-        public let primaryMuscleGroup: MuscleGroup?
-        public let secondaryMuscleGroups: [MuscleGroup]
-        public let equipment: String?
-        public let isCustom: Bool
+    struct ExerciseTemplate: Sendable, Equatable {
+        let id: String
+        let title: String
+        let type: String?
+        let primaryMuscleGroup: MuscleGroup?
+        let secondaryMuscleGroups: [MuscleGroup]
+        let equipment: String?
+        let isCustom: Bool
     }
 
     /// A body-composition entry.
@@ -84,23 +84,23 @@ public enum HevyAPI {
     /// Hevy also returns fourteen circumference fields (neck, chest, each bicep, each thigh, and so
     /// on). They are deliberately not modelled: nothing in NOOP consumes them, and an unused field is
     /// a schema commitment with no payer.
-    public struct BodyMeasurement: Sendable, Equatable {
-        public let date: String
-        public let weightKg: Double?
-        public let fatPercent: Double?
-        public let leanMassKg: Double?
+    struct BodyMeasurement: Sendable, Equatable {
+        let date: String
+        let weightKg: Double?
+        let fatPercent: Double?
+        let leanMassKg: Double?
 
         /// True when the entry carries none of the three figures NOOP could use, which is the case
         /// for an entry that only recorded circumferences.
-        public var isEmpty: Bool { weightKg == nil && fatPercent == nil && leanMassKg == nil }
+        var isEmpty: Bool { weightKg == nil && fatPercent == nil && leanMassKg == nil }
     }
 
     /// Whose account a key belongs to. Worth a call before an import, so a wrong key fails with
     /// "that key isn't yours" rather than with an empty history.
-    public struct UserInfo: Sendable, Equatable {
-        public let id: String
-        public let name: String?
-        public let url: String?
+    struct UserInfo: Sendable, Equatable {
+        let id: String
+        let name: String?
+        let url: String?
     }
 
     /// A change to the account since a given moment: either a workout in its current form, or the id
@@ -112,12 +112,12 @@ public enum HevyAPI {
     /// through that key. A delete names a Hevy id NOOP never kept, and an edit that moved the start
     /// time would land as a second session rather than replacing the first. Persisting Hevy's id
     /// alongside the row is the missing piece, and it is a schema change on both platforms.
-    public enum WorkoutEvent: Sendable {
+    enum WorkoutEvent: Sendable {
         case updated(id: String, session: LiftingSession)
         case deleted(id: String, deletedAt: Date?)
 
         /// The Hevy workout id an event refers to, which is the key NOOP would have to have stored.
-        public var workoutID: String {
+        var workoutID: String {
             switch self {
             case let .updated(id, _): return id
             case let .deleted(id, _): return id
@@ -135,7 +135,7 @@ public enum HevyAPI {
     /// whose sets all fold away -- every set deleted, or every set turned into a warm-up -- yields no
     /// session and is counted as skipped; it is NOT a deletion, and treating it as one would drop a
     /// workout the user still has.
-    public static func parseWorkoutEvents(data: Data, zone: TimeZone = .current) -> Page<WorkoutEvent> {
+    static func parseWorkoutEvents(data: Data, zone: TimeZone = .current) -> Page<WorkoutEvent> {
         // The closure is annotated because `Element` is inferred FROM it: leading-dot `.updated`
         // has nothing to resolve against until the return type is spelled out.
         parsePage(data, key: "events") { (dict: [String: Any]) -> WorkoutEvent? in
@@ -161,7 +161,7 @@ public enum HevyAPI {
 
     /// Parse an exercise-template page. A template with no id or no title is unusable as a join
     /// target, so it is skipped rather than stored half-formed.
-    public static func parseExerciseTemplates(data: Data) -> Page<ExerciseTemplate> {
+    static func parseExerciseTemplates(data: Data) -> Page<ExerciseTemplate> {
         parsePage(data, key: "exercise_templates") { dict in
             guard let id = dict["id"] as? String, !id.isEmpty,
                   let title = dict["title"] as? String, !title.isEmpty else { return nil }
@@ -185,7 +185,7 @@ public enum HevyAPI {
 
     /// Parse a body-measurement page. An entry with no date cannot be filed, and one carrying only
     /// circumferences has nothing NOOP can store, so both are skipped and counted.
-    public static func parseBodyMeasurements(data: Data) -> Page<BodyMeasurement> {
+    static func parseBodyMeasurements(data: Data) -> Page<BodyMeasurement> {
         parsePage(data, key: "body_measurements") { dict in
             guard let date = (dict["date"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !date.isEmpty else { return nil }
@@ -203,14 +203,14 @@ public enum HevyAPI {
 
     /// Parse `{ "workout_count": 42 }`. A cheap way to ask whether anything has changed before
     /// paging the whole history at a default page size of five.
-    public static func parseWorkoutCount(data: Data) -> Int? {
+    static func parseWorkoutCount(data: Data) -> Int? {
         guard let root = object(data), let n = LiftingImporter.jsonDouble(root["workout_count"]),
               n >= 0, n < 1e9 else { return nil }
         return Int(n)
     }
 
     /// Parse `{ "data": { "id": …, "name": …, "url": … } }`.
-    public static func parseUserInfo(data: Data) -> UserInfo? {
+    static func parseUserInfo(data: Data) -> UserInfo? {
         guard let root = object(data) else { return nil }
         // The payload nests under `data`; tolerate a bare object too, since a caller that has already
         // unwrapped one should not get a silent nil.
@@ -223,7 +223,7 @@ public enum HevyAPI {
 
     /// The `page` / `page_count` pair off any paginated Hevy body, for a caller that wants to know
     /// how far it has to go before it has parsed the elements.
-    public static func parsePagination(data: Data) -> (page: Int, pageCount: Int)? {
+    static func parsePagination(data: Data) -> (page: Int, pageCount: Int)? {
         guard let root = object(data) else { return nil }
         return (pageNumber(root["page"], fallback: 1), pageNumber(root["page_count"], fallback: 1))
     }

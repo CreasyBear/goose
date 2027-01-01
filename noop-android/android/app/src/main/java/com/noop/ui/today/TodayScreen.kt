@@ -1,577 +1,674 @@
 package com.noop.ui.today
 
-import android.bluetooth.BluetoothManager
-import android.content.Context
-import android.content.res.Configuration
-import android.os.SystemClock
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.noop.BuildConfig
-import com.noop.CrashCapture
-import com.noop.biohack.BiohackStore
-import com.noop.biohack.BiohackStoreProvider
-import com.noop.biohack.PkPendingScheduleItem
-import com.noop.ble.BackgroundHealth
-import com.noop.concierge.ConciergeActionCard
-import com.noop.concierge.ConciergeNavTarget
-import com.noop.core.CoreRead
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.noop.biohack.format.GooseFormatter
+import com.noop.biohack.format.GooseMissing
+import com.noop.biohack.format.GooseReadout
+import com.noop.biohack.format.GooseStrapState
+import com.noop.biohack.format.alsoDue
+import com.noop.biohack.format.dayDidNotLoad
+import com.noop.biohack.format.journalNotRead
+import com.noop.biohack.format.lastScore
+import com.noop.biohack.format.levelAt
+import com.noop.biohack.format.levelNow
+import com.noop.biohack.format.loading
+import com.noop.biohack.format.sessions
+import com.noop.biohack.pk.ClinicalCatalog
+import com.noop.core.CoreBiohack
+import com.noop.core.CoreGooseWire
 import com.noop.core.CoreReaderState
 import com.noop.core.runCatchingCancellable
-import com.noop.data.WorkoutRow
-import com.noop.prefs.NoopPrefs
-import com.noop.prefs.UnitPrefs
-import com.noop.ui.AppViewModel
-import com.noop.ui.designsystem.GooseChartRange
-import com.noop.ui.designsystem.GooseConfirmDialog
-import com.noop.ui.designsystem.GooseEmptyState
-import com.noop.ui.designsystem.GooseHairlineDivider
-import com.noop.ui.designsystem.GooseRecordRow
-import com.noop.ui.designsystem.GooseSectionLabel
+import com.noop.domain.JournalCatalogItem
+import com.noop.domain.normJournalKey
+import com.noop.ui.LocalGooseStrapNow
 import com.noop.ui.designsystem.GooseSpacing
-import com.noop.ui.designsystem.GooseStatusStrip
-import com.noop.ui.designsystem.GooseTextDoor
 import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
-import com.noop.ui.glossary.GooseSourceLabel
-import com.noop.ui.goose.DatasetKey
-import com.noop.ui.nutrition.FoodCaptureSubView
-import com.noop.ui.GooseLandscapeBlocker
-import com.noop.ui.GooseLogic
-import com.noop.ui.trends.GooseMetricKey
-import com.noop.ui.LocalGooseLandscapeFullScreenActive
-import com.noop.ui.RecoveryUiState
-import com.noop.ui.RegisterGooseLandscapeBlocker
-import com.noop.ui.biohack.deleteDose
-import com.noop.ui.device.exitGooseSafeMode
-import com.noop.ui.device.openOsReadinessFix
-import com.noop.ui.rememberTodaySnapshotKey
-import com.noop.ui.device.GooseActiveCaptureStatus
-import com.noop.ui.device.GooseSafeModeStatus
-import com.noop.ui.nutrition.ConciergeActionReviewSheet
-import com.noop.ui.recovery.TodayVitalsAlert
-import com.noop.ui.recovery.rememberTodayDeviationRadarModel
-import com.noop.ui.strain.ActivityConfirmation
-import com.noop.ui.logicalDayNow
-import com.noop.analytics.CyclePhaseEngine
-import com.noop.core.CoreMomentum
-import com.noop.ui.BiofeedbackPrefs
-import com.noop.ui.StressNudgeCenter
-import com.noop.ui.biohack.DoseTakenUndo
-import com.noop.ui.designsystem.rememberGooseDateFormats
-import com.noop.ui.goals.MomentumSlot
-import com.noop.ui.sleep.GooseSleepPlannerLogic
-import kotlin.math.roundToInt
+import com.noop.ui.designsystem.LocalGooseDoorIsActive
+import com.noop.ui.designsystem.components.GooseAction
+import com.noop.ui.designsystem.components.GooseButton
+import com.noop.ui.designsystem.components.GooseButtonKind
+import com.noop.ui.designsystem.components.GooseCard
+import com.noop.ui.designsystem.components.GooseDial
+import com.noop.ui.designsystem.components.GooseDialBand
+import com.noop.ui.designsystem.components.GooseDialClock
+import com.noop.ui.designsystem.components.GooseDialCompound
+import com.noop.ui.designsystem.components.GooseDialSize
+import com.noop.ui.designsystem.components.GooseDialSpan
+import com.noop.ui.designsystem.components.GooseHeader
+import com.noop.ui.designsystem.components.GooseHeaderDay
+import com.noop.ui.designsystem.components.GooseHeaderTrailing
+import com.noop.ui.designsystem.components.GooseHomePage
+import com.noop.ui.designsystem.components.GooseLevelMeasure
+import com.noop.ui.designsystem.components.GooseLevelPlot
+import com.noop.ui.designsystem.components.GooseListRow
+import com.noop.ui.designsystem.components.GooseMetricRow
+import com.noop.ui.designsystem.components.GoosePondBand
+import com.noop.ui.designsystem.components.GooseProblemLine
+import com.noop.ui.designsystem.components.GooseRowKind
+import com.noop.ui.designsystem.components.GooseRows
+import com.noop.ui.designsystem.components.GooseSection
+import com.noop.ui.designsystem.components.GooseSheet
+import com.noop.ui.designsystem.components.GooseSheetButton
+import com.noop.ui.designsystem.components.GooseShown
+import com.noop.ui.designsystem.components.GooseText
+import com.noop.ui.designsystem.components.edgeToEdge
+import com.noop.ui.journal.AssumedBedtimeLine
+import com.noop.ui.presenter.TodayEvent
+import com.noop.ui.presenter.TodayUiModel
+import com.noop.ui.sleep.NightActions
+import com.noop.core.SleepActions
+import com.noop.ui.sleep.SleepControl
+import com.noop.ui.sleep.controls
+import com.noop.ui.twin.TWIN_PORTHOLE_DIAMETER_DP
+import com.noop.ui.twin.TwinPageCoach
+import com.noop.ui.twin.TwinPageExtras
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
-import java.time.ZonedDateTime
-import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
+/** What the shell puts into the page, because it needs the app's view model or its stores. */
+@Immutable
+internal data class TodayScreenSlots(
+    /** An ECG or a raw recording that runs. It draws nothing when none does. */
+    val activeCapture: (@Composable () -> Unit)? = null,
+    /**
+     * The goose's own view of the dial. It calls `dial` with the goose and with what it says, and draws the trial's panel under that while
+     * it is open.
+     */
+    val goose: (@Composable (
+        model: TodayUiModel,
+        listState: LazyListState,
+        onEvent: (TodayEvent) -> Unit,
+        dial: @Composable (goose: @Composable () -> Unit, extras: TwinPageExtras) -> Unit,
+    ) -> Unit)? = null,
+    val twin: (@Composable (TodayUiModel) -> TodayTwin)? = null,
+    val pond: (@Composable (model: TodayUiModel, twin: TodayTwin, alive: Boolean, near: TodayPondFocus) -> Unit)? = null,
+    /** Asks about a session that Goose found by itself. */
+    val activityConfirmation: (@Composable (TodayUiModel) -> Unit)? = null,
+    val concierge: (@Composable (TodayUiModel, (TodayEvent) -> Unit) -> Unit)? = null,
+    /** "Can be undone". It asks the journal by itself. */
+    val undo: (@Composable (TodayUiModel) -> Unit)? = null,
+)
+
+/**
+ * Today, page type 1. It puts the core's answers in the slots of [GooseHomePage] and works nothing out: the rows and the dial are in
+ * `TodayPageModels.kt`, the due card is [TodayDueNow]. Loading, a day that failed and a past day are this same page. The twin of
+ * `TodayScreen.swift`.
+ */
 @Composable
-fun GooseTodayScreen(
-    selectedDate: LocalDate, viewModel: AppViewModel, listState: LazyListState = rememberLazyListState(),
-    onOpenSleep: () -> Unit, onOpenRecovery: () -> Unit, onOpenStrain: () -> Unit, onOpenTimeline: () -> Unit,
-    onOpenTelemetryGrid: () -> Unit, onOpenJournal: () -> Unit, onOpenHealthMonitor: () -> Unit,
-    onOpenLiveWorkout: () -> Unit, onOpenWorkout: (WorkoutRow) -> Unit = {}, onStartActivity: () -> Unit,
-    onAddPastActivity: () -> Unit = {}, onOpenStrapHub: () -> Unit, onOpenLocalBackup: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}, onOpenMetric: (GooseMetricKey, GooseChartRange) -> Unit = { _, _ -> },
-    onOpenStress: () -> Unit = {}, onOpenFoodEnergy: () -> Unit = {}, onOpenCoach: () -> Unit = {},
-    onOpenConciergeNav: (ConciergeNavTarget) -> Unit = {}, onOpenFoodCapture: (FoodCaptureSubView) -> Unit = {},
-    onOpenDoseDetail: (doseId: String, epochDay: Long) -> Unit = { _, _ -> },
-    onOpenStack: (String) -> Unit = {}, onOpenBodyLoadPk: () -> Unit = {},
-    onOpenSleepPlanner: () -> Unit = {}, onOpenMomentum: (destination: String?) -> Unit = {}, onOpenBreathe: () -> Unit = {},
-    activeCaptureSlot: @Composable () -> Unit = { GooseActiveCaptureStatus(viewModel.ble) },
-    anomalySlot: @Composable (RecoveryUiState, Map<String, Double>) -> Unit = { state, hcSpo2 ->
-        TodayVitalsAlert(
-            viewModel = viewModel, selectedDate = selectedDate, recoveryState = state,
-            isToday = selectedDate == logicalDayNow(), onOpenRecovery = onOpenRecovery, preloadedHcSpo2ByDay = hcSpo2,
-        )
-    },
-    activityConfirmationSlot: @Composable () -> Unit = { ActivityConfirmation(viewModel, selectedDate, "today") },
-    safeModeSlot: (@Composable (onExit: () -> Unit, onCrashLog: () -> Unit) -> Unit)? = { onExit, onCrashLog ->
-        GooseSafeModeStatus(onOpenBackup = onOpenLocalBackup, onViewCrashLog = onCrashLog, onExitSafeMode = onExit)
-    },
-    conciergeReviewSlot: (@Composable (
-        cards: List<ConciergeActionCard>, confidences: Map<String, Map<Int, Double>>, committingId: String?,
-        statusMessage: String?, onConfirm: (ConciergeActionCard) -> Unit, onDiscard: (ConciergeActionCard) -> Unit,
-        onNavigate: (ConciergeNavTarget) -> Unit, onFallback: (ConciergeActionCard.MealCard, String) -> Unit, onClose: () -> Unit,
-    ) -> Unit)? = { cards, confs, committingId, statusMsg, onConfirm, onDiscard, onNav, onFallback, onClose ->
-        ConciergeActionReviewSheet(
-            cards = cards, itemConfidencesByCardId = confs, committingCardId = committingId,
-            statusMessage = statusMsg, onConfirmCard = onConfirm, onDiscardCard = onDiscard,
-            onNavigate = onNav, onFallbackAction = onFallback, onClose = onClose,
-        )
-    },
+internal fun GooseTodayScreen(
+    model: TodayUiModel,
+    listState: LazyListState = rememberLazyListState(),
+    onEvent: (TodayEvent) -> Unit,
+    slots: TodayScreenSlots = TodayScreenSlots(),
+    choices: GooseDueChoices? = LocalGooseDueChoices.current,
+    modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val scope = rememberCoroutineScope()
-    var safeModeActive by remember { mutableStateOf(CrashCapture.isSafeMode(context)) }
-    var crashLogDialogText by remember { mutableStateOf<String?>(null) }
-    val conciergeComposerEnabled by remember(context) {
-        NoopPrefs.conciergeComposerEnabledFlow(context)
-    }.collectAsStateWithLifecycle(initialValue = false)
-    val days by viewModel.recentDays.collectAsStateWithLifecycle()
-    val workouts by viewModel.workouts.collectAsStateWithLifecycle()
-    val coreRevision by CoreReaderState.dataRevision.collectAsStateWithLifecycle()
-    val activeStrapId by viewModel.authoritativeDeviceIdFlow.collectAsStateWithLifecycle()
-
-    var symbioteCoachOpen by remember { mutableStateOf(false) }
-    var dismissedScheduleSlots by remember(selectedDate) { mutableStateOf<Set<String>>(emptySet()) }
-    var loggedSlots by remember(selectedDate) { mutableStateOf<Set<String>>(emptySet()) }
-    var loggedDue by remember(selectedDate) { mutableStateOf<List<PkPendingScheduleItem>>(emptyList()) }
-    var skippedDue by remember(selectedDate) { mutableStateOf<PkPendingScheduleItem?>(null) }
-    var stripClosedAtMs by remember { mutableLongStateOf(-UNDO_STRIP_TAP_GUARD_MS) }
-    var streamStickyDue by remember(selectedDate) { mutableStateOf<PkPendingScheduleItem?>(null) }
-    var streamUndoSlotKey by remember(selectedDate) { mutableStateOf<String?>(null) }
-    var streamPulseTick by remember(selectedDate) { mutableIntStateOf(0) }
-    var streamPulseActive by remember(selectedDate) { mutableStateOf(false) }
-    var streamFocusActive by remember(selectedDate) { mutableStateOf(false) }
-
-    val zone = rememberTodayZone(coreRevision)
-    val today = logicalDayNow()
-    val isToday = selectedDate == today
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val cache = viewModel.gooseSnapshots
-    val key = rememberTodaySnapshotKey(viewModel, selectedDate, today, zone, activeStrapId)
-    val expectedKey = remember(selectedDate, zone.id, key.coreRevision, activeStrapId) {
-        DatasetKey(activeStrapId.ifBlank { "core" }, "today", selectedDate.toString(), zone.id, key.coreRevision)
+    if (model.isLandscapeFullScreen) return
+    val strap = LocalGooseStrapNow.current
+    val snapshot = model.snapshot
+    val base = TodayCoreStream.accepted(snapshot?.todayCore, model.selectedDate)
+    val core = base?.core
+    val levels = remember(base) { base?.let(::TodayLevels) }
+    val facts = remember(snapshot, model.isToday, model.hasPairedStrap, model.daysCount, model.reads) {
+        TodayFacts(
+            snapshot, failed = snapshot?.let { it.dayReadFailed && it.doseRead == TodayRead.Failed } == true, isToday = model.isToday,
+            isPaired = model.hasPairedStrap, storedDays = model.daysCount, reads = model.reads,
+        )
     }
-    val (snapshot, seededFromHeld) = rememberTodaySnapshot(viewModel, selectedDate, today, isToday, zone, activeStrapId, isLandscape, key, expectedKey)
-    val matchedSnapshot = resolveMatchedTodaySnapshot(snapshot, selectedDate, expectedKey)
-    val snapshotReady = matchedSnapshot != null
-    val rowsLive = snapshotReady && !seededFromHeld
-
-    if (crashLogDialogText != null || symbioteCoachOpen) RegisterGooseLandscapeBlocker(GooseLandscapeBlocker.MODAL_OR_DIALOG)
-    if (LocalGooseLandscapeFullScreenActive.current) return
-
-    val dayWorkouts = remember(workouts, selectedDate, zone) {
-        workouts.filter { Instant.ofEpochSecond(it.startTs).atZone(zone).toLocalDate() == selectedDate }.sortedByDescending { it.startTs }
+    // The compound the user put on the dial. A way of looking: it goes when the app closes or the day turns.
+    var chosen by remember(model.today) { mutableStateOf<String?>(null) }
+    var choosesCompound by remember(model.selectedDate) { mutableStateOf(false) }
+    val compound = remember(levels, chosen, model.isToday, model.nowEpochSec) {
+        if (levels == null || core == null) null else TodayDialModel.compound(levels, core, chosen, model.isToday, model.nowEpochSec)
     }
-    fun gated(action: () -> Unit): () -> Unit = { if (snapshotReady) action() }
+    val choice = rememberLevelChoice(base, compound?.first, model)
+    val onBoard = remember(base, levels, choice, model.isToday, model.nowEpochSec) {
+        if (levels == null || core == null) null else TodayOnBoard(core, levels, choice, model.isToday, model.nowEpochSec, model.zone)
+    }
+    val due = remember(snapshot, model.isToday, model.nowEpochSec, choices?.settled) {
+        if (!model.isToday) emptyList() else TodayDueLayout.due(
+            snapshot?.pendingSchedules.orEmpty(), snapshot?.snoozedUntil.orEmpty(), model.nowEpochSec, choices?.settled.orEmpty(),
+        )
+    }
+    val twin = slots.twin?.invoke(model)
+    var coach by remember { mutableStateOf<TwinPageCoach?>(null) }
 
-    val day = matchedSnapshot?.day
-    val baselines = matchedSnapshot?.baselines.orEmpty()
-    val currentHour = remember(selectedDate, coreRevision) { LocalTime.now().hour }
-    val temp = remember { UnitPrefs.temperature(context) }
-    val recoveryState = remember(matchedSnapshot, temp) { resolveTodayHeroRecoveryState(matchedSnapshot, temp) }
-    val chargeAwaitsSleep = recoveryState is RecoveryUiState.Settling
-    val (vitalsModel, hcSpo2ByDay) = rememberTodayDeviationRadarModel(
-        viewModel = viewModel,
-        selectedDate = selectedDate,
-        recoveryState = recoveryState,
-        isToday = isToday,
-        skinTempDevOverride = day?.skinTempDev,
+    GooseHomePage(
+        header = GooseHeader(
+            title = GooseFormatter.dayTitle(model.selectedDate, model.today),
+            trailing = GooseHeaderTrailing.Strap(strap?.state ?: GooseStrapState.NonePaired, strap?.open),
+            day = GooseHeaderDay.of(
+                model.selectedDate, model.today, syncedAt = strap?.syncedAt, now = model.nowEpochSec, zone = model.zone,
+                select = { onEvent(TodayEvent.SelectDay(it)) }, openCalendar = { onEvent(TodayEvent.ChooseDate) },
+            ),
+        ),
+        card = { TodayCard(model, due, levels, choices, slots, onEvent) },
+        dial = {
+            val dial: @Composable (@Composable () -> Unit, TwinPageExtras) -> Unit = { goose, extras ->
+                LaunchedEffect(extras.coach?.expanded, extras.coach?.hasConfounderAlert) { coach = extras.coach }
+                TodayDial(
+                    model, facts, base, levels, compound, twin, extras, goose, onEvent,
+                    chooseCompound = { choosesCompound = true }.takeIf { offersChoice(levels, onBoard, compound) },
+                )
+            }
+            // Under the dial the goose's view draws the trial's panel, while it is open.
+            Column {
+                slots.goose?.invoke(model, listState, onEvent, dial)
+                    ?: dial({ Box(Modifier.size(TWIN_PORTHOLE_DIAMETER_DP.dp)) }, TwinPageExtras.None)
+            }
+        },
+        dialKey = { UnderTheDial(model, facts, core, onEvent) },
+        metrics = {
+            for (metric in TodayMetrics.rows(facts)) {
+                GooseMetricRow(
+                    name = metric.kind.label, shown = metric.shown, note = metric.note, noteTone = metric.noteTone, track = metric.track,
+                    domain = when (metric.kind) {
+                        TodayMetricKind.Sleep -> GooseTheme.tokens.sleep
+                        TodayMetricKind.Strain -> GooseTheme.tokens.strain
+                        TodayMetricKind.Hrv, TodayMetricKind.CaffeineAtBed -> null
+                    },
+                    compound = metric.compound,
+                    modifier = Modifier.testTag("today.vital.${metric.kind.name.lowercase()}"),
+                    open = { onEvent(metric.kind.opens) },
+                )
+            }
+        },
+        onBoard = onBoardSection(model, facts, core?.windowStartEpochSec, core?.windowEndEpochSec, core?.bedBeam, onBoard, onEvent),
+        logged = loggedSection(model, facts, slots, onEvent),
+        vitals = vitalsSection(model, facts, onEvent),
+        undo = { slots.undo?.invoke(model) },
+        pond = {
+            val near = remember { TodayPondFocus() }
+            if (twin != null) edgeToEdge {
+                GoosePondBand(
+                    timeOfDay = if (twin.isNight) "Night" else "Day", mood = TodayDialModel.mood(twin.plan.state),
+                    open = { onEvent(TodayEvent.OpenPond) }, scene = { alive -> slots.pond?.invoke(model, twin, alive, near) },
+                    modifier = Modifier.testTag("today.pond"), alive = LocalGooseDoorIsActive.current, focus = near::share,
+                )
+            }
+        },
+        pondRow = {
+            // The one way to the panel that flags a day of a trial, until the Pond's own button saves it.
+            coach?.let { GooseListRow(title = "Flag this day in your trial", kind = GooseRowKind.Link(), open = it.onToggle) }
+        },
+        modifier = modifier.testTag("screen.today"),
+        listState = listState,
     )
+    if (choosesCompound && levels != null && core != null) {
+        TodayDialSheet(
+            model, levels, onBoard, choice, compound?.first, core.bedtimeEpochSec,
+            choose = {
+                chosen = it
+                choosesCompound = false
+            },
+            close = { choosesCompound = false },
+        )
+    }
+}
 
-    LaunchedEffect(selectedDate) {
-        val persisted = withContext(todayIoDispatcher) {
-            runCatchingCancellable {
-                BiohackStoreProvider.get(context).listFoodSuppressions().filter { it.reason == SLOT_SKIPPED }.map { it.externalRefId }.toSet()
-            }.getOrNull()
-        }
-        if (persisted != null) dismissedScheduleSlots = dismissedScheduleSlots + persisted
-    }
-
-    val undoReceipt = remember(loggedDue, skippedDue) { buildDueUndoReceipt(selectedDate, loggedDue, skippedDue) }
-    val storeLock = remember { Mutex() }
-    val storeAction: ((BiohackStore) -> Unit) -> Unit = { block ->
-        scope.launch(NonCancellable) {
-            storeLock.withLock { withContext(todayIoDispatcher) { try { block(BiohackStoreProvider.get(context)) } catch (ce: CancellationException) { throw ce } catch (_: Exception) { Unit } } }
-        }
-    }
-    fun afterStrip(open: () -> Unit) { if (rowsLive && SystemClock.elapsedRealtime() - stripClosedAtMs >= UNDO_STRIP_TAP_GUARD_MS) open() }
-
-    val activePendingSchedules = remember(matchedSnapshot?.pendingSchedules, dismissedScheduleSlots) {
-        matchedSnapshot?.pendingSchedules.orEmpty().filter { it.slotKey !in dismissedScheduleSlots }
-    }
-    val nextPendingStreamDue = remember(activePendingSchedules, loggedSlots) {
-        activePendingSchedules.firstOrNull { it.slotKey !in loggedSlots }
-    }
-    LaunchedEffect(activePendingSchedules, dismissedScheduleSlots, loggedSlots, streamUndoSlotKey) {
-        val current = streamStickyDue
-        if (current == null || current.slotKey in dismissedScheduleSlots) {
-            streamStickyDue = nextPendingStreamDue
-        } else if (current.slotKey in loggedSlots && streamUndoSlotKey != current.slotKey && nextPendingStreamDue != null) {
-            streamStickyDue = nextPendingStreamDue
-        }
-    }
-    LaunchedEffect(streamPulseTick) {
-        if (streamPulseTick > 0) {
-            streamPulseActive = true
-            kotlinx.coroutines.delay(600L)
-            streamPulseActive = false
-        }
-    }
-    LaunchedEffect(streamUndoSlotKey) {
-        if (streamUndoSlotKey != null) {
-            kotlinx.coroutines.delay(4_000L)
-            streamUndoSlotKey = null
-        }
+private val TodayMetricKind.opens: TodayEvent
+    get() = when (this) {
+        TodayMetricKind.Sleep -> TodayEvent.OpenSleep
+        TodayMetricKind.Strain -> TodayEvent.OpenStrain
+        TodayMetricKind.Hrv -> TodayEvent.OpenHrvHistory
+        TodayMetricKind.CaffeineAtBed -> TodayEvent.OpenCompound(ClinicalCatalog.CAFFEINE.id)
     }
 
-    val targetBand = remember(day?.charge) { GooseLogic.strainTargetBand(day?.charge) }
-    val meterDeltas = remember(day, baselines, dayWorkouts.size) {
-        formatTodayQuietMeterDeltas(day, baselines, dayWorkouts.size)
-    }
-    val vitalCells = rememberVitalCells(day, baselines, snapshotReady, onOpenMetric)
-    val foodEnergyLine = rememberFoodEnergyLine(matchedSnapshot, selectedDate, zone, isToday, currentHour)
-    val daySectionTitle = remember(selectedDate, today) { GooseLogic.formatDaySectionTitle(selectedDate, today) }
-    val stressValText = remember(matchedSnapshot?.daytimeStressMean) {
-        matchedSnapshot?.daytimeStressMean?.let { String.format(Locale.US, "%.1f / 3.0", it) } ?: "—"
-    }
-    // §7.1: from 18:00 the Sleep row's door and the Charge readout carry tonight's bed-by, the planner's own (B10).
-    val dates = rememberGooseDateFormats()
-    val tonightBed = remember(coreRevision, currentHour) {
-        runCatching { GooseSleepPlannerLogic.tonight(context, System.currentTimeMillis()) }.getOrNull()?.bedBy
-    }
-    val evening = isToday && bedByDoorOpen(ZonedDateTime.now(), tonightBed)
-    val bedBy = tonightBed?.let { dates.time(it.toLocalTime()) }
-    val healthAlert by viewModel.healthAlert.collectAsStateWithLifecycle()
-    val v5 by viewModel.v5Signals.collectAsStateWithLifecycle()
-    val cycleTracking by viewModel.cycleTrackingEnabled.collectAsStateWithLifecycle()
-    val momentumLive = remember(healthAlert, v5?.cycle, cycleTracking) { momentumLive(healthAlert, v5?.cycle?.takeIf { cycleTracking }) }
-
-    Box(modifier = Modifier.fillMaxSize().background(tokens.surfaceCanvas)) {
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(top = GooseSpacing.S4, bottom = GooseSpacing.DockClearance),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            item(key = "active_capture", contentType = "capture_banner") { activeCaptureSlot() }
-            item(key = "behavioral_banner", contentType = "status_strip") {
-                Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) {
-                    TodayBehavioralBannerItem(
-                        viewModel = viewModel, daysCount = days.size, coreRevision = coreRevision,
-                        safeModeActive = safeModeActive, onExitSafeMode = { safeModeActive = false },
-                        onViewCrashLog = { scope.launch { crashLogDialogText = withContext(todayIoDispatcher) { CrashCapture.lastCrash(context) ?: "No crash trace recorded." } } },
-                        onOpenLocalBackup = onOpenLocalBackup, onOpenSettings = onOpenSettings,
-                        onOpenStrapHub = onOpenStrapHub, safeModeSlot = safeModeSlot,
-                    )
-                }
-            }
-            item(key = "stress_check_in", contentType = "status_strip") {
-                Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) { TodayStressCheckInItem(onOpenBreathe = onOpenBreathe) }
-            }
-            item(key = "active_workout", contentType = "live_slab") {
-                Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) { TodayActiveWorkoutItem(viewModel = viewModel, onOpenLiveWorkout = onOpenLiveWorkout) }
-            }
-            item(key = "hero_dial", contentType = "hero") {
-                TodayHeroContent(
-                    viewModel = viewModel, listState = listState, selectedDate = selectedDate,
-                    matchedSnapshot = matchedSnapshot, day = day, dayWorkouts = dayWorkouts,
-                    isToday = isToday, symbioteCoachOpen = symbioteCoachOpen, hcSpo2ByDay = hcSpo2ByDay,
-                    onToggleSymbioteCoach = { symbioteCoachOpen = !symbioteCoachOpen },
-                    onCloseSymbioteCoach = { symbioteCoachOpen = false },
-                    onOpenRecovery = onOpenRecovery, onOpenCoach = onOpenCoach,
-                    comparison = listOfNotNull(
-                        chargeComparisonLine(matchedSnapshot?.yesterdayCharge, baselines[CoreRead.Metric.Charge]),
-                        bedBy?.takeIf { evening }?.let { "bed by $it" },
-                    ).joinToString(" · ").ifEmpty { null },
-                    processWakeGroup = if (isToday && chargeAwaitsSleep) matchedSnapshot?.wakeGroup else null,
-                    side = {
-                        TodayInstrumentSide(
-                            matchedSnapshot = matchedSnapshot,
-                            day = day,
-                            targetBand = targetBand,
-                            meterDeltas = meterDeltas,
-                            onOpenSleep = gated(onOpenSleep),
-                            sleepDoor = todaySleepDoor(evening, bedBy),
-                            onOpenSleepDoor = if (evening && bedBy != null) onOpenSleepPlanner else gated(onOpenSleep),
-                            onOpenStrain = gated(onOpenStrain),
-                            dayWorkoutsCount = dayWorkouts.size,
-                        )
-                    },
-                    vitals = vitalCells,
-                    anomalySlot = { state -> Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) { anomalySlot(state, hcSpo2ByDay) } },
-                    zone = zone,
-                    coreRevision = coreRevision,
-                    streamDueItem = if (isToday) streamStickyDue else null,
-                    isStreamDueLogged = streamStickyDue?.slotKey in loggedSlots,
-                    canUndoStreamDue = streamStickyDue?.slotKey != null && streamUndoSlotKey == streamStickyDue?.slotKey,
-                    showStreamDuePulse = streamPulseActive,
-                    onConfirmStreamDue = { item ->
-                        if (rowsLive) {
-                            loggedSlots = loggedSlots + item.slotKey
-                            streamUndoSlotKey = item.slotKey
-                            streamPulseTick++
-                            storeAction { store ->
-                                store.confirmScheduledDose(item.scheduleId, item.slotKey, item.toConfirmDoseEvent(Instant.now().epochSecond))
-                            }
-                        }
-                    },
-                    onUndoStreamDue = { item ->
-                        streamUndoSlotKey = null
-                        streamPulseActive = false
-                        loggedSlots = loggedSlots - item.slotKey
-                        stripClosedAtMs = SystemClock.elapsedRealtime()
-                        storeAction { store -> store.deleteDose(item.slotKey) }
-                    },
-                    showVitals = false,
-                    onFocusActiveChange = { streamFocusActive = it },
-                )
-            }
-            item(key = "hero_vitals", contentType = "vitals") {
-                TodayVitalsSummary(
-                    vitals = vitalCells,
-                    recoveryState = recoveryState,
-                    focusActive = streamFocusActive,
-                    anomalySlot = { state -> Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) { anomalySlot(state, hcSpo2ByDay) } },
-                )
-            }
-            if (isToday) item(key = "momentum", contentType = "momentum") {
-                // MomentumMessage pads its own text to the page edge; its divider runs edge to edge (B-R2-01).
-                MomentumSlot(onAction = onOpenMomentum, live = momentumLive)
-            }
-            if (!symbioteCoachOpen) {
-                item(key = "coach_strip", contentType = "coach_strip") { Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) { TodayCoachBrief(onOpenCoach = onOpenCoach) } }
-            }
-            if (conciergeComposerEnabled) {
-                item(key = "concierge", contentType = "composer") {
-                    Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) {
-                        Spacer(Modifier.height(GooseSpacing.S8))
-                        ConciergeComposer(selectedDate, matchedSnapshot, viewModel.repo, onOpenConciergeNav, onOpenFoodCapture, { cache.noteLocalMutation() }, reviewSheetSlot = conciergeReviewSlot)
-                    }
-                }
-            }
-            item(key = "day_header", contentType = "section_header") {
-                Column(Modifier.padding(horizontal = GooseSpacing.PageEdge)) {
-                    Spacer(Modifier.height(GooseSpacing.S4))
-                    GooseSectionLabel(title = daySectionTitle, trailing = "+ Activity", onTrailingClick = if (isToday) onStartActivity else onAddPastActivity)
-                    Spacer(Modifier.height(GooseSpacing.S4))
-                    if (isToday) activityConfirmationSlot()
-                }
-            }
-            val activityPendingSchedules = activePendingSchedules
-                .distinctBy { it.slotKey }
-                .let { list ->
-                    val heroDueSlot = if (isToday) streamStickyDue?.slotKey else null
-                    if (heroDueSlot != null) list.filterNot { it.slotKey == heroDueSlot } else list
-                }
-            renderTodayDayActivities(
-                isToday = isToday, dayWorkouts = dayWorkouts,
-                todayPkActivities = matchedSnapshot?.todayPkActivities.orEmpty(),
-                pendingSchedules = activityPendingSchedules,
-                sleepMinutes = day?.sleepMinutes, snapshotReady = snapshotReady,
-                onStartActivity = onStartActivity, onAddPastActivity = onAddPastActivity,
-                onOpenSleep = gated(onOpenSleep), onOpenWorkout = { w -> afterStrip { onOpenWorkout(w) } },
-                onOpenDose = { id -> afterStrip { onOpenDoseDetail(id, selectedDate.toEpochDay()) } },
-                onOpenStack = { id -> afterStrip { onOpenStack(id) } }, onOpenDue = gated(onOpenBodyLoadPk),
-                onConfirmScheduleItem = { item -> afterStrip {
-                    loggedDue = listOf(item); skippedDue = null; loggedSlots = loggedSlots + item.slotKey
-                    if (item.slotKey == streamStickyDue?.slotKey) {
-                        streamUndoSlotKey = item.slotKey
-                        streamPulseTick++
-                    }
-                    storeAction { store -> store.confirmScheduledDose(item.scheduleId, item.slotKey, item.toConfirmDoseEvent(Instant.now().epochSecond)) }
-                } },
-                onConfirmScheduleStack = { items -> afterStrip {
-                    loggedDue = items; skippedDue = null; loggedSlots = loggedSlots + items.map { it.slotKey }
-                    if (items.any { it.slotKey == streamStickyDue?.slotKey }) {
-                        streamUndoSlotKey = streamStickyDue?.slotKey
-                        streamPulseTick++
-                    }
-                    storeAction { store -> val nowSec = Instant.now().epochSecond; store.confirmScheduledStack(items.map { it.toConfirmation(nowSec) }) }
-                } },
-                onSkipScheduleItem = { item -> afterStrip {
-                    dismissedScheduleSlots = dismissedScheduleSlots + item.slotKey; skippedDue = item; loggedDue = emptyList()
-                    storeAction { store -> store.suppressExternalRef(item.slotKey, SLOT_SKIPPED) }
-                } },
-                loggedSlots = loggedSlots,
-            )
-            renderTodayLogsAndChecks(
-                matchedSnapshot = matchedSnapshot, foodEnergyLine = foodEnergyLine, vitalsModel = vitalsModel,
-                stressValText = stressValText, onOpenJournal = gated(onOpenJournal),
-                onOpenFoodEnergy = gated(onOpenFoodEnergy), onOpenHealthMonitor = gated(onOpenHealthMonitor),
-                onOpenStress = gated(onOpenStress), onOpenBodyLoadPk = gated(onOpenBodyLoadPk),
-                onOpenTimeline = gated(onOpenTimeline),
-            )
-        }
-
-        if (undoReceipt != null) {
-            UndoReceiptPrompt(
-                receipt = undoReceipt, undoInFlight = false,
-                onUndo = {
-                    val undoLogged = loggedDue; val undoSkipped = skippedDue
-                    loggedDue = emptyList(); skippedDue = null; stripClosedAtMs = SystemClock.elapsedRealtime()
-                    loggedSlots = loggedSlots - undoLogged.map { it.slotKey }.toSet()
-                    dismissedScheduleSlots = dismissedScheduleSlots - setOfNotNull(undoSkipped?.slotKey)
-                    storeAction { store ->
-                        undoLogged.forEach { store.deleteDose(it.slotKey) }
-                        undoSkipped?.let { store.suppressExternalRef(it.slotKey, SLOT_SKIP_UNDONE) }
-                    }
+/** The core's one choice of curves for this moment. Journal asks for the same figure, so both pages draw the same ones. */
+@Composable
+private fun rememberLevelChoice(base: TodayCoreBase?, figure: String?, model: TodayUiModel): CoreBiohack.LevelChoice? {
+    var choice by remember(base) { mutableStateOf<CoreBiohack.LevelChoice?>(null) }
+    LaunchedEffect(base, figure, model.isToday) {
+        val core = base?.core ?: return@LaunchedEffect
+        choice = runCatchingCancellable {
+            CoreBiohack.levelChoice(
+                core.channels.map { channel ->
+                    CoreBiohack.LevelCurve(TodayLevels.canonical(channel.compoundId), channel.slot, FloatArray(channel.samples.size) { channel.samples[it] })
                 },
-                onExpired = { loggedDue = emptyList(); skippedDue = null; stripClosedAtMs = SystemClock.elapsedRealtime() },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(start = GooseSpacing.S16, end = GooseSpacing.S16, bottom = GooseSpacing.DockClearance),
+                core.windowStartEpochSec, core.windowEndEpochSec, moment = model.nowEpochSec.takeIf { model.isToday },
+                figure = figure ?: ClinicalCatalog.CAFFEINE.id,
             )
-        } else if (isToday) {
-            DoseTakenUndo(Modifier.align(Alignment.BottomCenter).padding(start = GooseSpacing.S16, end = GooseSpacing.S16, bottom = GooseSpacing.DockClearance))
-        }
+        }.getOrNull()
     }
-
-    crashLogDialogText?.let { rawCrash ->
-        GooseConfirmDialog(onDismissRequest = { crashLogDialogText = null }, title = { Text("Last crash trace", style = GooseType.CardTitle) }, text = { Text(rawCrash, style = GooseType.Caption) }, confirmButton = { TextButton(onClick = { crashLogDialogText = null }) { Text("Close") } })
-    }
+    return choice
 }
 
+/** With two or more on board, and also with one that has no limit at bed, because the ring is then empty. */
+private fun offersChoice(levels: TodayLevels?, onBoard: TodayOnBoard?, compound: Pair<String, GooseDialCompound>?): Boolean {
+    val count = onBoard?.rows.orEmpty().count { levels?.get(it.id) != null }
+    return count > 1 || count == 1 && compound == null
+}
+
+// ---- Card ----
+
+/** One card at a time, the most important first: the day did not load, the first run, a dose is due, a sign of illness, the strap, stress. */
 @Composable
-private fun TodayBehavioralBannerItem(
-    viewModel: AppViewModel, daysCount: Int, coreRevision: Long, safeModeActive: Boolean,
-    onExitSafeMode: () -> Unit, onViewCrashLog: () -> Unit, onOpenLocalBackup: () -> Unit,
-    onOpenSettings: () -> Unit, onOpenStrapHub: () -> Unit,
-    safeModeSlot: (@Composable (onExit: () -> Unit, onCrashLog: () -> Unit) -> Unit)? = null,
+private fun TodayCard(
+    model: TodayUiModel, due: List<TodayDueLayout.Due>, levels: TodayLevels?, choices: GooseDueChoices?, slots: TodayScreenSlots,
+    onEvent: (TodayEvent) -> Unit,
 ) {
-    val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val strapChrome by viewModel.strapStatusChrome.collectAsStateWithLifecycle()
-    val truth by viewModel.strapOperationalTruth.collectAsStateWithLifecycle()
-    val bluetoothOff = remember(strapChrome.connected, strapChrome.scanning, strapChrome.statusNote) {
-        val adapter = runCatching { (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter }.getOrNull()
-        adapter != null && !adapter.isEnabled
-    }
-    val hasPairedStrap = remember(strapChrome.connected, strapChrome.advertisingName, coreRevision) {
-        strapChrome.connected || !strapChrome.advertisingName.isNullOrBlank() || NoopPrefs.lastDevice(context) != null
-    }
-    // B2/B3 (R5-06): every limit that can pause the strap, not only the battery exemption.
-    val batteryRestricted = remember(coreRevision) { runCatching { BackgroundHealth.restrictions(context).needsAttention }.getOrDefault(false) }
-    val nowSec = System.currentTimeMillis() / 1000L
-    val state = remember(safeModeActive, daysCount, hasPairedStrap, bluetoothOff, strapChrome.syncAtForStatus, batteryRestricted) {
-        resolveTodayStatusState(safeModeActive, daysCount, hasPairedStrap, BuildConfig.ENABLE_DEMO, bluetoothOff, strapChrome.syncAtForStatus, nowSec, batteryRestricted)
-    }
-    if (hasPairedStrap && !BuildConfig.ENABLE_DEMO && truth.action != null && state != TodayStatusState.SafeMode && state != TodayStatusState.DayZero) {
-        Column {
-            GooseStatusStrip(title = truth.badge, detail = truth.reason, dotColor = tokens.signalWarning, actionLabel = truth.action?.label.orEmpty(), onAction = { truth.action?.let(viewModel::performOperationalAction) })
-            GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
-        }
-    } else when (state) {
-        TodayStatusState.SafeMode -> Column {
-            val exit = { exitGooseSafeMode(context); onExitSafeMode() }
-            if (safeModeSlot != null) safeModeSlot(exit, onViewCrashLog) else GooseStatusStrip(title = "Safe mode active", detail = "Recovery mode after startup crash", dotColor = tokens.signalWarning, actionLabel = "Exit", onAction = exit)
-            Spacer(Modifier.height(GooseSpacing.S16))
-        }
-        TodayStatusState.DayZero -> Column {
-            GooseEmptyState(title = "Welcome to goose", reason = "Import your WHOOP export locally or pair your WHOOP MG strap to start building baselines.", actionLabel = "Import WHOOP Export", onAction = onOpenSettings, secondaryActionLabel = "Pair WHOOP MG", onSecondaryAction = onOpenStrapHub)
-            Spacer(Modifier.height(GooseSpacing.S16))
-        }
-        TodayStatusState.BluetoothOff -> Column {
-            GooseStatusStrip(title = "Bluetooth is off", detail = GooseSourceLabel.formatSyncRecency(strapChrome.syncAtForStatus, nowSec, null), dotColor = tokens.signalWarning, actionLabel = "Strap Hub", onAction = onOpenStrapHub)
-            GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
-        }
-        is TodayStatusState.StaleSync -> Column {
-            GooseStatusStrip(title = GooseSourceLabel.formatSyncRecency(strapChrome.syncAtForStatus, nowSec, null), detail = "Pull overnight sleep & HRV from your strap", dotColor = tokens.signalRecoveryMid, actionLabel = "Sync now", onAction = { viewModel.syncNow() })
-            GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
-        }
-        TodayStatusState.BatteryRestricted -> Column {
-            GooseStatusStrip(title = "Background sync restricted", detail = "Android battery limits may pause your strap", dotColor = tokens.signalWarning, actionLabel = "Allow", onAction = {
-                openOsReadinessFix(context)
-            })
-            GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
-        }
-        TodayStatusState.Healthy -> if (strapChrome.backfilling || strapChrome.analyzingHistory) Column {
-            GooseStatusStrip(
-                title = when { strapChrome.backfilling && strapChrome.peekingHistory -> "Peeking at strap history"; strapChrome.backfilling -> "Syncing strap history"; else -> "Scoring overnight recovery" },
-                detail = if (strapChrome.backfilling) GooseBacklogText.syncStripDetail(strapChrome.syncChunksThisSession, strapChrome.backlogAtConnect) else "Updating HRV, RHR & sleep baselines",
-                dotColor = tokens.signalStrain, detailMaxLines = if (strapChrome.backfilling && strapChrome.backlogAtConnect != null) Int.MAX_VALUE else 1,
-                actionLabel = "Strap", onAction = onOpenStrapHub,
-            )
-            GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
-        }
-    }
-}
-
-/** Today's Sleep row door (§7.1): `Bed by 21:10` in the evening, `Last night` otherwise. */
-internal fun todaySleepDoor(evening: Boolean, bedBy: String?): String = if (evening && bedBy != null) "Bed by $bedBy" else "Last night"
-
-/**
- * §7.1 "from 18:00 until bed": the bed-by door and readout show from 18:00 on the evening of [bedBy] until [bedBy]
- * itself; past it (01:30 against a 22:40 bed-by) the row is back to `Last night`, never a bed-by already gone.
- * Only a bed-by before 06:00 belongs to the evening before; a daytime one (17:00) never opens the door.
- */
-internal fun bedByDoorOpen(now: ZonedDateTime, bedBy: ZonedDateTime?): Boolean {
-    if (bedBy == null) return false
-    val evening = bedBy.toLocalDate().let { if (bedBy.hour >= 6) it else it.minusDays(1) }.atTime(18, 0).atZone(bedBy.zone)
-    return !now.isBefore(evening) && now.isBefore(bedBy)
-}
-
-/** What the Momentum feed knows live: the health alert, and the cycle phase while cycle tracking reads one. */
-internal fun momentumLive(healthAlert: String?, cycle: CyclePhaseEngine.Result?): CoreMomentum.Live {
-    val phase = cycle?.phase?.takeIf { it != CyclePhaseEngine.Phase.UNKNOWN && it != CyclePhaseEngine.Phase.LEARNING }
-    return CoreMomentum.Live(
-        healthAlert = healthAlert,
-        cyclePhase = phase?.raw,
-        cycleDayLow = cycle?.cycleDayLow.takeIf { phase != null },
-        cycleDayHigh = cycle?.cycleDayHigh.takeIf { phase != null },
+    val snapshot = model.snapshot
+    // No card hides a due dose: another one names it in its last line.
+    val alsoDue = due.take(1).map { GooseFormatter.alsoDue(it.amount, it.name, it.item.scheduledEpochSec, model.zone) }
+    val state = if (!model.isToday) TodayStatusState.Healthy else resolveTodayStatusState(
+        safeModeActive = model.safeModeActive, storedDayCount = model.daysCount, hasPairedStrap = model.hasPairedStrap, isDemo = false,
+        bluetoothOff = false, lastSyncSec = model.strapChrome.syncAtForStatus, nowSec = model.nowEpochSec, batteryRestricted = model.batteryRestricted,
     )
+    val vitals = model.vitalsModel
+    var stressHiddenOn by rememberSaveable { mutableStateOf<String?>(null) }
+    val notRead = snapshot?.programsNotRead.takeIf { model.isToday } ?: 0
+    slots.activeCapture?.invoke()
+    when {
+        snapshot != null && (snapshot.dayReadFailed || snapshot.doseRead == TodayRead.Failed) -> {
+            val tryAgain = button("Try again", GooseButtonKind.Main) { onEvent(TodayEvent.TryAgain) }
+            GooseCard(
+                title = GooseFormatter.dayDidNotLoad(model.selectedDate, model.today),
+                lines = listOf(if (snapshot.dayReadFailed) "Goose could not read this day from the phone." else GooseFormatter.journalNotRead) +
+                    if (model.isToday) emptyList() else listOf("Other days still work."),
+                buttons = if (model.isToday) listOf(tryAgain)
+                else listOf(button("Go to today", GooseButtonKind.Secondary) { onEvent(TodayEvent.SelectDay(model.today)) }, tryAgain),
+                saved = alsoDue,
+            )
+        }
+        // The bar stands in every slot while the day loads. There is nothing to act on yet.
+        !model.isToday || snapshot == null -> Unit
+        state == TodayStatusState.SafeMode -> GooseCard(
+            title = "Goose is in safe mode",
+            lines = listOf("It closed by itself a few times, so the strap and background work are off.", SAFE_MODE_LOG),
+            buttons = listOf(
+                button("Open backup", GooseButtonKind.Secondary) { onEvent(TodayEvent.OpenLocalBackup) },
+                button("Leave safe mode", GooseButtonKind.Main) { onEvent(TodayEvent.ExitSafeMode) },
+            ),
+            saved = alsoDue,
+        )
+        !model.isSample && state == TodayStatusState.DayZero && due.isEmpty() -> GooseCard(
+            title = "Pair your strap", lines = listOf("Heart rate, sleep, strain and recovery come from your WHOOP strap. Doses work without one."),
+            buttons = listOf(
+                button("Import data", GooseButtonKind.Secondary) { onEvent(TodayEvent.OpenDataSources) },
+                button("Pair strap", GooseButtonKind.Main) { onEvent(TodayEvent.OpenPairing) },
+            ),
+        )
+        due.isNotEmpty() && choices != null -> TodayDueNow(
+            due, choices, model.lots, model.nowEpochSec, model.today, model.zone,
+            mark = { id -> levels?.mark(id) ?: TodayLevels.mark(id, (null as TodayCoreBase?).spec(id)) },
+            open = { onEvent(TodayEvent.LogDose(it.compoundId)) }, openSaved = { onEvent(TodayEvent.OpenDoseDetail(it)) },
+            programsNotRead = notRead,
+        )
+        model.day?.sleepSettled != false && !vitals.taggedSickToday && !vitals.restModeActive && (vitals.feverFlagged || vitals.shiftedCount >= 2) -> GooseCard(
+            title = "Possible sign of illness",
+            lines = if (vitals.feverFlagged) listOf("Skin temperature was well above usual in this night.") else emptyList(),
+            buttons = listOf(button("Open Recovery", GooseButtonKind.Main) { onEvent(TodayEvent.OpenRecovery) }),
+            // Which ones, each with its reading.
+            rows = {
+                GooseRows(inSheet = true) {
+                    for (lane in vitals.lanes.filter { it.isOutsideBand }) {
+                        GooseListRow(title = lane.label, kind = GooseRowKind.Fact(lane.currentText), inSheet = true)
+                    }
+                }
+            },
+        )
+        state is TodayStatusState.StaleSync -> GooseCard(
+            title = "No new data from the strap",
+            lines = listOf(GooseFormatter.synced(model.strapChrome.syncAtForStatus, model.nowEpochSec, model.zone)),
+            buttons = listOf(
+                if (model.strapChrome.connected) button("Sync now", GooseButtonKind.Main) { onEvent(TodayEvent.SyncNow) }
+                else button("Open Strap", GooseButtonKind.Main) { onEvent(TodayEvent.OpenStrapHub) },
+            ),
+        )
+        state == TodayStatusState.BatteryRestricted -> GooseCard(
+            title = "Android may stop the strap", lines = listOf("Its battery limits can pause Goose in the background, and then nothing syncs."),
+            buttons = listOf(button("Allow", GooseButtonKind.Main) { onEvent(TodayEvent.AllowBackground) }),
+        )
+        stressHiddenOn != model.today.toString() && (model.reads.stress.value?.isHigh == true || model.hasNudge) -> {
+            fun hide() {
+                stressHiddenOn = model.today.toString()
+                onEvent(TodayEvent.DismissStressNudge)
+            }
+            GooseCard(
+                title = "Stress is high", lines = listOf("Daytime stress has stayed high."),
+                buttons = listOf(
+                    button("Not now", GooseButtonKind.Secondary) { hide() },
+                    button("Breathe", GooseButtonKind.Main) {
+                        hide()
+                        onEvent(TodayEvent.OpenBreathe)
+                    },
+                ),
+            )
+        }
+    }
+    // The due card says it by itself.
+    if (due.isEmpty() || choices == null || snapshot?.dayReadFailed == true || state == TodayStatusState.SafeMode) TodayProgramsNotRead(notRead, Modifier.padding(top = GooseSpacing.S8))
 }
 
-/** How long a stress check-in waits on Today before it is stale. */
-private const val STRESS_CHECK_IN_TTL_MS = 60L * 60_000L
+/** The strap saw the heart settle into stress within the last hour, and the user wants to hear of it. */
+private val TodayUiModel.hasNudge: Boolean
+    get() = stressCheckInEnabled && stressNudge?.let { nowEpochSec * 1_000 - it.firedAtMs <= 60L * 60_000L } == true
+
+private const val SAFE_MODE_LOG = "The crash log is in Settings"
+
+/** A slot that is there only sometimes, said so that the compiler knows it draws. */
+private fun slot(content: @Composable () -> Unit): @Composable () -> Unit = content
+
+private fun button(label: String, kind: GooseButtonKind, run: () -> Unit) = GooseSheetButton(GooseAction(label, run = run), kind)
+
+// ---- The dial ----
+
+@Composable
+private fun TodayDial(
+    model: TodayUiModel, facts: TodayFacts, base: TodayCoreBase?, levels: TodayLevels?, compound: Pair<String, GooseDialCompound>?, twin: TodayTwin?,
+    extras: TwinPageExtras, goose: @Composable () -> Unit, onEvent: (TodayEvent) -> Unit, chooseCompound: (() -> Unit)?,
+) {
+    val snapshot = model.snapshot
+    val core = base?.core
+    val heart = remember(snapshot?.dayProfile, snapshot?.circadian36h) {
+        TodayTimeStreamEngine.dialHeartRate(snapshot?.dayProfile?.hrSamples.orEmpty(), snapshot?.circadian36h).sortedBy { it.ts }
+    }
+    val stored = snapshot?.dayProfile?.pk24hSnap?.todayDoses.orEmpty()
+    BoxWithConstraints(contentAlignment = Alignment.TopCenter) {
+        GooseDial(
+            zone = model.zone, dayStart = core?.windowStartEpochSec ?: dayStart(model), isToday = model.isToday, now = model.nowEpochSec,
+            recovery = TodayMetrics.recovery(facts),
+            read = { moment -> TodayDialModel.read(moment, heart, levels, compound?.first) },
+            openTimeline = { onEvent(TodayEvent.OpenTimeline36h) }, openPond = { onEvent(TodayEvent.OpenPond) }, pond = goose,
+            modifier = Modifier.testTag("today.dial"),
+            // A night that still arrives has no end yet, so it is not on the ring.
+            sleep = core?.sleepArc?.takeIf { !facts.isOpen && it.endEpochSec > it.startEpochSec }?.let { GooseDialSpan(it.startEpochSec, it.endEpochSec) },
+            bedCompound = compound?.second,
+            doses = remember(core, levels, stored, model.zone) {
+                if (core == null || levels == null) emptyList() else TodayDialModel.doses(core, levels, stored, model.zone)
+            },
+            bed = core?.bedBeam,
+            band = snapshot?.let(TodayMetrics::band)
+                ?: GooseDialBand.Words(if (facts.failed) "Recovery" else GooseFormatter.loading(model.selectedDate, model.today)),
+            comparison = TodayMetrics.comparison(facts), chooseCompound = chooseCompound,
+            says = extras.whisper?.let { TodayDialModel.says(twin?.plan?.state, twin?.signal, extras.whisperIsCombo, model.isToday) },
+        )
+        // A tap on the figure or its words opens Recovery. GooseDial has no way of its own for that, so the door stands over them, at the
+        // place its sizes give: under the goose, inside the inner ring.
+        val radius = minOf(maxWidth, GooseDialSize.Widest) / 2
+        val centre = GooseDialSize.centre(radius)
+        Box(
+            Modifier
+                .offset(y = radius - centre + GooseDialSize.Headroom - GooseDialSize.GooseTop + GooseDialSize.WaterFoot)
+                .size(centre, GooseDialSize.Tap * 2)
+                .testTag("today.vital.recovery")
+                .semantics { contentDescription = "Open Recovery" }
+                .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button) { onEvent(TodayEvent.OpenRecovery) },
+        )
+    }
+}
+
+/** Where the beam for bed stands. A bedtime nobody set has none, because nobody goes to bed then. */
+private val CoreGooseWire.CoreTodaySnapshot.bedBeam: Long? get() = bedtimeEpochSec.takeIf { bedtimeAssumed == null }
+
+/** 04:00 of the day, before the core has said so. */
+private fun dayStart(model: TodayUiModel): Long = com.noop.biohack.BiologicalDayWindow.of(model.selectedDate, model.zone).startEpochSec
 
 /**
- * R5-02 B5: the in-app stress check-in. The strap hook posts it to [StressNudgeCenter]; it shows while the check-in is
- * on and the dip is under an hour old, with its honest numbers, and Breathe opens the guided breath.
+ * Under the dial's own key: where the bedtime is from or that nobody set one, the last score with its own date while a night arrives, and what to do when
+ * that night was not processed.
  */
 @Composable
-private fun TodayStressCheckInItem(onOpenBreathe: () -> Unit) {
-    val context = LocalContext.current
-    val tokens = GooseTheme.tokens
-    val nudge by StressNudgeCenter.pending.collectAsStateWithLifecycle()
-    val n = nudge ?: return
-    if (!BiofeedbackPrefs.checkInEnabled(context) || System.currentTimeMillis() - n.firedAtMs > STRESS_CHECK_IN_TTL_MS) return
-    val detail = listOfNotNull(
-        n.fastRMSSD?.let { "HRV ${it.roundToInt()} ms" },
-        n.baselineRMSSD?.let { "usual ${it.roundToInt()} ms" },
-    ).joinToString(" · ").ifEmpty { "HRV dipped while you were still" }
+private fun UnderTheDial(model: TodayUiModel, facts: TodayFacts, core: CoreGooseWire.CoreTodaySnapshot?, onEvent: (TodayEvent) -> Unit) {
     Column {
-        GooseStatusStrip(title = "Stress check-in", detail = detail, dotColor = tokens.signalWarning, actionLabel = "Breathe", onAction = {
-            StressNudgeCenter.dismiss()
-            onOpenBreathe()
-        })
-        // A quiet way out: the card goes, nothing else happens.
-        GooseTextDoor(text = "Not now", onClick = StressNudgeCenter::dismiss)
-        GooseHairlineDivider(); Spacer(Modifier.height(GooseSpacing.S8))
+        val from = model.snapshot?.dayProfile?.pk24hSnap?.bedtimeFrom
+        if (core?.bedtimeAssumed != null) {
+            AssumedBedtimeLine(core.bedtimeEpochSec, model.zone, open = { onEvent(TodayEvent.OpenBedtime) }.takeIf { model.isToday })
+        } else if (core != null && from != null) {
+            GooseText(from, GooseType.Detail)
+        }
+        TodayMetrics.lastScore(facts)?.let { (day, score) ->
+            GooseListRow(
+                title = GooseFormatter.lastScore(day, model.today), kind = GooseRowKind.Value(GooseShown.Value(GooseFormatter.percent(score))),
+                modifier = Modifier.testTag("today.lastScore"), open = { onEvent(TodayEvent.OpenRecovery) },
+            )
+        }
+        model.snapshot?.wakeGroup?.takeIf { facts.isOpen }?.let { TodayNightToProcess(it) }
     }
 }
 
+/** Asks the core once to finish the night the user woke from. It speaks only when that did not work. */
 @Composable
-private fun TodayActiveWorkoutItem(viewModel: AppViewModel, onOpenLiveWorkout: () -> Unit) {
-    val activeWorkout by viewModel.activeWorkout.collectAsStateWithLifecycle()
-    val workout = activeWorkout ?: return
-    val tokens = GooseTheme.tokens
-    Column {
-        GooseRecordRow(leadingDotColor = tokens.signalLabActive, title = workout.sport.name, subtitle = "Live session", trailingText = "Open", onClick = onOpenLiveWorkout)
-        GooseHairlineDivider()
-        Spacer(Modifier.height(GooseSpacing.S16))
+internal fun TodayNightToProcess(night: NightActions, actions: SleepActions = SleepActions.shared) {
+    val target = night.wakeTarget ?: return
+    val canProcess = remember(night, actions) { actions.readerIntegrated && SleepControl.Process in actions.controls(night, wakeSlot = true, settling = true) }
+    var failed by rememberSaveable(target.id) { mutableStateOf(false) }
+    var attempted by rememberSaveable(target.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun process() {
+        scope.launch { failed = actions.confirm(target) is SleepActions.Result.Failure }
     }
+    LaunchedEffect(target.id, canProcess) {
+        if (canProcess && !attempted) {
+            attempted = true
+            process()
+        }
+    }
+    if (canProcess && failed) GooseProblemLine("Last night is not processed", retry = GooseAction("Try again") { process() })
+}
+
+/** "On the dial": one row for each compound on board with a curve. A tap chooses and closes. */
+@Composable
+private fun TodayDialSheet(
+    model: TodayUiModel, levels: TodayLevels, onBoard: TodayOnBoard?, choice: CoreBiohack.LevelChoice?, current: String?, bed: Long,
+    choose: (String) -> Unit, close: () -> Unit,
+) {
+    val rows = onBoard?.rows.orEmpty().map { it.id }.ifEmpty { choice?.drawn.orEmpty() }.mapNotNull { levels[it] }
+    GooseSheet(title = "On the dial", dismiss = close, footer = {}, modifier = Modifier.testTag("screen.onTheDial")) {
+        GooseRows(inSheet = true) {
+            for (level in rows) {
+                val shown = levels.shown(level.id, if (model.isToday) model.nowEpochSec else bed)
+                val limit = level.limit?.let { level.curve.measure.amount(it) }
+                GooseListRow(
+                    title = level.curve.name, kind = GooseRowKind.Pick(level.id == current), mark = level.curve.mark, inSheet = true,
+                    detail = shown?.let { if (model.isToday) GooseFormatter.levelNow(it, limit) else GooseFormatter.levelAt(it, bed, model.zone) },
+                    open = { choose(level.id) },
+                )
+            }
+        }
+    }
+}
+
+/** A limit, which is an amount and no level, so it has no `est.` */
+private fun GooseLevelMeasure.amount(number: Double): GooseReadout = when (this) {
+    is GooseLevelMeasure.Dose -> GooseFormatter.amount(number, unit)
+    GooseLevelMeasure.BloodAlcohol -> GooseFormatter.bloodAlcohol(number, estimated = false)
+}
+
+// ---- On board ----
+
+@Composable
+private fun onBoardSection(
+    model: TodayUiModel, facts: TodayFacts, start: Long?, end: Long?, bed: Long?, onBoard: TodayOnBoard?, onEvent: (TodayEvent) -> Unit,
+): GooseSection {
+    var showsAll by remember(model.selectedDate) { mutableStateOf(false) }
+    val rows = onBoard?.rows.orEmpty()
+    val shown = if (showsAll) rows else rows.take(TodayOnBoard.FIRST)
+    val from = start ?: dayStart(model)
+    val waits = facts.journalWaiting
+    return GooseSection(
+        title = "On board", count = rows.size.takeIf { it > 0 }, action = GooseAction("Schedule") { onEvent(TodayEvent.OpenSchedule) }, opensPage = true,
+        note = onBoard?.almostGone?.let { slot { GooseText(it, GooseType.Detail) } },
+        above = {
+            edgeToEdge {
+                GooseLevelPlot(
+                    curves = onBoard?.curves.orEmpty(), others = onBoard?.others.orEmpty(), start = from,
+                    end = end ?: GooseDialClock.dayEnd(from, model.zone), zone = model.zone, height = 138.dp,
+                    now = model.nowEpochSec.takeIf { model.isToday }, bed = bed,
+                    emptyReason = if (onBoard == null) GooseMissing.NotLoaded else GooseMissing.NotLogged,
+                    loading = onBoard == null && waits == GooseShown.Loading, ownUnit = onBoard != null && onBoard.curves.size == 1 && onBoard.others.isEmpty(),
+                )
+            }
+        },
+        below = if (rows.size <= shown.size) null else slot {
+            GooseButton(GooseFormatter.showMore(rows.size - shown.size), GooseButtonKind.Quiet) { showsAll = true }
+        },
+    ) {
+        for (row in shown) {
+            GooseListRow(
+                title = row.name, kind = GooseRowKind.Value(row.shown), detail = row.detail, mark = row.mark,
+                modifier = Modifier.testTag("today.onBoard.row.${row.id}"), open = { onEvent(TodayEvent.OpenCompound(row.id)) },
+            )
+        }
+    }
+}
+
+// ---- Logged ----
+
+@Composable
+private fun loggedSection(model: TodayUiModel, facts: TodayFacts, slots: TodayScreenSlots, onEvent: (TodayEvent) -> Unit): GooseSection {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val iso = model.selectedDate.toString()
+    // The question that was answered here. It keeps its row until the user leaves, so a second quick tap answers nothing unread.
+    var asked by remember(iso) { mutableStateOf<JournalCatalogItem?>(null) }
+    // What was tapped, until the day is read again. Null inside it is a tap that cleared.
+    var tapped by remember(iso) { mutableStateOf<TappedAnswer?>(null) }
+    var saving by remember(iso) { mutableStateOf(false) }
+    var problem by remember(iso) { mutableStateOf<String?>(null) }
+    val isActive = LocalGooseDoorIsActive.current
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            asked = null
+            tapped = null
+            problem = null
+        }
+    }
+    LaunchedEffect(model.reads) { tapped = null }
+
+    val checkIn = model.reads.checkIn.value
+    val time = Instant.ofEpochSecond(model.nowEpochSec).atZone(model.zone).toLocalTime()
+    val projectedCheckIn = com.noop.projectTodayBehaviourCheckIn(
+        checkIn = checkIn,
+        asked = asked,
+        hasOptimisticTap = tapped != null,
+        optimisticAnswer = tapped?.answer,
+        minuteOfDay = time.hour * 60 + time.minute,
+    )
+
+    fun give(item: JournalCatalogItem, answer: Boolean?) {
+        if (saving) return
+        asked = item
+        tapped = TappedAnswer(answer)
+        problem = null
+        saving = true
+        scope.launch {
+            if (TodayReads.answer(context, iso, item.canonical, answer)) {
+                // Every page reads the day again. From then on the stored answer stands in the row.
+                CoreReaderState.noteDataChanged()
+                onEvent(TodayEvent.NoteLocalMutation)
+            } else {
+                tapped = null
+                problem = "Not saved. The answer is as it was."
+            }
+            saving = false
+        }
+    }
+
+    return GooseSection(
+        title = if (model.isToday) "Logged today" else "Logged that day",
+        note = slots.activityConfirmation?.takeIf { model.isToday }?.let { slot { it(model) } },
+        below = slots.concierge?.takeIf { model.conciergeComposerEnabled }?.let { slot { it(model, onEvent) } },
+    ) {
+        GooseListRow("Doses", doses(model, facts), Modifier.testTag("today.row.doses"), open = { onEvent(TodayEvent.OpenDoses) })
+        GooseListRow(
+            "Behaviours", behaviours(model, projectedCheckIn.answeredCount, projectedCheckIn.totalCount),
+            Modifier.testTag("today.row.behaviours"), open = { onEvent(TodayEvent.OpenBehaviours) },
+        )
+        val next = projectedCheckIn.nextQuestion
+        if (model.isToday && next != null) {
+            GooseListRow(
+                next.display, GooseRowKind.Answer(projectedCheckIn.nextCurrentAnswer) { give(next, it) },
+                Modifier.testTag("today.question"), enabled = !saving, problem = problem,
+            )
+        }
+        GooseListRow("Food and energy", food(facts), Modifier.testTag("today.row.food"), open = { onEvent(TodayEvent.OpenFoodEnergy) })
+        // A session that runs is said here, and the row goes back to it.
+        val running = model.activeWorkoutSportName?.takeIf { model.isToday }
+        GooseListRow(
+            "Activity",
+            when {
+                running != null -> GooseRowKind.Link(running)
+                model.snapshot == null -> GooseRowKind.Value(facts.waiting)
+                else -> GooseRowKind.Link(if (model.dayWorkouts.isEmpty()) "None" else GooseFormatter.sessions(model.dayWorkouts.size))
+            },
+            Modifier.testTag("today.row.activity"), detail = if (running != null) "In progress" else null,
+            open = { onEvent(if (running != null) TodayEvent.OpenLiveWorkout else TodayEvent.OpenStrain) },
+        )
+    }
+}
+
+private class TappedAnswer(val answer: Boolean?)
+
+private fun doses(model: TodayUiModel, facts: TodayFacts): GooseRowKind {
+    val snapshot = model.snapshot ?: return GooseRowKind.Value(facts.waiting)
+    val core = facts.core
+    if (model.isToday) {
+        return if (core == null) GooseRowKind.Value(facts.journalWaiting) else GooseRowKind.Link(TodayLogged.doses(snapshot, core, model.zone))
+    }
+    return when (val past = model.reads.pastDoses) {
+        TodayAnswer.Loading -> GooseRowKind.Value(GooseShown.Loading)
+        TodayAnswer.Failed -> GooseRowKind.Value(GooseShown.Missing(GooseMissing.NotLoaded))
+        is TodayAnswer.Known -> GooseRowKind.Link(past.found?.let(TodayLogged::doses) ?: "None")
+    }
+}
+
+private fun behaviours(model: TodayUiModel, count: Int?, of: Int): GooseRowKind = when {
+    model.reads.checkIn == TodayAnswer.Failed -> GooseRowKind.Value(GooseShown.Missing(GooseMissing.NotLoaded))
+    count == null -> GooseRowKind.Value(GooseShown.Loading)
+    of == 0 || count == 0 && !model.isToday -> GooseRowKind.Link("None")
+    else -> GooseRowKind.Link(GooseFormatter.answered(count, of))
+}
+
+private fun food(facts: TodayFacts): GooseRowKind {
+    val snapshot = facts.snapshot ?: return GooseRowKind.Value(facts.waiting)
+    if (snapshot.doseRead == TodayRead.Loading) return GooseRowKind.Value(GooseShown.Loading)
+    val eaten = snapshot.nutritionSummary?.takeIf { it.hasLoggedMeals } ?: return GooseRowKind.Link(GooseMissing.NotLogged.text)
+    return GooseRowKind.Link(GooseFormatter.eaten(eaten.totalKcal))
+}
+
+// ---- Vitals ----
+
+private fun vitalsSection(model: TodayUiModel, facts: TodayFacts, onEvent: (TodayEvent) -> Unit) = GooseSection(title = "Vitals") {
+    GooseListRow(
+        "Health monitor", if (model.snapshot == null) GooseRowKind.Value(facts.waiting) else TodayVitals.row(facts),
+        Modifier.testTag("today.row.health"), open = { onEvent(TodayEvent.OpenHealthMonitor) },
+    )
+    val stress = when (val read = model.reads.stress) {
+        TodayAnswer.Loading -> facts.waiting
+        TodayAnswer.Failed -> GooseShown.Missing(GooseMissing.NotLoaded)
+        is TodayAnswer.Known -> read.found.mean?.let { GooseShown.Value(GooseFormatter.scaleEnd(it, unit = "", decimals = 1)) }
+            ?: GooseShown.Missing(if (read.found.reason == "not_worn") GooseMissing.NotWorn else GooseMissing.NotEnoughHeartRate)
+    }
+    GooseListRow(
+        "Stress", GooseRowKind.Value(stress), Modifier.testTag("today.row.stress"),
+        detail = if (stress is GooseShown.Value) "Daytime stress, paced breathing" else null, open = { onEvent(TodayEvent.OpenStress) },
+    )
 }

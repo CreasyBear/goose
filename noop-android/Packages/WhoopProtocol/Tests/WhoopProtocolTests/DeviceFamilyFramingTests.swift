@@ -367,4 +367,135 @@ final class DeviceFamilyFramingTests: XCTestCase {
         XCTAssertEqual(buzz, Self.hex("aa0114000001e1e1230113012f980000000000000000000098cb83a5"))
         XCTAssertTrue(verifyFrame(buzz, family: .whoop5).ok)
     }
+
+    // MARK: - Build 10: WHOOP 5/MG Format 1 Puffin history wrapper routing separation (53/54/55)
+
+    func testPuffinHistoryWrapperWireIntegrityHelperAndStrictDefaultPreservation() {
+        func le32(_ value: UInt32) -> [UInt8] {
+            [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF),
+             UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF)]
+        }
+        func makeWhoop5(type: UInt8, routing: UInt16, formatByte: UInt8 = 0x01,
+                        payload: [UInt8] = [0x01, 0x00, 0x10, 0x20, 0x30, 0x40, 0x50]) -> [UInt8] {
+            let inner = [type] + payload
+            let declLen = inner.count + 4
+            let header: [UInt8] = [
+                0xAA, formatByte,
+                UInt8(declLen & 0xFF), UInt8((declLen >> 8) & 0xFF),
+                UInt8(routing & 0xFF), UInt8((routing >> 8) & 0xFF),
+            ]
+            let crc16 = crc16Modbus(header)
+            return header + [UInt8(crc16 & 0xFF), UInt8((crc16 >> 8) & 0xFF)] + inner + le32(crc32(inner))
+        }
+
+        XCTAssertEqual(PuffinPacketType.puffinHistoryWrapperTypes, [53, 54, 55])
+        XCTAssertEqual(PuffinPacketType.strictRoutingRequiredTypes, [35, 36, 37, 38, 40, 41, 43, 49, 51, 56])
+
+        let expectedNames: [(UInt8, String)] = [
+            (53, "RELATIVE_PUFFIN_EVENTS"),
+            (54, "PUFFIN_EVENTS_FROM_STRAP"),
+            (55, "RELATIVE_BATTERY_PACK_CONSOLE_LOGS"),
+            (60, "type60"),
+        ]
+        for (typeByte, expectedName) in expectedNames {
+            for routing: UInt16 in [0x0102, 0x0405, 0xABCD] {
+                let frame = makeWhoop5(type: typeByte, routing: routing)
+                // Default verifyFrame / parseFrame stay strictly 3-value routing everywhere.
+                let strictCheck = verifyFrame(frame, family: .whoop5)
+                XCTAssertFalse(strictCheck.ok)
+                XCTAssertEqual(strictCheck.reason, .invalidRouting)
+                XCTAssertEqual(strictCheck.crc8OK, true)
+                XCTAssertEqual(strictCheck.crc32OK, true)
+                let strictParsed = parseFrame(frame, family: .whoop5)
+                XCTAssertFalse(strictParsed.ok)
+                XCTAssertEqual(strictParsed.rejectReason, .invalidRouting)
+
+                // Wire-valid WHOOP 5/MG Format 1 history body helper admits 53/54/55 and future body types (e.g. 60).
+                XCTAssertTrue(isWireValidWhoop5HistoryBodyFrame(frame, family: .whoop5))
+                XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(frame, family: .whoop4))
+                XCTAssertEqual(isWireValidPuffinHistoryWrapper(frame, family: .whoop5),
+                               PuffinPacketType.puffinHistoryWrapperTypes.contains(typeByte))
+                XCTAssertFalse(isWireValidPuffinHistoryWrapper(frame, family: .whoop4))
+                let admittedCheck = verifyFrame(frame, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true)
+                XCTAssertTrue(admittedCheck.ok)
+                XCTAssertEqual(admittedCheck.reason, .none)
+                let admittedParsed = parseFrame(frame, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true)
+                XCTAssertTrue(admittedParsed.ok)
+                XCTAssertEqual(admittedParsed.rejectReason, .none)
+                XCTAssertEqual(admittedParsed.typeName, expectedName)
+                XCTAssertEqual(admittedParsed.crcOK, true)
+            }
+
+            // Negative controls on 53/54/55/60: CRC-32 failure, CRC-16 failure, bad length, non-Format-1 byte.
+            var badCrc32 = makeWhoop5(type: typeByte, routing: 0x0102)
+            badCrc32[badCrc32.count - 1] ^= 0xFF
+            XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(badCrc32, family: .whoop5))
+            XCTAssertFalse(isWireValidPuffinHistoryWrapper(badCrc32, family: .whoop5))
+            XCTAssertEqual(verifyFrame(badCrc32, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true).reason,
+                           .payloadCRCMismatch)
+
+            var badCrc16 = makeWhoop5(type: typeByte, routing: 0x0102)
+            badCrc16[6] ^= 0xFF
+            XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(badCrc16, family: .whoop5))
+            XCTAssertFalse(isWireValidPuffinHistoryWrapper(badCrc16, family: .whoop5))
+            XCTAssertEqual(verifyFrame(badCrc16, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true).reason,
+                           .headerChecksumMismatch)
+
+            let trailing = makeWhoop5(type: typeByte, routing: 0x0102) + [0x00]
+            XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(trailing, family: .whoop5))
+            XCTAssertFalse(isWireValidPuffinHistoryWrapper(trailing, family: .whoop5))
+            XCTAssertEqual(verifyFrame(trailing, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true).reason,
+                           .lengthMismatch)
+
+            let nonFormat1 = makeWhoop5(type: typeByte, routing: 0x0102, formatByte: 0x02)
+            XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(nonFormat1, family: .whoop5))
+            XCTAssertFalse(isWireValidPuffinHistoryWrapper(nonFormat1, family: .whoop5))
+            XCTAssertFalse(verifyFrame(nonFormat1, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true).ok)
+        }
+
+        // Negative control: control/command (35..38), live (40,41,43,51), and METADATA (49,56) STAY STRICTLY REJECTED.
+        for rejectedType: UInt8 in [35, 36, 37, 38, 40, 41, 43, 49, 51, 56] {
+            let frame = makeWhoop5(type: rejectedType, routing: 0x0102)
+            XCTAssertFalse(isWireValidWhoop5HistoryBodyFrame(frame, family: .whoop5), "type \(rejectedType) must require strict routing")
+            XCTAssertFalse(isWireValidPuffinHistoryWrapper(frame, family: .whoop5), "type \(rejectedType) must not match")
+            let check = verifyFrame(frame, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true)
+            XCTAssertFalse(check.ok, "type \(rejectedType) must remain rejected with unfamiliar routing")
+            XCTAssertEqual(check.reason, .invalidRouting)
+        }
+
+        // Unfamiliar-routing METADATA (49 and MG alias 56) can NEVER spoof HISTORY_START/END/COMPLETE.
+        for metaTypeByte: UInt8 in [49, 56] {
+            let fakeStart = makeWhoop5(type: metaTypeByte, routing: 0x0102, payload: [0x00, 0x01, 0x00])
+            let fakeEnd = makeWhoop5(type: metaTypeByte, routing: 0x0102,
+                                     payload: [0x00, 0x02, 0x00, 0xF1, 0x53, 0x65, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00, 1, 2, 3, 4])
+            let fakeComplete = makeWhoop5(type: metaTypeByte, routing: 0x0102, payload: [0x00, 0x03, 0x00])
+            for fake in [fakeStart, fakeEnd, fakeComplete] {
+                let parsed = parseFrame(fake, family: .whoop5, allowUnfamiliarHistoryWrapperRouting: true)
+                XCTAssertFalse(parsed.ok, "unfamiliar-routing metadata \(metaTypeByte) must fail verification")
+                XCTAssertEqual(parsed.rejectReason, .invalidRouting)
+                XCTAssertEqual(classifyHistoricalMeta(parsed), .other)
+            }
+        }
+
+        // Strict-routing WHOOP 5/MG type-56 PUFFIN_METADATA decodes START/END/COMPLETE identically to type 49.
+        let validStart56 = makeWhoop5(type: 56, routing: 0x0001, payload: [0x00, 0x01, 0x00])
+        let validEnd56 = makeWhoop5(type: 56, routing: 0x0001,
+                                    payload: [0x00, 0x02] + le32(1_700_000_000) + [0x00, 0x00] + le32(52) + le32(560) + [1, 2, 3, 4])
+        let validComplete56 = makeWhoop5(type: 56, routing: 0x0001, payload: [0x00, 0x03, 0x00])
+
+        let parsedStart56 = parseFrame(validStart56, family: .whoop5)
+        XCTAssertTrue(parsedStart56.ok)
+        XCTAssertEqual(parsedStart56.typeName, "METADATA")
+        XCTAssertEqual(classifyHistoricalMeta(parsedStart56), .start)
+
+        let parsedEnd56 = parseFrame(validEnd56, family: .whoop5)
+        XCTAssertTrue(parsedEnd56.ok)
+        XCTAssertEqual(parsedEnd56.typeName, "METADATA")
+        XCTAssertEqual(classifyHistoricalMeta(parsedEnd56), .end(unix: 1_700_000_000, trim: 560))
+
+        let parsedComplete56 = parseFrame(validComplete56, family: .whoop5)
+        XCTAssertTrue(parsedComplete56.ok)
+        XCTAssertEqual(parsedComplete56.typeName, "METADATA")
+        XCTAssertEqual(classifyHistoricalMeta(parsedComplete56), .complete)
+    }
 }

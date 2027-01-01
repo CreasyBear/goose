@@ -120,6 +120,23 @@ final class BatteryPackInfoTests: XCTestCase {
     private let packEvent569 = "f5481c000100005e005301574242354150303030303030310000003902010c00"
     private let packEvent567 = "1e451c000100005e005301574242354150303030303030310000003702010c00"
 
+    func testCrcCannotCompleteAnEvent109ChargeWord() {
+        let event = [UInt8](repeating: 0, count: 5) + bytes(packEvent569)
+        var falseCharges = 0
+        var incomplete = 0
+        for seq in UInt8.min...UInt8.max {
+            let short = puffinCommandFrame(cmd: 109, seq: seq, payload: Array(event.prefix(33)), type: 48)
+            XCTAssertTrue(verifyFrame(short, family: .whoop5).ok)
+            let info = BatteryPackInfo.decodeEventFrame(short)
+            if info?.displayable == true { falseCharges += 1 }
+            if info == nil { incomplete += 1 }
+        }
+        XCTAssertEqual(falseCharges, 0)
+        XCTAssertEqual(incomplete, 256)
+        let full = puffinCommandFrame(cmd: 109, seq: 0, payload: event, type: 48)
+        XCTAssertEqual(BatteryPackInfo.decodeEventFrame(full)?.socPct, 56.9)
+    }
+
     func testPushedPackEventCarriesTheSameRecordAsTheCommandReply() {
         let info = BatteryPackInfo.decodeEventPayload(bytes(packEvent569))
         XCTAssertEqual(info?.present, true)

@@ -10,9 +10,10 @@ import XCTest
 /// nap grazing a night) are untouched.
 final class SleepSessionDedupTests: XCTestCase {
 
+    /// An edited one is a found night the wearer corrected: it keeps what was measured.
     private func session(start: Int, end: Int, edited: Bool = false,
                          startAdjusted: Int? = nil) -> CachedSleepSession {
-        CachedSleepSession(startTs: start, endTs: end, efficiency: nil,
+        CachedSleepSession(startTs: start, endTs: end, efficiency: edited ? 0.9 : nil,
                            restingHr: nil, avgHrv: nil, stagesJSON: nil,
                            userEdited: edited, startTsAdjusted: startAdjusted)
     }
@@ -135,6 +136,23 @@ final class SleepSessionDedupTests: XCTestCase {
                                               freshStarts: [fresh.startTs])
         XCTAssertEqual(result.kept.map(\.startTs), [edited.startTs])
         XCTAssertEqual(result.dropped.map(\.startTs), [fresh.startTs])
+    }
+
+    /// A sleep the wearer set is no stray piece of a night. One they added never stands for a found one; one they
+    /// corrected does when it covers most of it.
+    func testASleepTheWearerSetDoesNotRemoveALongNightThatBeginsInsideIt() {
+        let night = session(start: midnight - 70 * 60, end: midnight + 410 * 60)
+        for (minutes, stage, stays) in [(30, nil, true), (60, nil, true),
+                                        (30, "asleep", true), (60, "asleep", true), (500, "unscored", true),
+                                        (30, "light", true), (60, "light", true), (500, "light", false)] as [(Int, String?, Bool)] {
+            let start = midnight - 90 * 60, end = start + minutes * 60
+            let set = CachedSleepSession(startTs: start, endTs: end, efficiency: nil, restingHr: nil, avgHrv: nil,
+                                         stagesJSON: stage.map { #"[{"start":\#(start),"end":\#(end),"stage":"\#($0)"}]"# },
+                                         userEdited: true)
+            let kept = SleepSessionDedup.dedupe([set, night], freshStarts: [night.startTs]).kept
+            XCTAssertEqual(kept.contains(night), stays, "\(minutes) min of \(stage ?? "no stages")")
+            XCTAssertTrue(kept.contains(set))
+        }
     }
 
     func testOverlapUsesTheEditedEffectiveOnset() {

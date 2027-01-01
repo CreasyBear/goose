@@ -2,6 +2,224 @@ import Foundation
 import GRDB
 
 extension WhoopStore {
+    enum MigrationGateError: Error {
+        case postMigrationCheckFailed([String])
+    }
+
+    /// Per-volume space observation for open-time migration preflight (`DC-DUR-023`).
+    public struct VolumeCapacitySnapshot: Sendable, Equatable {
+        public let volumeId: String
+        public let availableBytes: Int64?
+
+        public init(volumeId: String, availableBytes: Int64?) {
+            self.volumeId = volumeId
+            self.availableBytes = availableBytes
+        }
+    }
+
+    /// Checked per-volume additional space plan for open-time snapshot, adoption, and migration (`DC-DUR-023`).
+    /// Retained allocations (the live database pages, existing `-wal` frames, and retained predecessor snapshots)
+    /// stay on disk during staging and migration; `freelistCount` is subtracted once to derive `activePages` for
+    /// compacted `VACUUM INTO` staging and working-set peak, and never subtracted a second time.
+    public struct MigrationSpacePlan: Sendable, Equatable {
+        public let activePages: Int64
+        public let activeBytes: Int64
+        public let walGrowthBytes: Int64
+        public let migrationPeakBytes: Int64
+        public let stagedSnapshotBytes: Int64
+        public let requiredByVolume: [String: Int64]
+
+        private static func checkedMul(_ lhs: Int64, _ rhs: Int64, label: String) throws -> Int64 {
+            guard lhs >= 0, rhs >= 0 else {
+                throw CoreStoreError.insufficientSpace("Negative storage metric for \(label) (\(lhs) * \(rhs))")
+            }
+            let (product, overflow) = lhs.multipliedReportingOverflow(by: rhs)
+            if overflow {
+                throw CoreStoreError.insufficientSpace("Byte calculation overflowed Int64 for \(label)")
+            }
+            return product
+        }
+
+        private static func checkedAdd(_ lhs: Int64, _ rhs: Int64, label: String) throws -> Int64 {
+            guard lhs >= 0, rhs >= 0 else {
+                throw CoreStoreError.insufficientSpace("Negative byte requirement for \(label) (\(lhs) + \(rhs))")
+            }
+            let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+            if overflow {
+                throw CoreStoreError.insufficientSpace("Byte requirement overflowed Int64 for \(label)")
+            }
+            return sum
+        }
+
+        public static func evaluate(
+            pageSize: Int64,
+            pageCount: Int64,
+            freelistCount: Int64,
+            existingWalBytes: Int64,
+            requiresSnapshot: Bool,
+            databaseVolume: VolumeCapacitySnapshot,
+            snapshotVolume: VolumeCapacitySnapshot?
+        ) throws -> MigrationSpacePlan {
+            guard pageSize > 0 else {
+                throw CoreStoreError.insufficientSpace("Invalid SQLite page_size \(pageSize)")
+            }
+            guard pageCount >= 0, freelistCount >= 0, freelistCount <= pageCount else {
+                throw CoreStoreError.insufficientSpace(
+                    "Invalid SQLite page metrics (page_count=\(pageCount), freelist_count=\(freelistCount))"
+                )
+            }
+            guard existingWalBytes >= 0 else {
+                throw CoreStoreError.insufficientSpace("Invalid existing WAL byte count \(existingWalBytes)")
+            }
+
+            // Subtract freelistCount exactly once to obtain live compacted payload pages; retained main-DB free
+            // pages, existing WAL bytes, and predecessor snapshots stay allocated on disk and are not credited again.
+            let activePages = pageCount - freelistCount
+            let activeBytes = try checkedMul(activePages, pageSize, label: "activeBytes")
+            let minWorkingPages = try checkedMul(64, pageSize, label: "minWorkingPages")
+            let walFrameOverhead = try checkedAdd(pageSize / 16, 32, label: "walFrameOverhead")
+            let walPages = max(Int64(64), activePages / 4)
+            let walPageBytes = try checkedMul(walPages, try checkedAdd(pageSize, walFrameOverhead, label: "walFrameSize"), label: "walGrowthBytes")
+            let walGrowthBytes = max(minWorkingPages, walPageBytes)
+            let migrationPeakBytes = max(minWorkingPages, activeBytes / 4)
+            let databaseAdditional = try checkedAdd(walGrowthBytes, migrationPeakBytes, label: "databaseAdditionalBytes")
+
+            let stagedSnapshotBytes: Int64
+            if requiresSnapshot {
+                let snapshotHeaderReserve = try checkedMul(16, pageSize, label: "snapshotHeaderReserve")
+                stagedSnapshotBytes = try checkedAdd(activeBytes, snapshotHeaderReserve, label: "stagedSnapshotBytes")
+            } else {
+                stagedSnapshotBytes = 0
+            }
+
+            var requiredByVolume: [String: Int64] = [databaseVolume.volumeId: databaseAdditional]
+            if requiresSnapshot {
+                guard let snapshotVolume else {
+                    throw CoreStoreError.insufficientSpace("Missing snapshot volume capacity for pre-migration snapshot")
+                }
+                let prior = requiredByVolume[snapshotVolume.volumeId] ?? 0
+                requiredByVolume[snapshotVolume.volumeId] = try checkedAdd(
+                    prior,
+                    stagedSnapshotBytes,
+                    label: "combinedVolumeAdditionalBytes"
+                )
+            }
+
+            var capacities: [String: Int64?] = [databaseVolume.volumeId: databaseVolume.availableBytes]
+            if let snapshotVolume {
+                capacities[snapshotVolume.volumeId] = snapshotVolume.availableBytes
+            }
+
+            for (volumeId, required) in requiredByVolume {
+                guard let known = capacities[volumeId] ?? nil, known >= 0 else {
+                    throw CoreStoreError.insufficientSpace(
+                        "Unknown available storage capacity on volume \(volumeId) (need \(required) additional bytes)"
+                    )
+                }
+                guard known >= required else {
+                    throw CoreStoreError.insufficientSpace(
+                        "Insufficient storage on volume \(volumeId): need \(required) additional bytes, have \(known)"
+                    )
+                }
+            }
+
+            return MigrationSpacePlan(
+                activePages: activePages,
+                activeBytes: activeBytes,
+                walGrowthBytes: walGrowthBytes,
+                migrationPeakBytes: migrationPeakBytes,
+                stagedSnapshotBytes: stagedSnapshotBytes,
+                requiredByVolume: requiredByVolume
+            )
+        }
+    }
+
+    static func defaultVolumeCapacity(for targetPath: String) -> VolumeCapacitySnapshot {
+        let fm = FileManager.default
+        var probe = URL(fileURLWithPath: targetPath).standardizedFileURL
+        while !fm.fileExists(atPath: probe.path) {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            probe = parent
+        }
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: probe.path, isDirectory: &isDir), !isDir.boolValue {
+            probe = probe.deletingLastPathComponent()
+        }
+        guard let attrs = try? fm.attributesOfFileSystem(forPath: probe.path) else {
+            return VolumeCapacitySnapshot(volumeId: probe.path, availableBytes: nil)
+        }
+        let volumeNumber = (attrs[.systemNumber] as? NSNumber)?.stringValue ?? probe.path
+        let available: Int64?
+        if let freeNum = attrs[.systemFreeSize] as? NSNumber {
+            let uintVal = freeNum.uint64Value
+            available = uintVal > UInt64(Int64.max) ? Int64.max : Int64(uintVal)
+        } else {
+            available = nil
+        }
+        return VolumeCapacitySnapshot(volumeId: volumeNumber, availableBytes: available)
+    }
+
+    static func migrateOnOpen(
+        _ pool: DatabasePool,
+        at path: String,
+        snapshotDirectory: String?,
+        migrator: DatabaseMigrator? = nil,
+        volumeCapacity: ((String) -> VolumeCapacitySnapshot)? = nil
+    ) throws {
+        let migrator = migrator ?? makeMigrator()
+        let (hasCompleted, priorCount, pageSize, pageCount, freelistCount) = try pool.read { db -> (Bool, Int, Int64, Int64, Int64) in
+            let completed = try migrator.hasCompletedMigrations(db)
+            let count = completed ? 0 : try migrator.appliedIdentifiers(db).count
+            let pSize = Int64(try Int.fetchOne(db, sql: "PRAGMA page_size") ?? 4_096)
+            let pCount = Int64(try Int.fetchOne(db, sql: "PRAGMA page_count") ?? 0)
+            let fCount = Int64(try Int.fetchOne(db, sql: "PRAGMA freelist_count") ?? 0)
+            return (completed, count, pSize, pCount, fCount)
+        }
+        if hasCompleted && priorCount == 0 {
+            return
+        }
+        if path != ":memory:" && !path.isEmpty {
+            let inspectVolume = volumeCapacity ?? defaultVolumeCapacity(for:)
+            let fm = FileManager.default
+            let walBytes = ((try? fm.attributesOfItem(atPath: path + "-wal"))?[.size] as? NSNumber)?.int64Value ?? 0
+            let databaseURL = URL(fileURLWithPath: path)
+            let dbVolume = inspectVolume(databaseURL.deletingLastPathComponent().path)
+            let snapVolume: VolumeCapacitySnapshot?
+            if priorCount > 0 {
+                let snapDir = snapshotDirectory
+                    ?? databaseURL.deletingLastPathComponent().appendingPathComponent(".goose-pre-migration", isDirectory: true).path
+                snapVolume = inspectVolume(snapDir)
+            } else {
+                snapVolume = nil
+            }
+            _ = try MigrationSpacePlan.evaluate(
+                pageSize: pageSize,
+                pageCount: pageCount,
+                freelistCount: freelistCount,
+                existingWalBytes: max(0, walBytes),
+                requiresSnapshot: priorCount > 0,
+                databaseVolume: dbVolume,
+                snapshotVolume: snapVolume
+            )
+        }
+        // An applied migration implies a nonempty on-disk store. Back it up before the bridge itself
+        // can write migration bookkeeping. New and in-memory stores need no pre-migration snapshot.
+        if priorCount > 0 {
+            try createPreMigrationSnapshot(from: pool, at: path, priorCount: priorCount, directory: snapshotDirectory)
+        }
+        try UpstreamMigrationBridge.adopt(pool)
+        try migrator.migrate(pool)
+        if priorCount > 0 {
+            let check = try pool.read { db in
+                try String.fetchAll(db, sql: "PRAGMA quick_check")
+            }
+            guard check == ["ok"] else {
+                throw MigrationGateError.postMigrationCheckFailed(check)
+            }
+        }
+    }
+
     /// The schema migrator. v1 creates decoded-stream tables (durable) + the raw outbox.
     static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -2268,6 +2486,57 @@ extension WhoopStore {
         migrator.registerMigration("v94-rr-whoop5-sentinel") { db in
             try db.execute(sql: WhoopStore.whoop5RrSentinelMigrationSQL)
             try WhoopStore.markColdWhoop5RrSentinels(db)
+        }
+        migrator.registerMigration("v95-metrology-epochs") { db in
+            try db.execute(sql: """
+                CREATE TABLE IF NOT EXISTS metrologyEpoch (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    deviceId TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('firmware', 'hardware', 'engine')),
+                    label TEXT NOT NULL,
+                    previousLabel TEXT,
+                    effectiveTs INTEGER NOT NULL,
+                    recordedAt INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_metrologyEpoch_device_ts ON metrologyEpoch(deviceId, effectiveTs);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_metrologyEpoch_dedupe ON metrologyEpoch(deviceId, kind, label, effectiveTs);
+                """)
+        }
+        // v96 (P0-3 efficiency heal): WearableImporter, XiaomiImporter, OuraExportParser, and FitbitExportParser
+        // previously wrote 0..100 percentages into the canonical 0..1 fraction columns after v26 ran on
+        // existing databases. Idempotently normalize any remaining > 1.5 values back to 0..1.
+        migrator.registerMigration("v96-efficiency-heal") { db in
+            try db.execute(sql: """
+                UPDATE sleepSession SET efficiency = MIN(1.0, efficiency / 100.0)
+                WHERE efficiency > 1.5
+                """)
+            try db.execute(sql: """
+                UPDATE dailyMetric SET efficiency = MIN(1.0, efficiency / 100.0)
+                WHERE efficiency > 1.5
+                """)
+        }
+        // v97: a watch's SDNN keeps its own name and makes no Recovery (`AppleHealthDay`). Moves the SDNN that older imports wrote
+        // as HRV, removes the Recovery that was worked out from it, and holds every later write to the same.
+        migrator.registerMigration("v97-apple-health-sdnn") { db in
+            try AppleHealthDay.keepSDNNApart(db)
+        }
+        migrator.registerMigration("v98-stream-prune-debt") { db in
+            try db.execute(sql: """
+                CREATE TABLE streamPruneDebt (
+                    deviceId TEXT NOT NULL,
+                    stream TEXT NOT NULL CHECK(stream IN ('ppg', 'ecg', 'v18Aux')),
+                    changedRows INTEGER NOT NULL CHECK(changedRows > 0),
+                    threshold INTEGER NOT NULL CHECK(threshold > 0),
+                    retention INTEGER NOT NULL CHECK(retention > 0),
+                    PRIMARY KEY(deviceId, stream)
+                )
+                """)
+        }
+        // Old WHOOP keys can represent either cycle start or wake. Leave them unclassified.
+        migrator.registerMigration("v99-journal-impact-day") { db in
+            try db.alter(table: "journal") { t in
+                t.add(column: "impactDay", .text)
+            }
         }
         return migrator
     }

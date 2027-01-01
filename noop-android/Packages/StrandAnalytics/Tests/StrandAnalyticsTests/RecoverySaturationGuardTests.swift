@@ -32,8 +32,9 @@ final class RecoverySaturationGuardTests: XCTestCase {
                                hrvB: BaselineState, rhrB: BaselineState) -> Double {
         let hrvZ = RecoveryScorer.zScore(hrv, mean: hrvB.baseline, spread: hrvB.spread)
         let rhrZ = RecoveryScorer.zScore(rhrB.baseline, mean: rhr, spread: rhrB.spread)
+        // Every term passes the soft cap `2.5 · tanh(z / 2.5)` (Phase B), guard or no guard.
         let wsum = RecoveryScorer.wHRV + RecoveryScorer.wRHR
-        let z = (RecoveryScorer.wHRV * hrvZ + RecoveryScorer.wRHR * rhrZ) / wsum
+        let z = (RecoveryScorer.wHRV * 2.5 * tanh(hrvZ / 2.5) + RecoveryScorer.wRHR * 2.5 * tanh(rhrZ / 2.5)) / wsum
         return 100.0 / (1.0 + exp(-RecoveryScorer.logisticK * (z - RecoveryScorer.logisticZ0)))
     }
 
@@ -100,7 +101,7 @@ final class RecoverySaturationGuardTests: XCTestCase {
 
     func testSaturationNightScoresTheRawUndampedCompositeUnchanged() {
         // THE CORE INSTRUMENT-FIRST GUARANTEE. This night fires the guard (damp = 0.45, a would-be
-        // ~18-point lift), yet recovery() must return EXACTLY the raw composite: the score is
+        // ~15-point lift), yet recovery() must return EXACTLY the raw composite: the score is
         // byte-identical to pre-guard behaviour.
         let hrvB = baseline(mean: 50, sigma: 6.265)
         let rhrB = baseline(mean: 55, sigma: 5.0)
@@ -122,10 +123,17 @@ final class RecoverySaturationGuardTests: XCTestCase {
     func testSaturationNightStaysRedExactlyLikeBeforeTheGuard() {
         // The would-be easing on this fixture is large enough to cross red -> yellow. Instrument-first
         // means the band must NOT move: the night stays red until the easing is validated and enabled.
+        // HRV 40: raw 32.9 (red), eased 48.4 (yellow).
         let hrvB = baseline(mean: 50, sigma: 6.265)
         let rhrB = baseline(mean: 55, sigma: 5.0)
+        let eased = RecoveryScorer.parasympatheticSaturation(
+            hrvZ: RecoveryScorer.zScore(40, mean: hrvB.baseline, spread: hrvB.spread),
+            rhrZ: RecoveryScorer.zScore(rhrB.baseline, mean: 48, spread: rhrB.spread)).easedHrvZ
+        let easedHrv = hrvB.baseline + eased * 1.253 * hrvB.spread
+        XCTAssertGreaterThan(undampedScore(hrv: easedHrv, rhr: 48, hrvB: hrvB, rhrB: rhrB), RecoveryScorer.bandRedMax,
+                             "fixture must cross the band if the easing were applied")
         let saturation = RecoveryScorer.recovery(
-            hrv: 41, rhr: 48, resp: nil,
+            hrv: 40, rhr: 48, resp: nil,
             hrvBaseline: hrvB, rhrBaseline: rhrB, respBaseline: nil, sleepPerf: nil)!
         XCTAssertLessThan(saturation, RecoveryScorer.bandRedMax,
                           "detection must not lift the night out of red while the easing is off")
@@ -175,17 +183,16 @@ final class RecoverySaturationGuardTests: XCTestCase {
         XCTAssertTrue(satLine!.contains("wouldEaseHrvZTo="), "must report the would-be eased z")
         XCTAssertTrue(satLine!.contains("not applied"), "must state the easing was not applied")
 
-        // The reported would-be lift must be real and positive (this fixture: ~18 points).
+        // The reported would-be lift must be real and positive (this fixture: 35.86 to 50.66).
         let delta = Double(satLine!.split(separator: " ")
             .first { $0.hasPrefix("wouldRaiseCharge=") }!
             .dropFirst("wouldRaiseCharge=".count))!
-        XCTAssertGreaterThan(delta, 15.0)
-        XCTAssertLessThan(delta, 21.0)
+        XCTAssertEqual(delta, 14.81, accuracy: 1e-9)
 
-        // ...and the HRV TERM in the trace is the RAW z, matching what was actually scored.
+        // ...and the HRV TERM in the trace is the un-eased z through the soft cap, what was actually scored.
         let hrvZRaw = RecoveryScorer.zScore(41, mean: hrvB.baseline, spread: hrvB.spread)
         let hrvTerm = satLines.first { $0.hasPrefix("charge term hrv ") }!
-        XCTAssertTrue(hrvTerm.contains("z=\((hrvZRaw * 100).rounded() / 100)"),
+        XCTAssertTrue(hrvTerm.contains("z=\((2.5 * tanh(hrvZRaw / 2.5) * 100).rounded() / 100) "),
                       "trace HRV term must be the raw scored z, not the eased one: \(hrvTerm)")
 
         // Real-fatigue night: NO saturation line (guard silent).

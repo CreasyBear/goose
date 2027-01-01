@@ -3,12 +3,12 @@ import Foundation
 /// Curated everyday English dishes, café drinks, and whole-food staples (CC0 / Public Domain values grounded in
 /// USDA FoodData Central Foundation Foods & SR Legacy). Loaded offline alongside BLS in `FoodCatalog` with
 /// zero SQLite schema migrations and zero network requests.
-public enum FoodEverydayCatalog {
-    public struct Entry: Sendable {
-        public let item: FoodItem
-        public let aliases: String
+package enum FoodEverydayCatalog {
+    package struct Entry: Sendable {
+        package let item: FoodItem
+        package let aliases: String
         /// Priority tier: 0 = flagship everyday dish/staple, 1 = standard English staple.
-        public let tier: Int
+        package let tier: Int
     }
 
     /// Compact builder for a curated USDA-grounded entry (all nutrient amounts per 100 g).
@@ -84,7 +84,7 @@ public enum FoodEverydayCatalog {
         return Entry(item: item, aliases: aliases, tier: tier)
     }
 
-    public static let entries: [Entry] = [
+    package static let entries: [Entry] = [
         // MARK: - Breakfast & Eggs
         make("eggs-on-toast", "Eggs on toast", group: "E", servingG: 185, servingLabel: "2 eggs on 2 slices toast",
              aliases: "egg on toast eggs toast breakfast poached fried scrambled",
@@ -719,7 +719,7 @@ public enum FoodEverydayCatalog {
              sodiumMg: 4, potassiumMg: 52, calciumMg: 6, magnesiumMg: 2, ironMg: 0.4),
     ]
 
-    public static let byId: [String: FoodItem] = Dictionary(uniqueKeysWithValues: entries.map { ($0.item.id, $0.item) })
+    package static let byId: [String: FoodItem] = Dictionary(uniqueKeysWithValues: entries.map { ($0.item.id, $0.item) })
 
     private struct IndexedEntry: Sendable {
         let entry: Entry
@@ -743,7 +743,7 @@ public enum FoodEverydayCatalog {
     }
 
     /// Searches the curated English everyday catalog using stopword-stripped, singularised, synonym-expanded tokens.
-    public static func search(
+    package static func search(
         queryGroups: [[(term: String, weight: Double)]],
         rawCompactQuery: String,
         firstWord: String,

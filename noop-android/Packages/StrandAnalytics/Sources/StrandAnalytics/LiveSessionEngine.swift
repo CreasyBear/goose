@@ -18,80 +18,80 @@ import Foundation
 //      and hysteresis are core, not polish.
 //   2. Never fabricate. Impossible samples are rejected before they can trigger a cue, and a stale stream
 //      pauses coaching rather than guessing.
-public struct LiveSessionEngine {
+struct LiveSessionEngine {
 
     // MARK: - Tuning constants (pinned by test; mirror the Kotlin twin exactly)
 
     /// Target-band ceiling as a fraction of heart-rate reserve (%HRR/100) on a fully-depleted Charge day.
-    public static let ceilingPctAtLowCharge: Double = 0.60
+    static let ceilingPctAtLowCharge: Double = 0.60
     /// Target-band ceiling (fraction HRR) on a fully-recovered Charge day.
-    public static let ceilingPctAtHighCharge: Double = 0.82
+    static let ceilingPctAtHighCharge: Double = 0.82
     /// Band width (ceiling − floor) as a fraction of HRR.
-    public static let bandWidthPctHRR: Double = 0.15
+    static let bandWidthPctHRR: Double = 0.15
     /// The floor never drops below this fraction of HRR (keeps the "too easy" edge sane on low-Charge days).
-    public static let minFloorPctHRR: Double = 0.40
+    static let minFloorPctHRR: Double = 0.40
     /// Charge used when today's Charge is unknown — a deliberately conservative mid-point.
-    public static let defaultChargeFraction: Double = 0.5
+    static let defaultChargeFraction: Double = 0.5
 
     /// Trailing window (seconds) the smoothed HR median is taken over. We coach on the trend, never a spike.
-    public static let smoothingWindowSec: Int = 12
+    static let smoothingWindowSec: Int = 12
     /// A reading is stale — coaching pauses, ring greys — after this long with no accepted sample.
-    public static let staleAfterSec: Int = 8
+    static let staleAfterSec: Int = 8
     /// Warm-up grace from session start: classify + accrue in-band time, but emit NO cues (early optical lag).
-    public static let warmupSec: Int = 60
+    static let warmupSec: Int = 60
     /// After a detected sharp climb, suppress the "too easy" cue for this long (a below reading is likely lag).
-    public static let climbGraceSec: Int = 45
+    static let climbGraceSec: Int = 45
 
     /// Continuous time out of band (seconds) required before any cue fires.
-    public static let dwellSec: Int = 25
+    static let dwellSec: Int = 25
     /// Minimum gap (seconds) before the same cue direction may fire again — no buzz thrash near an edge.
-    public static let cooldownSec: Int = 50
+    static let cooldownSec: Int = 50
     /// Hysteresis margin (bpm) around each band edge, so a reading hovering on the line does not flicker.
-    public static let hysteresisMarginBpm: Double = 2.0
+    static let hysteresisMarginBpm: Double = 2.0
     /// The largest inter-update gap (seconds) credited to in-band time, so one long stall can't inflate it.
-    public static let maxAccrualDtSec: Int = 5
+    static let maxAccrualDtSec: Int = 5
 
     /// A smoothed rise of at least this many bpm within `stepChangeWindowSec` is a "sharp climb" (new effort).
-    public static let stepChangeBpm: Double = 8.0
-    public static let stepChangeWindowSec: Int = 15
+    static let stepChangeBpm: Double = 8.0
+    static let stepChangeWindowSec: Int = 15
     /// An above-ceiling breach counts as a step-change breach (→ ease-off eligible) if a climb was detected
     /// within this long of the breach starting; otherwise it is honest slow drift (→ no ease-off).
-    public static let climbAttributionSec: Int = 20
+    static let climbAttributionSec: Int = 20
 
     /// Slow, plausible time above the ceiling before it is allowed to drift up (adapt to a genuinely strong day).
-    public static let ceilingDriftAfterSec: Int = 90
+    static let ceilingDriftAfterSec: Int = 90
     /// Each drift step nudges the ceiling up this many bpm...
-    public static let ceilingDriftStepBpm: Double = 2.0
+    static let ceilingDriftStepBpm: Double = 2.0
     /// ...up to this bounded total. The floor logic that made today conservative is never crossed.
-    public static let ceilingDriftMaxBpm: Double = 8.0
+    static let ceilingDriftMaxBpm: Double = 8.0
 
     /// Physiological sanity floor (bpm): below this a live reading is a dropout artifact, not a heart rate.
-    public static let minPlausibleBpm: Double = 25.0
+    static let minPlausibleBpm: Double = 25.0
     /// A live reading above HRmax by more than this (bpm) is rejected as noise (real max effort reaches HRmax).
-    public static let aboveHRmaxRejectBpm: Double = 5.0
+    static let aboveHRmaxRejectBpm: Double = 5.0
     /// A jump larger than this (bpm) from the last accepted reading within a few seconds is rejected as artifact.
-    public static let maxJumpBpm: Double = 45.0
+    static let maxJumpBpm: Double = 45.0
 
     // MARK: - Config
 
-    public struct Config: Equatable, Sendable {
-        public let restingHR: Double
-        public let hrMax: Double
+    struct Config: Equatable, Sendable {
+        let restingHR: Double
+        let hrMax: Double
         /// Today's Charge (0...100); nil = unknown → the conservative default curve.
-        public let charge: Double?
-        public init(restingHR: Double, hrMax: Double, charge: Double?) {
+        let charge: Double?
+        init(restingHR: Double, hrMax: Double, charge: Double?) {
             self.restingHR = restingHR; self.hrMax = hrMax; self.charge = charge
         }
     }
 
     // MARK: - Band
 
-    public struct Band: Equatable, Sendable {
-        public let floorBpm: Double
-        public let ceilingBpm: Double
-        public let floorPctHRR: Double
-        public let ceilingPctHRR: Double
-        public init(floorBpm: Double, ceilingBpm: Double, floorPctHRR: Double, ceilingPctHRR: Double) {
+    struct Band: Equatable, Sendable {
+        let floorBpm: Double
+        let ceilingBpm: Double
+        let floorPctHRR: Double
+        let ceilingPctHRR: Double
+        init(floorBpm: Double, ceilingBpm: Double, floorPctHRR: Double, ceilingPctHRR: Double) {
             self.floorBpm = floorBpm; self.ceilingBpm = ceilingBpm
             self.floorPctHRR = floorPctHRR; self.ceilingPctHRR = ceilingPctHRR
         }
@@ -99,36 +99,36 @@ public struct LiveSessionEngine {
 
     // MARK: - Output
 
-    public enum Status: String, Equatable, Sendable, Codable {
+    enum Status: String, Equatable, Sendable, Codable {
         case warmup   // first `warmupSec` — guarding, but never buzzing yet
         case active   // guarding and coaching
         case stale    // no live reading — coaching paused, ring greys
     }
 
-    public enum Position: String, Equatable, Sendable, Codable {
+    enum Position: String, Equatable, Sendable, Codable {
         case below    // too easy for today
         case inBand   // on track (silence)
         case above    // too hard for today
     }
 
-    public enum Cue: String, Equatable, Sendable, Codable {
+    enum Cue: String, Equatable, Sendable, Codable {
         case pushNudge  // soft double-tap: give a bit more
         case easeOff    // firm triple: ease off, today can't pay for this
     }
 
-    public struct Output: Equatable, Sendable {
-        public let status: Status
-        public let position: Position
+    struct Output: Equatable, Sendable {
+        let status: Status
+        let position: Position
         /// Trailing-median HR the engine coaches on; nil before the first accepted sample or while stale.
-        public let smoothedBpm: Double?
-        public let band: Band
+        let smoothedBpm: Double?
+        let band: Band
         /// Accumulated seconds held in band this session (drives the "time held" ring fill).
-        public let inBandSeconds: Double
+        let inBandSeconds: Double
         /// A fresh valid sample was accepted on this update (drives the "breathing" liveness pulse).
-        public let sampleArrived: Bool
+        let sampleArrived: Bool
         /// The cue to fire on this update, if any. Nil the vast majority of updates — that is the point.
-        public let cue: Cue?
-        public init(status: Status, position: Position, smoothedBpm: Double?, band: Band,
+        let cue: Cue?
+        init(status: Status, position: Position, smoothedBpm: Double?, band: Band,
                     inBandSeconds: Double, sampleArrived: Bool, cue: Cue?) {
             self.status = status; self.position = position; self.smoothedBpm = smoothedBpm
             self.band = band; self.inBandSeconds = inBandSeconds
@@ -140,7 +140,7 @@ public struct LiveSessionEngine {
 
     /// The recovery-gated target band. Charge scales the ceiling between the low/high anchors; the floor sits
     /// a fixed HRR width below, never under `minFloorPctHRR`. Expressed in both %HRR and bpm.
-    public static func band(config: Config) -> Band {
+    static func band(config: Config) -> Band {
         let cn: Double = {
             guard let c = config.charge else { return defaultChargeFraction }
             return min(max(c / 100.0, 0.0), 1.0)
@@ -180,7 +180,7 @@ public struct LiveSessionEngine {
     private var lastEaseCueTs: Int?
     private var ceilingDriftBpm: Double = 0
 
-    public init(config: Config, startTs: Int) {
+    init(config: Config, startTs: Int) {
         self.config = config
         self.baseBand = LiveSessionEngine.band(config: config)
         self.startTs = startTs
@@ -191,7 +191,7 @@ public struct LiveSessionEngine {
 
     /// Advance the session to `now`. Pass the live bpm if one arrived this tick, or nil for a plain time tick
     /// (used to detect staleness when the stream goes quiet). Returns the current coaching state + any cue.
-    public mutating func update(now: Int, bpm: Int?) -> Output {
+    mutating func update(now: Int, bpm: Int?) -> Output {
         let dt = max(now - lastUpdateTs, 0)
 
         // 1. Validate + accept the sample (never-fabricate guard).

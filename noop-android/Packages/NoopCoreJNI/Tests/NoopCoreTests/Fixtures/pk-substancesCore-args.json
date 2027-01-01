@@ -1,0 +1,60 @@
+{
+  "zone": {
+    "offsetSec": 28800
+  },
+  "riverStartEpochSec": 1772827200,
+  "riverEndEpochSec": 1772913600,
+  "nowEpochSec": 1772911800,
+  "bedtimeEpochSec": 1772895600,
+  "doses": [
+    {
+      "id": "draft-1",
+      "compoundId": "caffeine",
+      "amount": 100.0,
+      "unit": "MG",
+      "takenAtEpochSec": 1772827500,
+      "route": "ORAL",
+      "formulation": "IMMEDIATE_RELEASE",
+      "fedState": "AUTO",
+      "doseUnknown": false
+    }
+  ],
+  "mealEpochsSec": [
+    1772907300
+  ],
+  "schedules": [],
+  "forecastDays": 7,
+  "customCompounds": [
+    {
+      "id": "my_nootropic",
+      "name": "My Nootropic",
+      "category": "CUSTOM",
+      "defaultRoute": "ORAL",
+      "defaultFormulation": "IMMEDIATE_RELEASE",
+      "unitFamily": "MASS",
+      "defaultDoseAmount": 200.0,
+      "defaultDoseUnit": "MG",
+      "model": {
+        "type": "BATEMAN_1COMP",
+        "halfLifeHours": 4.0,
+        "timeToPeakHours": 1.0,
+        "bioavailability": 0.9
+      },
+      "provenance": {
+        "sourceTier": "USER_CUSTOM",
+        "citation": "Wearer's own compound",
+        "isProxyKinetic": false
+      },
+      "qualitativeNotes": "",
+      "aliases": [],
+      "titrationCadence": []
+    }
+  ],
+  "compoundOverrides": [
+    {
+      "compoundId": "caffeine",
+      "overrideHalfLifeHours": 6.0,
+      "note": "Slow metaboliser"
+    }
+  ]
+}

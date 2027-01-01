@@ -1,9 +1,18 @@
 package com.noop.ui.goose
 
+import com.noop.data.JournalDisclosurePolicy
+import com.noop.data.JournalTimelineDays
+import com.noop.domain.ChartHapticKind
+import com.noop.domain.ChartHit
+import com.noop.domain.GooseChartRange
+import com.noop.domain.HapticTickPolicy
+import com.noop.domain.PlotX
+import com.noop.domain.PointQuality
+import com.noop.domain.ValueState
 
-import com.noop.ui.JournalCohortView
-import com.noop.ui.displayName
-import com.noop.ui.recovery.VitalRangeMath
+
+import com.noop.ui.presenter.JournalCohortView
+import com.noop.ui.recovery.TestVitalBandsOracle
 import com.noop.ui.trends.GooseMetricKey
 import com.noop.ui.trends.GooseMetricSeriesLoader
 import com.noop.ui.trends.GooseTrendsAggregator
@@ -77,7 +86,7 @@ class GooseSurfaceChartMathTest {
         val start = LocalDate.of(2026, 1, 1)
         // Warm-up: 9 prior nights -> no personal band, warmingUp=true, nights=9
         val warmHistory = (0 until 10).map { i -> start.plusDays(i.toLong()) to (55.0 + (i % 3)) }
-        val warmSummary = VitalRangeMath.evaluateSeries(
+        val warmSummary = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = warmHistory,
             displayDays = listOf(start.plusDays(9)),
@@ -90,7 +99,7 @@ class GooseSurfaceChartMathTest {
         // Trusted: 20 prior nights around 52 bpm -> personal band trusted; outlier 72 bpm flagged out-of-range
         val trustedHistory = (0 until 20).map { i -> start.plusDays(i.toLong()) to (51.0 + (i % 3)) } +
             listOf(start.plusDays(20) to 72.0)
-        val trustedSummary = VitalRangeMath.evaluateSeries(
+        val trustedSummary = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = trustedHistory,
             displayDays = listOf(start.plusDays(19), start.plusDays(20)),
@@ -200,7 +209,7 @@ class GooseSurfaceChartMathTest {
         val day15 = start.plusDays(14)
         val base14 = (0 until 14).map { i -> start.plusDays(i.toLong()) to 60.0 }
 
-        val insideSummary = VitalRangeMath.evaluateSeries(
+        val insideSummary = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = base14 + (day15 to 64.5),
             displayDays = listOf(day15),
@@ -213,7 +222,7 @@ class GooseSurfaceChartMathTest {
         assertFalse("64.5 bpm is within ±2σ (65.012) and must NOT be flagged out-of-range", evInside.isOutOfRange)
         assertEquals("In range", evInside.deviationText)
 
-        val outsideSummary = VitalRangeMath.evaluateSeries(
+        val outsideSummary = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = base14 + (day15 to 65.5),
             displayDays = listOf(day15),
@@ -234,7 +243,7 @@ class GooseSurfaceChartMathTest {
         val rawPts = rawHistory.map { (d, v) -> CoreRead.Point(d.toString(), v) }
         val displayDays = rawHistory.map { it.first }
 
-        val vitalRange = VitalRangeMath.evaluateSeries(
+        val vitalRange = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory,
             displayDays = displayDays,
@@ -282,7 +291,7 @@ class GooseSurfaceChartMathTest {
             }
         }
 
-        val vitalRange16 = VitalRangeMath.evaluateSeries(
+        val vitalRange16 = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory16,
             displayDays = displayDays16,
@@ -329,7 +338,7 @@ class GooseSurfaceChartMathTest {
                 d = d.plusDays(1)
             }
         }
-        val vitalRange23 = VitalRangeMath.evaluateSeries(
+        val vitalRange23 = TestVitalBandsOracle.evaluateSeries(
             metric = GooseMetricKey.RestingHr,
             allSortedHistory = rawHistory23,
             displayDays = displayDays23,

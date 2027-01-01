@@ -2,24 +2,24 @@ import Foundation
 
 /// Resolves one writer per contiguous night, retaining detailed stages without overlapping minutes.
 /// Framework-free so source priority, midnight, gaps and duplicate exports can be regression-tested.
-public enum HealthSleepResolver {
-    public enum Stage: Int, Sendable { case unspecified, core, deep, rem, awake, inBed }
-    public struct Sample: Sendable {
-        public let start: Date
-        public let end: Date
-        public let source: String
-        public let isWatch: Bool
-        public let stage: Stage
-        public init(start: Date, end: Date, source: String, isWatch: Bool, stage: Stage) {
+enum HealthSleepResolver {
+    enum Stage: Int, Sendable { case unspecified, core, deep, rem, awake, inBed }
+    struct Sample: Sendable {
+        let start: Date
+        let end: Date
+        let source: String
+        let isWatch: Bool
+        let stage: Stage
+        init(start: Date, end: Date, source: String, isWatch: Bool, stage: Stage) {
             self.start = start; self.end = end; self.source = source; self.isWatch = isWatch; self.stage = stage
         }
     }
-    public struct Night: Equatable, Sendable {
-        public let wake: Date
-        public let asleep: Double
-        public let deep: Double
-        public let rem: Double
-        public let core: Double
+    struct Night: Equatable, Sendable {
+        let wake: Date
+        let asleep: Double
+        let deep: Double
+        let rem: Double
+        let core: Double
     }
 
     private struct Candidate {
@@ -31,7 +31,7 @@ public enum HealthSleepResolver {
         let detailed: Bool
     }
 
-    public static func resolve(_ input: [Sample]) -> [Night] {
+    static func resolve(_ input: [Sample]) -> [Night] {
         let valid = input.filter { $0.end > $0.start && $0.stage != .inBed }
         var candidates: [Candidate] = []
         // Group each writer separately. A low-priority all-day block must never bridge a Watch's

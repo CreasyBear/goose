@@ -1,11 +1,24 @@
 package com.noop.widget
 
 import android.app.Application
+import android.content.Context
 import android.content.res.Configuration
+import android.content.res.XmlResourceParser
+import android.view.LayoutInflater
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.compose.ui.graphics.Color
+import com.noop.R
+import com.noop.domain.GooseSessionClocks
 import com.noop.prefs.NoopPrefs
+import java.time.Instant
+import java.time.ZoneId
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -14,20 +27,18 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.io.File
 
 /**
- * Regression suite for Glance home-screen widgets (`RC-H14` Phase A):
- * - Fixes daytime beige flip: `WidgetTheme.isDark(ctx)` stays `true` under `"system"` default even
- *   when the phone OS is in daytime light mode (`UI_MODE_NIGHT_NO`), flipping `false` only on an
- *   explicit `"light"` override.
- * - Eliminates legacy `#0A1322` navy and `"Open NOOP to connect"` across all 6 Glance widgets,
- *   aligning dark surfaces to Nordic Slate `#1C232E` and error fallback `#1C232E`.
- * - Verifies all 6 `*_widget_info.xml` providers set `updatePeriodMillis="0"`, `description`, and
- *   `previewLayout`.
+ * Behavioral regression suite for Glance home-screen widgets (`RC-H14` Phase A):
+ * - `WidgetTheme.isDark(ctx)` stays `true` under `"system"` default even in daytime OS light mode,
+ *   flipping `false` only on an explicit `"light"` override.
+ * - Packaged Glance widget providers carry Goose labels, distinct preview layouts, zero legacy `"NOOP"` strings,
+ *   Optical Obsidian / Nordic Slate palette tokens, and `updatePeriodMillis == 0` (zero periodic polling).
+ * - Quiet intervals emit zero redundant refreshes, while publishing one real store revision updates the target state
+ *   and leaves unrelated widget fields untouched.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE, application = Application::class)
+@Config(sdk = [34], application = Application::class, shadows = [WidgetLaunchShadow::class])
 class GooseWidgetNordicSlateTest {
 
     private lateinit var ctx: Application
@@ -36,6 +47,19 @@ class GooseWidgetNordicSlateTest {
     fun setUp() {
         ctx = RuntimeEnvironment.getApplication()
         NoopPrefs.of(ctx).edit().clear().commit()
+        ctx.getSharedPreferences("noop_widget", Context.MODE_PRIVATE).edit().clear().commit()
+        WidgetSnapshotStore.resetPlacementCacheForTest()
+        PushGate.resetForTest()
+        RenderedGate.resetForTest()
+        WidgetTelemetry.resetForTest()
+    }
+
+    @After
+    fun tearDown() {
+        WidgetSnapshotStore.resetPlacementCacheForTest()
+        PushGate.resetForTest()
+        RenderedGate.resetForTest()
+        WidgetTelemetry.resetForTest()
     }
 
     @Test
@@ -61,64 +85,103 @@ class GooseWidgetNordicSlateTest {
 
     @Test
     fun allSixGlanceWidgetsAndProvidersUseNordicSlateAndZeroLegacyNoopStringsOrPolling() {
-        val mainDir = listOf(
-            File("src/main"),
-            File("app/src/main"),
-            File("android/app/src/main"),
-            File("noop-android/android/app/src/main"),
-        ).firstOrNull { File(it, "AndroidManifest.xml").isFile }
-        assertNotNull("Unable to locate app/src/main", mainDir)
-
-        val widgetKtDir = File(mainDir, "java/com/noop/widget")
-        val ktFiles = widgetKtDir.listFiles { f -> f.isFile && f.extension == "kt" }.orEmpty()
-        assertTrue(ktFiles.isNotEmpty())
-
-        for (f in ktFiles) {
-            val text = f.readText(Charsets.UTF_8)
-            assertFalse("${f.name} still contains legacy #0A1322 navy", text.contains("0xFF0A1322", ignoreCase = true))
-            assertFalse("${f.name} still contains legacy 'Open NOOP to connect'", text.contains("Open NOOP to connect"))
-        }
-
-        val widgetThemeText = File(widgetKtDir, "WidgetTheme.kt").readText(Charsets.UTF_8)
-        assertTrue("WidgetTheme must define Optical Obsidian OLED void card surface 0xFF030406", widgetThemeText.contains("0xFF030406", ignoreCase = true))
-        assertTrue("WidgetTheme must define OLED track surface 0xFF141820", widgetThemeText.contains("0xFF141820", ignoreCase = true))
-        assertTrue("WidgetTheme must define GooseDarkTokens primary text 0xFFECEFF3", widgetThemeText.contains("0xFFECEFF3", ignoreCase = true))
-        assertTrue("WidgetTheme must define GooseDarkTokens secondary text 0xFFADB1B9", widgetThemeText.contains("0xFFADB1B9", ignoreCase = true))
-        assertEquals(Color(0xFF030406), WidgetTheme.surfaceColor(true))
-        assertEquals(Color(0xFF141820), WidgetTheme.trackColor(true))
-        assertEquals(Color(0xFFECEFF3), WidgetTheme.textPrimaryColor(true))
-        assertEquals(Color(0xFFADB1B9), WidgetTheme.textSecondaryColor(true))
-
-        for (widgetFile in listOf("CoachBriefGlanceWidget.kt", "GoalsGlanceWidget.kt")) {
-            val src = File(widgetKtDir, widgetFile).readText(Charsets.UTF_8)
-            assertTrue("$widgetFile must override onCompositionError fallback", src.contains("override fun onCompositionError("))
-        }
-
-        val errorXml = File(mainDir, "res/layout/noop_widget_error.xml").readText(Charsets.UTF_8)
-        assertTrue("noop_widget_error.xml must use Nordic Slate #1C232E", errorXml.contains("#1C232E", ignoreCase = true))
-
-        val providerXmls = listOf(
-            "noop_widget_info.xml",
-            "noop_compact_widget_info.xml",
-            "hr_widget_info.xml",
-            "stress_widget_info.xml",
-            "coach_brief_widget_info.xml",
-            "goals_widget_info.xml",
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        // Verify packaged Glance receivers, provider metadata resources, labels, preview layouts, and error layout.
+        val receivers = listOf(
+            NoopWidgetReceiver() to (R.xml.noop_widget_info to ctx.getString(R.string.app_name)),
+            NoopCompactWidgetReceiver() to (R.xml.noop_compact_widget_info to ctx.getString(R.string.widget_compact_name)),
+            HrWidgetReceiver() to (R.xml.hr_widget_info to ctx.getString(R.string.widget_hr_name)),
+            StressWidgetReceiver() to (R.xml.stress_widget_info to ctx.getString(R.string.widget_stress_name)),
+            DosesWidgetReceiver() to (R.xml.doses_widget_info to ctx.getString(R.string.shortcut_log_dose_short)),
         )
-        val previews = mutableSetOf<String>()
-        for (xmlName in providerXmls) {
-            val xml = File(mainDir, "res/xml/$xmlName").readText(Charsets.UTF_8)
-            assertTrue("$xmlName must set updatePeriodMillis=\"0\"", xml.contains("android:updatePeriodMillis=\"0\""))
-            assertTrue("$xmlName must declare android:description", xml.contains("android:description="))
-            val preview = Regex("""android:previewLayout="@layout/(\w+)"""").find(xml)?.groupValues?.get(1)
-            assertNotNull("$xmlName must reference a preview layout", preview)
-            assertTrue("Missing preview for $xmlName", File(mainDir, "res/layout/$preview.xml").isFile)
-            assertTrue("$xmlName needs its own representative sample", previews.add(preview!!))
-        }
+        val previewLayoutIds = mutableSetOf<Int>()
+        val parent = FrameLayout(ctx)
+        val inflater = LayoutInflater.from(ctx)
 
-        val stringsEn = File(mainDir, "res/values/strings.xml").readText(Charsets.UTF_8)
-        assertEquals(false, stringsEn.contains(">NOOP Heart Rate<"))
-        assertEquals(false, stringsEn.contains(">NOOP Stress<"))
-        assertEquals(false, stringsEn.contains(">NOOP Compact<"))
+        for ((receiver, meta) in receivers) {
+            assertTrue("${receiver::class.java.simpleName} must inherit GooseWidgetReceiver", receiver is GooseWidgetReceiver)
+            assertNotNull(receiver.glanceAppWidget)
+            val (xmlRes, label) = meta
+            assertTrue("Widget label must be non-blank", label.isNotBlank())
+            assertFalse("Widget label '$label' must not retain legacy 'NOOP' prefix", label.contains("NOOP"))
+
+            ctx.resources.getXml(xmlRes).use { parser ->
+                while (parser.next() != XmlResourceParser.END_DOCUMENT) {
+                    if (parser.eventType == XmlResourceParser.START_TAG && parser.name == "appwidget-provider") {
+                        val period = parser.getAttributeIntValue(androidNs, "updatePeriodMillis", -1)
+                        assertEquals("Provider $xmlRes must disable periodic polling (updatePeriodMillis=0)", 0, period)
+                        val descRes = parser.getAttributeResourceValue(androidNs, "description", 0)
+                        assertNotEquals("Provider $xmlRes must declare description resource", 0, descRes)
+                        val desc = ctx.getString(descRes)
+                        assertTrue(desc.isNotBlank())
+                        assertFalse("Description '$desc' must not say 'Open NOOP to connect'", desc.contains("Open NOOP", ignoreCase = true))
+                        val previewRes = parser.getAttributeResourceValue(androidNs, "previewLayout", 0)
+                        assertNotEquals("Provider $xmlRes must declare a previewLayout", 0, previewRes)
+                        assertTrue("Each provider must have its own distinct preview layout", previewLayoutIds.add(previewRes))
+                        val preview = inflater.inflate(previewRes, parent, false)
+                        assertNotNull(preview)
+                        if (receiver is DosesWidgetReceiver) {
+                            assertEquals(R.layout.doses_widget_preview, previewRes)
+                            val card = preview as LinearLayout
+                            assertEquals(2, card.childCount)
+                            val mark = card.getChildAt(0) as ImageView
+                            val title = card.getChildAt(1) as TextView
+                            assertEquals(ctx.getString(R.string.doses_w_goose_mark), mark.contentDescription.toString())
+                            assertEquals(dosesPlaceholder(ctx.resources).tight, title.text.toString())
+                            assertFalse(card.isClickable || mark.isClickable || title.isClickable)
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(receivers.size, previewLayoutIds.size)
+        assertNotNull("Error fallback layout must inflate cleanly", inflater.inflate(R.layout.noop_widget_error, parent, false))
+
+        // Palette tokens: Optical Obsidian / Nordic Slate dark tokens and zero legacy #0A1322 navy.
+        val legacyNavy = Color(0xFF0A1322)
+        assertEquals(Color(0xFF030406), WidgetTheme.surfaceColor(dark = true))
+        assertEquals(Color(0xFF000000), WidgetTheme.surfaceColor(dark = true, pureOled = true))
+        assertEquals(Color(0xFF141820), WidgetTheme.trackColor(dark = true))
+        assertEquals(Color(0xFFECEFF3), WidgetTheme.textPrimaryColor(dark = true))
+        assertEquals(Color(0xFFADB1B9), WidgetTheme.textSecondaryColor(dark = true))
+        assertNotEquals(legacyNavy, WidgetTheme.surfaceColor(dark = true))
+        assertNotEquals(legacyNavy, WidgetTheme.trackColor(dark = true))
+
+        // Quiet interval under fixed clock: saving an initial snapshot admits once, then zero refreshes occur while unchanged.
+        val fixedNow = Instant.parse("2026-11-14T14:00:00Z")
+        val fixedZone = ZoneId.of("UTC")
+        GooseSessionClocks.withScoped(GooseSessionClocks.fixed(fixedNow, fixedZone)) {
+            val initial = WidgetSnapshot(
+                scoreDay = "2026-11-14",
+                sleepSettled = true,
+                recoveryPct = 73,
+                restPct = 80,
+                strainTenths = 112,
+                heartRate = 58,
+                batteryPct = 88,
+                connected = true,
+                stressSeries = listOf(StressPoint(ts = fixedNow.epochSecond - 1_800L, level = 1.2)),
+                stressDay = fixedNow.atZone(fixedZone).toLocalDate().toEpochDay(),
+                updatedAtMs = fixedNow.toEpochMilli(),
+            )
+            WidgetSnapshotStore.save(ctx, initial, writerAdmission = null)
+            val state0 = WidgetRevision.read { WidgetState.read(ctx) }
+            assertEquals(73, state0.snapshot.recoveryPct)
+            assertEquals(58, state0.snapshot.heartRate)
+            assertTrue(RenderedGate.changed(state0.snapshot, state0.dark))
+            assertFalse("Quiet interval with no new data must trigger zero periodic refreshes", RenderedGate.changed(state0.snapshot, state0.dark))
+
+            // Negative control: publish one real store revision changing recoveryPct -> relevant tile state updates,
+            // while unrelated HR, battery, and stress values remain completely stable.
+            WidgetSnapshotStore.save(ctx, initial.copy(recoveryPct = 89), writerAdmission = null)
+            WidgetRevision.bump()
+            val state1 = WidgetRevision.read { WidgetState.read(ctx) }
+            assertTrue("Store revision must register as a rendered change", RenderedGate.changed(state1.snapshot, state1.dark))
+            assertEquals(89, state1.snapshot.recoveryPct)
+            assertEquals("Unrelated Rest reading must remain stable", 80, state1.snapshot.restPct)
+            assertEquals("Unrelated HR reading must remain stable", 58, state1.snapshot.heartRate)
+            assertEquals("Unrelated battery reading must remain stable", 88, state1.snapshot.batteryPct)
+            assertEquals("Unrelated stress series must remain stable", listOf(1.2), state1.snapshot.stressSeries.map { it.level })
+        }
     }
 }

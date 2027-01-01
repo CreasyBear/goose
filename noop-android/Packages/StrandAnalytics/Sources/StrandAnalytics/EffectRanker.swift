@@ -37,26 +37,26 @@ import Foundation
 
 /// One ranked, lag-aware behaviour→outcome effect: the best lag's BehaviorEffect plus the
 /// lead/lag it was found at and a confidence tier from the paired-day count.
-public struct RankedEffect: Equatable, Sendable {
+struct RankedEffect: Equatable, Sendable {
     /// The behaviour label (e.g. "Alcohol").
-    public let behavior: String
+    let behavior: String
     /// The outcome metric label (e.g. "Charge").
-    public let outcome: String
+    let outcome: String
     /// The lag (in days) at which the strongest honest effect was found: 0 = same day,
     /// +1 = the next morning, +2 = two mornings later.
-    public let lag: Int
+    let lag: Int
     /// The measured effect at `lag` (means, delta, Cohen's d, Welch p, significant).
-    public let effect: BehaviorEffect
+    let effect: BehaviorEffect
     /// Per-result certainty tier from the smaller group's size at the chosen lag.
-    public let confidence: ScoreConfidence
+    let confidence: ScoreConfidence
     /// Benjamini–Hochberg adjusted p-value across every behaviour×lag test of the run that
     /// produced this row. `nil` for a row built outside `rank` (no family to correct over).
-    public let adjustedP: Double?
+    let adjustedP: Double?
     /// The verdict to show: FDR-significant at q = `EffectRanker.fdrQ` across the whole run.
     /// Rows built outside `rank` fall back to the uncorrected `effect.significant`.
-    public let fdrSignificant: Bool
+    let fdrSignificant: Bool
 
-    public init(behavior: String, outcome: String, lag: Int,
+    init(behavior: String, outcome: String, lag: Int,
                 effect: BehaviorEffect, confidence: ScoreConfidence,
                 adjustedP: Double? = nil, fdrSignificant: Bool? = nil) {
         self.behavior = behavior
@@ -69,7 +69,7 @@ public struct RankedEffect: Equatable, Sendable {
     }
 
     /// Plain-English lead/lag chip text, e.g. "same day" / "next morning" / "2 mornings later".
-    public var leadLagText: String {
+    var leadLagText: String {
         switch lag {
         case 0: return "same day"
         case 1: return "next morning"
@@ -79,7 +79,7 @@ public struct RankedEffect: Equatable, Sendable {
 
     /// The sign-aware sentence for this row, reusing BehaviorInsights' renderer plus the
     /// lead/lag clause so each card reads "…, showing up the next morning."
-    public func sentence() -> String {
+    func sentence() -> String {
         let base = BehaviorInsights.sentence(effect)
         // Drop the trailing period, append the lead/lag, restore it.
         let trimmed = base.hasSuffix(".") ? String(base.dropLast()) : base
@@ -89,22 +89,22 @@ public struct RankedEffect: Equatable, Sendable {
 
 // MARK: - Engine
 
-public enum EffectRanker {
+enum EffectRanker {
 
     /// The fixed, bounded lag set searched per (behaviour, outcome). Kept small and explicit
     /// — not a fitted VAR — so the multiple-comparison count stays bounded and honest at small n.
-    public static let lagSet: [Int] = [0, 1, 2]
+    static let lagSet: [Int] = [0, 1, 2]
 
     /// Paired-day count below which a chosen lag's confidence is `.calibrating` (too thin to
     /// shout). This equals BehaviorInsights' significance group gate, so a row that clears the
     /// gate is never `.calibrating`.
-    public static let calibratingBelow: Int = BehaviorInsights.minGroupForSignificance  // 5
+    static let calibratingBelow: Int = BehaviorInsights.minGroupForSignificance  // 5
     /// Paired-day count at/above which a chosen lag's confidence is `.solid` (else `.building`).
-    public static let solidPairs: Int = 10
+    static let solidPairs: Int = 10
     /// False-discovery rate for the Benjamini–Hochberg correction over one `rank` run. Every habit is
     /// tested at three lags, so without it a single "clear" row among many habits can still be chance.
     /// Benjamini & Hochberg (1995) step-up FDR procedure.
-    public static let fdrQ: Double = 0.10
+    static let fdrQ: Double = 0.10
 
     // MARK: - Rank
 
@@ -118,7 +118,7 @@ public enum EffectRanker {
     /// - Returns: one RankedEffect per behaviour that produced a usable lag, ranked
     ///   significant-first, |cohensD| desc, then behaviour name asc. Behaviours with no
     ///   computable lag are dropped.
-    public static func rank(behaviors: [String: Set<String>],
+    static func rank(behaviors: [String: Set<String>],
                             controls: [String: Set<String>],
                             outcomeByDay: [String: Double],
                             outcome: String) -> [RankedEffect] {
@@ -160,7 +160,7 @@ public enum EffectRanker {
     /// p(k) <= k/m * q, and reject every hypothesis ranked <= k. Ties share the verdict of the tied
     /// group, so equal p-values are never split. Non-finite p-values are never rejected but still
     /// count towards m.
-    public static func benjaminiHochberg(pValues: [Double], q: Double) -> [Bool] {
+    static func benjaminiHochberg(pValues: [Double], q: Double) -> [Bool] {
         let m = pValues.count
         guard m > 0 else { return [] }
         let order = pValues.indices.sorted { pValues[$0] < pValues[$1] }
@@ -177,7 +177,7 @@ public enum EffectRanker {
 
     /// BH-adjusted p-values (q-values), same order as the input, monotone and capped at 1. A test is
     /// rejected at level q exactly when its adjusted value is <= q.
-    public static func benjaminiHochbergAdjusted(_ pValues: [Double]) -> [Double] {
+    static func benjaminiHochbergAdjusted(_ pValues: [Double]) -> [Double] {
         let m = pValues.count
         guard m > 0 else { return [] }
         let order = pValues.indices.sorted { pValues[$0] < pValues[$1] }
@@ -194,7 +194,7 @@ public enum EffectRanker {
 
     /// Find the best-lag RankedEffect for ONE behaviour against ONE outcome, or nil when no
     /// lag in `lagSet` yields a computable effect that clears the group gate.
-    public static func bestLag(behaviorDays: Set<String>,
+    static func bestLag(behaviorDays: Set<String>,
                                controlDays: Set<String>,
                                outcomeByDay: [String: Double],
                                behavior: String,

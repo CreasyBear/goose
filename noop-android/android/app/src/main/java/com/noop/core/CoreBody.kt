@@ -3,7 +3,6 @@ package com.noop.core
 import android.content.Context
 import com.noop.NoopApplication
 import com.noop.data.LabMarkerRow
-import com.noop.prefs.ProfileStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,8 +31,7 @@ object CoreBody {
     fun snapshot(context: Context, days: Int = 120, comparisonDays: Int = 42): Snapshot? {
         if (!CoreRuntime.available) return null
         CoreUserInputs.ensure(context)
-        val profile = ProfileStore.from(context)
-        val equation = when (profile.sex.lowercase()) { "male" -> "male"; "female" -> "female"; else -> "" }
+        val equation = when (CoreWearerBody.read()?.sex?.lowercase()) { "male" -> "male"; "female" -> "female"; else -> "" }
         val json = CoreRuntime.call("body.snapshot", JSONObject().put("days", days).put("comparisonDays", comparisonDays)
             .put("equation", equation).toString()) ?: return null
         return parse(json)
@@ -54,7 +52,7 @@ object CoreBody {
         val app = context.applicationContext as NoopApplication
         val json = CoreRuntime.call("body.rows", JSONObject().put("values", JSONObject(values))
             .put("deviceId", app.activeDeviceId).apply { takenAt?.let { put("takenAt", it) } }.toString()) ?: return false
-        val rows = runCatching { JSONArray(json) }.getOrNull() ?: return false
+        val rows = runCatchingCancellable { JSONArray(json) }.getOrNull() ?: return false
         val markers = (0 until rows.length()).map { rows.getJSONObject(it) }.map {
             LabMarkerRow(id = id ?: it.getString("id"), deviceId = it.getString("deviceId"), markerKey = it.getString("markerKey"),
                          category = it.getString("category"), day = it.getString("day"), takenAt = it.getLong("takenAt"),
@@ -62,11 +60,11 @@ object CoreBody {
                          note = if (it.isNull("note")) null else it.optString("note"))
         }
         if (markers.isEmpty()) return false
-        return runCatching { app.repository.upsertLabMarkers(markers) }.isSuccess.also { if (it) CoreRuntime.noteDataChanged() }
+        return runCatchingCancellable { app.repository.upsertLabMarkers(markers) }.isSuccess.also { if (it) CoreRuntime.noteDataChanged() }
     }
 
     suspend fun deleteMeasurement(context: Context, id: String): Boolean =
-        runCatching { (context.applicationContext as NoopApplication).repository.deleteLabMarker(id) }.getOrDefault(false)
+        runCatchingCancellable { (context.applicationContext as NoopApplication).repository.deleteLabMarker(id) }.getOrDefault(false)
             .also { if (it) CoreRuntime.noteDataChanged() }
 
     fun logWeight(kg: Double): Boolean = change("body.logWeight", JSONObject().put("kg", kg))

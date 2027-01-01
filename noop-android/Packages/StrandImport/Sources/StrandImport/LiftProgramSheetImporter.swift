@@ -20,19 +20,19 @@ import ZIPFoundation
 // bare SQLite file.
 
 /// One exercise line read from the sheet — the TARGETS, mirroring `liftProgramItem`.
-public struct ImportedProgramLine: Sendable, Equatable {
-    public var exercise: String
-    public var primaryMuscle: LiftMuscle?
-    public var secondaryMuscles: [LiftMuscle]
-    public var targetSets: Int?
-    public var targetReps: Int?
-    public var targetWeightKg: Double?
+struct ImportedProgramLine: Sendable, Equatable {
+    var exercise: String
+    var primaryMuscle: LiftMuscle?
+    var secondaryMuscles: [LiftMuscle]
+    var targetSets: Int?
+    var targetReps: Int?
+    var targetWeightKg: Double?
     /// The line's max RPE, 1-10: a ceiling to stay under, stored as `liftProgramItem.targetRpe`.
-    public var targetMaxRpe: Double?
-    public var restSec: Int?
-    public var note: String?
+    var targetMaxRpe: Double?
+    var restSec: Int?
+    var note: String?
 
-    public init(exercise: String, primaryMuscle: LiftMuscle?, secondaryMuscles: [LiftMuscle],
+    init(exercise: String, primaryMuscle: LiftMuscle?, secondaryMuscles: [LiftMuscle],
                 targetSets: Int?, targetReps: Int?, targetWeightKg: Double?, targetMaxRpe: Double?,
                 restSec: Int?, note: String?) {
         self.exercise = exercise
@@ -48,12 +48,12 @@ public struct ImportedProgramLine: Sendable, Equatable {
 }
 
 /// One program: a name, an optional note, and its lines IN SHEET ORDER.
-public struct ImportedProgram: Sendable, Equatable {
-    public var name: String
-    public var note: String?
-    public var lines: [ImportedProgramLine]
+struct ImportedProgram: Sendable, Equatable {
+    var name: String
+    var note: String?
+    var lines: [ImportedProgramLine]
 
-    public init(name: String, note: String?, lines: [ImportedProgramLine]) {
+    init(name: String, note: String?, lines: [ImportedProgramLine]) {
         self.name = name
         self.note = note
         self.lines = lines
@@ -65,19 +65,19 @@ public struct ImportedProgram: Sendable, Equatable {
 /// Warnings are per-row and NON-fatal by design. A sheet with one misspelled muscle should import
 /// eleven good lines and tell the user about the twelfth, not refuse the file — the alternative is a
 /// user fixing one typo at a time through twelve round trips.
-public struct LiftProgramImportResult: Sendable, Equatable {
-    public var programs: [ImportedProgram]
-    public var warnings: [String]
+struct LiftProgramImportResult: Sendable, Equatable {
+    var programs: [ImportedProgram]
+    var warnings: [String]
 
-    public init(programs: [ImportedProgram], warnings: [String]) {
+    init(programs: [ImportedProgram], warnings: [String]) {
         self.programs = programs
         self.warnings = warnings
     }
 }
 
-public enum LiftProgramSheetImporter {
+enum LiftProgramSheetImporter {
 
-    public enum ImportError: Error, Equatable {
+    enum ImportError: Error, Equatable {
         /// Not a spreadsheet this can read at all.
         case unreadable
         /// Readable, but without the columns that make it a program sheet.
@@ -97,7 +97,7 @@ public enum LiftProgramSheetImporter {
     /// A filled template is ~9 KB; a hand-built sheet with a year of programs is still well under a
     /// megabyte. 8 MB is generous enough that no honest file is refused, and small enough that
     /// reading it whole into memory on a phone is nothing.
-    public static let maxFileBytes = 8 * 1024 * 1024
+    static let maxFileBytes = 8 * 1024 * 1024
 
     /// Rows considered from a sheet. A spreadsheet can carry a million empty rows, and some writers
     /// emit them; parsing them all is wasted work and the result would be unusable anyway.
@@ -127,7 +127,7 @@ public enum LiftProgramSheetImporter {
     private static let noteKeys = ["note", "technique_note", "notes", "cue"]
 
     /// Parse a filled-in template. Detects `.xlsx` by its ZIP magic bytes, else treats it as CSV.
-    public static func parse(data: Data) throws -> LiftProgramImportResult {
+    static func parse(data: Data) throws -> LiftProgramImportResult {
         // Refuse before doing any work. An .xlsx is a ZIP, so a hostile one can be small on disk and
         // enormous expanded; `XlsxSheet` bounds the expansion separately. This bound is on what the
         // caller handed us.

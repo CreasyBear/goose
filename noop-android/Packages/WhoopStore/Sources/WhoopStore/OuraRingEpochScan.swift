@@ -20,18 +20,18 @@ import Foundation
 /// telling a restart from a mis-anchored session is a judgement the caller makes with the registration
 /// date and the ring's own history in hand. Reporting the clusters is what makes that judgement
 /// possible; guessing it here would be the same confident wrongness the defect itself was.
-public enum OuraRingEpochScan {
+package enum OuraRingEpochScan {
 
     /// One run of rows agreeing on where the ring's clock started.
-    public struct Cluster: Equatable, Sendable {
+    package struct Cluster: Equatable, Sendable {
         /// Implied UTC of ring tick 0, taken as the median of the run so one outlying row cannot move it.
-        public let epochUnix: Int
-        public let rows: Int
+        package let epochUnix: Int
+        package let rows: Int
         /// The stored-UTC span of this run, which is what a reader sees on a calendar.
-        public let firstStoredUtc: Int
-        public let lastStoredUtc: Int
+        package let firstStoredUtc: Int
+        package let lastStoredUtc: Int
 
-        public init(epochUnix: Int, rows: Int, firstStoredUtc: Int, lastStoredUtc: Int) {
+        package init(epochUnix: Int, rows: Int, firstStoredUtc: Int, lastStoredUtc: Int) {
             self.epochUnix = epochUnix
             self.rows = rows
             self.firstStoredUtc = firstStoredUtc
@@ -47,7 +47,7 @@ public enum OuraRingEpochScan {
     /// implied-epoch drift. A tolerance under that would split one honest boot into several clusters and
     /// report drift as corruption. The defect this exists to surface moves the epoch by DAYS, so six
     /// hours separates the two cases without inventing a precision the tick rate does not support.
-    public static let defaultToleranceSeconds = 21_600
+    package static let defaultToleranceSeconds = 21_600
 
     /// One report line when the rows disagree about where the ring's clock started, or nil when they do
     /// not. Nil is the healthy answer and the common one: a ring that has never restarted implies a
@@ -58,7 +58,7 @@ public enum OuraRingEpochScan {
     /// likely a genuine restart. Both look identical from here, and the reader has the registration date.
     ///
     /// The Kotlin twin is `OuraRingEpochScan.summaryLine`.
-    public static func summaryLine(_ clusters: [Cluster]) -> String? {
+    package static func summaryLine(_ clusters: [Cluster]) -> String? {
         guard clusters.count > 1, let newest = clusters.first else { return nil }
         var line = "ouraRingEpoch clusters=\(clusters.count) newest=\(isoDay(newest.epochUnix)) rows=\(newest.rows)"
         for older in clusters.dropFirst() {
@@ -88,7 +88,7 @@ public enum OuraRingEpochScan {
     /// `rows` may arrive in any order and may mix sidecars; only `ringTs` and the stored `utc` matter.
     /// A row whose `ringTs` is 0 is dropped: an unanchored record has no time axis to imply an epoch
     /// from, and including it would invent one at `utc`.
-    public static func cluster(_ rows: [(ringTs: UInt32, utc: Int)],
+    package static func cluster(_ rows: [(ringTs: UInt32, utc: Int)],
                                toleranceSeconds: Int = defaultToleranceSeconds) -> [Cluster] {
         let points = rows
             .filter { $0.ringTs > 0 }

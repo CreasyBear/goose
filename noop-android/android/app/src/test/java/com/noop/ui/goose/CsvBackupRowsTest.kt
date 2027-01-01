@@ -1,5 +1,10 @@
 package com.noop.ui.goose
 
+import com.noop.ui.designsystem.GooseSurface
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.designsystem.Tier
+import com.noop.ui.designsystem.Wash
+
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -49,8 +54,10 @@ class CsvBackupRowsTest {
             var included by remember { mutableStateOf(false) }
             GooseTheme {
                 Column {
-                    GooseInstrumentPanel(title = "PORTABLE CSV EXPORTS", trailing = "OFFLINE") {
-                        CsvSummaryExport(false, included, Result.success(snapshot), { included = it }, choices::add)
+                    GooseSurface(tier = Tier.Slab, wash = Wash.None, cornerMark = false) {
+                        Column {
+                            CsvSummaryExport(false, included, Result.success(snapshot), { included = it }, choices::add)
+                        }
                     }
                 }
             }

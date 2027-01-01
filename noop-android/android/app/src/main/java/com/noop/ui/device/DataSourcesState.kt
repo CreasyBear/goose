@@ -13,16 +13,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.noop.R
+import com.noop.core.runCatchingCancellable
+import com.noop.corebridge.DataAndRecoveryAdapter
+import com.noop.corebridge.DataSettingsQuery
+import com.noop.corebridge.HealthAccess
 import com.noop.data.DeviceStatus
 import com.noop.data.ImportSummary
 import com.noop.data.Metric
 import com.noop.data.PairedDeviceRow
 import com.noop.data.SourceKind
+import com.noop.domain.GooseSessionClocks
 import com.noop.ingest.ActivityFileImporter
 import com.noop.ingest.AppleHealthImporter
 import com.noop.ingest.HealthConnectImporter
@@ -32,11 +39,11 @@ import com.noop.ingest.LiftingImporter
 import com.noop.ingest.NutritionCsvImporter
 import com.noop.ingest.WearableExportImporter
 import com.noop.ingest.WhoopCsvImporter
-import com.noop.ingest.XiaomiBandImporter
 import com.noop.prefs.NoopPrefs
-import com.noop.prefs.ProfileStore
 import com.noop.ui.AppViewModel
+import com.noop.ui.DeviceErasure
 import com.noop.ui.emitImportTrace
+import com.noop.ui.presenter.ToolsAndMorePresenter
 import com.noop.ui.rememberRequestAdvertise
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,56 +111,54 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
     var hcReadTypes by remember { mutableStateOf(HealthConnectImporter.selectedTypes(context)) }
     var hcNote by remember { mutableStateOf<String?>(null) }
 
-    var whoopDays by remember { mutableStateOf<Int?>(null) }
-    var whoopWorkouts by remember { mutableStateOf<Int?>(null) }
-    var appleDays by remember { mutableStateOf<Int?>(null) }
-    var appleWorkouts by remember { mutableStateOf<Int?>(null) }
-    var hcDays by remember { mutableStateOf<Int?>(null) }
-    var hcWorkouts by remember { mutableStateOf<Int?>(null) }
-    var nutritionDays by remember { mutableStateOf<Int?>(null) }
-    var liftingWorkouts by remember { mutableStateOf<Int?>(null) }
-    var activityFiles by remember { mutableStateOf<Int?>(null) }
-    var xiaomiDays by remember { mutableStateOf<Int?>(null) }
-    var wearableDays by remember { mutableStateOf<Int?>(null) }
-
-    LaunchedEffect(Unit) { viewModel.refreshHcWritebackStatus() }
-
-    suspend fun refreshCounts() {
-        val counts = withContext(Dispatchers.IO) {
-            val nowS = System.currentTimeMillis() / 1000L
-            DataSourceCounts(
-                whoopDays = viewModel.mergedDays(viewModel.activeStrapId).size,
-                whoopWorkouts = viewModel.repo.workoutsUnion(viewModel.activeStrapId, 0L, nowS).size,
-                appleDays = viewModel.repo.appleDailyCount("apple-health", "0000-01-01", "9999-12-31"),
-                appleWorkouts = viewModel.repo.workoutsCount("apple-health", 0L, nowS),
-                hcDays = viewModel.repo.appleDailyCount("health-connect", "0000-01-01", "9999-12-31"),
-                hcWorkouts = viewModel.repo.workoutsCount("health-connect", 0L, nowS),
-                nutritionDays = viewModel.repo.metricSeriesKeyCount(NutritionCsvImporter.SOURCE_ID, "calories_in"),
-                liftingWorkouts = viewModel.repo.workoutsCount(LiftingImporter.SOURCE_ID, 0L, nowS),
-                activityFiles = viewModel.repo.workoutsCount(ActivityFileImporter.SOURCE_ID, 0L, nowS),
-                xiaomiDays = viewModel.repo.metricSeriesKeyCount(XiaomiBandImporter.DEFAULT_DEVICE_ID, "steps"),
-                wearableDays = WearableExportImporter.Brand.entries.sumOf {
-                    viewModel.repo.metricSeriesKeyCount(it.sourceId, "rhr") +
-                        viewModel.repo.metricSeriesKeyCount(it.sourceId, "sleep_total_min")
-                },
-            )
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val strap by viewModel.activeStrapIdFlow.collectAsStateWithLifecycle()
+    var revision by remember { mutableStateOf(0) }
+    fun refreshCounts() { revision++ }
+    // Invalidate all columns together. A cancelled read for an old strap or sync
+    // must not overwrite a newer snapshot, even when its store ignores cancellation.
+    var allCounts by remember(strap, hcLastSync, revision) { mutableStateOf<DataSourceCounts?>(null) }
+    var countsFailed by remember(strap, hcLastSync, revision) { mutableStateOf(false) }
+    LaunchedEffect(strap, hcLastSync, revision) {
+        val result = runCatchingCancellable { ToolsAndMorePresenter.loadDataSourceCounts(viewModel) }
+        countsFailed = result.isFailure
+        allCounts = result.getOrNull()?.let {
+            DataSourceCounts(it.whoopDays, it.whoopWorkouts, it.appleDays, it.appleWorkouts,
+                it.hcDays, it.hcWorkouts, it.nutritionDays, it.liftingWorkouts, it.activityFiles, it.wearableDays)
         }
-        whoopDays = counts.whoopDays
-        whoopWorkouts = counts.whoopWorkouts
-        appleDays = counts.appleDays
-        appleWorkouts = counts.appleWorkouts
-        hcDays = counts.hcDays
-        hcWorkouts = counts.hcWorkouts
-        nutritionDays = counts.nutritionDays
-        liftingWorkouts = counts.liftingWorkouts
-        activityFiles = counts.activityFiles
-        xiaomiDays = counts.xiaomiDays
-        wearableDays = counts.wearableDays
     }
 
-    LaunchedEffect(Unit) { refreshCounts() }
+    var healthConnectAvailable by remember { mutableStateOf(false) }
+    var permissions by remember { mutableStateOf<Set<String>?>(null) }
+    val writes = HealthConnectWriter.PERMISSIONS
+    fun healthAccess(grants: Set<String>?) = DataAndRecoveryAdapter.dataSettings(DataSettingsQuery(
+        sample = false, held = false, available = healthConnectAvailable, granted = grants,
+        selected = HealthConnectImporter.permissionsFor(hcReadTypes), requiredWrites = writes,
+    ))
+    suspend fun grants(): Set<String>? = runCatchingCancellable {
+        HealthConnectImporter.client(appContext).permissionController.getGrantedPermissions()
+    }.getOrNull()
+
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            refreshCounts()
+            viewModel.refreshHcWritebackStatus()
+            permissions = null
+            hcNote = null
+            healthConnectAvailable = runCatchingCancellable { HealthConnectImporter.sdkStatus(context) }.getOrNull() == HealthConnectClient.SDK_AVAILABLE
+            if (healthConnectAvailable) {
+                val current = grants()
+                permissions = current
+                if (current != null && hcWriteback && !healthAccess(current).canWriteHealth) {
+                    viewModel.setHcWriteback(false)
+                    hcNote = "Write access was revoked. Allow it in Health Connect to resume."
+                }
+            }
+        }
+    }
 
     fun runImport(block: suspend () -> ImportSummary) {
+        if (startedHere || ImportProgress.state.value != null || !transferAccess(appContext).canTransfer) return
         startedHere = true
         launchDetachedImport(DataSourcesImportScope.scope, appContext, block) { summary -> withContext(Dispatchers.Main) {
             if (summary.totalRows > 0) {
@@ -171,40 +176,36 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
 
     val whoopImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) runImport { WhoopCsvImporter.importZip(context, uri, viewModel.repo) } }
+    ) { uri -> if (uri != null) runImport { WhoopCsvImporter.importZip(context, uri, viewModel.dataRepo()) } }
 
     val appleImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) runImport { AppleHealthImporter.importExport(context, uri, viewModel.repo) } }
+    ) { uri -> if (uri != null) runImport { AppleHealthImporter.importExport(context, uri, viewModel.dataRepo()) } }
 
     val nutritionImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) runImport { NutritionCsvImporter.importCsv(context, uri, viewModel.repo) } }
+    ) { uri -> if (uri != null) runImport { NutritionCsvImporter.importCsv(context, uri, viewModel.dataRepo()) } }
 
     val liftingImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) runImport {
-            LiftingImporter.importExport(context, uri, viewModel.repo).also { viewModel.loadWorkouts() }
+            LiftingImporter.importExport(context, uri, viewModel.dataRepo()).also { viewModel.loadWorkouts() }
         }
     }
 
     val wearableImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) runImport { WearableExportImporter.importExport(context, uri, viewModel.repo) } }
-
-    val xiaomiImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri -> if (uri != null) runImport { XiaomiBandImporter.importExport(context, uri, viewModel.repo) } }
+    ) { uri -> if (uri != null) runImport { WearableExportImporter.importExport(context, uri, viewModel.dataRepo()) } }
 
     val activityFileImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) runImport {
-            ActivityFileImporter.importExport(context, uri, viewModel.repo).also { summary ->
+            ActivityFileImporter.importExport(context, uri, viewModel.dataRepo()).also { summary ->
                 viewModel.loadWorkouts()
-                if (summary.totalRows > 0) {
-                    val now = System.currentTimeMillis() / 1000L
+                if (summary.totalRows > 0 && viewModel.pairedDevices().none { it.id == ActivityFileImporter.SOURCE_ID }) {
+                    val now = GooseSessionClocks.current().nowSec()
                     viewModel.registerDevice(
                         PairedDeviceRow(
                             id = ActivityFileImporter.SOURCE_ID,
@@ -227,20 +228,32 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
 
     fun importWithCurrentGrants(afterDialog: Boolean) {
         // Off the composition scope too (A6): the grant read is the first step of the import, not of the page.
+        val selected = hcReadTypes
+        val generation = viewModel.sampleSandbox.currentGeneration
         DataSourcesImportScope.scope.launch {
-            val granted = HealthConnectImporter.grantedPermissions(appContext)
-            val selectedPermissions = HealthConnectImporter.permissionsFor(hcReadTypes)
+            val granted = grants()
+            if (granted == null) {
+                withContext(Dispatchers.Main) {
+                    permissions = null
+                    hcNote = "Could not check Health Connect permissions. Try again."
+                }
+                return@launch
+            }
+            val selectedPermissions = HealthConnectImporter.permissionsFor(selected)
             val hit = granted.count { it in selectedPermissions }
-            val without = HealthConnectImporter.categoriesWithoutGrant(hcReadTypes, granted)
+            val without = HealthConnectImporter.categoriesWithoutGrant(selected, granted)
             viewModel.ble.externalLog(
                 "Health Connect: ${if (afterDialog) "after the permission request " else ""}" +
                     "$hit of ${selectedPermissions.size} selected permission(s) granted" +
                     if (without.isEmpty()) "" else ", still without a grant: ${without.joinToString(",")}",
             )
             withContext(Dispatchers.Main) {
-                if (HealthConnectImporter.anySelectedGranted(hcReadTypes, granted)) {
+                if (selected != hcReadTypes || generation != viewModel.sampleSandbox.currentGeneration ||
+                    !transferAccess(appContext).canTransfer) return@withContext
+                permissions = granted
+                if (healthAccess(granted).canReadHealth) {
                     hcNote = null
-                    runImport { HealthConnectImporter.import(appContext, viewModel.repo, ProfileStore.from(appContext).heightCm) }
+                    runImport { HealthConnectImporter.import(appContext, viewModel.dataRepo(), com.noop.core.CoreWearerBody.heightCm()) }
                 } else {
                     hcNote = appContext.getString(R.string.cx_hc_not_granted)
                     Toast.makeText(appContext, appContext.getString(R.string.cx_hc_not_granted), Toast.LENGTH_LONG).show()
@@ -256,15 +269,16 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
         importWithCurrentGrants(afterDialog = true)
     }
 
-    val healthConnectAvailable = remember {
-        HealthConnectImporter.sdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
-    }
-
     val requestAdvertise = rememberRequestAdvertise(onGranted = { viewModel.setHrBroadcast(true) })
 
     fun startHealthConnect() {
         scope.launch {
-            val granted = HealthConnectImporter.grantedPermissions(context)
+            val granted = grants() ?: run {
+                permissions = null
+                hcNote = "Could not check Health Connect permissions. Try again."
+                return@launch
+            }
+            permissions = granted
             HealthConnectImporter.migrateSelectionFromGrants(context, granted)
             hcReadTypes = HealthConnectImporter.selectedTypes(context)
             if (hcReadTypes.isEmpty()) return@launch
@@ -274,7 +288,8 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
             if (request.isEmpty()) {
                 importWithCurrentGrants(afterDialog = false)
             } else {
-                hcPermissionLauncher.launch(request)
+                runCatchingCancellable { hcPermissionLauncher.launch(request) }
+                    .onFailure { hcNote = "Could not open Health Connect. Check permissions in Settings." }
             }
         }
     }
@@ -287,72 +302,68 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
         }
     }
 
-    val hcWritePermissionLauncher = rememberLauncherForActivityResult(
-        PermissionController.createRequestPermissionResultContract(),
-    ) { granted ->
-        NoopPrefs.setHcVo2MaxAsked(context, true)
-        if (granted.containsAll(HealthConnectWriter.PERMISSIONS)) {
+    fun finishWriteback(current: Set<String>?) {
+        permissions = current
+        val allowed = healthAccess(current).canWriteHealth && transferAccess(context).canTransfer
+        viewModel.setHcWriteback(allowed)
+        if (allowed) {
+            hcNote = null
             viewModel.writebackHealthConnectNow()
         } else {
-            viewModel.setHcWriteback(false)
-            Toast.makeText(context, "Health Connect write access not granted.", Toast.LENGTH_LONG).show()
+            hcNote = if (current == null) "Could not check write access. Try again."
+                else "Write access not granted. Review permissions in Health Connect."
         }
     }
 
-    val hcVo2MaxPermissionLauncher = rememberLauncherForActivityResult(
+    val hcWritePermissionLauncher = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
-    ) { _ ->
-        NoopPrefs.setHcVo2MaxAsked(context, true)
-        NoopPrefs.setHcRouteAsked(context, true)
-        viewModel.writebackHealthConnectNow()
+    ) {
+        // The dialog only returns the subset requested this time.
+        scope.launch { finishWriteback(grants()) }
     }
 
     fun startWriteback() {
         scope.launch {
-            val granted = try {
-                HealthConnectImporter.client(context).permissionController.getGrantedPermissions()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                emptySet()
-            }
-            if (granted.containsAll(HealthConnectWriter.PERMISSIONS + HealthConnectWriter.EXERCISE_PERMISSIONS)) {
-                val askVo2 = !granted.containsAll(HealthConnectWriter.VO2MAX_PERMISSIONS) &&
-                    !NoopPrefs.hcVo2MaxAsked(context)
-                val askRoute = !granted.containsAll(HealthConnectWriter.EXERCISE_ROUTE_PERMISSIONS) &&
-                    !NoopPrefs.hcRouteAsked(context)
-                if (askVo2 || askRoute) {
-                    hcVo2MaxPermissionLauncher.launch(
-                        (if (askVo2) HealthConnectWriter.VO2MAX_PERMISSIONS else emptySet()) +
-                            (if (askRoute) HealthConnectWriter.EXERCISE_ROUTE_PERMISSIONS else emptySet()),
-                    )
-                } else {
-                    viewModel.writebackHealthConnectNow()
-                }
+            val current = grants() ?: return@launch finishWriteback(null)
+            val missing = buildSet {
+                addAll(writes)
+                addAll(HealthConnectWriter.EXERCISE_PERMISSIONS)
+                if (!NoopPrefs.hcVo2MaxAsked(context)) addAll(HealthConnectWriter.VO2MAX_PERMISSIONS)
+                if (!NoopPrefs.hcRouteAsked(context)) addAll(HealthConnectWriter.EXERCISE_ROUTE_PERMISSIONS)
+            } - current
+            if (missing.isEmpty()) {
+                finishWriteback(current)
             } else {
-                hcWritePermissionLauncher.launch(
-                    HealthConnectWriter.PERMISSIONS + HealthConnectWriter.EXERCISE_PERMISSIONS +
-                        HealthConnectWriter.VO2MAX_PERMISSIONS + HealthConnectWriter.EXERCISE_ROUTE_PERMISSIONS,
-                )
+                runCatchingCancellable { hcWritePermissionLauncher.launch(missing) }.onSuccess {
+                    if (missing.any { it in HealthConnectWriter.VO2MAX_PERMISSIONS }) NoopPrefs.setHcVo2MaxAsked(context, true)
+                    if (missing.any { it in HealthConnectWriter.EXERCISE_ROUTE_PERMISSIONS }) NoopPrefs.setHcRouteAsked(context, true)
+                }.onFailure { hcNote = "Could not open Health Connect. Check permissions in Settings." }
             }
         }
     }
 
-    val allCounts = if (whoopDays == null) null else DataSourceCounts(
-        whoopDays = whoopDays ?: 0, whoopWorkouts = whoopWorkouts ?: 0, appleDays = appleDays ?: 0, appleWorkouts = appleWorkouts ?: 0,
-        hcDays = hcDays ?: 0, hcWorkouts = hcWorkouts ?: 0, nutritionDays = nutritionDays ?: 0, liftingWorkouts = liftingWorkouts ?: 0,
-        activityFiles = activityFiles ?: 0, xiaomiDays = xiaomiDays ?: 0, wearableDays = wearableDays ?: 0,
-    )
+    val access = healthAccess(permissions)
+    val accessLabel = when (access.access) {
+        HealthAccess.Unavailable -> "Health Connect is unavailable."
+        HealthAccess.Unchecked -> "Health Connect permissions have not been verified."
+        HealthAccess.NoneSelected -> "Select metrics to import."
+        HealthAccess.NoAccess -> "No selected read permissions granted."
+        HealthAccess.Partial -> "Some selected read permissions are off."
+        HealthAccess.Granted -> "All selected read permissions granted."
+    }
     return DataSourcesState(
-        counts = allCounts, busy = busy, importProgress = importProgress, importProblems = importProblems,
+        counts = allCounts, countsFailed = countsFailed, retryCounts = ::refreshCounts,
+        accessLabel = accessLabel, permissions = permissions, busy = busy, importProgress = importProgress, importProblems = importProblems,
         healthConnectAvailable = healthConnectAvailable, hcReadTypes = hcReadTypes,
+        canReadHealth = access.canReadHealth,
         setHcReadTypes = { next ->
             hcReadTypes = next
             HealthConnectImporter.setSelectedTypes(context, next)
         },
-        hcNote = hcNote, hcLastSync = hcLastSync, hcAutoSync = hcAutoSync, hcSyncHours = hcSyncHours, hcWriteback = hcWriteback,
+        hcNote = hcNote, hcLastSync = hcLastSync, hcAutoSync = hcAutoSync, hcSyncHours = hcSyncHours, hcWriteback = hcWriteback && access.canWriteHealth,
         hcWritebackDetail = when {
-            hcWbStatus.code.isBlank() -> "Sends heart rate, vitals, sleep, workouts and VO2 max; never steps or active energy"
+            hcWriteback && !access.canWriteHealth -> "Write access unavailable. Check permissions."
+            hcWbStatus.code.isBlank() -> "Writes only permitted metrics. Workouts, routes and VO₂ max have separate permissions."
             hcWbStatus.written > 0 -> "Last writeback: ${hcWbStatus.code} (${hcWbStatus.written} records)"
             else -> "Last writeback: ${hcWbStatus.code}"
         },
@@ -365,18 +376,28 @@ internal fun rememberDataSourcesState(viewModel: AppViewModel): DataSourcesState
                 DataFileImport.Lifting -> liftingImportLauncher.launch(arrayOf("text/*", "*/*"))
                 DataFileImport.ActivityFiles -> activityFileImportLauncher.launch(arrayOf("*/*"))
                 DataFileImport.WearableExport -> wearableImportLauncher.launch(arrayOf("application/zip", "text/*", "*/*"))
-                DataFileImport.Xiaomi -> xiaomiImportLauncher.launch(arrayOf("application/zip", "text/*", "*/*"))
             }
         },
-        removeAppleHealth = {
+        removeAppleHealth = remove@{
+            if (startedHere || !transferAccess(appContext).canTransfer) return@remove
             startedHere = true
+            val generation = viewModel.noopApp.writerAdmission.currentGeneration()
             scope.launch {
                 try {
-                    withContext(Dispatchers.IO) { viewModel.deletePairedDeviceData("apple-health") }
+                    val erased = viewModel.deletePairedDeviceData(com.noop.data.WhoopRepository.APPLE_HEALTH_SOURCE, generation)
                     refreshCounts()
-                    Toast.makeText(context, "Apple Health data removed.", Toast.LENGTH_SHORT).show()
+                    val message = when (erased) {
+                        DeviceErasure.Complete -> "Apple Health data removed."
+                        DeviceErasure.MotionPending -> "Apple Health data removed. Check device files in Paired devices."
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                } catch (e: com.noop.core.CoreUserInputs.RestartRequired) {
+                    Toast.makeText(context, e.message, Toast.LENGTH_LONG).show()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (_: Exception) {
+                    refreshCounts()
+                    Toast.makeText(context, "Removal was not confirmed. Check the data and Paired devices.", Toast.LENGTH_LONG).show()
                 } finally {
                     startedHere = false
                 }

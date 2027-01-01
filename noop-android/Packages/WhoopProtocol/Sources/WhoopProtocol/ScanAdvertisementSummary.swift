@@ -17,12 +17,12 @@ import Foundation
 /// modes apart, which is the whole question, and carrying nothing identifying.
 ///
 /// Kotlin twin: `ScanAdvertisementSummary`.
-public enum ScanAdvertisementSummary {
+package enum ScanAdvertisementSummary {
 
     /// - Parameters:
     ///   - localNameLength: the local name's SIZE IN UTF-8 BYTES (see `localNameLength(_:)`), which can
     ///     differ between advertising modes and, unlike the name itself, identifies nobody.
-    public static func line(flags: Int?,
+    package static func line(flags: Int?,
                             serviceUuids: [String],
                             serviceDataLengths: [String: Int],
                             manufacturerDataLengths: [Int: Int],
@@ -75,7 +75,7 @@ public enum ScanAdvertisementSummary {
     /// Bytes rather than either platform's string model because the AD local-name field IS a UTF-8 byte
     /// run: it is the physically meaningful number, and it is identical on both platforms by
     /// construction instead of by one imitating the other.
-    public static func localNameLength(_ name: String?) -> Int? {
+    package static func localNameLength(_ name: String?) -> Int? {
         name.map { $0.utf8.count }
     }
 

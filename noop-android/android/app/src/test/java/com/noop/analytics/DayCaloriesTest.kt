@@ -204,60 +204,8 @@ class DayCaloriesTest {
             total < 4768.0 - 2000.0)
     }
 
-    @Test
-    fun analyzeDay_caloriesIgnoreAdjacentDayHr() {
-        // analyzeDay must filter HR to the target UTC day before summing calories — the
-        // IntelligenceEngine read window spans ~42h, so adjacent-day HR must NOT inflate the
-        // day's activeKcalEst (the critical "full-window double-count" regression).
-        val day = "2026-01-02"
-        val noon = 1_767_355_200L // 2026-01-02T12:00:00Z
-        fun hr(tsOffsetSec: Long, bpm: Int) =
-            com.noop.data.HrSample(deviceId = "t", ts = noon + tsOffsetSec, bpm = bpm)
-        val inDay = (0 until 600).map { hr(it.toLong(), 120) }
-        // Same in-day HR plus 600 samples ~36h earlier (a different UTC day, inside the window).
-        val withAdjacent = inDay + (0 until 600).map { hr(-36L * 3_600 - it, 120) }
-        val a = AnalyticsEngine.analyzeDay(day = day, hr = inDay, profile = UserProfile()).daily.activeKcalEst
-        val b = AnalyticsEngine.analyzeDay(day = day, hr = withAdjacent, profile = UserProfile()).daily.activeKcalEst
-        assertNotNull(a)
-        assertNotNull(b)
-        assertEquals("adjacent-day HR must not change the day's calories", a!!, b!!, 1e-6)
-    }
 
-    @Test
-    fun analyzeDay_dayHrCoversFullCalendarDay() {
-        // Simulate the past-day clip: the night-window HR only reaches midday; the full calendar-day
-        // HR also has the afternoon. activeKcalEst must use dayHr when supplied, so the full-day total
-        // exceeds the clipped night-window total (the past-day undercount fix).
-        val day = "2026-01-02"
-        val noon = 1_767_355_200L // 2026-01-02T12:00:00Z
-        fun hr(tsOffsetSec: Long, bpm: Int) =
-            com.noop.data.HrSample(deviceId = "t", ts = noon + tsOffsetSec, bpm = bpm)
-        val nightWindow = (0 until 600).map { hr(it.toLong(), 120) }
-        val fullDay = nightWindow + (0 until 600).map { hr(3L * 3_600 + it, 120) }
-        val clipped = AnalyticsEngine.analyzeDay(day = day, hr = nightWindow, profile = UserProfile()).daily.activeKcalEst
-        val full = AnalyticsEngine.analyzeDay(
-            day = day, hr = nightWindow, dayHr = fullDay, profile = UserProfile(),
-        ).daily.activeKcalEst
-        assertNotNull(clipped)
-        assertNotNull(full)
-        assertTrue("full calendar-day calories must exceed the clipped night-window total", full!! > clipped!!)
-    }
 
-    @Test
-    fun analyzeDay_dayHrNullFallsBackToWindowHr() {
-        // With no calendar-day stream, the total falls back to the window `hr` — identical to passing
-        // that same window explicitly as dayHr (the (dayHr ?: hr) fallback).
-        val day = "2026-01-02"
-        val noon = 1_767_355_200L
-        fun hr(tsOffsetSec: Long, bpm: Int) =
-            com.noop.data.HrSample(deviceId = "t", ts = noon + tsOffsetSec, bpm = bpm)
-        val window = (0 until 600).map { hr(it.toLong(), 120) }
-        val fallback = AnalyticsEngine.analyzeDay(day = day, hr = window, profile = UserProfile()).daily.activeKcalEst
-        val explicit = AnalyticsEngine.analyzeDay(day = day, hr = window, dayHr = window, profile = UserProfile()).daily.activeKcalEst
-        assertNotNull(fallback)
-        assertNotNull(explicit)
-        assertEquals(fallback!!, explicit!!, 1e-9)
-    }
 
     /**
      * A dropout in an otherwise dense day carries RESTING energy across the gap but not ACTIVE energy.

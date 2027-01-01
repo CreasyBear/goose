@@ -53,12 +53,22 @@ object EffortScore {
 
     enum class ZoneScheme(val raw: String, val thresholds: DoubleArray) {
         HRR50("hrr50", doubleArrayOf(0.50, 0.60, 0.70, 0.80, 0.90)),
-        HRR40("hrr40", doubleArrayOf(0.40, 0.60, 0.70, 0.80, 0.90)),
+        HRR40("hrr40", doubleArrayOf(0.40, 0.60, 0.70, 0.80, 0.90));
+
+        fun bucket(bpm: Double, restingHR: Double, hrReserve: Double): Int {
+            for (i in thresholds.lastIndex downTo 0) {
+                if (bpm >= restingHR + thresholds[i] * hrReserve) return i + 1
+            }
+            return 0
+        }
     }
 
     enum class Refusal(val raw: String) {
         NO_HEART_RATE("noHeartRate"),
         TOO_FEW_READINGS("tooFewReadings"),
+        /** No setting, and no birth date to work one out from. */
+        NO_MAXIMUM_HEART_RATE("noMaximumHeartRate"),
+        NO_RESTING_HEART_RATE("noRestingHeartRate"),
         INVALID_RESERVE("invalidReserve"),
         NO_CREDITED_TIME("noCreditedTime"),
     }
@@ -173,14 +183,8 @@ object EffortScore {
     }
 
     /** Bucket index (0..5) using unrounded `edge(p) = restingHR + p * hrReserve`, inclusive lower / exclusive upper. */
-    fun zoneBucket(bpm: Double, restingHR: Double, hrReserve: Double, scheme: ZoneScheme = ZoneScheme.HRR50): Int {
-        val thresholds = scheme.thresholds
-        for (i in thresholds.lastIndex downTo 0) {
-            val edge = restingHR + thresholds[i] * hrReserve
-            if (bpm >= edge) return i + 1
-        }
-        return 0
-    }
+    fun zoneBucket(bpm: Double, restingHR: Double, hrReserve: Double, scheme: ZoneScheme = ZoneScheme.HRR50): Int =
+        scheme.bucket(bpm, restingHR, hrReserve)
 
     internal fun evaluateSampleValidity(
         bpm: Int,
@@ -245,20 +249,21 @@ object EffortScore {
         windowStart: Long? = null,
         windowEnd: Long? = null,
         maxHR: Double? = null,
-        maxHRSource: String = "default",
-        restingHR: Double = StrainScorer.defaultRestingHR,
-        restingHRSource: String = "default",
+        maxHRSource: String = "missing",
+        restingHR: Double? = null,
+        restingHRSource: String = "missing",
         lowIntensity: LowIntensity = LowIntensity.CountedIn(emptyList()),
         strengthLoad: Double = 0.0,
         validity: Validity = Validity.REPORT,
         zoneScheme: ZoneScheme = ZoneScheme.HRR50,
         validityEvidence: Map<Long, HrValidityEvidence>? = null,
     ): EffortResult {
-        val effMax = maxHR ?: StrainScorer.defaultMaxHR().toDouble()
-        val resolvedMaxSource = if (maxHR != null) maxHRSource else "default"
-        val validReserve = effMax.isFinite() && restingHR.isFinite() && effMax > 0.0 && restingHR > 0.0 && effMax > restingHR
+        val effMax = maxHR ?: 0.0
+        val effResting = restingHR ?: 0.0
+        val resolvedMaxSource = if (maxHR != null) maxHRSource else "missing"
+        val validReserve = effMax.isFinite() && effResting.isFinite() && effMax > 0.0 && effResting > 0.0 && effMax > effResting
         val safeMax = if (effMax.isFinite()) effMax else 0.0
-        val safeResting = if (restingHR.isFinite()) restingHR else 0.0
+        val safeResting = if (effResting.isFinite()) effResting else 0.0
 
         val hasWindow = windowStart != null && windowEnd != null
         val windowSeconds = if (hasWindow) max(0L, windowEnd!! - windowStart!!) else 0L
@@ -383,7 +388,13 @@ object EffortScore {
             return EffortResult(
                 recipeId = EFFORT_RECIPE_ID,
                 value = null,
-                refusal = Refusal.INVALID_RESERVE,
+                // A day without a reading says that first, as the core does.
+                refusal = when {
+                    m == 0 && (effMax == 0.0 || effResting == 0.0) -> Refusal.NO_HEART_RATE
+                    effMax == 0.0 -> Refusal.NO_MAXIMUM_HEART_RATE
+                    effResting == 0.0 -> Refusal.NO_RESTING_HEART_RATE
+                    else -> Refusal.INVALID_RESERVE
+                },
                 load = null,
                 hrMax = safeMax,
                 hrMaxSource = resolvedMaxSource,
@@ -413,13 +424,13 @@ object EffortScore {
             )
         }
 
-        val hrReserve = effMax - restingHR
+        val hrReserve = effMax - effResting
         val zoneSec = LongArray(6)
         for (i in 0 until m) {
             if (candidates[i].passes) {
                 val sec = perSampleCreditedSec[i]
                 if (sec > 0L) {
-                    val bucket = zoneBucket(candidates[i].bpm.toDouble(), restingHR, hrReserve, zoneScheme)
+                    val bucket = zoneBucket(candidates[i].bpm.toDouble(), effResting, hrReserve, zoneScheme)
                     zoneSec[bucket] += sec
                 }
             }
@@ -478,7 +489,7 @@ object EffortScore {
         var uncountedLowIntensity = 0
         for (i in 0 until m) {
             if (!candidates[i].passes) continue
-            val x = StrainScorer.pctHRR(candidates[i].bpm.toDouble(), restingHR, hrReserve)
+            val x = StrainScorer.pctHRR(candidates[i].bpm.toDouble(), effResting, hrReserve)
             var weight = effortWeight(x)
             if (x < effortOutsideWorkoutFloor && activeSpans != null) {
                 val ts = candidates[i].ts

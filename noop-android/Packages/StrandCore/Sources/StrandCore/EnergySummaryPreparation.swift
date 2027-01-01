@@ -4,23 +4,23 @@ import WhoopStore
 
 /// The common daily-energy read model. Inputs retain their recording sources; source selection,
 /// historical body mass, coverage and logged-workout pricing follow one path on every platform.
-public enum EnergySummaryPreparation {
-    public struct Inputs {
-        public var appleByDay: [String: AppleDaily]
-        public var strapByDay: [String: DailyMetric]
-        public var derivedByDay: [String: WhoopDailyEnergyRow]
-        public var strapActiveByDay: [String: Double]
-        public var stepHoursByDay: [String: [Int]]
-        public var sessionsByDay: [String: [WorkoutRow]]
-        public var weightObservations: [CausalWeightObservation]
-        public var calibrationStatus: EnergyCalibrationStatus
-        public var calibrationFactor: Double?
-        public var shape: ActivityShape?
-        public var adaptivePrior: Double?
-        public var appleCoverageByDay: [String: Int]
-        public var stride: StepLengthTimeline
+package enum EnergySummaryPreparation {
+    package struct Inputs {
+        package var appleByDay: [String: AppleDaily]
+        package var strapByDay: [String: DailyMetric]
+        package var derivedByDay: [String: WhoopDailyEnergyRow]
+        package var strapActiveByDay: [String: Double]
+        package var stepHoursByDay: [String: [Int]]
+        package var sessionsByDay: [String: [WorkoutRow]]
+        package var weightObservations: [CausalWeightObservation]
+        package var calibrationStatus: EnergyCalibrationStatus
+        package var calibrationFactor: Double?
+        package var shape: ActivityShape?
+        package var adaptivePrior: Double?
+        package var appleCoverageByDay: [String: Int]
+        package var stride: StepLengthTimeline
 
-        public init(appleByDay: [String: AppleDaily], strapByDay: [String: DailyMetric],
+        package init(appleByDay: [String: AppleDaily], strapByDay: [String: DailyMetric],
                     derivedByDay: [String: WhoopDailyEnergyRow], strapActiveByDay: [String: Double],
                     stepHoursByDay: [String: [Int]], sessionsByDay: [String: [WorkoutRow]],
                     weightObservations: [CausalWeightObservation], calibrationStatus: EnergyCalibrationStatus,
@@ -35,9 +35,9 @@ public enum EnergySummaryPreparation {
         }
     }
 
-    public static func summaries(_ source: Inputs, profile: UserProfile, hrMax: Double?, now: Date,
+    package static func summaries(_ source: Inputs, profile: UserProfile, hrMax: Double?, now: Date,
                                  calendar: Calendar = .current, bodyFatOn: (String) -> Double?) -> [DailyEnergySummary] {
-        let todayKey = StoreReader.localDayKey(now)
+        let todayKey = GooseDay(of: now).iso
         let appleByDay = source.appleByDay, strapByDay = source.strapByDay, derivedByDay = source.derivedByDay
         let strapActiveByDay = source.strapActiveByDay, stepHoursByDay = source.stepHoursByDay
         let sessionsByDay = source.sessionsByDay, weightObservations = source.weightObservations
@@ -50,7 +50,7 @@ public enum EnergySummaryPreparation {
         // estimated basal rate" simply never appeared. Past days stay data-driven — an empty card for
         // every unworn day last month would be noise, not honesty.
         let allDays = Set(appleByDay.keys).union(strapByDay.keys)
-            .union(derivedByDay.keys).union([todayKey]).sorted()
+            .union(derivedByDay.keys).union([todayKey]).filter { $0 <= todayKey }.sorted()
         return allDays.map { day in
             let apple = appleByDay[day]
             let strap = strapByDay[day]
@@ -108,14 +108,14 @@ public enum EnergySummaryPreparation {
             return EnergyEngine.summarize(
                 inputs,
                 profile: dayProfile,
-                context: dayContext(day: day, now: now, calendar: calendar),
+                context: dayContext(day: day, now: now, calendar: calendar, isOfDate: strapEnergy == nil && apple != nil),
                 shape: shape,
                 adaptivePriorKcal: adaptivePrior)
         }
     }
 
     /// Only measured or modelled active energy reaches goals; a missing reading stays absent.
-    public static func activeValues(_ summaries: [DailyEnergySummary]) -> [String: Double] {
+    package static func activeValues(_ summaries: [DailyEnergySummary]) -> [String: Double] {
         var result: [String: Double] = [:]
         for summary in summaries {
             if let active = summary.activeBurnedSoFar, active.isFinite, active >= 0 { result[summary.day] = active }
@@ -123,7 +123,7 @@ public enum EnergySummaryPreparation {
         return result
     }
 
-    public static func activityContribution(_ row: WorkoutRow, profile: UserProfile,
+    package static func activityContribution(_ row: WorkoutRow, profile: UserProfile,
                                                  hrMax: Double?, restingHR: Double?,
                                                  peakMET: Double? = nil)
         -> ActivityContribution? {
@@ -144,7 +144,7 @@ public enum EnergySummaryPreparation {
             .flatMap { contribution($0.kcal, estimated: $0.isEstimated) }
     }
 
-    public static func contributionSource(_ source: String) -> ActivityContribution.Source {
+    package static func contributionSource(_ source: String) -> ActivityContribution.Source {
         switch WorkoutSource.classify(source) {
         case .whoop:        return .whoop
         case .apple:        return .apple
@@ -158,8 +158,16 @@ public enum EnergySummaryPreparation {
         }
     }
 
-    public static func dayContext(day: String, now: Date = Date(),
-                                             calendar: Calendar = .current) -> EnergyEngine.DayContext {
+    /// The hours that a day's energy was used in: those of `GooseDay`. What the phone or the watch says of a day is of its date, and
+    /// nobody can say which part of it was before 04:00, so a day that rests on that alone (`isOfDate`) has the hours of the date.
+    package static func dayContext(day: String, now: Date = Date(), calendar: Calendar = .current,
+                                  isOfDate: Bool = false) -> EnergyEngine.DayContext {
+        if !isOfDate {
+            guard let date = GooseDay(iso: day), let span = date.span else { return .completePastDay }
+            let elapsed = now.timeIntervalSince1970 - Double(span.lowerBound)
+            return EnergyEngine.DayContext(isToday: GooseDay(of: now) == date, dayDurationSeconds: Double(span.count),
+                                           elapsedSeconds: elapsed, startTs: span.lowerBound)
+        }
         var parseCalendar = calendar
         parseCalendar.locale = Locale(identifier: "en_US_POSIX")
         let parts = day.split(separator: "-").compactMap { Int($0) }

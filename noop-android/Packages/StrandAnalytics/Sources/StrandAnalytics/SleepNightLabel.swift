@@ -14,7 +14,7 @@ import Foundation
 /// both halves because Android localises through resource ids instead.
 ///
 /// Kotlin twin: `calendarNightsAgo`.
-public enum SleepNightLabel {
+enum SleepNightLabel {
 
     /// How many nights back the carousel entry at `offset` is FROM TODAY.
     ///
@@ -36,7 +36,7 @@ public enum SleepNightLabel {
     /// roll, the night's calendar date is already tomorrow relative to the logical day. Falling back
     /// to the offset is the right answer there, so that branch carries a real case and must not be
     /// narrowed to an error path.
-    public static func nightsAgo(
+    static func nightsAgo(
         wakeTimestamps: [Int?],
         offset: Int,
         today: Date,

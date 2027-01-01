@@ -1,5 +1,6 @@
 package com.noop.ui.designsystem
 
+import kotlin.math.hypot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
@@ -27,7 +28,7 @@ fun catmullRomSlope(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float
  * (px per px). Measuring only vertically thins a line wherever it climbs or falls steeply; this keeps its width.
  */
 fun perpendicularCurveDistance(verticalOffsetPx: Float, slope: Float): Float =
-    abs(verticalOffsetPx) / sqrt(1f + slope * slope)
+    abs(verticalOffsetPx) / hypot(1f, slope)
 
 /**
  * Appends a smooth Catmull-Rom curve through [points] to this path, which must already stand on `points[0]`.

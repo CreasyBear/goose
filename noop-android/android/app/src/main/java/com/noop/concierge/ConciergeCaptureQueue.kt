@@ -50,16 +50,24 @@ data class CaptureQueueEntry(
  * - Auto-sweeps entries older than [EXPIRY_MS] (7 days) and any orphan `.jpg` / `.tmp` files.
  * - Survives process restarts cleanly and cleans up `{jobId}.jpg` on [remove].
  */
-class ConciergeCaptureQueue(
+class ConciergeCaptureQueue internal constructor(
     val directory: File,
-    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val clock: () -> Long,
+    private val rename: (File, File) -> Boolean,
 ) {
+    constructor(directory: File, clock: () -> Long = { System.currentTimeMillis() }) :
+        this(directory, clock, File::renameTo)
+
     /**
      * Shared monitor keyed by canonical directory path so concurrent `forContext(ctx)` instances
      * (e.g. foreground capture vs background resolution/sweep) serialize cleanly on `queue.json`
      * and `.tmp` files with zero lost updates.
      */
     private val lock: Any = lockFor(directory)
+
+    init {
+        synchronized(lock) { recoverReplacementLocked() }
+    }
 
     /**
      * Enqueue pre-encoded JPEG bytes locally (`<200ms`, zero network).
@@ -82,13 +90,12 @@ class ConciergeCaptureQueue(
 
         try {
             prepareDirectory()
+            if (!recoverReplacementLocked()) return@synchronized null
             val entries = loadEntriesLocked().toMutableList()
             val filesToDeleteAfterPersist = mutableListOf<String>()
             filesToDeleteAfterPersist.addAll(sweepExpiredEntriesLocked(entries, nowEpochMs))
 
-            // Track whether this call replaces an existing jobId so a failed manifest write never
-            // deletes a pre-existing photo file.
-            val replacingExisting = entries.removeAll { it.jobId == jobId }
+            entries.removeAll { it.jobId == jobId }
 
             // Enforce hard caps (20 items, 10 MB total) by evicting oldest entries first.
             entries.sortBy { it.createdAtEpochMs }
@@ -101,7 +108,6 @@ class ConciergeCaptureQueue(
 
             val fileName = "$jobId.jpg"
             val targetPhoto = File(directory, fileName)
-            writeAtomic(targetPhoto, jpegBytes)
 
             val entry = CaptureQueueEntry(
                 jobId = jobId,
@@ -117,13 +123,16 @@ class ConciergeCaptureQueue(
                 note = note?.takeIf { it.isNotBlank() },
             )
             entries.add(entry)
-            try {
-                persistEntriesLocked(entries)
-            } catch (e: IOException) {
-                if (!replacingExisting) {
+            if (targetPhoto.isFile) {
+                replacePhotoLocked(entry.jobId, jpegBytes, entries)
+            } else {
+                writeAtomic(targetPhoto, jpegBytes)
+                try {
+                    persistEntriesLocked(entries)
+                } catch (e: IOException) {
                     targetPhoto.delete()
+                    throw e
                 }
-                throw e
             }
             for (obsoleteFile in filesToDeleteAfterPersist) {
                 if (obsoleteFile != fileName) {
@@ -171,9 +180,14 @@ class ConciergeCaptureQueue(
     }
 
     /** Return the local photo [File] for [jobId] inside [directory]. */
-    fun photoFile(jobId: String): File {
+    fun photoFile(jobId: String): File = synchronized(lock) {
         require(isValidJobId(jobId)) { "Invalid queue jobId." }
-        return File(directory, "$jobId.jpg")
+        val previous = File(directory, "$jobId$PREVIOUS_SUFFIX")
+        if (previous.isFile && pendingManifest().exists() && !recoverReplacementLocked()) {
+            // A second filesystem refusal can delay restoration of the canonical name.
+            return@synchronized previous
+        }
+        File(directory, "$jobId.jpg")
     }
 
     /**
@@ -189,6 +203,7 @@ class ConciergeCaptureQueue(
         nowEpochMs: Long = clock(),
     ): CaptureQueueEntry? = synchronized(lock) {
         if (!isValidJobId(jobId)) return@synchronized null
+        if (!recoverReplacementLocked()) return@synchronized null
         val entries = loadEntriesLocked().toMutableList()
         val idx = entries.indexOfFirst { it.jobId == jobId }
         if (idx < 0) return@synchronized null
@@ -216,6 +231,7 @@ class ConciergeCaptureQueue(
      */
     fun remove(jobId: String): Boolean = synchronized(lock) {
         if (!isValidJobId(jobId)) return@synchronized false
+        if (!recoverReplacementLocked()) return@synchronized false
         val entries = loadEntriesLocked().toMutableList()
         val removedEntry = entries.removeAll { it.jobId == jobId }
         if (removedEntry) {
@@ -238,6 +254,7 @@ class ConciergeCaptureQueue(
      */
     fun sweep(nowEpochMs: Long = clock()): Int = synchronized(lock) {
         if (!directory.isDirectory) return@synchronized 0
+        if (!recoverReplacementLocked()) return@synchronized 0
         val entries = loadEntriesLocked().toMutableList()
         val expiredPhotoFiles = sweepExpiredEntriesLocked(entries, nowEpochMs)
         var expiredCount = 0
@@ -339,42 +356,84 @@ class ConciergeCaptureQueue(
         writeAtomic(manifestFile(), payload)
     }
 
-    private fun writeAtomic(target: File, bytes: ByteArray) {
+    private fun pendingManifest() = File(directory, "$MANIFEST_NAME.tmp")
+
+    /**
+     * The directory lock permits one replacement at a time. Stage the entire next manifest
+     * before parking the old photo. Renaming that manifest consumes the pending file and
+     * commits the pair, even when both jobs have identical metadata. No other writer or
+     * sweep may reuse/remove the pending file until the previous photo is accounted for.
+     */
+    private fun replacePhotoLocked(jobId: String, bytes: ByteArray, entries: List<CaptureQueueEntry>) {
+        val pending = pendingManifest()
+        val photo = File(directory, "$jobId.jpg")
+        val previous = File(directory, "$jobId$PREVIOUS_SUFFIX")
+        try {
+            stage(pending, encodeManifestJson(entries).toByteArray(Charsets.UTF_8))
+            writeAtomic(photo, bytes) {
+                if (!photo.renameTo(previous)) throw IOException("Could not retain original photo")
+            }
+            publish(pending, manifestFile())
+        } finally {
+            // Leave both files for recovery if the rollback rename itself fails.
+            if (previous.exists()) recoverReplacementLocked() else pending.delete()
+        }
+    }
+
+    private fun recoverReplacementLocked(): Boolean {
+        if (!directory.isDirectory) return true
+        val files = directory.listFiles() ?: return false
+        val backups = files.filter { it.name.endsWith(PREVIOUS_SUFFIX) }
+        if (backups.isEmpty()) return true
+        val previous = backups.singleOrNull() ?: return false
+        val id = previous.name.removeSuffix(PREVIOUS_SUFFIX)
+        if (!isValidJobId(id) || !previous.isFile) return false
+        val pending = pendingManifest()
+        val photo = File(directory, "$id.jpg")
+        if (!pending.exists()) return manifestFile().isFile && photo.isFile && previous.delete()
+        if (!pending.isFile || !previous.renameTo(photo)) return false
+        pending.delete()
+        return true
+    }
+
+    private fun writeAtomic(target: File, bytes: ByteArray, beforePublish: () -> Unit = {}) {
         prepareDirectory()
         val tmp = File(directory, "${target.name}.tmp")
         try {
-            FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-                try {
-                    out.fd.sync()
-                } catch (_: Exception) {
-                    // Some virtual/test filesystems do not support fsync
-                }
-            }
-            if (!tmp.renameTo(target)) {
-                if (target.exists() && !target.delete()) {
-                    throw IOException("Could not replace ${target.name}")
-                }
-                if (!tmp.renameTo(target)) {
-                    throw IOException("Could not atomically rename ${tmp.name} to ${target.name}")
-                }
-            }
-        } catch (e: IOException) {
+            stage(tmp, bytes)
+            beforePublish()
+            publish(tmp, target)
+        } finally {
             tmp.delete()
+        }
+    }
+
+    private fun stage(tmp: File, bytes: ByteArray) {
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.flush()
+            try {
+                out.fd.sync()
+            } catch (_: Exception) {
+                // Some virtual/test filesystems do not support fsync
+            }
+        }
+    }
+
+    private fun publish(tmp: File, target: File) {
+        try {
+            if (!rename(tmp, target)) throw IOException("Could not atomically rename ${tmp.name} to ${target.name}")
+        } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
-            tmp.delete()
             throw IOException("Atomic write failed for ${target.name}", e)
-        } catch (err: Error) {
-            tmp.delete()
-            throw err
         }
     }
 
     companion object {
         const val DIR_NAME = "concierge_queue"
         const val MANIFEST_NAME = "queue.json"
+        private const val PREVIOUS_SUFFIX = ".jpg.previous"
         private const val NOMEDIA_NAME = ".nomedia"
         const val MANIFEST_VERSION = 1
 
@@ -404,6 +463,23 @@ class ConciergeCaptureQueue(
 
         fun forContext(ctx: Context, clock: () -> Long = { System.currentTimeMillis() }): ConciergeCaptureQueue =
             ConciergeCaptureQueue(defaultDir(ctx), clock)
+
+        /**
+         * Reclaims any pending attachments left in `PROCESSING` when a capture host closed before
+         * user confirmation (`DC-P3FBW-077`), returning them to `QUEUED_OFFLINE` without losing data.
+         */
+        fun retainPendingAcrossHostClose(
+            queue: ConciergeCaptureQueue,
+            dayKey: String? = null,
+        ): List<CaptureQueueEntry> {
+            val all = queue.list()
+            for (entry in all) {
+                if (entry.status == CaptureQueueStatus.PROCESSING) {
+                    queue.updateStatus(entry.jobId, CaptureQueueStatus.QUEUED_OFFLINE)
+                }
+            }
+            return queue.list().filter { dayKey == null || it.dayKey == dayKey }
+        }
 
         internal fun isValidJobId(jobId: String): Boolean = SAFE_JOB_ID_REGEX.matches(jobId)
 

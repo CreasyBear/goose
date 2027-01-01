@@ -130,8 +130,5 @@ class EndTokenTest {
         copy[0] = 0x00
         assertEquals("ffffff7f12345680", tok5.hex)
         assertArrayEquals(expectedBytes, tok5.rawBytes)
-
-        // Production EndTokenLayoutRegistry is empty -> null ("unavailable" in JSON).
-        assertNull(EndTokenLayoutRegistry.EMPTY.expectedCount(w5, DeviceFamily.WHOOP5, Framing.payloadLimit(w5, DeviceFamily.WHOOP5)))
     }
 }

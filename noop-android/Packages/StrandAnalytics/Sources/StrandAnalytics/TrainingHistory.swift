@@ -23,11 +23,11 @@ import WhoopStore
 // hide the week the question is usually about.
 
 /// How far back a history view reaches.
-public enum TrainingHistorySpan: String, CaseIterable, Sendable, Codable {
+enum TrainingHistorySpan: String, CaseIterable, Sendable, Codable {
     case threeMonths, oneYear, fiveYears, all
 
     /// Days the span covers, nil for the whole history.
-    public var days: Int? {
+    var days: Int? {
         switch self {
         case .threeMonths: return 92
         case .oneYear: return 365
@@ -38,15 +38,15 @@ public enum TrainingHistorySpan: String, CaseIterable, Sendable, Codable {
 }
 
 /// What one bar stands for.
-public enum TrainingHistoryResolution: String, Sendable, Codable {
+enum TrainingHistoryResolution: String, Sendable, Codable {
     case day, week, month
 
     /// The longest window still drawn in days.
-    public static let dayLimit = 92
+    static let dayLimit = 92
     /// The longest window still drawn in weeks.
-    public static let weekLimit = 731
+    static let weekLimit = 731
 
-    public static func forWindow(days: Int) -> TrainingHistoryResolution {
+    static func forWindow(days: Int) -> TrainingHistoryResolution {
         if days <= dayLimit { return .day }
         if days <= weekLimit { return .week }
         return .month
@@ -54,14 +54,14 @@ public enum TrainingHistoryResolution: String, Sendable, Codable {
 }
 
 /// The days a history view covers and how it groups them.
-public struct TrainingHistoryRange: Equatable, Sendable {
+struct TrainingHistoryRange: Equatable, Sendable {
     /// First day of the first period (a Monday for weeks, the 1st for months).
-    public let first: String
+    let first: String
     /// Last day shown, inclusive.
-    public let last: String
-    public let resolution: TrainingHistoryResolution
+    let last: String
+    let resolution: TrainingHistoryResolution
 
-    public init(first: String, last: String, resolution: TrainingHistoryResolution) {
+    init(first: String, last: String, resolution: TrainingHistoryResolution) {
         self.first = first
         self.last = last
         self.resolution = resolution
@@ -69,43 +69,43 @@ public struct TrainingHistoryRange: Equatable, Sendable {
 }
 
 /// One bar's days, inclusive at both ends. The last period may be cut short by the range's end.
-public struct TrainingHistoryPeriod: Equatable, Sendable, Hashable {
-    public let start: String
-    public let end: String
+struct TrainingHistoryPeriod: Equatable, Sendable, Hashable {
+    let start: String
+    let end: String
 
-    public init(start: String, end: String) {
+    init(start: String, end: String) {
         self.start = start
         self.end = end
     }
 
-    public var days: Int { TrainingHistory.daysBetween(start, end) + 1 }
+    var days: Int { TrainingHistory.daysBetween(start, end) + 1 }
 
-    public func contains(_ day: String) -> Bool { day >= start && day <= end }
+    func contains(_ day: String) -> Bool { day >= start && day <= end }
 }
 
 /// One lane over one period.
-public struct TrainingHistoryLanePeriod: Equatable, Sendable {
-    public let period: TrainingHistoryPeriod
+struct TrainingHistoryLanePeriod: Equatable, Sendable {
+    let period: TrainingHistoryPeriod
     /// The known days' summed load, in the lane's own unit. Nil when no day of the period was known.
-    public let total: Double?
-    public let knownDays: Int
+    let total: Double?
+    let knownDays: Int
     /// Days with training the data could not price, and no estimate either.
-    public let unknownDays: Int
+    let unknownDays: Int
     /// Days the data could not measure but an estimate covers, and the estimates' sum. Shown apart.
-    public let estimatedDays: Int
-    public let estimatedTotal: Double?
+    let estimatedDays: Int
+    let estimatedTotal: Double?
     /// Days before the lane's history began or after its reading day.
-    public let unrecordedDays: Int
+    let unrecordedDays: Int
     /// The lane's usual for a period this long: the mean known daily load of the 42 days ending on the
     /// period's last recorded day, times the period's recorded days. Nil with fewer than 21 known days.
-    public let level: Double?
+    let level: Double?
     /// The band at the period's last recorded day, as `LaneEngine` read it then. Nil for Session Load.
-    public let band: RelativeLoadBand?
+    let band: RelativeLoadBand?
     /// Sessions the figure rests on, and the sessions there were — the rating quota for Session Load.
-    public let measured: Int?
-    public let possible: Int?
+    let measured: Int?
+    let possible: Int?
 
-    public init(period: TrainingHistoryPeriod, total: Double?, knownDays: Int, unknownDays: Int,
+    init(period: TrainingHistoryPeriod, total: Double?, knownDays: Int, unknownDays: Int,
                 estimatedDays: Int = 0, estimatedTotal: Double? = nil,
                 unrecordedDays: Int, level: Double?, band: RelativeLoadBand?, measured: Int?, possible: Int?) {
         self.period = period
@@ -122,36 +122,36 @@ public struct TrainingHistoryLanePeriod: Equatable, Sendable {
     }
 
     /// Share of the recorded days that were measured, nil when none was recorded.
-    public var coverage: Double? {
+    var coverage: Double? {
         let recorded = knownDays + unknownDays + estimatedDays
         return recorded > 0 ? Double(knownDays) / Double(recorded) : nil
     }
 }
 
 /// A value per period beside the load — e1RM or VO₂max. Nil where the period had no reading.
-public struct TrainingHistoryValue: Equatable, Sendable {
-    public let period: TrainingHistoryPeriod
-    public let value: Double?
+struct TrainingHistoryValue: Equatable, Sendable {
+    let period: TrainingHistoryPeriod
+    let value: Double?
 
-    public init(period: TrainingHistoryPeriod, value: Double?) {
+    init(period: TrainingHistoryPeriod, value: Double?) {
         self.period = period
         self.value = value
     }
 }
 
-public enum TrainingHistory {
+enum TrainingHistory {
 
     /// Days behind the long-term level line — the chronic horizon used for training load since Banister.
-    public static let levelDays = 42
+    static let levelDays = 42
     /// Known days the level needs inside its 42.
-    public static let levelMinimumKnownDays = 21
+    static let levelMinimumKnownDays = 21
     /// Lifts drawn above the strength lane by default.
-    public static let defaultLiftCount = 3
+    static let defaultLiftCount = 3
 
     // MARK: - Days
 
     /// Whole days from `a` to `b` (negative when `b` is earlier).
-    public static func daysBetween(_ a: String, _ b: String) -> Int {
+    static func daysBetween(_ a: String, _ b: String) -> Int {
         guard let (ay, am, ad) = WeeklyDigestEngine.parseYMD(a),
               let (by, bm, bd) = WeeklyDigestEngine.parseYMD(b) else { return 0 }
         return WeeklyDigestEngine.julianDayNumber(by, bm, bd) - WeeklyDigestEngine.julianDayNumber(ay, am, ad)
@@ -172,7 +172,7 @@ public enum TrainingHistory {
     /// The range a span shows, ending on `end`. `.all` starts at `earliest` (the first day any lane holds
     /// data); without data it is one day long. The first day is moved back to its period's start, so no
     /// bar at the left edge stands for a fraction of a week or month.
-    public static func range(span: TrainingHistorySpan, end: String, earliest: String?) -> TrainingHistoryRange {
+    static func range(span: TrainingHistorySpan, end: String, earliest: String?) -> TrainingHistoryRange {
         let start: String
         if let days = span.days {
             start = WeeklyDigestEngine.addDays(end, -(days - 1))
@@ -190,7 +190,7 @@ public enum TrainingHistory {
     }
 
     /// The periods of a range, oldest first.
-    public static func periods(_ range: TrainingHistoryRange) -> [TrainingHistoryPeriod] {
+    static func periods(_ range: TrainingHistoryRange) -> [TrainingHistoryPeriod] {
         guard range.first <= range.last else { return [] }
         var result: [TrainingHistoryPeriod] = []
         var cursor = range.first
@@ -209,7 +209,7 @@ public enum TrainingHistory {
     }
 
     /// The period holding `day`, if the range shows it.
-    public static func period(containing day: String, in periods: [TrainingHistoryPeriod]) -> TrainingHistoryPeriod? {
+    static func period(containing day: String, in periods: [TrainingHistoryPeriod]) -> TrainingHistoryPeriod? {
         periods.first { $0.contains(day) }
     }
 
@@ -226,7 +226,7 @@ public enum TrainingHistory {
     ///   - measuredByDay / possibleByDay: session counts behind the figure, for a coverage quota.
     ///   - estimatedByDay: estimates for some of the unknown days. They stay unknown to the level and the
     ///     band, which read measured load only.
-    public static func lane(dailyByDay: [String: Double], unknownDays: Set<String> = [],
+    static func lane(dailyByDay: [String: Double], unknownDays: Set<String> = [],
                             estimatedByDay: [String: Double] = [:],
                             historyStart: String?, through: String,
                             periods: [TrainingHistoryPeriod],
@@ -306,13 +306,13 @@ public enum TrainingHistory {
     // MARK: - Values beside the load
 
     /// The highest reading per period — the right summary for a session-best e1RM.
-    public static func maxPerPeriod(_ points: [(day: String, value: Double)],
+    static func maxPerPeriod(_ points: [(day: String, value: Double)],
                                     periods: [TrainingHistoryPeriod]) -> [TrainingHistoryValue] {
         summarise(points, periods: periods) { $0.max() }
     }
 
     /// The mean reading per period — for VO₂max, whose estimates arrive weekly.
-    public static func meanPerPeriod(_ points: [(day: String, value: Double)],
+    static func meanPerPeriod(_ points: [(day: String, value: Double)],
                                      periods: [TrainingHistoryPeriod]) -> [TrainingHistoryValue] {
         summarise(points, periods: periods) { $0.isEmpty ? nil : $0.reduce(0, +) / Double($0.count) }
     }
@@ -337,7 +337,7 @@ public enum TrainingHistory {
     /// The exercises trained in the most sessions between `from` and `through`, most first, then by id so
     /// the order never depends on iteration. Only exercises with at least one e1RM are counted: a lift
     /// with no estimate would draw no line.
-    public static func mostTrainedTemplates(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
+    static func mostTrainedTemplates(workouts: [HevyWorkout], templates: [String: HevyExerciseTemplate],
                                             from: String, through: String, tzOffsetSeconds: Int = 0,
                                             limit: Int = defaultLiftCount) -> [String] {
         var sessions: [String: Int] = [:]
@@ -359,7 +359,7 @@ public enum TrainingHistory {
     }
 
     /// One lift's session-best e1RM, highest per period.
-    public static func liftSeries(templateId: String, workouts: [HevyWorkout],
+    static func liftSeries(templateId: String, workouts: [HevyWorkout],
                                   templates: [String: HevyExerciseTemplate],
                                   periods: [TrainingHistoryPeriod], tzOffsetSeconds: Int = 0) -> [TrainingHistoryValue] {
         let points = StrengthSession.exerciseHistory(templateId: templateId, workouts: workouts,

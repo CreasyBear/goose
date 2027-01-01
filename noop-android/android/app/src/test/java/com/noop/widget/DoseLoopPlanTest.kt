@@ -13,28 +13,22 @@ class DoseLoopPlanTest {
 
     @Test
     fun `no widget and no reminders schedules nothing even with a dose coming due`() {
-        assertEquals(DoseLoopPlan(refreshWidget = false, wakeAtSec = null), planDoseLoop(0, false, now + 600, 0L, now))
+        assertEquals(DoseLoopPlan(refreshWidget = false, wakeAtSec = null), planDoseLoop(0, false, now + 600, now))
     }
 
     @Test
     fun `enabling the first widget redraws it once and arms no work when nothing is due`() {
-        assertEquals(DoseLoopPlan(refreshWidget = true, wakeAtSec = null), planDoseLoop(1, false, null, 0L, now))
+        assertEquals(DoseLoopPlan(refreshWidget = true, wakeAtSec = null), planDoseLoop(1, false, null, now))
     }
 
     @Test
     fun `reminders alone wake for the next due dose without drawing a widget`() {
-        assertEquals(DoseLoopPlan(refreshWidget = false, wakeAtSec = now + 600), planDoseLoop(0, true, now + 600, 0L, now))
+        assertEquals(DoseLoopPlan(refreshWidget = false, wakeAtSec = now + 600), planDoseLoop(0, true, now + 600, now))
     }
 
     @Test
     fun `a wake in the past is never armed`() {
-        assertEquals(null, planDoseLoop(1, true, now - 1, 0L, now).wakeAtSec)
-    }
-
-    @Test
-    fun `a snooze ending first wakes at its end, and only while reminders are on`() {
-        assertEquals(now + 900, planDoseLoop(1, true, now + 3_600, now + 900, now).wakeAtSec)
-        assertEquals(now + 3_600, planDoseLoop(1, false, now + 3_600, now + 900, now).wakeAtSec)
+        assertEquals(null, planDoseLoop(1, true, now - 1, now).wakeAtSec)
     }
 
     @Test
@@ -55,8 +49,8 @@ class DoseLoopPlanTest {
     /** A2: a placed widget showing Undo wakes when the window closes, so the button does not outlive it. */
     @Test
     fun `a live undo wakes the widget when its window closes`() {
-        assertEquals(now + 900, planDoseLoop(1, false, now + 86_400, 0L, now, undoClosesAtSec = now + 900).wakeAtSec)
-        assertEquals(null, planDoseLoop(0, true, null, 0L, now, undoClosesAtSec = now + 900).wakeAtSec)
-        assertEquals(null, planDoseLoop(1, true, null, 0L, now, undoClosesAtSec = now - 1).wakeAtSec)
+        assertEquals(now + 900, planDoseLoop(1, false, now + 86_400, now, undoClosesAtSec = now + 900).wakeAtSec)
+        assertEquals(null, planDoseLoop(0, true, null, now, undoClosesAtSec = now + 900).wakeAtSec)
+        assertEquals(null, planDoseLoop(1, true, null, now, undoClosesAtSec = now - 1).wakeAtSec)
     }
 }

@@ -45,8 +45,8 @@ public enum TrainingLaneKind: String, Sendable, Codable, CaseIterable {
 /// What was done on each day beside the load figure itself — enough for the guards to tell a sparse
 /// history from a real one. Days without an entry had no session.
 public struct LaneActivity: Equatable, Sendable {
-    public let sessionsByDay: [String: Int]
-    public let minutesByDay: [String: Double]
+    package let sessionsByDay: [String: Int]
+    let minutesByDay: [String: Double]
 
     public init(sessionsByDay: [String: Int], minutesByDay: [String: Double] = [:]) {
         self.sessionsByDay = sessionsByDay
@@ -63,9 +63,9 @@ public struct LaneThresholds: Equatable, Sendable {
     /// Above this ratio the band is `.higher`.
     public let above: Double
     /// Above this ratio the band is `.muchHigher`.
-    public let wellAbove: Double
+    let wellAbove: Double
     /// True when the edges come from the wearer's own weekly variation.
-    public let isPersonal: Bool
+    let isPersonal: Bool
 
     public init(below: Double, above: Double, wellAbove: Double, isPersonal: Bool) {
         self.below = below
@@ -89,14 +89,14 @@ public struct LaneReading: Equatable, Sendable {
     /// The day the reading describes (see `LaneEngine.readingDay`).
     public let day: String
     public let relative: RelativeLoadReading
-    public let thresholds: LaneThresholds?
+    let thresholds: LaneThresholds?
     /// Nil while there is no comparison, or while the guard withholds one.
     public let band: RelativeLoadBand?
-    public let guardState: LaneGuard
+    let guardState: LaneGuard
     /// Consecutive days, ending on `day`, spent in the below band (at most `LaneEngine.belowRunLookbackDays`).
-    public let daysBelowUsual: Int
+    let daysBelowUsual: Int
     /// True when at least half of the fourteen days before `day` were above or well above usual.
-    public let followsHighPhase: Bool
+    let followsHighPhase: Bool
 
     public init(day: String, relative: RelativeLoadReading, thresholds: LaneThresholds?, band: RelativeLoadBand?,
                 guardState: LaneGuard, daysBelowUsual: Int, followsHighPhase: Bool) {
@@ -112,19 +112,19 @@ public struct LaneReading: Equatable, Sendable {
     public var trend: LoadTrend? { relative.trend }
 
     /// The same reading with another band — for screenshot QA overrides, never for analysis.
-    public func replacingBand(_ band: RelativeLoadBand?) -> LaneReading {
+    func replacingBand(_ band: RelativeLoadBand?) -> LaneReading {
         LaneReading(day: day, relative: relative, thresholds: thresholds, band: band, guardState: guardState,
                     daysBelowUsual: daysBelowUsual, followsHighPhase: followsHighPhase)
     }
 }
 
 /// The performance evidence a verdict may use: e1RM for strength, the cardio evidence chain for cardio.
-public enum LaneEvidence: String, Equatable, Sendable, Codable {
+enum LaneEvidence: String, Equatable, Sendable, Codable {
     case rising, unclear, falling
     /// No usable performance evidence: a verdict can only describe the load.
     case none
 
-    public init(_ response: StrengthResponse) {
+    init(_ response: StrengthResponse) {
         switch response {
         case .rising: self = .rising
         case .unclear: self = .unclear
@@ -133,7 +133,7 @@ public enum LaneEvidence: String, Equatable, Sendable, Codable {
         }
     }
 
-    public init(_ direction: FitnessDirection) {
+    init(_ direction: FitnessDirection) {
         switch direction {
         case .improving: self = .rising
         case .unclear: self = .unclear
@@ -145,7 +145,7 @@ public enum LaneEvidence: String, Equatable, Sendable, Codable {
 
 /// What the page may say about one lane: a judgement when performance evidence supports one, otherwise
 /// only a description of the load.
-public enum LaneVerdict: Equatable, Sendable {
+enum LaneVerdict: Equatable, Sendable {
     case status(TrainingStatus)
     case loadOnly(RelativeLoadBand)
 }
@@ -155,47 +155,47 @@ public enum LaneEngine {
     // MARK: Edges
 
     /// Polar's 0.8 on NOOP's uncoupled windows.
-    public static let provisionalBelow = 0.75
+    static let provisionalBelow = 0.75
     /// NOOP's own upper edge of "usual".
-    public static let provisionalAbove = 1.15
+    static let provisionalAbove = 1.15
     /// Polar's 1.3 on NOOP's uncoupled windows; also the latest a personal "well above" may start.
-    public static let wellAboveCeiling = 1.44
+    static let wellAboveCeiling = 1.44
 
-    public static let provisionalThresholds = LaneThresholds(below: provisionalBelow, above: provisionalAbove,
+    static let provisionalThresholds = LaneThresholds(below: provisionalBelow, above: provisionalAbove,
                                                              wellAbove: wellAboveCeiling, isPersonal: false)
 
     /// The earliest a personal "well above" may start. A very regular history has a tiny weekly spread,
     /// and without a floor +13 % would read "well above usual"; it may not come sooner than the
     /// provisional "above".
-    public static let personalWellAboveFloor = provisionalAbove
+    static let personalWellAboveFloor = provisionalAbove
     /// The earliest a personal "below usual" may start: a week has to be at least 10 % light.
-    public static let personalBelowCeiling = 0.90
+    static let personalBelowCeiling = 0.90
 
     // MARK: Guards
 
     /// Sessions the baseline must hold before any band is shown.
-    public static let minimumBaselineSessions = 3
+    static let minimumBaselineSessions = 3
     /// WHO weekly minimum of moderate aerobic activity, in minutes.
-    public static let whoCardioMinutesPerWeek = 150.0
+    static let whoCardioMinutesPerWeek = 150.0
     /// WHO weekly minimum of muscle-strengthening days.
-    public static let whoStrengthDaysPerWeek = 2.0
+    static let whoStrengthDaysPerWeek = 2.0
     /// How far past an edge the ratio must go before a band is left.
-    public static let hysteresisMargin = 0.05
+    static let hysteresisMargin = 0.05
     /// Days replayed before each day's band, from a fresh start.
-    public static let hysteresisWarmupDays = 14
+    static let hysteresisWarmupDays = 14
 
     // MARK: Runs
 
     /// How far back a run of below-usual days is counted.
-    public static let belowRunLookbackDays = 60
+    static let belowRunLookbackDays = 60
     /// Days before a reading that decide whether it follows a high phase.
-    public static let highPhaseLookbackDays = 14
+    static let highPhaseLookbackDays = 14
     /// Share of those days that must have been above or well above usual.
-    public static let highPhaseMinimumShare = 0.5
+    static let highPhaseMinimumShare = 0.5
 
     /// Days of the daily series a reading depends on, counting its own day. Data older than this cannot
     /// move it: the longest run looked back over, its warm-up, and each day's eight-week comparison.
-    public static let dependencyDays = TrainingLoad.personalBaselineWeeks * TrainingLoad.recentWindow
+    package static let dependencyDays = TrainingLoad.personalBaselineWeeks * TrainingLoad.recentWindow
         + hysteresisWarmupDays + belowRunLookbackDays - 1
 
     // MARK: - The reading day
@@ -205,14 +205,14 @@ public enum LaneEngine {
     /// A day that has not happened yet is not a rest day. Reading through it put a zero into the recent
     /// week every morning and took it out again after the session, so the same week read −14 % before
     /// breakfast and +14 % after training.
-    public static func readingDay(today: String, hasActivityToday: Bool) -> String {
+    package static func readingDay(today: String, hasActivityToday: Bool) -> String {
         hasActivityToday ? today : WeeklyDigestEngine.addDays(today, -1)
     }
 
     // MARK: - Edges for one day
 
     /// The band edges for a comparison, or nil while there is none.
-    public static func thresholds(for relative: RelativeLoadReading) -> LaneThresholds? {
+    static func thresholds(for relative: RelativeLoadReading) -> LaneThresholds? {
         guard let trend = relative.trend else { return nil }
         guard relative.maturity == .personalBaseline, let range = relative.personalRange else {
             return provisionalThresholds
@@ -226,7 +226,7 @@ public enum LaneEngine {
     }
 
     /// The band a ratio falls in, before any guard or hysteresis.
-    public static func band(ratio: Double, thresholds: LaneThresholds) -> RelativeLoadBand {
+    static func band(ratio: Double, thresholds: LaneThresholds) -> RelativeLoadBand {
         if ratio < thresholds.below { return .below }
         if ratio <= thresholds.above { return .usual }
         if ratio <= thresholds.wellAbove { return .higher }
@@ -236,7 +236,7 @@ public enum LaneEngine {
     // MARK: - Readings
 
     /// One lane's reading through `day`.
-    public static func reading(dailyByDay: [String: Double], unknownDays: Set<String> = [],
+    package static func reading(dailyByDay: [String: Double], unknownDays: Set<String> = [],
                                activity: LaneActivity, lane: TrainingLaneKind,
                                through day: String) -> LaneReading {
         readings(dailyByDay: dailyByDay, unknownDays: unknownDays, activity: activity, lane: lane,
@@ -244,7 +244,7 @@ public enum LaneEngine {
     }
 
     /// Readings for several days at once, sharing one pass over the daily comparisons. Same order as `days`.
-    public static func readings(dailyByDay: [String: Double], unknownDays: Set<String> = [],
+    static func readings(dailyByDay: [String: Double], unknownDays: Set<String> = [],
                                 activity: LaneActivity, lane: TrainingLaneKind,
                                 days: [String]) -> [LaneReading] {
         var timeline = Timeline(dailyByDay: dailyByDay, unknownDays: unknownDays, activity: activity, lane: lane)
@@ -425,7 +425,7 @@ public enum LaneEngine {
     // MARK: - Verdict
 
     /// Days below usual before a lane with no falling performance is called detraining.
-    public static func detrainingAfterDays(_ lane: TrainingLaneKind) -> Int {
+    static func detrainingAfterDays(_ lane: TrainingLaneKind) -> Int {
         lane == .strength ? TrainingStatusModel.strengthDetrainingAfterDays
                           : TrainingStatusModel.cardioDetrainingAfterDays
     }
@@ -444,7 +444,7 @@ public enum LaneEngine {
     /// al. 2013), 14 for cardio (Mujika & Padilla 2000). Below usual straight after a high phase is
     /// `recovering` whatever the evidence says. Without evidence the table describes the load and claims
     /// nothing about what it did: "productive" needs a measured improvement, never load alone.
-    public static func verdict(band: RelativeLoadBand, evidence: LaneEvidence, recovery: RecoveryState,
+    static func verdict(band: RelativeLoadBand, evidence: LaneEvidence, recovery: RecoveryState,
                                followsHighPhase: Bool, daysBelowUsual: Int,
                                lane: TrainingLaneKind) -> LaneVerdict {
         let longBelow = daysBelowUsual >= detrainingAfterDays(lane)
@@ -476,7 +476,7 @@ public enum LaneEngine {
     }
 
     /// The verdict for a reading, or nil while the reading has no band.
-    public static func verdict(_ reading: LaneReading, evidence: LaneEvidence, recovery: RecoveryState,
+    static func verdict(_ reading: LaneReading, evidence: LaneEvidence, recovery: RecoveryState,
                                lane: TrainingLaneKind) -> LaneVerdict? {
         guard let band = reading.band else { return nil }
         return verdict(band: band, evidence: evidence, recovery: recovery,

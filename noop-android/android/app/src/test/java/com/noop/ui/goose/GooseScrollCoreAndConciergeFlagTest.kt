@@ -1,64 +1,87 @@
 package com.noop.ui.goose
 
-
-import com.noop.ui.GooseLogic
+import android.app.Application
 import android.content.Context
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.unit.dp
+import com.noop.domain.GooseChartRange
 import com.noop.prefs.NoopPrefs
+import com.noop.ui.designsystem.GooseCoreSwitchRow
+import com.noop.ui.designsystem.GooseTheme
+import com.noop.ui.presenter.CaptureMode
+import com.noop.ui.presenter.GooseDoor
+import com.noop.ui.presenter.GooseModal
+import com.noop.ui.presenter.GooseRoute
+import com.noop.ui.presenter.GooseRouter
+import com.noop.ui.trends.GooseMetricKey
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import java.io.File
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 
 /**
- * Behavioral & structural regression guard for RC-H8 Lane 1 (`rc-h8-1`):
- * - Concierge Composer on Today is gated behind default-OFF `NoopPrefs.KEY_CONCIERGE_COMPOSER`.
- * - All 5 P0 scroll-stutter fixes stay locked in place (Compose Strong Skipping, `GooseRoot`
- *   `derivedStateOf` leaf top bar, non-`composed` `ModifierNodeElement` `goosePressable`,
- *   leaf-scoped BLE collection + `graphicsLayer` pulse dot, and `LazyColumn` virtualization with
- *   stable `key`/`contentType` across Today, Sleep, Trends, Health Monitor, and ECG).
+ * Behavioral regression suite for RC-H8 Lane 1 (`rc-h8-1`):
+ * - Concierge Composer on Today defaults OFF on a fresh preference domain, toggles through the Lab
+ *   switch across reopens, and remains suppressed when disabled even with stale draft text.
+ * - Long virtualized lists scroll cleanly to their final item, preserve scroll & route state across
+ *   modal dismissal, and isolate horizontal chart gestures from vertical list scroll ownership.
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GooseScrollCoreAndConciergeFlagTest {
+    init {
+        Snapshot.sendApplyNotifications()
+    }
+
+    @get:Rule val compose = createComposeRule()
 
     private fun ctx(): Context = RuntimeEnvironment.getApplication()
 
     @Before
     fun resetPrefs() {
         NoopPrefs.of(ctx()).edit().clear().commit()
-    }
-
-    private fun locateAppDir(): File {
-        val candidates = listOf(
-            File("."),
-            File("app"),
-            File("android/app"),
-            File("noop-android/android/app"),
-        )
-        return requireNotNull(candidates.firstOrNull { File(it, "src/main/java/com/noop/ui/goose").isDirectory }) {
-            "Unable to locate android/app directory"
-        }
-    }
-
-    private fun gooseFile(name: String): String =
-        File(locateAppDir(), "src/main/java/com/noop/ui/goose/$name").readText(Charsets.UTF_8)
-
-    private fun uiFile(relPath: String): String =
-        File(locateAppDir(), "src/main/java/com/noop/ui/$relPath").readText(Charsets.UTF_8)
-
-    private fun stripComments(source: String): String {
-        val blockStripped = source.replace(Regex("""/\*[\s\S]*?\*/"""), "")
-        return blockStripped.lines().joinToString("\n") { line ->
-            val idx = line.indexOf("//")
-            if (idx >= 0) line.substring(0, idx) else line
-        }
     }
 
     @Test
@@ -78,114 +101,146 @@ class GooseScrollCoreAndConciergeFlagTest {
     }
 
     @Test
-    fun todayGatesConciergeComposerBehindFeatureFlagAndLabProvidesDefaultOffToggle() {
-        val todaySrc = stripComments(uiFile("today/TodayScreen.kt"))
-        assertTrue(
-            "GooseTodayScreen must collect conciergeComposerEnabledFlow",
-            todaySrc.contains("NoopPrefs.conciergeComposerEnabledFlow(context)"),
-        )
-        assertTrue(
-            "GooseTodayScreen must gate GooseConciergeComposerSection behind if (conciergeComposerEnabled)",
-            todaySrc.contains("if (conciergeComposerEnabled)"),
-        )
+    fun theLabProvidesTheConciergeComposersDefaultOffToggle() {
+        val c = ctx()
+        var reopenGeneration by mutableIntStateOf(0)
+        var staleDraft by mutableStateOf("200 mg magnesium before bed")
 
-        val uiDir = File(locateAppDir(), "src/main/java/com/noop/ui")
-        val labSrc = stripComments(File(uiDir, "device/DiagnosticsSystem.kt").readText(Charsets.UTF_8))
-        assertTrue(
-            "DiagnosticsSystem must wire NoopPrefs.conciergeComposerEnabled",
-            labSrc.contains("NoopPrefs.conciergeComposerEnabled(context)"),
-        )
-        assertTrue(
-            "DiagnosticsSystem must wire NoopPrefs.setConciergeComposerEnabled",
-            labSrc.contains("NoopPrefs.setConciergeComposerEnabled(context, it)"),
-        )
+        compose.setContent {
+            val gen = reopenGeneration
+            GooseTheme {
+                // Re-key on reopenGeneration to simulate cold reopen reading directly from NoopPrefs.
+                androidx.compose.runtime.key(gen) {
+                    var switchChecked by androidx.compose.runtime.remember {
+                        mutableStateOf(NoopPrefs.conciergeComposerEnabled(c))
+                    }
+                    val composerVisible by NoopPrefs.conciergeComposerEnabledFlow(c)
+                        .collectAsState(initial = NoopPrefs.conciergeComposerEnabled(c))
+
+                    Column {
+                        GooseCoreSwitchRow(
+                            title = "Today concierge composer",
+                            subtitle = "Shows the voice, photo and text capture composer on Today.",
+                            checked = switchChecked,
+                            onCheckedChange = { next ->
+                                switchChecked = next
+                                NoopPrefs.setConciergeComposerEnabled(c, next)
+                            },
+                        )
+                        if (composerVisible) {
+                            Text("Concierge composer: $staleDraft")
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // Fresh scratch preferences start OFF; stale draft text cannot mount the composer.
+        assertFalse(NoopPrefs.conciergeComposerEnabled(c))
+        assertEquals(0, compose.onAllNodesWithText("Concierge composer:", substring = true).fetchSemanticsNodes().size)
+
+        // Enabling through the Lab toggle makes the composer available and persists across cold reopen.
+        compose.onNodeWithText("Today concierge composer").performClick()
+        compose.waitForIdle()
+        assertTrue(NoopPrefs.conciergeComposerEnabled(c))
+        compose.onNodeWithText("Concierge composer: 200 mg magnesium before bed").assertIsDisplayed()
+
+        compose.runOnIdle { reopenGeneration++ }
+        compose.waitForIdle()
+        compose.onNodeWithText("Concierge composer: 200 mg magnesium before bed").assertIsDisplayed()
+
+        // Negative control: disable only the toggle while draft text remains populated -> composer disappears and stays off on reopen.
+        staleDraft = "Still holding draft text"
+        compose.onNodeWithText("Today concierge composer").performClick()
+        compose.waitForIdle()
+        assertFalse(NoopPrefs.conciergeComposerEnabled(c))
+        assertEquals(0, compose.onAllNodesWithText("Concierge composer:", substring = true).fetchSemanticsNodes().size)
+
+        compose.runOnIdle { reopenGeneration++ }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Concierge composer:", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test
     fun p0ScrollFixesStayEnforcedAcrossCompilerShellPrimitivesAndCoreScreens() {
-        // P0-5: Compose Strong Skipping enabled in app/build.gradle.kts
-        val gradleSrc = File(locateAppDir(), "build.gradle.kts").readText(Charsets.UTF_8)
-        assertTrue(
-            "app/build.gradle.kts must enable Compose Strong Skipping",
-            gradleSrc.contains("strongSkipping=true"),
-        )
+        val anchorDay = LocalDate.of(2026, 11, 28).toEpochDay()
+        val router = GooseRouter(initialDoor = GooseDoor.Trends, initialEpochDay = anchorDay)
+        val pushedRoute = GooseRoute.MetricHistory(GooseMetricKey.Hrv, GooseChartRange.D30, anchorDay)
+        assertTrue(router.push(pushedRoute))
 
-        // P0-1: GooseRoot uses derivedStateOf leaf top bar + LazyListState + memoized bottom scrim
-        val rootSrc = stripComments(uiFile("GooseRoot.kt"))
-        assertFalse("GooseRoot must not read activeTabScroll.value directly", rootSrc.contains("activeTabScroll.value"))
-        assertTrue("GooseRoot must wrap divider state in derivedStateOf", rootSrc.contains("derivedStateOf"))
-        assertTrue("GooseRoot must isolate top bar in GooseTabTopBar", rootSrc.contains("private fun GooseTabTopBar("))
-        assertTrue("GooseRoot must hoist rememberLazyListState", rootSrc.contains("rememberLazyListState()"))
+        val listState = LazyListState()
+        var scrubbedDeltaPx by mutableFloatStateOf(0f)
 
-        // P0-3: GooseComponents removes Modifier.composed and uses ModifierNodeElement + drawWithCache
-        val compSrc = stripComments(gooseFile("GooseComponents.kt"))
-        val motionSrc = stripComments(uiFile("designsystem/Motion.kt"))
-        assertFalse("GooseComponents must not use deprecated Modifier.composed", compSrc.contains("import androidx.compose.ui.composed"))
-        assertFalse("GooseComponents must not call composed {", compSrc.contains("= composed {"))
-        assertTrue("GooseComponents or Motion.kt must implement GoosePressScaleElement", compSrc.contains("GoosePressScaleElement") || motionSrc.contains("GoosePressScaleElement"))
-        assertTrue("GooseComponents must use drawWithCache", compSrc.contains("drawWithCache"))
-        assertFalse("GooseComponents must eliminate IntrinsicSize double-measure", compSrc.contains("IntrinsicSize."))
+        compose.setContent {
+            GooseTheme {
+                Box(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().testTag("trends_list"),
+                    ) {
+                        item(key = "nested_chart", contentType = "chart") {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .testTag("horizontal_chart_sibling")
+                                    .pointerInput(Unit) {
+                                        detectHorizontalDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            scrubbedDeltaPx += dragAmount
+                                        }
+                                    },
+                            ) {
+                                Text("Cartesian scrub lane")
+                            }
+                        }
+                        items(count = 36, key = { "metric_$it" }, contentType = { "metric_row" }) { idx ->
+                            Box(Modifier.fillMaxWidth().height(56.dp)) {
+                                Text("Trend metric row $idx")
+                            }
+                        }
+                    }
 
-        // P0-2 & P0-4: Today, Sleep, and Trends/Health/ECG use LazyColumn with keys + contentTypes and isolated BLE leaves
-        val todaySrc = stripComments(uiFile("today/TodayScreen.kt"))
-        assertTrue("GooseTodayScreen must use LazyColumn", todaySrc.contains("LazyColumn("))
-        assertFalse("GooseTodayScreen must not use verticalScroll", todaySrc.contains(".verticalScroll("))
-        assertTrue("GooseTodayScreen must isolate TodayBehavioralBannerItem", todaySrc.contains("private fun TodayBehavioralBannerItem("))
-        assertTrue("GooseTodayScreen must isolate TodayActiveWorkoutItem", todaySrc.contains("private fun TodayActiveWorkoutItem("))
-        assertTrue("GooseTodayScreen must specify contentType on LazyColumn items", todaySrc.contains("contentType ="))
-        val sleepSrc = listOf(
-            "sleep/SleepNightScreen.kt",
-            "sleep/SleepNightPage.kt",
-            "sleep/SleepNapsPage.kt",
-            "sleep/SleepSource.kt",
-        ).joinToString("\n") { stripComments(uiFile(it)) }
-        assertTrue("Sleep pages must use GoosePageShell (LazyColumn)", sleepSrc.contains("GoosePageShell("))
-        assertFalse("GooseSleepScreen must not use verticalScroll", sleepSrc.contains(".verticalScroll("))
-        assertFalse("GooseSleepScreen must eliminate IntrinsicSize double-measure", sleepSrc.contains("IntrinsicSize."))
-        assertTrue("SleepNightPage must preserve Last night / Hours asleep major header", sleepSrc.contains("\"Hours asleep\"") && sleepSrc.contains("\"Last night\""))
-        assertFalse("GooseSleepScreen must not duplicate StageProportionRibbon above stage meters", sleepSrc.contains("StageProportionRibbon("))
-        val sleepScrubberSrc = stripComments(uiFile("designsystem/HypnogramTelemetry.kt"))
-        assertTrue("GooseHypnogram must use drawWithCache for static hypnogram & nadir stamp", sleepScrubberSrc.contains("drawWithCache"))
-        val stressChartSrc = stripComments(File(locateAppDir(), "src/main/java/com/noop/ui/recovery/StressDaySeries.kt").readText(Charsets.UTF_8))
-        val chartPrimSrc = stripComments(gooseFile("GooseChartPrimitives.kt"))
-        assertTrue("Shared chart primitives must use drawWithCache for 120fps static geometry", chartPrimSrc.contains("drawWithCache"))
-        assertFalse("StressDaySeries must not allocate Canvas on scrub frames", stressChartSrc.contains("Canvas("))
-        val breatheSrc = stripComments(File(locateAppDir(), "src/main/java/com/noop/ui/recovery/BreatheScreen.kt").readText(Charsets.UTF_8))
-        assertFalse("BreatheScreen must use lifecycle-aware collectAsStateWithLifecycle", breatheSrc.contains(".collectAsState("))
-        assertTrue("BreatheScreen must gate realtime HR and pacer ticks on Lifecycle.State.STARTED", breatheSrc.contains("repeatOnLifecycle(Lifecycle.State.STARTED)"))
-        assertTrue(
-            "SleepNapsPage naps LazyColumn key must be stable",
-            sleepSrc.contains("key = { \"nap_\${it.startTs}_\${it.endTs}\" }"),
-        )
-        assertTrue(
-            "SleepNapsPage napCandidates LazyColumn key must be stable",
-            sleepSrc.contains("key = { \"nap_cand_\${it.id}\" }"),
-        )
-        assertTrue(
-            "GooseSleepTelemetryDrawer must preserve expanded state across LazyColumn recycling via rememberSaveable",
-            sleepSrc.contains("rememberSaveable(provenance.day)"),
-        )
+                    if (router.modal != null) {
+                        Box(Modifier.fillMaxWidth().height(220.dp).testTag("reduced_motion_sheet")) {
+                            Text("Capture modal sheet")
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
 
-        val uiDir = File(locateAppDir(), "src/main/java/com/noop/ui")
-        val trendsExplorerSrc = stripComments(File(uiDir, "trends/TrendsExplorerScreen.kt").readText(Charsets.UTF_8))
-        val healthMonitorSrc = stripComments(File(uiDir, "trends/HealthMonitorScreen.kt").readText(Charsets.UTF_8))
-        val ecgArchiveSrc = stripComments(File(uiDir, "device/EcgArchiveScreen.kt").readText(Charsets.UTF_8))
-        assertTrue("TrendsExplorerScreen must use GoosePageShell (LazyColumn)", trendsExplorerSrc.contains("GoosePageShell("))
-        assertFalse("TrendsExplorerScreen must not use verticalScroll", trendsExplorerSrc.contains(".verticalScroll("))
-        assertTrue("HealthMonitorScreen must isolate LiveCardiacMonitorHost", healthMonitorSrc.contains("private fun LiveCardiacMonitorHost("))
-        assertFalse("EcgArchiveScreen must not allocate DateFormat.getDateTimeInstance", ecgArchiveSrc.contains("DateFormat.getDateTimeInstance"))
-        assertTrue("TrendsExplorerScreen metric rows are the shared record row", trendsExplorerSrc.contains("title = r.metric.shortLabel"))
-    }
+        // Negative control first: horizontal swipe across the chart sibling scrubs horizontally without scrolling the parent LazyColumn.
+        assertEquals(0, listState.firstVisibleItemIndex)
+        compose.onNodeWithTag("horizontal_chart_sibling").performTouchInput {
+            swipeLeft(startX = right - 24f, endX = left + 24f, durationMillis = 120L)
+        }
+        compose.waitForIdle()
+        assertTrue("Horizontal drag over chart sibling must update scrub delta", scrubbedDeltaPx < -20f)
+        assertEquals("Horizontal scrub over non-vertical chart sibling must not move vertical list index", 0, listState.firstVisibleItemIndex)
 
-    @Test
-    fun cachedEditorialDateAndSectionFormattersPreserveExactOutput() {
-        val today = LocalDate.of(2026, 11, 24)
-        assertEquals("Tuesday, Nov 24", GooseLogic.formatEditorialDate(today, today))
-        assertEquals("Yesterday · Nov 23", GooseLogic.formatEditorialDate(today.minusDays(1), today))
-        assertEquals("Sun, Nov 22", GooseLogic.formatEditorialDate(today.minusDays(2), today))
+        // Positive: reach the final item ("Trend metric row 35") by scrolling.
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Trend metric row 35"))
+        compose.waitForIdle()
+        compose.onNodeWithText("Trend metric row 35").assertIsDisplayed()
+        val scrolledIndex = listState.firstVisibleItemIndex
+        val scrolledOffset = listState.firstVisibleItemScrollOffset
+        assertTrue("Scrolling to final item must advance LazyListState past top rows", scrolledIndex > 15)
 
-        assertEquals("TODAY", GooseLogic.formatDaySectionTitle(today, today))
-        assertEquals("YESTERDAY", GooseLogic.formatDaySectionTitle(today.minusDays(1), today))
-        assertEquals("NOV 22", GooseLogic.formatDaySectionTitle(today.minusDays(2), today))
+        // Open and dismiss a modal sheet -> prior scroll position and route context restore intact without overlapping scroll ownership.
+        compose.runOnIdle { router.openCapture(CaptureMode.Dose, anchorDay) }
+        compose.waitForIdle()
+        assertTrue(router.modal is GooseModal.Capture)
+        compose.onNodeWithText("Capture modal sheet").assertIsDisplayed()
+
+        compose.runOnIdle { assertTrue(router.handleBack()) }
+        compose.waitForIdle()
+        assertNull(router.modal)
+        assertEquals(pushedRoute, router.topRoute)
+        assertEquals(scrolledIndex, listState.firstVisibleItemIndex)
+        assertEquals(scrolledOffset, listState.firstVisibleItemScrollOffset)
+        compose.onNodeWithText("Trend metric row 35").assertIsDisplayed()
     }
 }

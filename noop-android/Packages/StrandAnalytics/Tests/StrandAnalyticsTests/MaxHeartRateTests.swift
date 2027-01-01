@@ -34,9 +34,9 @@ final class MaxHeartRateTests: XCTestCase {
         Case(override: nil, age: 30, measured: 186, bpm: 186, source: .measured),
         // A decayed level is a whole bpm like every other value.
         Case(override: nil, age: 30, measured: 193.6, bpm: 194, source: .measured),
-        // No age: a measured level is still a measurement; without one, nothing.
-        Case(override: nil, age: 0, measured: 190, bpm: 190, source: .measured),
-        Case(override: nil, age: 0, measured: nil, bpm: nil, source: .default),
+        // No age: a measured level is only a lower bound, so there is no maximum with it or without it.
+        Case(override: nil, age: 0, measured: 122, bpm: nil, source: .missing),
+        Case(override: nil, age: 0, measured: nil, bpm: nil, source: .missing),
     ]
 
     func testEveryCaseResolvesToItsValueAndItsSource() {
@@ -53,13 +53,14 @@ final class MaxHeartRateTests: XCTestCase {
         XCTAssertEqual(MaxHeartRate.resolve(overrideBpm: 196, age: 40).bpm, 196)
     }
 
-    /// Every reader sees one whole number; an age-less profile reads the scorer's own default.
-    func testWholeBpmIsTheValueAndTheScorersDefaultWithoutOne() {
+    /// Every reader sees one whole number. Without a setting, a level or an age there is none, and nothing stands in.
+    func testWholeBpmIsTheValueAndZeroWithoutOne() {
         for age in 1...100 {
             let r = MaxHeartRate.resolve(override: nil, age: Double(age))
             XCTAssertEqual(Double(r.wholeBpm), r.bpm)
         }
-        XCTAssertEqual(MaxHeartRate.resolve(override: nil, age: 0).wholeBpm, StrainScorer.defaultMaxHR())
+        XCTAssertNil(MaxHeartRate.resolve(override: nil, age: 0).bpm)
+        XCTAssertEqual(MaxHeartRate.resolve(override: nil, age: 0).wholeBpm, 0)
     }
 
     // MARK: - measured levels
@@ -120,6 +121,11 @@ final class MaxHeartRateTests: XCTestCase {
         XCTAssertEqual(levels["2026-09-10"]?.bpm ?? 0, 196 - slope * 8, accuracy: 1e-9)
     }
 
+    func testWithoutAnAgeThereIsNoLevel() {
+        XCTAssertTrue(MaxHeartRate.measuredLevels(days: ["2026-10-10"], peaks: ["2026-10-01": 122, "2026-10-03": 121],
+                                                  age: 0).isEmpty)
+    }
+
     func testNoPeaksMeanNoLevel() {
         XCTAssertTrue(MaxHeartRate.measuredLevels(days: ["2026-10-10"], peaks: [:], age: age).isEmpty)
         XCTAssertTrue(MaxHeartRate.measuredLevels(days: [], peaks: ["2026-10-01": 195], age: age).isEmpty)
@@ -134,12 +140,21 @@ final class MaxHeartRateTests: XCTestCase {
         XCTAssertNil(MaxHeartRate.Level(stored: "garbage"))
     }
 
-    // MARK: - zones
+    // MARK: - the resting end
 
-    func testZonesFromAgeReadTheResolver() {
-        XCTAssertEqual(HRZones.zones(age: 30).maxHR, 186)
-        XCTAssertEqual(HRZones.zones(age: 30).source, "gellish")
-        XCTAssertEqual(HRZones.zones(age: 30, maxHROverride: 195).maxHR, 195)
-        XCTAssertEqual(HRZones.zones(age: 30, maxHROverride: 195).source, "manual")
+    /// The day's own night, else the wearer's nights around it, said as such; never a rate nobody measured.
+    func testADayUsesItsOwnNightThenTheNightsAroundItThenNothing() throws {
+        let nights = ["2026-12-10": 58.0, "2026-12-20": 52, "2026-12-22": 56, "2026-12-23": 54]
+        XCTAssertEqual(RestingHeartRate.forDay("2026-12-22", nights: nights),
+                       RestingHeartRate(bpm: 56, source: .night, nights: 1, firstNight: "2026-12-22", lastNight: "2026-12-22"))
+        let missed = try XCTUnwrap(RestingHeartRate.forDay("2026-12-21", nights: nights))
+        XCTAssertEqual(missed, RestingHeartRate(bpm: 54, source: .nightsAround, nights: 3, firstNight: "2026-12-20",
+                                                lastNight: "2026-12-23"))
+        // Nothing that week: the watch of that week, then the band's month.
+        XCTAssertEqual(RestingHeartRate.forDay("2026-12-15", nights: ["2026-12-10": 58], appleWatch: ["2026-12-14": 61])?.bpm, 61)
+        XCTAssertEqual(RestingHeartRate.forDay("2026-12-15", nights: ["2026-12-10": 58])?.bpm, 58)
+        XCTAssertNil(RestingHeartRate.forDay("2026-12-15", nights: [:]))
+        XCTAssertNil(RestingHeartRate.forDay("2026-12-15", nights: ["2026-12-15": 0]))
     }
+
 }

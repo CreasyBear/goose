@@ -27,15 +27,24 @@ object CoreChargeDrivers {
         val drivers: List<Driver>,
     )
 
-    fun forDay(day: String): Output? {
-        if (!CoreRuntime.available) return null
-        val json = CoreRuntime.call("charge.drivers", JSONObject().put("day", day).toString()) ?: return null
-        return parse(json)
+    fun forDayResult(day: String): ReadResult<Output> {
+        val args = JSONObject().put("day", day).toString()
+        return CoreJniReply.decodeObject(
+            op = "charge.drivers",
+            call = { CoreRuntime.call("charge.drivers", args) },
+        ) { o ->
+            ReadResult.Ready(parseObject(o))
+        }
     }
 
+    fun forDay(day: String): Output? = forDayResult(day).valueOrNull()
+
     internal fun parse(json: String): Output? = runCatching {
-        if (json == "null" || json.contains("\"error\"")) return null
-        val o = JSONObject(json)
+        if (json == "null") return null
+        parseObject(JSONObject(json))
+    }.getOrNull()
+
+    private fun parseObject(o: JSONObject): Output {
         val driversArr = o.optJSONArray("drivers") ?: JSONArray()
         val drivers = (0 until driversArr.length()).map { i ->
             val d = driversArr.getJSONObject(i)
@@ -50,12 +59,12 @@ object CoreChargeDrivers {
         val skinTempDev = if (o.has("skinTempDev") && !o.isNull("skinTempDev")) {
             o.getDouble("skinTempDev")
         } else null
-        Output(
+        return Output(
             confidence = o.optString("confidence", "calibrating"),
             baselineNights = o.optInt("baselineNights", 0),
             feverFlagged = o.optBoolean("feverFlagged", false),
             skinTempDev = skinTempDev,
             drivers = drivers,
         )
-    }.getOrNull()
+    }
 }

@@ -1,0 +1,143 @@
+{
+  "momentumDays": [],
+  "doses": [
+    {
+      "amount": 150,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1784026800,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "c1",
+      "compoundId": "caffeine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 250,
+      "unit": "MG",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1783861200,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "t-2",
+      "compoundId": "l_theanine",
+      "doseUnknown": false
+    },
+    {
+      "amount": 5,
+      "unit": "G",
+      "route": "ORAL",
+      "fedState": "AUTO",
+      "takenAtEpochSec": 1784030400,
+      "formulation": "IMMEDIATE_RELEASE",
+      "id": "cr",
+      "compoundId": "creatine_monohydrate",
+      "doseUnknown": false
+    }
+  ],
+  "compoundOverrides": [],
+  "zone": {
+    "offsetSec": -14400,
+    "transitions": [
+      {
+        "epochSec": 1478412000,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1489302000,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1509861600,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1520751600,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1541311200,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1552201200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1572760800,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1583650800,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1604210400,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1615705200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1636264800,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1647154800,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1667714400,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1678604400,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1699164000,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1710054000,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1730613600,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1741503600,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1762063200,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1772953200,
+        "offsetSec": -14400
+      },
+      {
+        "epochSec": 1793512800,
+        "offsetSec": -18000
+      },
+      {
+        "epochSec": 1805007600,
+        "offsetSec": -14400
+      }
+    ]
+  },
+  "schedules": [],
+  "dayIso": "2026-07-14",
+  "mainNight": {
+    "startEpochSec": 1783994400,
+    "endEpochSec": 1784023200
+  },
+  "archive": [],
+  "nowEpochSec": 1784037600,
+  "metrics": {"source": "PRIMARY_STRAP"},
+  "activeStackCount": 0,
+  "mealEpochsSec": [1784030400]
+}

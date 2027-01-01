@@ -180,9 +180,8 @@ object V5HealthSignals {
         window: List<DailyMetric>,
         selector: (DailyMetric) -> Double?,
     ): Double? {
-        if (value == null) return null
-        val xs = window.mapNotNull(selector)
-        if (xs.size < MIN_BASELINE_NIGHTS) return null
+        if (value == null || !value.isFinite()) return null
+        val xs = Baselines.eligibleWindow(window, MIN_BASELINE_NIGHTS, selector) ?: return null
         val mean = xs.average()
         val variance = xs.sumOf { (it - mean) * (it - mean) } / (xs.size - 1).coerceAtLeast(1)
         val sd = sqrt(variance).coerceAtLeast(1e-6)

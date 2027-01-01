@@ -138,12 +138,7 @@ class RawOutboxCodecTest {
     }
 
     @Test
-    fun deterministicGzipAndSha256() {
-        val payload = "{\"hex\":\"aabbcc\"}\n".toByteArray(Charsets.UTF_8)
-        val gz1 = RawOutboxCodec.gzipDeterministic(payload)
-        val gz2 = RawOutboxCodec.gzipDeterministic(payload)
-        assertArrayEquals("deterministic gzip must emit identical bytes", gz1, gz2)
-        assertArrayEquals("gunzip must restore exact payload", payload, RawOutboxCodec.gunzip(gz1))
+    fun sha256OfNothing() {
         assertEquals(
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             RawOutboxCodec.sha256Hex(ByteArray(0)),

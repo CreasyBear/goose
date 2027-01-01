@@ -1,14 +1,16 @@
 package com.noop.stability
 
+import com.noop.core.runCatchingCancellable
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequest
 import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.noop.CrashCapture
 import com.noop.biohack.BiohackStoreProvider
+import com.noop.biohack.JournalDoor
 import com.noop.ble.ledger.SqliteLinkLedger
 import com.noop.ble.offload.SqliteHistoryOffloadLedger
 import com.noop.core.CoreIntegrity
@@ -35,7 +37,7 @@ class GooseMaintenanceWorker(
         if (CrashCapture.isSafeMode(applicationContext)) {
             return@withContext Result.success()
         }
-        runCatching {
+        runCatchingCancellable {
             runNow(applicationContext)
         }
         // Always return success so a transient disk/lock hiccup never creates a WorkManager retry loop.
@@ -46,27 +48,30 @@ class GooseMaintenanceWorker(
         const val WORK_NAME = "goose.dailyMaintenance"
         const val INTERVAL_HOURS = 24L
 
-        fun ensureScheduled(context: Context) {
-            val app = context.applicationContext
-            if (CrashCapture.isSafeMode(app)) return
+        internal fun periodicRequest(): PeriodicWorkRequest {
             val constraints = Constraints.Builder()
                 .setRequiresCharging(true)
                 .build()
-            val request = PeriodicWorkRequestBuilder<GooseMaintenanceWorker>(
+            return PeriodicWorkRequestBuilder<GooseMaintenanceWorker>(
                 INTERVAL_HOURS,
                 TimeUnit.HOURS,
             )
                 .setConstraints(constraints)
                 .build()
+        }
+
+        fun ensureScheduled(context: Context) {
+            val app = context.applicationContext
+            if (CrashCapture.isSafeMode(app)) return
             runCatching {
-                WorkManager.getInstance(app)
-                    .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+                WorkManagerAccess.orNull(app, "maintenance schedule")
+                    ?.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, periodicRequest())
             }
         }
 
         fun cancel(context: Context) {
             runCatching {
-                WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+                WorkManagerAccess.orNull(context, "maintenance cancel")?.cancelUniqueWork(WORK_NAME)
             }
         }
 
@@ -109,7 +114,9 @@ class GooseMaintenanceWorker(
                 SqliteRawOutbox(app).use { rawOutbox ->
                     SqliteLinkLedger(app).use { linkLedger ->
                         SqliteHistoryOffloadLedger(app).use { offloadLedger ->
-                            val biohackStore = BiohackStoreProvider.get(app)
+                            // A scheduled pass can be the first reader after an app update.
+                            // Maintain the other stores while the journal awaits its first foreground open.
+                            val biohackStore = (BiohackStoreProvider.doorWithoutUpgrade(app) as? JournalDoor.Open)?.store
                             GooseMaintenanceEngine.run(
                                 nowMs = nowMs,
                                 rawOutbox = rawOutbox,

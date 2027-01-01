@@ -1,12 +1,73 @@
 package com.noop.widget
 
+import com.noop.biohack.format.GooseMissing
+import com.noop.core.CoreRead
+import com.noop.corebridge.WidgetsAdapter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.noop.domain.GooseSessionClocks
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import com.noop.allowsExternalLiveAccess
 import android.os.SystemClock
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.updateAll
 import com.noop.core.runCatchingCancellable
+import com.noop.domain.GooseLogic
+import com.noop.sample.inSample
+import kotlin.math.roundToInt
+
+/**
+ * Whether the core has the night of [day] whole, or null when it does not say. Recovery and Rest are of a whole night, so both producers of
+ * the widget and the morning report ask this before they give one.
+ */
+internal suspend fun settledNight(day: String): Boolean? = withContext(Dispatchers.IO) {
+    val app = com.noop.NoopApplication.instanceOrNull()
+    if (app != null && !app.isSampleProcess && widgetSourceUnavailable(app)) return@withContext null
+    runCatchingCancellable { CoreRead.day(day)?.takeIf { it.day == day }?.sleepSettled }.getOrNull()
+}
+
+/** The stored 0 to 100 day Effort as the widget holds it: tenths of the 0 to 21 Strain on Today's tile. */
+internal fun widgetStrainTenths(storedEffort: Double?): Int? =
+    GooseLogic.effortToWhoopStrain(storedEffort?.takeIf { it.isFinite() })?.let { (it * 10).roundToInt() }
+
+/** `12.6`, as Today's Strain tile prints it. */
+internal fun widgetStrainText(tenths: Int): String = GooseLogic.formatStrain(tenths / 10.0)
+
+internal fun widgetGeneration(context: Context): Long =
+    com.noop.NoopApplication.writerAdmissionOrNull(context)?.currentGeneration() ?: 0L
+
+internal fun widgetSourceUnavailable(context: Context): Boolean {
+    val admission = com.noop.NoopApplication.writerAdmissionOrNull(context)
+    return inSample() || GooseSessionClocks.current().capture().isSample || admission?.isSampleMode == true ||
+        admission?.isQuarantined == true || admission?.currentScopedRestoreToken() != null ||
+        admission?.isStartupBarrierOpen == false || com.noop.core.CoreStoreLatch.process.refusesWrites ||
+        !allowsExternalLiveAccess(context)
+}
+
+/** One render and its tap use the same source, including in an already running Glance session. */
+internal data class WidgetState(
+    val generation: Long,
+    val dark: Boolean,
+    val snapshot: WidgetSnapshot = WidgetSnapshot(),
+    val hour: Int = 0,
+    val doses: DosesWidgetModel? = null,
+    val pureOled: Boolean = false,
+) {
+    companion object {
+        fun read(context: Context): WidgetState {
+            val clock = GooseSessionClocks.current().capture()
+            val generation = widgetGeneration(context)
+            val snapshot = runCatchingCancellable {
+                WidgetSnapshotStore.loadAt(context, clock.epochMs, clock.zone)
+            }.getOrDefault(WidgetSnapshot())
+            val live = !clock.isSample && !widgetSourceUnavailable(context) && generation == widgetGeneration(context)
+            return WidgetState(generation, WidgetTheme.isDark(context), if (live) snapshot else WidgetSnapshot(),
+                clock.instant.atZone(clock.zone).hour)
+        }
+    }
+}
 
 /**
  * The handful of numbers the home-screen widget shows, persisted to SharedPreferences so the
@@ -17,8 +78,8 @@ data class WidgetSnapshot(
     val recoveryPct: Int? = null,
     /** Today's Rest 0–100 (the sleep_performance composite), null until last night is scored (#516). */
     val restPct: Int? = null,
-    /** Today's Effort 0–100 (the day's strain on the 0–100 scale), null until there's a HR window (#516). */
-    val effortPct: Int? = null,
+    /** Today's Strain in tenths on the 0 to 21 scale Today prints, null until there's a HR window (#516). */
+    val strainTenths: Int? = null,
     /** Heart rate to show: the live sample when streaming, else the last-known reading carried over so a
      *  momentary quiet patch (5/MG HR-profile lull, a reconnect) doesn't blank the widget. Null only when
      *  there is no recent reading at all. See [HrDisplay]. */
@@ -49,7 +110,14 @@ data class WidgetSnapshot(
     val stressDay: Long? = null,
     /** Wall-clock millis of the last push, so the widget can show honest staleness. */
     val updatedAtMs: Long = 0L,
-)
+    /** Whether the night of [scoreDay] has arrived whole. Null when the core did not say; both producers then give no score of it. */
+    val sleepSettled: Boolean? = null,
+    /** The day of the three scores. */
+    val scoreDay: String? = null,
+) {
+    /** Stands where "Rest" does while the night still arrives. */
+    internal val restReason: String? get() = GooseMissing.Settling.text.takeIf { sleepSettled == false }
+}
 
 /**
  * Persists snapshots and tells Glance to recompose. Both producers funnel through [push]:
@@ -63,6 +131,16 @@ data class WidgetSnapshot(
  */
 object WidgetSnapshotStore {
     private const val FILE = "noop_widget"
+    private const val SOURCE = "widgetSourceGeneration"
+
+    private fun sameSource(p: android.content.SharedPreferences, generation: Long) =
+        WidgetsAdapter.acceptsSnapshot(p.getLong(SOURCE, -1L), generation)
+
+    private fun editSnapshot(p: android.content.SharedPreferences, generation: Long) = p.edit().apply {
+        // Never merge a retained HR or stress trace from a replaced store into a new push.
+        if (!sameSource(p, generation)) clear()
+        putLong(SOURCE, generation)
+    }
 
     /** Prefs key for the encoded heart-rate trace (#1957). Its own key so an older build, or a wipe of
      *  the trace, leaves every scalar the other widgets read untouched. */
@@ -94,8 +172,11 @@ object WidgetSnapshotStore {
      * and refreshed automatically after [WidgetPlacementCache.FALLBACK_TTL_MS] in case a launcher
      * drops a broadcast. Fails OPEN (`true`, uncached) if [AppWidgetManager] is unavailable so a
      * transient host error never hides a placed widget.
+     *
+     * The sample has none. Every widget on the home screen is the user's own, and [push] stops here.
      */
     fun hasAnyPlacedWidget(context: Context): Boolean {
+        if (widgetSourceUnavailable(context)) return false
         WidgetPlacementCache.hasAnyWidgetCached()?.let { return it }
         val app = context.applicationContext
         val override = placementProbeOverride
@@ -124,77 +205,106 @@ object WidgetSnapshotStore {
         }
     }.getOrNull()
 
-    suspend fun push(context: Context, snap: WidgetSnapshot) {
+    suspend fun push(
+        context: Context,
+        snap: WidgetSnapshot,
+        writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
+        expectedGeneration: Long? = null,
+    ) {
         val app = context.applicationContext
+        val generation = expectedGeneration ?: writerAdmission?.currentGeneration() ?: 0L
+        if (widgetSourceUnavailable(app)) return
+        // Fast non-suspending exits before acquiring the process writer lease.
+        if (writerAdmission != null) {
+            if (writerAdmission.isSampleMode) return
+            if (expectedGeneration != null && !writerAdmission.isGenerationCurrent(expectedGeneration)) return
+        }
         // T2-4: exit immediately BEFORE PushGate, SharedPrefs save(), and all 4 Glance Binder IPCs
         // when zero snapshot-backed widgets are placed.
-        if (!hasAnyPlacedWidget(app)) return
+        if (!hasAnyPlacedWidget(app) || widgetSourceUnavailable(app) || writerAdmission?.isGenerationCurrent(generation) == false) return
         // Cheap, non-suspending gate FIRST — at live-HR cadence (~1/s) almost every call ends here.
-        if (!PushGate.admit(snap)) {
+        val sameSource = sameSource(app.getSharedPreferences(FILE, Context.MODE_PRIVATE), generation)
+        if (sameSource && !PushGate.admit(snap)) {
             WidgetTelemetry.notePushGated(snap.updatedAtMs)
             return
         }
-        WidgetTelemetry.notePushAdmitted(snap.updatedAtMs)
 
-        // Kept so a push that turns out to carry nothing new can put it back. All three widgets RENDER
-        // this stamp — the HR card as a permanent "Updated <time>" line, the 2x2 and compact as their
-        // disconnected "last seen" — so it is not the metadata the Apple twin can treat it as.
-        val previousUpdatedAt = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .getLong("updatedAt", 0L)
+        suspend fun runPush() {
+            if (widgetSourceUnavailable(app) || writerAdmission?.isGenerationCurrent(generation) == false) return
+            WidgetTelemetry.notePushAdmitted(snap.updatedAtMs)
 
-        // Persist before anything suspending, and only THEN mark the gate (#82: marking before the
-        // write let a cancelled push burn the refresh window — the widget starved on stale prefs).
-        save(app, snap)
-        PushGate.markPushed(snap)
+            // Kept so a push that turns out to carry nothing new can put it back. All three widgets RENDER
+            // this stamp — the HR card as a permanent "Updated <time>" line, the 2x2 and compact as their
+            // disconnected "last seen" — so it is not the metadata the Apple twin can treat it as.
+            val previousUpdatedAt = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getLong("updatedAt", 0L)
 
-        val standardIds = runCatchingCancellable {
-            GlanceAppWidgetManager(app).getGlanceIds(NoopGlanceWidget::class.java)
-        }.getOrDefault(emptyList())
-        val compactIds = runCatchingCancellable {
-            GlanceAppWidgetManager(app).getGlanceIds(NoopCompactGlanceWidget::class.java)
-        }.getOrDefault(emptyList())
-        val hrIds = runCatchingCancellable {
-            GlanceAppWidgetManager(app).getGlanceIds(HrGlanceWidget::class.java)
-        }.getOrDefault(emptyList())
-        val stressIds = runCatchingCancellable {
-            GlanceAppWidgetManager(app).getGlanceIds(StressGlanceWidget::class.java)
-        }.getOrDefault(emptyList())
-        if (standardIds.isEmpty() && compactIds.isEmpty() && hrIds.isEmpty() && stressIds.isEmpty()) {
-            // Admitted, but there is nowhere for it to go. Cache zero-widget state so subsequent
-            // ticks skip save() + Glance IPCs until a widget is placed or the fallback TTL elapses.
-            WidgetPlacementCache.record(false)
-            WidgetTelemetry.notePushNoWidget()
-            return
-        }
+            // Persist before anything suspending, and only THEN mark the gate (#82: marking before the
+            // write let a cancelled push burn the refresh window — the widget starved on stale prefs).
+            save(app, snap, writerAdmission, generation)
+            PushGate.markPushed(snap)
 
-        // Nothing the widgets DISPLAY changed, so there is nothing to send. Read back what they will
-        // actually render rather than re-deriving it: `load` resolves staleness and prunes the trace,
-        // and a guess at either would be the thing that drifts.
-        val visible = runCatchingCancellable { load(app) }.getOrNull()
-        if (visible != null && !RenderedGate.changed(visible, WidgetTheme.isDark(app))) {
-            // The stamp reads "Updated <time>", so it names when the data is FROM. A push that carried
-            // nothing new must not advance it: doing so would tell the reader 14:47 while showing them
-            // 14:32's reading. Putting it back also keeps what the prefs hold and what the widget shows
-            // in agreement, so a recomposition for some unrelated reason — a launcher restart, a resize
-            // — cannot surface a time this push declined to display.
-            if (previousUpdatedAt > 0L) {
-                runCatchingCancellable {
-                    app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-                        .putLong("updatedAt", previousUpdatedAt).apply()
-                }
+            val standardIds = runCatchingCancellable {
+                GlanceAppWidgetManager(app).getGlanceIds(NoopGlanceWidget::class.java)
+            }.getOrDefault(emptyList())
+            val compactIds = runCatchingCancellable {
+                GlanceAppWidgetManager(app).getGlanceIds(NoopCompactGlanceWidget::class.java)
+            }.getOrDefault(emptyList())
+            val hrIds = runCatchingCancellable {
+                GlanceAppWidgetManager(app).getGlanceIds(HrGlanceWidget::class.java)
+            }.getOrDefault(emptyList())
+            val stressIds = runCatchingCancellable {
+                GlanceAppWidgetManager(app).getGlanceIds(StressGlanceWidget::class.java)
+            }.getOrDefault(emptyList())
+            if (standardIds.isEmpty() && compactIds.isEmpty() && hrIds.isEmpty() && stressIds.isEmpty()) {
+                // Admitted, but there is nowhere for it to go. Cache zero-widget state so subsequent
+                // ticks skip save() + Glance IPCs until a widget is placed or the fallback TTL elapses.
+                WidgetPlacementCache.record(false)
+                WidgetTelemetry.notePushNoWidget()
+                return
             }
-            WidgetTelemetry.notePushUnchanged()
-            return
+
+            // Nothing the widgets DISPLAY changed, so there is nothing to send. Read back what they will
+            // actually render rather than re-deriving it: `load` resolves staleness and prunes the trace,
+            // and a guess at either would be the thing that drifts.
+            if (widgetSourceUnavailable(app) || writerAdmission?.isGenerationCurrent(generation) == false) return
+            val visible = runCatchingCancellable { load(app) }.getOrNull()
+            if (visible != null && !RenderedGate.changed(visible, WidgetTheme.isDark(app)) && sameSource) {
+                // The stamp reads "Updated <time>", so it names when the data is FROM. A push that carried
+                // nothing new must not advance it: doing so would tell the reader 14:47 while showing them
+                // 14:32's reading. Putting it back also keeps what the prefs hold and what the widget shows
+                // in agreement, so a recomposition for some unrelated reason — a launcher restart, a resize
+                // — cannot surface a time this push declined to display.
+                if (previousUpdatedAt > 0L) {
+                    runCatchingCancellable {
+                        app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+                            .putLong("updatedAt", previousUpdatedAt).apply()
+                    }
+                }
+                WidgetTelemetry.notePushUnchanged()
+                return
+            }
+
+            // Update only the providers that actually have a widget placed. The ids are already in hand, and
+            // `updateAll` on a provider with none still crosses into GlanceAppWidgetManager to discover that
+            // for itself. Someone running just the HR widget was paying for two of those on every push.
+            WidgetRevision.bump()
+            if (standardIds.isNotEmpty()) runCatchingCancellable { NoopGlanceWidget().updateAll(app) }
+            if (compactIds.isNotEmpty()) runCatchingCancellable { NoopCompactGlanceWidget().updateAll(app) }
+            if (hrIds.isNotEmpty()) runCatchingCancellable { HrGlanceWidget().updateAll(app) }
+            if (stressIds.isNotEmpty()) runCatchingCancellable { StressGlanceWidget().updateAll(app) }
         }
 
-        // Update only the providers that actually have a widget placed. The ids are already in hand, and
-        // `updateAll` on a provider with none still crosses into GlanceAppWidgetManager to discover that
-        // for itself. Someone running just the HR widget was paying for two of those on every push.
-        WidgetRevision.bump()
-        if (standardIds.isNotEmpty()) runCatchingCancellable { NoopGlanceWidget().updateAll(app) }
-        if (compactIds.isNotEmpty()) runCatchingCancellable { NoopCompactGlanceWidget().updateAll(app) }
-        if (hrIds.isNotEmpty()) runCatchingCancellable { HrGlanceWidget().updateAll(app) }
-        if (stressIds.isNotEmpty()) runCatchingCancellable { StressGlanceWidget().updateAll(app) }
+        if (writerAdmission == null) {
+            runPush()
+        } else {
+            writerAdmission.admit(
+                kind = com.noop.ProcessWriterAdmission.Kind.LIVE_MUTATION,
+                expectedGeneration = generation,
+            ) {
+                runPush()
+            }
+        }
     }
 
     /**
@@ -218,11 +328,16 @@ object WidgetSnapshotStore {
      * Crossing into GlanceAppWidgetManager is what can fail here, which is exactly the crossing the
      * caller's early stamp exists to keep off a hot collector, so the two decisions are entangled and
      * the uncertainty has to survive the call to be acted on.
+     *
+     * In the sample the answer is no, as in [hasAnyPlacedWidget].
      */
-    suspend fun stressWidgetPlacement(context: Context): Boolean? = runCatchingCancellable {
-        GlanceAppWidgetManager(context.applicationContext)
-            .getGlanceIds(StressGlanceWidget::class.java).isNotEmpty()
-    }.getOrNull()
+    suspend fun stressWidgetPlacement(context: Context): Boolean? {
+        if (widgetSourceUnavailable(context)) return false
+        return runCatchingCancellable {
+            GlanceAppWidgetManager(context.applicationContext)
+                .getGlanceIds(StressGlanceWidget::class.java).isNotEmpty()
+        }.getOrNull()
+    }
 
     /**
      * When stress was last scored for the widget, by EITHER path (#2185).
@@ -236,8 +351,8 @@ object WidgetSnapshotStore {
      * Zero means "never scored in this install", which is far enough in the past to admit any caller.
      */
     fun lastStressScoredAtMs(context: Context): Long =
-        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .getLong(KEY_STRESS_SCORED_AT, 0L)
+        if (widgetSourceUnavailable(context)) 0L else context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .let { if (sameSource(it, widgetGeneration(context))) it.getLong(KEY_STRESS_SCORED_AT, 0L) else 0L }
 
     /**
      * The heart-rate fingerprint the last scoring pass saw, as text (#2185).
@@ -252,17 +367,19 @@ object WidgetSnapshotStore {
      * Empty means "no idea", which admits the pass rather than skipping it.
      */
     fun lastStressFingerprint(context: Context): String =
-        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .getString(KEY_STRESS_FINGERPRINT, "").orEmpty()
+        if (widgetSourceUnavailable(context)) "" else context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .let { if (sameSource(it, widgetGeneration(context))) it.getString(KEY_STRESS_FINGERPRINT, "").orEmpty() else "" }
 
     /** Record the fingerprint a scoring pass consumed, for [lastStressFingerprint]. */
     fun noteStressFingerprint(context: Context, fingerprint: String) {
+        if (widgetSourceUnavailable(context)) return
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putString(KEY_STRESS_FINGERPRINT, fingerprint).apply()
     }
 
     /** Record a scoring attempt's stamp for [lastStressScoredAtMs]. */
     fun noteStressScored(context: Context, atMs: Long) {
+        if (widgetSourceUnavailable(context)) return
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putLong(KEY_STRESS_SCORED_AT, atMs).apply()
     }
@@ -281,27 +398,57 @@ object WidgetSnapshotStore {
      * not display it, so advancing it here would move a timestamp on three widgets whose data this call
      * did not refresh.
      */
-    suspend fun pushStressOnly(context: Context, series: List<StressPoint>, epochDay: Long) {
+    suspend fun pushStressOnly(
+        context: Context,
+        series: List<StressPoint>,
+        epochDay: Long,
+        writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
+        expectedGeneration: Long? = null,
+    ) {
+        if (widgetSourceUnavailable(context)) return
         val app = context.applicationContext
-        app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putString(KEY_STRESS, StressTrace.encode(series))
-            .putLong(KEY_STRESS_DAY, epochDay)
-            .apply()
-        val ids = runCatchingCancellable {
-            GlanceAppWidgetManager(app).getGlanceIds(StressGlanceWidget::class.java)
-        }.getOrDefault(emptyList())
-        if (ids.isNotEmpty()) {
-            WidgetRevision.bump()
-            runCatchingCancellable { StressGlanceWidget().updateAll(app) }
+        val generation = expectedGeneration ?: writerAdmission?.currentGeneration() ?: 0L
+        suspend fun runStressPush() {
+            if (widgetSourceUnavailable(app) || writerAdmission?.isGenerationCurrent(generation) == false) return
+            editSnapshot(app.getSharedPreferences(FILE, Context.MODE_PRIVATE), generation)
+                .putString(KEY_STRESS, StressTrace.encode(series))
+                .putLong(KEY_STRESS_DAY, epochDay)
+                .apply()
+            val ids = runCatchingCancellable {
+                GlanceAppWidgetManager(app).getGlanceIds(StressGlanceWidget::class.java)
+            }.getOrDefault(emptyList())
+            if (ids.isNotEmpty()) {
+                WidgetRevision.bump()
+                runCatchingCancellable { StressGlanceWidget().updateAll(app) }
+            }
+        }
+        if (writerAdmission == null) {
+            runStressPush()
+        } else {
+            writerAdmission.admit(
+                kind = com.noop.ProcessWriterAdmission.Kind.LIVE_MUTATION,
+                expectedGeneration = generation,
+            ) {
+                runStressPush()
+            }
         }
     }
 
-    fun save(context: Context, snap: WidgetSnapshot) {
+    fun save(
+        context: Context,
+        snap: WidgetSnapshot,
+        writerAdmission: com.noop.ProcessWriterAdmission? = com.noop.NoopApplication.writerAdmissionOrNull(context),
+        generation: Long = widgetGeneration(context),
+    ) {
+        if (widgetSourceUnavailable(context) || writerAdmission?.isSampleMode == true ||
+            writerAdmission?.isGenerationCurrent(generation) == false) return
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        val e = prefs.edit()
+        val e = editSnapshot(prefs, generation)
+            .putString("scoreDay", snap.scoreDay)
+            .putString("sleepSettled", snap.sleepSettled?.toString())
             .putInt("recovery", snap.recoveryPct ?: -1)
             .putInt("rest", snap.restPct ?: -1)
-            .putInt("effort", snap.effortPct ?: -1)
+            .putInt("strainTenths", snap.strainTenths ?: -1)
             .putInt("battery", snap.batteryPct ?: -1)
             .putBoolean("connected", snap.connected)
             .putLong("updatedAt", snap.updatedAtMs)
@@ -317,7 +464,7 @@ object WidgetSnapshotStore {
             // cadence HrTrace buckets at — so this runs about once per point, not once per sample.
             val nowSec = snap.updatedAtMs / 1000
             val folded = HrTrace.append(
-                HrTrace.decode(prefs.getString(KEY_SERIES, null)),
+                if (sameSource(prefs, generation)) HrTrace.decode(prefs.getString(KEY_SERIES, null)) else emptyList(),
                 ts = nowSec, bpm = snap.heartRate!!, nowSec = nowSec,
             )
             e.putString(KEY_SERIES, HrTrace.encode(folded))
@@ -329,38 +476,52 @@ object WidgetSnapshotStore {
             e.putString(KEY_STRESS, StressTrace.encode(snap.stressSeries))
                 .putLong(KEY_STRESS_DAY, snap.stressDay)
         }
-        e.apply()
+        if (!widgetSourceUnavailable(context) && writerAdmission?.isGenerationCurrent(generation) != false) e.apply()
     }
 
     fun load(context: Context): WidgetSnapshot {
+        val read = GooseSessionClocks.current().capture()
+        return loadAt(context, read.epochMs, read.zone)
+    }
+
+    internal fun loadAt(
+        context: Context,
+        nowMs: Long = GooseSessionClocks.current().capture().epochMs,
+        zone: java.time.ZoneId = GooseSessionClocks.current().zone,
+    ): WidgetSnapshot {
+        if (widgetSourceUnavailable(context)) return WidgetSnapshot()
         val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        // Resolved ONCE. Asking twice let the two stress fields straddle midnight and disagree, the
-        // same inconsistency the Swift twin avoids by deriving both from a single value.
-        val today = java.time.LocalDate.now().toEpochDay()
+        if (!sameSource(p, widgetGeneration(context))) return WidgetSnapshot()
+        // Resolved ONCE via the canonical 04:00 logical day (`P1-6`) so stress curves do not drop
+        // between 00:00 and 04:00 while StressWidgetProducer still scores D - 1.
+        val today = com.noop.domain.LogicalDay.of(java.time.Instant.ofEpochMilli(nowMs), zone).toEpochDay()
         val (hr, hrStale) = HrDisplay.resolve(
             lastHr = p.getInt("hr", -1).takeIf { it > 0 },
             lastHrAtMs = p.getLong("hrAt", 0L),
             live = p.getBoolean("hrLive", false),
-            nowMs = System.currentTimeMillis(),
+            nowMs = nowMs,
         )
+        val scoreDay = p.getString("scoreDay", null)
+        // The scores of the day before are not today's, also when nothing was pushed since 04:00. One of before this key is shown as it was.
+        val isTheirDay = scoreDay == null || scoreDay == java.time.LocalDate.ofEpochDay(today).toString()
         return WidgetSnapshot(
-            recoveryPct = p.getInt("recovery", -1).takeIf { it >= 0 },
-            restPct = p.getInt("rest", -1).takeIf { it >= 0 },
-            effortPct = p.getInt("effort", -1).takeIf { it >= 0 },
+            scoreDay = scoreDay,
+            sleepSettled = p.getString("sleepSettled", null)?.toBooleanStrictOrNull().takeIf { isTheirDay },
+            recoveryPct = p.getInt("recovery", -1).takeIf { it in 0..100 && isTheirDay },
+            restPct = p.getInt("rest", -1).takeIf { it in 0..100 && isTheirDay },
+            strainTenths = p.getInt("strainTenths", -1).takeIf { it in 0..210 && isTheirDay },
             heartRate = hr,
             heartRateStale = hrStale,
-            batteryPct = p.getInt("battery", -1).takeIf { it >= 0 },
+            batteryPct = p.getInt("battery", -1).takeIf { it in 0..100 },
             connected = p.getBoolean("connected", false),
             // Pruned on the way OUT as well as on the way in: a widget read hours after the last push
             // would otherwise draw a trace whose newest point is stale, under a header that already
             // dropped the number for being too old (see [HrDisplay.STALE_CAP_MS]).
             hrSeries = HrTrace.prune(
                 HrTrace.decode(p.getString(KEY_SERIES, null)),
-                nowSec = System.currentTimeMillis() / 1000,
+                nowSec = nowMs / 1000L,
             ),
-            // Dropped on the way OUT when it belongs to a past day, the same discipline the trace
-            // uses for age: a widget read at 00:30 would otherwise show yesterday's curve as today's
-            // until the first hour of the new day happens to be scorable.
+            // Dropped on the way OUT when it belongs to a past logical day (04:00 rollover).
             stressSeries = p.getLong(KEY_STRESS_DAY, Long.MIN_VALUE)
                 .takeIf { it == today }
                 ?.let { StressTrace.decode(p.getString(KEY_STRESS, null)) }
@@ -392,7 +553,7 @@ internal object HrDisplay {
     fun resolve(lastHr: Int?, lastHrAtMs: Long, live: Boolean, nowMs: Long): Pair<Int?, Boolean> {
         if (lastHr == null || lastHr <= 0) return null to false
         val age = nowMs - lastHrAtMs
-        if (age > STALE_CAP_MS) return null to false          // too old regardless of the `live` flag
+        if (age < 0L || age > STALE_CAP_MS) return null to false          // too old regardless of the `live` flag
         val fresh = live && age <= LIVE_MS                    // a live push AND recent — not a stale carry-over
         return lastHr to !fresh
     }
@@ -447,7 +608,7 @@ internal object RenderedGate {
         // changed nothing else, would be declined here as "nothing the widgets display changed" and the
         // curve would sit an hour behind whatever unrelated value moved next.
         val newestStress = visible.stressSeries.lastOrNull { it.level != null }
-        val key = "${visible.recoveryPct}|${visible.restPct}|${visible.effortPct}|" +
+        val key = "${visible.scoreDay}|${visible.sleepSettled}|${visible.recoveryPct}|${visible.restPct}|${visible.strainTenths}|" +
             "${visible.batteryPct}|${visible.connected}|${visible.heartRate}|" +
             "${visible.heartRateStale}|${visible.hrSeries.size}|${newest?.ts}|${newest?.bpm}|" +
             "${visible.stressSeries.size}|${newestStress?.ts}|${newestStress?.level}|" +
@@ -484,7 +645,7 @@ internal object PushGate {
         // instead, and covers it better: it reads back what was STORED, so it sees the same thing
         // whichever producer last wrote. A curve that arrives while this gate is closed waits at most
         // HR_REFRESH_MS, against an hourly score.
-        "${snap.recoveryPct}|${snap.restPct}|${snap.effortPct}|" +
+        "${snap.scoreDay}|${snap.sleepSettled}|${snap.recoveryPct}|${snap.restPct}|${snap.strainTenths}|" +
             "${snap.batteryPct?.div(5)}|${snap.connected}|${snap.heartRate != null}"
 
     fun admit(snap: WidgetSnapshot): Boolean =

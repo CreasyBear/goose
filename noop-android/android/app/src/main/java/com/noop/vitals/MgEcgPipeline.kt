@@ -1404,6 +1404,11 @@ object EcgExporter {
         require(metadata.physicalMax > metadata.physicalMin) { "physicalMax must exceed physicalMin" }
         require(metadata.digitalMax > metadata.digitalMin) { "digitalMax must exceed digitalMin" }
 
+        // EDF has no word for "not measured". A sample that is not a number takes the lowest digital value, no measured
+        // sample then uses that value, and the header says so.
+        val missing = physicalSamples.any { !it.isFinite() }
+        val lowestMeasured = if (missing) metadata.digitalMin + 1 else metadata.digitalMin
+
         val samplesPerRecord = max(1, (sampleRateHz * metadata.recordDurationSec).roundToInt())
         val numRecords = if (physicalSamples.isEmpty()) 0 else ceil(physicalSamples.size.toDouble() / samplesPerRecord).toInt()
         val headerBytes = 256 + 256 // 1 signal
@@ -1436,7 +1441,8 @@ object EcgExporter {
         header.append(padAscii(formatEdfNumber(metadata.physicalMax), 8))         // 8: physical maximum
         header.append(padAscii(metadata.digitalMin.toString(), 8))                // 8: digital minimum
         header.append(padAscii(metadata.digitalMax.toString(), 8))                // 8: digital maximum
-        header.append(padAscii(metadata.prefiltering, 80))                        // 80: prefiltering
+        val filtering = if (missing) "missing=${metadata.digitalMin} ${metadata.prefiltering}" else metadata.prefiltering
+        header.append(padAscii(filtering, 80))                                    // 80: prefiltering
         header.append(padAscii(samplesPerRecord.toString(), 8))                   // 8: nr of samples per record
         header.append(padAscii("", 32))                                           // 32: reserved
 
@@ -1453,9 +1459,11 @@ object EcgExporter {
 
         for (i in 0 until totalSlots) {
             val phys = if (i < physicalSamples.size) physicalSamples[i] else 0.0
-            val scaled = ((phys - metadata.physicalMin) / physSpan) * digSpan + metadata.digitalMin
-            val dig = scaled.roundToInt().coerceIn(metadata.digitalMin, metadata.digitalMax).toShort()
-            buf.putShort(dig)
+            val dig = if (!phys.isFinite()) metadata.digitalMin else {
+                val scaled = ((phys - metadata.physicalMin) / physSpan) * digSpan + metadata.digitalMin
+                scaled.roundToInt().coerceIn(lowestMeasured, metadata.digitalMax)
+            }
+            buf.putShort(dig.toShort())
         }
 
         return out
@@ -1562,7 +1570,7 @@ object EcgExporter {
                 prefiltering = "${metadata.prefiltering} rate=${rateProvenance.name}".take(80),
             )
         } else {
-            val maxAbs = rawCounts.fold(1.0) { acc, v -> max(acc, abs(v)) }
+            val maxAbs = rawCounts.fold(1.0) { acc, v -> if (v.isFinite()) max(acc, abs(v)) else acc }
             val bound = max(32767.0, ceil(maxAbs))
             metadata.copy(
                 physicalDimension = "ADU",

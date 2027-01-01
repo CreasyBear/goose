@@ -46,6 +46,18 @@ final class UnmappedHistoricalLayoutTests: XCTestCase {
         return f
     }
 
+    func testTypeOnlyHistoryFrameDoesNotReadItsCrcAsAVersion() {
+        let inner: [UInt8] = [47]
+        let header: [UInt8] = [0xaa, 1, 5, 0, 1, 0]
+        let crc = crc16Modbus(header)
+        let trailer = crc32(inner)
+        let frame = header + [UInt8(truncatingIfNeeded: crc), UInt8(crc >> 8)] + inner
+            + (0..<4).map { UInt8(truncatingIfNeeded: trailer >> (8 * $0)) }
+        XCTAssertTrue(verifyFrame(frame, family: .whoop5).ok)
+        XCTAssertFalse(isUnmappedWhoop5HistoricalRecord(frame))
+        XCTAssertEqual(rejectedHistoricalRecords([frame], family: .whoop5), [frame])
+    }
+
     // MARK: - defect: an unmapped layout that decodes real biometrics must still be archived
 
     /// The headline case. The frame's BYTES are a real v18 record — at the v18 offsets they carry a
@@ -99,7 +111,7 @@ final class UnmappedHistoricalLayoutTests: XCTestCase {
     /// archive's unconditional-archive branch, so a version mapped before its rows had a table would
     /// have been freed by the trim ack and kept nowhere.
     func testMappedVersionsAreNotTreatedAsUnmapped() {
-        XCTAssertEqual(mappedWhoop5HistoricalVersions, [16, 18, 20, 21, 26])
+        XCTAssertEqual(mappedWhoop5HistoricalVersions, [16, 17, 18, 20, 21, 26])
         for v in mappedWhoop5HistoricalVersions {
             XCTAssertFalse(isUnmappedWhoop5HistoricalRecord(whoop5FrameWithVersion(UInt8(v))),
                            "v\(v) has a field map and must not be archived on layout grounds")

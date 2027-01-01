@@ -27,7 +27,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun aLongHrSilenceWhileArmedEarnsOneReArm() {
         assertTrue(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = true, realtimeArmed = true, reArmedSinceHr = false,
                 hrSilentMs = stall + 1, stallMs = stall,
             ),
@@ -41,7 +41,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun anOrdinaryLullDoesNotReArm() {
         assertFalse(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = true, realtimeArmed = true, reArmedSinceHr = false,
                 hrSilentMs = 60_000, stallMs = stall,
             ),
@@ -52,7 +52,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun itOnlyReArmsOncePerEpisode() {
         assertFalse(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = true, realtimeArmed = true, reArmedSinceHr = true,
                 hrSilentMs = stall * 10, stallMs = stall,
             ),
@@ -63,7 +63,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun anUnwantedStreamIsNeverArmed() {
         assertFalse(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = false, realtimeArmed = true, reArmedSinceHr = false,
                 hrSilentMs = stall * 10, stallMs = stall,
             ),
@@ -78,7 +78,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun anUnarmedStreamIsLeftToTheReconciler() {
         assertFalse(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = true, realtimeArmed = false, reArmedSinceHr = false,
                 hrSilentMs = stall * 10, stallMs = stall,
             ),
@@ -89,7 +89,7 @@ class LapsedRealtimeReArmTest {
     @Test
     fun theThresholdIsExclusive() {
         assertFalse(
-            WhoopBleClient.shouldReArmLapsedRealtime(
+            shouldReArmLapsedRealtime(
                 wantsRealtime = true, realtimeArmed = true, reArmedSinceHr = false,
                 hrSilentMs = stall, stallMs = stall,
             ),

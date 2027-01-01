@@ -34,17 +34,17 @@ enum class DoseUnit(
     ;
 
     companion object {
-        fun fromCodeOrDefault(raw: String?, default: DoseUnit = MG): DoseUnit {
-            if (raw.isNullOrBlank()) return default
-            val normalized = raw.trim().lowercase(Locale.US)
-            return when (normalized) {
-                "mcg", "ug", "µg" -> MCG
-                "mg" -> MG
-                "g", "gm" -> G
-                "ml" -> ML
-                "iu" -> IU
-                else -> entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: default
-            }
+        /**
+         * The unit a text names, as Swift `DoseUnit(code:)` reads it. Null for any other text: a unit nobody knows is
+         * never read as mg, because that would make 250 µg into 250 mg.
+         */
+        fun fromCode(raw: String): DoseUnit? = when (raw.trim().lowercase(Locale.US)) {
+            "mcg", "ug", "\u00B5g", "\u03BCg" -> MCG
+            "mg" -> MG
+            "g", "gm" -> G
+            "ml" -> ML
+            "iu" -> IU
+            else -> null
         }
     }
 }
@@ -83,6 +83,19 @@ data class DoseQuantity(
         )
     }
 
+    /**
+     * A logged amount, in the unit it was logged in, to its last digit: 0.125 mg reads `0.125 mg`, never `0.13 mg`,
+     * `0 mg` or `125 µg`. [formatCompact] rounds and changes the unit, so it is for suggestions and estimates.
+     */
+    fun formatLogged(): String {
+        val digits = java.math.BigDecimal.valueOf(amount).round(java.math.MathContext(12)).stripTrailingZeros().toPlainString()
+        return "$digits ${unit.symbol}"
+    }
+
+    /**
+     * A rounded amount, for a suggestion or an estimate: it drops digits and changes the unit. Never for an amount that was logged,
+     * typed or is due, which is `GooseFormatter.amount` (Swift `GooseFormatter.amount`), and never for what is left in a vial.
+     */
     fun formatCompact(): String {
         val canonical = toCanonical()
         return when (unit.family) {
@@ -377,24 +390,40 @@ sealed interface KineticModel {
     }
 }
 
+/** What a step does (Swift `ScheduleStepKind`): an active or taper step doses; a washout step holds every dose. */
+enum class ScheduleStepKind { ACTIVE, WASHOUT, TAPER }
+
 data class TitrationStep(
     val stepIndex: Int,
     val doseQuantity: DoseQuantity,
     val intervalHours: Double,
     val durationDays: Int,
     val label: String = "",
+    val stepKind: ScheduleStepKind = ScheduleStepKind.ACTIVE,
+    /** The minute of the day the step's doses are set for, on the wall clock wherever the phone is. */
+    val targetLocalMin: Int? = null,
 ) {
     init {
         require(stepIndex >= 0) { "stepIndex must be >= 0" }
         require(intervalHours.isFinite() && intervalHours > 0.0) { "intervalHours must be finite and > 0" }
         require(durationDays > 0) { "durationDays must be > 0" }
     }
+
+    val doses: Boolean get() = stepKind != ScheduleStepKind.WASHOUT
 }
+
+/** What ends a titration step (Swift `StepAdvanceMode`): its date, or its logged doses. The core reads it. */
+enum class StepAdvanceMode { CALENDAR, ACTUAL_DOSE_ALIGNED }
 
 /**
  * Recurring dosing / titration regimen used for reminder cadences and optional
  * dashed future forecast tails (`"Projected if adherent"`). Never silently alters
  * confirmed dose history.
+ *
+ * The program fields mirror Swift `DoseSchedule` (schema v6 `pk_dose_schedules` columns and payload keys): an
+ * On/Off cycle doses on its first [cycleOnDays] of every `on + off` days counted from the schedule's start, an N-of-1
+ * trial holds its washout blocks as [ScheduleStepKind.WASHOUT] steps, and nothing is planned after [endEpochSec]. Which step
+ * a schedule is in on a day is the core's to say (`biohack.dueGroups` `scheduleStates`); this only holds what was saved.
  */
 data class DoseSchedule(
     val id: String,
@@ -405,11 +434,75 @@ data class DoseSchedule(
     val route: Route = Route.ORAL,
     val formulation: Formulation = Formulation.IMMEDIATE_RELEASE,
     val note: String = "",
+    val programId: String? = null,
+    val stackRecipeId: String? = null,
+    val trialId: String? = null,
+    val endEpochSec: Long? = null,
+    val cycleOnDays: Int? = null,
+    val cycleOffDays: Int? = null,
+    val cycleAnchorDayIso: String? = null,
+    val stepAdvanceMode: StepAdvanceMode = StepAdvanceMode.CALENDAR,
+    /** The day of the first dose ("yyyy-MM-dd"). With the steps' minutes the core works the start instant out from it. */
+    val startDayIso: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "schedule id must not be blank" }
         require(compoundId.isNotBlank()) { "compoundId must not be blank" }
         require(steps.isNotEmpty()) { "schedule must define at least one step" }
+        require((cycleOnDays == null) == (cycleOffDays == null)) { "cycleOnDays and cycleOffDays are set together" }
+        cycleOnDays?.let { require(it > 0) { "cycleOnDays must be > 0" } }
+        cycleOffDays?.let { require(it >= 0) { "cycleOffDays must be >= 0" } }
+        endEpochSec?.let { require(it >= startEpochSec) { "a schedule cannot end before it starts" } }
+    }
+}
+
+/** The canonical identifier of a resolved profile. Persist the slug, never a display name. */
+@JvmInline
+value class PkCompoundId internal constructor(val slug: String)
+
+/** Named profiles are generated from compounds.json. Reference and custom rows stay in the caller's scope. */
+abstract class ClinicalProfiles internal constructor() {
+    abstract val ALL: List<PkCompoundSpec>
+
+    private val byKey: Map<String, PkCompoundSpec> by lazy {
+        buildMap {
+            for (spec in ALL) {
+                put(spec.id.lowercase(Locale.US), spec)
+                for (alias in spec.aliases) put(alias.lowercase(Locale.US), spec)
+            }
+        }
+    }
+
+    fun findByIdOrAlias(idOrAlias: String): PkCompoundSpec? = byKey[idOrAlias.trim().lowercase(Locale.US)]
+
+    fun byCategory(category: PkCompoundCategory): List<PkCompoundSpec> = ALL.filter { it.category == category }
+
+    private val separator = Regex("[^a-z0-9]+")
+    private fun normalized(value: String) = value.lowercase(Locale.US).replace(separator, "_").trim('_')
+
+    fun matchesSpec(spec: PkCompoundSpec, idOrAlias: String): Boolean {
+        val key = idOrAlias.trim()
+        return key.isNotEmpty() && matches(spec, key, normalized(key))
+    }
+
+    private fun matches(spec: PkCompoundSpec, key: String, slug: String): Boolean {
+        fun matchesKey(candidate: String) =
+            candidate.equals(key, ignoreCase = true) || (slug.isNotEmpty() && normalized(candidate) == slug)
+        return matchesKey(spec.id) || spec.aliases.any(::matchesKey)
+    }
+
+    fun findByIdOrAlias(catalog: List<PkCompoundSpec>, idOrAlias: String): PkCompoundSpec? {
+        val key = idOrAlias.trim()
+        if (key.isEmpty()) return null
+        val slug = normalized(key)
+        catalog.firstOrNull { matches(it, key, slug) }?.let { return it }
+
+        // Older Android records can hold a compact spelling or a display name. Only fall back
+        // after trying the canonical keys, and never compare two empty punctuation-only keys.
+        val compact = slug.replace("_", "")
+        if (compact.isEmpty()) return null
+        fun legacyMatch(value: String) = value.lowercase(Locale.US).replace(separator, "") == compact
+        return catalog.firstOrNull { legacyMatch(it.id) || legacyMatch(it.name) || it.aliases.any(::legacyMatch) }
     }
 }
 
@@ -429,6 +522,8 @@ data class PkCompoundSpec(
     val bedtimeCautionCanonicalMg: Double? = null,
     val bedtimeHighRiskCanonicalMg: Double? = null,
     val clearanceThresholdCanonical: Double? = null,
+    /** Which figures of the curve the core worked out because nobody gave them, in words. Print it with the curve. Null when none. */
+    val estimateNote: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "compound id must not be blank" }
@@ -438,6 +533,7 @@ data class PkCompoundSpec(
         }
     }
 
+    val compoundId: PkCompoundId get() = PkCompoundId(id)
     val halfLifeHours: Double? get() = model.halfLifeHoursOrNull
 
     val isUserOverride: Boolean get() = provenance.sourceTier == PkProvenanceTier.USER_OVERRIDE
@@ -483,7 +579,14 @@ data class PkDoseInput(
     val overrideHalfLifeHours: Double? = null,
     val scheduleId: String? = null,
     val utcOffsetSeconds: Int? = null,
+    /** The dose's row is there and cannot be read (`DoseEvent.unreadable`). [doseUnknown] is true then as well. */
+    val isUnreadable: Boolean = false,
+    /** The mass a dose typed in mL held (`DoseEvent.heldMg`). Without it the core can give such a dose no level. */
+    val heldMg: Double? = null,
+    /** Set when the stored dose omitted `"route"` or carried an unrecognized code, so route-specific curves are not fabricated. */
+    val isRouteUnrecorded: Boolean = false,
 ) {
+    val recordedRoute: Route? get() = route.takeUnless { isRouteUnrecorded }
     init {
         require(utcOffsetSeconds == null || utcOffsetSeconds in -64_800..64_800) {
             "utcOffsetSeconds must be in -64800..64800"
@@ -503,6 +606,8 @@ data class PkDoseInput(
 data class PkBodyContext(
     val weightKg: Double = 75.0,
     val sex: String = "unspecified",
+    /** Nobody gave a weight, and [weightKg] stands in for it (Swift `PkBodyContext.isWeightAssumed`). It goes to the core as missing. */
+    val isWeightAssumed: Boolean = false,
 ) {
     init {
         require(weightKg.isFinite() && weightKg > 0.0) { "weightKg must be finite and > 0" }
