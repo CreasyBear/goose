@@ -41,8 +41,7 @@ MANIFEST_PATH = PERF_DIR / "query_manifest.json"
 BUDGETS_PATH = PERF_DIR / "budgets.json"
 
 KOTLIN_SQL_FILES = (
-    REPO_ROOT / "noop-android/android/app/src/main/java/com/noop/data/WhoopDao.kt",
-    REPO_ROOT / "noop-android/android/app/src/main/java/com/noop/data/CoreWhoopDao.kt",
+    REPO_ROOT / "android/app/src/main/java/com/noop/data/WhoopDao.kt",
 )
 
 
@@ -537,21 +536,21 @@ def check_p06_vm_step_envelopes(
                         f"P06 {qid} indexed_count ratio {ratio:.2f} > {env['full_history_sparse_max_growth_ratio']}"
                     )
 
-        # Full-history linear scaling on Q01 (daily_range full_D)
-        q01 = next((q for q in manifest["queries"] if q["id"] == "Q01_kt_daily_range"), None)
-        if q01 is not None:
-            sql01 = resolve_manifest_sql(q01, kotlin_consts)
-            s1, a1 = prepare_sql(sql01, *build_params_for_case("daily_range", 1000, "full_D"))
-            s3, a3 = prepare_sql(sql01, *build_params_for_case("daily_range", 3650, "full_D"))
+        # Full-history linear scaling on Q06 (Swift metricSeries full_D)
+        q06 = next((q for q in manifest["queries"] if q["id"] == "Q06_sw_metric_series_range"), None)
+        if q06 is not None:
+            sql06 = resolve_manifest_sql(q06, kotlin_consts)
+            s1, a1 = prepare_sql(sql06, *build_params_for_case("metric_range_pos", 1000, "full_D"))
+            s3, a3 = prepare_sql(sql06, *build_params_for_case("metric_range_pos", 3650, "full_D"))
             st1, r1, _ = run_with_vm_steps(c1000, s1, a1)
             st3, r3, _ = run_with_vm_steps(c3650, s3, a3)
             ratio = st3 / max(1, st1)
-            measured["Q01_full_D_linear"] = {"d1000_steps": st1, "d3650_steps": st3, "ratio": round(ratio, 3)}
+            measured["Q06_full_D_linear"] = {"d1000_steps": st1, "d3650_steps": st3, "ratio": round(ratio, 3)}
             if r1 != 1000 or r3 != 3650:
-                failures.append(f"P06 Q01 full_D row count mismatch: d1000={r1}, d3650={r3}")
+                failures.append(f"P06 Q06 full_D row count mismatch: d1000={r1}, d3650={r3}")
             if ratio > env["full_history_sparse_max_growth_ratio"]:
                 failures.append(
-                    f"P06 Q01 full_D growth ratio {ratio:.3f} > {env['full_history_sparse_max_growth_ratio']}"
+                    f"P06 Q06 full_D growth ratio {ratio:.3f} > {env['full_history_sparse_max_growth_ratio']}"
                 )
     finally:
         c1000.close()
@@ -713,7 +712,7 @@ class W62QueryPlanAndBudgetTests(unittest.TestCase):
             conn = sqlite3.connect(str(db))
             try:
                 conn.execute("DROP INDEX idx_metricSeries_device_key_day")
-                entry = next(q for q in self.manifest["queries"] if q["id"] == "Q04_kt_metric_series_range")
+                entry = next(q for q in self.manifest["queries"] if q["id"] == "Q06_sw_metric_series_range")
                 sql = resolve_manifest_sql(entry, self.kotlin_consts)
                 mode, params = build_params_for_case(entry["param_profile"], 100, "30d")
                 bound_sql, args = prepare_sql(sql, mode, params)
@@ -743,15 +742,15 @@ class W62QueryPlanAndBudgetTests(unittest.TestCase):
         self.assertGreater(report["tier2_gap_count"], 0)
         self.assertFalse(report["all_hot_queries_zero_temp_satisfied"])
         gap_ids = {g["id"] for g in report["tier2_gaps"]}
-        self.assertIn("Q09_kt_edited_sleep_all", gap_ids)
-        self.assertIn("Q18_kt_hr_buckets_union", gap_ids)
-        self.assertIn("Q20_kt_rr_scoring_oura", gap_ids)
+        self.assertIn("Q19_sw_hr_buckets_union", gap_ids)
+        self.assertIn("Q21_sw_rr_scoring_oura", gap_ids)
         self.assertIn("Q25_sw_metric_sources_by_key", gap_ids)
+        self.assertIn("Q27_sw_workouts_offset", gap_ids)
 
         # Negative control 1: hypothetical ORDER BY expression must fail P03/P04 classifier
         conn = sqlite3.connect(f"file:{self.db_1000}?mode=ro", uri=True)
         try:
-            entry = next(q for q in self.manifest["queries"] if q["id"] == "Q01_kt_daily_range")
+            entry = next(q for q in self.manifest["queries"] if q["id"] == "Q03_sw_daily_keyset_page")
             bad_sql = "SELECT * FROM dailyMetric WHERE deviceId = ? AND day >= ? AND day <= ? ORDER BY COALESCE(recovery, 0) DESC"
             plan_bad_order = analyze_eqp(conn, bad_sql, ["my-whoop", "2018-01-01", "2018-01-31"], set(fx.MANIFEST_TABLES))
             self.assertTrue(evaluate_plan_against_entry(entry, plan_bad_order), "Unindexed ORDER BY must fail")

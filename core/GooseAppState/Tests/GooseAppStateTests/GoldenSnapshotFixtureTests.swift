@@ -4,7 +4,7 @@ import GooseBiohack
 import Testing
 
 /// The seven ugly real-world golden fixtures (`anchor-10x-expect` Gate 1), built here by the real Swift Core engines
-/// and pinned as JSON under `noop-android/spec/golden-snapshots/`. Android decodes the same seven files strictly
+/// and pinned as JSON under `spec/golden-snapshots/`. Android decodes the same seven files strictly
 /// (`GoldenSnapshotParityTest`), so a field that changes shape on one platform fails on the other.
 ///
 /// Nothing in this file is hand-authored JSON and nothing reads a clock: each fixture names its own instant and zone,
@@ -15,7 +15,7 @@ import Testing
 
     nonisolated static var directory: URL {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }   // .../Tests/GooseAppStateTests/<file> -> noop-android
+        for _ in 0..<5 { root.deleteLastPathComponent() }   // .../Tests/GooseAppStateTests/<file> -> repo root
         return root.appendingPathComponent("spec/golden-snapshots")
     }
 

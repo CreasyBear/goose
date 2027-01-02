@@ -84,7 +84,7 @@ struct TodayDialWellTests {
     /// offsets (`GooseTwinPose.resolve`, `GooseTwinAtlasMapping.propOffset`): sprite rows per frame, the bicycle's
     /// lowest row, every row's half-width over every pose, and every hat's top. The SHA is the one both phones ship.
     @Test func theGooseRowsAreTheAtlasRows() throws {
-        let atlas = try #require(GooseRaster.loadAtlasPng(url: try RepoFiles.url("GooseiOS/Resources/Twin/goose_twin_atlas.png")))
+        let atlas = try #require(GooseRaster.loadAtlasPng(url: try RepoFiles.url("ios/GooseiOS/Resources/Twin/goose_twin_atlas.png")))
         let cellSide = GooseTwinAtlasLut.charCellPx
         func cell(_ anim: TwinBaseAnim, _ frame: Int) -> [(x: Int, y: Int)] {
             let x0 = GooseTwinAtlasLut.animSrcX(anim, frame), y0 = GooseTwinAtlasLut.animSrcY(anim, frame)

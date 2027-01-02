@@ -38,7 +38,7 @@ import glob, sys
 for f in glob.glob(sys.argv[1] + '/org/json/*.class'):
     b = bytearray(open(f, 'rb').read()); b[6:8] = b'\x00\x37'; open(f, 'wb').write(b)
 PY
-cp "$A/../Tools/compounds.json" "$W/res/com/noop/biohack/pk/compounds.json"
+cp "$A/../spec/compounds.json" "$W/res/com/noop/biohack/pk/compounds.json"
 
 # Members copied verbatim from the app sources the generator cannot compile whole.
 B="$A/app/src/main/java/com/noop"

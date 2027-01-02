@@ -659,7 +659,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("noop-android/android/app/src/main/assets"),
+        default=Path("android/app/src/main/assets"),
         help="Output directory for pk-dosewiki-cc0.tsv and pk-dosewiki-cc0.json.",
     )
     parser.add_argument(

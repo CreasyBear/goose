@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# Build and verify phone artifacts without running the RC certification gates.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/deploy-phone [OPTIONS]
+
+Build Android and iOS artifacts, install Android via ADB, and stage a SideStore IPA.
+  --android-only | --ios-only  Build just one platform (default: both).
+  --build-only                 Stage verified artifacts and receipts without installing.
+  --debug                      Build fullDebug Android (default: fullRelease).
+  --serial SERIAL              Select an authorized ADB device.
+  --out-dir PATH               Empty staging directory outside the repo (default: /tmp/goose-deploy-<shortsha>).
+  --expect-sha SHA             Require this HEAD SHA or prefix.
+  --allow-dirty                Allow uncommitted changes; record them in the receipt.
+  --version X.Y.Z              Pass the marketing version to the iOS packager.
+  --build-number N             Pass the build number to the iOS packager.
+  --from-app GooseiOS.app      Package an existing iOS app instead of building it.
+  --dry-run                    Check prerequisites and print the plan; do not build or install.
+  -h, --help                   Show this help.
+
+Android Release is unsigned unless GOOSE_SIGN_KS, GOOSE_SIGN_ALIAS, and
+GOOSE_SIGN_PASS_ENV are set as in scripts/release_rc.sh. Use --debug for a
+local install without a release key. ADB_BIN can override ADB discovery.
+EOF
+}
+
+die() { printf 'deploy-phone: %s\n' "$*" >&2; exit 1; }
+print_cmd() { printf '%q ' "$@"; printf '\n'; }
+
+mode=both build_only=0 debug=0 allow_dirty=0 dry_run=0
+serial='' out='' expect_sha='' version='' build_number='' from_app=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --android-only|--ios-only)
+      [ "$mode" = both ] || die 'choose only one of --android-only and --ios-only'
+      mode=${1#--}; shift ;;
+    --build-only) build_only=1; shift ;;
+    --debug) debug=1; shift ;;
+    --allow-dirty) allow_dirty=1; shift ;;
+    --dry-run) dry_run=1; shift ;;
+    --serial|--out-dir|--expect-sha|--version|--build-number|--from-app)
+      [ -n "${2:-}" ] && [[ "$2" != --* ]] || die "$1 requires a value"
+      case "$1" in
+        --serial) serial=$2 ;;
+        --out-dir) out=$2 ;;
+        --expect-sha) expect_sha=$2 ;;
+        --version) version=$2 ;;
+        --build-number) build_number=$2 ;;
+        --from-app) from_app=$2 ;;
+      esac
+      shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+done
+
+REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+# shellcheck source=scripts/check disable=SC1091
+source "$REPO_ROOT/scripts/check"
+# shellcheck source=scripts/release_rc.sh disable=SC1091
+source "$REPO_ROOT/scripts/release_rc.sh"
+
+git_sha=$(git -C "$REPO_ROOT" rev-parse HEAD)
+git_short_sha=$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD)
+git_branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD || printf 'HEAD')
+previous_sha=$(git -C "$REPO_ROOT" rev-parse --verify --quiet HEAD^ || true)
+if [[ -n "$expect_sha" && "$git_sha" != "$expect_sha"* ]]; then
+  die "HEAD $git_sha does not match --expect-sha $expect_sha"
+fi
+dirty=0
+changes=$(git --no-optional-locks -C "$REPO_ROOT" status --porcelain --untracked-files=all --ignore-submodules=none)
+if [ -n "$changes" ]; then
+  [ "$allow_dirty" = 1 ] || die "git working tree is dirty; commit changes or pass --allow-dirty"
+  dirty=1
+fi
+
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${out:-/tmp/goose-deploy-$git_short_sha}")
+if inside_repo "$out"; then die "--out-dir must be outside the git repo: $out"; fi
+if [ -e "$out" ]; then
+  [ -d "$out" ] || die "choose an empty --out-dir: $out"
+  staged=$(ls -A "$out")
+  [ -z "$staged" ] || die "choose an empty --out-dir: $out"
+fi
+
+resolve_adb() {
+  if [ -n "${ADB_BIN:-}" ]; then
+    command -v "$ADB_BIN" || die "ADB_BIN is not executable: $ADB_BIN"
+    return
+  fi
+  local candidate sdk
+  command -v adb && return
+  for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /opt/homebrew/share/android-commandlinetools; do
+    [ -n "$sdk" ] || continue
+    candidate=$sdk/platform-tools/adb
+    if [ -x "$candidate" ]; then printf '%s\n' "$candidate"; return; fi
+  done
+}
+
+apk='' ipa='' ipa_version='' android_signed=0 installed=0 package_version=''
+package=io.github.creasybear.goose
+adb='' device_issue='' no_device=0
+if [ "$mode" != ios-only ]; then
+  source_toolchain_env optional
+  if [ "$build_only" = 0 ] || [ "$dry_run" = 1 ]; then
+    adb=$(resolve_adb)
+    devices=()
+    if [ -n "$adb" ]; then
+      listing=$("$adb" devices) || die 'adb devices failed; reconnect the phone or restart ADB'
+      while read -r id state _; do
+        [ "$state" != device ] || devices+=("$id")
+      done <<<"$listing"
+    fi
+    if [ "${#devices[@]}" = 0 ]; then
+      no_device=1
+      device_issue='no authorized ADB devices; connect the phone, enable USB debugging, and accept the authorization prompt'
+    elif [ -n "$serial" ]; then
+      match=0
+      for id in "${devices[@]}"; do
+        if [ "$serial" = "$id" ]; then match=1; break; fi
+      done
+      [ "$match" = 1 ] || device_issue="--serial $serial is not authorized; available: ${devices[*]}"
+    elif [ "${#devices[@]}" = 1 ]; then
+      serial=${devices[0]}
+    else
+      device_issue="multiple authorized ADB devices: ${devices[*]}; select one with --serial"
+    fi
+    if [[ "$dry_run" = 0 && "$no_device" = 0 && -n "$device_issue" ]]; then die "$device_issue"; fi
+  fi
+
+  export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+  [ -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ] || die 'Android build-tools 35.0.0 aapt2 not found; set ANDROID_HOME or ANDROID_SDK_ROOT'
+  if [ -n "${NOOP_NDK_HOME:-}" ]; then export ANDROID_NDK_HOME=$NOOP_NDK_HOME; fi
+  llvm_nm=$(command -v llvm-nm || true)
+  if [ -z "$llvm_nm" ]; then
+    for candidate in "${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/30.0.16248370}"/toolchains/llvm/prebuilt/*/bin/llvm-nm; do
+      if [ -x "$candidate" ]; then llvm_nm=$candidate; break; fi
+    done
+  fi
+  [ -n "$llvm_nm" ] || die 'llvm-nm not found; configure the Android NDK or put LLVM on PATH'
+  gradle_dir=$REPO_ROOT/android
+  gradle=$gradle_dir/gradlew
+  [ -x "$gradle" ] || die "Gradle wrapper not executable: $gradle"
+  if [ "$debug" = 1 ]; then
+    variant=Debug label=debug android_signed=1
+    package+=.debug
+  else
+    variant=Release label=release
+    release_signing_setup
+    android_signed=$SIGN
+    [ "$SIGN" = 1 ] || label=release-unsigned
+  fi
+  gradle_args=(":app:assembleFull$variant" -Pnoop.swiftCore=true --no-daemon --max-workers=2)
+  apk="$out/goose-$git_short_sha-$label.apk"
+fi
+
+if [ "$mode" != android-only ]; then
+  ios_dir=$out/ios
+  ios_cmd=("$REPO_ROOT/scripts/ios_package_unsigned.sh" --derived-data "$out/derived-data")
+  if [ -n "$version" ]; then ios_cmd+=(--version "$version"); fi
+  if [ -n "$build_number" ]; then ios_cmd+=(--build-number "$build_number"); fi
+  if [ -n "$from_app" ]; then
+    [ -d "$from_app" ] || die "GooseiOS.app not found: $from_app"
+    ios_cmd+=(--from-app "$from_app")
+  else
+    command -v xcodebuild >/dev/null || die 'xcodebuild not found; install Xcode or use --from-app'
+  fi
+  ios_cmd+=("$ios_dir")
+fi
+
+print_android_install() {
+  if [ -n "$device_issue" ]; then
+    printf '%s\nAndroid APK: %s\n' "$device_issue" "$apk"
+  fi
+  if [ "$no_device" = 1 ]; then
+    printf 'After authorizing a phone, run: '
+    if [ -n "$serial" ]; then print_cmd "${adb:-adb}" -s "$serial" install -r "$apk"
+    else print_cmd "${adb:-adb}" install -r "$apk"; fi
+  elif [ -z "$device_issue" ]; then
+    print_cmd "$adb" -s "$serial" install -r "$apk"
+    printf '%s | grep -E %q\n' "$(print_cmd "$adb" -s "$serial" shell dumpsys package "$package")" 'versionName|versionCode'
+  fi
+}
+
+if [ "$dry_run" = 1 ]; then
+  printf 'HEAD %s (%s; dirty=%s)\n' "$git_sha" "$git_branch" "$dirty"
+  print_cmd mkdir -p "$out"
+  if [ -n "$apk" ]; then
+    printf '(cd %q && %s)\n' "$gradle_dir" "$(print_cmd "$gradle" "${gradle_args[@]}")"
+    printf 'Android APK: %s\n' "$apk"
+    if [ "$debug" = 1 ]; then
+      print_cmd cp "$gradle_dir/app/build/outputs/apk/full/debug/app-full-debug.apk" "$apk"
+    else
+      sign_or_copy_release "$gradle_dir/app/build/outputs/apk/full/release/app-full-release-unsigned.apk" "$apk" print_cmd
+    fi
+    print_cmd identity_check_apk "full $variant" "$apk" "$package"
+    printf '%s | %s\n' "$(print_cmd unzip -p "$apk" lib/arm64-v8a/libgoose_core.so)" "$(print_cmd "$llvm_nm" -D --defined-only -)"
+    if [ "$build_only" = 0 ]; then print_android_install
+    elif [ -n "$device_issue" ]; then printf 'ADB: %s (build-only)\n' "$device_issue"
+    else printf 'ADB: %s (build-only)\n' "$serial"; fi
+  fi
+  if [ "$mode" != android-only ]; then
+    print_cmd "${ios_cmd[@]}"
+    planned_version=${version:-$(awk '$1 == "MARKETING_VERSION" && $2 == "=" {print $3; exit}' "$REPO_ROOT/ios/Config/Goose.xcconfig")}
+    printf 'iOS IPA: %s/goose-%s-ios-unsigned.ipa\n' "$ios_dir" "$planned_version"
+    printf '(cd %q && shasum -a 256 -c SHA256SUMS.txt)\n' "$ios_dir"
+  fi
+  printf 'Receipts: %s/SHA256SUMS.txt %s/DEPLOY-MANIFEST.json\n' "$out" "$out"
+  exit 0
+fi
+
+mkdir -p "$out"
+if [ -n "$apk" ]; then
+  (cd "$gradle_dir" && "$gradle" "${gradle_args[@]}")
+  if [ "$debug" = 1 ]; then
+    built_apk=$(cd "$REPO_ROOT" && newest_apk full)
+  else
+    built_apk=$(cd "$REPO_ROOT" && newest_release_apk full)
+  fi
+  [ -n "$built_apk" ] && [ -f "$REPO_ROOT/$built_apk" ] || die "no full $variant APK found after Gradle assemble"
+  if [ "$debug" = 1 ]; then cp "$REPO_ROOT/$built_apk" "$apk"
+  else sign_or_copy_release "$REPO_ROOT/$built_apk" "$apk"; fi
+  identity_check_apk "full $variant" "$apk" "$package" || die "APK identity check failed: $apk"
+  symbols=$(unzip -p "$apk" lib/arm64-v8a/libgoose_core.so | "$llvm_nm" -D --defined-only -) \
+    || die "APK lacks a readable arm64 libgoose_core.so: $apk"
+  for symbol in recipeVersion openStore shadowLiveFrame; do
+    grep -Eq "[[:space:]][TW][[:space:]]Java_com_noop_core_SwiftCore_${symbol}$" <<<"$symbols" \
+      || die "libgoose_core.so lacks exported JNI symbol $symbol: $apk"
+  done
+  printf 'Verified core-on Android APK: %s\n' "$apk"
+fi
+
+if [ "$mode" != android-only ]; then
+  "${ios_cmd[@]}"
+  (cd "$ios_dir" && shasum -a 256 -c SHA256SUMS.txt)
+  ipas=("$ios_dir"/goose-*-ios-unsigned.ipa)
+  [ "${#ipas[@]}" = 1 ] && [ -f "${ipas[0]}" ] || die "expected exactly one IPA in $ios_dir"
+  ipa=${ipas[0]}
+  ipa_version=$(python3 - "$ipa" <<'PY'
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+ipa = Path(sys.argv[1])
+app = "Payload/GooseiOS.app"
+widget = f"{app}/PlugIns/GooseiOSWidgets.appex"
+with ZipFile(ipa) as archive, tempfile.TemporaryDirectory() as tmp:
+    for bundle in (app, widget):
+        info = plistlib.loads(archive.read(f"{bundle}/Info.plist"))
+        bundle_id = info.get("CFBundleIdentifier")
+        if bundle == app:
+            if not isinstance(bundle_id, str) or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", bundle_id):
+                sys.exit(f"deploy-phone: app CFBundleIdentifier must be non-empty lowercase ASCII: {bundle_id!r}")
+            app_id = bundle_id
+            version = info.get("CFBundleShortVersionString") or ipa.name.removeprefix("goose-").removesuffix("-ios-unsigned.ipa")
+        elif not isinstance(bundle_id, str) or not bundle_id.startswith(f"{app_id}."):
+            sys.exit(f"deploy-phone: widget CFBundleIdentifier must start with {app_id}.: {bundle_id!r}")
+        executable = Path(tmp, "executable")
+        with archive.open(f"{bundle}/{info['CFBundleExecutable']}") as src, executable.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        entitlements = subprocess.check_output(["codesign", "-d", "--entitlements", ":-", executable],
+                                               stderr=subprocess.DEVNULL)
+        if "get-task-allow" in plistlib.loads(entitlements):
+            sys.exit(f"deploy-phone: forbidden get-task-allow entitlement in {bundle}")
+    print(version)
+PY
+  ) || die "IPA bundle or entitlement verification failed: $ipa"
+  printf 'AirDrop %s to the iPhone and save it to Files. In SideStore or AltStore, open My Apps, tap +, and select that IPA from Files.\n' "$ipa"
+fi
+
+install_failed=0
+if [[ -n "$apk" && "$build_only" = 0 ]]; then
+  if [ -n "$device_issue" ]; then
+    print_android_install >&2
+    install_failed=1
+  elif "$adb" -s "$serial" install -r "$apk"; then
+    installed=1
+    if package_version=$("$adb" -s "$serial" shell dumpsys package "$package" | grep -E '^[[:space:]]*version(Name|Code)=') \
+      && [[ "$package_version" == *versionName=* && "$package_version" == *versionCode=* ]]; then
+      printf 'Installed on %s (%s):\n%s\n' "$serial" "$package" "$package_version"
+    else
+      package_version=''
+      printf 'deploy-phone: APK installed on %s, but package version readback failed\n' "$serial" >&2
+      install_failed=1
+    fi
+  else
+    printf 'deploy-phone: adb install failed on %s: %s\n' "$serial" "$apk" >&2
+    if [ "$android_signed" = 0 ]; then printf 'Sign the Release APK or rebuild with --debug for a local install.\n' >&2; fi
+    install_failed=1
+  fi
+fi
+
+python3 - "$out" "$git_sha" "$git_short_sha" "$git_branch" "$dirty" "$previous_sha" \
+  "$apk" "$android_signed" "$installed" "$serial" "$package_version" "$package" "$adb" \
+  "$ipa" "$ipa_version" <<'PY'
+import hashlib
+import json
+import shlex
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+(out, sha, short, branch, dirty, previous, apk, signed, installed, serial, package_version,
+ package, adb, ipa, version) = sys.argv[1:]
+root = Path(out)
+hashes = {}
+for artifact in filter(None, (apk, ipa)):
+    with open(artifact, "rb") as f:
+        digest = hashlib.sha256()
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    hashes[artifact] = digest.hexdigest()
+(root / "SHA256SUMS.txt").write_text(
+    "".join(f"{digest}  {Path(artifact).relative_to(root)}\n" for artifact, digest in hashes.items()), encoding="utf-8"
+)
+rollback = {"checkout": f"git checkout {previous}" if previous else None}
+if apk:
+    target = [adb or "adb"] + (["-s", serial] if serial else [])
+    rollback["android"] = [
+        shlex.join(target + ["install", "-r"]) + ' "$PREVIOUS_APK"',
+        "Only if replacement fails and after backing up app data (uninstall erases it): "
+        + shlex.join(target + ["uninstall", package]) + " && "
+        + shlex.join(target + ["install"]) + ' "$PREVIOUS_APK"',
+    ]
+if ipa:
+    rollback["ios"] = "Open the previous verified IPA from Files in SideStore or AltStore and re-sign/install it."
+receipt = {
+    "git_sha": sha, "git_short_sha": short, "git_branch": branch, "dirty": dirty == "1",
+    "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "android": {"built": bool(apk), "signed": signed == "1", "apk_path": apk or None,
+                "sha256": hashes.get(apk), "installed": installed == "1", "serial": serial or None,
+                "package_version": package_version or None},
+    "ios": {"built": bool(ipa), "ipa_path": ipa or None, "sha256": hashes.get(ipa),
+            "version": version or None, "widget_present": bool(ipa)},
+    "rollback": rollback,
+}
+(root / "DEPLOY-MANIFEST.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+PY
+printf 'Receipts: %s/SHA256SUMS.txt %s/DEPLOY-MANIFEST.json\n' "$out" "$out"
+exit "$install_failed"

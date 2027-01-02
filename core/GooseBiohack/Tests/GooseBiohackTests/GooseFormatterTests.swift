@@ -6,7 +6,7 @@ import WhoopStore
 @testable import GooseBiohack
 import Testing
 
-// `GooseFormatter` and `GooseStrapState` against `Tools/parity_cases/format/goose_formatter.json`, the table the Kotlin
+// `GooseFormatter` and `GooseStrapState` against `testdata/parity_cases/format/goose_formatter.json`, the table the Kotlin
 // `GooseFormatterTest` reads too.
 
 /// Every call the table must hold, so a function without rows fails.
@@ -59,7 +59,7 @@ private struct Shown {
 }
 
 @Test func theFormatterWritesEveryRowOfTheSharedTable() throws {
-    let file = noopAndroidRoot.appendingPathComponent("Tools/parity_cases/format/goose_formatter.json")
+    let file = noopAndroidRoot.appendingPathComponent("testdata/parity_cases/format/goose_formatter.json")
     let rows = try OrgJson.parseArray(String(contentsOf: file, encoding: .utf8)).map { try $0.object() }
     let called = Set(try rows.map { try $0.str("call") })
     #expect(called == calls)

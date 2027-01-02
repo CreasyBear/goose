@@ -7,7 +7,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Exit gate for R6-01b-2: `Tools/compounds.json` carries the 20 clinical specs with nothing lost.
+ * Exit gate for R6-01b-2: `spec/compounds.json` carries the 20 clinical specs with nothing lost.
  *
  * 1. Generating typed data from the JSON gives specs equal, field by field (data-class equality), to the frozen hand-written
  *    [LegacyPkCompoundCatalog], in the same order.
@@ -18,7 +18,7 @@ import java.io.File
  * --tests '*PkCompoundCatalogJsonTest*'`, then `python3 tools/gen_compounds_swift.py --write` for Swift.
  */
 class PkCompoundCatalogJsonTest {
-    private val catalogFile = File("../../Tools/compounds.json")
+    private val catalogFile = File("../../spec/compounds.json")
 
     @Test
     fun legacySpecsEncodeToTheCommittedJsonByteForByte() {

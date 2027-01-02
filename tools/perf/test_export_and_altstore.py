@@ -44,7 +44,6 @@ def _load(name: str, path: Path):
 
 
 altstore = _load("update_altstore_source", REPO / "scripts" / "update_altstore_source.py")
-guard = _load("ios_source_guard_for_export", REPO / "tools" / "perf" / "ios_source_guard.py")
 
 
 def _source_files(root: Path) -> list:
@@ -170,18 +169,24 @@ class ExportPublicTest(unittest.TestCase):
             stray.unlink()
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("gate PASS", run.stdout)
-        for rel in ("README.md", "LICENSE", "NOTICE", ".gitignore", "altstore-source.json", ".github/workflows/ios-release.yml",
-                    "noop-android/LICENSE", "noop-android/NOTICE", "noop-android/ATTRIBUTION.md", "noop-android/PROVENANCE.md",
-                    "noop-android/GooseiOS.yml", "noop-android/Config/Goose.xcconfig", "noop-android/Tools/prepare-ios-sideload-app.sh",
-                    "scripts/check", "scripts/check_v3_invariants.py", "scripts/export_public.sh", "scripts/update_altstore_source.py", "tools/perf/ios_source_guard.py"):
+        for rel in ("README.md", "ARCHITECTURE.md", "AGENTS.md", "LICENSE", "NOTICE", "ATTRIBUTION.md", "DISCLAIMER.md",
+                    ".gitignore", "altstore-source.json", ".github/workflows/ios-release.yml", "docs/UPSTREAM.md",
+                    "ios/GooseiOS.yml", "ios/Config/Goose.xcconfig", "scripts/prepare-ios-sideload-app.sh",
+                    "spec/design-tokens.json",
+                    "scripts/check", "scripts/export_public.sh", "scripts/release_hygiene.py", "scripts/update_altstore_source.py"):
             self.assertTrue((out / rel).is_file(), rel)
-        for rel in ("runs", "factories", "docs/public", "docs/register", "docs/behaviour", "docs/plan_dag.md", "noop-android/Config/Local.xcconfig", "tools/untracked-note.txt", ".git"):
+        for rel in ("runs", "factories", "docs/public", "docs/register", "docs/behaviour", "docs/plan_dag.md", "ios/Config/Local.xcconfig", "tools/untracked-note.txt", ".git"):
             self.assertFalse(os.path.lexists(out / rel), rel)
-        self.assertEqual((out / "README.md").read_bytes(), (self.src / "docs/public/README.md").read_bytes())
-        self.assertEqual((out / "LICENSE").read_bytes(), (self.src / "noop-android/LICENSE").read_bytes())
+        readme_src = self.src / "docs/public/README.md"
+        if not readme_src.is_file():
+            readme_src = self.src / "README.md"
+        self.assertEqual((out / "README.md").read_bytes(), readme_src.read_bytes())
+        self.assertEqual((out / "LICENSE").read_bytes(), (self.src / "LICENSE").read_bytes())
         tops = sorted(p.name for p in out.iterdir())
-        self.assertEqual(tops, sorted([".github", ".gitignore", "LICENSE", "NOTICE", "README.md", "altstore-source.json",
-                                       "assets_src", "docs", "noop-android", "noop-relay", "scripts", "third_party", "tools"]))
+        self.assertEqual(tops, sorted([".github", ".gitignore", "AGENTS.md", "ARCHITECTURE.md", "ATTRIBUTION.md",
+                                       "DISCLAIMER.md", "LICENSE", "NOTICE", "README.md", "altstore-source.json",
+                                       "android", "assets_src", "core", "docs", "ios", "scripts", "spec", "testdata",
+                                       "third_party", "tools"]))
         leaks = [p for p in out.rglob("*") if p.is_file() and not p.is_symlink() and HOME_LEAK.encode() in p.read_bytes()]
         self.assertEqual(leaks, [])
 
@@ -210,12 +215,12 @@ class ExportPublicTest(unittest.TestCase):
         self.assertEqual(first, second)
 
     def test_tracked_local_xcconfig_is_never_exported(self) -> None:
-        sha = self.commit_on_head({"noop-android/Config/Local.xcconfig": "BUNDLE_ID_PREFIX = io.github.someone\n"},
-                                  force=("noop-android/Config/Local.xcconfig",))
+        sha = self.commit_on_head({"ios/Config/Local.xcconfig": "BUNDLE_ID_PREFIX = io.github.someone\n"},
+                                  force=("ios/Config/Local.xcconfig",))
         out = self.fresh("pub-local")
         run = self.export(out, "--ref", sha)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertFalse((out / "noop-android/Config/Local.xcconfig").exists())
+        self.assertFalse((out / "ios/Config/Local.xcconfig").exists())
 
     # Negative controls --------------------------------------------------------------------------------------------
 
@@ -228,7 +233,7 @@ class ExportPublicTest(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_injected_apk_fails(self) -> None:
-        rel = "noop-android/android/app/release/goose.apk"
+        rel = "android/app/release/goose.apk"
         sha = self.commit_on_head({rel: b"PK\x03\x04synthetic"}, force=(rel,))
         out = self.fresh("pub-apk")
         run = self.export(out, "--ref", sha)
@@ -242,14 +247,14 @@ class ExportPublicTest(unittest.TestCase):
         deny.write_text("# out-of-tree owner terms\nzebracorn[ -]?quill\n", encoding="utf-8")
         key = "-----BEGIN EC " + "PRIVATE KEY-----"
         sha = self.commit_on_head({"tools/readme-extra.md": "Maintained by Zebra" + "corn Quill.\n",
-                                   "noop-relay/key.txt": key + "\nAAAA\n",
-                                   "noop-android/GooseiOS/Resources/dist.mobileprovision": "x"},
-                                  force=("noop-android/GooseiOS/Resources/dist.mobileprovision",))
+                                   "third_party/noop-relay/key.txt": key + "\nAAAA\n",
+                                   "ios/GooseiOS/Resources/dist.mobileprovision": "x"},
+                                  force=("ios/GooseiOS/Resources/dist.mobileprovision",))
         out = self.fresh("pub-owner")
         run = self.export(out, "--ref", sha, env={"GOOSE_EXPORT_DENY_FILE": str(deny)})
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("tools/readme-extra.md:1: owner identity", run.stderr)
-        self.assertIn("noop-relay/key.txt:1: secret", run.stderr)
+        self.assertIn("third_party/noop-relay/key.txt:1: secret", run.stderr)
         self.assertIn("dist.mobileprovision", run.stderr)
 
     def test_neutral_host_is_refused_unless_allowed_or_given_a_deny_file(self) -> None:
@@ -289,7 +294,7 @@ class ExportPublicTest(unittest.TestCase):
 
     def test_a_text_exemption_is_its_literal_only(self) -> None:
         # The file is exempt for the upstream example home alone: another name in the same file still fails the export.
-        rel = "noop-android/Packages/NoopLocalAccess/Tests/NoopLocalAccessCoreTests/DatabasePathResolverTests.swift"
+        rel = "core/NoopLocalAccess/Tests/NoopLocalAccessCoreTests/DatabasePathResolverTests.swift"
         body = (self.src / rel).read_text(encoding="utf-8")
         self.assertIn("/" + "Users/example", body)
         sha = self.commit_on_head({rel: body + '// fixtures at "/' + 'Users/OtherPerson/Projects/whoop/x"\n'})
@@ -306,15 +311,15 @@ class ExportPublicTest(unittest.TestCase):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
             z.writestr("inner/notes.txt", "contact alice.liddell@" + "gmail.com\n")
-        sha = self.commit_on_head({"assets_src/brand/blob.bin": blob, "noop-relay/test/bundle.zip": buf.getvalue()},
-                                  force=("noop-relay/test/bundle.zip",))
+        sha = self.commit_on_head({"assets_src/brand/blob.bin": blob, "third_party/noop-relay/test/bundle.zip": buf.getvalue()},
+                                  force=("third_party/noop-relay/test/bundle.zip",))
         out = self.fresh("pub-binary")
         run = self.export(out, "--ref", sha)
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("assets_src/brand/blob.bin(strings):-1: home path", run.stderr)
-        self.assertIn("noop-relay/test/bundle.zip!inner/notes.txt:1: personal email", run.stderr)
+        self.assertIn("third_party/noop-relay/test/bundle.zip!inner/notes.txt:1: personal email", run.stderr)
         self.assertIn("[binary] forbidden file (binary, archive, database, signing material, backup or private config): "
-                      "noop-relay/test/bundle.zip", run.stderr)
+                      "third_party/noop-relay/test/bundle.zip", run.stderr)
 
     def test_compressed_archives_fail_by_name_and_by_magic(self) -> None:
         """R6-05c-check-R2 N-R2-2: gzip and friends are forbidden by extension, and a renamed one by its magic bytes."""
@@ -620,6 +625,41 @@ class AltStoreSourceTest(unittest.TestCase):
         data["tintColor"] = "123456"
         self.assertTrue(any("source.tintColor `123456`" in e for e in self.errors(data)))
 
+    def test_ios3_lowercase_ids_across_ios_configs_and_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (altstore.SPEC_REL, altstore.XCCONFIG_REL, altstore.INFO_PLIST_REL,
+                        altstore.WIDGET_INFO_PLIST_REL, altstore.ENTITLEMENTS_REL, altstore.WIDGET_ENTITLEMENTS_REL):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO / rel, dst)
+            self.assertEqual(altstore.check_lowercase_ids(root, self.data), [])
+
+            # Mixed-case BUNDLE_ID_PREFIX in Goose.xcconfig fails
+            xc = root / altstore.XCCONFIG_REL
+            orig_xc = xc.read_text(encoding="utf-8")
+            xc.write_text(orig_xc.replace("io.github.creasybear", "io.github.CreasyBear"), encoding="utf-8")
+            self.assertTrue(any("BUNDLE_ID_PREFIX" in e for e in altstore.check_lowercase_ids(root, self.data)))
+            xc.write_text(orig_xc, encoding="utf-8")
+
+            # Mixed-case AppGroupIdentifier in Info.plist fails
+            plist = root / altstore.INFO_PLIST_REL
+            orig_plist = plist.read_text(encoding="utf-8")
+            plist.write_text(orig_plist.replace("$(APP_GROUP_ID)", "group.io.github.CreasyBear.goose"), encoding="utf-8")
+            self.assertTrue(any("AppGroupIdentifier" in e for e in altstore.check_lowercase_ids(root, self.data)))
+            plist.write_text(orig_plist, encoding="utf-8")
+
+            # bundleIdPrefix in GooseiOS.yml without explicit PRODUCT_BUNDLE_IDENTIFIER on a target fails
+            spec = root / altstore.SPEC_REL
+            spec.write_text("options:\n  bundleIdPrefix: io.github.creasybear\ntargets:\n  GooseiOS:\n    type: application\n",
+                            encoding="utf-8")
+            self.assertTrue(any("PRODUCT_BUNDLE_IDENTIFIER" in e for e in altstore.check_lowercase_ids(root, self.data)))
+
+            # Uppercase group.* literal in altstore-source.json fails
+            data = copy.deepcopy(self.data)
+            data["apps"][0]["appPermissions"]["entitlements"].append("group.io.github.CreasyBear.goose")
+            self.assertTrue(any("lowercase ASCII" in e for e in altstore.check_lowercase_ids(REPO, data)))
+
 
 class ReleaseWorkflowTest(unittest.TestCase):
     @classmethod
@@ -676,8 +716,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             body = self.block(f"{job}:", 2)
             self.assertIn("runs-on: macos-26", body, job)
             self.assertIn("timeout-minutes: 60", body, job)
-        self.assertIsNone(re.search(r"-configuration[\s=]+[\"']?Debug", self.text))
-        self.assertEqual(guard.check_release_only(self.text, ".github/workflows/ios-release.yml"), [])
+        self.assertIsNone(re.search(r"-configuration[\s=]+[\"']?Debug", self.text, re.I))
         unsigned = self.block("unsigned-ipa:", 2)
         # The build and packaging live in one script, shared with ios.yml (R6-04c-prep).
         self.assertIn('scripts/ios_package_unsigned.sh --version "$VERSION" --build-number "$BUILD_NUMBER"', unsigned)
@@ -685,11 +724,11 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("xcodebuild -project", unsigned)
         package = (REPO / "scripts" / "ios_package_unsigned.sh").read_text(encoding="utf-8")
         self.assertIn("-configuration Release", package)
+        self.assertIsNone(re.search(r"-configuration[\s=]+[\"']?Debug", package, re.I))
         self.assertIn('[ -d "$APP/PlugIns/GooseiOSWidgets.appex" ]', package)
-        self.assertIn("noop-android/Tools/prepare-ios-sideload-app.sh", package)
-        self.assertEqual(guard.check_release_only(package, "scripts/ios_package_unsigned.sh"), [])
+        self.assertIn("scripts/prepare-ios-sideload-app.sh", package)
         self.assertIn("scripts/update_altstore_source.py --add-version", unsigned)
-        self.assertIn("python3 tools/perf/ios_source_guard.py", unsigned)
+        self.assertIn("python3 scripts/release_hygiene.py --repo-root .", unsigned)
         self.assertNotIn("secrets.", unsigned)
 
     def test_testflight_is_gated_and_keeps_signing_material_in_runner_temp(self) -> None:

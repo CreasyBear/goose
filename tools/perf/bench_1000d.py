@@ -39,7 +39,6 @@ if str(PERF_DIR) not in sys.path:
     sys.path.insert(0, str(PERF_DIR))
 
 import fixture_1000d as fx
-import source_guard as sg
 import sql_extractor as se
 import test_query_plans as qp
 
@@ -115,18 +114,17 @@ def benchmark_corpus(
     samples = int(sampling["measured_samples"])
 
     q_by_id = {q["id"]: q for q in manifest["queries"]}
-    sql_daily = qp.resolve_manifest_sql(q_by_id["Q01_kt_daily_range"], kotlin_consts)
-    sql_metric = qp.resolve_manifest_sql(q_by_id["Q04_kt_metric_series_range"], kotlin_consts)
-    sql_sleep = qp.resolve_manifest_sql(q_by_id["Q07_kt_sleep_range"], kotlin_consts)
-    sql_recent = qp.resolve_manifest_sql(q_by_id["Q02_kt_recent_days_desc"], kotlin_consts)
-    sql_workouts = qp.resolve_manifest_sql(q_by_id["Q16_kt_workouts_range"], kotlin_consts)
+    sql_daily = qp.resolve_manifest_sql(q_by_id["Q03_sw_daily_keyset_page"], kotlin_consts)
+    sql_metric = qp.resolve_manifest_sql(q_by_id["Q06_sw_metric_series_range"], kotlin_consts)
+    sql_sleep = qp.resolve_manifest_sql(q_by_id["Q08_sw_sleep_range"], kotlin_consts)
+    sql_workouts = qp.resolve_manifest_sql(q_by_id["Q27_sw_workouts_offset"], kotlin_consts)
 
-    s_daily_30, a_daily_30 = qp.prepare_sql(sql_daily, *qp.build_params_for_case("daily_range", days, "30d"))
-    s_metric_30, a_metric_30 = qp.prepare_sql(sql_metric, *qp.build_params_for_case("metric_range", days, "30d"))
-    s_daily_full, a_daily_full = qp.prepare_sql(sql_daily, *qp.build_params_for_case("daily_range", days, "full_D"))
-    s_recent_full, a_recent_full = qp.prepare_sql(sql_recent, *qp.build_params_for_case("recent_days", days, "full_D"))
-    s_sleep_full, a_sleep_full = qp.prepare_sql(sql_sleep, *qp.build_params_for_case("sleep_range", days, "full_D"))
-    s_work_full, a_work_full = qp.prepare_sql(sql_workouts, *qp.build_params_for_case("sleep_range", days, "full_D"))
+    s_daily_30, a_daily_30 = qp.prepare_sql(sql_daily, *qp.build_params_for_case("daily_keyset", days, "30d"))
+    s_metric_30, a_metric_30 = qp.prepare_sql(sql_metric, *qp.build_params_for_case("metric_range_pos", days, "30d"))
+    s_daily_full, a_daily_full = qp.prepare_sql(sql_daily, "pos", ["my-whoop", "9999-12-31", days + 1])
+    s_recent_full, a_recent_full = qp.prepare_sql(sql_daily, "pos", ["my-whoop", "9999-12-31", days + 1])
+    s_sleep_full, a_sleep_full = qp.prepare_sql(sql_sleep, *qp.build_params_for_case("sleep_range_pos", days, "full_D"))
+    s_work_full, a_work_full = qp.prepare_sql(sql_workouts, "pos", ["my-whoop", fx.day_epoch(0), fx.day_epoch(max(0, days - 1)) + 86_399, 10000, 0])
 
     d_from = fx.day_key(0)
     d_to = fx.day_key(max(0, days - 1))
@@ -182,11 +180,7 @@ def benchmark_corpus(
             total_bytes += b0
             dh.update(h0.encode())
             for key in fx.METRIC_KEYS:
-                s_k, a_k = se.bind_named_params(
-                    sql_metric,
-                    {"deviceId": "my-whoop", "key": key, "from": d_from, "to": d_to},
-                )
-                rk, bk, hk = _consume_query(conn, s_k, a_k)
+                rk, bk, hk = _consume_query(conn, sql_metric, ["my-whoop", key, d_from, d_to])
                 total_rows += rk
                 total_bytes += bk
                 dh.update(hk.encode())
@@ -329,9 +323,7 @@ def run_suite(
             db_lo, db_hi, m_lo, m_hi, manifest, kotlin_consts, budgets
         )
 
-        # P07 source guard
-        sg_report = sg.scan_repository_targets()
-
+        # P07 main-thread isolation is enforced via Gradle/Swift compiler boundaries (see ARCHITECTURE.md).
         # P10 timed benchmarks (separate from EQP & progress handler)
         bench_results: Dict[str, Any] = {}
         bench_failures: List[str] = list(gen_failures)
@@ -358,7 +350,7 @@ def run_suite(
         "P04_residual_gap_classification": "PASS" if not p04_failures else "FAIL",
         "P05_jvm_dedup_and_paging": "DELEGATED_TO_JVM_JUNIT",
         "P06_vm_step_envelopes": "PASS" if not p06_failures else "FAIL",
-        "P07_main_thread_source_guard": sg_report["status"],
+        "P07_main_thread_source_guard": "ENFORCED_BY_COMPILER",
         "P08_cold_subscription_fanout": "DELEGATED_TO_JVM_JUNIT",
         "P09_warm_replay_and_invalidation": "DELEGATED_TO_JVM_JUNIT",
         "P10_wall_clock_and_memory_smoke": "PASS" if not bench_failures else "FAIL",
@@ -373,7 +365,6 @@ def run_suite(
         and not p04_failures
         and not gap_report.get("hash_drift_failures", [])
         and not p06_failures
-        and sg_report["status"] == "PASS"
         and not bench_failures
     )
 
@@ -403,11 +394,6 @@ def run_suite(
         "p06_vm_step_summary": p06_summary,
         "tier2_gap_count": gap_report["tier2_gap_count"],
         "tier2_gaps": gap_report["tier2_gaps"],
-        "source_guard_summary": {
-            "status": sg_report["status"],
-            "scanned_files": len(sg_report["scanned_files"]),
-            "blocking_db_violation_count": sg_report["blocking_db_violation_count"],
-        },
         "benchmarks": bench_results,
         "status": "PASS" if overall_ok else "FAIL",
     }

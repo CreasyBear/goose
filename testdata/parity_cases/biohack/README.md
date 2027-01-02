@@ -5,7 +5,7 @@ generator is the JVM test `android/biohack-core/src/test/kotlin/com/noop/biohack
 `0x60075E`). Swift recomputes every trace from its inputs with `GooseBiohack/Parity/BiohackTraceParity.swift`, run by
 `GooseBiohackTests` (`Biohack1000TraceParityTests`) and by `NoopCoreCheck biohack` (`scripts/check swift-core`).
 
-Regenerate (JVM only, no APK, no emulator), from `noop-android/android`:
+Regenerate (JVM only, no APK, no emulator), from `android`:
 
 ```sh
 GOOSE_WRITE_BIOHACK_PARITY=1 ./gradlew :biohack-core:test --tests '*Biohack1000Trace*'

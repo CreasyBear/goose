@@ -148,6 +148,8 @@ private object GoosePrimitives {
     val NowBeam = Color(0xFFFFFFFF)
     val BedBeam = Color(0xFF9EA4E9)
     val BedWord = Color(0xFFB9BDF2)
+    val PondWater = Color(0xFF265C56)
+    val PondSky = Color(0xFFD6DEE8)
 
     object HighContrast {
         val coreMeta = Color(0xFFD3DCE8)
@@ -201,6 +203,9 @@ data class GooseCore21Tokens(
     val nowBeam: Color = GoosePrimitives.NowBeam,
     val bedBeam: Color = GoosePrimitives.BedBeam,
     val bedWord: Color = GoosePrimitives.BedWord,
+    val pondWater: Color = GoosePrimitives.PondWater,
+    val pondSky: Color = GoosePrimitives.PondSky,
+    val pondGlow: Color = GoosePrimitives.Amber,
 ) {
     val rimTail: Color get() = Color(red = 255, green = 255, blue = 255, alpha = 13)
     val sheetFront: Color get() = Color(red = 17, green = 22, blue = 32)
@@ -371,6 +376,9 @@ data class GooseTokens(
     val nowBeam: Color get() = core21.nowBeam
     val bedBeam: Color get() = core21.bedBeam
     val bedWord: Color get() = core21.bedWord
+    val pondWater: Color get() = core21.pondWater
+    val pondSky: Color get() = core21.pondSky
+    val pondGlow: Color get() = core21.pondGlow
 }
 
 val GooseDarkTokens = GooseTokens(

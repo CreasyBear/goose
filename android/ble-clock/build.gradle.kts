@@ -1,6 +1,11 @@
+import org.jetbrains.kotlin.gradle.dsl.KotlinProjectExtension
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 apply(plugin = "org.jetbrains.kotlin.jvm")
+
+extensions.configure<KotlinProjectExtension> {
+    explicitApi()
+}
 
 extensions.configure<JavaPluginExtension> {
     sourceCompatibility = JavaVersion.VERSION_17

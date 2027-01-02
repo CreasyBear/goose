@@ -88,7 +88,7 @@ internal class PkDisplayFixture(
 }
 
 internal fun locatePkDisplaySources(): File =
-    listOf("src", "app/src", "android/app/src", "noop-android/android/app/src")
+    listOf("src", "app/src", "android/app/src")
         .map { File(it, "main/java/com/noop/ui") }.first { it.isDirectory }
 
 class GoosePkLuminanceMathTest {

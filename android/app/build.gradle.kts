@@ -197,7 +197,7 @@ androidComponents.onVariants { variant ->
     )
 }
 
-// Fork (DX23876), Android plan D-5: the shared Swift core. Every build compiles Packages/NoopCoreJNI for arm64 with
+// Fork (DX23876), Android plan D-5: the shared Swift core. Every build compiles core/NoopCoreJNI for arm64 with
 // the Swift SDK for Android (android/swift-core/build-swift-core.sh, which names what it needs) and packs
 // libgoose_core.so with the Swift runtime into the APK. `-Pnoop.swiftCore=false` leaves it out for a machine without
 // the toolchain; analytics are unavailable in that build.
@@ -214,7 +214,7 @@ val buildSwiftCore by tasks.registering(Exec::class) {
     description = "Builds the shared Swift core for Android into build/swift-core/jniLibs."
     onlyIf { forkSwiftCore }
     // The package sources and manifests, not their .build directories or isolated probe/local-access packages.
-    inputs.files(fileTree(rootProject.file("../Packages")) {
+    inputs.files(fileTree(rootProject.file("../core")) {
         include("Package.swift", "Package.resolved", "Sources/**", "*/Sources/**")
         exclude(
             "NoopLocalAccess/**",
@@ -237,7 +237,7 @@ val buildSwiftCore by tasks.registering(Exec::class) {
 val forkCoreLocalization = layout.buildDirectory.dir("generated/core-l10n")
 val buildCoreLocalization by tasks.registering {
     description = "Splits the Apple String Catalogs per language for the shared Swift core on Android."
-    val catalogs = listOf(rootProject.file("../Packages/StrandDesign/Sources/StrandDesign/Resources/Localizable.xcstrings"))
+    val catalogs = listOf(rootProject.file("../core/StrandDesign/Sources/StrandDesign/Resources/Localizable.xcstrings"))
     inputs.files(catalogs).withPropertyName("catalogs")
     outputs.dir(forkCoreLocalization)
     doLast {
@@ -285,15 +285,15 @@ tasks.named("preBuild") { dependsOn(copySamplePerson) }
 android.sourceSets.getByName("test").java.srcDir("src/sharedTest/java")
 android.sourceSets.getByName("androidTest").java.srcDir("src/sharedTest/java")
 // The old dose journals of the core's own tests, so that a device test updates the same ones.
-android.sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../Packages/GooseBiohack/Tests/Fixtures"))
+android.sourceSets.getByName("androidTest").assets.srcDir(rootProject.file("../core/GooseBiohack/Tests/Fixtures"))
 
 if (forkSwiftCore) {
     android.sourceSets.getByName("main").jniLibs.srcDir(forkSwiftCoreLibs)
     android.sourceSets.getByName("main").assets.srcDir(forkCoreLocalization)
     // The core's packaged resources as assets, straight from the package that owns them;
     // `CoreShadow.installResources` unpacks them for the core, which has no SwiftPM resource bundle on Android.
-    android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../Packages/WhoopProtocol/Sources/WhoopProtocol/Resources"))
-    android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../Packages/StrandCore/Sources/StrandCore/Resources"))
+    android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../core/WhoopProtocol/Sources/WhoopProtocol/Resources"))
+    android.sourceSets.getByName("main").assets.srcDir(rootProject.file("../core/StrandCore/Sources/StrandCore/Resources"))
     android.androidResources.noCompress += "json"
     // Compressed in the APK and extracted at install: the download is about a third of the size (D24 measured
     // 31 MB), which matters for an app that is only ever sideloaded.
@@ -331,13 +331,13 @@ tasks.withType<Test>().configureEach {
     // Parity fixtures the JVM tests read at runtime: without these, editing only a fixture leaves the task UP-TO-DATE.
     inputs.file(rootProject.file("../spec/design-tokens.json"))
         .withPropertyName("designTokenContract").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file("../Tools/parity_cases/design"))
+    inputs.dir(rootProject.file("../testdata/parity_cases/design"))
         .withPropertyName("designParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file("../Tools/parity_cases/audio"))
+    inputs.dir(rootProject.file("../testdata/parity_cases/audio"))
         .withPropertyName("audioParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.dir(rootProject.file("../Tools/parity_cases/goose_ui")).withPropertyName("gooseUiParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.file("../testdata/parity_cases/goose_ui")).withPropertyName("gooseUiParityCases").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file("compose-stability.conf").withPropertyName("composeStabilityConf").withPathSensitivity(PathSensitivity.RELATIVE)
-    inputs.file(rootProject.file("../Tools/compounds.json"))
+    inputs.file(rootProject.file("../spec/compounds.json"))
         .withPropertyName("compoundCatalog").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("gooseBudgetRevisions", gooseBudgetRevisions)
     doFirst { systemProperty("noop.gooseBudgetRevisions", gooseBudgetRevisions.get()) }
@@ -345,13 +345,13 @@ tasks.withType<Test>().configureEach {
     jvmArgs("-Duser.language=en", "-Duser.country=US")
 }
 
-// D33 F3: the demo debug APK carries `Tools/compounds.json` byte for byte at the path `PkCompoundCatalogJson` loads it from
+// D33 F3: the demo debug APK carries `spec/compounds.json` byte for byte at the path `PkCompoundCatalogJson` loads it from
 // (`BundledCompoundCatalogTest` decodes the same bytes). Run after `assembleDemoDebug`; it never builds the APK itself.
 val verifyDemoDebugApkCompoundCatalog by tasks.registering {
     // Safe in one invocation with the build (`:app:assembleDemoDebug :app:verifyDemoDebugApkCompoundCatalog`).
     mustRunAfter("assembleDemoDebug")
     val apkDir = layout.buildDirectory.dir("outputs/apk/demo/debug")
-    val catalog = rootProject.file("../Tools/compounds.json")
+    val catalog = rootProject.file("../spec/compounds.json")
     inputs.file(catalog)
     doLast {
         val apks = apkDir.get().asFile.listFiles { f -> f.name.endsWith(".apk") }.orEmpty()
@@ -361,8 +361,8 @@ val verifyDemoDebugApkCompoundCatalog by tasks.registering {
             ZipFile(apk).use { zip ->
                 val entry = checkNotNull(zip.getEntry("com/noop/biohack/pk/compounds.json")) { "${apk.name} lacks compounds.json" }
                 val packaged = zip.getInputStream(entry).use { it.readBytes() }
-                check(packaged.contentEquals(expected)) { "${apk.name}: packaged compounds.json differs from Tools/compounds.json" }
-                logger.lifecycle("${apk.name}: com/noop/biohack/pk/compounds.json ${packaged.size} B, identical to Tools/compounds.json")
+                check(packaged.contentEquals(expected)) { "${apk.name}: packaged compounds.json differs from spec/compounds.json" }
+                logger.lifecycle("${apk.name}: com/noop/biohack/pk/compounds.json ${packaged.size} B, identical to spec/compounds.json")
             }
         }
     }

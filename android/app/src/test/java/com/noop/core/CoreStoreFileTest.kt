@@ -140,7 +140,7 @@ class CoreStoreFileTest {
     @org.robolectric.annotation.SQLiteMode(org.robolectric.annotation.SQLiteMode.Mode.NATIVE)
     fun androidsCursorGivesTheSharedFixturesText() {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val path = "Packages/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/cursor-text.json"
+        val path = "core/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/cursor-text.json"
         while (dir.parentFile != null && !File(dir, path).isFile) dir = dir.parentFile
         val cases = JSONArray(File(dir, path).readText())
         assertTrue(cases.length() > 0)

@@ -2435,7 +2435,7 @@ final class CoreSleepActionsTests: XCTestCase {
         var repoRoot = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { repoRoot.deleteLastPathComponent() }
         let protocolResourcesDir = repoRoot
-            .appendingPathComponent("Packages/WhoopProtocol/Sources/WhoopProtocol/Resources")
+            .appendingPathComponent("core/WhoopProtocol/Sources/WhoopProtocol/Resources")
             .path
         let sampleJSON = try String(
             contentsOf: repoRoot.appendingPathComponent("spec/sample-person.json"),
@@ -2741,7 +2741,7 @@ final class CoreSleepActionsTests: XCTestCase {
         var repoRoot = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { repoRoot.deleteLastPathComponent() }
         let protocolResourcesDir = repoRoot
-            .appendingPathComponent("Packages/WhoopProtocol/Sources/WhoopProtocol/Resources")
+            .appendingPathComponent("core/WhoopProtocol/Sources/WhoopProtocol/Resources")
             .path
 
         _ = try await CoreV3TestSupport.call(CoreV4OpName.biohackEnsureSchema, [

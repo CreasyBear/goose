@@ -695,96 +695,111 @@ struct GooseShellDateTests {
         #expect(demo.isEmpty)
         _ = try await store.deleteFoodLogEntries(ids: rows.map(\.id))
     }
-    /// Doses: Log, Take and Undo keep the source they were made against. Live is the test host's own biohack SQLite, demo
-    /// the sample's own. Refused writes return false and leave receipts in place; accepted ones land in their
+    /// Doses: Log, Take and Undo keep the source they were made against. Live is an isolated per-test SQLite biohack store,
+    /// demo the sample's own. Refused writes return false and leave receipts in place; accepted ones land in their
     /// own store only, and in-flight completions never surface in the other mode.
     @MainActor
     @Test func doseWritesAndUndoNeverCrossStores() async throws {
-        let model = GooseAppModel(arguments: ["Goose"],
-                                  defaults: try #require(UserDefaults(suiteName: "goose.tests.doses.\(UUID().uuidString)")))
-        let live = try SqliteBiohackStore(path: WidgetSnapshot.storeDirectory().appendingPathComponent(WidgetSnapshot.biohackFileName).path,
-                                          zone: .utc, clock: { Int64(Date().timeIntervalSince1970) })
-        let base = 1_000 + Double(Int.random(in: 0..<1_000_000)) / 1_000_000 // amounts unique to this run
-        let amounts = (0..<9).map { base + Double($0) }
-        func dose(_ k: Int) -> GooseDoseRecord {
-            GooseDoseRecord(id: UUID().uuidString, compoundId: "caffeine", amount: amounts[k], unit: .mg, takenAtEpochSec: Int64(Date().timeIntervalSince1970))
+        // Pin inside sample-person.json's evening due window (bpc_157 at 21:30) so `dueCheckIns.first` is always deterministic.
+        let fixedNow = SamplePerson.at(21, 35)
+        let fixedEpochSec = Int64(fixedNow.timeIntervalSince1970)
+        try await withScratchLiveStores("doses", clock: fixedNow, refreshLive: false) { scratch in
+            let model = scratch.model
+            let base = 1_000 + Double(Int.random(in: 0..<1_000_000)) / 1_000_000 // amounts unique to this run
+            let amounts = (0..<9).map { base + Double($0) }
+            func dose(_ k: Int) -> GooseDoseRecord {
+                GooseDoseRecord(id: UUID().uuidString, compoundId: "caffeine", amount: amounts[k], unit: .mg, takenAtEpochSec: fixedEpochSec)
+            }
+            @MainActor func liveAmounts() async throws -> Set<Double> {
+                Set(try await scratch.listAllDoses().map(\.doseAmount).filter(amounts.contains))
+            }
+            @MainActor func receipt(_ source: GooseDataMode, after count: Int) async throws -> GooseUndoReceipt {
+                for _ in 0..<100 where model.receipts.count <= count { try await Task.sleep(for: .milliseconds(50)) }
+                return try #require(model.receipts.last { $0.source == source })
+            }
+            @MainActor func until(_ ok: () async throws -> Bool) async throws {
+                for _ in 0..<100 { if try await ok() { return }; try await Task.sleep(for: .milliseconds(50)) }
+            }
+
+            model.prefs.demoMode = true
+            await model.settle()
+            let page = try #require(model.presentBundle), slot = try #require(page.substances.dueCheckIns.first), shown = page.today.shownDoses
+
+            // Demo -> live while live loads: the page has nothing to act on and every write is refused.
+            model.prefs.demoMode = false
+            #expect(model.presentBundle == nil)
+            #expect(model.logDose(dose(0), source: .demo) == nil)
+            #expect(model.logDose(dose(1), source: .live) == nil)
+            #expect(model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in }) == nil)
+            await model.settle()
+
+            // Same-source live: log lands, Undo removes it from the live store.
+            let log2 = await model.logDose(dose(2), source: .live)?.value
+            #expect(log2 == .saved)
+            let r2 = try await receipt(.live, after: 0)
+            try await until { try await liveAmounts().contains(amounts[2]) }
+            let afterLog2 = try await liveAmounts()
+            #expect(afterLog2 == [amounts[2]])
+            let undo2 = await model.undo(r2)?.value
+            #expect(undo2 == .saved)
+            try await until { try await !liveAmounts().contains(amounts[2]) }
+            let afterUndo2 = try await liveAmounts()
+            #expect(afterUndo2.isEmpty)
+
+            // A live receipt survives a switch to demo untouched: Undo there is refused and the receipt stays.
+            let held = model.receipts.count
+            let log3 = await model.logDose(dose(3), source: .live)?.value
+            #expect(log3 == .saved)
+            let r3 = try await receipt(.live, after: held)
+            try await until { try await liveAmounts().contains(amounts[3]) }
+            model.prefs.demoMode = true // live -> demo
+            #expect(model.undo(r3) == nil && model.receipts.contains(r3))
+            #expect(model.logDose(dose(4), source: .live) == nil)
+            await model.settle()
+            #expect(model.liveReceipts(at: fixedNow).allSatisfy { $0.source == .demo })
+            #expect(model.undo(r3) == nil, "a receipt of the user's own dose was undone in the sample")
+            let before = model.receipts.count
+            let takeDemo = await model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in })?.value
+            #expect(takeDemo == .saved)
+            let sampleTake = try await receipt(.demo, after: before)
+            let log5 = await model.logDose(dose(5), source: .demo)?.value
+            #expect(log5 == .saved)
+            await model.settle()
+            let sameSession = try #require(model.presentBundle).inputs.substances.doses
+            #expect(Set(sameSession.map(\.amount).filter(amounts.contains)) == [amounts[5]])
+            #expect(sameSession.contains { $0.externalRefId == slot.slotKey })
+            let undoSample = await model.undo(sampleTake)?.value
+            #expect(undoSample == .saved)
+            await model.settle()
+            #expect(model.presentBundle?.inputs.substances.doses.contains { $0.externalRefId == slot.slotKey } == false)
+
+            // Rapid switches end live: nothing from either side is accepted until it settles.
+            model.prefs.demoMode = false
+            model.prefs.demoMode = true
+            model.prefs.demoMode = false
+            #expect(model.logDose(dose(6), source: .demo) == nil)
+            #expect(model.logDose(dose(7), source: .live) == nil)
+            #expect(model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in }) == nil)
+            #expect(model.undo(r3) == nil)
+            await model.settle()
+
+            // Back on live, its receipt is offered again and its Undo reaches the live store.
+            #expect(model.liveReceipts(at: fixedNow).contains(r3))
+            let undo3 = await model.undo(r3, within: GooseAppModel.undoWindow)?.value
+            #expect(undo3 == .saved)
+            try await until { try await liveAmounts().isEmpty }
+            try await Task.sleep(for: .milliseconds(500)) // anything late would have landed by now
+            let finalAmounts = try await liveAmounts()
+            #expect(finalAmounts.isEmpty)
+            let finalDoses = try await scratch.listAllDoses()
+            #expect(finalDoses.allSatisfy { $0.externalRefId != slot.slotKey })
+
+            model.prefs.demoMode = true
+            await model.settle()
+            let demo = try #require(model.presentBundle).inputs.substances.doses
+            #expect(demo.allSatisfy { !amounts.contains($0.amount) })
+            #expect(demo.allSatisfy { $0.externalRefId != slot.slotKey })
         }
-        func liveAmounts() async throws -> Set<Double> { Set(try await live.listAllDoses().map(\.doseAmount).filter(amounts.contains)) }
-        func receipt(_ source: GooseDataMode, after count: Int) async throws -> GooseUndoReceipt {
-            for _ in 0..<100 where model.receipts.count <= count { try await Task.sleep(for: .milliseconds(50)) }
-            return try #require(model.receipts.last { $0.source == source })
-        }
-        func until(_ ok: () async throws -> Bool) async throws {
-            for _ in 0..<100 { if try await ok() { return }; try await Task.sleep(for: .milliseconds(50)) }
-        }
-
-        model.prefs.demoMode = true
-        await model.settle()
-        let page = try #require(model.presentBundle), slot = try #require(page.substances.dueCheckIns.first), shown = page.today.shownDoses
-
-        // Demo -> live while live loads: the page has nothing to act on and every write is refused.
-        model.prefs.demoMode = false
-        #expect(model.presentBundle == nil)
-        #expect(model.logDose(dose(0), source: .demo) == nil)
-        #expect(model.logDose(dose(1), source: .live) == nil)
-        #expect(model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in }) == nil)
-        await model.settle()
-
-        // Same-source live: log lands, Undo removes it from the live store.
-        #expect(await model.logDose(dose(2), source: .live)?.value == .saved)
-        let r2 = try await receipt(.live, after: 0)
-        try await until { try await liveAmounts().contains(amounts[2]) }
-        #expect(try await liveAmounts() == [amounts[2]])
-        #expect(await model.undo(r2)?.value == .saved)
-        try await until { try await !liveAmounts().contains(amounts[2]) }
-        #expect(try await liveAmounts().isEmpty)
-
-        // A live receipt survives a switch to demo untouched: Undo there is refused and the receipt stays.
-        let held = model.receipts.count
-        #expect(await model.logDose(dose(3), source: .live)?.value == .saved)
-        let r3 = try await receipt(.live, after: held)
-        try await until { try await liveAmounts().contains(amounts[3]) }
-        model.prefs.demoMode = true // live -> demo
-        #expect(model.undo(r3) == nil && model.receipts.contains(r3))
-        #expect(model.logDose(dose(4), source: .live) == nil)
-        await model.settle()
-        #expect(model.liveReceipts(at: Date()).allSatisfy { $0.source == .demo })
-        #expect(model.undo(r3) == nil, "a receipt of the user's own dose was undone in the sample")
-        let before = model.receipts.count
-        #expect(await model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in })?.value == .saved)
-        let sampleTake = try await receipt(.demo, after: before)
-        #expect(await model.logDose(dose(5), source: .demo)?.value == .saved)
-        await model.settle()
-        let sameSession = try #require(model.presentBundle).inputs.substances.doses
-        #expect(Set(sameSession.map(\.amount).filter(amounts.contains)) == [amounts[5]])
-        #expect(sameSession.contains { $0.externalRefId == slot.slotKey })
-        #expect(await model.undo(sampleTake)?.value == .saved)
-        await model.settle()
-        #expect(model.presentBundle?.inputs.substances.doses.contains { $0.externalRefId == slot.slotKey } == false)
-
-        // Rapid switches end live: nothing from either side is accepted until it settles.
-        model.prefs.demoMode = false
-        model.prefs.demoMode = true
-        model.prefs.demoMode = false
-        #expect(model.logDose(dose(6), source: .demo) == nil)
-        #expect(model.logDose(dose(7), source: .live) == nil)
-        #expect(model.takeAll([slot], shown: shown, source: .demo, onReceipt: { _ in }) == nil)
-        #expect(model.undo(r3) == nil)
-        await model.settle()
-
-        // Back on live, its receipt is offered again and its Undo reaches the live store.
-        #expect(model.liveReceipts(at: Date()).contains(r3))
-        #expect(await model.undo(r3, within: GooseAppModel.undoWindow)?.value == .saved)
-        try await until { try await liveAmounts().isEmpty }
-        try await Task.sleep(for: .milliseconds(500)) // anything late would have landed by now
-        #expect(try await liveAmounts().isEmpty)
-        #expect(try await live.listAllDoses().allSatisfy { $0.externalRefId != slot.slotKey })
-
-        model.prefs.demoMode = true
-        await model.settle()
-        let demo = try #require(model.presentBundle).inputs.substances.doses
-        #expect(demo.allSatisfy { !amounts.contains($0.amount) })
-        #expect(demo.allSatisfy { $0.externalRefId != slot.slotKey })
     }
     // MARK: Persistence contract (admission, commit, refresh)
 
@@ -793,6 +808,7 @@ struct GooseShellDateTests {
         private var db: OpaquePointer?
         init(_ path: String) throws {
             guard sqlite3_open(path, &db) == SQLITE_OK, sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+                if db != nil { sqlite3_close(db); db = nil }
                 throw GooseStoreError.unavailable
             }
         }
@@ -800,8 +816,107 @@ struct GooseShellDateTests {
         deinit { if db != nil { release() } }
     }
 
-    private static var biohackPath: String {
-        WidgetSnapshot.storeDirectory().appendingPathComponent(WidgetSnapshot.biohackFileName).path
+    /// Real isolated per-test live stores (`WhoopStore` and `SqliteBiohackStore`) wired into `GooseStoreCoordinator` and
+    /// `GooseAppModel`, preventing cross-test mutation of the shared Simulator container behind `JournalContainerMarker`.
+    @MainActor
+    private final class ScratchLiveStores {
+        let root: URL
+        let corePath: String
+        let journalPath: String
+        let clock: Date
+        let whoopHandle: GooseWhoopStoreHandle
+        let coordinator: GooseStoreCoordinator
+        let model: GooseAppModel
+        private let openBiohack: @Sendable () throws -> SqliteBiohackStore
+        private let defaults: UserDefaults
+        private let pages: UserDefaults
+        private let defaultsSuite: String
+        private let pagesSuite: String
+
+        init(name: String, clock: Date = SamplePerson.at(21, 35), zone: TimeZone = .current) throws {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("goose-shell-date-\(name)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let corePath = root.appendingPathComponent("whoop.sqlite").path
+            let journalPath = root.appendingPathComponent(GooseStoreCoordinator.biohackFileName).path
+            let clockSec = Int64(clock.timeIntervalSince1970)
+            let whoopHandle = GooseWhoopStoreHandle { try await WhoopStore(path: corePath) }
+            let ledgerURL = root.appendingPathComponent("goose-offload-ledger.json")
+            let ledger = GooseOffloadLedger { ledgerURL }
+            let openBiohack: @Sendable () throws -> SqliteBiohackStore = {
+                try SqliteBiohackStore(
+                    path: journalPath,
+                    zone: .timeZone(zone),
+                    clock: { clockSec },
+                    observesSuspensionNotifications: false
+                )
+            }
+            let coordinator = GooseStoreCoordinator(
+                whoopHandle: whoopHandle,
+                openBiohack: openBiohack,
+                offloadLedger: ledger,
+                admission: GooseWriterAdmission(),
+                revisions: GooseStoreRevisions(),
+                clock: { clock }
+            )
+            let defaultsSuite = "goose.tests.\(name).\(UUID().uuidString)"
+            let pagesSuite = "\(defaultsSuite).pages"
+            let defaults = try #require(UserDefaults(suiteName: defaultsSuite))
+            let pages = try #require(UserDefaults(suiteName: pagesSuite))
+            let model = GooseAppModel(
+                arguments: ["Goose"],
+                defaults: defaults,
+                store: coordinator,
+                liveActivity: GooseLiveActivityController(driver: UnavailableLiveActivityDriver()),
+                now: { clock },
+                readHealth: { .notRequested },
+                requestHealth: { .notRequested },
+                analysis: GooseAnalysisRunner(store: coordinator, ledger: ledger),
+                archivePaths: GooseArchiveRestore.Paths(
+                    core: URL(fileURLWithPath: corePath),
+                    journal: URL(fileURLWithPath: journalPath)
+                ),
+                backupStagingRoot: root.appendingPathComponent("staging", isDirectory: true),
+                ownPages: pages,
+                ownFiles: .folder(root.appendingPathComponent("files", isDirectory: true)),
+                sampleRoot: root.appendingPathComponent("sample", isDirectory: true)
+            )
+            self.root = root
+            self.corePath = corePath
+            self.journalPath = journalPath
+            self.clock = clock
+            self.whoopHandle = whoopHandle
+            self.coordinator = coordinator
+            self.model = model
+            self.openBiohack = openBiohack
+            self.defaults = defaults
+            self.pages = pages
+            self.defaultsSuite = defaultsSuite
+            self.pagesSuite = pagesSuite
+        }
+
+        func listAllDoses() async throws -> [DoseEvent] {
+            let store = try openBiohack()
+            let rows = try await store.listAllDoses()
+            try? await store.close()
+            return rows
+        }
+
+        func liveDoses(_ amount: Double) async throws -> Int {
+            try await listAllDoses().filter { $0.doseAmount == amount }.count
+        }
+
+        func liveMeals(_ name: String) async throws -> Int {
+            try await whoopHandle.store().foodLogEntries(from: "2000-01-01", to: "2100-01-01").filter { $0.name == name }.count
+        }
+
+        func close() async {
+            await model.settle()
+            try? await coordinator.closeForGood()
+            defaults.removePersistentDomain(forName: defaultsSuite)
+            pages.removePersistentDomain(forName: pagesSuite)
+            try? FileManager.default.removeItem(at: root)
+        }
     }
 
     /// The caffeine of a meal as the capture sheet hands it over: under an id its form made.
@@ -812,75 +927,65 @@ struct GooseShellDateTests {
     }
 
     @MainActor
-    private func liveModel(_ name: String) async throws -> GooseAppModel {
-        let model = GooseAppModel(arguments: ["Goose"],
-                                  defaults: try #require(UserDefaults(suiteName: "goose.tests.\(name).\(UUID().uuidString)")))
-        model.refresh()
-        await model.settle()
-        #expect(model.presentBundle?.mode == .live)
-        return model
-    }
-
-    private func liveDoses(_ amount: Double) async throws -> Int {
-        let store = try SqliteBiohackStore(path: Self.biohackPath, zone: .utc, clock: { Int64(Date().timeIntervalSince1970) })
-        return try await store.listAllDoses().filter { $0.doseAmount == amount }.count
-    }
-
-    private func liveMeals(_ name: String) async throws -> Int {
-        try await GooseWhoopStoreHandle.shared.store().foodLogEntries(from: "2000-01-01", to: "2100-01-01").filter { $0.name == name }.count
-    }
-
-    /// Runs `body`, then removes the rows it owns from the host app's shared live stores, pass or fail: the meals named
-    /// `meal` (a per-run unique name) and the doses of exactly `doseMg` (a per-run unique amount). Nothing else is
-    /// touched, so later suites (and the selected-day UI tests' exact dose history) start from what they wrote.
-    @MainActor
-    private func ownedRows(meal: String?, doseMg: Double?, _ body: () async throws -> Void) async throws {
-        var failure: Error?
-        do { try await body() } catch { failure = error }
-        if let meal {
-            let store = try await GooseWhoopStoreHandle.shared.store()
-            let ids = try await store.foodLogEntries(from: "2000-01-01", to: "2100-01-01").filter { $0.name == meal }.map(\.id)
-            if !ids.isEmpty { _ = try await store.deleteFoodLogEntries(ids: ids) }
+    private func withScratchLiveStores(
+        _ name: String,
+        clock: Date = SamplePerson.at(21, 35),
+        refreshLive: Bool = true,
+        _ body: @MainActor (ScratchLiveStores) async throws -> Void
+    ) async throws {
+        let scratch = try ScratchLiveStores(name: name, clock: clock)
+        do {
+            if refreshLive {
+                scratch.model.refresh()
+                await scratch.model.settle()
+                #expect(scratch.model.presentBundle?.mode == .live)
+            }
+            try await body(scratch)
+            await scratch.close()
+        } catch {
+            await scratch.close()
+            throw error
         }
-        if let doseMg {
-            let store = try SqliteBiohackStore(path: Self.biohackPath, zone: .utc, clock: { Int64(Date().timeIntervalSince1970) })
-            for dose in try await store.listAllDoses() where dose.doseAmount == doseMg { _ = try await store.deleteDose(dose.id) }
-        }
-        if let meal { #expect(try await liveMeals(meal) == 0) }
-        if let doseMg { #expect(try await liveDoses(doseMg) == 0) }
-        if let failure { throw failure }
     }
 
     /// Repro 1: Undo while the dose store is locked fails visibly; the row, the receipt and the error all survive a switch
     /// away and back, the error shows only in live, and the retry removes exactly that row and consumes the receipt.
     @MainActor
     @Test func undoThatFailsKeepsItsReceiptAndCanBeRetried() async throws {
-        let model = try await liveModel("undo")
         let mg = 273 + Double(Int.random(in: 1..<100_000)) / 1_000_000
-        try await ownedRows(meal: nil, doseMg: mg) { () async throws in
-            let dose = GooseDoseRecord(id: UUID().uuidString, compoundId: "caffeine", amount: mg, unit: .mg, takenAtEpochSec: Int64(Date().timeIntervalSince1970))
-            #expect(await model.logDose(dose, source: .live)?.value == .saved)
+        try await withScratchLiveStores("undo") { scratch in
+            let model = scratch.model
+            let clock = scratch.clock
+            let dose = GooseDoseRecord(id: UUID().uuidString, compoundId: "caffeine", amount: mg, unit: .mg,
+                                       takenAtEpochSec: Int64(clock.timeIntervalSince1970))
+            let logged = await model.logDose(dose, source: .live)?.value
+            #expect(logged == .saved)
             let receipt = try #require(model.receipts.last { $0.source == .live })
-            #expect(try await liveDoses(mg) == 1)
+            let dosesAfterLog = try await scratch.liveDoses(mg)
+            #expect(dosesAfterLog == 1)
 
-            let lock = try WriterLock(Self.biohackPath)
+            let lock = try WriterLock(scratch.journalPath)
             let undo = try #require(model.undo(receipt))
             #expect(model.writing && model.undo(receipt) == nil) // no double submit while it runs
-            guard case .failed = await undo.value else { Issue.record("undo under a held lock did not fail"); return }
+            let undoFailure = await undo.value
             lock.release()
+            guard case .failed = undoFailure else { Issue.record("undo under a held lock did not fail"); return }
             #expect(model.receipts.contains(receipt) && model.visibleWriteError != nil)
-            #expect(try await liveDoses(mg) == 1)
+            let dosesAfterFailedUndo = try await scratch.liveDoses(mg)
+            #expect(dosesAfterFailedUndo == 1)
 
             model.prefs.demoMode = true
             await model.settle()
-            #expect(model.visibleWriteError == nil && !model.liveReceipts(at: Date()).contains(receipt))
+            #expect(model.visibleWriteError == nil && !model.liveReceipts(at: clock).contains(receipt))
             model.prefs.demoMode = false
             await model.settle()
-            #expect(model.visibleWriteError != nil && model.liveReceipts(at: Date()).contains(receipt))
+            #expect(model.visibleWriteError != nil && model.liveReceipts(at: clock).contains(receipt))
 
-            #expect(await model.undo(receipt, within: GooseAppModel.undoWindow)?.value == .saved)
+            let retryUndo = await model.undo(receipt, within: GooseAppModel.undoWindow)?.value
+            #expect(retryUndo == .saved)
             #expect(!model.receipts.contains(receipt) && model.visibleWriteError == nil)
-            #expect(try await liveDoses(mg) == 0)
+            let dosesAfterRetry = try await scratch.liveDoses(mg)
+            #expect(dosesAfterRetry == 0)
         }
     }
 
@@ -888,22 +993,28 @@ struct GooseShellDateTests {
     /// retry stores exactly one of each.
     @MainActor
     @Test func aMealThatFailsWritesNothingAndRetriesOnce() async throws {
-        let model = try await liveModel("meal")
         let name = "Chicken rice bowl \(UUID().uuidString.prefix(8))"
         let mg = 50 + Double(Int.random(in: 1..<100_000)) / 1_000_000
-        try await ownedRows(meal: name, doseMg: mg) { () async throws in
-            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(Date().timeIntervalSince1970), name: name, kcal: 620,
+        try await withScratchLiveStores("meal") { scratch in
+            let model = scratch.model
+            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(scratch.clock.timeIntervalSince1970), name: name, kcal: 620,
                                        proteinG: 42, carbsG: 70, fatG: 16)
-            let lock = try WriterLock(try StorePaths.defaultDatabasePath())
+            let lock = try WriterLock(scratch.corePath)
             let first = try #require(model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live))
-            guard case .failed = await first.value else { Issue.record("a meal under a held lock did not fail"); return }
+            let firstOutcome = await first.value
             lock.release()
+            guard case .failed = firstOutcome else { Issue.record("a meal under a held lock did not fail"); return }
             #expect(model.visibleWriteError != nil)
-            #expect(try await liveMeals(name) == 0)
-            #expect(try await liveDoses(mg) == 0)
-            #expect(await model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live)?.value == .saved)
-            #expect(try await liveMeals(name) == 1)
-            #expect(try await liveDoses(mg) == 1)
+            let mealsBeforeRetry = try await scratch.liveMeals(name)
+            let dosesBeforeRetry = try await scratch.liveDoses(mg)
+            #expect(mealsBeforeRetry == 0)
+            #expect(dosesBeforeRetry == 0)
+            let retryOutcome = await model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live)?.value
+            #expect(retryOutcome == .saved)
+            let mealsAfterRetry = try await scratch.liveMeals(name)
+            let dosesAfterRetry = try await scratch.liveDoses(mg)
+            #expect(mealsAfterRetry == 1)
+            #expect(dosesAfterRetry == 1)
             #expect(model.visibleWriteError == nil)
         }
     }
@@ -911,18 +1022,21 @@ struct GooseShellDateTests {
     /// Repro 3: a meal the store refuses (50,000 kcal) is a failure, and its caffeine is never logged.
     @MainActor
     @Test func aRejectedMealLogsNoCaffeine() async throws {
-        let model = try await liveModel("rejected")
         let name = "Huge \(UUID().uuidString.prefix(8))"
         let mg = 137 + Double(Int.random(in: 1..<100_000)) / 1_000_000
-        try await ownedRows(meal: name, doseMg: mg) { () async throws in
-            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(Date().timeIntervalSince1970), name: name, kcal: 50_000,
+        try await withScratchLiveStores("rejected") { scratch in
+            let model = scratch.model
+            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(scratch.clock.timeIntervalSince1970), name: name, kcal: 50_000,
                                        proteinG: 0, carbsG: 0, fatG: 0)
-            guard case .failed(let message) = await model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live)?.value else {
+            let outcome = await model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live)?.value
+            guard case .failed(let message) = outcome else {
                 Issue.record("a refused meal was not a failure"); return
             }
             #expect(message.contains("out of range"))
-            #expect(try await liveMeals(name) == 0)
-            #expect(try await liveDoses(mg) == 0)
+            let mealsCount = try await scratch.liveMeals(name)
+            let dosesCount = try await scratch.liveDoses(mg)
+            #expect(mealsCount == 0)
+            #expect(dosesCount == 0)
         }
     }
 
@@ -930,23 +1044,29 @@ struct GooseShellDateTests {
     /// without a second meal.
     @MainActor
     @Test func aMealWhoseCaffeineFailsIsAnExplicitPartialAndRetriesOnlyTheCaffeine() async throws {
-        let model = try await liveModel("partial")
         let name = "Partial \(UUID().uuidString.prefix(8))"
         let mg = 90 + Double(Int.random(in: 1..<100_000)) / 1_000_000
-        try await ownedRows(meal: name, doseMg: mg) { () async throws in
-            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(Date().timeIntervalSince1970), name: name, kcal: 400,
+        try await withScratchLiveStores("partial") { scratch in
+            let model = scratch.model
+            let entry = GooseFoodEntry(id: "", loggedAtEpochSec: Int64(scratch.clock.timeIntervalSince1970), name: name, kcal: 400,
                                        proteinG: 10, carbsG: 50, fatG: 10)
-            let lock = try WriterLock(Self.biohackPath)
+            let lock = try WriterLock(scratch.journalPath)
             let first = try #require(model.logFood(entry, caffeine: Self.formCaffeine(for: entry, mg: mg), source: .live))
-            guard case .partial(let message) = await first.value else { Issue.record("not a partial"); return }
+            let firstOutcome = await first.value
             lock.release()
+            guard case .partial(let message) = firstOutcome else { Issue.record("not a partial"); return }
             #expect(message.contains("was saved, but its caffeine was not: The store was busy with another save."))
-            #expect(try await liveMeals(name) == 1)
-            #expect(try await liveDoses(mg) == 0)
+            let mealsBeforeRetry = try await scratch.liveMeals(name)
+            let dosesBeforeRetry = try await scratch.liveDoses(mg)
+            #expect(mealsBeforeRetry == 1)
+            #expect(dosesBeforeRetry == 0)
             let caffeine = try #require(Self.formCaffeine(for: entry, mg: mg))
-            #expect(await model.logDose(caffeine, source: .live, label: "Caffeine with \(name)")?.value == .saved)
-            #expect(try await liveMeals(name) == 1)
-            #expect(try await liveDoses(mg) == 1)
+            let retryOutcome = await model.logDose(caffeine, source: .live, label: "Caffeine with \(name)")?.value
+            #expect(retryOutcome == .saved)
+            let mealsAfterRetry = try await scratch.liveMeals(name)
+            let dosesAfterRetry = try await scratch.liveDoses(mg)
+            #expect(mealsAfterRetry == 1)
+            #expect(dosesAfterRetry == 1)
         }
     }
     @Test func caffeineAndDrinksGoOnlyWithTheMealTheyWereTypedFor() {

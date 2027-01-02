@@ -63,10 +63,10 @@ import kotlin.random.Random
 
 /**
  * R6-01b-6b golden fixtures for the Swift `GooseBiohack/Twin` and `GooseBiohack/Journal` ports, computed by the real
- * Kotlin code and written to `noop-android/Tools/parity_cases/biohack_twin/`. Every input is synthetic (seeded
+ * Kotlin code and written to `testdata/parity_cases/biohack_twin/`. Every input is synthetic (seeded
  * `kotlin.random.Random`, invented phrases), and each case carries its inputs so Swift never needs the generator.
  *
- * Regenerate: `GOOSE_WRITE_TWIN_GOLDEN=1 ./gradlew -p noop-android/android :biohack-core:test --tests '*TwinAndJournalGolden*'`.
+ * Regenerate: `GOOSE_WRITE_TWIN_GOLDEN=1 ./gradlew -p android :biohack-core:test --tests '*TwinAndJournalGolden*'`.
  * Without the variable the committed fixtures are checked against the Kotlin code by parsed value ([GoldenJson]).
  * Encoding: [GoldenJson.j]; `Float`s are raw bits; enums are names; sets are lists in declaration order.
  */

@@ -2832,7 +2832,7 @@ private func testW53SleepProvenanceStoreAndLifecycle() async throws {
 private func testW53SleepBenchEmitEpochs() async throws {
     let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
     let corpusURL = repoRoot.appendingPathComponent("tools/calibration/sleep_corpus.json")
     let corpusData = try Data(contentsOf: corpusURL)
     let corpus = try JSONSerialization.jsonObject(with: corpusData) as! [String: Any]
@@ -2982,7 +2982,7 @@ private func testW53SleepBenchEmitEpochs() async throws {
         }
     }
 
-    let outDir = repoRoot.appendingPathComponent("noop-android/android/app/build/swift-core-host/sleep-bench")
+    let outDir = repoRoot.appendingPathComponent("android/app/build/swift-core-host/sleep-bench")
     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
     let outFile = outDir.appendingPathComponent("epochs.jsonl")
     try (lines.joined(separator: "\n") + "\n").write(to: outFile, atomically: true, encoding: .utf8)
@@ -6157,7 +6157,7 @@ private func testRcH8Lane3EnglishFoodSearchAndZeroGermanLeakage() async throws {
         .deletingLastPathComponent() // NoopCoreCheck
         .deletingLastPathComponent() // Sources
         .deletingLastPathComponent() // NoopCoreJNI
-        .deletingLastPathComponent() // Packages
+        .deletingLastPathComponent() // core
     let blsTsvSrc = repoRoot.appendingPathComponent("StrandCore/Sources/StrandCore/Resources/food-bls.tsv")
     let blsJsonSrc = repoRoot.appendingPathComponent("StrandCore/Sources/StrandCore/Resources/food-bls.json")
     let usdaTsvSrc = repoRoot.appendingPathComponent("StrandCore/Sources/StrandCore/Resources/food-usda.tsv")

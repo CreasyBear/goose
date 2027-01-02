@@ -3,7 +3,7 @@ import GooseBiohack
 @testable import GooseAppState
 import Testing
 
-// Swift half of the piezo PCM contract: the 160 waveforms in `Tools/parity_cases/audio/piezo_pcm_160.json`, written by
+// Swift half of the piezo PCM contract: the 160 waveforms in `testdata/parity_cases/audio/piezo_pcm_160.json`, written by
 // Kotlin `PiezoSynthParityGenTest.kt` from the live Android synth, must come out of `GoosePiezoSynth.swift` Int16-exact.
 
 private struct Case: Sendable {
@@ -38,7 +38,7 @@ private func load() throws -> Fixture {
     let url = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Tools/parity_cases/audio/piezo_pcm_160.json")
+        .appendingPathComponent("testdata/parity_cases/audio/piezo_pcm_160.json")
     let root = try req(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any], "root")
     #expect(root["format"] as? Int == 1)
     let sets: [PiezoSynthParams?] = try req(root["paramSets"] as? [Any], "paramSets").map { any in

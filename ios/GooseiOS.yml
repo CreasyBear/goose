@@ -19,9 +19,9 @@ settings:
     GENERATE_INFOPLIST_FILE: NO
 packages:
   GooseCore:
-    path: Packages
+    path: ../core
   GoosePresentation:
-    path: Packages/GoosePresentation
+    path: ../core/GoosePresentation
 targets:
   GooseiOS:
     type: application
@@ -46,14 +46,14 @@ targets:
         buildPhase: resources
       # The seven frozen golden snapshots, so `GooseGoldenFixtureBoot` can render any of them on device with no strap,
       # no database and no network. A folder reference, so they stay under `golden-snapshots/` in the bundle.
-      - path: spec/golden-snapshots
+      - path: ../spec/golden-snapshots
         type: folder
         buildPhase: resources
       # The one sample person (`GooseSamplePerson`).
-      - path: spec/sample-person.json
+      - path: ../spec/sample-person.json
         buildPhase: resources
       # Bundled dose.wiki CC0 reference catalog (`BundledCatalog`, `DC-OWN-3665`).
-      - path: android/app/src/main/assets/pk-dosewiki-cc0.tsv
+      - path: ../android/app/src/main/assets/pk-dosewiki-cc0.tsv
         buildPhase: resources
     settings:
       base:
@@ -110,7 +110,7 @@ targets:
       - path: GooseiOS/Resources/Fonts/inter.ttf
         buildPhase: resources
       # Offline reference catalog asset shared with the host (`DC-OWN-3666`).
-      - path: android/app/src/main/assets/pk-dosewiki-cc0.tsv
+      - path: ../android/app/src/main/assets/pk-dosewiki-cc0.tsv
         buildPhase: resources
     settings:
       base:

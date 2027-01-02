@@ -7,7 +7,7 @@ import Testing
 // and their SHA-256. Those are never made by Swift. The checksums of a re-export (`reimportSha256`) are, since a backup carries
 // the compound places, which Kotlin never wrote. With that row taken out each was Kotlin's own.
 
-let biohackFixtures = noopAndroidRoot.appendingPathComponent("Tools/parity_cases/biohack_store")
+let biohackFixtures = noopAndroidRoot.appendingPathComponent("testdata/parity_cases/biohack_store")
 
 /// The parsed fixture, shared by the tests in this file (parsing 1.4 MB once).
 private let vaultFixture: Result<OrgJsonObject, OrgJsonError> = Result { () throws(OrgJsonError) -> OrgJsonObject in

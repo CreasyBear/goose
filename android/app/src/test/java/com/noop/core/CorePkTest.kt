@@ -353,7 +353,7 @@ class CorePkTest {
         assertTrue(vitDCurve is PkCurveResult.NonKinetic)
 
         // 4. PhaseEnvelope curve from bundled pk-dosewiki-cc0.tsv
-        val tsv = listOf(File("src/main/assets/pk-dosewiki-cc0.tsv"), File("noop-android/android/app/src/main/assets/pk-dosewiki-cc0.tsv"))
+        val tsv = listOf(File("src/main/assets/pk-dosewiki-cc0.tsv"), File("android/app/src/main/assets/pk-dosewiki-cc0.tsv"))
             .first { it.isFile }
             .readText(Charsets.UTF_8)
         assertEquals(ClinicalCatalog.ALL, CorePk.loadCatalog(null))
@@ -516,10 +516,9 @@ class CorePkTest {
         assertTrue("Host pure JNI library must load on macOS/Linux test JVM", CorePk.available)
 
         val goldenFile = listOf(
-            "../../Tools/parity_cases/biohack_twin/journal_sailing_golden.json",
-            "../Tools/parity_cases/biohack_twin/journal_sailing_golden.json",
-            "Tools/parity_cases/biohack_twin/journal_sailing_golden.json",
-            "noop-android/Tools/parity_cases/biohack_twin/journal_sailing_golden.json",
+            "../../testdata/parity_cases/biohack_twin/journal_sailing_golden.json",
+            "../testdata/parity_cases/biohack_twin/journal_sailing_golden.json",
+            "testdata/parity_cases/biohack_twin/journal_sailing_golden.json",
         ).map(::File).firstOrNull { it.isFile }
         assertNotNull("Unable to locate committed journal_sailing_golden.json", goldenFile)
 

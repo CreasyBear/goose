@@ -36,7 +36,7 @@ class CoreBiohackPkWireTest {
 
     private fun fixture(name: String): JSONObject {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val path = "Packages/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/$name.json"
+        val path = "core/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/$name.json"
         while (dir.parentFile != null && !File(dir, path).isFile) dir = dir.parentFile
         val file = File(dir, path)
         assertTrue(path, file.isFile)

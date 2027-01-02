@@ -772,7 +772,11 @@ final class GooseSourcesController {
             CoreAnalysis.Background.setPacing(background: false)
             GooseStoreCoordinator.resumeFromBackground()
             refreshDataPresence()
-            guard started, permitsPageReads else { return }
+            guard permitsPageReads else { return }
+            if !started {
+                if snapshots?.checkCivilDayRollOnForeground() == true { snapshots?.refresh() }
+                return
+            }
             activateIfReady()
             if optionalLiveWorkAllowed {
                 refreshHealthStatus()

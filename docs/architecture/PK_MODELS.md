@@ -1,7 +1,7 @@
 # Clean-Room Pharmacokinetics Mathematical Specification & Compound Ledger (`RC-H9`)
 
-- **Module Target:** `:biohack-core` (`package com.noop.biohack.pk`, pure Kotlin JVM, Java 17, `en_US` locale)
-- **Companion ADR:** [`ADR-001-clean-room-pharmacokinetics.md`](./ADR-001-clean-room-pharmacokinetics.md)
+- **Module Target:** `:biohack-core` (`package com.noop.biohack.pk`, pure Kotlin JVM specification & parity oracle); runtime `pk.*` math is owned by Swift `GooseCore` over JNI — see [`ADR-002-pure-pk-jni-seam.md`](./ADR-002-pure-pk-jni-seam.md).
+- **Companion ADRs:** [`ADR-001-clean-room-pharmacokinetics.md`](./ADR-001-clean-room-pharmacokinetics.md) · [`ADR-002-pure-pk-jni-seam.md`](./ADR-002-pure-pk-jni-seam.md)
 - **Licence Hygiene:** 100% clean-room textbook pharmacokinetics equations + public-domain / primary clinical literature parameter ledger (FDA DailyMed Prescribing Information, PubChem, peer-reviewed clinical pharmacology). Zero code, schemas, or parameter rows copied from `GPL-3.0` (`piru`) or `CC BY-SA` sources.
 - **Compounds Specified:** 20 curated profiles across Nutrition/Timing (3), GLP-1s/Incretins (4), and Supplements/Nootropics (13)
 - **Numerical Reference Test Vectors:** 12 hand-verified test vectors (`V01`–`V12`) computed in IEEE-754 double precision

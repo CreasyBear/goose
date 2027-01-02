@@ -468,7 +468,7 @@ class CoreStoreLatchTest {
     fun theReadsAllowedWhileLatchedAreExactlyTheSharedListOfPureReads() {
         // The same fixture the Swift test holds against `CoreCall.pureReadOps` (CoreDataIntegrityTests).
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        val path = "Packages/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/reads-while-store-latched.txt"
+        val path = "core/NoopCoreJNI/Tests/NoopCoreTests/Fixtures/reads-while-store-latched.txt"
         while (dir.parentFile != null && !File(dir, path).isFile) dir = dir.parentFile
         val shared = File(dir, path).readLines().map(String::trim).filter(String::isNotEmpty).toSet()
         assertTrue(shared.isNotEmpty())

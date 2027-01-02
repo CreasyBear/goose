@@ -10,7 +10,7 @@ import kotlin.math.sin
  *
  * A Kotlin re-expression of the scenarios in the imported donor simulator
  * (third_party/whoop-rs-sim/src/sim.rs at 36e5be95e67e4f9eb78a1af062ee3fa26bdd8221, Apache-2.0, see its
- * NOTICE and noop-android/PROVENANCE.md): the xorshift `Noise` (sim.rs `Noise`), the resting-rate swing
+ * NOTICE and docs/UPSTREAM.md): the xorshift `Noise` (sim.rs `Noise`), the resting-rate swing
  * (`heart_rate`) and the R-R spread around 60000/bpm (`realtime_hr_frame`) are ported with the same
  * constants. The donor is Rust and cannot be loaded into JVM unit tests, so nothing is imported.
  *

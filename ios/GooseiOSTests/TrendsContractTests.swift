@@ -18,7 +18,7 @@ import WhoopStore
 struct TrendsContractTests {
     private static var repoRoot: URL {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<2 { root.deleteLastPathComponent() }
+        for _ in 0..<3 { root.deleteLastPathComponent() }
         return root
     }
 
@@ -267,24 +267,24 @@ struct TrendsContractTests {
     // MARK: - Words
 
     static let trendsAndDetailFiles = [
-        "GooseiOS/Screens/Trends/TrendsScreen.swift", "GooseiOS/Screens/Trends/TrendsSupport.swift",
-        "GooseiOS/Screens/Trends/ExposurePhysiologyModel.swift", "GooseiOS/Screens/Trends/ExposurePhysiologyCard.swift",
-        "GooseiOS/Screens/Trends/AlignedNightsCard.swift", "GooseiOS/Screens/Trends/AlignedNightsCompound.swift",
-        "GooseiOS/Screens/Trends/AlignedNightsMath.swift", "GooseiOS/Screens/Trends/MatchedNightsCard.swift",
-        "GooseiOS/Screens/Trends/ProgramRollupsCard.swift", "GooseiOS/Screens/Trends/BloodworkExposureCard.swift",
-        "GooseiOS/Screens/Trends/TrendsCompoundColors.swift", "GooseiOS/Screens/Trends/TrendsExposureStrip.swift",
-        "GooseiOS/Screens/Trends/TrendsHistory.swift", "Packages/GoosePresentation/Sources/GooseScreens/MetricPage.swift",
-        "GooseiOS/Screens/Instruments/RegimeShiftDetailScreen.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/TrendsPage.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/RegimePage.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/AlignedNightsPage.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/DeltasPage.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/DoseWeekPage.swift",
-        "Packages/GoosePresentation/Sources/GooseScreens/LevelsPage.swift",
-        "GooseiOS/Screens/Doses/DosesScreen.swift", "GooseiOS/Screens/Instruments/AlignedNightsDetailScreen.swift",
-        "GooseiOS/Screens/Instruments/NightBreakdownScreen.swift", "GooseiOS/Screens/Recovery/RecoveryDetailScreen.swift",
-        "GooseiOS/Screens/Recovery/StressAndBreatheScreen.swift", "Packages/GoosePresentation/Sources/GooseScreens/MonitorPage.swift",
-        "GooseiOS/Screens/Sleep/SleepHistoryAndPlannerScreen.swift", "GooseiOS/Screens/Strain/StrainAndWorkoutsScreen.swift",
+        "ios/GooseiOS/Screens/Trends/TrendsScreen.swift", "ios/GooseiOS/Screens/Trends/TrendsSupport.swift",
+        "ios/GooseiOS/Screens/Trends/ExposurePhysiologyModel.swift", "ios/GooseiOS/Screens/Trends/ExposurePhysiologyCard.swift",
+        "ios/GooseiOS/Screens/Trends/AlignedNightsCard.swift", "ios/GooseiOS/Screens/Trends/AlignedNightsCompound.swift",
+        "ios/GooseiOS/Screens/Trends/AlignedNightsMath.swift", "ios/GooseiOS/Screens/Trends/MatchedNightsCard.swift",
+        "ios/GooseiOS/Screens/Trends/ProgramRollupsCard.swift", "ios/GooseiOS/Screens/Trends/BloodworkExposureCard.swift",
+        "ios/GooseiOS/Screens/Trends/TrendsCompoundColors.swift", "ios/GooseiOS/Screens/Trends/TrendsExposureStrip.swift",
+        "ios/GooseiOS/Screens/Trends/TrendsHistory.swift", "core/GoosePresentation/Sources/GooseScreens/MetricPage.swift",
+        "ios/GooseiOS/Screens/Instruments/RegimeShiftDetailScreen.swift",
+        "core/GoosePresentation/Sources/GooseScreens/TrendsPage.swift",
+        "core/GoosePresentation/Sources/GooseScreens/RegimePage.swift",
+        "core/GoosePresentation/Sources/GooseScreens/AlignedNightsPage.swift",
+        "core/GoosePresentation/Sources/GooseScreens/DeltasPage.swift",
+        "core/GoosePresentation/Sources/GooseScreens/DoseWeekPage.swift",
+        "core/GoosePresentation/Sources/GooseScreens/LevelsPage.swift",
+        "ios/GooseiOS/Screens/Doses/DosesScreen.swift", "ios/GooseiOS/Screens/Instruments/AlignedNightsDetailScreen.swift",
+        "ios/GooseiOS/Screens/Instruments/NightBreakdownScreen.swift", "ios/GooseiOS/Screens/Recovery/RecoveryDetailScreen.swift",
+        "ios/GooseiOS/Screens/Recovery/StressAndBreatheScreen.swift", "core/GoosePresentation/Sources/GooseScreens/MonitorPage.swift",
+        "ios/GooseiOS/Screens/Sleep/SleepHistoryAndPlannerScreen.swift", "ios/GooseiOS/Screens/Strain/StrainAndWorkoutsScreen.swift",
     ]
 
     static func literals(_ source: String) -> [String] {

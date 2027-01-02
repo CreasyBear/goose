@@ -2,7 +2,7 @@ package com.noop.biohack.pk
 
 /**
  * Frozen copy of the 20 hand-written specs `PkCompoundCatalog` held before R6-01b-2 moved them to
- * `noop-android/Tools/compounds.json`. [PkCompoundCatalogJsonTest] proves the JSON loses nothing against it.
+ * `spec/compounds.json`. [PkCompoundCatalogJsonTest] proves the JSON loses nothing against it.
  */
 object LegacyPkCompoundCatalog {
 

@@ -180,12 +180,12 @@ final class FrameIntegrityOracleTests: XCTestCase {
         let swiftURL = try XCTUnwrap(Bundle.module.url(forResource: Self.oracleResource, withExtension: "json"))
         let swiftData = try Data(contentsOf: swiftURL)
 
-        // .../Packages/WhoopProtocol/Tests/WhoopProtocolTests/FrameIntegrityOracleTests.swift -> repo root
+        // .../core/WhoopProtocol/Tests/WhoopProtocolTests/FrameIntegrityOracleTests.swift -> repo root
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()  // WhoopProtocolTests
             .deletingLastPathComponent()  // Tests
             .deletingLastPathComponent()  // WhoopProtocol
-            .deletingLastPathComponent()  // Packages
+            .deletingLastPathComponent()  // core
             .deletingLastPathComponent()  // repo root
         let androidURL = repoRoot.appendingPathComponent(Self.androidCopy)
         guard FileManager.default.fileExists(atPath: androidURL.path) else {

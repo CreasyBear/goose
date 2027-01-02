@@ -7,7 +7,7 @@ Downloads (or reads from --cache-dir) the official USDA FoodData Central bulk CS
   3. SR Legacy Foods (2018-04): comprehensive whole & basic foods with 39-nutrient profiles
 
 Outputs the exact 48-column TSV schema consumed by SwiftCore's `FoodCatalogImporter`
-(`noop-android/Packages/StrandCore/Sources/StrandCore/Resources/food-usda.tsv` + `food-usda.json`).
+(`core/StrandCore/Sources/StrandCore/Resources/food-usda.tsv` + `food-usda.json`).
 
 Licence: Public Domain (CC0 1.0 Universal) — U.S. Department of Agriculture, Agricultural Research Service.
 Stdlib only; zero third-party Python dependencies.
@@ -718,7 +718,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=Path("noop-android/Packages/StrandCore/Sources/StrandCore/Resources"),
+        default=Path("core/StrandCore/Sources/StrandCore/Resources"),
         help="Output directory for food-usda.tsv and food-usda.json.",
     )
     parser.add_argument(

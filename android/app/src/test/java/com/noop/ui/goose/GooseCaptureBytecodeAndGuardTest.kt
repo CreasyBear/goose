@@ -78,7 +78,6 @@ class GooseCaptureBytecodeAndGuardTest {
             File("build/tmp/kotlin-classes"),
             File("app/build/tmp/kotlin-classes"),
             File("android/app/build/tmp/kotlin-classes"),
-            File("noop-android/android/app/build/tmp/kotlin-classes"),
         ).filter { it.isDirectory }
         val areas = listOf("goose", "capture", "biohack", "nutrition", "designsystem", "device")
         return roots.flatMap { root ->

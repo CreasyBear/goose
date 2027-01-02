@@ -150,7 +150,7 @@ Goose `v0.3.1` runs on an OLED black (`#030406`) canvas with a unified **4-tab n
 
 Both Android and iOS enforce the same single-owner BLE send policy before any frame can reach Bluetooth:
 
-- **Unconditionally blocked opcodes** (`25`, `29`, `32`, `33`, `36` to `38`, `45`, `83`, `99`, `142` to `144`, `155` to `159`): force-trim, reboot, power-cycle, set-read-pointer, firmware load / DFU, fuel-gauge reset, and undocumented opcodes `155` to `159` are hard-blocked even when experimental toggles are enabled. [Android send policy](noop-android/android/app/src/main/java/com/noop/protocol/CommandSendPolicy.kt) · [iOS send policy](noop-android/GooseiOS/Transport/GooseTransportAdapters.swift)
+- **Unconditionally blocked opcodes** (`25`, `29`, `32`, `33`, `36` to `38`, `45`, `83`, `99`, `142` to `144`, `155` to `159`): force-trim, reboot, power-cycle, set-read-pointer, firmware load / DFU, fuel-gauge reset, and undocumented opcodes `155` to `159` are hard-blocked even when experimental toggles are enabled. [Android send policy](android/app/src/main/java/com/noop/protocol/CommandSendPolicy.kt) · [iOS send policy](ios/GooseiOS/Transport/GooseTransportAdapters.swift)
 - **Off by default (explicit opt-in required):** History acknowledgement (**ACK `23`**, where with ACK off Goose peeks at history without draining it from the strap), persistent strap setting writes (`77`, `119`, `120`, `140`), **Clasp ECG**, and **Raw IMU** capture all ship disabled and require explicit confirmation.
 
 ### Firmware `50.43.x` warning: read before opening the official app
@@ -171,24 +171,24 @@ Goose is developed and tested on WHOOP MG firmware **`50.38.1.0`** / **`50.39.1.
 
 Goose shares one unified Swift core across Android and iOS:
 
-- **Shared Swift Core (`noop-android/Packages/`):** `WhoopProtocol`, `WhoopStore`, `StrandAnalytics`, `StrandCore`, `StrandImport`, `GooseBiohack`, `GooseAppState`, `GoosePresentation`, and `NoopCoreJNI`.
-- **Android (`noop-android/android/`, 16 Gradle modules):** Kotlin + Jetpack Compose + Glance app (`:app`, `:biohack-core`, `:mg-core`, seven `:ble-*` modules, `:readmodel`, `:design`, `:core-bridge`, `:data`, `:ui`, `:screen-probe`) calling the compiled Swift core (`libgoose_core.so`) over JNI. [Gradle modules](noop-android/android/settings.gradle.kts) · [SwiftCore build script](noop-android/android/swift-core/build-swift-core.sh)
-- **iOS (`noop-android/GooseiOS*/`):** Native SwiftUI app (`GooseiOS`), shared helpers (`GooseiOSShared`), and one widget/Live Activity extension (`GooseiOSWidgets`), generated from [GooseiOS.yml](noop-android/GooseiOS.yml) and packaged unsigned by [ios_package_unsigned.sh](scripts/ios_package_unsigned.sh).
-- **Architecture docs:** [Data system](docs/architecture/DATA_SYSTEM.md) · [Design](docs/architecture/DESIGN.md) · [PK models](docs/architecture/PK_MODELS.md)
+- **Shared Swift Core (`core/`):** `WhoopProtocol`, `WhoopStore`, `StrandAnalytics`, `StrandCore`, `StrandImport`, `GooseBiohack`, `GooseAppState`, `GoosePresentation`, and `NoopCoreJNI`.
+- **Android (`android/`, 16 Gradle modules):** Kotlin + Jetpack Compose + Glance app (`:app`, `:biohack-core`, `:mg-core`, seven `:ble-*` modules, `:readmodel`, `:design`, `:core-bridge`, `:data`, `:ui`, `:screen-probe`) calling the compiled Swift core (`libgoose_core.so`) over JNI. [Gradle modules](android/settings.gradle.kts) · [SwiftCore build script](android/swift-core/build-swift-core.sh)
+- **iOS (`ios/`):** Native SwiftUI app (`GooseiOS`), shared helpers (`GooseiOSShared`), and one widget/Live Activity extension (`GooseiOSWidgets`), generated from [GooseiOS.yml](ios/GooseiOS.yml) and packaged unsigned by [ios_package_unsigned.sh](scripts/ios_package_unsigned.sh).
+- **Architecture docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [AGENTS.md](AGENTS.md) · [Upstream provenance](docs/UPSTREAM.md) · [Data system](docs/architecture/DATA_SYSTEM.md) · [Design](docs/architecture/DESIGN.md) · [PK models](docs/architecture/PK_MODELS.md)
 
 ### Building from source
 
-**Android:** Install JDK 17 or 21, Android SDK Platform 36, Android NDK r30, and Swift 6.4.1 with the matching Swift SDK for Android (`ANDROID_HOME` set). See [build-swift-core.sh](noop-android/android/swift-core/build-swift-core.sh) for toolchain overrides.
+**Android:** Install JDK 17 or 21, Android SDK Platform 36, Android NDK r30, and Swift 6.4.1 with the matching Swift SDK for Android (`ANDROID_HOME` set). See [build-swift-core.sh](android/swift-core/build-swift-core.sh) for toolchain overrides.
 
 ```bash
-cd noop-android/android
+cd android
 ./gradlew :app:assembleFullDebug
 ```
 
 **iOS:** On macOS with Xcode and XcodeGen installed:
 
 ```bash
-cd noop-android && xcodegen generate --spec GooseiOS.yml
+cd ios && xcodegen generate --spec GooseiOS.yml
 cd .. && scripts/ios_package_unsigned.sh /tmp/goose-ios-out
 ```
 
@@ -196,7 +196,7 @@ cd .. && scripts/ios_package_unsigned.sh /tmp/goose-ios-out
 
 Goose `v0.3.1` (Build 12) builds on the `v0.3.0` certification baseline (**16,319+ passing unit tests**, **61/61** host core parity checks, and **1,000/1,000** biohack parity traces) with full cross-platform verification of WHOOP 5.0 / MG sync hold recovery, atomic SQLite durability transactions, and clean release packaging:
 
-- **Static &amp; distribution guards (`./scripts/check`):** Provenance integrity (`scripts/sync_provenance.py --check` across all 3 vendored trees), iOS source guard (`tools/perf/ios_source_guard.py`: `0` violations, `96/96` self-tests), distribution &amp; AltStore self-tests (`./scripts/check distribution`: `test_export_and_altstore.py` and `test_ios_ci_scripts.py`), licence &amp; FTO checks, public export leak gate (`scripts/export_public.sh`), and binary path-hygiene scan (`0` local `/Users/` home or workspace paths across all `1,525` Android APK entries and `102` iOS IPA entries).
+- **Static &amp; distribution guards (`./scripts/check`):** Release hygiene &amp; binary path-hygiene scanner (`./scripts/check release-hygiene`, `scripts/release_hygiene.py`: `0` local `/Users/` home or workspace paths across all `1,525` Android APK entries and `102` iOS IPA entries), codegen parity (`./scripts/check compounds-catalog`, `./scripts/check design-tokens`), distribution &amp; AltStore/SideStore lowercase-ID checks (`./scripts/check distribution`: `test_export_and_altstore.py` and `test_ios_ci_scripts.py`), licence &amp; FTO checks (`./scripts/check licence`), and public export leak gate (`scripts/export_public.sh`).
 - **Shared Swift Core (`swift test` and `./scripts/check swift-core`):** Targeted Build 12 history durability, hold-recovery, range-fencing, and transaction-isolation suites (**95/95** passed, `0` failed) plus `StrandCoreTests` (**662** passed, `0` failed), building on `NoopCoreCheck` (`61/61` passed), the `1,000/1,000`-trace Kotlin-to-Swift biohack parity pack (`0` mismatches), and **7,673+** passing SwiftPM tests.
 - **Android (Gradle unit suites, `OneWriterForABlockTest` JNI, R8 smoke &amp; hardware verification):** **111/111** passing BLE module tests (`:ble-clock`, `:ble-gatt`, `:ble-os`, `:ble-link`, `:ble-native`, `:ble-offload`, `:ble-control`), **42/42** `:mg-core` tests, **302/302** `:app` BLE/storage/policy tests across both `FullDebug` and `DemoDebug`, **8/8 passing** `OneWriterForABlockTest` native SQLite JNI tests on ARM64 Android 15 against the 8-symbol `libgoose_core.so`, R8 release cold-launch smoke (`0` crashes), 16 KB ELF LOAD alignment on `libgoose_core.so` and `libsqlite3.so`, and end-to-end hardware verification on Samsung + WHOOP MG.
 - **iOS (`GooseiOSTests` strict concurrency &amp; `scripts/ios_package_unsigned.sh`):** **26/26** passing `StrapHistoryAckDrainContractTests` and `LiveWaitingTests` Simulator tests under `SWIFT_STRICT_CONCURRENCY=complete` (building on **983+** passing `GooseiOSTests`) and Release unsigned IPA verification (`adhoc`, `TeamIdentifier=not set`, `0` provisioning profiles, `0` `get-task-allow`, HealthKit + App Group entitlements intact, lowercase SideStore identifiers).
@@ -205,7 +205,7 @@ Published binary sizes and SHA-256 digests are listed alongside the release asse
 
 ## License
 
-Goose is source-available under the **PolyForm Noncommercial License 1.0.0**. Bundled third-party components retain their own licences. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [ATTRIBUTION.md](noop-android/ATTRIBUTION.md)
+Goose is source-available under the **PolyForm Noncommercial License 1.0.0**. Bundled third-party components retain their own licences. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [ATTRIBUTION.md](ATTRIBUTION.md)
 
 - **NOOP and NOOP Forge** provided the local-first foundation and shared Swift core, licensed under PolyForm Noncommercial 1.0.0 (`Copyright 2026 NoopApp`; `Copyright 2026 DX23876 (NOOP Forge)`). [ryanbr/noop](https://github.com/ryanbr/noop) · [DX23876/noop_forge](https://github.com/DX23876/noop_forge)
 - **USDA FoodData Central** (CC0 1.0) and **German BLS** supply the offline food and nutrient reference databases. [USDA data terms](https://fdc.nal.usda.gov/faq/)
@@ -214,4 +214,4 @@ Goose is source-available under the **PolyForm Noncommercial License 1.0.0**. Bu
 
 **Not affiliated with WHOOP, Inc.** Goose uses the WHOOP name solely to identify compatible hardware.
 
-**Not a medical device.** ECG recordings, vitals, scores, and pharmacokinetic estimates are non-diagnostic and for personal records only. [DISCLAIMER.md](noop-android/DISCLAIMER.md)
+**Not a medical device.** ECG recordings, vitals, scores, and pharmacokinetic estimates are non-diagnostic and for personal records only. [DISCLAIMER.md](DISCLAIMER.md)

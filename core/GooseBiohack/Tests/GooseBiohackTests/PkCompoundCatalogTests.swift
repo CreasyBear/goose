@@ -2,12 +2,12 @@ import Foundation
 @testable import GooseBiohack
 import Testing
 
-/// `noop-android/`, found from this file so the tests read the repo's own sources (no test bundle resources).
+/// Repo root, found from this file so the tests read the repo's own sources (no test bundle resources).
 let noopAndroidRoot = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
 
-private let toolsCatalog = noopAndroidRoot.appendingPathComponent("Tools/compounds.json")
+private let toolsCatalog = noopAndroidRoot.appendingPathComponent("spec/compounds.json")
 
 private let expectedIds = [
     "caffeine", "ethanol", "electrolytes_sodium",

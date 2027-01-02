@@ -4,7 +4,7 @@ import enum StrandAnalytics.MeanStretch
 
 // The one versioned root snapshot both apps render from (`anchor-10x-expect` Gate 1). Every number in it was computed
 // by the Swift Core; iOS and Android only draw it. Its JSON is the cross-platform contract: the fixtures under
-// `noop-android/spec/golden-snapshots/` are built by `GoldenSnapshotFixtureTests` and decoded again, strictly, by
+// `spec/golden-snapshots/` are built by `GoldenSnapshotFixtureTests` and decoded again, strictly, by
 // `GoldenSnapshotParityTest` on Android.
 //
 // Three rules hold everywhere in this file:

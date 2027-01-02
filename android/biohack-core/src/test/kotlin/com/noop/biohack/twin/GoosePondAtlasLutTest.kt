@@ -113,7 +113,7 @@ class GoosePondAtlasLutTest {
     fun onDiskPondTilesPngMatchesGoldenSha256And2bppHeaderAndStaysUnder6Kb() {
         val candidates = listOf(
             File("../app/src/main/res/drawable-nodpi/goose_pond_tiles.png"),
-            File("noop-android/android/app/src/main/res/drawable-nodpi/goose_pond_tiles.png"),
+            File("android/app/src/main/res/drawable-nodpi/goose_pond_tiles.png"),
         )
         val pngFile = candidates.firstOrNull { it.isFile }
         assertTrue("Expected goose_pond_tiles.png in drawable-nodpi/", pngFile != null)

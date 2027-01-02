@@ -18,7 +18,7 @@ Options:
   --destination DEST   xcodebuild destination (default: platform=iOS Simulator,id=<the resolved or given UDID>)
   --derived-data DIR   DerivedData folder (default: a temporary folder)
   --scheme NAME        Scheme (default: GooseiOS)
-  --project PATH       Project, relative to the repo root (default: noop-android/Goose.xcodeproj)
+  --project PATH       Project, relative to the repo root (default: ios/Goose.xcodeproj)
   --repo-root DIR      Repository root (default: this checkout)
   -h, --help           Show this help.
 EOF
@@ -69,7 +69,7 @@ UDID_ARG=""
 DESTINATION=""
 DERIVED=""
 SCHEME=GooseiOS
-PROJECT=noop-android/Goose.xcodeproj
+PROJECT=ios/Goose.xcodeproj
 OUT_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -105,7 +105,7 @@ cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 [ -n "$DERIVED" ] || DERIVED="$WORK/dd"
 case "$PROJECT" in /*) ;; *) PROJECT="$REPO_ROOT/$PROJECT" ;; esac
-[ -d "$PROJECT" ] || die "no Xcode project at $PROJECT (run xcodegen generate --spec GooseiOS.yml in noop-android first)"
+[ -d "$PROJECT" ] || die "no Xcode project at $PROJECT (run xcodegen generate --spec GooseiOS.yml in ios first)"
 
 UDID=$UDID_ARG
 [ -n "$UDID" ] || UDID=$(resolve_udid "$DEVICE")

@@ -5,8 +5,8 @@ import GooseBiohackParity
 /// `GooseBiohackTests` (`BiohackTraceParity`). Run from the repository root by `scripts/check swift-core`; an optional second
 /// argument names the pack file. Returns the process exit code.
 func runBiohackParity(_ arguments: [String]) -> Int32 {
-    let defaultPack = "noop-android/Tools/parity_cases/biohack/traces_1000.json"
-    let fallback = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../Tools/parity_cases/biohack/traces_1000.json").path
+    let defaultPack = "testdata/parity_cases/biohack/traces_1000.json"
+    let fallback = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../testdata/parity_cases/biohack/traces_1000.json").path
     let path = arguments.first ?? (FileManager.default.fileExists(atPath: defaultPack) ? defaultPack : fallback)
     do {
         let report = try BiohackTraceParity.check(fixtureText: try String(contentsOfFile: path, encoding: .utf8))

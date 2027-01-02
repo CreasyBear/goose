@@ -15,7 +15,7 @@ private func at(_ day: String, _ hour: Int64, _ minute: Int64 = 0) -> Int64 {
 
 /// The journal as the build before left it, with what `more` adds to it.
 private func writeJournal(_ path: String, _ more: @escaping @Sendable (Database) throws -> Void = { _ in }) throws {
-    let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("Packages/GooseBiohack/Tests/Fixtures/journal-v6-sample.sql"), encoding: .utf8)
+    let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("core/GooseBiohack/Tests/Fixtures/journal-v6-sample.sql"), encoding: .utf8)
     let file = try DatabaseQueue(path: path)
     try file.write { db in
         try db.execute(sql: sql)
@@ -157,7 +157,7 @@ private func daily(_ id: String, from start: Int64) throws -> DoseSchedule {
 @Test func aFirstDayThatCouldNotBeWrittenMovesNoDoseDay() async throws {
     try await withScratch { dir in
         let path = dir.path("goose_biohack.sqlite"), now = at("2027-01-20", 12)
-        let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("Packages/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
+        let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("core/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
         let old = try DatabaseQueue(path: path)
         try await old.writeWithoutTransaction { db in
             try db.execute(sql: sql)

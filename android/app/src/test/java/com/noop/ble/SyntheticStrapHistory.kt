@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  *
  * Clean Kotlin port of the Apache-2.0 offload simulator model in
  * `third_party/whoop-rs-sim/src/sim.rs` (commit `36e5be95e67e4f9eb78a1af062ee3fa26bdd8221`,
- * Apache-2.0 — see `third_party/whoop-rs-sim/NOTICE` and `noop-android/PROVENANCE.md`).
+ * Apache-2.0 — see `third_party/whoop-rs-sim/NOTICE` and `docs/UPSTREAM.md`).
  *
  * Synthetic only: deterministic xorshift PRNG, zero personal data, zero real serials or MACs.
  */

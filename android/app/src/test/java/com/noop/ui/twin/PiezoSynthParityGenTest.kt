@@ -12,7 +12,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /**
- * Kotlin half of the piezo PCM contract. `Tools/parity_cases/audio/piezo_pcm_160.json` holds 8 patches x 20 param sets
+ * Kotlin half of the piezo PCM contract. `testdata/parity_cases/audio/piezo_pcm_160.json` holds 8 patches x 20 param sets
  * from the live [GoosePiezoSynth.synthesizePcm16]: every case's sample count and SHA-256 over little-endian Int16
  * bytes, plus full samples for param sets [WITH_PCM]. This test recomputes all 160 against the committed file; the
  * Swift half (`PiezoSynthParityTests.swift`) requires the same 160/160 from `GooseAppState.GoosePiezoSynth`.
@@ -46,8 +46,8 @@ class PiezoSynthParityGenTest {
 
     private fun root(): File {
         val cwd = File(System.getProperty("user.dir") ?: ".")
-        val dir = listOf(File(cwd, "../.."), File(cwd, ".."), cwd).firstOrNull { File(it, "Tools/parity_cases").isDirectory }
-        assertNotNull("Tools/parity_cases not found from $cwd; parity must fail closed", dir)
+        val dir = listOf(File(cwd, "../.."), File(cwd, ".."), cwd).firstOrNull { File(it, "testdata/parity_cases").isDirectory }
+        assertNotNull("testdata/parity_cases not found from $cwd; parity must fail closed", dir)
         return dir!!
     }
 
@@ -93,7 +93,7 @@ class PiezoSynthParityGenTest {
 
     @Test
     fun committedFixtureMatchesLiveKotlinSynth() {
-        val file = File(root(), "Tools/parity_cases/audio/piezo_pcm_160.json")
+        val file = File(root(), "testdata/parity_cases/audio/piezo_pcm_160.json")
         val generated = generate()
         if (System.getenv("GOOSE_WRITE_AUDIO_PARITY") == "1") file.writeText(generated)
         assertTrue("$file missing; run with GOOSE_WRITE_AUDIO_PARITY=1", file.isFile)

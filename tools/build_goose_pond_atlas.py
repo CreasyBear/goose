@@ -6,7 +6,7 @@ PLTE (`PLTE_RGB_BASIS`), `BAYER_4X4`, `PixelGrid`, and `decode_2bpp_png` directl
 `tools/build_goose_twin_atlas.py` so `goose_twin_atlas.png` remains 100% untouched.
 
 Generates:
-  1. noop-android/android/app/src/main/res/drawable-nodpi/goose_pond_tiles.png
+  1. android/app/src/main/res/drawable-nodpi/goose_pond_tiles.png
      - 384x192 ISO 2bpp indexed PNG (bit_depth=2, color_type=3, 4-entry orthonormal PLTE + tRNS)
      - Metadata-free (strictly IHDR, PLTE, tRNS, IDAT, IEND) for byte-identical SHA-256
      - Band 0 (y=0..119): DAY_POND (0,0) & NIGHT_POND (192,0), 192x120 each, <= 22% sky stipple
@@ -14,7 +14,7 @@ Generates:
        TACKING_POND_DINGHY (2f), LANDMARK_LIGHT_HALO (2f), SURVEY_STAKE (1f)
      - Band 2 (y=168..191): 12x12 micro-sprites: LILYPAD_FROG (2f), LOTUS_LILYPAD (2f),
        CATTAIL_REEDS (2f), TAP_WATER_RIPPLE (3f), CURIOSITY_PIP (2f), STEAM_WISPS (2f)
-  2. noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GoosePondAtlasLut.kt
+  2. android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GoosePondAtlasLut.kt
      - Pure Kotlin/JVM (0 Android imports, 0 heap allocations at draw time)
      - Embedded POND_ATLAS_SHA256 golden digest lock
 
@@ -63,7 +63,6 @@ MAX_POND_SKY_STIPPLE = 0.22
 
 DEFAULT_PNG_PATH = (
     REPO_ROOT
-    / "noop-android"
     / "android"
     / "app"
     / "src"
@@ -74,7 +73,6 @@ DEFAULT_PNG_PATH = (
 )
 DEFAULT_KT_PATH = (
     REPO_ROOT
-    / "noop-android"
     / "android"
     / "biohack-core"
     / "src"

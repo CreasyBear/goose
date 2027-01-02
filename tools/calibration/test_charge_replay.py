@@ -337,7 +337,7 @@ class ChargeReplayTest(unittest.TestCase):
         # 2. Field-for-field lock of V1_CONSTANTS against canonical Kotlin ChargeModelConstants.V1.
         kt_path = (
             cr.REPO_ROOT
-            / "noop-android/android/app/src/main/java/com/noop/analytics/ChargeModel.kt"
+            / "android/app/src/main/java/com/noop/analytics/ChargeModel.kt"
         )
         self.assertTrue(kt_path.is_file())
         kt_src = kt_path.read_text(encoding="utf-8")

@@ -24,16 +24,16 @@ tasks.withType<Test>().configureEach {
     systemProperty("user.country", "US")
     jvmArgs("-Duser.language=en", "-Duser.country=US")
     // The parity and golden fixtures the tests read by path (D39-1): a fixture-only edit must invalidate the build cache.
-    inputs.dir("../../Tools/parity_cases").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir("../../testdata/parity_cases").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {
     "testImplementation"("junit:junit:4.13.2")
 }
 
-// R6-01b-2: the clinical catalog's single source is noop-android/Tools/compounds.json (Swift compiles the same bytes in
+// R6-01b-2: the clinical catalog's single source is spec/compounds.json (Swift compiles the same bytes in
 // through tools/gen_compounds_swift.py). Copy only that file onto the classpath, under the package, so :app's merged Java
 // resources hold it at a unique path.
 tasks.named<Copy>("processResources") {
-    from("../../Tools/compounds.json") { into("com/noop/biohack/pk") }
+    from("../../spec/compounds.json") { into("com/noop/biohack/pk") }
 }

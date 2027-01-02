@@ -5,7 +5,15 @@
 public struct RGBA8: Sendable, Hashable {
     public let rgba: UInt32
 
-    public init(_ rgba: UInt32) { self.rgba = rgba }
+    /// Internal to `GooseAppState` so UI views must use typed `GooseDesignTokens` / `GooseColorRoles`
+    /// rather than constructing raw hex colors directly.
+    init(_ rgba: UInt32) { self.rgba = rgba }
+
+    /// Explicit conversion from a packed ARGB raster pixel (`0xAARRGGBB`) back into `RGBA8`.
+    public init(argb: UInt32) { self.rgba = (argb << 8) | (argb >> 24) }
+
+    /// Explicit conversion from a sampled big-endian RGBA raster pixel (`0xRRGGBBAA`).
+    public init(rasterPixel: UInt32) { self.rgba = rasterPixel }
 
     public var red: UInt8 { UInt8(truncatingIfNeeded: rgba >> 24) }
     public var green: UInt8 { UInt8(truncatingIfNeeded: rgba >> 16) }

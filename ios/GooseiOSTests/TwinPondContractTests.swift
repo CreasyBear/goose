@@ -11,7 +11,7 @@ import Testing
 @MainActor
 struct TwinPondContractTests {
     private static func atlas(_ name: String) throws -> ArgbPixels {
-        try #require(GooseRaster.loadAtlasPng(url: try RepoFiles.url("GooseiOS/Resources/Twin/\(name).png")))
+        try #require(GooseRaster.loadAtlasPng(url: try RepoFiles.url("ios/GooseiOS/Resources/Twin/\(name).png")))
     }
 
     private func plan(_ state: TwinStateId, loop: CoreLoopId = .idlePerch, sockets: [SocketSlot: TwinPropId] = [:],
@@ -579,7 +579,7 @@ struct TwinPondContractTests {
         let tint = GooseColorRoles.dark.signalLabActive
         #expect(tiles.rippleSprite(frame: 2, tint: tint)?.width == PondSpriteTile.tapWaterRipple.sizePx)
         #expect(GoosePondTileCache.rippleTint(.dark, tint).b == tint)
-        #expect(RGBA8(argb: 0x80FF_2010) == RGBA8(0xFF20_1080))
+        #expect(RGBA8(argb: 0x80FF_2010) == RGBA8(rasterPixel: 0xFF20_1080))
     }
 
     @Test func pondRendersLivingWorld() throws {

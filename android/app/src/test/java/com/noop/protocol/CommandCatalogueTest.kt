@@ -38,7 +38,7 @@ class CommandCatalogueTest {
     /** Reads the schema rather than restating it: the bug is "the schema grew and Android did not follow". */
     @Test
     fun everyCommandInTheSharedSchemaIsNamedOnAndroid() {
-        val rel = "Packages/WhoopProtocol/Sources/WhoopProtocol/Resources/whoop_protocol.json"
+        val rel = "core/WhoopProtocol/Sources/WhoopProtocol/Resources/whoop_protocol.json"
         val userDir = File(System.getProperty("user.dir") ?: ".")
         val schemaFile = listOf(File(userDir, rel), File(userDir, "../../$rel")).firstOrNull { it.exists() }
         org.junit.Assume.assumeTrue(

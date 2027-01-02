@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CALIBRATION_DIR = (REPO_ROOT / "tools" / "calibration").resolve()
 SCRATCH_BENCH_DIR = (
-    REPO_ROOT / "noop-android" / "android" / "app" / "build" / "swift-core-host" / "sleep-bench"
+    REPO_ROOT / "android" / "app" / "build" / "swift-core-host" / "sleep-bench"
 ).resolve()
 
 
@@ -120,7 +120,7 @@ def assert_outside_repo(
             return resolved
     if allow_scratch:
         scratch_dir = (
-            resolved_root / "noop-android" / "android" / "app" / "build" / "swift-core-host" / "sleep-bench"
+            resolved_root / "android" / "app" / "build" / "swift-core-host" / "sleep-bench"
         ).resolve()
         if _is_within(resolved, scratch_dir):
             return resolved

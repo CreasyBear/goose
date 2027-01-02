@@ -88,7 +88,7 @@ object CorePk {
 
     internal fun loadCatalog(tsv: String?): List<PkCompoundSpec> {
         val revision = "bundled"
-        val answer = ask(CATALOG, JSONObject().put("revision", revision).putIf("tsv", tsv))
+        val answer = ask(PureCoreOp.CATALOG, JSONObject().put("revision", revision).putIf("tsv", tsv))
         val rows = answer.getJSONArray("specs")
         val clinicalCount = answer.getInt("clinicalCount")
         val specs = List(rows.length()) { BiohackJsonCodec.decodeCustomCompound(rows.getJSONObject(it).toString()) }
@@ -119,7 +119,7 @@ object CorePk {
             .put("bedtimeEpochSec", bedtimeEpochSec)
             .put("mealEpochsSec", JSONArray(mealEpochsSec))
             .optNum("overrideHalfLifeHours", overrideHalfLifeHours)
-        val o = ask(CAFFEINE_AT_BEDTIME, args)
+        val o = ask(PureCoreOp.CAFFEINE_AT_BEDTIME, args)
         val residual = o.optDbl("residualMgAtBedtime")
         val assessment = if (residual == null) {
             null
@@ -176,7 +176,7 @@ object CorePk {
             .put("mealEpochsSec", JSONArray(mealEpochsSec))
             .put("atEpochSec", atEpochSec)
             .body(bodyContext)
-        return ask(CAFFEINE_ON_BOARD, args).dbl("activeMg")
+        return ask(PureCoreOp.CAFFEINE_ON_BOARD, args).dbl("activeMg")
     }
 
     /** One compound's level at each of [epochsSec], and its peak over a history window where one is asked for. */
@@ -199,7 +199,7 @@ object CorePk {
             .putIf("historyEndEpochSec", historyEndEpochSec)
             .body(bodyContext)
         if (legacyDefaultRouteKinetics) args.put("legacyDefaultRouteKinetics", true)
-        val o = ask(LEVELS, args)
+        val o = ask(PureCoreOp.LEVELS, args)
         return Levels(
             central = o.doubleArray("central"),
             total = o.doubleArray("total"),
@@ -297,7 +297,7 @@ object CorePk {
             args.put("window", JSONObject().put("start", it.first).put("end", it.last))
         }
         args.putIf("plotEndEpochSec", plotEndEpochSec)
-        val answer = ask(CURVE, args)
+        val answer = ask(PureCoreOp.CURVE, args)
         val samples = answer.getJSONObject0("window")?.run {
             Window(readout("start"), readout("peak"), readout("end"))
         }
@@ -332,7 +332,7 @@ object CorePk {
             .put("bedtimeEpochSec", bedtimeEpochSec)
             .putIf("displayUnit", displayUnit?.name)
             .put("steps", steps)
-        val o = ask(DOSE_PREVIEW, args)
+        val o = ask(PureCoreOp.DOSE_PREVIEW, args)
         return DosePreview(
             compoundId = o.getString("compoundId"),
             startEpochSec = o.getLong("startEpochSec"),
@@ -383,7 +383,7 @@ object CorePk {
             .optNum("timeToPeakHours", timeToPeakHours)
             .optNum("intervalHours", intervalHours)
             .optNum("currentCentralCanonical", currentCentralCanonical)
-        val o = ask(STEADY_STATE, args)
+        val o = ask(PureCoreOp.STEADY_STATE, args)
         return SteadyStateSummary(
             intervalHours = o.dbl("intervalHours"),
             accumulationRatio = o.dbl("accumulationRatio"),
@@ -410,7 +410,7 @@ object CorePk {
             .putIf("customSpec", customSpec?.let { JSONObject(BiohackJsonCodec.encodeCustomCompound(it)) })
             .optNum("overrideHalfLifeHours", overrideHalfLifeHours)
             .put("defaultWashoutDays", defaultWashoutDays)
-        val o = ask(TRIAL_PROTOCOL_ADVICE, args)
+        val o = ask(PureCoreOp.TRIAL_PROTOCOL_ADVICE, args)
         return PkTrialAdvice(
             compoundId = o.getString("compoundId"),
             recommendedWashoutDays = o.getInt("recommendedWashoutDays"),
@@ -448,7 +448,7 @@ object CorePk {
             .put("titrationMarkersByDay", JSONObject(titrationMarkersByDay))
             .put("zone", CoreGooseWire.encode(CoreGooseWire.ZoneRecord.of(zone, anchorInstant)))
         if (legacyDefaultRouteKinetics) args.put("legacyDefaultRouteKinetics", true)
-        val o = ask(BIOMETRIC_OVERLAY, args)
+        val o = ask(PureCoreOp.BIOMETRIC_OVERLAY, args)
         val daysArr = o.getJSONArray("days")
         val days = List(daysArr.length()) { i ->
             val d = daysArr.getJSONObject(i)
@@ -505,7 +505,7 @@ object CorePk {
             .put("mealEpochsSec", JSONArray(mealEpochsSec))
             .body(bodyContext)
         if (legacyDefaultRouteKinetics) args.put("legacyDefaultRouteKinetics", true)
-        val o = ask(MULTI_COMPOUND_24H, args)
+        val o = ask(PureCoreOp.MULTI_COMPOUND_24H, args)
         val curvesArr = o.getJSONArray("curves")
         val curves = List(curvesArr.length()) { i -> decodeCurve(curvesArr.getJSONObject(i)) }
         val chart = decodeMultiCompoundChart(o.getJSONObject("chart"))
@@ -562,21 +562,21 @@ object CorePk {
             }
             items.put(item)
         }
-        val o = ask(MULTI_COMPOUND_SERIES, JSONObject().put("evaluated", items))
+        val o = ask(PureCoreOp.MULTI_COMPOUND_SERIES, JSONObject().put("evaluated", items))
         return decodeMultiCompoundChart(o)
     }
 
     /** `PkSteadyState.recommendedLookbackSec(maxHalfLifeHours)` in seconds. */
     fun recommendedLookbackSec(maxHalfLifeHours: Double): Long {
-        val o = ask(RECOMMENDED_LOOKBACK, JSONObject().optNum("maxHalfLifeHours", maxHalfLifeHours))
+        val o = ask(PureCoreOp.RECOMMENDED_LOOKBACK, JSONObject().optNum("maxHalfLifeHours", maxHalfLifeHours))
         return o.getLong("lookbackSec")
     }
 
     // ---- The call ----
 
-    private fun ask(op: String, args: JSONObject): JSONObject {
+    private fun ask(op: PureCoreOp, args: JSONObject): JSONObject {
         val seam = callSeam
-        val raw = if (seam != null) seam(op, args.toString()) else CoreRuntime.callPure(op, args.toString())
+        val raw = if (seam != null) seam(op.wireName, args.toString()) else CoreRuntime.callPure(op, args.toString())
         val o = JSONObject(raw)
         if (o.has("error")) {
             val said = if (o.isNull("said")) null else o.optString("said", "").ifBlank { null }

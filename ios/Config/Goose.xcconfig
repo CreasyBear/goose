@@ -1,5 +1,5 @@
 // Goose iOS identity, shared by every target in GooseiOS.yml. Lowercase only: SideStore rejects mixed-case
-// App Group ids (code 35), and tools/perf/ios_source_guard.py rule 3 checks it.
+// App Group ids (code 35), and scripts/update_altstore_source.py --check enforces it.
 BUNDLE_ID_PREFIX = io.github.creasybear
 APP_GROUP_ID = group.$(BUNDLE_ID_PREFIX).goose
 MARKETING_VERSION = 0.3.1

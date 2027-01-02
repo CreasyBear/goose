@@ -9,7 +9,7 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Writer, reader and by-value comparison for the Kotlin-generated Swift golden fixtures (`Tools/parity_cases/biohack_*`).
+ * Writer, reader and by-value comparison for the Kotlin-generated Swift golden fixtures (`testdata/parity_cases/biohack_*`).
  *
  * Doubles are JSON numbers (`Double.toString`, which round-trips) or "NaN"/"Infinity"/"-Infinity"; `Float`s are their raw
  * IEEE bits (`toRawBits()`). [assertSameValues] parses both texts and compares by value: integers, strings, booleans,
@@ -57,9 +57,9 @@ internal object GoldenJson {
         if (v is List<*>) quote(k) + ":[\n" + v.joinToString(",\n") { j(it) } + "\n]" else quote(k) + ":" + j(v)
     }
 
-    /** Fixture directory under `noop-android/Tools/parity_cases/`, from either the module or the repo root. */
-    fun dir(name: String): File = listOf("../../Tools/parity_cases/$name", "noop-android/Tools/parity_cases/$name")
-        .map(::File).firstOrNull { it.parentFile?.isDirectory == true } ?: File("../../Tools/parity_cases/$name")
+    /** Fixture directory under `testdata/parity_cases/`, from either the module or the repo root. */
+    fun dir(name: String): File = listOf("../../testdata/parity_cases/$name", "testdata/parity_cases/$name")
+        .map(::File).firstOrNull { it.parentFile?.isDirectory == true } ?: File("../../testdata/parity_cases/$name")
 
     /** Writes the fixtures when [writeEnv] is `1`; otherwise checks every committed fixture by parsed value. */
     fun writeOrVerify(dir: File, writeEnv: String, files: Map<String, String>) {

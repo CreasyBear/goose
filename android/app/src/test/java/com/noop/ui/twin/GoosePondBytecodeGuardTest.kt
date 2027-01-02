@@ -12,7 +12,7 @@ import org.objectweb.asm.Opcodes
 
 class GoosePondBytecodeGuardTest {
     @Test fun pondMethodsStayWithinLocalSlotBudgets() {
-        val android = listOf(File(".."), File("."), File("noop-android/android")).first { File(it, "app").isDirectory }
+        val android = listOf(File(".."), File("."), File("android")).first { File(it, "app").isDirectory }
         val appDirs = File(android, "app/build/tmp/kotlin-classes").listFiles().orEmpty()
             .filterNot { it.name.endsWith("Test") }.map { File(it, "com/noop/ui/twin") }
         val coreDir = File(android, "biohack-core/build/classes/kotlin/main/com/noop/biohack/twin")

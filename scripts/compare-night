@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Compare the compiled Goose readers on a disposable, synthetic canonical store."""
+
+import argparse
+from contextlib import closing
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE = ROOT / "testdata/parity_cases/night_oracle"
+PINNED = {
+    "seed.sql": FIXTURE / "seed.sql",
+    "scenario.json": FIXTURE / "scenario.json",
+    "expected.json": FIXTURE / "expected.json",
+    "WhoopStore/Database.swift": ROOT / "core/WhoopStore/Sources/WhoopStore/Database.swift",
+    "GooseBiohack/BiohackSchema.swift": ROOT / "core/GooseBiohack/Sources/GooseBiohack/Store/BiohackSchema.swift",
+}
+MISSING = object()
+METRICS = ("sleep", "hrv", "strain", "charge", "spo2")
+
+
+class OracleError(Exception):
+    pass
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def verify_manifest(path):
+    manifest = load(path)
+    if not isinstance(manifest, dict) or manifest.keys() != PINNED.keys():
+        raise OracleError("fixture manifest has missing or unexpected inputs")
+    for name, source in PINNED.items():
+        actual = sha256(source.read_bytes()).hexdigest()
+        if actual != manifest[name]:
+            raise OracleError(f"fixture SHA-256 mismatch for {name}: expected {manifest[name]}, got {actual}")
+
+
+def expected_snapshot(scenario, golden):
+    zone = ZoneInfo(scenario["zone"])
+    active = golden["active"]
+    computed = active + "-noop"
+    days = {}
+    for day, hrv, strain, charge, spo2, oxygen_source in golden["days"]:
+        wake = datetime.combine(date.fromisoformat(day), time(7), zone)
+        if day == golden["dismissed"]:
+            sleep = dict.fromkeys(("minutes", "startTs", "endTs", "source", "nightRef"))
+        else:
+            start, end = int((wake - timedelta(hours=8)).timestamp()), int(wake.timestamp())
+            night_ref = {"ownerId": computed, "startTs": start, "endTs": end, "logicalDay": day,
+                         "groupStartTs": start, "groupEndTs": end, "originKind": "computedFromStrap"}
+            sleep = {"minutes": 450, "startTs": start, "endTs": end, "source": computed, "nightRef": night_ref}
+        days[day] = {
+            "sleep": sleep,
+            "hrv": {"value": hrv, "source": computed},
+            "strain": {"value": strain, "source": computed},
+            "charge": {"value": charge, "source": computed},
+            "spo2": {"value": spo2, "source": oxygen_source},
+        }
+    return {
+        "today": {probe: {"day": day, "source": active} for probe, day in golden["rollover"].items()},
+        "days": days,
+        "doses": {dose["id"]: {"mg": dose["mg"], "compound": dose["compound"],
+                                "takenAt": int(datetime.fromisoformat(dose["at"]).timestamp())}
+                  for dose in scenario["doses"]},
+    }
+
+
+def field_diffs(reference, actual, prefix=""):
+    if isinstance(reference, dict) and isinstance(actual, dict):
+        for key in sorted(reference.keys() | actual.keys()):
+            field = f"{prefix}.{key}" if prefix else key
+            yield from field_diffs(reference.get(key, MISSING), actual.get(key, MISSING), field)
+    elif not same(reference, actual):
+        yield prefix, reference, actual
+
+
+def same(x, y):
+    return x == y and isinstance(x, bool) == isinstance(y, bool)
+
+
+def delta(x, y):
+    if all(type(v) in (int, float) for v in (x, y)):
+        return f"{Decimal(str(y)) - Decimal(str(x)):+f}"
+    return None
+
+
+def text(value):
+    return "<missing>" if value is MISSING else json.dumps(value, ensure_ascii=False)
+
+
+def diff_line(field, ref, observed, platform):
+    difference = delta(ref, observed)
+    return (f"{field}: reference={text(ref)}, {platform}={text(observed)}"
+            + (f", Δ={difference}" if difference is not None else ""))
+
+
+def compare(swift, android, scenario, golden):
+    expected = expected_snapshot(scenario, golden)
+    failures = [diff_line(f, x, y, "Swift") for f, x, y in field_diffs(expected, swift)]
+    gaps = load(FIXTURE / "known_baseline_gaps.json")
+    allowed = {}
+    for gap in gaps:
+        field = gap["field"]
+        if field in allowed or not re.fullmatch(r"P[13]-\d{2}", gap["goal"]) or not gap["reason"]:
+            raise OracleError(f"invalid baseline gap: {field}")
+        allowed[field] = gap
+    observed = []
+    for field, ref, value in field_diffs(expected, android):
+        gap = allowed.get(field)
+        if gap is not None and same(ref, gap["reference"]) and same(value, gap["android"]):
+            observed.append(gap | {"delta": delta(ref, value)})
+            del allowed[field]
+        else:
+            failures.append(diff_line(field, ref, value, "Android"))
+            allowed.pop(field, None)
+    failures.extend(f"{field}: listed {gap['goal']} gap did not reproduce" for field, gap in allowed.items())
+    if failures:
+        raise OracleError("\n".join(failures))
+    return observed
+
+
+def run(command, **kwargs):
+    subprocess.run(command, cwd=ROOT, stdout=sys.stderr, check=True, **kwargs)
+
+
+def swift_oracle(mode, directory):
+    build = "--skip-build" if mode == "read" else "-j 2"
+    run(["bash", "-ec", f'''
+        source scripts/check
+        source_toolchain_env optional
+        swift_bin=${{NOOP_SWIFT:-swift}}
+        exec "$swift_bin" run --package-path core \\
+            --scratch-path android/app/build/swift-core-host \\
+            --disable-automatic-resolution --skip-update {build} NoopCoreCheck night-oracle "$@"
+    ''', "compare-night", mode, str(directory), str(directory / "scenario.json")])
+
+
+def seed_store(directory, scenario, golden):
+    shutil.copyfile(PINNED["scenario.json"], directory / "scenario.json")
+    swift_oracle("init", directory)
+    database = directory / "night.sqlite"
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript(PINNED["seed.sql"].read_text(encoding="utf-8"))
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise OracleError("generated store failed integrity_check")
+        zone = ZoneInfo(scenario["zone"])
+        start = date.fromisoformat(scenario["from"])
+        days = [(start + timedelta(days=i)).isoformat() for i in range(14)]
+        offset = int(datetime.combine(start, time(), zone).utcoffset().total_seconds())
+        for table, per_day in (("hrSample", 60), ("rrInterval", 60), ("skinTempSample", 1), ("stepSample", 2)):
+            points = db.execute(f"""SELECT date(ts + ?, 'unixepoch'), count(*) FROM {table}
+                                    WHERE deviceId = ? GROUP BY 1 ORDER BY 1""", (offset, golden["active"])).fetchall()
+            if points != [(day, per_day) for day in days]:
+                raise OracleError(f"fixture {table} does not cover all 14 local dates")
+        tombstones = db.execute("""SELECT deviceId, date(endTs + ?, 'unixepoch'), managementVisible
+                                   FROM dismissedSleep""", (offset,)).fetchall()
+        if tombstones != [("my-whoop", golden["dismissed"], 1)]:
+            raise OracleError("fixture is missing its canonical dismissed sleep")
+        fragments = db.execute("""SELECT date(endTs + ?, 'unixepoch'), endTs - startTs
+                                  FROM sleepSession WHERE deviceId = 'my-whoop'""", (offset,)).fetchall()
+        if fragments != [(golden["mixed"], 7200)]:
+            raise OracleError("fixture is missing its competing CSV fragment")
+        oxygen = db.execute("SELECT deviceId, day, key, value FROM metricSeries WHERE key LIKE 'spo2%' ORDER BY 1").fetchall()
+        if oxygen != [("health-connect", "2025-02-10", "spo2", 98),
+                      (golden["active"] + "-noop", "2025-02-10", "spo2_candidate", 94)]:
+            raise OracleError("fixture is missing its Health Connect / strap candidate collision")
+
+
+def snapshots(directory, scenario, golden):
+    seed_store(directory, scenario, golden)
+    swift_oracle("read", directory)
+    run(["bash", "-ec", """
+        source scripts/check
+        source_toolchain_env
+        run_gradle_unit_tests --no-ndk --quiet --no-daemon --max-workers=2 -Pnoop.swiftCore=false \\
+            :app:testDemoDebugUnitTest --tests com.noop.core.NightOracleTest --rerun || exit $?
+    """], env=os.environ | {"NOOP_NIGHT_ORACLE_DIR": str(directory)})
+    return load(directory / "swift.json"), load(directory / "android.json")
+
+
+def deltas(swift, android):
+    differences = {}
+    for day, row in swift["days"].items():
+        other = android["days"][day]
+        differences[day] = {
+            metric: {f: delta(v, other[metric][f]) for f, v in row[metric].items() if f not in ("source", "nightRef")}
+            for metric in METRICS
+        }
+    return differences
+
+
+def render(swift, android, scenario, known):
+    zone = ZoneInfo(scenario["zone"])
+    active = swift["today"]["before04"]["source"]
+    names = {active + "-noop": "S", "my-whoop": "CSV", "health-connect": "HC", None: "–"}
+    print(f"Today ({scenario['zone']})         Android              Swift/iOS            Δ date")
+    for probe, timestamp in scenario["rollover"].items():
+        a, s = android["today"][probe], swift["today"][probe]
+        d = (date.fromisoformat(a["day"]) - date.fromisoformat(s["day"])).days
+        print(f"  {timestamp[11:16]} local  {a['day']} @{a['source']}   {s['day']} @{s['source']}   {d:+d}d")
+
+    print(f"\nSources: S={active}-noop, CSV=my-whoop, HC=health-connect. Cells: Android / Swift (Δ Android − Swift).")
+    headers = ("Wake day", "Sleep min [local bounds]", "HRV ms", "Strain", "Charge %", "SpO₂ %")
+    widths = (10, 54, 17, 23, 17, 25)
+    def line(items):
+        return "  ".join(f"{v:<{w}}" for v, w in zip(items, widths)).rstrip()
+    def value(v, source):
+        return "–" if v is None else f"{v:g}@{names.get(source, source)}"
+    def boundary(epoch):
+        return datetime.fromtimestamp(epoch, zone).strftime("%H:%M")
+    print(line(headers))
+    for day, row in swift["days"].items():
+        other = android["days"][day]
+        s, a = row["sleep"], other["sleep"]
+        sleep = "– / –" if s["startTs"] is None else (
+            f"{value(a['minutes'], a['source'])}/{value(s['minutes'], s['source'])} "
+            f"[{boundary(a['startTs'])}–{boundary(a['endTs'])}/{boundary(s['startTs'])}–{boundary(s['endTs'])}] "
+            f"({delta(s['minutes'], a['minutes'])}m; {delta(s['startTs'], a['startTs'])}/{delta(s['endTs'], a['endTs'])}s)"
+        )
+        items = [day, sleep]
+        for metric in METRICS[1:]:
+            s, a = row[metric], other[metric]
+            d = delta(s["value"], a["value"])
+            items.append(f"{value(a['value'], a['source'])} / {value(s['value'], s['source'])}" + (f" ({d})" if d else ""))
+        print(line(items))
+    for gap in known:
+        print(f"{gap['goal']}  {diff_line(gap['field'], gap['reference'], gap['android'], 'Android')}")
+    print(f"{len(swift['days'])}/14 nights match the NightRef and OriginKind reference; {len(known)} known gaps; no unexpected deltas")
+
+
+def negative_controls(directory):
+    manifest = load(FIXTURE / "manifest.json")
+    manifest["seed.sql"] = "0" * 64
+    bad_manifest = directory / "bad-manifest.json"
+    bad_manifest.write_text(json.dumps(manifest), encoding="utf-8")
+    android = load(directory / "android.json")
+    row = android["days"]["2025-02-14"]["strain"]
+    row["value"] += 0.125
+    android["days"]["2025-02-05"]["sleep"]["nightRef"]["originKind"] = "healthImport"
+    bad_android = directory / "bad-android.json"
+    bad_android.write_text(json.dumps(android), encoding="utf-8")
+    for operation, paths, diagnostics in (
+        ("--verify-manifest", [bad_manifest], ("fixture SHA-256 mismatch for seed.sql",)),
+        ("--compare-snapshots", [directory / "swift.json", bad_android],
+         ("days.2025-02-14.strain.value: reference=8.25, Android=8.375, Δ=+0.125",
+          'days.2025-02-05.sleep.nightRef.originKind: reference="computedFromStrap", Android="healthImport"')),
+    ):
+        child = subprocess.run([sys.executable, "-S", __file__, operation, *map(str, paths)],
+                               capture_output=True, text=True)
+        if child.returncode != 1 or not all(diagnostic in child.stderr for diagnostic in diagnostics):
+            raise OracleError(f"negative control {operation} did not fail as expected: {child.stderr.strip()}")
+        print(child.stderr.strip(), file=sys.stderr)
+    print("self-test: 2/2 negative controls rejected", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="write machine-readable snapshots, deltas and known gaps")
+    parser.add_argument("--self-test", action="store_true", help="run both negative controls after the live comparison")
+    parser.add_argument("--verify-manifest", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--compare-snapshots", type=Path, nargs=2, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    verify_manifest(args.verify_manifest or FIXTURE / "manifest.json")
+    if args.verify_manifest:
+        return
+    scenario, golden = load(PINNED["scenario.json"]), load(PINNED["expected.json"])
+    if args.compare_snapshots:
+        compare(*map(load, args.compare_snapshots), scenario, golden)
+        return
+    with tempfile.TemporaryDirectory(prefix="goose-night-") as temp:
+        directory = Path(temp)
+        swift, android = snapshots(directory, scenario, golden)
+        known = compare(swift, android, scenario, golden)
+        if args.json:
+            print(json.dumps({"scenario": scenario, "swift": swift, "android": android,
+                              "deltas": deltas(swift, android), "knownBaselineGaps": known}, indent=2, allow_nan=False))
+        else:
+            render(swift, android, scenario, known)
+        if args.self_test:
+            negative_controls(directory)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OracleError, OSError, ValueError, KeyError, sqlite3.Error, subprocess.CalledProcessError) as error:
+        sys.exit(f"compare-night: {error}")

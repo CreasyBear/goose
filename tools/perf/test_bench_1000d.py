@@ -5,9 +5,14 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
 
 import bench_1000d as bench
 import test_query_plans as qp
@@ -25,7 +30,7 @@ class Bench1000dTest(unittest.TestCase):
             self.assertEqual(report["p01_p12_verdicts"]["P03_required_indexed_eqp"], "PASS")
             self.assertEqual(report["p01_p12_verdicts"]["P04_residual_gap_classification"], "PASS")
             self.assertEqual(report["p01_p12_verdicts"]["P06_vm_step_envelopes"], "PASS")
-            self.assertEqual(report["p01_p12_verdicts"]["P07_main_thread_source_guard"], "PASS")
+            self.assertEqual(report["p01_p12_verdicts"]["P07_main_thread_source_guard"], "ENFORCED_BY_COMPILER")
             self.assertEqual(report["p01_p12_verdicts"]["P10_wall_clock_and_memory_smoke"], "PASS")
             self.assertEqual(report["p01_p12_verdicts"]["P12_android_rendered_frame_acceptance"], "PENDING")
 

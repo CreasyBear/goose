@@ -28,11 +28,22 @@ from urllib.parse import urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_REL = "altstore-source.json"
-ENTITLEMENTS_REL = "noop-android/GooseiOS/Resources/GooseiOS.entitlements"
-INFO_PLIST_REL = "noop-android/GooseiOS/Resources/Info.plist"
-XCCONFIG_REL = "noop-android/Config/Goose.xcconfig"
-SPEC_REL = "noop-android/GooseiOS.yml"
-TOKENS_REL = "noop-android/spec/design-tokens.json"
+ENTITLEMENTS_REL = "ios/GooseiOS/Resources/GooseiOS.entitlements"
+WIDGET_ENTITLEMENTS_REL = "ios/GooseiOSWidgets/GooseiOSWidgets.entitlements"
+INFO_PLIST_REL = "ios/GooseiOS/Resources/Info.plist"
+WIDGET_INFO_PLIST_REL = "ios/GooseiOSWidgets/Info.plist"
+XCCONFIG_REL = "ios/Config/Goose.xcconfig"
+SPEC_REL = "ios/GooseiOS.yml"
+TOKENS_REL = "spec/design-tokens.json"
+
+ID_KEYS = ("PRODUCT_BUNDLE_IDENTIFIER", "AppGroupIdentifier", "ALTAppGroups", "application-groups", "bundleIdentifier",
+           "bundleIdPrefix", "BUNDLE_ID_PREFIX", "APP_GROUP_ID")
+MACRO_RE = re.compile(r"\$\([^)]*\)|\$\{[^}]*\}")
+YML_KEY_RE = re.compile(r"^\s*-?\s*[\"']?(?P<key>[\w.\-]+)[\"']?\s*:\s*(?P<value>.*)$")
+YML_ITEM_RE = re.compile(r"^\s*-\s*(?P<value>.+)$")
+YML_TARGET_RE = re.compile(r"^(?P<indent>\s+)(?P<name>[\w.\-]+)\s*:\s*$")
+PLIST_ENTRY_RE = re.compile(r"<key>\s*([^<]*?)\s*</key>\s*(<array>.*?</array>|<string>.*?</string>)", re.S)
+PLIST_STRING_RE = re.compile(r"<string>(.*?)</string>", re.S)
 
 MIN_OS = (17, 0)
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$")
@@ -143,7 +154,113 @@ def design_tints(root: Path) -> Optional[set]:
     return found
 
 
-def cross_check(app: Dict[str, Any], root: Path, source_tint: Any = None) -> List[str]:
+def _id_key(key: str) -> bool:
+    return any(k.lower() in key.lower() for k in ID_KEYS)
+
+
+def _check_lowercase_literal(value: str, rel: str, key: str) -> Optional[str]:
+    literal = MACRO_RE.sub("", value.strip().strip("\"'"))
+    if re.search(r"[A-Z]", literal):
+        return f"{rel}: {key} `{value.strip()}` must be lowercase ASCII (SideStore code 35)"
+    return None
+
+
+def check_lowercase_ids(root: Path, data: Any = None) -> List[str]:
+    """IOS3: bundle IDs, BUNDLE_ID_PREFIX/bundleIdPrefix, and App Group IDs stay lowercase ASCII across all iOS files."""
+    errors: List[str] = []
+
+    spec_path = root / SPEC_REL
+    if spec_path.is_file():
+        text = spec_path.read_text(encoding="utf-8")
+        list_key: Optional[str] = None
+        lines = [re.sub(r"\s#.*$", "", line) for line in text.split("\n")]
+        for line in lines:
+            item = YML_ITEM_RE.match(line)
+            if list_key and item and ":" not in item.group("value"):
+                err = _check_lowercase_literal(item.group("value"), SPEC_REL, list_key)
+                if err:
+                    errors.append(err)
+                continue
+            list_key = None
+            m = YML_KEY_RE.match(line)
+            if m and _id_key(m.group("key")):
+                if m.group("value").strip():
+                    for part in m.group("value").strip().strip("[]").split(","):
+                        err = _check_lowercase_literal(part, SPEC_REL, m.group("key"))
+                        if err:
+                            errors.append(err)
+                else:
+                    list_key = m.group("key")
+        if any(re.match(r"^\s*bundleIdPrefix\s*:", line) for line in lines):
+            in_targets, child, target, has_id = False, None, None, False
+
+            def close_target() -> None:
+                if target and not has_id:
+                    errors.append(
+                        f"{SPEC_REL}: target `{target}` has no PRODUCT_BUNDLE_IDENTIFIER: with bundleIdPrefix set, "
+                        "XcodeGen derives `<prefix>.<TargetName>`, which keeps uppercase letters"
+                    )
+
+            for line in lines:
+                if not line.strip():
+                    continue
+                if not line[0].isspace():
+                    close_target()
+                    target = None
+                    in_targets = re.match(r"^targets\s*:\s*$", line) is not None
+                    continue
+                if not in_targets:
+                    continue
+                indent = len(line) - len(line.lstrip())
+                child = indent if child is None else child
+                m = YML_TARGET_RE.match(line)
+                if indent == child and m:
+                    close_target()
+                    target, has_id = m.group("name"), False
+                elif "PRODUCT_BUNDLE_IDENTIFIER" in line:
+                    has_id = True
+            close_target()
+
+    xcconfig_path = root / XCCONFIG_REL
+    if xcconfig_path.is_file():
+        for line in xcconfig_path.read_text(encoding="utf-8").split("\n"):
+            m = re.match(r"^\s*(?P<key>[A-Za-z_]\w*)(?:\[[^]]*\])?\s*=\s*(?P<value>.*?)\s*(?://.*)?$", line)
+            if m and _id_key(m.group("key")):
+                err = _check_lowercase_literal(m.group("value"), XCCONFIG_REL, m.group("key"))
+                if err:
+                    errors.append(err)
+
+    for rel in (INFO_PLIST_REL, WIDGET_INFO_PLIST_REL, ENTITLEMENTS_REL, WIDGET_ENTITLEMENTS_REL):
+        path = root / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for m in PLIST_ENTRY_RE.finditer(text):
+            if not _id_key(m.group(1)):
+                continue
+            for s in PLIST_STRING_RE.finditer(m.group(2)):
+                err = _check_lowercase_literal(s.group(1), rel, m.group(1))
+                if err:
+                    errors.append(err)
+
+    if data is not None:
+        def walk_json(node: Any, key: str) -> None:
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    walk_json(v, str(k))
+            elif isinstance(node, list):
+                for item in node:
+                    walk_json(item, key)
+            elif isinstance(node, str) and (_id_key(key) or node.lower().startswith("group.")):
+                err = _check_lowercase_literal(node, SOURCE_REL, key or "group")
+                if err:
+                    errors.append(err)
+        walk_json(data, "")
+
+    return errors
+
+
+def cross_check(app: Dict[str, Any], root: Path, source_tint: Any = None, data: Any = None) -> List[str]:
     errors: List[str] = []
     perms = app.get("appPermissions") if isinstance(app.get("appPermissions"), dict) else {}
     ent_path, info_path = root / ENTITLEMENTS_REL, root / INFO_PLIST_REL
@@ -175,6 +292,7 @@ def cross_check(app: Dict[str, Any], root: Path, source_tint: Any = None) -> Lis
     for where, tint in (("source", source_tint), ("apps[0]", app.get("tintColor"))):
         if tints is not None and isinstance(tint, str) and tint.upper() not in tints:
             errors.append(f"{where}.tintColor `{tint}` is not a colour in {TOKENS_REL}")
+    errors.extend(check_lowercase_ids(root, data))
     return errors
 
 
@@ -231,7 +349,7 @@ def validate(data: Any, root: Path = REPO_ROOT) -> List[str]:
     for (newer, newer_build, i), (older, older_build, _) in zip(keyed, keyed[1:]):
         if not (newer > older and int(newer_build) > int(older_build)):
             errors.append(f"apps[0].versions[{i}] is not strictly newer (version and build) than the entry after it")
-    return errors + cross_check(app, root, data.get("tintColor"))
+    return errors + cross_check(app, root, data.get("tintColor"), data)
 
 
 def load(path: Path) -> Any:

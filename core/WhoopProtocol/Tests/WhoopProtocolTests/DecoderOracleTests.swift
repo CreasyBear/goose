@@ -429,13 +429,13 @@ final class DecoderOracleTests: XCTestCase {
         let swiftURL = try XCTUnwrap(Bundle.module.url(forResource: "decoder_oracle", withExtension: "json"))
         let swiftData = try Data(contentsOf: swiftURL)
 
-        // .../Packages/WhoopProtocol/Tests/WhoopProtocolTests/DecoderOracleTests.swift -> repo root
+        // .../core/WhoopProtocol/Tests/WhoopProtocolTests/DecoderOracleTests.swift -> repo root
         let here = URL(fileURLWithPath: #filePath)
         let repoRoot = here
             .deletingLastPathComponent()  // WhoopProtocolTests
             .deletingLastPathComponent()  // Tests
             .deletingLastPathComponent()  // WhoopProtocol
-            .deletingLastPathComponent()  // Packages
+            .deletingLastPathComponent()  // core
             .deletingLastPathComponent()  // repo root
         let androidURL = repoRoot
             .appendingPathComponent("android/app/src/test/resources/decoder_oracle.json")

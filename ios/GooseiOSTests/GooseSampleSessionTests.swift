@@ -19,7 +19,7 @@ import WhoopStore
 @Suite(.serialized) // the settings that pages read are one for the process while a sample shows
 struct GooseSampleSessionTests {
     @Test func rrWindowUsesTheBundleVariantEvenWhenNoStoreIsOpen() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let path = root.appendingPathComponent("spec/golden-snapshots/00_zero_compounds.json").path
         let fixture = GooseSnapshotBundle(golden: try GooseGoldenFixtureBoot.load(path))
         let zone = fixture.inputs.today.zone.pkZone
@@ -893,7 +893,7 @@ struct GooseSampleSessionTests {
         let fixtureSuite = "goose.tests.golden.sep.\(UUID().uuidString)"
         let fixtureDefaults = try #require(UserDefaults(suiteName: fixtureSuite))
         defer { fixtureDefaults.removePersistentDomain(forName: fixtureSuite) }
-        let fixturePath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let fixturePath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("spec/golden-snapshots/00_zero_compounds.json").path
         func unexpectedStore() -> GooseStoreCoordinator {
             Issue.record("A fixture launch evaluated its live store")

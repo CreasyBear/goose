@@ -881,7 +881,7 @@ private func makeVersion6File(_ path: String) throws {
 @Test func theUpgradeFromVersion5KeepsEveryRecordOfTheOldApp() async throws {
     try await withScratch { dir in
         let path = dir.path("goose_biohack.sqlite")
-        let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("Packages/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
+        let sql = try String(contentsOf: noopAndroidRoot.appendingPathComponent("core/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
         let old = try DatabaseQueue(path: path)
         try await old.writeWithoutTransaction { db in try db.execute(sql: sql) }
         let before = try await journal(old)

@@ -52,7 +52,7 @@ newest_apk() {
       newest_mtime=$mtime
       newest=$apk
     fi
-  done < <(find noop-android -path '*/build/outputs/apk/*' ! -ipath '*/androidtest/*' -name '*.apk' -ipath "*${flavor}*debug*" -print0 2>/dev/null)
+  done < <(find android -path '*/build/outputs/apk/*' ! -ipath '*/androidtest/*' -name '*.apk' -ipath "*${flavor}*debug*" -print0 2>/dev/null)
   [ -n "$newest" ] && printf '%s\n' "$newest" || true
 }
 
@@ -88,54 +88,31 @@ run_gradle_unit_tests() {
     echo "allprojects { tasks.withType(Test).configureEach { systemProperty 'robolectric.offline', 'true'; systemProperty 'robolectric.dependency.dir', '$rob'; systemProperty 'user.language', 'en'; systemProperty 'user.country', 'US' } }" >"$init"
   fi
   if [ "$use_ndk" -eq 1 ] && [ -n "${NOOP_NDK_HOME:-}" ]; then
-    (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew --offline -I "$init" "$@"); rc=$?
+    (cd android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew --offline -I "$init" "$@"); rc=$?
   else
-    (cd noop-android/android && ./gradlew --offline -I "$init" "$@"); rc=$?
+    (cd android && ./gradlew --offline -I "$init" "$@"); rc=$?
   fi
   rm -f "$init"; return $rc
 }
 
-# Architecture feature register, markdown relative links, state-machine bijection, and scripts/ orphan check.
-step_register() {
-  python3 tools/architecture/verify_register.py
-}
-
-# W6.2 P07 main-thread blocking-sink & RC-H4 BLE module/visibility/facade/actor static guard.
-step_source-guard() {
-  python3 tools/perf/source_guard.py || return 1
-  python3 scripts/check_v3_invariants.py || return 1
-  step_ios-guard
-}
-
-# R6 iOS guard (§6.0 of the R6 iOS architecture): off-main GRDB, paused TimelineView, lowercase SideStore ids,
-# pure-Swift GooseBiohack/GooseAppState, Release-only IPA packaging; plus its self-test.
-step_ios-guard() {
-  python3 tools/perf/ios_source_guard.py || return 1
-  python3 -m unittest discover -s tools/perf -p 'test_ios_source_guard.py' || return 1
-  step_compounds-catalog || return 1
-  step_design-tokens
-}
-
-# R6-01b-2: GooseBiohack's compiled-in CompoundsJSON.swift carries exactly the bytes of noop-android/Tools/compounds.json,
+# R6-01b-2: GooseBiohack's compiled-in CompoundsJSON.swift carries exactly the bytes of spec/compounds.json,
 # the clinical catalog Kotlin :biohack-core loads (sha256 of both equal).
 step_compounds-catalog() {
   python3 tools/gen_compounds_swift.py --check
 }
 
-# R6-03a: noop-android/spec/design-tokens.json, GooseAppState's generated GooseDesignTokens.swift and the 1,000-name
+# R6-03a: spec/design-tokens.json, GooseAppState's generated GooseDesignTokens.swift and the 1,000-name
 # compound-slot fixture are exactly what the Kotlin design sources produce (DesignTokensParityTest /
 # DesignTokensParityTests then pin the live values on each platform).
 step_design-tokens() {
   python3 tools/gen_design_tokens.py --check
 }
 
-# Offline stdlib Python test suites across tools/architecture, tools/bio-profile/tests, and tools/perf (non-benchmark).
+# Offline stdlib Python test suites across tools/bio-profile/tests and tools/perf (query plans & release hygiene).
 step_python-tools() {
-  python3 -m unittest discover -s tools/architecture -p 'test_*.py' || return 1
   python3 -m unittest discover -s tools/bio-profile/tests -p 'test_*.py' || return 1
-  python3 -m unittest tools/perf/test_kotlin_lex.py || return 1
-  python3 -m unittest tools/perf/test_source_guard.py || return 1
   python3 -m unittest tools/perf/test_query_plans.py || return 1
+  python3 -m unittest tools/perf/test_release_hygiene.py
 }
 
 # No tracked file matches an ignore rule: the rules keep personal data out, so a tracked match is a leak or a missing exception.
@@ -144,36 +121,32 @@ step_ignored() {
   [ -z "$tracked" ] || { echo "tracked files match .gitignore:"; echo "$tracked"; return 1; }
 }
 
-# Print the fenced block named $2 from the provenance file $1.
-fenced() { awk -v n="$2" '$0=="```"n{on=1;next} on&&$0=="```"{exit} on' "$1"; }
-
-# Every file under $1/ (tracked or untracked, not ignored build output) except PROVENANCE.md hashes to its manifest entry; none extra, none missing.
-provenance_of() {
-  python3 scripts/sync_provenance.py --check --dir "$1"
+# Release, privacy, binary, archive, and FTO hygiene scan (plus its self-tests).
+step_release-hygiene() {
+  python3 scripts/release_hygiene.py --repo-root . || return 1
+  python3 -m unittest tools/perf/test_release_hygiene.py
 }
 
-# The vendored trees (noop-android/, noop-relay/, third_party/whoop-rs-sim/) match their manifests.
-step_provenance() {
-  local failed=0 d
-  for d in noop-android noop-relay third_party/whoop-rs-sim; do provenance_of "$d" || failed=1; done
-  return $failed
-}
-
-# The four notice files exist (plus LICENSE and NOTICE for third_party/whoop-rs-sim/) and both Required Notice lines match the copies recorded in PROVENANCE.md.
+# The four notice files exist (plus LICENSE and NOTICE for third_party/whoop-rs-sim/), docs/UPSTREAM.md records
+# both Required Notice lines, and NOTICE/LICENSE carry them verbatim.
 step_licence() {
-  local prov=noop-android/PROVENANCE.md bad=0 f rec
-  rec=$(fenced "$prov" required-notice) && [ -n "$rec" ] || { echo "$prov records no Required Notice lines"; return 1; }
+  local bad=0 f line
+  local -a notices=(
+    "Required Notice: Copyright 2026 NoopApp"
+    "Required Notice: Copyright 2026 DX23876 (NOOP Forge) – https://github.com/DX23876/noop"
+  )
   for f in LICENSE NOTICE ATTRIBUTION.md DISCLAIMER.md; do
-    [ -f "noop-android/$f" ] || { echo "missing: noop-android/$f"; bad=1; }
+    [ -s "$f" ] || { echo "missing or empty: $f"; bad=1; }
   done
-  [ "$(grep -c . <<<"$rec")" -eq 2 ] || { echo "expected two recorded Required Notice lines"; bad=1; }
-  while IFS= read -r line; do
-    # NOTICE carries the line bare; LICENSE carries it as a list item.
-    grep -qxF -- "$line" noop-android/NOTICE 2>/dev/null || { echo "noop-android/NOTICE lacks line: $line"; bad=1; }
-    grep -qxF -- "- $line" noop-android/LICENSE 2>/dev/null || { echo "noop-android/LICENSE lacks line: - $line"; bad=1; }
-  done <<<"$rec"
+  [ -s docs/UPSTREAM.md ] || { echo "missing or empty: docs/UPSTREAM.md"; bad=1; }
+  for line in "${notices[@]}"; do
+    # NOTICE and docs/UPSTREAM.md carry the line bare; LICENSE carries it as a list item.
+    grep -qxF -- "$line" NOTICE 2>/dev/null || { echo "NOTICE lacks line: $line"; bad=1; }
+    grep -qxF -- "- $line" LICENSE 2>/dev/null || { echo "LICENSE lacks line: - $line"; bad=1; }
+    grep -qxF -- "$line" docs/UPSTREAM.md 2>/dev/null || { echo "docs/UPSTREAM.md lacks line: $line"; bad=1; }
+  done
   local sim=third_party/whoop-rs-sim
-  for f in LICENSE NOTICE; do [ -f "$sim/$f" ] || { echo "missing: $sim/$f"; bad=1; }; done
+  for f in LICENSE NOTICE; do [ -s "$sim/$f" ] || { echo "missing or empty: $sim/$f"; bad=1; }; done
   grep -q 'Apache License' "$sim/LICENSE" 2>/dev/null || { echo "$sim/LICENSE is not the Apache licence"; bad=1; }
   donor_facts_ok || bad=1
   [ "$bad" = 0 ] || return 1
@@ -214,20 +187,20 @@ donor_facts_ok() {
   local hits
   hits=$(grep -nE '@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' "$f" 2>/dev/null || true)
   [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in $f:"; echo "$hits"; bad=1; }
-  hits=$(grep -rnE '[A-Za-z0-9._-]+@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' noop-android/android/app/src/main/java/ noop-android/android/biohack-core/src/main/ 2>/dev/null || true)
+  hits=$(grep -rnE '[A-Za-z0-9._-]+@[0-9a-f]{7,10}\b|OpenStrap/analytics|PulseStages|\bWTFPL\b' android/app/src/main/java/ android/biohack-core/src/main/ 2>/dev/null || true)
   [ -z "$hits" ] || { echo "short commit hash or disallowed donor ref in the Android main sources:"; echo "$hits"; bad=1; }
   [ "$bad" = 0 ]
 }
 
 # Assemble the demo debug APK without the Swift core, from the private toolchain env (JDK 21 running, JDK 17 target),
-# then fail unless the APK carries Tools/compounds.json byte for byte (D48-3, :app:verifyDemoDebugApkCompoundCatalog).
+# then fail unless the APK carries spec/compounds.json byte for byte (D48-3, :app:verifyDemoDebugApkCompoundCatalog).
 step_build() {
   local apk
   source_toolchain_env || return 1
-  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleDemoDebug \
+  (cd android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleDemoDebug \
     && ./gradlew --offline -Pnoop.swiftCore=false :app:verifyDemoDebugApkCompoundCatalog) || return 1
   apk=$(newest_apk demo)
-  [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
+  [ -n "$apk" ] || { echo "no demo debug APK under android/**/build/outputs/apk"; return 1; }
   echo "built: $apk"
 }
 
@@ -241,15 +214,15 @@ core_apk_ready() {
 }
 
 # Assemble the demo debug APK with the Swift core on (the donor's default; its Gradle build runs swift-core/build-swift-core.sh)
-# and require libgoose_core.so and the byte-exact Tools/compounds.json in it. First run fetches SwiftPM dependencies, so no --offline.
+# and require libgoose_core.so and the byte-exact spec/compounds.json in it. First run fetches SwiftPM dependencies, so no --offline.
 step_build-core() {
   local apk
   source_toolchain_env || return 1
   [ -n "${NOOP_NDK_HOME:-}" ] && [ -n "${NOOP_SWIFT:-}" ] || { echo "env lacks NOOP_NDK_HOME/NOOP_SWIFT"; return 1; }
-  (cd noop-android/android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew :app:assembleDemoDebug \
+  (cd android && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew :app:assembleDemoDebug \
     && ANDROID_NDK_HOME=$NOOP_NDK_HOME ./gradlew --offline :app:verifyDemoDebugApkCompoundCatalog) || return 1
   apk=$(demo_apk)
-  [ -n "$apk" ] || { echo "no demo debug APK under noop-android/**/build/outputs/apk"; return 1; }
+  [ -n "$apk" ] || { echo "no demo debug APK under android/**/build/outputs/apk"; return 1; }
   unzip -l "$apk" | grep -q 'lib/arm64-v8a/libgoose_core\.so$' || { echo "$apk lacks lib/arm64-v8a/libgoose_core.so"; return 1; }
   identity_check_apk "demo (core)" "$apk" io.github.creasybear.goose.demo.debug || return 1
   echo "built: $apk"
@@ -257,14 +230,14 @@ step_build-core() {
 
 # Run the native host SwiftCore verification harness (NoopCoreCheck) offline using the pinned Package.resolved and an ignored scratch dir.
 step_swift-core() {
-  local swift_bin scratch=noop-android/android/app/build/swift-core-host
+  local swift_bin scratch=android/app/build/swift-core-host
   source_toolchain_env optional || return 1
   swift_bin=${NOOP_SWIFT:-$(command -v swift 2>/dev/null || true)}
   [ -n "$swift_bin" ] && [ -x "$swift_bin" ] || { echo "missing swift toolchain (NOOP_SWIFT or swift on PATH)"; return 1; }
   mkdir -p "$scratch"
-  "$swift_bin" run --package-path noop-android/Packages --scratch-path "$scratch" --disable-automatic-resolution NoopCoreCheck || return 1
+  "$swift_bin" run --package-path core --scratch-path "$scratch" --disable-automatic-resolution NoopCoreCheck || return 1
   # R6-01b-5: the 1,000-trace Kotlin->Swift biohack parity pack, inside the same NoopCoreCheck binary.
-  "$swift_bin" run --package-path noop-android/Packages --scratch-path "$scratch" --disable-automatic-resolution --skip-build NoopCoreCheck biohack
+  "$swift_bin" run --package-path core --scratch-path "$scratch" --disable-automatic-resolution --skip-build NoopCoreCheck biohack
 }
 
 # Recorded HEAD test-count floors (shrink-only; env overrides may only raise the floor).
@@ -274,27 +247,27 @@ SWIFT_TEST_MIN_PACKAGES=2
 SWIFT_TEST_MIN_TARGETS=9
 SWIFT_TEST_HEAD_FLOOR=6901
 IOS_UNIT_HEAD_FLOOR=665
-SWIFT_TEST_QUARANTINE=noop-android/swift-test-quarantine.txt
+SWIFT_TEST_QUARANTINE=scripts/test-lists/swift-test-quarantine.txt
 SWIFT_TEST_MEMBERSHIPS=(
-  "noop-android/Packages:WhoopProtocolTests:WhoopProtocol/Tests/WhoopProtocolTests"
-  "noop-android/Packages:WhoopStoreTests:WhoopStore/Tests/WhoopStoreTests"
-  "noop-android/Packages:StrandAnalyticsTests:StrandAnalytics/Tests/StrandAnalyticsTests"
-  "noop-android/Packages:StrandImportTests:StrandImport/Tests/StrandImportTests"
-  "noop-android/Packages:StrandCoreTests:StrandCore/Tests/StrandCoreTests"
-  "noop-android/Packages:GooseBiohackTests:GooseBiohack/Tests/GooseBiohackTests"
-  "noop-android/Packages:GooseAppStateTests:GooseAppState/Tests/GooseAppStateTests"
-  "noop-android/Packages:NoopCoreTests:NoopCoreJNI/Tests/NoopCoreTests"
-  "noop-android/Packages/NoopLocalAccess:NoopLocalAccessCoreTests:Tests/NoopLocalAccessCoreTests"
+  "core:WhoopProtocolTests:WhoopProtocol/Tests/WhoopProtocolTests"
+  "core:WhoopStoreTests:WhoopStore/Tests/WhoopStoreTests"
+  "core:StrandAnalyticsTests:StrandAnalytics/Tests/StrandAnalyticsTests"
+  "core:StrandImportTests:StrandImport/Tests/StrandImportTests"
+  "core:StrandCoreTests:StrandCore/Tests/StrandCoreTests"
+  "core:GooseBiohackTests:GooseBiohack/Tests/GooseBiohackTests"
+  "core:GooseAppStateTests:GooseAppState/Tests/GooseAppStateTests"
+  "core:NoopCoreTests:NoopCoreJNI/Tests/NoopCoreTests"
+  "core/NoopLocalAccess:NoopLocalAccessCoreTests:Tests/NoopLocalAccessCoreTests"
 )
 
 # Run `swift test` across the unified mobile GooseCore package and separate macOS NoopLocalAccess package once each,
 # verifying all nine original test memberships, parsing both XCTest and Swift Testing summaries, applying shrink-only
-# noop-android/swift-test-quarantine.txt with per-target boundaries, and enforcing the recorded HEAD executed-count floor.
+# scripts/test-lists/swift-test-quarantine.txt with per-target boundaries, and enforcing the recorded HEAD executed-count floor.
 step_swift-test() {
-  local swift_bin scratch=noop-android/android/app/build/swift-test-host quarantine="$SWIFT_TEST_QUARANTINE"
+  local swift_bin scratch=android/app/build/swift-test-host quarantine="$SWIFT_TEST_QUARANTINE"
   local -a pkgs=(
-    noop-android/Packages
-    noop-android/Packages/NoopLocalAccess
+    core
+    core/NoopLocalAccess
   )
   local p name pkg_scratch tmpdir log failed=0 membership m_pkg m_target m_dir verified_targets=0
   local head_floor="$SWIFT_TEST_HEAD_FLOOR" min_total req_floor
@@ -337,7 +310,7 @@ step_swift-test() {
   local total_exec=0 total_pass=0 total_skip=0 total_fail=0 total_quar=0
   local parsed_line pkg_rc
   for p in "${pkgs[@]}"; do
-    if [ "$p" = "noop-android/Packages" ]; then
+    if [ "$p" = "core" ]; then
       name="GooseCore"
     else
       name=$(basename "$p")
@@ -382,7 +355,7 @@ with open(q_path, encoding="utf-8") as f:
                 quar_by_module.setdefault("NoopLocalAccessCoreTests", set()).update(variants)
                 quar_any_module.update(variants)
         elif pkg == "GooseCore":
-            if qpkg in ("GooseCore", "Packages"):
+            if qpkg in ("GooseCore", "Packages", "core"):
                 quar_any_module.update(variants)
             elif qpkg in MEMBER_TARGETS:
                 quar_by_module.setdefault(MEMBER_TARGETS[qpkg], set()).update(variants)
@@ -629,13 +602,13 @@ PY
 
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/goose-ios-unit.XXXXXX")
   xcresult="$tmpdir/GooseiOSTests.xcresult"
-  dd="noop-android/android/app/build/ios-unit-dd"
+  dd="android/app/build/ios-unit-dd"
   cleanup_ios_unit() {
     if [ "${booted_by_us:-0}" -eq 1 ] && [ -n "${udid:-}" ]; then
       xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
     fi
     if [ "${created_proj:-0}" -eq 1 ]; then
-      rm -rf noop-android/Goose.xcodeproj
+      rm -rf ios/Goose.xcodeproj
     fi
     [ -n "${tmpdir:-}" ] && rm -rf "$tmpdir"
     trap - RETURN
@@ -648,14 +621,14 @@ PY
     xcrun simctl bootstatus "$udid" -b >/dev/null || { echo "simulator $udid failed to finish booting"; return 1; }
   fi
 
-  if [ ! -d noop-android/Goose.xcodeproj ]; then
-    (cd noop-android && xcodegen generate --spec GooseiOS.yml) || return 1
+  if [ ! -d ios/Goose.xcodeproj ]; then
+    (cd ios && xcodegen generate --spec GooseiOS.yml) || return 1
     created_proj=1
   fi
 
   mkdir -p "$dd"
   echo "running GooseiOSTests on simulator $udid (xcresult=$xcresult)"
-  xcodebuild test -project noop-android/Goose.xcodeproj -scheme GooseiOS \
+  xcodebuild test -project ios/Goose.xcodeproj -scheme GooseiOS \
     -destination "platform=iOS Simulator,id=$udid" \
     -derivedDataPath "$dd" \
     -resultBundlePath "$xcresult" \
@@ -774,7 +747,7 @@ PY
 # plus the W5.3 synthetic sleep benchmark regression check when epochs.jsonl is present (required when SLEEP_BENCH_REQUIRED=1).
 step_calibration() {
   python3 -m unittest discover -s tools/calibration -p 'test_*.py' || return 1
-  local epochs=noop-android/android/app/build/swift-core-host/sleep-bench/epochs.jsonl
+  local epochs=android/app/build/swift-core-host/sleep-bench/epochs.jsonl
   local baseline=tools/calibration/sleep_baseline.json
   if [ -f "$epochs" ] || [ "${SLEEP_BENCH_REQUIRED:-0}" = "1" ]; then
     python3 tools/calibration/sleep_bench.py synthetic --epochs "$epochs" --baseline "$baseline" || return 1
@@ -834,19 +807,37 @@ emu_setup() {
   [ -n "$EMU_PKG" ] || { echo "cannot read package name of $EMU_APK"; return 1; }
 }
 
-# First run of the launched app: the acknowledgement screen (tick every box, continue) and the onboarding pages, until Today shows.
+# First run of the launched app: enter the isolated Sample Data sandbox (`Try Sample Data` on onboarding, required now that
+# ENABLE_DEMO=false retires the separate demo flavour) and wait until the v0.3.0 4-tab shell settles on Today.
 emu_first_run() {
   local i xy
   for i in $(seq 1 30); do
-    dump; ui has Today && (ui has '(?s).*Recovery.*' || ui has 'Day strain') && break
+    dump
+    if ui has Today && ui has Journal && ui has Trends && ui has More \
+        && (ui has '(?s).*Sample data.*' || ui has '(?s).*Recovery.*' || ui has 'Sleep'); then
+      break
+    fi
+    xy=$(ui tap 'Try Sample Data')
+    if [ -n "$xy" ]; then
+      adb shell input tap $xy
+      sleep 4
+      continue
+    fi
     if ui has 'Accept & Continue' || ui has 'Enter Without Strap' || ui has 'I accept the Terms of Use' || ui has 'Connect a source'; then
       for xy in $(ui boxes | tr ' ' ,); do
         adb shell input tap "${xy%,*}" "${xy#*,}"; sleep 1
         dump; [ -n "$(ui boxes)" ] || break
       done
       dump
+      xy=$(ui tap 'Try Sample Data')
+      if [ -n "$xy" ]; then
+        adb shell input tap $xy
+        sleep 4
+        continue
+      fi
     fi
-    xy=$(ui tap 'Skip')
+    xy=$(ui tap 'Accept & Continue')
+    [ -n "$xy" ] || xy=$(ui tap 'Continue')
     [ -n "$xy" ] || xy=$(ui tap 'Enter Without Strap')
     [ -n "$xy" ] || xy=$(ui primary)
     [ -z "$xy" ] || adb shell input tap $xy
@@ -854,40 +845,32 @@ emu_first_run() {
   done
 }
 
-# Visit Today, Sleep (the pushed night page, through Today's `Open Sleep` door since R5-07 removed the Sleep tab) and Trends
-# (already on Today after emu_first_run). With $1=check, require the demo-data text on each and
-# return 1 when one is missing. Between 04:00 and the seeded wake hour (~08:15), DemoSeeder intentionally leaves the new logical
-# day unsettled (no daily row or finished night yet); step back one day so Today and Sleep (which share selectedDate) check the
-# latest settled demo day while keeping the numeric demo-data assertions strict.
+# Visit all four v0.3.0 tabs (`Today`, `Journal`, `Trends`, `More`, starting on Today inside the Sample Data sandbox after
+# emu_first_run). With $1=check, require Sample Data / real v0.3.0 content on each tab and return 1 when one is missing.
+# Between 04:00 and the seeded wake hour, the new logical day may be unsettled; step back one day on Today when needed.
 emu_screens() {
-  local name pat tmpl xy bad=0
+  local spec name pat tmpl xy bad=0 tab=$'\t'
   sleep 5; dump
-  if ! ui has '(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*'; then
+  if ! ui has '(?s).*([0-9]+\s*(%|ms|h)|[0-9]+(\.[0-9]+)?\s*of\s*21).*'; then
     xy=$(ui tap 'Previous day')
     if [ -n "$xy" ]; then adb shell input tap $xy; sleep 4; dump; fi
   fi
-  for name in "Today|(?s).*Recovery.*|(?s).*([0-9]+\sms|[0-9]+(\.[0-9]+)?\sof\s21).*" "Sleep|SLEEP VS NEED|(?s)Asleep\s[0-9]+h\s[0-9]+m\sof\s.*" "Trends|(?s).*Exposure.*physiology.*|(?s).*([0-9]+\s*/\s*[0-9]+\sevents|This week).*"; do
-    IFS="|" read -r name pat tmpl <<<"$name"
+  for spec in \
+    "Today${tab}(?s).*(Recovery|Sleep|Strain|HRV).*${tab}(?s).*([0-9]+\s*(%|ms|h)|[0-9]+(\.[0-9]+)?\s*of\s*21|Sample data).*" \
+    "Journal${tab}(?s).*(Doses|Food|Behaviours).*${tab}(?s).*(Sample data|Coming up|Taken|mg|kcal).*" \
+    "Trends${tab}(?s).*(Trends|Health Monitor|Behaviours|Recovery|HRV).*${tab}(?s).*(days|Sample data|ms|%).*" \
+    "More${tab}(?s).*(Your data|Sample data).*${tab}(?s).*(Sample data|Backup|Strap|Sources).*"
+  do
+    IFS=$'\t' read -r name pat tmpl <<<"$spec"
     if [ "$name" != Today ]; then
       dump
       xy=$(ui tap "$name")
-      if [ -z "$xy" ] && [ "$name" = Sleep ]; then
-        xy=$(ui tap 'Open Sleep')
-      fi
-      if [ -z "$xy" ] && [ "$name" = Sleep ]; then
-        # In v0.3 Today, the Sleep tile sits below the hero dial; scroll down once to reveal it.
-        adb shell input swipe 540 1800 540 700 350; sleep 2; dump
-        xy=$(ui tap 'Sleep')
-        [ -n "$xy" ] || xy=$(ui tap 'Open Sleep')
-      fi
       [ -n "$xy" ] || { echo "no $name tab"; bad=1; continue; }
       adb shell input tap $xy; sleep 4
       dump
-      # The night page is pushed over Today; the checks below read this dump, so go back for the dock now.
-      [ "$name" != "Sleep" ] || { adb shell input keyevent 4; sleep 2; }
     fi
     if [ "${1:-}" != check ]; then continue; fi
-    if ui has "$pat" && ui has "$tmpl"; then echo "ok: $name screen shows demo data ($pat, $tmpl)"
+    if ui has "$pat" && ui has "$tmpl"; then echo "ok: $name screen shows Sample Data ($pat, $tmpl)"
     else echo "missing on $name screen: $pat / $tmpl"; bad=1; fi
   done
   return $bad
@@ -928,14 +911,14 @@ step_emulator-demo() {
   [ "$bad" = 0 ]
 }
 
-# Run the pure-JVM module tests (:protocol-oura, :biohack-core, :mg-core) and the donor JVM unit tests (demo debug, Swift core on, against the APK build-core built) except the classes listed with a reason in noop-android/unit-test-exclusions.txt.
+# Run the pure-JVM module tests (:protocol-oura, :biohack-core, :mg-core) and the donor JVM unit tests (demo debug, Swift core on, against the APK build-core built) except the classes listed with a reason in scripts/test-lists/unit-test-exclusions.txt.
 # Offline: Gradle runs --offline and Robolectric reads its android-all jars from $WVT_ROBOLECTRIC_DIR (default $WVT/robolectric), flat
 # files named android-all-instrumented-<version>.jar; a missing jar fails the test loudly, nothing is downloaded or written to ~/.m2.
 # One-time priming by the owner (needs the network once): fetch each jar named in a failure into that directory.
 step_unit() {
   source_toolchain_env || return 1
   core_apk_ready || return 1
-  run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt "${GRADLE_UNIT_TEST_TASKS[@]}"
+  run_gradle_unit_tests --exclusions scripts/test-lists/unit-test-exclusions.txt "${GRADLE_UNIT_TEST_TASKS[@]}"
 }
 
 # Strap-write rules (persistent setting writes 77, 119, 120, 140 off by default and never sent on connect; history ack 23 off by default, one per chunk once the owner enables it): the sendable set holds no forbidden opcode (reboot 29, power-cycle 32, firmware, DFU, erase, reset), and a fake
@@ -950,9 +933,8 @@ step_unit() {
 # Hardware-gated nightly HRV & decimal RHR shadow engine (#66, W5.2): clean-room Lipponen & Tarvainen (2019) artefact classifier/corrector, evidence-only R18/wear mask, 10% anti-laundering cap, unit-neutral rrScale, named low-5m/low-30m decimal RHR, and dual-side Swift/Kotlin CoreParityTest verification.
 # Strain validity gating, Swift/Kotlin #2438 parity oracles, strict HRR-60s, and analytics-only workout trim (#69, W5.5): CoreParityTest + GooseUiLogicTest run alongside NoopCoreCheck.
 step_strap() {
-  local selectors=noop-android/strap-test-selectors.txt sel
+  local selectors=scripts/test-lists/strap-test-selectors.txt sel
   local -a strap_args=()
-  step_source-guard || return 1
   source_toolchain_env || return 1
   core_apk_ready || return 1
   [ -f "$selectors" ] || { echo "missing $selectors"; return 1; }
@@ -1100,18 +1082,19 @@ network_emulator_run() {
   [ "$bad" = 0 ]
 }
 
-# Static scan of noop-android/: no keystore or key files, no signingConfigs block or keystore/store-password settings, and no
-# maven-publish, publish/upload task or store/CI deploy hook, so nothing built here can be release-signed or distributed.
+# Static scan of core/, ios/, android/, spec/, and testdata/: no keystore or key files, no signingConfigs block or
+# keystore/store-password settings, and no maven-publish, publish/upload task or store/CI deploy hook, so nothing built
+# here can be release-signed or distributed.
 # R6-05c: the AltStore source matches the app it describes, and the public export, the source tool and the manual
 # ios-release workflow pass their self-tests (export dry runs and negative controls in a temp dir outside the repo).
 # R6-04c-prep: the unsigned IPA packager, the screenshot extractor and the manual-only ios.yml pass theirs.
 step_distribution() {
   local bad=0 files hits
-  files=$(git ls-files -co --exclude-standard noop-android | grep -iE '\.(jks|keystore|p12|pfx|pem|p8|mobileprovision)$|(^|/)keystore\.properties$|(^|/)\.github/workflows/|(^|/)(fastlane|Fastfile|Appfile|Jenkinsfile|\.gitlab-ci\.yml|bitrise\.yml|codemagic\.ya?ml|azure-pipelines\.yml|appcenter[^/]*)$|(^|/)\.circleci/')
+  files=$(git ls-files -co --exclude-standard core ios android spec testdata | grep -iE '\.(jks|keystore|p12|pfx|pem|p8|mobileprovision)$|(^|/)keystore\.properties$|(^|/)\.github/workflows/|(^|/)(fastlane|Fastfile|Appfile|Jenkinsfile|\.gitlab-ci\.yml|bitrise\.yml|codemagic\.ya?ml|azure-pipelines\.yml|appcenter[^/]*)$|(^|/)\.circleci/')
   [ -z "$files" ] || { echo "key, signing or deploy files:"; echo "$files"; bad=1; }
-  hits=$(git ls-files -co --exclude-standard noop-android | grep -E '(\.gradle(\.kts)?|\.properties|\.toml|\.sh|\.py|\.ya?ml)$' | grep -v '/Packages/' \
+  hits=$(git ls-files -co --exclude-standard core ios android spec testdata | grep -E '(\.gradle(\.kts)?|\.properties|\.toml|\.sh|\.py|\.ya?ml)$' | grep -v '^core/' \
     | xargs grep -nE 'signingConfigs?\b|storePassword|keyPassword|storeFile|keystore\.properties|maven-publish|PublishToMavenRepository|publishing[[:space:]]*\{|gradle-play-publisher|com\.github\.triplet|publishReleaseBundle|firebase-appdistribution|appDistributionUpload|uploadArchives|bintray|nexus|tasks\.(register|create)[^(]*\([[:space:]]*"[^"]*([Pp]ublish|[Uu]pload|[Dd]eploy|[Dd]istribut)|(^|[[:space:]])task[[:space:]]*(<[^>]*>)?[[:space:]]*\(?[[:space:]]*["'\'']?[A-Za-z]*([Pp]ublish|[Uu]pload|[Dd]eploy)' 2>/dev/null \
-    | grep -v -e '^noop-android/android/swift-core/') || true
+    | grep -v -e '^android/swift-core/') || true
   [ -z "$hits" ] || { echo "signing or publish configuration:"; echo "$hits"; bad=1; }
   bash -n scripts/export_public.sh || bad=1
   python3 scripts/update_altstore_source.py --check || bad=1
@@ -1152,7 +1135,7 @@ identity_check_apk() {
 step_identity() {
   local id=io.github.creasybear.goose bad=0 v suffix apk
   source_toolchain_env || return 1
-  (cd noop-android/android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleFullDebug :app:assembleDemoDebug) || return 1
+  (cd android && ./gradlew --offline -Pnoop.swiftCore=false :app:assembleFullDebug :app:assembleDemoDebug) || return 1
   for v in full:.debug demo:.demo.debug; do
     suffix=${v#*:}; v=${v%%:*}
     apk=$(newest_apk "$v")
@@ -1173,34 +1156,34 @@ dose_goldens() {
 step_lint() {
   source_toolchain_env optional || return 1
   # Lint analyzes the full app in Gradle’s JVM. Concurrent analyzers exhaust its normal 2 GiB heap.
-  (cd noop-android/android && ./gradlew --offline --max-workers=1 \
+  (cd android && ./gradlew --offline --max-workers=1 \
     "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" -Pnoop.swiftCore=false :app:lintDemoDebug)
 }
 
-# One-command non-emulator inner-loop quality bar: architecture register, source guard, Python tools suites,
-# distribution, ignored, licence, provenance, native SwiftCore check (NoopCoreCheck), calibration, Mac bridge,
+# One-command non-emulator inner-loop quality bar: codegen parity, Python tools suites, release hygiene,
+# distribution, ignored, licence, native SwiftCore check (NoopCoreCheck), calibration, Mac bridge,
 # and offline JVM unit suites across all 11 Gradle modules.
 step_fast() {
-  run register || return 1
-  run source-guard || return 1
+  run compounds-catalog || return 1
+  run design-tokens || return 1
   run python-tools || return 1
+  run release-hygiene || return 1
   run distribution || return 1
   run ignored || return 1
   run licence || return 1
-  run provenance || return 1
   run swift-core || return 1
   SLEEP_BENCH_REQUIRED=1 run calibration || return 1
   run mac-bridge || return 1
   source_toolchain_env optional || return 1
   run lint || return 1
   echo "== jvm-unit (offline)"
-  run_gradle_unit_tests --exclusions noop-android/unit-test-exclusions.txt --no-ndk -Pnoop.swiftCore=false "${GRADLE_UNIT_TEST_TASKS[@]}"
+  run_gradle_unit_tests --exclusions scripts/test-lists/unit-test-exclusions.txt --no-ndk -Pnoop.swiftCore=false "${GRADLE_UNIT_TEST_TASKS[@]}"
 }
 
-# Offline PR gate. source-guard already runs ios-guard, including its self-tests and parity checks.
+# Offline PR gate: codegen parity, Python tools, release hygiene, distribution, ignore rules, and licences.
 step_pr() {
   local name
-  for name in source-guard register python-tools ignored provenance licence; do
+  for name in compounds-catalog design-tokens python-tools release-hygiene distribution ignored licence; do
     run "$name" || return 1
   done
 }

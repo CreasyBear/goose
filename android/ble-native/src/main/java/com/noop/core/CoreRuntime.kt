@@ -26,6 +26,33 @@ data class CoreReaderSnapshot(
 )
 
 /**
+ * Compile-time allowlist of pure CPU core operations safe for [CoreRuntime.callPure]: none of these
+ * ops open a SQLite store, take a lock, or read an ambient clock (Swift `CorePk` + `battery.timeline`).
+ */
+enum class PureCoreOp(val wireName: String) {
+    CATALOG("pk.catalog"),
+    CAFFEINE_AT_BEDTIME("pk.caffeineAtBedtime"),
+    CAFFEINE_ON_BOARD("pk.caffeineOnBoard"),
+    CURVE("pk.curve"),
+    LEVELS("pk.levels"),
+    DOSE_PREVIEW("pk.dosePreview"),
+    STEADY_STATE("pk.steadyState"),
+    TRIAL_PROTOCOL_ADVICE("pk.trialProtocolAdvice"),
+    BIOMETRIC_OVERLAY("pk.biometricOverlay"),
+    MULTI_COMPOUND_24H("pk.multiCompound24h"),
+    MULTI_COMPOUND_SERIES("pk.multiCompoundSeries"),
+    RECOMMENDED_LOOKBACK("pk.recommendedLookback"),
+    BATTERY_TIMELINE("battery.timeline"),
+    ;
+
+    companion object {
+        private val byWireName: Map<String, PureCoreOp> = values().associateBy { it.wireName }
+
+        fun fromWireName(op: String): PureCoreOp? = byWireName[op]
+    }
+}
+
+/**
  * Public non-strap native core runtime surface exported by `:ble-native` (`RC-H4 Wave 2`).
  *
  * Consumed by `:app` core domain adapters and host orchestrators (`CoreShadowHost`,
@@ -279,7 +306,7 @@ object CoreRuntime {
      * Enforces [CoreBiohackAdmission] whenever a ticket is active on the calling thread, plus [biohackCallPermit].
      */
     fun call(op: String, args: String): String? {
-        if (op == "battery.timeline") return callPure(op, args)
+        if (op == PureCoreOp.BATTERY_TIMELINE.wireName) return callPure(PureCoreOp.BATTERY_TIMELINE, args)
         admit(op)
         if (op.startsWith("sql.")) return if (refusedByStoreLatch(op)) null else """{"error":"unknownOp"}"""
         val ticket = BiohackAdmission.currentTicket()
@@ -345,25 +372,32 @@ object CoreRuntime {
      * nothing to hold.
      *
      * Not suspend, and safe on main for that reason: a level is arithmetic, and a page that must have one while a finger
-     * moves cannot await. Admits only [PURE_PREFIX] and the battery timeline, so nothing that reads a store can ever arrive here.
+     * moves cannot await. Accepting [PureCoreOp] enforces at compile time that nothing reading a store can arrive here.
      *
      * Never loads `libgoose_core.so` on Android: with it unloaded on a device the answer is `{"error":"coreNotLoaded"}`,
      * and the caller shows the level as missing rather than working one out itself. On a macOS/Linux host JVM running unit
      * tests (where `SwiftCore` is never loaded), [HostPurePkJni] answers from the Swift `NoopCore` dynamic library so unit
      * tests run against the single Swift owner without a second Kotlin engine.
      */
-    fun callPure(op: String, json: String): String {
-        require(op.startsWith(PURE_PREFIX) || op == "battery.timeline") { "$op is not a pure calculation." }
-        if (SwiftCore.isLoaded) return SwiftCore.call(op, json) ?: """{"error":"noAnswer"}"""
+    fun callPure(op: PureCoreOp, json: String): String {
+        val wire = op.wireName
+        if (SwiftCore.isLoaded) return SwiftCore.call(wire, json) ?: """{"error":"noAnswer"}"""
         if (hostPureJniEnabled) {
             if (HostPurePkJni.ensureLoaded()) {
-                return HostPurePkJni.callOnHost(op, json)
+                return HostPurePkJni.callOnHost(wire, json)
                     ?: HostPurePkJni.lastFailure()?.let(::hostNotLoadedJson)
                     ?: """{"error":"noAnswer"}"""
             }
             HostPurePkJni.lastFailure()?.let { return hostNotLoadedJson(it) }
         }
         return """{"error":"coreNotLoaded"}"""
+    }
+
+    /** String-op compatibility overload retained for reflective/contract tests; production callers pass [PureCoreOp]. */
+    fun callPure(op: String, json: String): String {
+        val pureOp = PureCoreOp.fromWireName(op)
+            ?: throw IllegalArgumentException("$op is not a pure calculation.")
+        return callPure(pureOp, json)
     }
 
     private fun hostNotLoadedJson(detail: String): String = JSONObject()
@@ -1117,7 +1151,7 @@ internal object HostPurePkJni {
             return null
         }
         while (dir != null) {
-            for (rel in listOf("Packages", "noop-android/Packages")) {
+            for (rel in listOf("core")) {
                 val candidate = java.io.File(dir, rel)
                 if (java.io.File(candidate, "Package.swift").isFile && java.io.File(candidate, "NoopCoreJNI/Sources/NoopCore").isDirectory) return candidate
             }

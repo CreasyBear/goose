@@ -2,7 +2,7 @@
 # no push, pull_request or schedule trigger, so it spends no automatic CI minutes.
 #
 # unsigned-ipa  Release build with no signing identity, kept widget extension and the inside-out sideload entitlement
-#               template (Tools/prepare-ios-sideload-app.sh), packaged as goose-<ver>-ios-unsigned.ipa with
+#               template (scripts/prepare-ios-sideload-app.sh), packaged as goose-<ver>-ios-unsigned.ipa with
 #               SHA256SUMS.txt and an updated copy of altstore-source.json, uploaded as a workflow artifact. Publishing
 #               the GitHub Release and committing the source stay manual, owner-approved steps.
 # testflight    Optional ($99 account). Behind the `apple-release` environment (required reviewer); signing material
@@ -77,7 +77,7 @@ jobs:
           xcodegen --version
 
       - name: Generate Xcode project
-        working-directory: noop-android
+        working-directory: ios
         run: xcodegen generate --spec GooseiOS.yml
 
       - name: Build and package goose-<ver>-ios-unsigned.ipa (Release, unsigned, widget extension kept)
@@ -100,8 +100,8 @@ jobs:
             --sha256 "$(shasum -a 256 "$OUT/$IPA" | cut -d' ' -f1)" --size "$(stat -f %z "$OUT/$IPA")" \
             --min-os 17.0 ${RELEASE_NOTES:+--notes "$RELEASE_NOTES"}
 
-      - name: iOS source guard
-        run: python3 tools/perf/ios_source_guard.py
+      - name: Release hygiene check
+        run: python3 scripts/release_hygiene.py --repo-root .
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -127,7 +127,7 @@ jobs:
           sudo xcode-select -s "$XCODE_APP"
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
-          (cd noop-android && xcodegen generate --spec GooseiOS.yml)
+          (cd ios && xcodegen generate --spec GooseiOS.yml)
 
       - name: Install signing material (under $RUNNER_TEMP only)
         env:
@@ -201,7 +201,7 @@ jobs:
         run: |
           set -euo pipefail
           SIGN="$RUNNER_TEMP/signing"
-          xcodebuild archive -project noop-android/Goose.xcodeproj -scheme GooseiOS -configuration Release \
+          xcodebuild archive -project ios/Goose.xcodeproj -scheme GooseiOS -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
             -archivePath "$RUNNER_TEMP/build/Goose.xcarchive" -xcconfig "$SIGN/release.xcconfig" \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER"

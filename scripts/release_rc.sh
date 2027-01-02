@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deterministic one-command Release Candidate (RC) build & certification harness for Goose.
-# Runs all 8 certification gates (9 with --release) in strict order, stages APKs outside the git repo,
+# Runs all 7 certification gates (8 with --release) in strict order, stages APKs outside the git repo,
 # and emits SHA256SUMS.txt + gate_receipt.json.
 
 # True when path $1 is inside the git repository.
@@ -38,7 +38,7 @@ release_signing_setup() {
 
 # Newest release APK for flavor $1 (full or demo), or nothing. Without a signing config AGP writes *-unsigned.apk.
 newest_release_apk() {
-  find noop-android/android/app/build/outputs/apk -path "*/$1/release/*" -name '*.apk' -print0 2>/dev/null \
+  find android/app/build/outputs/apk -path "*/$1/release/*" -name '*.apk' -print0 2>/dev/null \
     | xargs -0 ls -t 2>/dev/null | head -1
 }
 
@@ -79,10 +79,10 @@ Usage: scripts/release_rc.sh [OPTIONS]
 
 Options:
   --allow-dirty      Permit running with uncommitted working-tree changes (for local dry-runs).
-  --skip-emulator    Skip gates 6 (emulator-demo) and 7 (network), recording them as "skipped".
+  --skip-emulator    Skip gates 5 (emulator-demo) and 6 (network), recording them as "skipped".
   --strict-16kb      Also fail when a known third-party native library is not 16 KB aligned (app-built
                      and unknown libraries always fail).
-  --release          Gate 9: assemble the full and demo release APKs (R8 on, not debuggable) and gate them
+  --release          Gate 8: assemble the full and demo release APKs (R8 on, not debuggable) and gate them
                      on 16 KB alignment. Signed out of tree with apksigner when GOOSE_SIGN_KS (keystore path
                      outside this repo), GOOSE_SIGN_ALIAS and GOOSE_SIGN_PASS_ENV (the NAME of the env var
                      holding the password) are all set; otherwise staged unsigned.
@@ -146,8 +146,8 @@ if inside_repo "$OUT_DIR"; then
 fi
 
 release_signing_setup || exit 1
-GATE_TOTAL=8
-[ "$RELEASE" -eq 1 ] && GATE_TOTAL=9
+GATE_TOTAL=7
+[ "$RELEASE" -eq 1 ] && GATE_TOTAL=8
 
 mkdir -p "$OUT_DIR"
 GATES_FILE=$(mktemp)
@@ -264,7 +264,7 @@ PY
 }
 
 assemble_full_debug_and_verify() {
-  (cd noop-android/android && ANDROID_NDK_HOME="$NOOP_NDK_HOME" ./gradlew --offline :app:assembleFullDebug) || return 1
+  (cd android && ANDROID_NDK_HOME="$NOOP_NDK_HOME" ./gradlew --offline :app:assembleFullDebug) || return 1
   local full_apk apk_listing
   full_apk=$(newest_apk full)
   [ -n "$full_apk" ] || { echo "ERROR: no full debug APK found after :app:assembleFullDebug" >&2; return 1; }
@@ -279,7 +279,7 @@ LIVE_RELEASE_DEST=""
 DEMO_RELEASE_DEST=""
 assemble_release_and_verify() {
   # R8 and lintVital for both flavors thrash the default 2 GiB daemon heap ("GC is thrashing"), as lint does (step_lint).
-  (cd noop-android/android && ANDROID_NDK_HOME="$NOOP_NDK_HOME" ./gradlew --offline \
+  (cd android && ANDROID_NDK_HOME="$NOOP_NDK_HOME" ./gradlew --offline \
     "-Dorg.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8" :app:assembleFullRelease :app:assembleDemoRelease) || return 1
   local full demo suffix
   full=$(newest_release_apk full); demo=$(newest_release_apk demo)
@@ -312,30 +312,29 @@ run_or_abort() {
   fi
 }
 
-# Execute all 8 gates in exact order.
-if run_or_abort 1 "verify_register" python3 tools/architecture/verify_register.py \
-  && run_or_abort 2 "scripts_check_default" ./scripts/check \
-  && run_or_abort 3 "build_core" ./scripts/check build-core \
-  && run_or_abort 4 "unit" ./scripts/check unit \
-  && run_or_abort 5 "strap" ./scripts/check strap; then
+# Execute all 7 gates in exact order.
+if run_or_abort 1 "scripts_check_default" ./scripts/check \
+  && run_or_abort 2 "build_core" ./scripts/check build-core \
+  && run_or_abort 3 "unit" ./scripts/check unit \
+  && run_or_abort 4 "strap" ./scripts/check strap; then
 
   if [ "$SKIP_EMULATOR" -eq 1 ]; then
-    echo "=== [Gate 6/$GATE_TOTAL] emulator_demo (skipped: --skip-emulator) ==="
-    record_gate 6 "emulator_demo" "skipped" 0
-    echo "=== [Gate 7/$GATE_TOTAL] network (skipped: --skip-emulator) ==="
-    record_gate 7 "network" "skipped" 0
+    echo "=== [Gate 5/$GATE_TOTAL] emulator_demo (skipped: --skip-emulator) ==="
+    record_gate 5 "emulator_demo" "skipped" 0
+    echo "=== [Gate 6/$GATE_TOTAL] network (skipped: --skip-emulator) ==="
+    record_gate 6 "network" "skipped" 0
   else
-    run_or_abort 6 "emulator_demo" ./scripts/check emulator-demo || true
+    run_or_abort 5 "emulator_demo" ./scripts/check emulator-demo || true
     if [ "$OVERALL" = "PASS" ]; then
-      run_or_abort 7 "network" ./scripts/check network || true
+      run_or_abort 6 "network" ./scripts/check network || true
     fi
   fi
 
   if [ "$OVERALL" = "PASS" ]; then
-    run_or_abort 8 "assemble_full_debug" assemble_full_debug_and_verify || true
+    run_or_abort 7 "assemble_full_debug" assemble_full_debug_and_verify || true
   fi
   if [ "$OVERALL" = "PASS" ] && [ "$RELEASE" -eq 1 ]; then
-    run_or_abort 9 "assemble_release" assemble_release_and_verify || true
+    run_or_abort 8 "assemble_release" assemble_release_and_verify || true
   fi
 fi
 

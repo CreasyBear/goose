@@ -12,7 +12,7 @@ import NoopCore
 func runGooseSnapshotBench(_ arguments: [String]) async -> Int32 {
     let iterations = max(50, arguments.first.flatMap(Int.init) ?? 50)
     let budgetsPath = FileManager.default.fileExists(atPath: "tools/perf/budgets.json") ? "tools/perf/budgets.json"
-        : URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../../tools/perf/budgets.json").path
+        : URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../tools/perf/budgets.json").path
     let budgets = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: budgetsPath)))) as? [String: Any] ?? [:]
     let gateMs = (budgets["goose_snapshot_p95_ms"] as? NSNumber)?.doubleValue ?? 2.0
     let maxTodayBytes = (budgets["today_snapshot_max_bytes"] as? NSNumber)?.intValue ?? 98_304

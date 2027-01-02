@@ -378,10 +378,9 @@ final class CoreSampleTests: XCTestCase {
     }
 
     func testArea5SampleVariantMatchesExpectedOutputsAndRejectsMalformedSeedsBeforeWrites() async throws {
-        var noopRoot = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { noopRoot.deleteLastPathComponent() }
-        let repoRoot = noopRoot.deletingLastPathComponent()
-        let specURL = noopRoot.appendingPathComponent("spec/sample-person.json")
+        var repoRoot = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { repoRoot.deleteLastPathComponent() }
+        let specURL = repoRoot.appendingPathComponent("spec/sample-person.json")
         let refURL = repoRoot.appendingPathComponent(".claude/skills/goose-ui/references/sample-person.json")
         let specText = try String(contentsOf: specURL, encoding: .utf8)
         let refText = try String(contentsOf: refURL, encoding: .utf8)

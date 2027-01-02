@@ -28,9 +28,9 @@ class DeviceRawSourceParityTest {
     private fun fixture(): JSONObject {
         val cwd = File(System.getProperty("user.dir") ?: ".")
         val file = listOf(
-            File(cwd, "../Tools/parity_cases/device_raw_sources.json"),
-            File(cwd, "Tools/parity_cases/device_raw_sources.json"),
-            File(cwd, "../../Tools/parity_cases/device_raw_sources.json"),
+            File(cwd, "../testdata/parity_cases/device_raw_sources.json"),
+            File(cwd, "testdata/parity_cases/device_raw_sources.json"),
+            File(cwd, "../../testdata/parity_cases/device_raw_sources.json"),
         ).firstOrNull(File::isFile)
         assertNotNull("device_raw_sources.json not found from $cwd; parity must fail closed", file)
         return JSONObject(file!!.readText())

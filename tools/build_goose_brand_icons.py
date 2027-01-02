@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Sequence, Tuple
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "assets_src/brand/goose-logo.png"
-RES = ROOT / "noop-android/android/app/src/main/res/drawable"
+RES = ROOT / "android/app/src/main/res/drawable"
 
 # The logo's three inks, which are already the brand tokens: slate tile, bone disc, sage cheek.
 SLATE, BONE, SAGE = (0x13, 0x18, 0x20), (0xE7, 0xEC, 0xF2), (0x48, 0xC7, 0x8E)

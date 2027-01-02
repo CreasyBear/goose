@@ -13,7 +13,7 @@ usage() {
 Usage: scripts/ios_package_unsigned.sh [options] <out-dir>
 
 Options:
-  --version V          Marketing version MAJOR.MINOR.PATCH (default: MARKETING_VERSION in noop-android/Config/Goose.xcconfig)
+  --version V          Marketing version MAJOR.MINOR.PATCH (default: MARKETING_VERSION in ios/Config/Goose.xcconfig)
   --build-number N     CURRENT_PROJECT_VERSION for the build (default: the xcconfig value)
   --derived-data DIR   DerivedData folder for the Release device build (default: /tmp/goose-ios-dd)
   --repo-root DIR      Repository root (default: this checkout)
@@ -45,7 +45,7 @@ done
 [ -n "$OUT_ARG" ] || { usage >&2; exit 2; }
 
 if [ -z "$VERSION" ]; then
-  XCCONFIG="$REPO_ROOT/noop-android/Config/Goose.xcconfig"
+  XCCONFIG="$REPO_ROOT/ios/Config/Goose.xcconfig"
   [ -f "$XCCONFIG" ] || die "no --version and no $XCCONFIG"
   VERSION=$(sed -n 's/^[[:space:]]*MARKETING_VERSION[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*$/\1/p' "$XCCONFIG" | head -n 1)
 fi
@@ -83,7 +83,7 @@ else
     OTHER_CFLAGS="\$(inherited) $C_PREFIX_MAPS"
   )
   if [ -n "$BUILD_NUMBER" ]; then SETTINGS+=(CURRENT_PROJECT_VERSION="$BUILD_NUMBER"); fi
-  xcodebuild -project "$REPO_ROOT/noop-android/Goose.xcodeproj" -scheme GooseiOS -configuration Release \
+  xcodebuild -project "$REPO_ROOT/ios/Goose.xcodeproj" -scheme GooseiOS -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" "${SETTINGS[@]}" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
   APP="$DERIVED/Build/Products/Release-iphoneos/GooseiOS.app"
@@ -93,6 +93,31 @@ fi
 [ -f "$APP/Info.plist" ] || die "no Info.plist in $APP"
 # The one extension renders the widgets and the Live Activity; a SideStore install needs it kept (§4.6 rule 4).
 [ -d "$APP/PlugIns/GooseiOSWidgets.appex" ] || die "GooseiOSWidgets.appex missing from $APP/PlugIns"
+
+# IOS5: verify neither the input bundle (if signed) nor the staged app/widget carries a truthy get-task-allow
+# entitlement (a Debug build carries it and fails SideStore re-signing).
+assert_no_get_task_allow() {
+  local bundle=$1 label=$2 xml
+  xml=$(codesign -d --entitlements :- "$bundle" 2>/dev/null || true)
+  [ -n "$xml" ] || return 0
+  python3 -S -c '
+import plistlib, sys
+label = sys.argv[1]
+raw = sys.stdin.buffer.read()
+start = raw.find(b"<?xml")
+if start < 0:
+    start = raw.find(b"<plist")
+if start < 0:
+    sys.exit(0)
+data = plistlib.loads(raw[start:])
+if data.get("get-task-allow"):
+    print(f"ios_package_unsigned: ERROR: {label} carries get-task-allow=true (Debug build); SideStore requires Release", file=sys.stderr)
+    sys.exit(1)
+' "$label" <<<"$xml"
+}
+
+assert_no_get_task_allow "$APP" "$APP" || exit 1
+assert_no_get_task_allow "$APP/PlugIns/GooseiOSWidgets.appex" "$APP/PlugIns/GooseiOSWidgets.appex" || exit 1
 
 mkdir -p "$WORK/Payload"
 STAGE_APP="$WORK/Payload/GooseiOS.app"
@@ -108,7 +133,9 @@ if [ -d "$STAGE_APP/Frameworks" ]; then
     fi
   done < <(find "$STAGE_APP/Frameworks" -type f -print0)
 fi
-bash "$REPO_ROOT/noop-android/Tools/prepare-ios-sideload-app.sh" "$STAGE_APP"
+bash "$REPO_ROOT/scripts/prepare-ios-sideload-app.sh" "$STAGE_APP"
+assert_no_get_task_allow "$STAGE_APP" "staged GooseiOS.app" || exit 1
+assert_no_get_task_allow "$STAGE_APP/PlugIns/GooseiOSWidgets.appex" "staged GooseiOSWidgets.appex" || exit 1
 
 IPA="goose-${VERSION}-ios-unsigned.ipa"
 rm -f "$OUT/$IPA" "$OUT/SHA256SUMS.txt"

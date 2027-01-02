@@ -236,7 +236,7 @@ class GooseTwinAtlasLutTest {
         // Resolve sibling :app drawable-nodpi resource from :biohack-core working directory
         val candidates = listOf(
             File("../app/src/main/res/drawable-nodpi/goose_twin_atlas.png"),
-            File("noop-android/android/app/src/main/res/drawable-nodpi/goose_twin_atlas.png"),
+            File("android/app/src/main/res/drawable-nodpi/goose_twin_atlas.png"),
         )
         val atlasFile = candidates.firstOrNull { it.isFile }
         assertTrue("Expected goose_twin_atlas.png in drawable-nodpi/", atlasFile != null)

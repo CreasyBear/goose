@@ -19,7 +19,6 @@ class DoseWikiCatalogParserTest {
             File("../app/src/main/assets"),
             File("app/src/main/assets"),
             File("android/app/src/main/assets"),
-            File("noop-android/android/app/src/main/assets"),
         )
         return requireNotNull(candidates.firstOrNull { File(it, "pk-dosewiki-cc0.tsv").isFile }) {
             "Unable to locate bundled pk-dosewiki-cc0.tsv asset (cwd=${File(".").absolutePath})"

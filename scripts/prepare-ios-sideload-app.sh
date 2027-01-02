@@ -6,7 +6,7 @@
 # Mach-O so AltSign can provision the matching App IDs and shared App Group before re-signing.
 #
 # Usage:
-#   Tools/prepare-ios-sideload-app.sh path/to/NOOP.app
+#   scripts/prepare-ios-sideload-app.sh path/to/NOOP.app
 
 set -euo pipefail
 

@@ -2,10 +2,10 @@ import Foundation
 @testable import GooseBiohack
 import Testing
 
-// Readers and tolerances for the Kotlin-generated `Tools/parity_cases/biohack_stats` fixtures (R6 §1.6 H7): discrete
+// Readers and tolerances for the Kotlin-generated `testdata/parity_cases/biohack_stats` fixtures (R6 §1.6 H7): discrete
 // outputs exact; continuous doubles `|Δ| < 5e-7` or relative `<= 1e-12`; `Float`s within 1 ULP. Never Swift expectations.
 
-let statsFixtures = noopAndroidRoot.appendingPathComponent("Tools/parity_cases/biohack_stats")
+let statsFixtures = noopAndroidRoot.appendingPathComponent("testdata/parity_cases/biohack_stats")
 
 struct FixtureError: Error, CustomStringConvertible {
     let description: String

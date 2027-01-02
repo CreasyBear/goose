@@ -55,7 +55,6 @@ class GooseNotificationHygieneTest {
                 File("src/main/res/values/strings.xml"),
                 File("app/src/main/res/values/strings.xml"),
                 File("android/app/src/main/res/values/strings.xml"),
-                File("noop-android/android/app/src/main/res/values/strings.xml"),
             ).first { it.isFile }
 
             val byName = HashMap<String, String>()
@@ -205,7 +204,6 @@ class GooseNotificationHygieneTest {
             File("src/main/java"),
             File("app/src/main/java"),
             File("android/app/src/main/java"),
-            File("noop-android/android/app/src/main/java"),
         ).firstOrNull { it.isDirectory }
         assertNotNull("Unable to locate app/src/main/java", javaDir)
 

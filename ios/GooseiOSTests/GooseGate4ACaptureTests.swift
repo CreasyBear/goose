@@ -49,7 +49,7 @@ final class GooseGate4ACaptureTests: XCTestCase {
 
     private static var repoRoot: URL {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<2 { root.deleteLastPathComponent() } // GooseiOSTests/<file> -> noop-android
+        for _ in 0..<3 { root.deleteLastPathComponent() } // ios/GooseiOSTests/<file> -> repo root
         return root
     }
 

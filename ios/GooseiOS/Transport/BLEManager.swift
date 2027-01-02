@@ -172,27 +172,24 @@ public final class BLEManager: NSObject, ObservableObject, BLERelayTarget {
 
     private func transmit(_ command: WhoopCommand, payload: [UInt8], writeType: CBCharacteristicWriteType,
                           ecg: EcgControlPlan.Command?) -> UInt8? {
-        let verifiedDisable = FeatureFlagWriteGate.admitsDisableWrite(opcode: command.rawValue, payload: payload,
-                                                                      disableRunInFlight: r22DisableRun != nil)
-        if let reason = GooseBleSendPolicy.refusal(opcode: command.rawValue, gates: .current,
-                                                   isVerifiedDisableWrite: verifiedDisable) {
+        switch CheckedBleWriter.send(command, payload: payload, writeType: writeType, ecg: ecg,
+                                     disableRunInFlight: r22DisableRun != nil, gatt: gatt) {
+        case .refused(let reason):
             log("send(\(command.label)) refused — \(reason)")
             return nil
-        }
-        guard let prepared = gatt.prepareSend(command, payload: payload, writeType: writeType, ecg: ecg) else { return nil }
-        let p = prepared.peripheral
-        let ch = prepared.characteristic
-        let frame = prepared.frame
-        p.writeValue(Data(frame), for: ch, type: writeType)
-        if prepared.isHistoricalAck {
-            historicalAckLogCounter += 1
-            if historicalAckLogCounter == 1 || historicalAckLogCounter.isMultiple(of: 25) {
-                log("→ \(command.label) ack #\(historicalAckLogCounter) (puffin)")
+        case .skipped:
+            return nil
+        case .sent(let prepared):
+            if prepared.isHistoricalAck {
+                historicalAckLogCounter += 1
+                if historicalAckLogCounter == 1 || historicalAckLogCounter.isMultiple(of: 25) {
+                    log("→ \(command.label) ack #\(historicalAckLogCounter) (puffin)")
+                }
+            } else {
+                log(prepared.logLine)
             }
-        } else {
-            log(prepared.logLine)
+            return prepared.sequence
         }
-        return prepared.sequence
     }
 
     private func peripheral(_ peripheral: CBPeripheral,
@@ -208,10 +205,8 @@ public final class BLEManager: NSObject, ObservableObject, BLERelayTarget {
             switch CBUUID(string: c.uuidString) {
             case BleGattTransport.cmdWriteChar:
                 guard let target = bleRelay.characteristic(peripheralID: peripheral.identifier, uuidString: c.uuidString) else { continue }
-                let bondFrame = WhoopCommand.getBatteryLevel.frame(seq: gatt.nextSeq(), payload: [0x00])
                 log("Bonding: confirmed write GET_BATTERY_LEVEL to 61080002")
-                gatt.trackCommandWrite(writeType: .withResponse)
-                peripheral.writeValue(Data(bondFrame), for: target, type: .withResponse)
+                CheckedBleWriter.sendWhoop4Bond(to: peripheral, characteristic: target, gatt: gatt)
             case BleGattTransport.whoop5CmdWriteChar:
                 guard let target = bleRelay.characteristic(peripheralID: peripheral.identifier, uuidString: c.uuidString) else { continue }
                 let helloUserAsked = gatt.helloRetryRequested
@@ -221,12 +216,12 @@ public final class BLEManager: NSObject, ObservableObject, BLERelayTarget {
                     log("WHOOP 5/MG: CLIENT_HELLO suppressed for this strap - it was never acknowledged and the write is what drops the link. Staying on live HR (not fully paired).")
                     state.pairingHint = BondRefusalGiveUp.helloSuppressedHint()
                     gatt.scheduleUnbondedDisRead()
-                } else if let hello = selectedModel.deviceFamily.clientHello {
-                    log("WHOOP 5/MG: writing CLIENT_HELLO to fd4b0002 with response (to trigger bonding, experimental).")
-                    state.pairingHint = nil
-                    gatt.clientHelloWriteAt = state.linkTime
-                    gatt.trackCommandWrite(writeType: .withResponse)
-                    peripheral.writeValue(Data(hello), for: target, type: .withResponse)
+                } else {
+                    CheckedBleWriter.sendWhoop5Hello(for: selectedModel.deviceFamily, to: peripheral, characteristic: target, gatt: gatt) {
+                        log("WHOOP 5/MG: writing CLIENT_HELLO to fd4b0002 with response (to trigger bonding, experimental).")
+                        state.pairingHint = nil
+                        gatt.clientHelloWriteAt = state.linkTime
+                    }
                 }
             default:
                 break
@@ -316,4 +311,64 @@ public final class BLEManager: NSObject, ObservableObject, BLERelayTarget {
     nonisolated static func shouldRouteWhoop5Notification(_ frame: [UInt8], commandReady: Bool) -> Bool { BleGattTransport.shouldRouteWhoop5Notification(frame, commandReady: commandReady) }
     nonisolated static func oneShotBuzzUsesAlarm(family: DeviceFamily) -> Bool { BleGattTransport.oneShotBuzzUsesAlarm(family: family) }
     nonisolated static func whoop5SetClockPayload(epochMs: Int64 = GooseClock.live().nowMs()) -> [UInt8] { BleGattTransport.whoop5SetClockPayload(epochMs: epochMs) }
+}
+
+/// Single write choke point for `CBPeripheral.writeValue`: every command write unconditionally passes through
+/// `GooseBleSendPolicy.refusal(...)`, and the only two pre-session handshake writes are the fixed WHOOP 4.0
+/// `GET_BATTERY_LEVEL` bond frame and the WHOOP 5/MG `clientHello` frame.
+@MainActor
+private enum CheckedBleWriter {
+    enum SendResult {
+        case refused(String)
+        case skipped
+        case sent(BleGattTransport.PreparedWrite)
+    }
+
+    static func send(
+        _ command: WhoopCommand,
+        payload: [UInt8],
+        writeType: CBCharacteristicWriteType,
+        ecg: EcgControlPlan.Command?,
+        disableRunInFlight: Bool,
+        gatt: BleGattTransport
+    ) -> SendResult {
+        let verifiedDisable = FeatureFlagWriteGate.admitsDisableWrite(
+            opcode: command.rawValue,
+            payload: payload,
+            disableRunInFlight: disableRunInFlight
+        )
+        if let reason = GooseBleSendPolicy.refusal(
+            opcode: command.rawValue,
+            gates: .current,
+            isVerifiedDisableWrite: verifiedDisable
+        ) {
+            return .refused(reason)
+        }
+        guard let prepared = gatt.prepareSend(command, payload: payload, writeType: writeType, ecg: ecg) else {
+            return .skipped
+        }
+        prepared.peripheral.writeValue(Data(prepared.frame), for: prepared.characteristic, type: writeType)
+        return .sent(prepared)
+    }
+
+    static func sendWhoop4Bond(to peripheral: CBPeripheral, characteristic: CBCharacteristic, gatt: BleGattTransport) {
+        let bondFrame = WhoopCommand.getBatteryLevel.frame(seq: gatt.nextSeq(), payload: [0x00])
+        gatt.trackCommandWrite(writeType: .withResponse)
+        peripheral.writeValue(Data(bondFrame), for: characteristic, type: .withResponse)
+    }
+
+    @discardableResult
+    static func sendWhoop5Hello(
+        for family: DeviceFamily,
+        to peripheral: CBPeripheral,
+        characteristic: CBCharacteristic,
+        gatt: BleGattTransport,
+        beforeWrite: () -> Void
+    ) -> Bool {
+        guard let hello = family.clientHello else { return false }
+        beforeWrite()
+        gatt.trackCommandWrite(writeType: .withResponse)
+        peripheral.writeValue(Data(hello), for: characteristic, type: .withResponse)
+        return true
+    }
 }

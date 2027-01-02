@@ -5,13 +5,13 @@ Zero third-party dependencies (stdlib only: argparse, dataclasses, hashlib, math
 struct, sys, zlib) and zero network calls.
 
 Generates:
-  1. noop-android/android/app/src/main/res/drawable-nodpi/goose_twin_atlas.png
+  1. android/app/src/main/res/drawable-nodpi/goose_twin_atlas.png
      - 480x336 ISO 2bpp indexed PNG (bit_depth=2, color_type=3, 4-entry orthonormal PLTE + tRNS)
      - Metadata-free (no tIME/tEXt/iTXt/pHYs) for byte-identical SHA-256 across macOS & Linux
      - Stationary 4x4 Bayer ordered dithering + phase-locked Sub(1) row filtering (< 15 KB)
      - Automatic 1px 4-connected cardinal Obsidian contour pass + 1-Bit Leica Mono accent perf
      - Verified <= 22% upper-sky stipple & <= 8% CHARGE kicker safe-box density on all 5 backdrops
-  2. noop-android/android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GooseTwinAtlasLut.kt
+  2. android/biohack-core/src/main/kotlin/com/noop/biohack/twin/GooseTwinAtlasLut.kt
      - Pure Kotlin/JVM (0 Android imports, preserving :biohack-core leaf boundary)
      - Typed enums (TwinBaseAnim, TwinBackdrop, TwinProp, TwinAmbientFx, TwinSocket, TwinSignalRole)
      - Packed 64-bit LongArray 6-socket anchor table (48 frames) + 0-alloc UV rect accessors
@@ -66,7 +66,6 @@ SOCKET_NAMES: Tuple[str, ...] = ("HEAD", "BEAK", "BACK", "FEET", "MOUNT", "AURA"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PNG_PATH = (
     REPO_ROOT
-    / "noop-android"
     / "android"
     / "app"
     / "src"
@@ -77,7 +76,6 @@ DEFAULT_PNG_PATH = (
 )
 DEFAULT_KT_PATH = (
     REPO_ROOT
-    / "noop-android"
     / "android"
     / "biohack-core"
     / "src"

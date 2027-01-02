@@ -34,7 +34,7 @@ class EventCatalogueTest {
      */
     @Test
     fun everyEventInTheSharedSchemaIsNamedOnAndroid() {
-        val rel = "Packages/WhoopProtocol/Sources/WhoopProtocol/Resources/whoop_protocol.json"
+        val rel = "core/WhoopProtocol/Sources/WhoopProtocol/Resources/whoop_protocol.json"
         val userDir = File(System.getProperty("user.dir") ?: ".")
         val schemaFile = listOf(File(userDir, rel), File(userDir, "../../$rel")).firstOrNull { it.exists() }
         org.junit.Assume.assumeTrue(

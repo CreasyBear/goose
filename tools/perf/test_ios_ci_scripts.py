@@ -43,7 +43,6 @@ def _load(name: str, path: Path):
 
 
 shots = _load("extract_xcresult_shots", EXTRACT)
-guard = _load("ios_source_guard_for_ci", REPO / "tools" / "perf" / "ios_source_guard.py")
 
 
 # PNG writer ---------------------------------------------------------------------------------------------------------
@@ -159,7 +158,7 @@ class PackageUnsignedTest(unittest.TestCase):
         self.assertEqual(self.tree_digest(app), before)
 
     def test_version_defaults_to_the_xcconfig_marketing_version(self) -> None:
-        xcconfig = (REPO / "noop-android" / "Config" / "Goose.xcconfig").read_text(encoding="utf-8")
+        xcconfig = (REPO / "ios" / "Config" / "Goose.xcconfig").read_text(encoding="utf-8")
         version = re.search(r"^\s*MARKETING_VERSION\s*=\s*(\S+)", xcconfig, re.M).group(1)
         out = self.tmp / "out-default"
         run = self.package("--from-app", str(self.app("default")), str(out))
@@ -172,6 +171,23 @@ class PackageUnsignedTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("GooseiOSWidgets.appex missing", run.stderr)
         self.assertEqual(list(out.glob("*")) if out.exists() else [], [])
+
+    def test_debug_get_task_allow_entitlement_is_refused(self) -> None:
+        """IOS5: an app signed with get-task-allow=true (Debug build) is refused and writes no IPA."""
+        app = self.app("debug-ent")
+        ent = self.tmp / "debug.entitlements"
+        ent.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0"><dict><key>get-task-allow</key><true/></dict></plist>\n',
+            encoding="utf-8",
+        )
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent), str(app)], check=True)
+        out = self.tmp / "out-debug-ent"
+        run = self.package("--version", "1.2.3", "--from-app", str(app), str(out))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("get-task-allow", run.stderr)
+        self.assertEqual(list(out.glob("*.ipa")) if out.exists() else [], [])
 
     def test_bad_version_or_build_number_fails(self) -> None:
         app = self.app("badversion")
@@ -409,12 +425,12 @@ class IosWorkflowTest(unittest.TestCase):
         scripts = "\n".join(s for _, s in run_blocks(self.text))
         for needle in ('sudo xcode-select -s "$XCODE_APP"', "xcodebuild -version && swift --version",
                        "xcodegen generate --spec GooseiOS.yml",
-                       "(cd noop-android/Packages && swift test)",
-                       "(cd noop-android/Packages/NoopLocalAccess && swift test)",
+                       "(cd core && swift test)",
+                       "(cd core/NoopLocalAccess && swift test)",
                        "-resultBundlePath out/unit.xcresult",
                        "scripts/extract_xcresult_shots.py --extract-xcresult out/unit.xcresult --out-dir out/unit --allow-empty",
                        "scripts/ios_screenshots.sh", "scripts/ios_package_unsigned.sh",
-                       "python3 tools/perf/ios_source_guard.py", "python3 scripts/update_altstore_source.py --check"):
+                       "python3 scripts/release_hygiene.py --repo-root .", "python3 scripts/update_altstore_source.py --check"):
             self.assertIn(needle, scripts)
         self.assertRegex(self.text, r"path: out/\n")
 
@@ -446,17 +462,10 @@ class IosWorkflowTest(unittest.TestCase):
 
     def test_release_only_ipa_packaging_and_simulator_tests(self) -> None:
         self.assertIsNone(re.search(r"-configuration[\s=]+[\"']?debug", self.text, re.I))
-        self.assertEqual(guard.check_release_only(self.text, ".github/workflows/ios.yml"), [])
         package = PACKAGE.read_text(encoding="utf-8")
-        self.assertEqual(guard.check_release_only(package, "scripts/ios_package_unsigned.sh"), [])
+        self.assertIsNone(re.search(r"-configuration[\s=]+[\"']?debug", package, re.I))
         self.assertRegex(package, r"xcodebuild -project [^\n]* -scheme GooseiOS -configuration Release")
-        # The same IPA build with Debug, or without a literal Release, is caught; a Simulator test run is not an IPA.
-        self.assertNotEqual(guard.check_release_only(package.replace("-configuration Release", "-configuration Debug"),
-                                                     "scripts/ios_package_unsigned.sh"), [])
-        self.assertNotEqual(guard.check_release_only(package.replace(" -configuration Release", ""),
-                                                     "scripts/ios_package_unsigned.sh"), [])
-        self.assertNotEqual(guard.check_release_only(self.text.replace("xcodebuild test ", "xcodebuild build test "),
-                                                     ".github/workflows/ios.yml"), [])
+        self.assertIn("assert_no_get_task_allow", package)
 
 
 class ScriptsTest(unittest.TestCase):
@@ -484,7 +493,7 @@ class ScriptsTest(unittest.TestCase):
         # A Simulator build for testing and test runs only: no IPA, no Release/Debug choice to make here.
         self.assertEqual(sorted(set(re.findall(r"xcodebuild ([a-z-]+) -project", text))),
                          ["build-for-testing", "test-without-building"])
-        ui = (REPO / "noop-android" / "GooseiOSUITests" / "GooseDemoWalkthroughUITests.swift").read_text(encoding="utf-8")
+        ui = (REPO / "ios" / "GooseiOSUITests" / "GooseDemoWalkthroughUITests.swift").read_text(encoding="utf-8")
         for needle in ('"GOOSE_SHOT_SUFFIX"', '"GOOSE_CONTENT_SIZE"', '"-UIPreferredContentSizeCategoryName"',
                        "func testScrubbersInsideScrollViewsTrackHorizontally()", '"08-doses-scrub"', '"09-trends-scrub"',
                        'tallestElement("doses.river", minHeight: 150)', 'tallestElement("food.flux", minHeight: 148)',

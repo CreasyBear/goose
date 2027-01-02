@@ -1,4 +1,4 @@
-// Generated from Tools/compounds.json by tools/gen_compounds_swift.py. Do not edit.
+// Generated from spec/compounds.json by tools/gen_compounds_swift.py. Do not edit.
 package com.noop.biohack.pk
 
 object ClinicalCatalog : ClinicalProfiles() {

@@ -12,9 +12,9 @@ import kotlin.random.Random
 
 /**
  * R6-01b-6 golden fixtures for the Swift `GooseBiohack/Stats` port, computed by the real Kotlin code in this module and
- * written to `noop-android/Tools/parity_cases/biohack_stats/`. Every input is synthetic.
+ * written to `testdata/parity_cases/biohack_stats/`. Every input is synthetic.
  *
- * Regenerate: `GOOSE_WRITE_STATS_GOLDEN=1 ./gradlew -p noop-android/android :biohack-core:test --tests '*StatsGoldenFixtureTest*'`.
+ * Regenerate: `GOOSE_WRITE_STATS_GOLDEN=1 ./gradlew -p android :biohack-core:test --tests '*StatsGoldenFixtureTest*'`.
  * Without the variable the test checks all four committed fixtures against the Kotlin code by parsed value
  * ([GoldenJson.assertSameValues]: discrete values exact, doubles to H7), so an edit to `JournalImpactEngine`,
  * `Nof1ProtocolEngine` or `CausalInterferometerMath` cannot leave the Swift goldens silently stale (D37 B2).

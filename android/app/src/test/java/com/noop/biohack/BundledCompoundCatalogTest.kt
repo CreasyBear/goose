@@ -9,13 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * D33 F3: the clinical catalog `:app` ships is `Tools/compounds.json`, byte for byte, and it decodes to the 20 specs both
+ * D33 F3: the clinical catalog `:app` ships is `spec/compounds.json`, byte for byte, and it decodes to the 20 specs both
  * through Swift over the pure bridge and through `:app`'s own `BiohackJsonCodec` compound codec
  * (the schema the file is written in). The APK half is `:app:verifyDemoDebugApkCompoundCatalog`, which opens the built
  * demo debug APK and compares the packaged entry with the same file.
  */
 class BundledCompoundCatalogTest {
-    private val source = File("../../Tools/compounds.json").readText(Charsets.UTF_8)
+    private val source = File("../../spec/compounds.json").readText(Charsets.UTF_8)
 
     private fun appClasspathCatalog(): String =
         checkNotNull(javaClass.classLoader.getResourceAsStream(ClinicalCatalog.RESOURCE_PATH)) {

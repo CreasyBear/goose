@@ -237,7 +237,6 @@ class CalibrationCommonSafetyTest(unittest.TestCase):
             cal_dir = fake_repo / "tools" / "calibration"
             scratch_dir = (
                 fake_repo
-                / "noop-android"
                 / "android"
                 / "app"
                 / "build"

@@ -6,8 +6,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOURCE_ROOTS = (
-    ROOT / "Packages/WhoopProtocol/Sources/WhoopProtocol/Resources",
-    ROOT / "Packages/StrandCore/Sources/StrandCore/Resources",
+    ROOT / "core/WhoopProtocol/Sources/WhoopProtocol/Resources",
+    ROOT / "core/StrandCore/Sources/StrandCore/Resources",
 )
 
 

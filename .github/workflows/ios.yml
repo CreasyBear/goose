@@ -54,13 +54,13 @@ jobs:
       - name: Generate Xcode project
         run: |
           set -euo pipefail
-          cd noop-android && xcodegen generate --spec GooseiOS.yml
+          cd ios && xcodegen generate --spec GooseiOS.yml
 
       - name: Swift core tests (GooseCore, NoopLocalAccess)
         run: |
           set -euo pipefail
-          (cd noop-android/Packages && swift test)
-          (cd noop-android/Packages/NoopLocalAccess && swift test)
+          (cd core && swift test)
+          (cd core/NoopLocalAccess && swift test)
 
       - name: Pick one Simulator for every step (newest iOS runtime; the requested model, else its first iPhone)
         run: |
@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
-          xcodebuild test -project noop-android/Goose.xcodeproj -scheme GooseiOS \
+          xcodebuild test -project ios/Goose.xcodeproj -scheme GooseiOS \
             -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$RUNNER_TEMP/dd-sim" \
             -resultBundlePath out/unit.xcresult -only-testing:GooseiOSTests
           python3 scripts/extract_xcresult_shots.py --extract-xcresult out/unit.xcresult --out-dir out/unit --allow-empty
@@ -91,8 +91,8 @@ jobs:
           set -euo pipefail
           scripts/ios_package_unsigned.sh --derived-data "$RUNNER_TEMP/dd-device" out/ipa
 
-      - name: iOS source guard
-        run: python3 tools/perf/ios_source_guard.py
+      - name: Release hygiene check
+        run: python3 scripts/release_hygiene.py --repo-root .
 
       - name: AltStore source check
         run: python3 scripts/update_altstore_source.py --check

@@ -57,8 +57,6 @@ final class CorePkTests: XCTestCase {
         for _ in 0..<8 {
             let candidate = dir.appendingPathComponent("android/app/src/main/assets/pk-dosewiki-cc0.tsv")
             if FileManager.default.fileExists(atPath: candidate.path) { return candidate }
-            let candidate2 = dir.appendingPathComponent("noop-android/android/app/src/main/assets/pk-dosewiki-cc0.tsv")
-            if FileManager.default.fileExists(atPath: candidate2.path) { return candidate2 }
             dir.deleteLastPathComponent()
         }
         throw NSError(domain: "CorePkTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "pk-dosewiki-cc0.tsv not found"])

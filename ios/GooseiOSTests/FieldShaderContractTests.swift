@@ -154,16 +154,16 @@ struct FieldShaderContractTests {
 
     @Test func bundledAtlasesAreByteIdenticalToAndroid() throws {
         for name in ["goose_twin_atlas", "goose_pond_tiles"] {
-            let ios = try repoData("GooseiOS/Resources/Twin/\(name).png")
+            let ios = try repoData("ios/GooseiOS/Resources/Twin/\(name).png")
             let android = try repoData("android/app/src/main/res/drawable-nodpi/\(name).png")
             #expect(!ios.isEmpty && ios == android, "\(name)")
         }
-        let yml = try repoFile("GooseiOS.yml")
+        let yml = try repoFile("ios/GooseiOS.yml")
         #expect(yml.contains("      - path: GooseiOS/Resources/Twin\n        type: folder\n        buildPhase: resources\n"))
     }
 
     @Test func atlasPngDecodesToExactLutPixels() throws {
-        let twin = try #require(GooseRaster.loadAtlasPng(url: try repoURL("GooseiOS/Resources/Twin/goose_twin_atlas.png")))
+        let twin = try #require(GooseRaster.loadAtlasPng(url: try repoURL("ios/GooseiOS/Resources/Twin/goose_twin_atlas.png")))
         #expect(twin.width == GooseTwinAtlasLut.atlasWidth && twin.height == GooseTwinAtlasLut.atlasHeight)
         // The atlas is a 2-bit palette: transparent plus the pure R, G and B basis, kept exact (no colour management).
         #expect(Set(twin.pixels) == [0, 0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF])
@@ -175,7 +175,7 @@ struct FieldShaderContractTests {
             let cell = try #require(twin.crop(x: GooseTwinAtlasLut.propSrcX(prop, 0), y: GooseTwinAtlasLut.propSrcY(prop), width: side, height: side))
             #expect(cell.pixels.contains { $0 >> 24 != 0 }, "\(prop)")
         }
-        let pond = try #require(GooseRaster.loadAtlasPng(url: try repoURL("GooseiOS/Resources/Twin/goose_pond_tiles.png")))
+        let pond = try #require(GooseRaster.loadAtlasPng(url: try repoURL("ios/GooseiOS/Resources/Twin/goose_pond_tiles.png")))
         #expect(pond.width == GoosePondAtlasLut.pondAtlasWidth && pond.height == GoosePondAtlasLut.pondAtlasHeight)
         let shack = try #require(pond.crop(x: GoosePondAtlasLut.landmarkSrcX(.espressoShack, 1), y: GoosePondAtlasLut.landmarkSrcY(.espressoShack, 1),
                                            width: 24, height: 24))
@@ -184,7 +184,7 @@ struct FieldShaderContractTests {
     }
 
     @Test func bundledAtlasLoaderReadsOffMain() async throws {
-        let dir = try repoURL("GooseiOS/Resources")
+        let dir = try repoURL("ios/GooseiOS/Resources")
         let bundle = try #require(Bundle(path: dir.path))
         let atlas = try #require(await GooseRaster.loadBundledAtlas(.twin, bundle: bundle))
         #expect(atlas.width == GooseTwinAtlasLut.atlasWidth)

@@ -17,8 +17,8 @@ final class DosesLeftOutTests: XCTestCase {
     override func setUp() async throws {
         folder = try CoreV3TestSupport.makeScratchDir("doses_left_out")
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }  // to noop-android
-        let sample = try String(contentsOf: root.appendingPathComponent("Packages/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
+        for _ in 0..<5 { root.deleteLastPathComponent() }  // to repo root
+        let sample = try String(contentsOf: root.appendingPathComponent("core/GooseBiohack/Tests/Fixtures/journal-v5-sample.sql"), encoding: .utf8)
         let file = try DatabaseQueue(path: journal)
         try await file.write { db in
             try db.execute(sql: sample)

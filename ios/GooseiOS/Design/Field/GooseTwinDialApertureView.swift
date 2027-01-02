@@ -233,9 +233,9 @@ final class GooseTwinSpriteCache {
             let side = GooseTwinAtlasLut.backdropCellPx
             return atlas.crop(x: GooseTwinAtlasLut.backdropSrcX(backdrop), y: GooseTwinAtlasLut.backdropSrcY(backdrop), width: side, height: side)
                 .map {
-                    GooseRaster.preTint($0, r: mono ? roles.contentTertiary : RGBA8(0x265C56FF),
-                                        g: mono ? roles.contentPrimary : RGBA8(0xD6DEE8FF),
-                                        b: mono ? roles.contentPrimary : RGBA8(0xFFA659FF))
+                    GooseRaster.preTint($0, r: mono ? roles.contentTertiary : roles.pondWater,
+                                        g: mono ? roles.contentPrimary : roles.pondSky,
+                                        b: mono ? roles.contentPrimary : roles.pondGlow)
                 }
         }
     }

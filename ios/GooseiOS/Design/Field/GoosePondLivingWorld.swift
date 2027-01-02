@@ -193,10 +193,3 @@ final class GoosePondTileCache {
         return image
     }
 }
-
-extension RGBA8 {
-    /// From an ARGB pixel (`GooseRaster` maths back into a palette value).
-    init(argb: UInt32) {
-        self.init((argb << 8) | (argb >> 24))
-    }
-}

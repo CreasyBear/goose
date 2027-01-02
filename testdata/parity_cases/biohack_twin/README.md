@@ -5,7 +5,7 @@ Kotlin-generated expectations for the Swift `GooseBiohack/Twin` and `GooseBiohac
 sources (`twin/*`, `JournalSentenceParser`, `SailingTelemetryEngine`). Each case carries its own inputs; Swift tests only read
 these files and never generate an expectation.
 
-Regenerate (JVM only, no APK, no emulator), from `noop-android/android`:
+Regenerate (JVM only, no APK, no emulator), from `android`:
 
 ```sh
 GOOSE_WRITE_TWIN_GOLDEN=1 ./gradlew :biohack-core:test --tests '*TwinAndJournalGolden*'

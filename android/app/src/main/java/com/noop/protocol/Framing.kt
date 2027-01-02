@@ -962,7 +962,7 @@ object Framing {
         // result) and ends where the CRC32 trailer starts (D7). Firmware is published only from a decoded
         // recognised body; a pending reply says nothing and an unknown shape keeps its length and the decoder's
         // bounded window. The identity blocks are never read here: no serial, no token. This is a deliberate
-        // divergence from the Swift Interpreter, which still reads the serial (noop-android/PROVENANCE.md).
+        // divergence from the Swift Interpreter, which still reads the serial (docs/UPSTREAM.md).
         if (cmd == 145 && verified) {
             val hello = HelloDecoder.decode(frame, 13, (limit - 13).coerceAtLeast(0), result)
             parsed["hello_len"] = hello.length

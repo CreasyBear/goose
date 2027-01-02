@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds libgoose_core.so for Android from the SwiftPM NoopCore product in Packages with
+# Builds libgoose_core.so for Android from the SwiftPM NoopCore product in core/ with
 # every shared library it needs at runtime, into the jniLibs directory given as the only argument
 # (<out>/arm64-v8a/*.so). Gradle's buildSwiftCore task runs it.
 #
@@ -42,7 +42,7 @@ if [ ! -f "$SQLITE/libsqlite3.so" ]; then
     -Wl,-z,max-page-size=16384 -o "$SQLITE/libsqlite3.so" "$SQLITE/sqlite3.c"
 fi
 
-PKG="$ROOT/Packages"
+PKG="$ROOT/core"
 SCRATCH="$BUILD/swiftpm"
 "$SWIFT" package --disable-automatic-resolution --skip-update resolve --package-path "$PKG" --scratch-path "$SCRATCH" >/dev/null
 python3 "$HERE/patch_dependencies.py" "$SCRATCH"
@@ -83,7 +83,7 @@ FLAGS=(--package-path "$PKG" --scratch-path "$SCRATCH" -c release --swift-sdk "$
        --pkg-config-path "$PKGCONFIG"
        -Xcc "-I$SQLITE" -Xlinker "-L$SQLITE" -Xlinker -z -Xlinker max-page-size=16384
        "${PREFIX_MAP_FLAGS[@]}" "${EXTRA[@]}")
-# NOOP_BENCH=1 marks a bench build (Packages/Package.swift): only then is the goose.benchSnapshot latency op
+# NOOP_BENCH=1 marks a bench build (core/Package.swift): only then is the goose.benchSnapshot latency op
 # compiled in, for the androidTest bench. Production builds leave it unset.
 if [ "${NOOP_BENCH:-}" = 1 ]; then echo "build-swift-core: NOOP_BENCH=1, bench build (goose.benchSnapshot compiled in)" >&2; fi
 "$SWIFT" build "${FLAGS[@]}" --product NoopCore

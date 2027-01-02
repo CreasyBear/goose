@@ -18,7 +18,7 @@ class GoosePondSceneRasterParityTest {
     @Test fun identityProjectionReproducesShippedBackdrop() {
         val relative = "src/main/res/drawable-nodpi/goose_pond_tiles.png"
         val atlas = listOf(File(relative), File("app", relative),
-            File("noop-android/android/app", relative)).first(File::isFile)
+            File("android/app", relative)).first(File::isFile)
         // Android unit-test compilation hides java.desktop, which the host JVM supplies at runtime.
         val image = Class.forName("javax.imageio.ImageIO").getMethod("read", File::class.java).invoke(null, atlas)
         val raster = Class.forName("java.awt.image.RenderedImage").getMethod("getData").invoke(image)

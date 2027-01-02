@@ -111,7 +111,9 @@
       "nightDeep": "#777ACE",
       "nowBeam": "#FFFFFF",
       "bedBeam": "#9EA4E9",
-      "bedWord": "#B9BDF2"
+      "bedWord": "#B9BDF2",
+      "pondWater": "#265C56",
+      "pondSky": "#D6DEE8"
     },
     "roles": {
       "surfaceCanvas": "#030406",
@@ -242,7 +244,10 @@
       "nightDeep": "#777ACE",
       "nowBeam": "#FFFFFF",
       "bedBeam": "#9EA4E9",
-      "bedWord": "#B9BDF2"
+      "bedWord": "#B9BDF2",
+      "pondWater": "#265C56",
+      "pondSky": "#D6DEE8",
+      "pondGlow": "#FFA659"
     },
     "zoneColors": [
       "#7E8CA3",

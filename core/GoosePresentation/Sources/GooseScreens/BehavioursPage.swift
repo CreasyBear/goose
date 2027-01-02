@@ -72,7 +72,7 @@ private extension EnvironmentValues {
 // MARK: - Shared Design B Tokens & Primitives (`GooseScreens` internal)
 
 enum BehavioursDesign {
-    // Palette tokens (`noop-android/spec/design-tokens.json`)
+    // Palette tokens (`spec/design-tokens.json`)
     static let page = Color(red: 0.0, green: 0.0, blue: 0.0)
     static let sheet = Color(red: 0x10 / 255.0, green: 0x14 / 255.0, blue: 0x1B / 255.0)
     static let raised = Color(red: 0x17 / 255.0, green: 0x1C / 255.0, blue: 0x25 / 255.0)
@@ -95,7 +95,7 @@ enum BehavioursDesign {
     static let compoundBlue = Color(red: 0x4F / 255.0, green: 0x7D / 255.0, blue: 0xFF / 255.0)
     static let compoundLavender = Color(red: 0x8F / 255.0, green: 0xA0 / 255.0, blue: 0xFF / 255.0)
 
-    // Spacing tokens (`noop-android/spec/design-tokens.json`)
+    // Spacing tokens (`spec/design-tokens.json`)
     static let s4: CGFloat = 4
     static let s8: CGFloat = 8
     static let s12: CGFloat = 12

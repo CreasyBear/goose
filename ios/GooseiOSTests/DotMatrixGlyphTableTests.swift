@@ -6,7 +6,7 @@ import Testing
 /// `3`, the short minus, and the unit letters `h` and `m` in dots.
 struct DotMatrixGlyphTableTests {
     /// Android's `GLYPH_MAP`, copied from
-    /// `noop-android/android/app/src/main/java/com/noop/ui/designsystem/GooseDotMatrixText.kt` at commit `aafc396f6`.
+    /// `android/app/src/main/java/com/noop/ui/designsystem/GooseDotMatrixText.kt` at commit `aafc396f6`.
     /// Each row is one raster row of the glyph (`#` lit, `.` dark); the comma's eighth row is its descender. The decimal
     /// point lights no cell: it is one wide dot between two columns, in `points`.
     private static let android: [Character: [String]] = [

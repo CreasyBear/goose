@@ -28,9 +28,12 @@ struct JournalWayOutOnThePhoneTests {
         for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: phone.journalPath + suffix) }
         try shut.write(to: journalFile)
         let paths = GooseArchiveRestore.Paths(core: coreFile, journal: journalFile)
+        // Pin the coordinator clock 1 day after Scratch.journal()'s 2026-12-01 clock so kept copies stay inside the 30-day window.
+        let clock = Date(timeIntervalSince1970: 1_796_169_600)
         let goose = GooseStoreCoordinator(whoopHandle: GooseWhoopStoreHandle { try await WhoopStore(path: phone.corePath) },
                                           openBiohack: { try phone.journal() },
-                                          offloadLedger: GooseOffloadLedger { phone.root.appendingPathComponent("revision.json") })
+                                          offloadLedger: GooseOffloadLedger { phone.root.appendingPathComponent("revision.json") },
+                                          clock: { clock })
         func meals() async throws -> [String] {
             try await goose.withStrapStore { core, _ in try await core.foodLogEntries(from: "0001-01-01", to: "9999-12-31").map(\.id) }
         }
@@ -89,23 +92,30 @@ struct JournalWayOutOnThePhoneTests {
         let kept = try #require(try SqliteBiohackStore.journalCopies(beside: phone.journalPath).first)
 
         let paths = GooseArchiveRestore.Paths(core: URL(fileURLWithPath: phone.corePath), journal: URL(fileURLWithPath: phone.journalPath))
+        // Pin the coordinator clock 1 day after Scratch.journal()'s 2026-12-01 clock so `.beforeVault` stays inside the 30-day window
+        // and `.beforeGoingBack` sorts newest-first ahead of it regardless of the host wall clock.
+        let clock = Date(timeIntervalSince1970: 1_796_169_600)
         let goose = GooseStoreCoordinator(whoopHandle: GooseWhoopStoreHandle { try await WhoopStore(path: phone.corePath) },
                                           openBiohack: { try phone.journal() },
-                                          offloadLedger: GooseOffloadLedger { phone.root.appendingPathComponent("revision.json") })
+                                          offloadLedger: GooseOffloadLedger { phone.root.appendingPathComponent("revision.json") },
+                                          clock: { clock })
         func doses() async throws -> Set<String> {
             try await goose.withJournal { journal, _ in try await Set(journal.listAllDoses().map(\.id)) }
         }
-        #expect(try await doses() == ["early", "since"])
+        let initialDoses = try await doses()
+        #expect(initialDoses == ["early", "since"])
         guard case .offer = await goose.wayOut(.checkKept(kept.path), paths: paths) else {
             Issue.record("the kept journal was not offered")
             return
         }
-        #expect(try await doses() == ["early", "since"])
+        let checkedDoses = try await doses()
+        #expect(checkedDoses == ["early", "since"])
         guard case .restored = await goose.wayOut(.restore, paths: paths) else {
             Issue.record("the kept journal was not put back")
             return
         }
-        #expect(try await doses() == ["early"])
+        let restoredDoses = try await doses()
+        #expect(restoredDoses == ["early"])
         #expect(try SqliteBiohackStore.journalCopies(beside: phone.journalPath).map(\.kind) == [.beforeGoingBack, .beforeVault])
     }
 }

@@ -67,7 +67,7 @@ struct JournalContractTests {
 
     private static var repoRoot: URL {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<2 { root.deleteLastPathComponent() }
+        for _ in 0..<3 { root.deleteLastPathComponent() }
         return root
     }
 

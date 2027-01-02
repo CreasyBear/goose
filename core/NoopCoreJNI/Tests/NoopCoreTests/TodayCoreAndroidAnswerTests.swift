@@ -10,7 +10,7 @@ import XCTest
 final class TodayCoreAndroidAnswerTests: XCTestCase {
     private static var directory: URL {
         var root = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { root.deleteLastPathComponent() }   // .../Tests/NoopCoreTests/<file> -> noop-android
+        for _ in 0..<5 { root.deleteLastPathComponent() }   // .../Tests/NoopCoreTests/<file> -> repo root
         return root.appendingPathComponent("android/app/src/test/resources/goose_core")
     }
 

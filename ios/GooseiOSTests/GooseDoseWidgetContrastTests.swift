@@ -100,7 +100,7 @@ struct GooseDoseWidgetContrastTests {
         let pixels = try #require(context.data).assumingMemoryBound(to: UInt32.self)
         var colors = Set<RGBA8>()
         for i in 0..<(image.width * image.height) {
-            colors.insert(RGBA8(UInt32(bigEndian: pixels[i])))
+            colors.insert(RGBA8(rasterPixel: UInt32(bigEndian: pixels[i])))
         }
         return colors
     }

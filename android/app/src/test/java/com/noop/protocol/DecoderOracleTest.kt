@@ -183,8 +183,8 @@ class DecoderOracleTest {
         // Gradle runs unit tests with the module dir (android/app) or repo root as user.dir; try both.
         val userDir = java.io.File(System.getProperty("user.dir") ?: ".")
         val candidates = listOf(
-            java.io.File(userDir, "Packages/WhoopProtocol/Tests/WhoopProtocolTests/Resources/decoder_oracle.json"),
-            java.io.File(userDir, "../../Packages/WhoopProtocol/Tests/WhoopProtocolTests/Resources/decoder_oracle.json"),
+            java.io.File(userDir, "core/WhoopProtocol/Tests/WhoopProtocolTests/Resources/decoder_oracle.json"),
+            java.io.File(userDir, "../../core/WhoopProtocol/Tests/WhoopProtocolTests/Resources/decoder_oracle.json"),
         )
         val swiftFile = candidates.firstOrNull { it.exists() }
         org.junit.Assume.assumeTrue(

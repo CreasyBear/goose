@@ -26,7 +26,6 @@ class GoosePkErgonomicsAndPolishTest {
             File("src/main/java/com/noop/ui"),
             File("app/src/main/java/com/noop/ui"),
             File("android/app/src/main/java/com/noop/ui"),
-            File("noop-android/android/app/src/main/java/com/noop/ui"),
         )
         return requireNotNull(candidates.firstOrNull { it.isDirectory }) {
             "Unable to locate com/noop/ui directory"

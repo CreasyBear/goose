@@ -79,7 +79,7 @@ object EditorPort {
         }
 
     fun batteryTimeline(argsJson: String): Result<String, CoreStoreError> =
-        answer(CoreRuntime.callPure("battery.timeline", argsJson)) { it }
+        answer(CoreRuntime.callPure(PureCoreOp.BATTERY_TIMELINE, argsJson)) { it }
 
     private fun sleepRequest(ref: NightRef, now: Long, zone: String): JSONObject {
         require(ref.valid && now in 0L until 253402300799L && zone.isNotBlank())

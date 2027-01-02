@@ -26,7 +26,7 @@ import org.junit.Test
  */
 class GoldenSnapshotParityTest {
     private fun repoRoot(): File {
-        // .../noop-android/android/app -> noop-android
+        // .../android/app -> repo root
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
         while (dir.parentFile != null && !File(dir, "spec/golden-snapshots").isDirectory) dir = dir.parentFile
         return dir

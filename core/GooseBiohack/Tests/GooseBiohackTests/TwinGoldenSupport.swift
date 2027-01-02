@@ -1,10 +1,10 @@
 import Foundation
 @testable import GooseBiohack
 
-// Decoders for the Kotlin-generated `Tools/parity_cases/biohack_twin` fixtures (inputs and Kotlin outputs together).
+// Decoders for the Kotlin-generated `testdata/parity_cases/biohack_twin` fixtures (inputs and Kotlin outputs together).
 // Discrete outputs compare exactly; doubles to H7 (`parityClose`); `Float`s by raw bits within 1 ULP.
 
-let twinFixtures = noopAndroidRoot.appendingPathComponent("Tools/parity_cases/biohack_twin")
+let twinFixtures = noopAndroidRoot.appendingPathComponent("testdata/parity_cases/biohack_twin")
 
 private let parsedTwinFixtures: [String: Result<OrgJsonObject, FixtureError>] = {
     var out: [String: Result<OrgJsonObject, FixtureError>] = [:]

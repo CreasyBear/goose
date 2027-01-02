@@ -196,6 +196,6 @@ class FrameIntegrityOracleTest {
 
     private companion object {
         const val ORACLE_RESOURCE = "frame_integrity_oracle.json"
-        const val SWIFT_COPY = "Packages/WhoopProtocol/Tests/WhoopProtocolTests/Resources/frame_integrity_oracle.json"
+        const val SWIFT_COPY = "core/WhoopProtocol/Tests/WhoopProtocolTests/Resources/frame_integrity_oracle.json"
     }
 }

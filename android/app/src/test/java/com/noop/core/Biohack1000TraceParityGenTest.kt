@@ -70,9 +70,9 @@ import org.junit.Test
 /**
  * R6-01b-5 unified parity pack relocated to `:app` (`ADR-002`): 1,000 synthetic traces through JNI-backed Swift `CorePk`
  * (`pk.*`), `:biohack-core` stats, and `:biohack-core` twin, checked by parsed value against
- * `noop-android/Tools/parity_cases/biohack/traces_1000.json`.
+ * `testdata/parity_cases/biohack/traces_1000.json`.
  *
- * Regenerate: `GOOSE_WRITE_BIOHACK_PARITY=1 ./gradlew -p noop-android/android :app:testDemoDebugUnitTest --tests '*Biohack1000Trace*'`.
+ * Regenerate: `GOOSE_WRITE_BIOHACK_PARITY=1 ./gradlew -p android :app:testDemoDebugUnitTest --tests '*Biohack1000Trace*'`.
  */
 class Biohack1000TraceParityGenTest {
 
@@ -837,11 +837,10 @@ private object TraceGoldenJson {
     }
 
     fun dir(name: String): File = listOf(
-        "../../Tools/parity_cases/$name",
-        "../Tools/parity_cases/$name",
-        "Tools/parity_cases/$name",
-        "noop-android/Tools/parity_cases/$name",
-    ).map(::File).firstOrNull { it.parentFile?.isDirectory == true } ?: File("../../Tools/parity_cases/$name")
+        "../../testdata/parity_cases/$name",
+        "../testdata/parity_cases/$name",
+        "testdata/parity_cases/$name",
+    ).map(::File).firstOrNull { it.parentFile?.isDirectory == true } ?: File("../../testdata/parity_cases/$name")
 
     fun writeOrVerify(dir: File, writeEnv: String, files: Map<String, String>) {
         if (System.getenv(writeEnv) == "1") {

@@ -104,12 +104,12 @@ class DeployPhoneTest(unittest.TestCase):
         self.git("commit", "--allow-empty", "-m", "Previous build")
         self.prev_sha = self.git("rev-parse", "HEAD")
         for name in ("scripts/deploy-phone", "scripts/check", "scripts/release_rc.sh", "scripts/ios_package_unsigned.sh",
-                     "noop-android/Tools/prepare-ios-sideload-app.sh", "noop-android/Config/Goose.xcconfig"):
+                     "scripts/prepare-ios-sideload-app.sh", "ios/Config/Goose.xcconfig"):
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / name, self.repo / name)
-        gradlew = self.repo / "noop-android/android/gradlew"
+        gradlew = self.repo / "android/gradlew"
         gradlew.parent.mkdir()
-        gradlew.symlink_to("../../../bin/stub")
+        gradlew.symlink_to("../../bin/stub")
         (gradlew.parent / ".gitignore").write_text("/app/build/\n")
         self.git("add", ".")
         self.git("commit", "-m", "Deployment tooling")

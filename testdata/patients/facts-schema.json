@@ -44,7 +44,7 @@
     "A": {
       "label": "Dense mixed models",
       "role": "Primary full-route coverage patient; must emit >= minimumPatientAKeys facts.",
-      "generatedFactsFile": "noop-android/spec/patients/generated/a.facts.json",
+      "generatedFactsFile": "spec/patients/generated/a.facts.json",
       "required": true
     },
     "B": {
@@ -53,7 +53,7 @@
       "zoneId": "America/Denver",
       "clockIso": "2027-03-15T21:10:00",
       "clockEpochSec": 1805166600,
-      "generatedFactsFile": "noop-android/spec/patients/generated/b.facts.json",
+      "generatedFactsFile": "spec/patients/generated/b.facts.json",
       "required": true,
       "disjointFromA": true
     },
@@ -63,7 +63,7 @@
       "zoneId": "Pacific/Auckland",
       "clockIso": "2027-05-04T07:20:00",
       "clockEpochSec": 1809372000,
-      "generatedFactsFile": "noop-android/spec/patients/generated/c.facts.json",
+      "generatedFactsFile": "spec/patients/generated/c.facts.json",
       "required": true,
       "mustBeEmpty": true
     }

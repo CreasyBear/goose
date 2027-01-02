@@ -379,7 +379,7 @@ class DesignTokensParityTest {
     /** Every way of writing a compound's name lands on the same compound, so on the same place and colour. */
     @Test
     fun thousandNamesLandOnTheSameCompoundAsTheFixture() {
-        val cases = JSONObject(noopAndroidFile("Tools/parity_cases/design/compound_slots_1000.json").readText()).getJSONArray("cases")
+        val cases = JSONObject(noopAndroidFile("testdata/parity_cases/design/compound_slots_1000.json").readText()).getJSONArray("cases")
         assertEquals(1000, cases.length())
         repeat(cases.length()) { i ->
             val c = cases.getJSONObject(i)

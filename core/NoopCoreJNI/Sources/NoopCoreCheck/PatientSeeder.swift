@@ -23,7 +23,7 @@ func runSeedPatient(_ args: [String]) async throws {
     try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
     let repoRoot = locateRepoRoot()
-    let seedURL = repoRoot.appendingPathComponent("noop-android/testdata/patients/\(patient).seed.json")
+    let seedURL = repoRoot.appendingPathComponent("testdata/patients/\(patient).seed.json")
     let seedData = try Data(contentsOf: seedURL)
     guard let seed = try JSONSerialization.jsonObject(with: seedData) as? [String: Any] else {
         throw NSError(domain: "PatientSeeder", code: 3,
@@ -285,7 +285,7 @@ private func locateRepoRoot() -> URL {
     let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
     var candidate = cwd
     for _ in 0..<8 {
-        if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("noop-android/testdata/patients").path) {
+        if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("testdata/patients").path) {
             return candidate
         }
         candidate = candidate.deletingLastPathComponent()

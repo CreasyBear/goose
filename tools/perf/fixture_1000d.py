@@ -2,7 +2,7 @@
 """W6.2 P01 — Deterministic 1,000-day / 3,650-day synthetic SQLite fixture generator.
 
 Reads the canonical GRDB schema oracle:
-  noop-android/Packages/WhoopStore/Tests/WhoopStoreTests/Resources/schema_oracle.json
+  core/WhoopStore/Tests/WhoopStoreTests/Resources/schema_oracle.json
 and materializes ONLY the exact columns, affinities, NOT NULL constraints, defaults,
 PRIMARY KEY orders, and explicit indices declared there (ZERO fixture-only indexes,
 ZERO WITHOUT ROWID, ZERO personal data, ZERO wall-clock or random calls).
@@ -34,8 +34,7 @@ CHUNK_SIZE = 1000
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ORACLE_PATH = (
     REPO_ROOT
-    / "noop-android"
-    / "Packages"
+    / "core"
     / "WhoopStore"
     / "Tests"
     / "WhoopStoreTests"

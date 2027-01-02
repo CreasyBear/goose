@@ -58,7 +58,7 @@ class TsSourceStoreTest {
         exec("INSERT INTO hrSample (deviceId, ts, bpm, synced) VALUES ('legacy-dev', 1736000001, 58, 1)")
         exec("INSERT INTO rrInterval (deviceId, ts, rrMs, seq, synced, ord, srcChannel) VALUES ('legacy-dev', 1736000001, 820, 0, 0, 0, 5)")
 
-        val migration = File(findNoopAndroidRoot(), "Packages/WhoopStore/Sources/WhoopStore/Database.swift").readText()
+        val migration = File(findNoopAndroidRoot(), "core/WhoopStore/Sources/WhoopStore/Database.swift").readText()
             .substringAfter("registerMigration(\"v92-ts-source\")").substringBefore("return migrator")
         val ddl = Regex("\"\"\"([\\s\\S]*?)\"\"\"").findAll(migration).map { it.groupValues[1].trimIndent() }.toList()
         val (alterTables, createAlt) = ddl
@@ -150,7 +150,7 @@ class TsSourceStoreTest {
     @Test
     fun crossTwinEnumAndSchemaOracleParity() {
         val repoRoot = findNoopAndroidRoot()
-        val swiftEnumFile = File(repoRoot, "Packages/WhoopStore/Sources/WhoopStore/TimestampSource.swift")
+        val swiftEnumFile = File(repoRoot, "core/WhoopStore/Sources/WhoopStore/TimestampSource.swift")
         assertTrue("Expected Swift TimestampSource.swift at ${swiftEnumFile.path}", swiftEnumFile.exists())
         val swiftText = swiftEnumFile.readText()
         fun swiftTags(type: String): Set<String> = Regex("""=\s*"([a-z-]+)"""")
@@ -159,7 +159,7 @@ class TsSourceStoreTest {
         assertEquals(TsStorageSource.VALID_TAGS, swiftTags("TimestampSource"))
         assertEquals(WriteClock.VALID_TAGS, swiftTags("WriteClock"))
 
-        val oracleFile = File(repoRoot, "Packages/WhoopStore/Tests/WhoopStoreTests/Resources/schema_oracle.json")
+        val oracleFile = File(repoRoot, "core/WhoopStore/Tests/WhoopStoreTests/Resources/schema_oracle.json")
         assertTrue("Expected schema_oracle.json at ${oracleFile.path}", oracleFile.exists())
         val oracle = JSONObject(oracleFile.readText())
         val sources = oracle.getJSONObject("timestampSources")
@@ -237,13 +237,10 @@ class TsSourceStoreTest {
     private fun findNoopAndroidRoot(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".")
         while (dir != null) {
-            if (File(dir, "Packages/WhoopStore/Sources/WhoopStore/TimestampSource.swift").exists()) return dir
-            if (File(dir, "noop-android/Packages/WhoopStore/Sources/WhoopStore/TimestampSource.swift").exists()) {
-                return File(dir, "noop-android")
-            }
+            if (File(dir, "core/WhoopStore/Sources/WhoopStore/TimestampSource.swift").exists()) return dir
             dir = dir.parentFile
         }
-        throw AssertionError("Could not locate noop-android root from ${System.getProperty("user.dir")}")
+        throw AssertionError("Could not locate repo root from ${System.getProperty("user.dir")}")
     }
 
     private fun exec(sql: String) {

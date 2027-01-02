@@ -8,7 +8,7 @@ package com.noop.protocol
  *
  * Deliberately does not guess a version: rendering unrelated bytes as firmware is worse than "unknown"
  * because it looks authoritative. The Swift twin `WhoopProtocol.firmwareGateDiagnostic` still reports a late
- * window and the name end; this side dropped both (see noop-android/PROVENANCE.md).
+ * window and the name end; this side dropped both (see docs/UPSTREAM.md).
  */
 fun firmwareGateDiagnostic(length: Int, hexWindow: String): String =
     "fw gate: no version decoded — hello body len=$length is not the decodable shape" +
