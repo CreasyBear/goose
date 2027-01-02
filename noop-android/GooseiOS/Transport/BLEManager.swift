@@ -253,6 +253,9 @@ public final class BLEManager: NSObject, ObservableObject, BLERelayTarget {
     public func setActiveDeviceId(_ id: String) { offload.setActiveDeviceId(id) }
     public func syncNow() { offload.syncNow() }
     public func abortBackfill() { offload.abortBackfill() }
+    public var hasPersistedSyncHold: Bool { offload.hasPersistedSyncHold }
+    public func refreshPersistedSyncHold() { offload.refreshPersistedSyncHold() }
+    @discardableResult public func clearStuckSyncHold() async -> Bool { await offload.clearStuckSyncHold() }
     public func armPendingManualSync() { offload.armPendingManualSync() }
     public func pruneRaw() { offload.pruneRaw() }
     public func storageStats() async -> (decodedRows: Int, rawBatches: Int, rawBytes: Int)? { await offload.storageStats() }

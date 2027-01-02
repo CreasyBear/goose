@@ -1544,6 +1544,7 @@ internal fun WhoopClientAssembly.drainWriteQueue() {
     releasePendingMgMutation(item)
     if (item.cmd == CommandNumber.GET_DATA_RANGE && item.historyTicket == history.offloadGeneration.get() && history.backfilling) {
         diagnostics.offloadRangeBeforeSeq = item.commandSeq
+        diagnostics.offloadRangeBeforeGeneration = item.historyTicket
     }
     if (item.cmd == CommandNumber.SEND_HISTORICAL_DATA || item.positiveAck) {
         if (!history.activeHistoryWriteAccepted && !history.linkHasUnsettledHistoryAttempt) {

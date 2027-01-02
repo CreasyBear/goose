@@ -1579,4 +1579,830 @@ final class StrapFrameCountTests: XCTestCase {
             XCTAssertTrue(acked.isEmpty)
         }
     }
+
+    // MARK: - Build 12: Covered Clock-Changed Empty END Hold Recovery
+
+    private static func le16(_ value: UInt16) -> [UInt8] {
+        [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)]
+    }
+
+    /// Verified 36-byte padded WHOOP 5/MG `HISTORY_END` (type 49, subtype 2, 3 zero pad bytes) matching hardware `50.38.1.0`.
+    private static func paddedWhoop5End(
+        trim: UInt32,
+        secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00],
+        says: Int,
+        unix: UInt32,
+        subsec: UInt16 = 0x370A,
+        seq: UInt8 = 0x6A,
+        trailingPad: [UInt8] = [0, 0, 0]
+    ) -> [UInt8] {
+        let inner: [UInt8] = [49, seq, 2]
+            + le32(Int(truncatingIfNeeded: unix))
+            + le16(subsec)
+            + le32(says)
+            + le32(Int(truncatingIfNeeded: trim))
+            + secondWord
+            + trailingPad
+        return framed(inner)
+    }
+
+    private static func whoop5Event(kind: UInt8, seq: UInt8, unix: Int) -> [UInt8] {
+        framed([48, seq, kind, 0] + le32(unix) + [0, 0, 0, 0])
+    }
+
+    private static func whoop4Record(unix: Int) -> [UInt8] {
+        var payload = [UInt8](repeating: 0, count: 73)
+        payload.replaceSubrange(4..<8, with: le32(unix))
+        payload[71] = 64
+        return frameFromPayload(payload, type: 47, seq: 25)
+    }
+
+    private static func whoop4End(trim: UInt32, says: Int, unix: UInt32, subsec: UInt16 = 0, seq: UInt8 = 0) -> [UInt8] {
+        let payload = le32(Int(truncatingIfNeeded: unix)) + le16(subsec) + le32(says)
+            + le32(Int(truncatingIfNeeded: trim)) + [1, 2, 3, 4]
+        return frameFromPayload(payload, type: 49, seq: seq, cmd: 2)
+    }
+
+    /// Build 12 shared fixture: owned MG sync with persistent SQLite store + RawHistoryArchives.
+    /// 60/60 submitted (token A) -> immediate clock-changed empty END A (seconds-only, subsecond-only,
+    /// and full incident replay with extra empty A + stored B rows + repeated empty Bs) -> hold persisted
+    /// fail-closed with `stopSync == true` -> reopen store -> fresh correlated range at A -> 62/62 B
+    /// (60 type-47 + DATA_05 type-48 kinds 29 and 110 at zero-based positions 30/31) at +4 clears candidate
+    /// hold, emits exact ACK B (no second ACK A), drains block C + HISTORY_COMPLETE cleanly.
+    func testCoveredClockOnlyEndCannotPoisonVerifiedSuccessorAfterReopen() async throws {
+        let startFrame = Self.framed([49, 0, 1, 0])
+        let completeFrame = Self.framed([49, 0, 3, 0])
+        let trimA: UInt32 = 1014
+        let trimB: UInt32 = 1018
+        let trimC: UInt32 = 1022
+        let secondWordA: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let tokenA = Self.le32(Int(trimA)) + secondWordA
+        let tokenB = Self.le32(Int(trimB)) + secondWordA
+        let tokenC = Self.le32(Int(trimC)) + secondWordA
+        let baseEndUnix = UInt32(start + 600)
+
+        func makeBlockBFrames(offset: Int) throws -> [[UInt8]] {
+            var frames: [[UInt8]] = []
+            for idx in 0..<60 {
+                if idx == 30 {
+                    frames.append(Self.whoop5Event(kind: 29, seq: 30, unix: start + offset + 30))
+                    frames.append(Self.whoop5Event(kind: 110, seq: 31, unix: start + offset + 31))
+                }
+                frames.append(try record(offset + idx))
+            }
+            return frames
+        }
+
+        // 1. Primary shared fixture (seconds-only change + store reopen + block C + HISTORY_COMPLETE).
+        for variant in ["secondsOnly", "subsecondOnly", "incidentReplay"] {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("b12-covered-\(variant)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let dbPath = dir.appendingPathComponent("whoop.sqlite").path
+            let archives = RawHistoryArchives(root: dir.appendingPathComponent("archives", isDirectory: true))
+
+            let recordsA = try (0..<60).map { try record($0) }
+            let framesB = try makeBlockBFrames(offset: 100)
+            let recordsC = try (200..<205).map { try record($0) }
+            let endA = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix, subsec: 0x1000, seq: 1)
+            let endAClockChanged: [UInt8] = variant == "subsecondOnly"
+                ? Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix, subsec: 0x1001, seq: 2)
+                : Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix + 1, subsec: 0x1000, seq: 2)
+            let endB = Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 62, unix: baseEndUnix + 120, subsec: 0x2000, seq: 10)
+            let endC = Self.paddedWhoop5End(trim: trimC, secondWord: secondWordA, says: 5, unix: baseEndUnix + 180, subsec: 0x2100, seq: 11)
+
+            // Attempt 1: 60/60 submitted -> immediate clock-changed empty END A -> fail-closed candidate hold.
+            let store1 = try await WhoopStore(path: dbPath)
+            var emittedAttempt1: [[UInt8]] = []
+            let attempt1Id = UUID()
+            let bf1 = Backfiller(
+                store: store1,
+                deviceId: "mg",
+                ackTrim: { _, endData in
+                    emittedAttempt1.append(endData)
+                },
+                enableRawCapture: true,
+                archives: archives
+            )
+            bf1.begin(family: .whoop5, linkGeneration: 1, attempt: attempt1Id)
+            bf1.recordFreshExternalRange(ExternalTrimRange(readPointer: 1000, writePointer: 1090, capacity: 131_072))
+            await bf1.ingest(startFrame, origin: .dataChannel)
+            for f in recordsA { await bf1.ingest(f, origin: .dataChannel) }
+            let ansA = await bf1.take(endA, origin: .dataChannel)
+            XCTAssertNil(ansA?.heldBecause, variant)
+            XCTAssertEqual(ansA?.endData, tokenA.hexLower, variant)
+            XCTAssertEqual(emittedAttempt1, [tokenA], variant)
+            let scopeA = try XCTUnwrap(bf1.pendingHostAckSubmissionScope, variant)
+            let confirmedA = bf1.confirmHostAckSubmitted(
+                source: scopeA.source,
+                generation: scopeA.generation,
+                attempt: scopeA.attempt,
+                sequence: scopeA.sequence,
+                revision: scopeA.revision,
+                digest: scopeA.digest,
+                end: tokenA,
+                rawDurable: bf1.lastAckChunkRawDurable
+            )
+            XCTAssertTrue(confirmedA, "\(variant): host ACK submission confirmation must succeed")
+
+            let revKey = HistoryBlockReceipt.revisionKey(for: "mg")
+            let revAfterA = try await store1.cursor(revKey)
+            let trimAfterA = try await store1.cursor(WhoopStore.strapTrimCursor)
+            XCTAssertEqual(revAfterA, 1, variant)
+            XCTAssertEqual(trimAfterA, Int(trimA), variant)
+
+            // Immediate clock-changed empty END A (no body, no START) -> fail-closed frameMissed + stopSync == true.
+            let ansEmptyA = await bf1.take(endAClockChanged, origin: .dataChannel)
+            XCTAssertEqual(ansEmptyA?.heldBecause, .frameMissed, variant)
+            XCTAssertEqual(ansEmptyA?.stopSync, true, variant)
+            XCTAssertNil(ansEmptyA?.endData, variant)
+            XCTAssertFalse(bf1.isBackfilling, variant)
+            XCTAssertEqual(emittedAttempt1, [tokenA], "\(variant): zero extra ACK on clock-changed empty END")
+            let revAfterEmptyA = try await store1.cursor(revKey)
+            let trimAfterEmptyA = try await store1.cursor(WhoopStore.strapTrimCursor)
+            XCTAssertEqual(revAfterEmptyA, revAfterA, "\(variant): no new receipt on held empty END")
+            XCTAssertEqual(trimAfterEmptyA, Int(trimA), "\(variant): no new cursor on held empty END")
+            let diag = try XCTUnwrap(ansEmptyA?.adjacentEndDiag, variant)
+            XCTAssertTrue(diag.fullTokenEqual, variant)
+            XCTAssertEqual(diag.secondsEqual, variant == "subsecondOnly", variant)
+            XCTAssertEqual(diag.subsecondEqual, variant != "subsecondOnly", variant)
+            XCTAssertTrue(diag.declarationEqual, variant)
+            XCTAssertFalse(diag.startSinceAccepted, variant)
+            XCTAssertFalse(diag.bodySinceAccepted, variant)
+            XCTAssertFalse(diag.lossSinceAccepted, variant)
+            XCTAssertTrue(diag.receiptMatched, variant)
+            XCTAssertTrue(diag.hostSubmitted, variant)
+
+            if variant == "incidentReplay" {
+                // Block 28.6: extra empty A -> earlierBlockHeld.
+                let ansExtraEmptyA = await bf1.take(
+                    Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix + 2, subsec: 0x1000, seq: 3),
+                    origin: .dataChannel
+                )
+                XCTAssertEqual(ansExtraEmptyA?.heldBecause, .earlierBlockHeld)
+
+                // Block 28.7: full 62/62 B arrives in the same attempt -> rows stored into SQLite, held earlierBlockHeld.
+                await bf1.ingest(startFrame, origin: .dataChannel)
+                for f in framesB { await bf1.ingest(f, origin: .dataChannel) }
+                let ansSameAttemptB = await bf1.take(endB, origin: .dataChannel)
+                XCTAssertEqual(ansSameAttemptB?.heldBecause, .earlierBlockHeld)
+                XCTAssertNil(ansSameAttemptB?.endData)
+
+                // Blocks 28.8-28.11: repeated empty Bs -> earlierBlockHeld each.
+                for r in 1...4 {
+                    let emptyB = await bf1.take(
+                        Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 62, unix: baseEndUnix + UInt32(120 + r * 2), subsec: 0x2000, seq: UInt8(10 + r)),
+                        origin: .dataChannel
+                    )
+                    XCTAssertEqual(emptyB?.heldBecause, .earlierBlockHeld)
+                }
+            } else {
+                // Later block in the same attempt must remain held as earlierBlockHeld.
+                await bf1.ingest(startFrame, origin: .dataChannel)
+                for f in framesB { await bf1.ingest(f, origin: .dataChannel) }
+                let sameAttemptB = await bf1.take(endB, origin: .dataChannel)
+                XCTAssertEqual(sameAttemptB?.heldBecause, .earlierBlockHeld, variant)
+                XCTAssertNil(sameAttemptB?.endData, variant)
+            }
+            XCTAssertEqual(emittedAttempt1, [tokenA], variant)
+            let holdBeforeReopen = try await store1.cursor("strap_asked_block:mg")
+            let candBeforeReopen = try await store1.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+            XCTAssertNotEqual(holdBeforeReopen ?? 0, 0, variant)
+            XCTAssertNotNil(candBeforeReopen, variant)
+            bf1.timeoutFired()
+            bf1.linkEnded()
+            try store1.close()
+
+            // Reopen the exact same SQLite store on disk!
+            let store2 = try await WhoopStore(path: dbPath)
+            defer { try? store2.close() }
+
+            // In incidentReplay, verify deduplicated B rows do NOT excuse a missing frame (61/62 must still hold!).
+            if variant == "incidentReplay" {
+                var emittedShort: [[UInt8]] = []
+                let bfShort = Backfiller(store: store2, deviceId: "mg", ackTrim: { _, endData in emittedShort.append(endData) },
+                                         enableRawCapture: true, archives: archives)
+                bfShort.begin(family: .whoop5, linkGeneration: 2, attempt: UUID())
+                bfShort.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 87, capacity: 131_072))
+                await bfShort.ingest(startFrame, origin: .dataChannel)
+                for f in framesB.dropLast() { await bfShort.ingest(f, origin: .dataChannel) }
+                let shortB = await bfShort.take(endB, origin: .dataChannel)
+                XCTAssertEqual(shortB?.heldBecause, .frameMissed, "deduplicated rows must never excuse a missing frame")
+                XCTAssertTrue(emittedShort.isEmpty)
+                bfShort.linkEnded()
+            }
+
+            // Fresh sync (new generation & attempt) with fresh correlated GET_DATA_RANGE at A -> 62/62 B clears hold!
+            var emittedAttempt2: [[UInt8]] = []
+            let bf2 = Backfiller(store: store2, deviceId: "mg", ackTrim: { _, endData in emittedAttempt2.append(endData) },
+                                 enableRawCapture: true, archives: archives)
+            let hasCand = await bf2.hasCoveredCandidateHold()
+            XCTAssertTrue(hasCand, variant)
+            bf2.begin(family: .whoop5, linkGeneration: 3, attempt: UUID())
+            bf2.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 87, capacity: 131_072))
+            await bf2.ingest(startFrame, origin: .dataChannel)
+            for f in framesB { await bf2.ingest(f, origin: .dataChannel) }
+            let ansB = await bf2.take(endB, origin: .dataChannel)
+            XCTAssertNil(ansB?.heldBecause, "\(variant): verified 62/62 successor B must clear covered candidate hold")
+            XCTAssertEqual(ansB?.endData, tokenB.hexLower, variant)
+            XCTAssertEqual(ansB?.adjacentEndDiag?.rangeEligible, true, variant)
+            XCTAssertEqual(ansB?.adjacentEndDiag?.receiptMatched, true, variant)
+            XCTAssertEqual(ansB?.adjacentEndDiag?.hostSubmitted, true, variant)
+            let clearedHold = try await store2.cursor("strap_asked_block:mg")
+            let clearedCand = try await store2.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+            let trimAfterB = try await store2.cursor(WhoopStore.strapTrimCursor)
+            XCTAssertEqual(clearedHold, 0, variant)
+            XCTAssertNil(clearedCand, variant)
+            XCTAssertEqual(trimAfterB, Int(trimB), variant)
+
+            // Follow with another verified block C and HISTORY_COMPLETE.
+            await bf2.ingest(startFrame, origin: .dataChannel)
+            for f in recordsC { await bf2.ingest(f, origin: .dataChannel) }
+            let ansC = await bf2.take(endC, origin: .dataChannel)
+            XCTAssertNil(ansC?.heldBecause, variant)
+            XCTAssertEqual(ansC?.endData, tokenC.hexLower, variant)
+            await bf2.ingest(completeFrame, origin: .dataChannel)
+            XCTAssertFalse(bf2.holdsBack, variant)
+            XCTAssertEqual(emittedAttempt2, [tokenB, tokenC], "\(variant): exact ACK B then C, zero second ACK A")
+        }
+
+        // 2. Exact repeat with outer sequence change alone retains existing exact-repeat behavior.
+        do {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let bf = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) })
+            bf.begin(family: .whoop5)
+            await bf.ingest(startFrame, origin: .dataChannel)
+            for s in 0..<5 { await bf.ingest(try record(s), origin: .dataChannel) }
+            let end1 = Self.paddedWhoop5End(trim: 1200, says: 5, unix: baseEndUnix, subsec: 0x0100, seq: 1)
+            let end2DiffSeqOnly = Self.paddedWhoop5End(trim: 1200, says: 5, unix: baseEndUnix, subsec: 0x0100, seq: 9)
+            let ans1 = await bf.take(end1, origin: .dataChannel)
+            let ans2 = await bf.take(end2DiffSeqOnly, origin: .dataChannel)
+            XCTAssertNil(ans1?.heldBecause)
+            XCTAssertNil(ans2?.heldBecause, "outer sequence change alone must retain exact-repeat waiver")
+            XCTAssertEqual(acked.count, 2)
+        }
+    }
+
+    /// Equal trim (`readPointer == heldTrim`) WITHOUT prior covered-candidate proof MUST remain held across
+    /// repeated retries for BOTH genuine 60/0 zero-frame loss and genuine 59/60 partial loss.
+    func testEqualTrimWithoutPriorCoverageRemainsHeld() async throws {
+        let startFrame = Self.framed([49, 0, 1, 0])
+        let trimA: UInt32 = 2014
+        let trimB: UInt32 = 2018
+        let baseEndUnix = UInt32(start + 600)
+        let recordsA = try (0..<59).map { try record($0) }
+        let recordsB = try (100..<162).map { try record($0) }
+        let endA = Self.paddedWhoop5End(trim: trimA, says: 60, unix: baseEndUnix, seq: 1)
+        let endB = Self.paddedWhoop5End(trim: trimB, says: 62, unix: baseEndUnix + 120, seq: 2)
+
+        for lossCase in ["zeroArrival60_0", "partial59_60"] {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let bfSeed = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) })
+            bfSeed.begin(family: .whoop5)
+            await bfSeed.ingest(startFrame, origin: .dataChannel)
+            if lossCase == "partial59_60" {
+                for f in recordsA { await bfSeed.ingest(f, origin: .dataChannel) }
+            }
+            let seeded = await bfSeed.take(endA, origin: .dataChannel)
+            XCTAssertEqual(seeded?.heldBecause, .frameMissed, lossCase)
+            XCTAssertTrue(acked.isEmpty, lossCase)
+
+            // Even with a fresh correlated GET_DATA_RANGE pinning readPointer == trimA, 5 retries of clean 62/62 B MUST HOLD.
+            for retry in 1...5 {
+                let bfRetry = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) })
+                bfRetry.begin(family: .whoop5, linkGeneration: retry + 1, attempt: UUID())
+                bfRetry.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+                await bfRetry.ingest(startFrame, origin: .dataChannel)
+                for f in recordsB { await bfRetry.ingest(f, origin: .dataChannel) }
+                let retryAns = await bfRetry.take(endB, origin: .dataChannel)
+                XCTAssertEqual(retryAns?.heldBecause, .frameMissed, "\(lossCase) retry \(retry) must hold B")
+                XCTAssertEqual(retryAns?.stopSync, true, "\(lossCase) retry \(retry) must request stopSync")
+                XCTAssertTrue(acked.isEmpty, "\(lossCase) retry \(retry) must emit 0 ACKs")
+            }
+        }
+    }
+
+    /// Mandatory negative controls for covered-candidate hold creation and clearance:
+    /// WHOOP 4, intervening START, changed count, changed second token word, sentinel/short/padding-changed END,
+    /// intervening body/loss/unknown coverage, unsubmitted/peek/mis-scoped receipt, cached/unmatched range,
+    /// ambiguous wrap & capacity change, prior unresolved hold, legacy Build 11 hold without candidate proof,
+    /// corrupt candidate JSON, newer receipt invalidation, live/unknown event substitution on B, and device switch.
+    func testCoveredCandidateMandatoryNegativeControls() async throws {
+        let startFrame = Self.framed([49, 0, 1, 0])
+        let trimA: UInt32 = 3014
+        let trimB: UInt32 = 3018
+        let secondWordA: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let secondWordOther: [UInt8] = [0x20, 0x00, 0x00, 0x00]
+        let baseEndUnix = UInt32(start + 600)
+        let recsA = try (0..<5).map { try record($0) }
+        let recsB = try (20..<25).map { try record($0) }
+        let endA = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: baseEndUnix, subsec: 0x0100, seq: 1)
+        let endAClock = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2)
+        let endB = Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 5, unix: baseEndUnix + 60, subsec: 0x0200, seq: 3)
+
+        func runAndAssertBStaysHeld(
+            label: String,
+            freshRange: ExternalTrimRange? = ExternalTrimRange(readPointer: trimA, writePointer: trimA + 60, capacity: 131_072),
+            setupAttempt1: @MainActor (WhoopStore, Backfiller) async throws -> Void,
+            modifyBeforeAttempt2: (@MainActor (WhoopStore) async throws -> Void)? = nil,
+            device2: String = "mg",
+            bFrames: [[UInt8]]? = nil,
+            bOrigins: [StrapFrameOrigin]? = nil,
+            bEnd: [UInt8]? = nil,
+            useCachedRangeOnly: Bool = false
+        ) async throws {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let bf1 = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            try await setupAttempt1(store, bf1)
+            bf1.linkEnded()
+            let ackCountAfter1 = acked.count
+            try await modifyBeforeAttempt2?(store)
+
+            let bf2 = Backfiller(store: store, deviceId: device2, ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            if useCachedRangeOnly, let freshRange {
+                bf2.rangeReadUnix = start + 650
+                bf2.externalRange = freshRange
+                bf2.begin(family: .whoop5, linkGeneration: 2, attempt: UUID())
+            } else {
+                bf2.begin(family: .whoop5, linkGeneration: 2, attempt: UUID())
+                if let freshRange { bf2.recordFreshExternalRange(freshRange) }
+            }
+            await bf2.ingest(startFrame, origin: .dataChannel)
+            let framesToSend = bFrames ?? recsB
+            for (idx, f) in framesToSend.enumerated() {
+                let orig = bOrigins.map { $0[idx] } ?? .dataChannel
+                await bf2.ingest(f, origin: orig)
+            }
+            let ansB = await bf2.take(bEnd ?? endB, origin: .dataChannel)
+            XCTAssertNotNil(ansB?.heldBecause, "\(label): successor B MUST remain held")
+            XCTAssertNil(ansB?.endData, "\(label): successor B MUST emit 0 ACK")
+            XCTAssertEqual(acked.count, ackCountAfter1, "\(label): no ACK may be emitted in attempt 2")
+        }
+
+        func seedSubmittedA(
+            _ bf: Backfiller,
+            priorRange: ExternalTrimRange? = ExternalTrimRange(readPointer: 3000, writePointer: 3050, capacity: 131_072)
+        ) async {
+            bf.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+            if let priorRange { bf.recordFreshExternalRange(priorRange) }
+            await bf.ingest(startFrame, origin: .dataChannel)
+            for f in recsA { await bf.ingest(f, origin: .dataChannel) }
+            let ansA = await bf.take(endA, origin: .dataChannel)
+            XCTAssertNil(ansA?.heldBecause)
+            if let scope = bf.pendingHostAckSubmissionScope {
+                let ok = bf.confirmHostAckSubmitted(
+                    source: scope.source, generation: scope.generation, attempt: scope.attempt,
+                    sequence: scope.sequence, revision: scope.revision, digest: scope.digest,
+                    end: scope.end, rawDurable: bf.lastAckChunkRawDurable
+                )
+                XCTAssertTrue(ok)
+            }
+        }
+
+        // 1. WHOOP 4 never gets covered-candidate clearance.
+        do {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let bf1 = Backfiller(store: store, deviceId: "w4", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bf1.begin(family: .whoop4, linkGeneration: 1, attempt: UUID())
+            await bf1.ingest(frameFromPayload([], type: 49, seq: 0, cmd: 1), origin: .dataChannel)
+            for s in 0..<5 { await bf1.ingest(Self.whoop4Record(unix: start + s), origin: .dataChannel) }
+            let ans1 = await bf1.take(Self.whoop4End(trim: trimA, says: 5, unix: baseEndUnix), origin: .dataChannel)
+            XCTAssertNil(ans1?.heldBecause)
+            XCTAssertNil(bf1.pendingHostAckSubmissionScope, "WHOOP 4 must not produce covered receipt scope")
+            let held1 = await bf1.take(Self.whoop4End(trim: trimA, says: 5, unix: baseEndUnix + 1, seq: 1), origin: .dataChannel)
+            XCTAssertEqual(held1?.heldBecause, .frameMissed)
+
+            let bf2 = Backfiller(store: store, deviceId: "w4", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bf2.begin(family: .whoop4, linkGeneration: 2, attempt: UUID())
+            bf2.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 60, capacity: 131_072))
+            await bf2.ingest(frameFromPayload([], type: 49, seq: 0, cmd: 1), origin: .dataChannel)
+            for s in 20..<25 { await bf2.ingest(Self.whoop4Record(unix: start + s), origin: .dataChannel) }
+            let ans2 = await bf2.take(Self.whoop4End(trim: trimB, says: 5, unix: baseEndUnix + 60), origin: .dataChannel)
+            XCTAssertEqual(ans2?.heldBecause, .frameMissed, "WHOOP 4 must never clear hold via covered candidate")
+            XCTAssertEqual(acked.count, 1)
+        }
+
+        // 2. Intervening START between A and empty END.
+        try await runAndAssertBStaysHeld(label: "interveningSTART", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            await bf1.ingest(startFrame, origin: .dataChannel)
+            let held = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+            XCTAssertEqual(held?.adjacentEndDiag?.startSinceAccepted, true)
+        })
+
+        // 3. Changed declared count.
+        try await runAndAssertBStaysHeld(label: "changedDeclaredCount", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            let badCount = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 6, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2)
+            let held = await bf1.take(badCount, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+        })
+
+        // 4. Same page with changed second token word.
+        try await runAndAssertBStaysHeld(label: "changedSecondWord", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            let diffSecond = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordOther, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2)
+            let held = await bf1.take(diffSecond, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+            XCTAssertEqual(held?.adjacentEndDiag?.fullTokenEqual, false)
+        })
+
+        // 5. Sentinel unix (0 / UInt32.max), sentinel subsec (UInt16.max), altered trailing padding/length.
+        for (tag, badEnd) in [
+            ("sentinelUnixZero", Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: 0, subsec: 0x0100, seq: 2)),
+            ("sentinelUnixMax", Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: UInt32.max, subsec: 0x0100, seq: 2)),
+            ("sentinelSubsecMax", Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: UInt16.max, seq: 2)),
+            ("mismatchedPadding", Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2, trailingPad: [0, 0, 1])),
+            ("unpaddedLength", Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2, trailingPad: [])),
+        ] {
+            try await runAndAssertBStaysHeld(label: tag, setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                let held = await bf1.take(badEnd, origin: .dataChannel)
+                XCTAssertEqual(held?.heldBecause, .frameMissed, tag)
+            })
+        }
+
+        // 6. Intervening DATA_05 event, stray loss marker, or unknown caller coverage (`keptElsewhere == nil`).
+        try await runAndAssertBStaysHeld(label: "interveningDataEvent", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            await bf1.ingest(Self.whoop5Event(kind: 29, seq: 5, unix: start + 10), origin: .dataChannel)
+            let held = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+        })
+        try await runAndAssertBStaysHeld(label: "interveningLossMarker", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            await bf1.ingest([], origin: .dataChannel)
+            let held = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+        })
+        try await runAndAssertBStaysHeld(label: "unknownCallerCoverage", setupAttempt1: { _, bf1 in
+            await seedSubmittedA(bf1)
+            bf1.judge(by: HistoryBasis(clock: nil, oldestUnix: nil, newestUnix: nil, nowUnix: start + 700, keptElsewhere: nil))
+            let held = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+        })
+
+        // 7. Unsubmitted prior receipt (peek mode / consent off / declined ACK / mis-scoped confirmation).
+        try await runAndAssertBStaysHeld(label: "hostNotSubmitted", setupAttempt1: { _, bf1 in
+            bf1.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+            await bf1.ingest(startFrame, origin: .dataChannel)
+            for f in recsA { await bf1.ingest(f, origin: .dataChannel) }
+            let ansA = await bf1.take(endA, origin: .dataChannel)
+            XCTAssertNil(ansA?.heldBecause)
+            // Mis-scoped confirmation (rawDurable == false) must fail closed.
+            if let scope = bf1.pendingHostAckSubmissionScope {
+                XCTAssertFalse(bf1.confirmHostAckSubmitted(
+                    source: scope.source, generation: scope.generation, attempt: scope.attempt,
+                    sequence: scope.sequence, revision: scope.revision, digest: scope.digest,
+                    end: scope.end, rawDurable: false
+                ))
+            }
+            let held = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(held?.heldBecause, .frameMissed)
+        })
+
+        // 8. Cached (non-fresh) range MUST NOT clear candidate hold!
+        try await runAndAssertBStaysHeld(
+            label: "cachedRangeOnly",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                let held = await bf1.take(endAClock, origin: .dataChannel)
+                XCTAssertEqual(held?.heldBecause, .frameMissed)
+            },
+            useCachedRangeOnly: true
+        )
+
+        // 9. Ambiguous wrap & capacity mismatch relative to priorRange, plus out-of-range incoming B.
+        try await runAndAssertBStaysHeld(
+            label: "ambiguousWrapPastPriorWrite",
+            freshRange: ExternalTrimRange(readPointer: 1004, writePointer: 1010, capacity: 1024),
+            setupAttempt1: { _, bf1 in
+                let endWrapA = Self.paddedWhoop5End(trim: 1004, secondWord: secondWordA, says: 5, unix: baseEndUnix, subsec: 0x0100, seq: 1)
+                let endWrapAClock = Self.paddedWhoop5End(trim: 1004, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2)
+                bf1.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+                bf1.recordFreshExternalRange(ExternalTrimRange(readPointer: 1000, writePointer: 1020, capacity: 1024))
+                await bf1.ingest(startFrame, origin: .dataChannel)
+                for f in recsA { await bf1.ingest(f, origin: .dataChannel) }
+                _ = await bf1.take(endWrapA, origin: .dataChannel)
+                if let scope = bf1.pendingHostAckSubmissionScope {
+                    _ = bf1.confirmHostAckSubmitted(
+                        source: scope.source, generation: scope.generation, attempt: scope.attempt,
+                        sequence: scope.sequence, revision: scope.revision, digest: scope.digest,
+                        end: scope.end, rawDurable: true
+                    )
+                }
+                _ = await bf1.take(endWrapAClock, origin: .dataChannel)
+            },
+            bEnd: Self.paddedWhoop5End(trim: 1008, secondWord: secondWordA, says: 5, unix: baseEndUnix + 60, subsec: 0x0200, seq: 3)
+        )
+        try await runAndAssertBStaysHeld(
+            label: "capacityMismatch",
+            freshRange: ExternalTrimRange(readPointer: trimA, writePointer: trimA + 60, capacity: 65_536),
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1, priorRange: ExternalTrimRange(readPointer: 3000, writePointer: 3050, capacity: 131_072))
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            }
+        )
+        try await runAndAssertBStaysHeld(
+            label: "incomingOutsideActiveRange",
+            freshRange: ExternalTrimRange(readPointer: trimA, writePointer: trimA + 2, capacity: 131_072),
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            }
+        )
+
+        // 10. Legacy Build 11 hold (matching committed HistoryBlockReceipt cursor, ZERO candidate key) MUST remain held!
+        try await runAndAssertBStaysHeld(
+            label: "missingLegacyCandidateProof",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            modifyBeforeAttempt2: { store in
+                try await store.setHistoryStateString(nil, forKey: "strap_asked_covered_candidate.v1:mg")
+            }
+        )
+
+        // 11. Corrupt candidate JSON and newer receipt invalidation both degrade fail-closed.
+        try await runAndAssertBStaysHeld(
+            label: "corruptCandidateJSON",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            modifyBeforeAttempt2: { store in
+                try await store.setHistoryStateString("{corrupt", forKey: "strap_asked_covered_candidate.v1:mg")
+            }
+        )
+        try await runAndAssertBStaysHeld(
+            label: "newerReceiptInvalidatesCandidate",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            modifyBeforeAttempt2: { store in
+                _ = try await HistoryBlockReceipt.persist(
+                    store: store, source: "mg", frames: [], rows: [:],
+                    generation: 99, attempt: UUID(), sequence: 1, end: []
+                )
+            }
+        )
+
+        // 12. Live-only (.eventChannel) or .unknown event substitution on successor B MUST hold.
+        let fourBPlusEv = Array(recsB.prefix(4)) + [Self.whoop5Event(kind: 29, seq: 9, unix: start + 24)]
+        try await runAndAssertBStaysHeld(
+            label: "unknownEventSubstitutionOnB",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            bFrames: fourBPlusEv,
+            bOrigins: [.dataChannel, .dataChannel, .dataChannel, .dataChannel, .unknown]
+        )
+        try await runAndAssertBStaysHeld(
+            label: "live04EventSubstitutionOnB",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            bFrames: fourBPlusEv,
+            bOrigins: [.dataChannel, .dataChannel, .dataChannel, .dataChannel, .eventChannel]
+        )
+
+        // 13. Blocker 2: Missing Attempt-1 `priorRange` MUST fail closed to an ordinary hold (zero candidate).
+        try await runAndAssertBStaysHeld(
+            label: "missingAttempt1PriorRange",
+            setupAttempt1: { store, bf1 in
+                await seedSubmittedA(bf1, priorRange: nil)
+                XCTAssertNil(bf1.pendingHostAckSubmissionScope, "missing Attempt-1 priorRange must not arm covered receipt scope")
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+                let cand = try await store.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+                XCTAssertNil(cand, "missing Attempt-1 priorRange must persist zero covered candidate")
+            }
+        )
+
+        // 14. Blocker 2: Single-lap elapsed ceiling overrun (strap clock > capacity/72h) & backward `endUnix` fail closed!
+        try await runAndAssertBStaysHeld(
+            label: "strapClockExceedsSingleLapCeiling",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            bEnd: Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 5, unix: baseEndUnix + 131_073, subsec: 0x0200, seq: 3)
+        )
+        try await runAndAssertBStaysHeld(
+            label: "strapClockMovedBackward",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            bEnd: Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 5, unix: baseEndUnix - 1, subsec: 0x0200, seq: 3)
+        )
+        // Small 1024-page ring: elapsed 1,500s > maxSingleLapSeconds(1024) = 1,024s -> rejected against full-lap alias!
+        try await runAndAssertBStaysHeld(
+            label: "smallRingFullLapElapsedCeiling",
+            freshRange: ExternalTrimRange(readPointer: 100, writePointer: 120, capacity: 1024),
+            setupAttempt1: { _, bf1 in
+                let end100 = Self.paddedWhoop5End(trim: 100, secondWord: secondWordA, says: 5, unix: baseEndUnix, subsec: 0x0100, seq: 1)
+                let end100Clock = Self.paddedWhoop5End(trim: 100, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1, subsec: 0x0100, seq: 2)
+                bf1.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+                bf1.recordFreshExternalRange(ExternalTrimRange(readPointer: 90, writePointer: 115, capacity: 1024))
+                await bf1.ingest(startFrame, origin: .dataChannel)
+                for f in recsA { await bf1.ingest(f, origin: .dataChannel) }
+                _ = await bf1.take(end100, origin: .dataChannel)
+                if let scope = bf1.pendingHostAckSubmissionScope {
+                    _ = bf1.confirmHostAckSubmitted(
+                        source: scope.source, generation: scope.generation, attempt: scope.attempt,
+                        sequence: scope.sequence, revision: scope.revision, digest: scope.digest,
+                        end: scope.end, rawDurable: true
+                    )
+                }
+                _ = await bf1.take(end100Clock, origin: .dataChannel)
+            },
+            bEnd: Self.paddedWhoop5End(trim: 104, secondWord: secondWordA, says: 5, unix: baseEndUnix + 1_500, subsec: 0x0200, seq: 3)
+        )
+
+        // 15. Blocker 3: Valid B seconds paired with `subsec == 0xFFFF` sentinel MUST fail closed!
+        try await runAndAssertBStaysHeld(
+            label: "successorBSubsecSentinel",
+            setupAttempt1: { _, bf1 in
+                await seedSubmittedA(bf1)
+                _ = await bf1.take(endAClock, origin: .dataChannel)
+            },
+            bEnd: Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 5, unix: baseEndUnix + 60, subsec: UInt16.max, seq: 3)
+        )
+    }
+
+    /// Blocker 1 + Blocker 2 (host wall-clock single-lap ceiling) + Blocker 6 (`mayClearHoldAndAdvanceTrim == false`):
+    ///  1. Short B (61/62) observed while covered candidate A (+14) is active persists B's obligation atomically:
+    ///     - weakened retry of B declaring 61/61 MUST STAY HELD,
+    ///     - disjoint C at +22 MUST STAY HELD,
+    ///     - partial external trim at +16 (past A=+14 but still <= B=+18) MUST STAY HELD,
+    ///     - verified complete 62/62 B covering B's observed anchors clears cleanly!
+    ///  2. Host wall clock advancing past single-lap ceiling (`> 131_072s`) fails closed even with valid strap clock.
+    ///  3. `mayClearHoldAndAdvanceTrim = { false }` (peek mode) refuses to clear candidate hold or advance `strap_trim`.
+    func testV4Blockers1ShortBObligation2WallCeilingAnd6HostGate() async throws {
+        let startFrame = Self.framed([49, 0, 1, 0])
+        let secondWordA: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let trimA: UInt32 = 4014
+        let trimB: UInt32 = 4018
+        let trimC: UInt32 = 4022
+        let tokenA = Self.le32(Int(trimA)) + secondWordA
+        let tokenB = Self.le32(Int(trimB)) + secondWordA
+        let baseEndUnix = UInt32(start + 600)
+        let recsA = try (0..<60).map { try record($0) }
+        var framesB: [[UInt8]] = []
+        for idx in 0..<60 {
+            if idx == 30 {
+                framesB.append(Self.whoop5Event(kind: 29, seq: 30, unix: start + 130))
+                framesB.append(Self.whoop5Event(kind: 110, seq: 31, unix: start + 131))
+            }
+            framesB.append(try record(100 + idx))
+        }
+        let recsC = try (200..<205).map { try record($0) }
+        let endA = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix, subsec: 0x1000, seq: 1)
+        let endAClock = Self.paddedWhoop5End(trim: trimA, secondWord: secondWordA, says: 60, unix: baseEndUnix + 1, subsec: 0x1000, seq: 2)
+        let endB62 = Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 62, unix: baseEndUnix + 120, subsec: 0x2000, seq: 3)
+        let endB61Weakened = Self.paddedWhoop5End(trim: trimB, secondWord: secondWordA, says: 61, unix: baseEndUnix + 130, subsec: 0x2001, seq: 4)
+        let endC = Self.paddedWhoop5End(trim: trimC, secondWord: secondWordA, says: 5, unix: baseEndUnix + 140, subsec: 0x2002, seq: 5)
+
+        // Part 1: Blocker 1 — short B (61/62) cannot be skipped by weakened 61/61 B, disjoint C, or partial ext trim.
+        do {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let bf1 = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bf1.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+            bf1.recordFreshExternalRange(ExternalTrimRange(readPointer: 4000, writePointer: 4090, capacity: 131_072))
+            await bf1.ingest(startFrame, origin: .dataChannel)
+            for f in recsA { await bf1.ingest(f, origin: .dataChannel) }
+            let ansA = await bf1.take(endA, origin: .dataChannel)
+            XCTAssertNil(ansA?.heldBecause)
+            let scopeA = try XCTUnwrap(bf1.pendingHostAckSubmissionScope)
+            XCTAssertTrue(bf1.confirmHostAckSubmitted(
+                source: scopeA.source, generation: scopeA.generation, attempt: scopeA.attempt,
+                sequence: scopeA.sequence, revision: scopeA.revision, digest: scopeA.digest,
+                end: tokenA, rawDurable: true
+            ))
+            let heldA = await bf1.take(endAClock, origin: .dataChannel)
+            XCTAssertEqual(heldA?.heldBecause, .frameMissed)
+            bf1.linkEnded()
+
+            // Fresh Attempt 2: short B arrives (61 of 62) -> persists B's obligation atomically on candidate A!
+            let bfShort = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfShort.begin(family: .whoop5, linkGeneration: 2, attempt: UUID())
+            bfShort.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfShort.ingest(startFrame, origin: .dataChannel)
+            for f in framesB.dropLast() { await bfShort.ingest(f, origin: .dataChannel) }
+            let ansShortB = await bfShort.take(endB62, origin: .dataChannel)
+            XCTAssertEqual(ansShortB?.heldBecause, .frameMissed)
+            XCTAssertEqual(acked, [tokenA])
+            bfShort.linkEnded()
+
+            // Attempt 3: weakened retry of B claiming 61/61 MUST STAY HELD!
+            let bfWeak = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfWeak.begin(family: .whoop5, linkGeneration: 3, attempt: UUID())
+            bfWeak.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfWeak.ingest(startFrame, origin: .dataChannel)
+            for f in framesB.dropLast() { await bfWeak.ingest(f, origin: .dataChannel) }
+            let ansWeak = await bfWeak.take(endB61Weakened, origin: .dataChannel)
+            XCTAssertEqual(ansWeak?.heldBecause, .frameMissed, "weakened 61/61 retry of short B must NOT clear hold")
+            XCTAssertEqual(acked, [tokenA])
+            bfWeak.linkEnded()
+
+            // Attempt 4: disjoint clean C at +22 MUST STAY HELD!
+            let bfC = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfC.begin(family: .whoop5, linkGeneration: 4, attempt: UUID())
+            bfC.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfC.ingest(startFrame, origin: .dataChannel)
+            for f in recsC { await bfC.ingest(f, origin: .dataChannel) }
+            let ansC = await bfC.take(endC, origin: .dataChannel)
+            XCTAssertEqual(ansC?.heldBecause, .frameMissed, "disjoint C at +22 must NOT skip short B obligation")
+            XCTAssertEqual(acked, [tokenA])
+            bfC.linkEnded()
+
+            // Attempt 5: partial external trim at +16 (past A=+14, but B=+18 is STILL in [16, +90)) MUST STAY HELD!
+            let bfPartialExt = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfPartialExt.begin(family: .whoop5, linkGeneration: 5, attempt: UUID())
+            bfPartialExt.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA + 2, writePointer: trimA + 90, capacity: 131_072))
+            await bfPartialExt.ingest(startFrame, origin: .dataChannel)
+            for f in recsC { await bfPartialExt.ingest(f, origin: .dataChannel) }
+            let ansPartialExt = await bfPartialExt.take(endC, origin: .dataChannel)
+            XCTAssertEqual(ansPartialExt?.heldBecause, .frameMissed, "external trim past A but not past B must NOT drop B obligation")
+            XCTAssertEqual(acked, [tokenA])
+            bfPartialExt.linkEnded()
+
+            // Attempt 6: Blocker 6 host gate (`mayClearHoldAndAdvanceTrim == false`) MUST NOT clear hold or advance trim!
+            let bfPeek = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfPeek.mayClearHoldAndAdvanceTrim = { false }
+            bfPeek.begin(family: .whoop5, linkGeneration: 6, attempt: UUID())
+            bfPeek.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfPeek.ingest(startFrame, origin: .dataChannel)
+            for f in framesB { await bfPeek.ingest(f, origin: .dataChannel) }
+            let ansPeek = await bfPeek.take(endB62, origin: .dataChannel)
+            XCTAssertEqual(ansPeek?.heldBecause, .rawNotStored, "disabled host ACK gate must withhold clearance")
+            let holdAfterPeek = try await store.cursor("strap_asked_block:mg")
+            let trimAfterPeek = try await store.cursor(WhoopStore.strapTrimCursor)
+            XCTAssertNotEqual(holdAfterPeek ?? 0, 0, "peek retry must keep persisted hold intact")
+            XCTAssertEqual(trimAfterPeek, Int(trimA), "peek retry must NOT advance strap_trim")
+            XCTAssertEqual(acked, [tokenA])
+            bfPeek.linkEnded()
+
+            // Attempt 7: Complete 62/62 B with active host gate clears both A and B's obligation atomically!
+            let bfComplete = Backfiller(store: store, deviceId: "mg", ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfComplete.begin(family: .whoop5, linkGeneration: 7, attempt: UUID())
+            bfComplete.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfComplete.ingest(startFrame, origin: .dataChannel)
+            for f in framesB { await bfComplete.ingest(f, origin: .dataChannel) }
+            let ansFullB = await bfComplete.take(endB62, origin: .dataChannel)
+            XCTAssertNil(ansFullB?.heldBecause, "verified complete 62/62 B covering B's anchors must clear hold cleanly")
+            XCTAssertEqual(ansFullB?.endData, tokenB.hexLower)
+            XCTAssertEqual(acked, [tokenA, tokenB])
+            let finalHold = try await store.cursor("strap_asked_block:mg")
+            let finalTrim = try await store.cursor(WhoopStore.strapTrimCursor)
+            let finalCand = try await store.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+            XCTAssertEqual(finalHold, 0)
+            XCTAssertEqual(finalTrim, Int(trimB))
+            XCTAssertNil(finalCand)
+        }
+
+        // Part 2: Blocker 2 host wall-clock ceiling (`nowUnix - createdAtUnix > maxSingleLapSeconds`) fails closed!
+        do {
+            let store = try await WhoopStore.inMemory()
+            var acked: [[UInt8]] = []
+            let t0 = Date(timeIntervalSince1970: TimeInterval(start + 1_000))
+            let tStale = Date(timeIntervalSince1970: TimeInterval(start + 1_000 + 200_000)) // > 131_072s ceiling!
+            let bf1 = Backfiller(store: store, sessionClock: .fixed(instant: t0, zone: .gmt), deviceId: "mg",
+                                 ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bf1.begin(family: .whoop5, linkGeneration: 1, attempt: UUID())
+            bf1.recordFreshExternalRange(ExternalTrimRange(readPointer: 4000, writePointer: 4090, capacity: 131_072))
+            await bf1.ingest(startFrame, origin: .dataChannel)
+            for f in recsA { await bf1.ingest(f, origin: .dataChannel) }
+            _ = await bf1.take(endA, origin: .dataChannel)
+            let scope = try XCTUnwrap(bf1.pendingHostAckSubmissionScope)
+            XCTAssertTrue(bf1.confirmHostAckSubmitted(
+                source: scope.source, generation: scope.generation, attempt: scope.attempt,
+                sequence: scope.sequence, revision: scope.revision, digest: scope.digest,
+                end: tokenA, rawDurable: true
+            ))
+            _ = await bf1.take(endAClock, origin: .dataChannel)
+            bf1.linkEnded()
+
+            let bfStale = Backfiller(store: store, sessionClock: .fixed(instant: tStale, zone: .gmt), deviceId: "mg",
+                                     ackTrim: { _, endData in acked.append(endData) }, enableRawCapture: true)
+            bfStale.begin(family: .whoop5, linkGeneration: 2, attempt: UUID())
+            bfStale.recordFreshExternalRange(ExternalTrimRange(readPointer: trimA, writePointer: trimA + 90, capacity: 131_072))
+            await bfStale.ingest(startFrame, origin: .dataChannel)
+            for f in framesB { await bfStale.ingest(f, origin: .dataChannel) }
+            let staleAns = await bfStale.take(endB62, origin: .dataChannel)
+            XCTAssertEqual(staleAns?.heldBecause, .frameMissed, "stale host wall clock beyond single-lap ceiling MUST fail closed")
+            XCTAssertEqual(acked, [tokenA])
+        }
+    }
 }

@@ -1761,4 +1761,582 @@ class HistorySyncTest {
             runStopSyncCase(stopFlag = false, logLines = listOf("Stopping sync retries")),
         )
     }
+
+    private fun buildPaddedEnd36(
+        trim: Long,
+        declared: Long,
+        unix: Long,
+        subsec: Int = 0x0100,
+        seq: Int = 1,
+        secondWord: ByteArray = token(trim).copyOfRange(4, 8),
+    ): ByteArray {
+        fun putU32Le(dst: ByteArray, off: Int, v: Long) {
+            for (i in 0..3) dst[off + i] = ((v ushr (8 * i)) and 0xFFL).toByte()
+        }
+        val inner = ByteArray(24).apply {
+            this[0] = 49
+            this[1] = (seq and 0xFF).toByte()
+            this[2] = MetadataType.HISTORY_END.rawValue.toByte()
+            putU32Le(this, 3, unix)
+            this[7] = (subsec and 0xFF).toByte()
+            this[8] = ((subsec ushr 8) and 0xFF).toByte()
+            putU32Le(this, 9, declared)
+            putU32Le(this, 13, trim)
+            secondWord.copyInto(this, 17)
+        }
+        return SyntheticStrap.sealInner(inner)
+    }
+
+    private fun buildData05Event(kind: Int, unix: Long, seq: Int): ByteArray {
+        val inner = ByteArray(14).apply {
+            this[0] = 48
+            this[1] = (seq and 0xFF).toByte()
+            this[2] = (kind and 0xFF).toByte()
+            for (i in 0..3) this[4 + i] = ((unix ushr (8 * i)) and 0xFFL).toByte()
+            this[8] = (seq and 0xFF).toByte()
+        }
+        return SyntheticStrap.sealInner(inner)
+    }
+
+    private fun buildStructuredRange(
+        trimPage: Long,
+        readPage: Long = trimPage + 4L,
+        writePage: Long = trimPage + 90L,
+        capacityPages: Long = 131_072L,
+    ) = com.noop.protocol.DataRangeReply.Result.Structured(
+        revision = 1,
+        originSeq = 1,
+        boundaryPage = 0L,
+        readPage = readPage,
+        writePage = writePage,
+        trimPage = trimPage,
+        wrapState = 0L,
+        capacityPages = capacityPages,
+        recordEstimate = 90L,
+        derivedWord = 0L,
+        clocks = List(4) {
+            com.noop.protocol.DataRangeReply.RangeClock(
+                1_760_000_500L, 0L, com.noop.protocol.DataRangeReply.ClockValidity.VALID,
+            )
+        },
+        backlogPages = if (writePage >= trimPage) writePage - trimPage else writePage + (capacityPages - trimPage),
+        ringFault = null,
+        estimatedBacklogMinutes = 10L,
+        estimateBasis = com.noop.protocol.DataRangeReply.EstimateBasis.RECORD_ESTIMATE,
+        padBytes = 0,
+    )
+
+    private fun buildIncidentBlockB(baseSecond: Long, endUnix: Long, trim: Long = 18L): List<ByteArray> = buildList {
+        add(metadata(MetadataType.HISTORY_START))
+        for (i in 0 until 30) add(record(baseSecond + i))
+        add(buildData05Event(kind = 29, unix = 1_760_000_000L + baseSecond + 25L, seq = 30))
+        add(buildData05Event(kind = 110, unix = 1_760_000_000L + baseSecond + 26L, seq = 31))
+        for (i in 30 until 60) add(record(baseSecond + i))
+        add(buildPaddedEnd36(trim = trim, declared = 62L, unix = endUnix, subsec = 0x0200, seq = 2))
+    }
+
+    /**
+     * Build 12 red-before-green:
+     * Two-phase covered-candidate recovery happy path:
+     * Attempt 1: 60/60 submitted (END A) -> ordered `recordHostAckSubmitted` -> immediate clock-refreshed
+     * empty END A -> held `frameMissed`, 0 extra `tell`, redacted `adjacentEndDiag` logged; later END -> `earlierBlockHeld`.
+     * Attempt 2: fresh correlated structured range (`trimPage=14`, NOT `readPage=18`) -> 62/62 block B
+     * (60 type-47 + 2 DATA_05 events at pos 30/31 kinds 29/110) -> Phase 1 -> raw archive -> Phase 2 ->
+     * `tell` `SENT` -> `recordHostAckSubmitted` -> Block C + `HISTORY_COMPLETE`!
+     */
+    @Test
+    fun coveredCandidateTwoPhaseRecoveryHappyPathAndOrderedSubmission() = runBlocking {
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+        val emptyRefreshedA2 = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_204L, subsec = 0x0100, seq = 3)
+
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA + listOf(emptyRefreshedA, emptyRefreshedA2)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("only A is told in Attempt 1 (zero extra tell on held empty ENDs)", hex(14L), told)
+        assertEquals("firstHeldBecause preserved as frameMissed", "frameMissed", sync.totals.firstHeldBecause)
+        assertEquals("latest heldBecause reflects follow-on earlierBlockHeld", "earlierBlockHeld", sync.totals.heldBecause)
+        assertTrue("covered candidate stopSync requested", sync.totals.stopSyncRequested)
+        assertTrue("covered candidate hold persisted", core.hasCoveredCandidateHold)
+        assertEquals("exactly 1 ordered recordHostAckSubmitted call for A", 1, core.submittedHostAcks.size)
+        assertEquals(token(14L).toHexLower(), core.submittedHostAcks.single().endDataHex)
+        assertTrue(core.submittedHostAcks.single().rawDurable)
+        assertEquals(1L, core.submittedHostAcks.single().block)
+        assertTrue("redacted adjacentEndDiag logged", lines.any { it.startsWith("Frames: adjacentEnd ") })
+
+        // Attempt 2: fresh correlated range (`trimPage=14`, `readPage=18`, `writePage=104`, `cap=131072`) -> B recovers via 2-phase!
+        told.clear()
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L, capacityPages = 131_072L)
+        assertEquals(
+            "setExternalRange MUST forward trimPage (14), never readPage (18)",
+            Triple(14L, 104L, 131_072L),
+            core.externalRanges.last(),
+        )
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        val blockC = listOf(
+            metadata(MetadataType.HISTORY_START),
+            record(201L),
+            record(202L),
+            buildPaddedEnd36(trim = 22L, declared = 2L, unix = 1_760_000_320L, subsec = 0x0300, seq = 3),
+            metadata(MetadataType.HISTORY_COMPLETE),
+        )
+        var completion: HistorySync.Completion? = null
+        for (f in blockB + blockC) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { ingress ->
+                sync.ingest(ingress)?.let { completion = it }
+            }
+        }
+        assertEquals("B and C acknowledged cleanly (no second A)", hex(18L, 22L), told)
+        assertEquals("Phase 2 confirmCandidateRawDurable called exactly once for B", 1, core.confirmCandidateCalls.size)
+        val phase2Call = core.confirmCandidateCalls.single()
+        assertEquals(1L, phase2Call.block)
+        assertEquals(token(18L).toHexLower(), phase2Call.endDataHex)
+        assertEquals(62, phase2Call.frameCount)
+        assertTrue(phase2Call.byteSize > 0L)
+        assertEquals(64, phase2Call.rawSha256.length)
+        assertEquals("recordHostAckSubmitted called for A, B, and C", listOf(14L, 18L, 22L).map { token(it).toHexLower() }, core.submittedHostAcks.map { it.endDataHex })
+        assertFalse("persisted hold cleared after Phase 2 commit", core.hasPersistedHold)
+        assertNull("no hold on recovered attempt", sync.totals.firstHeldBecause)
+        assertNull(sync.totals.heldBecause)
+        assertNotNull("HISTORY_COMPLETE settles cleanly", completion)
+    }
+
+    /**
+     * Build 12 red-before-green:
+     * Raw archive failure during Phase 1 -> Phase 2 `confirmCandidateRawDurable` is NEVER called,
+     * `tell` is NEVER called, `recordHostAckSubmitted` is NEVER called, and the older covered-candidate
+     * hold remains untouched so a subsequent attempt after storage recovers succeeds cleanly.
+     */
+    @Test
+    fun coveredCandidateRawArchiveFailurePreservesHoldAndNeverCallsPhase2OrTell() = runBlocking {
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA + listOf(emptyRefreshedA)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals(hex(14L), told)
+        assertTrue(core.hasCoveredCandidateHold)
+
+        // Attempt 2: raw archive fails on B -> Phase 2 NEVER called, 0 tells, hold preserved!
+        told.clear()
+        generation += 1
+        rawCopy.failNext = "disk full"
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("0 tells on raw archive failure", emptyList<String>(), told)
+        assertEquals("Phase 2 confirmCandidateRawDurable MUST NOT be called when raw archive fails", 0, core.confirmCandidateCalls.size)
+        assertEquals("no host submission recorded for failed Attempt 2", 1, core.submittedHostAcks.size)
+        assertEquals("rawNotStored", sync.totals.firstHeldBecause)
+        assertTrue(sync.totals.isStalled)
+        assertTrue("older covered-candidate hold MUST remain untouched", core.hasCoveredCandidateHold)
+
+        // Attempt 3: storage recovers -> fresh correlated range + B now succeeds cleanly!
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("B recovers once raw archive succeeds", hex(18L), told)
+        assertEquals(1, core.confirmCandidateCalls.size)
+        assertFalse(core.hasPersistedHold)
+    }
+
+    /**
+     * Build 12 red-before-green:
+     * `AckDisposition.TRANSPORT_DECLINED`, `REFUSED_GATE_OFF`, `REFUSED_STALE_ATTEMPT`, and peek mode
+     * (`mayTell == false`) MUST NEVER call `recordHostAckSubmitted`, MUST NEVER promote an empty END
+     * into a covered candidate, and MUST NEVER invoke Phase 2 `confirmCandidateRawDurable`.
+     */
+    @Test
+    fun declinedFailedAndPeekModeNeverCallRecordHostAckSubmittedOrClearCandidate() = runBlocking {
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+
+        // 1. Declined / failed dispositions never call recordHostAckSubmitted and never create a covered candidate.
+        for (badDisposition in listOf(
+            AckDisposition.TRANSPORT_DECLINED,
+            AckDisposition.REFUSED_GATE_OFF,
+            AckDisposition.REFUSED_STALE_ATTEMPT,
+        )) {
+            val localCore = HistoryCoreStandIn().apply { persistZeroArrivalHolds = true }
+            val localTold = mutableListOf<String>()
+            val localSync = HistorySync(
+                deviceId = "strap-${badDisposition.wireName}",
+                core = { localCore },
+                ledger = { InMemoryHistoryOffloadLedger() },
+                rawCopy = InMemoryRawChunkArchive(),
+                tell = { block -> localTold += block.endData.toHexLower(); badDisposition },
+                mayTell = { true },
+                generation = { 1 },
+                storedByCore = { _, _ -> InsertCounts() },
+                wallClockMs = { 1_760_001_000_000L },
+            )
+            assertTrue(localSync.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = 1, mayTell = true))
+            localSync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+            for (f in blockA + listOf(emptyRefreshedA)) {
+                localSync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { localSync.ingest(it) }
+            }
+            assertEquals("tell attempted once for A", hex(14L), localTold)
+            assertEquals("$badDisposition must NEVER call recordHostAckSubmitted", 0, localCore.submittedHostAcks.size)
+            assertFalse("$badDisposition must NEVER create a covered candidate", localCore.hasCoveredCandidateHold)
+            assertTrue("ordinary zero-arrival hold persisted instead", localCore.hasPersistedHold)
+        }
+
+        // 2. Peek mode (mayTell == false) never calls recordHostAckSubmitted AND never calls Phase 2 confirmCandidateRawDurable.
+        val peekCore = HistoryCoreStandIn()
+        val peekTold = mutableListOf<String>()
+        var allowAck = false
+        val peekSync = HistorySync(
+            deviceId = "strap-peek",
+            core = { peekCore },
+            ledger = { InMemoryHistoryOffloadLedger() },
+            rawCopy = InMemoryRawChunkArchive(),
+            tell = { block -> peekTold += block.endData.toHexLower(); AckDisposition.SENT },
+            mayTell = { allowAck },
+            generation = { 1 },
+            storedByCore = { _, _ -> InsertCounts() },
+            wallClockMs = { 1_760_001_000_000L },
+        )
+        assertTrue(peekSync.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = 1, mayTell = false))
+        peekSync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA + listOf(emptyRefreshedA)) {
+            peekSync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { peekSync.ingest(it) }
+        }
+        assertEquals("peek mode never calls tell", emptyList<String>(), peekTold)
+        assertEquals("peek mode never calls recordHostAckSubmitted", 0, peekCore.submittedHostAcks.size)
+        assertFalse("peek mode never creates covered candidate", peekCore.hasCoveredCandidateHold)
+
+        // Seed a valid covered candidate in ACK mode, then enter Attempt 2 in peek mode -> MUST NOT clear hold!
+        allowAck = true
+        assertTrue(peekSync.begin(DeviceFamily.WHOOP5, attemptId = 2L, generation = 1, mayTell = true))
+        peekSync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA + listOf(emptyRefreshedA)) {
+            peekSync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { peekSync.ingest(it) }
+        }
+        assertTrue("ACK mode creates valid covered candidate", peekCore.hasCoveredCandidateHold)
+
+        peekTold.clear()
+        allowAck = false
+        assertTrue(peekSync.begin(DeviceFamily.WHOOP5, attemptId = 3L, generation = 1, mayTell = false))
+        peekSync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        for (f in blockB) {
+            peekSync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { peekSync.ingest(it) }
+        }
+        assertEquals("peek mode must NOT call tell on candidate recovery", emptyList<String>(), peekTold)
+        assertEquals("peek mode must NOT call Phase 2 confirmCandidateRawDurable", 0, peekCore.confirmCandidateCalls.size)
+        assertTrue("peek mode preserves covered-candidate hold untouched", peekCore.hasCoveredCandidateHold)
+    }
+
+    /**
+     * Build 12 red-before-green:
+     * Phase 2 mismatch/refusal mints NO grant, emits 0 tells, preserves `firstHeldBecause` vs
+     * `heldBecause`, keeps subsecond-only changes non-waived, preserves outer-seq exact repeats,
+     * and ensures `observeLinkCachedRangeAtStart` NEVER forwards a cached range to `setExternalRange`.
+     */
+    @Test
+    fun coveredCandidatePhase2RefusalMismatchSubsecondAndCachedRangeGuards() = runBlocking {
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        // Subsecond-only change (unix unchanged, subsec 0x0100 -> 0x0101): MUST hold frameMissed (never waived!)
+        // and create a covered candidate.
+        val subsecOnlyA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0101, seq = 2)
+
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA + listOf(subsecOnlyA)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("subsecond-only empty END emits 0 extra tell", hex(14L), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+        assertTrue("subsecond-only clock refresh creates covered candidate", core.hasCoveredCandidateHold)
+
+        // Attempt 2a: Phase 2 returns refusal ("earlierBlockHeld") -> 0 tells, hold preserved, firstHeldBecause preserved!
+        told.clear()
+        generation += 1
+        core.phase2Override = { _, ans -> ans.copy(endData = null, heldBecause = "earlierBlockHeld") }
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        val emptyFollowOnB = buildPaddedEnd36(trim = 18L, declared = 62L, unix = 1_760_000_302L, subsec = 0x0200, seq = 3)
+        for (f in blockB + listOf(emptyFollowOnB)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("Phase 2 refusal emits 0 tells", emptyList<String>(), told)
+        assertEquals(1, core.confirmCandidateCalls.size)
+        assertEquals("firstHeldBecause records Phase 2 refusal", "earlierBlockHeld", sync.totals.firstHeldBecause)
+        assertTrue("hold preserved on Phase 2 refusal", core.hasCoveredCandidateHold)
+
+        // Attempt 2b: Phase 2 returns mismatched endData token -> rejected fail-closed, 0 tells!
+        generation += 1
+        core.phase2Override = { _, ans -> ans.copy(endData = token(99L).toHexLower(), heldBecause = null) }
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("Phase 2 token mismatch emits 0 tells", emptyList<String>(), told)
+        assertEquals("no host submission on mismatched Phase 2", 1, core.submittedHostAcks.size)
+        assertTrue("hold preserved on Phase 2 token mismatch", core.hasCoveredCandidateHold)
+
+        // Attempt 3: Cached range observation NEVER calls setExternalRange!
+        core.phase2Override = null
+        core.externalRanges.clear()
+        generation += 1
+        assertTrue(begin())
+        sync.observeLinkCachedRangeAtStart(buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L))
+        assertEquals(
+            "observeLinkCachedRangeAtStart must NOT call setExternalRange (only begin's -1 clear)",
+            listOf(Triple(-1L, -1L, -1L)),
+            core.externalRanges,
+        )
+        assertEquals(90L, sync.rangeAtStart?.backlogPages)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("cached-only range must NOT unlock candidate recovery", emptyList<String>(), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+
+        // Exact repeat with outer seq change only (unix & subsec unchanged) still succeeds on a clean sync!
+        val seqCore = HistoryCoreStandIn()
+        val seqTold = mutableListOf<String>()
+        val seqSync = HistorySync(
+            deviceId = "strap-seq-repeat",
+            core = { seqCore },
+            ledger = { InMemoryHistoryOffloadLedger() },
+            rawCopy = InMemoryRawChunkArchive(),
+            tell = { block -> seqTold += block.endData.toHexLower(); AckDisposition.SENT },
+            mayTell = { true },
+            generation = { 1 },
+            storedByCore = { _, _ -> InsertCounts() },
+            wallClockMs = { 1_760_001_000_000L },
+        )
+        assertTrue(seqSync.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = 1, mayTell = true))
+        val endSeq1 = buildPaddedEnd36(trim = 30L, declared = 1L, unix = 1_760_000_400L, subsec = 0x0055, seq = 1)
+        val endSeq7 = buildPaddedEnd36(trim = 30L, declared = 1L, unix = 1_760_000_400L, subsec = 0x0055, seq = 7)
+        for (f in listOf(metadata(MetadataType.HISTORY_START), record(300L), endSeq1, endSeq7)) {
+            seqSync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { seqSync.ingest(it) }
+        }
+        assertEquals("outer-seq-only repeat retains exact-repeat behavior", hex(30L, 30L), seqTold)
+        assertNull(seqSync.totals.firstHeldBecause)
+    }
+
+    /**
+     * Build 12 V2 Blocker 2 regression:
+     * When Attempt 1 has NO fresh correlated `GET_DATA_RANGE` snapshot before Block A commits,
+     * a clock-changed empty END degrades fail-closed to an ordinary hold (never a covered candidate)
+     * and keeps successor B withheld on retry.
+     */
+    @Test
+    fun coveredCandidateMissingAttempt1RangeDegradesToOrdinaryHold() = runBlocking {
+        core.persistZeroArrivalHolds = true
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+
+        assertTrue(begin())
+        // Deliberately NO sync.rangeAtStart in Attempt 1.
+        for (f in blockA + listOf(emptyRefreshedA)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("A is submitted normally", hex(14L), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+        assertTrue("ordinary zero-arrival hold persisted", core.hasPersistedHold)
+        assertFalse("missing Attempt-1 priorRange MUST NOT create a covered candidate", core.hasCoveredCandidateHold)
+
+        told.clear()
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("B must remain withheld without Attempt-1 priorRange", emptyList<String>(), told)
+        assertEquals("Phase 2 must not be invoked", 0, core.confirmCandidateCalls.size)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+    }
+
+    /**
+     * Build 12 V2 Blocker 4 regression:
+     * A Kotlin-detected handoff/ATT loss (`frameLost()`) arriving AFTER A's submission callback
+     * and BEFORE a clock-refreshed empty END propagates `noteLoss` synchronously on the ordered
+     * sync stream before the empty END reaches the core, clearing `lastCoveredReceipt` so NO
+     * covered candidate is persisted and B stays held.
+     */
+    @Test
+    fun kotlinFrameLostBetweenAAndEmptyEndPropagatesNoteLossAndBlocksCandidate() = runBlocking {
+        core.persistZeroArrivalHolds = true
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+        for (f in blockA) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("A submitted before loss", hex(14L), told)
+        assertEquals(1, core.submittedHostAcks.size)
+
+        // Inject failed history handoff / failed ATT completion before the empty END arrives.
+        sync.frameLost()
+        sync.bind(emptyRefreshedA, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+
+        assertEquals("noteLoss MUST propagate synchronously before the empty END", 1, core.notedLosses.size)
+        assertFalse("loss between A and empty END MUST prevent covered-candidate creation", core.hasCoveredCandidateHold)
+        assertTrue("ordinary hold persisted instead", core.hasPersistedHold)
+
+        told.clear()
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("B must remain withheld after intervening Kotlin/ATT loss", emptyList<String>(), told)
+        assertEquals(0, core.confirmCandidateCalls.size)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+    }
+
+    /**
+     * Build 12 V2 Blocker 6 regression:
+     * Generalized two-phase hold clearance applies to ordinary exact-replay holds (e.g. short 59/60):
+     * - Failing `keepRawCopy` during complete 60/60 replay NEVER invokes Phase 2, emits 0 tells,
+     *   and preserves the persisted hold intact.
+     * - Peek mode (`mayTell == false`) during complete 60/60 replay NEVER invokes Phase 2, emits 0
+     *   tells, and preserves the persisted hold intact.
+     * - Only when both `keepRawCopy` succeeds AND `mayTell == true` does Phase 2 clear the hold.
+     */
+    @Test
+    fun ordinaryExactReplayHoldClearanceRequiresRawDurabilityAndMayTell() = runBlocking {
+        val records59 = (1L..59L).map { record(it) }
+        val records60 = (1L..60L).map { record(it) }
+        val endA1 = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1)
+        val endA2 = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_260L, subsec = 0x0100, seq = 2)
+
+        // Attempt 1: short 59/60 block persists an ordinary hold.
+        assertTrue(begin())
+        for (f in listOf(metadata(MetadataType.HISTORY_START)) + records59 + listOf(endA1)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals(emptyList<String>(), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+        assertTrue("ordinary hold persisted", core.hasPersistedHold)
+        assertFalse("not a covered candidate", core.hasCoveredCandidateHold)
+
+        // Attempt 2a: exact 60/60 replay with failing raw archive -> Phase 2 NEVER called, hold preserved!
+        generation += 1
+        rawCopy.failNext = "disk full"
+        assertTrue(begin())
+        for (f in listOf(metadata(MetadataType.HISTORY_START)) + records60 + listOf(endA2)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("0 tells when raw archive fails on exact replay", emptyList<String>(), told)
+        assertEquals("Phase 2 MUST NOT run when raw archive fails", 0, core.confirmCandidateCalls.size)
+        assertEquals("rawNotStored", sync.totals.firstHeldBecause)
+        assertTrue("ordinary hold MUST stay intact after raw failure", core.hasPersistedHold)
+
+        // Attempt 2b: exact 60/60 replay in peek mode -> Phase 2 NEVER called, hold preserved!
+        generation += 1
+        mayTell = false
+        assertTrue(begin(mayTell = false))
+        for (f in listOf(metadata(MetadataType.HISTORY_START)) + records60 + listOf(endA2)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("0 tells in peek mode on exact replay", emptyList<String>(), told)
+        assertEquals("Phase 2 MUST NOT run in peek mode", 0, core.confirmCandidateCalls.size)
+        assertTrue("ordinary hold MUST stay intact in peek mode", core.hasPersistedHold)
+
+        // Attempt 3: exact 60/60 replay with healthy raw archive + mayTell=true -> Phase 2 clears hold & ACKs!
+        generation += 1
+        mayTell = true
+        assertTrue(begin(mayTell = true))
+        for (f in listOf(metadata(MetadataType.HISTORY_START)) + records60 + listOf(endA2)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("complete 60/60 replay ACKs once raw + mayTell succeed", hex(14L), told)
+        assertEquals("Phase 2 called exactly once", 1, core.confirmCandidateCalls.size)
+        assertEquals(60, core.confirmCandidateCalls.single().frameCount)
+        assertFalse("ordinary hold cleared after Phase 2 commit", core.hasPersistedHold)
+    }
+
+    /**
+     * Build 12 V4 opt-in manual hold-clear contract:
+     * - Legacy `60/0` hold without Attempt-1 `priorRange` is detected via `hasPersistedHold`.
+     * - `clearPersistedHold` refuses (`false`) while a sync attempt is active (`sync.isRunning`).
+     * - Once the sync ends, `clearPersistedHold` returns `true`, clears the hold (second call
+     *   returns `false`), leaves previously banked rows untouched, and allows successor `B` to drain.
+     */
+    @Test
+    fun manualClearPersistedHoldRefusesMidSyncAndUnsticksAfterEnd() = runBlocking {
+        core.persistZeroArrivalHolds = true
+        val blockA = listOf(metadata(MetadataType.HISTORY_START)) +
+            (1L..60L).map { record(it) } +
+            listOf(buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_200L, subsec = 0x0100, seq = 1))
+        val emptyRefreshedA = buildPaddedEnd36(trim = 14L, declared = 60L, unix = 1_760_000_202L, subsec = 0x0100, seq = 2)
+
+        // Attempt 1 without Attempt-1 range -> A banks 60 records, empty refreshed A persists ordinary hold.
+        assertTrue(begin())
+        for (f in blockA + listOf(emptyRefreshedA)) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("Block A committed", hex(14L), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+        assertTrue("persisted hold detected", core.hasPersistedHold("strap"))
+        assertFalse("must refuse clearPersistedHold while sync is active", core.clearPersistedHold("strap"))
+        assertTrue("hold remains active after refused mid-sync clear", core.hasPersistedHold("strap"))
+        sync.linkEnded()
+
+        // Attempt 2: clean 62/62 successor B is blocked by legacy ordinary hold.
+        told.clear()
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        val blockB = buildIncidentBlockB(baseSecond = 101L, endUnix = 1_760_000_300L, trim = 18L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("B blocked by legacy hold before manual clear", emptyList<String>(), told)
+        assertEquals("frameMissed", sync.totals.firstHeldBecause)
+        assertFalse("refuse mid-sync clear during Attempt 2", core.clearPersistedHold("strap"))
+        sync.linkEnded()
+
+        // Idle after sync ended: explicit manual clear succeeds once, then idempotently returns false.
+        assertTrue("explicit clear succeeds when idle", core.clearPersistedHold("strap"))
+        assertFalse("persisted hold is now gone", core.hasPersistedHold("strap"))
+        assertFalse("second clear returns false (no hold left)", core.clearPersistedHold("strap"))
+
+        // Attempt 3: clean 62/62 successor B drains and ACKs cleanly.
+        generation += 1
+        assertTrue(begin())
+        sync.rangeAtStart = buildStructuredRange(trimPage = 14L, readPage = 18L, writePage = 104L)
+        for (f in blockB) {
+            sync.bind(f, channel = NotifyChannel.W5_DATA_05)?.let { sync.ingest(it) }
+        }
+        assertEquals("B drains cleanly after explicit hold clear", hex(18L), told)
+        assertNull(sync.totals.firstHeldBecause)
+    }
 }

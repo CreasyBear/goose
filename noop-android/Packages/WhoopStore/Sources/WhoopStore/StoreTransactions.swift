@@ -2,6 +2,86 @@ import Foundation
 import GRDB
 import WhoopProtocol
 
+/// Thread-safe, single-use commit permit checked INSIDE SQLite write transactions right before commit.
+/// Invalidated immediately on bridge timeout or handle retirement so an in-flight timed-out or retired
+/// Phase 2 confirmation can NEVER advance `strap_trim` or clear a persisted hold.
+public final class HistoryCommitPermit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+    private var consumed = false
+
+    public init() {}
+
+    /// True while not yet invalidated and not yet consumed.
+    public var isValid: Bool {
+        lock.withLock { active && !consumed }
+    }
+
+    /// True while not invalidated (even after `consumeIfValid()` succeeded on the owning transaction).
+    public var isActive: Bool {
+        lock.withLock { active }
+    }
+
+    /// Permanently invalidates this permit. Safe to call from any thread at any time.
+    public func invalidate() {
+        lock.withLock { active = false }
+    }
+
+    /// Atomically verifies the permit is active and unused, marking it consumed on success.
+    public func consumeIfValid() -> Bool {
+        lock.withLock {
+            guard active, !consumed else { return false }
+            consumed = true
+            return true
+        }
+    }
+}
+
+/// Atomic state mutation for `coreHostState` inside a strap-hold SQLite transaction.
+public enum HistoryStateMutation: Equatable, Sendable {
+    case unchanged
+    case set(String)
+    case delete
+}
+
+/// One `(name, value)` cursor row to persist inside an atomic strap-hold transaction.
+public struct StrapHoldWriteEntry: Equatable, Sendable {
+    public let name: String
+    public let value: Int
+
+    public init(name: String, value: Int) {
+        self.name = name
+        self.value = value
+    }
+}
+
+/// Exact prior durable receipt (and optional candidate state) assertion verified INSIDE Transaction 2
+/// right before committing successor block `B` and clearing a covered-candidate hold.
+public struct ExpectedPriorReceiptCheck: Equatable, Sendable {
+    public let revisionKey: String
+    public let revision: Int
+    public let digest: String
+    public let endHex: String
+    public let stateKey: String?
+    public let expectedStateValue: String?
+
+    public init(
+        revisionKey: String,
+        revision: Int,
+        digest: String,
+        endHex: String,
+        stateKey: String? = nil,
+        expectedStateValue: String? = nil
+    ) {
+        self.revisionKey = revisionKey
+        self.revision = revision
+        self.digest = digest
+        self.endHex = endHex
+        self.stateKey = stateKey
+        self.expectedStateValue = expectedStateValue
+    }
+}
+
 // MARK: - Typed Atomic Store Transactions & Host Operations
 
 extension WhoopStore {
@@ -305,6 +385,249 @@ extension WhoopStore {
             }
             return revision
         }.get()
+    }
+
+    private static func verifyLatestDurableHistoryReceipt(
+        db: Database,
+        key: String,
+        revision: Int,
+        digest: String,
+        endHex: String
+    ) throws -> Bool {
+        guard !key.isEmpty, revision > 0, !digest.isEmpty, endHex.count == 16 else { return false }
+        guard let latest = try Int.fetchOne(
+            db,
+            sql: "SELECT value FROM cursors WHERE name = ?",
+            arguments: [key]
+        ), latest == revision else {
+            return false
+        }
+        let prefix = "\(key)."
+        let rows = try String.fetchAll(
+            db,
+            sql: "SELECT name FROM cursors WHERE value = ? AND substr(name, 1, ?) = ?",
+            arguments: [revision, prefix.count, prefix]
+        )
+        return rows.contains { name in
+            guard name.hasPrefix(prefix) else { return false }
+            let parts = name.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 5,
+                  UUID(uuidString: String(parts[0])) != nil,
+                  Int(parts[1]) != nil,
+                  let seq = Int(parts[2]), seq > 0 else {
+                return false
+            }
+            return String(parts[3]) == digest && String(parts[4]) == endHex
+        }
+    }
+
+    /// Verifies in one read snapshot that `key` is STILL at `revision` (> 0) and that `cursors`
+    /// holds a matching durable pending-receipt row `<key>.<uuid>.<gen>.<seq>.<digest>.<endHex>`
+    /// at that exact `revision`. Fails closed (`false`) on any mismatch or newer revision.
+    ///
+    /// CONTRACT: verifyLatestDurableHistoryReceipt(key:revision:digest:endHex:)
+    ///   Requires: `!key.isEmpty`, `revision > 0`, `!digest.isEmpty`, `endHex.count == 16`, writer admissible.
+    ///   Ensures:  returns `true` iff `cursors[key] == revision` AND an exact 5-segment receipt row for
+    ///             `(digest, endHex)` exists at `value == revision`, with zero mutations.
+    ///   On violation: returns `false` for invalid arguments; throws `CoreStoreError.unavailable` if isolated.
+    package func verifyLatestDurableHistoryReceipt(
+        key: String,
+        revision: Int,
+        digest: String,
+        endHex: String
+    ) async throws -> Bool {
+        guard !key.isEmpty, revision > 0, !digest.isEmpty, endHex.count == 16 else { return false }
+        return try syncRead { db in
+            try Self.verifyLatestDurableHistoryReceipt(
+                db: db,
+                key: key,
+                revision: revision,
+                digest: digest,
+                endHex: endHex
+            )
+        }
+    }
+
+    /// Transaction 1 (Atomic Hold + Candidate Write): persists ALL `strap_asked_*` hold cursor rows
+    /// AND the `strap_asked_covered_candidate.v1:*` state mutation inside ONE `durableWrite`
+    /// (`PRAGMA fullfsync = ON; PRAGMA synchronous = FULL`) transaction.
+    /// Zero crash window where a candidate marker exists without its hold or a hold exists without its marker.
+    public func persistStrapHoldAtomically(
+        cursors: [StrapHoldWriteEntry],
+        stateKey: String,
+        stateMutation: HistoryStateMutation
+    ) async throws {
+        guard !stateKey.isEmpty else {
+            throw CoreStoreError.invalidArgument("Invalid strap hold state key")
+        }
+        try syncWriteResult(durably: true) { db in
+            switch stateMutation {
+            case .unchanged:
+                break
+            case .set(let value):
+                try Self.set(db: db, key: stateKey, value: value)
+            case .delete:
+                _ = try Self.delete(db: db, key: stateKey)
+            }
+            for entry in cursors {
+                guard !entry.name.isEmpty else {
+                    throw CoreStoreError.invalidArgument("Invalid strap hold cursor key")
+                }
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)",
+                    arguments: [entry.name, entry.value]
+                )
+            }
+        }.get()
+    }
+
+    /// Transaction 2 (Atomic Hold Clearance + Block Commit): inside ONE `durableWrite` transaction:
+    ///  1. Consumes & validates `permit` (when provided — Blocker 7),
+    ///  2. Re-verifies `expectedPriorReceipt` (and optional unchanged candidate JSON) when provided,
+    ///  3. Allocates & persists the new `HistoryBlockReceipt` cursor rows (`revisionKey` + `pendingToken`),
+    ///  4. Updates `WhoopStore.strapTrimCursor = trimCursor`,
+    ///  5. Deletes `clearStateKey` (when provided) and zeroes every cursor in `clearHoldCursors`,
+    ///  6. Re-checks `permit.isActive` right before commit so concurrent invalidation rolls back everything.
+    /// Any failure rolls back the ENTIRE SQLite transaction atomically.
+    package func commitDurableHistoryBlockAtomically(
+        revisionKey: String,
+        pendingToken: String?,
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Int {
+        guard !revisionKey.isEmpty, pendingToken?.isEmpty != true else {
+            throw CoreStoreError.invalidArgument("Invalid history receipt key")
+        }
+        return try syncWriteResult(durably: true) { db in
+            if let permit, !permit.consumeIfValid() {
+                throw CoreStoreError.unavailable("History commit permit invalidated or already used")
+            }
+            if let expected = expectedPriorReceipt {
+                guard try Self.verifyLatestDurableHistoryReceipt(
+                    db: db,
+                    key: expected.revisionKey,
+                    revision: expected.revision,
+                    digest: expected.digest,
+                    endHex: expected.endHex
+                ) else {
+                    throw CoreStoreError.unavailable("Prior covered history receipt superseded or mismatched")
+                }
+                if let stateKey = expected.stateKey, let expectedStateValue = expected.expectedStateValue {
+                    let current = try Self.get(db: db, key: stateKey)
+                    guard current == expectedStateValue else {
+                        throw CoreStoreError.unavailable("Covered hold candidate changed before commit")
+                    }
+                }
+            }
+            let previous = try Int.fetchOne(db, sql: "SELECT value FROM cursors WHERE name = ?", arguments: [revisionKey]) ?? 0
+            guard previous >= 0, previous < Int.max else {
+                throw CoreStoreError.invalidArgument("History receipt revision out of bounds: \(previous)")
+            }
+            let revision = previous + 1
+            let write = "INSERT OR REPLACE INTO cursors (name, value) VALUES (?, ?)"
+            try db.execute(sql: write, arguments: [revisionKey, revision])
+            if let pendingToken {
+                try db.execute(sql: write, arguments: [pendingToken, revision])
+            }
+            try db.execute(sql: write, arguments: [Self.strapTrimCursor, trimCursor])
+            if let clearStateKey, !clearStateKey.isEmpty {
+                _ = try Self.delete(db: db, key: clearStateKey)
+            }
+            for holdCursor in clearHoldCursors where !holdCursor.isEmpty {
+                try db.execute(sql: write, arguments: [holdCursor, 0])
+            }
+            if let permit, !permit.isActive {
+                throw CoreStoreError.unavailable("History commit permit invalidated before SQLite commit")
+            }
+            return revision
+        }.get()
+    }
+
+    /// True iff a persisted strap sync hold currently exists for `deviceId` (`strap_asked_block:<deviceId> != 0`
+    /// OR `strap_asked_covered_candidate.v1:<deviceId>` present). Note that `strap_asked_block` packs a 32-bit
+    /// CRC32 hash in its upper 32 bits, so active holds can be negative as signed 64-bit `Int` (`!= 0`).
+    /// Fails closed (`false`) for empty/whitespace-only `deviceId`.
+    public func hasPersistedStrapHold(for deviceId: String) async throws -> Bool {
+        guard !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let blockKey = "strap_asked_block:\(deviceId)"
+        let candidateKey = "strap_asked_covered_candidate.v1:\(deviceId)"
+        return try syncRead { db in
+            let hasBlock = (try Int.fetchOne(
+                db,
+                sql: "SELECT value FROM cursors WHERE name = ?",
+                arguments: [blockKey]
+            ) ?? 0) != 0
+            if hasBlock { return true }
+            return try Self.get(db: db, key: candidateKey) != nil
+        }
+    }
+
+    /// User-confirmed manual recovery action: atomically clears ONLY the persisted strap sync hold keys
+    /// for `deviceId` (`strap_asked_covered_candidate.v1:<deviceId>`, the five `strap_asked_*:<deviceId>`
+    /// hold cursors, and any `strap_asked_came:<deviceId>:*` anchor rows) inside ONE `durableWrite`
+    /// (`PRAGMA fullfsync = ON; PRAGMA synchronous = FULL`) transaction.
+    ///
+    /// NEVER touches `strap_trim`, `history.revision.*` receipts, biometric/sleep/dose/journal tables,
+    /// or any other `deviceId`'s hold. Returns `true` iff a hold existed for `deviceId` and was cleared;
+    /// returns `false` with zero writes if no hold existed or `deviceId` is empty/whitespace.
+    public func clearPersistedStrapHoldAtomically(for deviceId: String) async throws -> Bool {
+        guard !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let blockKey = "strap_asked_block:\(deviceId)"
+        let candidateKey = "strap_asked_covered_candidate.v1:\(deviceId)"
+        let holdCursors = [
+            blockKey,
+            "strap_asked_cut:\(deviceId)",
+            "strap_asked_end:\(deviceId)",
+            "strap_asked_decl:\(deviceId)",
+            "strap_asked_min:\(deviceId)",
+        ]
+        let camePrefix = "strap_asked_came:\(deviceId):"
+        return try syncWriteResult(durably: true) { db in
+            let hasBlock = (try Int.fetchOne(
+                db,
+                sql: "SELECT value FROM cursors WHERE name = ?",
+                arguments: [blockKey]
+            ) ?? 0) != 0
+            let hasCandidate = try Self.get(db: db, key: candidateKey) != nil
+            guard hasBlock || hasCandidate else { return false }
+            _ = try Self.delete(db: db, key: candidateKey)
+            for name in holdCursors {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO cursors (name, value) VALUES (?, 0)",
+                    arguments: [name]
+                )
+            }
+            try db.execute(
+                sql: "DELETE FROM cursors WHERE substr(name, 1, ?) = ?",
+                arguments: [camePrefix.count, camePrefix]
+            )
+            return true
+        }.get()
+    }
+
+    /// Reads one text value from `coreHostState` under actor-isolated `syncRead` (throwing if isolated).
+    public func historyStateString(forKey key: String) async throws -> String? {
+        guard !key.isEmpty else { return nil }
+        return try syncRead { db in
+            try Self.get(db: db, key: key)
+        }
+    }
+
+    /// Durably sets or deletes one text value in `coreHostState` under `durableWrite` (`fullfsync = ON`).
+    public func setHistoryStateString(_ value: String?, forKey key: String) async throws {
+        guard !key.isEmpty else {
+            throw CoreStoreError.invalidArgument("Invalid history state key")
+        }
+        try durableWrite { db in
+            if let value {
+                try Self.set(db: db, key: key, value: value)
+            } else {
+                _ = try Self.delete(db: db, key: key)
+            }
+        }
     }
 
     // MARK: Journal, Rest Mode, Profile Host State, Zone History & Sleep Overrides

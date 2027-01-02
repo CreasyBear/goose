@@ -774,7 +774,10 @@ final class GooseSourcesController {
             refreshDataPresence()
             guard started, permitsPageReads else { return }
             activateIfReady()
-            if optionalLiveWorkAllowed { refreshHealthStatus() }
+            if optionalLiveWorkAllowed {
+                refreshHealthStatus()
+                strap?.ble.refreshPersistedSyncHold()
+            }
             if snapshots?.checkCivilDayRollOnForeground() == true { snapshots?.refresh() }
             requestDirtyScores(for: .foreground)
             snapshots?.checkLatestCommitOnForeground()

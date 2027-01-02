@@ -16,6 +16,8 @@ final class WhoopOffloadCoordinator {
     nonisolated static let lowRefreshBackfillIntervalSeconds = 3600
     nonisolated static let backfillIdleTimeoutSeconds = 60
     nonisolated static let clockSettleMaxWaitSeconds: TimeInterval = 20
+    nonisolated static let abortSettleTimeout: Duration = .seconds(2)
+    nonisolated static let freshRangeWaitTimeout: Duration = .seconds(3)
     nonisolated private static let backfillDrainBatchSize = 12
     nonisolated static let backfillLastAtKey = "backfillLastAt"
     nonisolated static let pendingManualSyncKey = "sync.pendingManualRequestedAt"
@@ -84,6 +86,22 @@ final class WhoopOffloadCoordinator {
     private var syncHasBegun = false
     /// How long an end is waited with that came before anything else.
     private static let emptyEndGrace: Duration = .seconds(3)
+    var abortSettleTimeoutForTest: Duration = WhoopOffloadCoordinator.abortSettleTimeout
+    var freshRangeWaitTimeoutForTest: Duration = WhoopOffloadCoordinator.freshRangeWaitTimeout
+    private(set) var abortFenceActive = false
+    private var abortFenceLinkGeneration: Int?
+    private var abortFenceWaiters: [CheckedContinuation<Void, Never>] = []
+    private var abortFenceTimeoutTask: Task<Void, Never>?
+
+    private struct PendingFreshRangeWait {
+        let session: UUID
+        let linkGeneration: Int
+        var result: ExternalTrimRange?
+        var settled = false
+        var continuation: CheckedContinuation<ExternalTrimRange?, Never>?
+        var timeoutTask: Task<Void, Never>?
+    }
+    private var pendingFreshRangeWait: PendingFreshRangeWait?
     private var lastOffloadSession: UUID?
     private let consentObserverBox = OSAllocatedUnfairLock<UInt64?>(initialState: nil)
     private(set) var offloadFreshness: GooseOffloadLedger.Freshness = .unknown {
@@ -142,6 +160,9 @@ final class WhoopOffloadCoordinator {
                 // Frames are let go from now on. A sync that went on after them would tell the strap that they arrived.
                 offloadStarting = nil
                 offloadStartingRevision = nil
+                cancelFreshRangeWait(retireQuestion: true)
+                settleAbortFence()
+                state.hasPersistedSyncHold = false
                 if backfilling {
                     exitBackfilling(reason: "Sample mode")
                 } else {
@@ -149,6 +170,7 @@ final class WhoopOffloadCoordinator {
                 }
             } else {
                 settleWaiting()
+                refreshPersistedSyncHold()
             }
         }
     }
@@ -257,6 +279,7 @@ final class WhoopOffloadCoordinator {
            nowInSample || offloadStartingRevision != nowRevision {
             offloadStarting = nil
             offloadStartingRevision = nil
+            cancelFreshRangeWait(retireQuestion: true)
         }
         if let offload = durableOffload {
             if nowInSample {
@@ -361,6 +384,8 @@ final class WhoopOffloadCoordinator {
     func pausePersistenceForSample() {
         offloadStarting = nil
         offloadStartingRevision = nil
+        cancelFreshRangeWait(retireQuestion: true)
+        settleAbortFence()
         if backfilling {
             exitBackfilling(reason: "Sample mode")
         } else {
@@ -424,12 +449,13 @@ final class WhoopOffloadCoordinator {
         return next
     }
 
-    /// Hands on what the linked strap said about its range, or that it said nothing.
+    /// Hands on what the linked strap said about its range timestamps, or that it said nothing.
+    /// Blocker 5: NEVER restores cached `strapExternalRange` pointers here so unmatched timestamp-bearing
+    /// replies cannot re-arm stale ring pointers after a forced fresh-range reset.
     private func takeRange() {
         backfiller?.sessionOldestUnix = strapRange?.oldest
         backfiller?.sessionNewestUnix = strapRange?.newest
         backfiller?.rangeReadUnix = strapRange?.readAt
-        backfiller?.externalRange = strapExternalRange
     }
 
     func bootstrapStore() async {
@@ -532,6 +558,71 @@ final class WhoopOffloadCoordinator {
             let charges = try await Self.lastCharges(of: deviceId, in: store, now: Int(state.sessionClock.snapshot().epochSeconds))
             if admission.isCurrent(generation) { state.seedBatterySamples(charges) }
         } catch { log("Battery: the stored charges could not be read (\(error)); the days left wait for new ones") }
+        await refreshPersistedSyncHoldNow()
+    }
+
+    /// True iff a persisted strap sync hold (`strap_asked_*`) currently exists for the active strap.
+    var hasPersistedSyncHold: Bool { state.hasPersistedSyncHold }
+
+    /// Refreshes `state.hasPersistedSyncHold` asynchronously from `WhoopStore`.
+    func refreshPersistedSyncHold() {
+        Task { @MainActor [weak self] in
+            await self?.refreshPersistedSyncHoldNow()
+        }
+    }
+
+    /// Awaits a fresh check of `WhoopStore.hasPersistedStrapHold(for: deviceId)` and updates `state.hasPersistedSyncHold`.
+    func refreshPersistedSyncHoldNow() async {
+        guard !sampleIntakePaused, !GooseBleSafetyGates.isSampleMode, canUsePersistence,
+              let writer = liveWriter,
+              let generation = writerGeneration,
+              !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            state.hasPersistedSyncHold = false
+            return
+        }
+        let owner = deviceId
+        let hasHold = (try? await writer.hasPersistedStrapHold(for: owner)) ?? false
+        guard !sampleIntakePaused, !GooseBleSafetyGates.isSampleMode,
+              deviceId == owner, writerGeneration == generation else { return }
+        state.hasPersistedSyncHold = hasHold
+    }
+
+    /// Opt-in, user-confirmed manual recovery action: clears ONLY the persisted strap sync hold for the
+    /// active `deviceId` in ONE `fullfsync = ON` durable transaction so a stuck Build 11 legacy hold can
+    /// resume draining without touching biometric/sleep/dose data or `strap_trim`.
+    /// Refuses fail-closed (`false`) while backfilling, in Sample mode, or when no hold exists.
+    /// NEVER called automatically.
+    @discardableResult
+    func clearStuckSyncHold() async -> Bool {
+        guard !backfilling, !backfillDraining, offloadStarting == nil, durableOffload == nil,
+              !sampleIntakePaused, !GooseBleSafetyGates.isSampleMode,
+              canUsePersistence, unnamedLink == nil,
+              let writer = liveWriter,
+              let generation = writerGeneration else {
+            return false
+        }
+        let owner = deviceId
+        guard !owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let cleared: Bool
+        do {
+            cleared = try await writer.clearPersistedStrapHoldAtomically(for: owner)
+        } catch {
+            log("Backfill: manual sync hold clear failed (\(error))")
+            await refreshPersistedSyncHoldNow()
+            return false
+        }
+        guard !sampleIntakePaused, !GooseBleSafetyGates.isSampleMode,
+              deviceId == owner, writerGeneration == generation else {
+            return cleared
+        }
+        if cleared {
+            log("Backfill: manual_sync_hold_cleared")
+            if state.syncNote == .notWhole { state.syncNote = nil }
+            state.hasPersistedSyncHold = false
+            return true
+        }
+        await refreshPersistedSyncHoldNow()
+        return false
     }
 
     /// The charges of the last 14 days, all of them. The store gives the oldest first, so one read with a limit would leave out
@@ -579,32 +670,56 @@ final class WhoopOffloadCoordinator {
         let historyWriter = GooseStrapStoreWriter(store: store, generation: generation, clockEpoch: { [weak self] in
             self?.durableOffload?.key.clockEpoch ?? 0
         }, stillOwnsWrite: { [weak self] in self?.durableOffload != nil })
-        return Backfiller(store: historyWriter, sessionClock: state.sessionClock, deviceId: deviceId,
-                          ackTrim: { [weak self] trim, endData in
-                              guard self?.canUsePersistence == true, self?.durableOffload != nil else { return }
-                              guard !GooseBleSafetyGates.isSampleMode, GooseBleSafetyGates.current.historyAckEnabled else { return }
-                              self?.ackHistoricalChunk(trim: trim, endData: endData)
-                          },
-                          onBankedOffload: { [weak self] c in
-                              guard let self else { return }
-                              self.offloadChunks += 1
-                              self.offloadHr += c.hr; self.offloadRr += c.rr
-                              self.offloadGravity += c.gravity; self.offloadResp += c.resp
-                              self.offloadSkinTemp += c.skinTemp; self.offloadSpo2 += c.spo2
-                              if c.hr + c.rr + c.events + c.battery + c.spo2 + c.skinTemp + c.resp + c.gravity > 0 {
-                                  self.noteSaved()
-                              }
-                          },
-                          enableRawCapture: enableRawCapture,
-                          log: { [weak self] s in self?.log(s) },
-                          archives: RawHistoryArchives(root: archivesRoot),
-                          onChunk: { [weak self] decoded, console in
-                              if decoded { self?.state.decodedChunksThisSession += 1 }
-                              if console { self?.state.consoleChunksThisSession += 1 }
-                          },
-                          connectionActive: { false },
-                          connectionLog: { _ in },
-                          firmwareLayout: { [weak self] v in self?.state.setStrapFirmwareLayout(v) })
+        let bf = Backfiller(store: historyWriter, sessionClock: state.sessionClock, deviceId: deviceId,
+                            ackTrim: { [weak self] trim, endData in
+                                guard self?.canUsePersistence == true, self?.durableOffload != nil else { return }
+                                guard !GooseBleSafetyGates.isSampleMode, GooseBleSafetyGates.current.historyAckEnabled else { return }
+                                self?.ackHistoricalChunk(trim: trim, endData: endData)
+                            },
+                            onBankedOffload: { [weak self] c in
+                                guard let self else { return }
+                                self.offloadChunks += 1
+                                self.offloadHr += c.hr; self.offloadRr += c.rr
+                                self.offloadGravity += c.gravity; self.offloadResp += c.resp
+                                self.offloadSkinTemp += c.skinTemp; self.offloadSpo2 += c.spo2
+                                if c.hr + c.rr + c.events + c.battery + c.spo2 + c.skinTemp + c.resp + c.gravity > 0 {
+                                    self.noteSaved()
+                                }
+                            },
+                            enableRawCapture: enableRawCapture,
+                            log: { [weak self] s in self?.log(s) },
+                            archives: RawHistoryArchives(root: archivesRoot),
+                            onChunk: { [weak self] decoded, console in
+                                if decoded { self?.state.decodedChunksThisSession += 1 }
+                                if console { self?.state.consoleChunksThisSession += 1 }
+                            },
+                            connectionActive: { false },
+                            connectionLog: { _ in },
+                            firmwareLayout: { [weak self] v in self?.state.setStrapFirmwareLayout(v) })
+        // Blocker 6: NEVER clear any persisted hold or advance `strap_trim` when host ACK consent / raw
+        // retention is disabled (e.g. peek mode) or the attempt snapshot is no longer active.
+        bf.mayClearHoldAndAdvanceTrim = { [weak self] in
+            guard let self,
+                  !self.sampleIntakePaused,
+                  !GooseBleSafetyGates.isSampleMode,
+                  GooseBleSafetyGates.current.historyAckEnabled,
+                  self.canUsePersistence,
+                  let attempt = self.durableOffload,
+                  !attempt.inSample,
+                  attempt.ackEnabled,
+                  attempt.rawRetentionEnabled,
+                  attempt.consentRevision == GooseBleSafetyGates.historyAckRevision,
+                  attempt.session == self.lastOffloadSession,
+                  attempt.linkGeneration == self.currentConnectGeneration,
+                  attempt.deviceId == self.deviceId,
+                  attempt.key.deviceId == self.deviceId,
+                  GooseWriterAdmission.shared.isCurrent(attempt.generation),
+                  self.backfiller?.rawCaptureEnabled == true else {
+                return false
+            }
+            return true
+        }
+        return bf
     }
 
     private func makeCollector(for id: String, writer: GooseStrapStoreWriter, policy: CollectorPolicy = .default) -> Collector {
@@ -741,6 +856,7 @@ final class WhoopOffloadCoordinator {
         backfiller?.deviceId = id
         takeClock()   // The core has let go of the answers with the other name.
         seedLastSync(peripheralId: nil)
+        refreshPersistedSyncHold()
     }
 
     /// The mark of the strap that is named, or else of the active entry's strap. The strap that is still linked while the user
@@ -892,6 +1008,8 @@ final class WhoopOffloadCoordinator {
         liveHr = 0; liveRr = 0; offloadHr = 0; offloadRr = 0
         offloadGravity = 0; offloadResp = 0; offloadSkinTemp = 0; offloadSpo2 = 0; offloadChunks = 0
         showSaved()
+        cancelFreshRangeWait(retireQuestion: true)
+        settleAbortFence()
         finishDurableOffload(terminal: false)
         backfiller?.linkEnded()
         consecutiveAutoContinues = 0
@@ -981,6 +1099,10 @@ final class WhoopOffloadCoordinator {
             gatt.router.mirrorStrapConsoleIfPresent(frame: frame)
             return
         }
+        if parsed.typeName == "COMMAND_RESPONSE", parsed.ok,
+           frame.count > 6, frame[6] == WhoopCommand.abortHistoricalTransmits.rawValue {
+            handleAbortHistoricalTransmitsResponse(parsed)
+        }
         if parsed.typeName == "COMMAND_RESPONSE",
            DataRange.acceptsReply(frame, cmdOff: 6, opcode: WhoopCommand.getDataRange.rawValue,
                                   verdictOK: parsed.ok) {
@@ -1026,6 +1148,10 @@ final class WhoopOffloadCoordinator {
         }
         if frame.count > 10, (frame[8] == 0x24 || Int(frame[8]) == PuffinPacketType.puffinCommandResponse) {
             let parsed = parseFrame(frame, family: .whoop5)
+            if parsed.typeName == "COMMAND_RESPONSE", parsed.ok,
+               frame[10] == WhoopCommand.abortHistoricalTransmits.rawValue {
+                handleAbortHistoricalTransmitsResponse(parsed)
+            }
             if parsed.typeName == "COMMAND_RESPONSE",
                DataRange.acceptsReply(frame, cmdOff: 10, opcode: WhoopCommand.getDataRange.rawValue,
                                       verdictOK: parsed.ok) {
@@ -1091,7 +1217,24 @@ final class WhoopOffloadCoordinator {
               backfiller?.lastAckChunkRawDurable == true,
               endData.count == 8,
               gatt.cmdCharacteristic?.properties.contains(.write) == true else { return }
-        transmit(.historicalDataResult, [0x01] + endData, .withResponse)
+        let scope = backfiller?.pendingHostAckSubmissionScope
+        let sent = transmit(.historicalDataResult, [0x01] + endData, .withResponse)
+        if sent, let scope,
+           scope.source == attempt.deviceId,
+           scope.generation == attempt.linkGeneration,
+           scope.attempt == attempt.session,
+           scope.end == endData {
+            backfiller?.confirmHostAckSubmitted(
+                source: scope.source,
+                generation: scope.generation,
+                attempt: scope.attempt,
+                sequence: scope.sequence,
+                revision: scope.revision,
+                digest: scope.digest,
+                end: endData,
+                rawDurable: backfiller?.lastAckChunkRawDurable == true
+            )
+        }
     }
 
     func scheduleConnectSync() {
@@ -1258,6 +1401,9 @@ final class WhoopOffloadCoordinator {
                 }
             }
             await self.clockKeeping?.value   // The core reads and writes the same answers with each block.
+            if self.abortFenceActive {
+                await self.awaitAbortSettlement(linkGeneration: link)
+            }
             do {
                 try await GooseWriterAdmission.shared.withWriter(.strap, expected: writerGeneration) { generation in
                     guard self.offloadStarting == session,
@@ -1318,29 +1464,60 @@ final class WhoopOffloadCoordinator {
                         try? await ledger.finish(key, session: session, terminal: false)
                         return
                     }
+                    let needsFreshRange = await activeBackfiller.hasCoveredCandidateHold()
+                    var obtainedFreshRange: ExternalTrimRange? = nil
+                    if needsFreshRange {
+                        // Blocker 10: wait for owned correlated fresh 65/67-byte rev-1 GET_DATA_RANGE(34)
+                        // SUCCESS(1) reply BEFORE transmitting SEND_HISTORICAL_DATA(22) and admitting frames.
+                        obtainedFreshRange = await self.requestAndAwaitFreshExternalRange(
+                            session: session,
+                            linkGeneration: link
+                        )
+                        guard obtainedFreshRange != nil else {
+                            self.log("Backfill: fresh correlated GET_DATA_RANGE did not settle while covered-candidate hold is active — failing closed without transmitting SEND_HISTORICAL_DATA.")
+                            try? await ledger.finish(key, session: session, terminal: false)
+                            return
+                        }
+                    }
+                    guard self.offloadStarting == session,
+                          self.offloadStartingRevision == consentRevision,
+                          !self.sampleIntakePaused,
+                          !GooseBleSafetyGates.isSampleMode,
+                          GooseBleSafetyGates.historyAckRevision == consentRevision,
+                          self.currentConnectGeneration == link,
+                          self.deviceId == owner,
+                          self.gatt.connectHandshakeDone,
+                          GooseWriterAdmission.shared.isCurrent(generation) else {
+                        try? await ledger.finish(key, session: session, terminal: false)
+                        return
+                    }
                     self.durableOffload = snapshot
                     self.lastOffloadSession = session
                     self.gatt.offloadAckCoverage = GooseHistoryAckCoverage()
                     self.offloadFreshness = snapshot.ackEnabled ? .draining : .peekOnly
-                    self.startBackfillOnWire(activeBackfiller)
+                    self.startBackfillOnWire(activeBackfiller, freshRangeForAttempt: obtainedFreshRange)
                 }
             } catch { self.log("History offload deferred: \(error)") }
         }
         return true
     }
 
-    private func startBackfillOnWire(_ backfiller: Backfiller) {
+    private func startBackfillOnWire(_ backfiller: Backfiller, freshRangeForAttempt: ExternalTrimRange? = nil) {
         let family = currentModel.deviceFamily
         leftOutBefore = gatt.framesLeftOut
-        // Ask for range on both WHOOP 4 and WHOOP 5/MG when not yet received on this link.
-        if strapRange == nil {
-            gatt.beginGetDataRangeQuestion()
-            transmit(.getDataRange, [0x00], .withoutResponse)
-        }
         guard let session = durableOffload?.session else { return }
         backfiller.begin(family: family, continuedAfterRows: consecutiveAutoContinues > 0,
                          linkGeneration: currentConnectGeneration, attempt: session)
         takeRange()
+        if let freshRangeForAttempt {
+            backfiller.recordFreshExternalRange(freshRangeForAttempt)
+        } else {
+            backfiller.externalRange = strapExternalRange
+            if strapRange == nil {
+                gatt.beginGetDataRangeQuestion()
+                transmit(.getDataRange, [0x00], .withoutResponse)
+            }
+        }
         rawRecording.syncBegan()
         backfilling = true
         state.backfilling = true
@@ -1380,6 +1557,11 @@ final class WhoopOffloadCoordinator {
     }
 
     private func routeBackfillFrame(_ frame: [UInt8], origin: StrapFrameOrigin = .unknown) {
+        if abortFenceActive {
+            // Blocker 10: drop trailing offload frames & repeated ENDs from an aborted transfer while
+            // ABORT_HISTORICAL_TRANSMITS(20) is settling so they never latch `frameMissed()` onto Attempt 2.
+            return
+        }
         guard !sampleIntakePaused, !GooseBleSafetyGates.isSampleMode, durableOffload != nil, canUsePersistence else {
             // This frame is let go. A later block of the same sync must not tell the strap that it arrived.
             exitBackfilling(reason: "nothing can be stored")
@@ -1440,6 +1622,9 @@ final class WhoopOffloadCoordinator {
                 let blockAnswer = await backfiller?.take(frame, origin: origin)
                 guard durableOffload?.session == session else { return }
                 guard canUsePersistence else { return exitBackfilling(reason: "nothing can be stored") }
+                if blockAnswer?.heldBecause != nil {
+                    refreshPersistedSyncHold()
+                }
                 if blockAnswer?.heldBecause != nil, backfiller?.isBackfilling == false {
                     abortBackfill(reason: "held-block-stop")
                     return
@@ -1514,14 +1699,129 @@ final class WhoopOffloadCoordinator {
         abortBackfill(reason: "aborted by user")
     }
 
+    private func beginAbortFence(linkGeneration: Int) {
+        settleAbortFence()
+        abortFenceActive = true
+        abortFenceLinkGeneration = linkGeneration
+        let timeout = abortSettleTimeoutForTest
+        abortFenceTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, self.abortFenceActive, self.abortFenceLinkGeneration == linkGeneration else { return }
+            self.gatt.beginAbortHistoricalTransmitsQuestion()
+            self.log("Abort sync: ABORT_HISTORICAL_TRANSMITS (20) settle timeout fired — releasing abort fence")
+            self.settleAbortFence()
+        }
+    }
+
+    private func settleAbortFence() {
+        abortFenceTimeoutTask?.cancel()
+        abortFenceTimeoutTask = nil
+        abortFenceActive = false
+        abortFenceLinkGeneration = nil
+        let waiters = abortFenceWaiters
+        abortFenceWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    private func awaitAbortSettlement(linkGeneration: Int) async {
+        guard abortFenceActive, abortFenceLinkGeneration == linkGeneration else { return }
+        await withCheckedContinuation { continuation in
+            if abortFenceActive, abortFenceLinkGeneration == linkGeneration {
+                abortFenceWaiters.append(continuation)
+            } else {
+                continuation.resume()
+            }
+        }
+    }
+
+    func handleAbortHistoricalTransmitsResponse(_ parsed: ParsedFrame) {
+        guard gatt.acceptAbortHistoricalTransmitsReply(parsed) else { return }
+        log("Abort sync: ABORT_HISTORICAL_TRANSMITS (20) settled by COMMAND_RESPONSE")
+        settleAbortFence()
+    }
+
+    private func cancelFreshRangeWait(retireQuestion: Bool) {
+        guard let pending = pendingFreshRangeWait else {
+            if retireQuestion { gatt.beginGetDataRangeQuestion() }
+            return
+        }
+        pendingFreshRangeWait = nil
+        pending.timeoutTask?.cancel()
+        if retireQuestion { gatt.beginGetDataRangeQuestion() }
+        pending.continuation?.resume(returning: nil)
+    }
+
+    private func resolveFreshRangeWait(_ range: ExternalTrimRange) {
+        guard var pending = pendingFreshRangeWait,
+              !pending.settled,
+              pending.linkGeneration == currentConnectGeneration else { return }
+        pending.settled = true
+        pending.result = range
+        pending.timeoutTask?.cancel()
+        pending.timeoutTask = nil
+        let continuation = pending.continuation
+        pending.continuation = nil
+        if let continuation {
+            pendingFreshRangeWait = nil
+            continuation.resume(returning: range)
+        } else {
+            pendingFreshRangeWait = pending
+        }
+    }
+
+    private func requestAndAwaitFreshExternalRange(session: UUID, linkGeneration: Int) async -> ExternalTrimRange? {
+        cancelFreshRangeWait(retireQuestion: true)
+        strapExternalRange = nil
+        backfiller?.recordFreshExternalRange(nil)
+        pendingFreshRangeWait = PendingFreshRangeWait(session: session, linkGeneration: linkGeneration)
+        gatt.beginGetDataRangeQuestion()
+        guard transmit(.getDataRange, [0x00], .withoutResponse) else {
+            cancelFreshRangeWait(retireQuestion: true)
+            return nil
+        }
+        if let pending = pendingFreshRangeWait, pending.session == session, pending.settled {
+            pendingFreshRangeWait = nil
+            return pending.result
+        }
+        let timeout = freshRangeWaitTimeoutForTest
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, self.pendingFreshRangeWait?.session == session else { return }
+            self.cancelFreshRangeWait(retireQuestion: true)
+        }
+        pendingFreshRangeWait?.timeoutTask = timeoutTask
+        return await withCheckedContinuation { continuation in
+            guard var pending = pendingFreshRangeWait, pending.session == session else {
+                continuation.resume(returning: nil)
+                return
+            }
+            if pending.settled {
+                let result = pending.result
+                pendingFreshRangeWait = nil
+                pending.timeoutTask?.cancel()
+                continuation.resume(returning: result)
+            } else {
+                pending.continuation = continuation
+                pendingFreshRangeWait = pending
+            }
+        }
+    }
+
     private func abortBackfill(reason: String) {
         guard backfilling else {
             log("Abort sync ignored — no offload in flight")
             return
         }
         if state.connected {
-            transmit(.abortHistoricalTransmits, [0x00], .withResponse)
-            log("Abort sync: ABORT_HISTORICAL_TRANSMITS (20) sent (\(reason)); unacked records stay on the strap")
+            gatt.beginAbortHistoricalTransmitsQuestion()
+            if transmit(.abortHistoricalTransmits, [0x00], .withResponse) {
+                beginAbortFence(linkGeneration: currentConnectGeneration)
+                log("Abort sync: ABORT_HISTORICAL_TRANSMITS (20) sent (\(reason)); fencing old transfer until abort settles")
+            } else {
+                log("Abort sync: ABORT_HISTORICAL_TRANSMITS (20) transmit declined (\(reason)); unacked records stay on the strap")
+            }
         } else {
             log("Abort sync: not connected — tearing down the local session only (\(reason))")
         }
@@ -1641,6 +1941,7 @@ final class WhoopOffloadCoordinator {
             }
         }
         noteSync(isWhole: isWhole || !["HISTORY_COMPLETE", "timeout", "held-block-stop"].contains(reason), broughtNothing: broughtNothing)
+        refreshPersistedSyncHold()
         rawRecording.syncEnded(complete: terminal)
         checkStrapLiveness()
         let historyComplete = reason == "HISTORY_COMPLETE"
@@ -1759,7 +2060,11 @@ final class WhoopOffloadCoordinator {
                gatt.acceptDataRangeReply(parsed),
                let range = DataRange.externalTrimRange(from: frame, cmdOff: cmdOff) {
                 strapExternalRange = range
-                takeRange()
+                backfiller?.externalRange = range
+                if backfilling || backfiller?.isBackfilling == true {
+                    backfiller?.recordFreshExternalRange(range)
+                }
+                resolveFreshRangeWait(range)
             }
             if let pages = DataRange.pagesBehind(from: frame, cmdOff: cmdOff) {
                 log("Strap backlog pages behind: \(pages) (#689 — GET_DATA_RANGE ring backlog, diagnostic only)")

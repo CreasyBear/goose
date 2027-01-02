@@ -16,16 +16,61 @@ public struct HistoryBlockReceipt: Equatable, Sendable {
     public let frameCount: Int
     public let end: [UInt8]
 
+    static func revisionKey(for source: String) -> String {
+        "history.revision." + ChargeModelHash.sha256Hex(source)
+    }
+
+    static func blockDigest(frames: [[UInt8]], end: [UInt8]) -> String {
+        ChargeModelHash.sha256Hex((frames + [end]).map { Data($0).base64EncodedString() }.joined(separator: ","))
+    }
+
     static func persist(store: BackfillStoreWriting, source: String, frames: [[UInt8]],
                         rows: [String: Int], generation: Int, attempt: UUID, sequence: Int,
                         end: [UInt8]) async throws -> Self {
         guard !source.isEmpty, sequence > 0, end.isEmpty || end.count == 8 else { throw Failure.invalidScope }
         try Task.checkCancellation()
-        let digest = ChargeModelHash.sha256Hex((frames + [end]).map { Data($0).base64EncodedString() }.joined(separator: ","))
-        let key = "history.revision." + ChargeModelHash.sha256Hex(source)
+        let digest = Self.blockDigest(frames: frames, end: end)
+        let key = Self.revisionKey(for: source)
         let pending = end.isEmpty ? nil : [key, attempt.uuidString, String(generation), String(sequence), digest, end.hexLower]
             .joined(separator: ".")
         let revision = try await store.recordHistoryReceipt(Entry(key: key, pending: pending, sequence: sequence))
+        guard revision > 0 else { throw Failure.invalidRevision }
+        return Self(source: source, digest: digest, generation: generation, attempt: attempt,
+                    sequence: sequence, revision: revision, rows: rows, frameCount: frames.count, end: end)
+    }
+
+    /// Transaction 2 wrapper: atomically commits this block's `HistoryBlockReceipt`, advances
+    /// `WhoopStore.strapTrimCursor`, and clears any persisted hold / candidate state inside one durable
+    /// SQLite transaction guarded by `permit` and optional `expectedPriorReceipt`.
+    static func persistClearingHold(
+        store: BackfillStoreWriting,
+        source: String,
+        frames: [[UInt8]],
+        rows: [String: Int],
+        generation: Int,
+        attempt: UUID,
+        sequence: Int,
+        end: [UInt8],
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Self {
+        guard !source.isEmpty, sequence > 0, end.count == 8 else { throw Failure.invalidScope }
+        try Task.checkCancellation()
+        let digest = Self.blockDigest(frames: frames, end: end)
+        let key = Self.revisionKey(for: source)
+        let pending = [key, attempt.uuidString, String(generation), String(sequence), digest, end.hexLower]
+            .joined(separator: ".")
+        let revision = try await store.commitHistoryBlockClearingHold(
+            Entry(key: key, pending: pending, sequence: sequence),
+            trimCursor: trimCursor,
+            clearHoldCursors: clearHoldCursors,
+            clearStateKey: clearStateKey,
+            expectedPriorReceipt: expectedPriorReceipt,
+            permit: permit
+        )
         guard revision > 0 else { throw Failure.invalidRevision }
         return Self(source: source, digest: digest, generation: generation, attempt: attempt,
                     sequence: sequence, revision: revision, rows: rows, frameCount: frames.count, end: end)
@@ -46,6 +91,39 @@ extension WhoopStore {
     /// has no token, and neither path advances the strap's trim cursor.
     public func recordHistoryReceipt(_ entry: HistoryBlockReceipt.Entry) async throws -> Int {
         try await recordDurableHistoryReceipt(key: entry.key, pendingToken: entry.pending)
+    }
+
+    /// Transaction 2: atomically validate `permit` & optional `expectedPriorReceipt`, commit receipt +
+    /// `strap_trim`, and delete persisted hold & candidate state inside one `durableWrite` transaction.
+    public func commitHistoryBlockClearingHold(
+        _ entry: HistoryBlockReceipt.Entry,
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Int {
+        try await commitDurableHistoryBlockAtomically(
+            revisionKey: entry.key,
+            pendingToken: entry.pending,
+            trimCursor: trimCursor,
+            clearHoldCursors: clearHoldCursors,
+            clearStateKey: clearStateKey,
+            expectedPriorReceipt: expectedPriorReceipt,
+            permit: permit
+        )
+    }
+
+    /// Verify that `revision` is still the latest durable committed receipt for `source` with exact
+    /// matching `(digest, endHex)`.
+    public func verifyLatestHistoryReceipt(source: String, revision: Int, digest: String, endHex: String) async throws -> Bool {
+        guard !source.isEmpty else { return false }
+        return try await verifyLatestDurableHistoryReceipt(
+            key: HistoryBlockReceipt.revisionKey(for: source),
+            revision: revision,
+            digest: digest,
+            endHex: endHex
+        )
     }
 }
 

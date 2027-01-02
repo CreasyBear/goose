@@ -29,9 +29,14 @@ package enum ShadowSession {
         case offload([UInt8])
         case attemptBegin(Int64, Bool, family: DeviceFamily, offWrist: Bool)
         case attemptExternalRange(Int64, ExternalTrimRange?)
+        case attemptNoteLoss(Int64, Int64, reply: @Sendable (Bool) -> Void)
         case attemptFrame(Int64, [UInt8], proof: EndProof?, origin: StrapFrameOrigin = .unknown)
+        case attemptHostAckSubmitted(Int64, Int64, [UInt8], String, Bool, reply: @Sendable (Bool) -> Void)
+        case attemptConfirmCandidateRawDurable(Int64, Int64, [UInt8], String, Int, Int64, String, HistoryCommitPermit, reply: @Sendable (HistoryBlockAnswer) -> Void)
         /// Ends one sync and gives its totals.
         case syncEnded(Int64, reply: @Sendable (HistorySyncAnswer) -> Void)
+        /// User-confirmed manual clear of a persisted strap sync hold for `deviceId` (refused mid-sync).
+        case clearPersistedHold(String, reply: @Sendable (Bool) -> Void)
         /// Reads the archives again that this version of the app has not read yet.
         case replay(appVersion: String)
         case flush
@@ -101,6 +106,8 @@ package enum ShadowSession {
         var clock: GooseClock?
         /// Typed error from the most recent store open attempt (`DC-DUR-717`); nil when open succeeded.
         var lastOpenError: CoreStoreError?
+        /// Active single-use Phase 2 commit permits invalidated immediately on timeout or handle retirement (Blocker 7).
+        var activeCommitPermits: [HistoryCommitPermit] = []
         /// Replaces the daily pass in a test that has to hold one open.
         var analysisPassForTesting: (@MainActor @Sendable () async -> Void)?
     }
@@ -422,6 +429,7 @@ package enum ShadowSession {
                   case .enqueued = stream.yield(.attemptBegin(number, continued, family: family, offWrist: offWrist))
             else { return false }
             state.scoped.retire()
+            invalidateActiveCommitPermitsLocked()
             state.scoped.attempt = number
             state.attemptFamily = family
             state.sync = number
@@ -494,6 +502,7 @@ package enum ShadowSession {
                 return kind
             }
             state.scoped.retire()
+            invalidateActiveCommitPermitsLocked()
             return .refused
         }
     }
@@ -543,6 +552,141 @@ package enum ShadowSession {
         }
     }
 
+    /// Records ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+    /// BLE ACK submission (`SENT`) succeeded for `(number, block, endData, digest)`.
+    /// Fail-closed (`false`) on main thread, stale/mismatched sync, invalid arguments, declined/failed raw or BLE send,
+    /// or timeout. Runs in arrival order on the session stream between blocks.
+    package static func recordHostAckSubmitted(
+        _ number: Int64,
+        block: Int64,
+        endData: [UInt8],
+        digest: String,
+        rawDurable: Bool,
+        timeout: TimeInterval = 5
+    ) -> Bool {
+        guard !Thread.isMainThread,
+              number > 0, block > 0,
+              endData.count == 8,
+              digest.count == 64,
+              rawDurable,
+              timeout >= 0 else {
+            return false
+        }
+        final class Box: @unchecked Sendable { var accepted = false }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let queued: Bool = state.lock.withLock {
+            guard state.sync == number, state.scoped.attempt == number,
+                  let stream = state.continuation,
+                  case .enqueued = stream.yield(.attemptHostAckSubmitted(number, block, endData, digest, rawDurable) {
+                      box.accepted = $0
+                      done.signal()
+                  }) else {
+                return false
+            }
+            return true
+        }
+        guard queued, done.wait(timeout: deadline(after: timeout)) == .success else { return false }
+        return box.accepted
+    }
+
+    /// Synchronously records an inbound stream/parse/queue loss event on active sync `number` in strict
+    /// arrival order BEFORE any subsequent `syncFrame` / `syncAnswer` on that handle (Blocker 4).
+    /// Clears any armed covered-receipt / pending Phase 2 state and latches `missed = true` so a following
+    /// clock-changed empty END can NEVER create a covered candidate. Fails closed (`false`) on main thread,
+    /// stale/mismatched sync, or timeout.
+    package static func syncNoteLoss(_ number: Int64, block: Int64, timeout: TimeInterval = 5) -> Bool {
+        guard !Thread.isMainThread, number > 0, block >= 0, timeout >= 0 else { return false }
+        final class Box: @unchecked Sendable { var accepted = false }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let queued: Bool = state.lock.withLock {
+            guard state.sync == number, state.scoped.attempt == number,
+                  let stream = state.continuation,
+                  case .enqueued = stream.yield(.attemptNoteLoss(number, block) {
+                      box.accepted = $0
+                      done.signal()
+                  }) else {
+                return false
+            }
+            return true
+        }
+        guard queued, done.wait(timeout: deadline(after: timeout)) == .success else { return false }
+        return box.accepted
+    }
+
+    /// Phase 2 of Android two-phase hold clearance (Blocker 6 generalized for BOTH covered-candidate AND
+    /// ordinary hold clearances): confirms host ACK permission and provisional raw-archive durability for
+    /// block `block` in active sync `number`, committing receipt + `strap_trim` + hold clearance atomically
+    /// inside ONE SQLite transaction guarded by a single-use `HistoryCommitPermit` (Blocker 7) invalidated
+    /// immediately on timeout or handle retirement. Fails closed (`.held(...)`) on any mismatch, stale handle,
+    /// invalidated permit, or timeout.
+    package static func confirmCandidateRawDurable(
+        _ number: Int64,
+        block: Int64,
+        endData: [UInt8],
+        digest: String,
+        frameCount: Int,
+        byteSize: Int64,
+        rawSha256: String,
+        timeout: TimeInterval,
+        permit overridePermit: HistoryCommitPermit? = nil
+    ) -> HistoryBlockAnswer {
+        guard !Thread.isMainThread,
+              number > 0, block > 0,
+              endData.count == 8,
+              digest.count == 64,
+              frameCount >= 0, byteSize >= 0,
+              timeout >= 0 else {
+            overridePermit?.invalidate()
+            return HistoryBlockAnswer(heldBecause: .rawNotStored)
+        }
+        let permit = overridePermit ?? HistoryCommitPermit()
+        final class Box: @unchecked Sendable { var answer: HistoryBlockAnswer? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let queued: Bool = state.lock.withLock {
+            guard state.sync == number, state.scoped.attempt == number,
+                  let stream = state.continuation else {
+                permit.invalidate()
+                return false
+            }
+            state.activeCommitPermits.append(permit)
+            guard case .enqueued = stream.yield(.attemptConfirmCandidateRawDurable(
+                number, block, endData, digest, frameCount, byteSize, rawSha256, permit
+            ) {
+                box.answer = $0
+                done.signal()
+            }) else {
+                permit.invalidate()
+                state.activeCommitPermits.removeAll { $0 === permit }
+                return false
+            }
+            return true
+        }
+        guard queued else {
+            return state.lock.withLock {
+                var ans = HistoryBlockAnswer(heldBecause: .syncOver)
+                ans.log = takeLines()
+                return ans
+            }
+        }
+        let waited = done.wait(timeout: deadline(after: timeout))
+        return state.lock.withLock {
+            state.activeCommitPermits.removeAll { $0 === permit }
+            var ans: HistoryBlockAnswer
+            if waited != .success {
+                // Blocker 7: immediately invalidate the permit on timeout so a late SQLite commit rolls back.
+                permit.invalidate()
+                ans = HistoryBlockAnswer(heldBecause: .tooLate)
+            } else if state.sync != number || state.scoped.attempt != number {
+                permit.invalidate()
+                ans = HistoryBlockAnswer(heldBecause: .syncOver)
+            } else {
+                ans = box.answer ?? HistoryBlockAnswer(heldBecause: .rawNotStored)
+            }
+            ans.log = takeLines()
+            return ans
+        }
+    }
+
     /// Ends sync `number` and gives its totals. Frames that wait in the queue are not read any more: their block was
     /// not told, so the strap has it. Nil when another sync has begun, when no session runs, or when the block that
     /// is being stored takes longer than `timeout`. Never call it on the main thread.
@@ -552,7 +696,10 @@ package enum ShadowSession {
         let asked: Bool = state.lock.withLock {
             guard state.sync == number, let stream = state.continuation else { return false }
             state.watch.ended()
-            if state.scoped.attempt == number { state.scoped.retire() }
+            if state.scoped.attempt == number {
+                state.scoped.retire()
+                invalidateActiveCommitPermitsLocked()
+            }
             guard case .enqueued = stream.yield(.syncEnded(number) { box.answer = $0; done.signal() }) else {
                 return false
             }
@@ -561,6 +708,56 @@ package enum ShadowSession {
         guard asked, done.wait(timeout: deadline(after: timeout)) == .success, var answer = box.answer else { return nil }
         answer.log = state.lock.withLock { takeLines() }
         return answer
+    }
+
+    /// True iff a persisted strap sync hold currently exists in the open store for `deviceId`.
+    /// Fails closed (`false`) on empty/whitespace `deviceId`, main thread, no open store, or timeout.
+    package static func hasPersistedHold(deviceId: String, timeout: TimeInterval = 5) -> Bool {
+        guard !Thread.isMainThread,
+              !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              timeout >= 0 else {
+            return false
+        }
+        let store: WhoopStore? = state.lock.withLock {
+            guard state.continuation != nil else { return nil }
+            return state.store
+        }
+        guard let store else { return false }
+        final class Box: @unchecked Sendable { var hasHold = false }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task.detached {
+            box.hasHold = (try? await store.hasPersistedStrapHold(for: deviceId)) ?? false
+            done.signal()
+        }
+        guard done.wait(timeout: deadline(after: timeout)) == .success else { return false }
+        return box.hasHold
+    }
+
+    /// User-confirmed manual recovery: clears ONLY the persisted strap sync hold for `deviceId` in ONE
+    /// `fullfsync = ON` durable SQLite transaction. Fails closed (`false`) on empty/whitespace `deviceId`,
+    /// main thread, no open store, when ANY sync handle is active for `deviceId`, when no hold exists, or on timeout.
+    package static func clearPersistedHold(deviceId: String, timeout: TimeInterval = 5) -> Bool {
+        guard !Thread.isMainThread,
+              !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              timeout >= 0 else {
+            return false
+        }
+        final class Box: @unchecked Sendable { var cleared = false }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        let queued: Bool = state.lock.withLock {
+            guard let stream = state.continuation else { return false }
+            // Refuse mid-transfer for this deviceId (active sync handle open).
+            guard state.scoped.attempt == nil || state.deviceId != deviceId else { return false }
+            guard case .enqueued = stream.yield(.clearPersistedHold(deviceId) {
+                box.cleared = $0
+                done.signal()
+            }) else {
+                return false
+            }
+            return true
+        }
+        guard queued, done.wait(timeout: deadline(after: timeout)) == .success else { return false }
+        return box.cleared
     }
 
     /// Under the lock.
@@ -626,7 +823,9 @@ package enum ShadowSession {
             guard let stream = state.continuation else { return false }
             switch event {
             case .family(let five): state.family = five ? .whoop5 : .whoop4
-            case .offloadBegin: state.scoped.retire()
+            case .offloadBegin:
+                state.scoped.retire()
+                invalidateActiveCommitPermitsLocked()
             default: break
             }
             guard case .enqueued = stream.yield(event) else { return false }
@@ -806,9 +1005,18 @@ package enum ShadowSession {
     /// How many banked chunks are remembered; more than an offload acks between two Kotlin acks.
     static let bankedMemory = 256
 
+    /// Must be called with `state.lock` held.
+    private static func invalidateActiveCommitPermitsLocked() {
+        for permit in state.activeCommitPermits {
+            permit.invalidate()
+        }
+        state.activeCommitPermits.removeAll()
+    }
+
     private static func retireWriter() {
         state.writerGeneration &+= 1
         state.scoped.retire()
+        invalidateActiveCommitPermitsLocked()
         state.bankedChunks.removeAll()
         failLegacyWaiters()
     }
@@ -891,6 +1099,7 @@ package enum ShadowSession {
             },
             log: log,
             archives: archives)
+        backfiller.deferCandidateClearanceUntilHostRawConfirmed = true
         let passForTesting = state.lock.withLock { state.analysisPassForTesting }
         // While the strap is handing history over, the daily pass waits: it would otherwise hold this actor
         // for longer than the client waits for a chunk to be banked (#53, finding 1).
@@ -941,6 +1150,16 @@ package enum ShadowSession {
                 if counted == id, log != nil { backfiller.linesAtEnd().forEach(note) }
                 // A sync that ended before its first frame was read never reached the Backfiller.
                 reply(counted == id ? backfiller.syncAnswer : HistorySyncAnswer())
+            case .clearPersistedHold(let targetDeviceId, let reply):
+                let isActiveForTarget = (attempt != nil && deviceId == targetDeviceId)
+                    || state.lock.withLock({ state.scoped.attempt != nil && state.deviceId == targetDeviceId })
+                guard !isActiveForTarget else {
+                    reply(false)
+                    continue
+                }
+                let cleared = (try? await store.clearPersistedStrapHoldAtomically(for: targetDeviceId)) ?? false
+                if cleared { note("Backfill: manual_sync_hold_cleared") }
+                reply(cleared)
             case .replay(let appVersion):
                 await keepWhatStrapsSaid(in: store)
                 if let archives { await replay(archives, by: appVersion, into: store, active: deviceId) }
@@ -957,7 +1176,42 @@ package enum ShadowSession {
                 backfiller.begin(family: attemptFamily, continuedAfterRows: continued, strapOffWrist: offWrist)
             case .attemptExternalRange(let id, let range):
                 guard attempt == id, state.lock.withLock({ state.scoped.attempt == id }) else { continue }
-                backfiller.externalRange = range
+                backfiller.recordFreshExternalRange(range)
+            case .attemptNoteLoss(let id, _, let reply):
+                guard attempt == id, state.lock.withLock({ state.scoped.attempt == id }) else {
+                    reply(false)
+                    continue
+                }
+                backfiller.frameMissed()
+                reply(true)
+            case .attemptHostAckSubmitted(let id, let block, let endData, let digest, let rawDurable, let reply):
+                guard attempt == id, state.lock.withLock({ state.scoped.attempt == id }) else {
+                    reply(false)
+                    continue
+                }
+                let accepted = backfiller.confirmHostAckSubmitted(
+                    sequence: Int(block),
+                    digest: digest,
+                    end: endData,
+                    rawDurable: rawDurable
+                )
+                reply(accepted)
+            case .attemptConfirmCandidateRawDurable(let id, let block, let endData, let digest, let frameCount, let byteSize, let rawSha256, let permit, let reply):
+                guard attempt == id, state.lock.withLock({ state.scoped.attempt == id }), permit.isValid else {
+                    permit.invalidate()
+                    reply(HistoryBlockAnswer(heldBecause: .syncOver))
+                    continue
+                }
+                let confirmed = await backfiller.confirmPendingCandidateClearance(
+                    sequence: Int(block),
+                    end: endData,
+                    digest: digest,
+                    frameCount: frameCount,
+                    byteSize: byteSize,
+                    rawSha256: rawSha256,
+                    permit: permit
+                )
+                reply(confirmed)
             case .attemptFrame(let id, let frame, let proof, let origin):
                 guard attempt == id, state.lock.withLock({ state.scoped.attempt == id }) else { continue }
                 if let proof {

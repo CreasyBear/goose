@@ -20,7 +20,7 @@ import WhoopStore
 struct StrapHubAndDevicesScreen: View {
     /// What waits for the user's answer, over the page.
     private enum Question {
-        case forget, settings, historyAck
+        case forget, settings, historyAck, clearSyncHold
     }
 
     @Environment(GooseAppModel.self) private var model
@@ -88,6 +88,7 @@ struct StrapHubAndDevicesScreen: View {
     }
 
     private func read() async {
+        model.strap?.ble.refreshPersistedSyncHold()
         let source = model.liveSourceGeneration, sample = model.inSample, serial = model.bundleSerial
         let next = await StrapReads.read(model)
         guard !Task.isCancelled, source == model.liveSourceGeneration, sample == model.inSample, serial == model.bundleSerial else { return }
@@ -229,6 +230,11 @@ struct StrapHubAndDevicesScreen: View {
 
     // MARK: - Sync
 
+    private var hasPersistedSyncHold: Bool {
+        guard !model.inSample else { return false }
+        return model.strap != nil ? link.hasPersistedSyncHold : reads.hasPersistedSyncHold
+    }
+
     private var sync: GooseSection {
         let status = self.status, isSyncing = isLive && status.syncing
         // Reading what the strap holds changes nothing on it.
@@ -247,6 +253,13 @@ struct StrapHubAndDevicesScreen: View {
                     ForEach(syncLines, id: \.self) { GooseText($0, role: .detail) }
                 }
                 .accessibilityIdentifier("strap.syncLines")
+            }
+        } below: {
+            if hasPersistedSyncHold {
+                GooseButton(label: "Clear stuck sync hold", kind: .secondary, enabled: !isSyncing) {
+                    question = .clearSyncHold
+                }
+                .accessibilityIdentifier("strap.clearSyncHold")
             }
         }
     }
@@ -509,6 +522,20 @@ struct StrapHubAndDevicesScreen: View {
                     setHistoryAck(false)
                 },
             ])
+        case .clearSyncHold:
+            GooseSheetQuestion(title: "Clear stuck sync hold?", sentences: [
+                "This clears the saved sync hold so Goose can resume draining your strap from its current position. All stored sleep, HRV, recovery, and dose data stay untouched.",
+            ], buttons: [
+                button("Clear hold", .destructive) {
+                    question = nil
+                    let targetId = reads.device?.id
+                    Task {
+                        let cleared = await model.clearStuckSyncHold(for: targetId)
+                        if cleared { await read() }
+                    }
+                },
+                button("Cancel", .main) { question = nil },
+            ])
         }
     }
 
@@ -588,6 +615,7 @@ private struct StrapLinkFacts: Equatable {
     /// It holds newer records than this phone.
     var isBehind = false
     var rawRecordingGoesOn = false
+    var hasPersistedSyncHold = false
 
     init() {}
 
@@ -605,6 +633,7 @@ private struct StrapLinkFacts: Equatable {
         rangeNewest = live.strapRange.flatMap { $0.newestUnix > 0 ? $0.newestUnix : nil }
         isBehind = live.historyPendingSync
         rawRecordingGoesOn = live.rawRecordingGoesOn
+        hasPersistedSyncHold = live.hasPersistedSyncHold
     }
 }
 
@@ -618,6 +647,7 @@ private struct StrapReads: Sendable {
     var ecg: Int?
     /// The newest heart rate on this phone.
     var newestHere: Int64?
+    var hasPersistedSyncHold = false
 
     /// What a full charge of this kind of strap usually lasts, for as long as its own use says nothing.
     var ratedHours: Double {
@@ -647,6 +677,9 @@ private struct StrapReads: Sendable {
             guard let device = out.device else { return out }
             out.charges = try await charges(of: device.id, in: whoop, until: now)
             out.newestHere = try await whoop.latestHRSampleTs(deviceId: device.id).map { Int64($0) }
+            if !inSample {
+                out.hasPersistedSyncHold = (try? await whoop.hasPersistedStrapHold(for: device.id)) ?? false
+            }
             return out
         }
     }

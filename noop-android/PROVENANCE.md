@@ -3055,8 +3055,8 @@ f11a11209cd8851552d26672323e0f4b7d87b726  Packages/NoopCoreJNI/Sources/NoopCore/
 abcb72eb6d4ae39e8e68f1cbb7c427c18e49070b  Packages/NoopCoreJNI/Sources/NoopCore/CoreProject.swift
 3cacc312e84dc5dbe53ceea8255df9e2a8d5d725  Packages/NoopCoreJNI/Sources/NoopCore/CoreRouteExport.swift
 0fccf84ac809ade338cf8f410958b87d2c786506  Packages/NoopCoreJNI/Sources/NoopCore/CoreUserInputs.swift
-4e73a23e52c521d60f5340652826ab3e307c3c1c  Packages/NoopCoreJNI/Sources/NoopCore/JNIExports.swift
-8660814d19072d1c1d94fab06f96f566b6b0157d  Packages/NoopCoreJNI/Sources/NoopCore/ShadowSession.swift
+70250473736f6a25ef1b0962d1e6e6c0ccc3a444  Packages/NoopCoreJNI/Sources/NoopCore/JNIExports.swift
+4ce0752e2f926a8a4798a7713b233b6a919d03f0  Packages/NoopCoreJNI/Sources/NoopCore/ShadowSession.swift
 db524c331655714c7ddb20cb0abff47f3dde3699  Packages/NoopCoreJNI/Tests/NoopCoreTests/BackupFixtureTests.swift
 e1193dd015401c91fb63070367427fd983fab6be  Packages/NoopCoreJNI/Tests/NoopCoreTests/BridgeTests.swift
 eb837578f11233fab7007871572f1fe92bbfb258  Packages/NoopCoreJNI/Tests/NoopCoreTests/CoreAgeLessTests.swift
@@ -3611,7 +3611,7 @@ da422143e92afb1913fc25f0de6a6bbfcbe64e91  Packages/StrandCore/Sources/StrandCore
 a82b8c8230d5d49fb7e513ed67f0a113c8bcfaf4  Packages/StrandCore/Sources/StrandCore/AnalysisHost.swift
 9bab2d299019803092a9201bbbf838dccec7533c  Packages/StrandCore/Sources/StrandCore/AnalysisProgress.swift
 53e899b3f43bc26445784a61110f49cbcd3426ee  Packages/StrandCore/Sources/StrandCore/AnalysisRecipe.swift
-6b17b0c367203e5170af47d2ee7efe874979941e  Packages/StrandCore/Sources/StrandCore/Backfiller.swift
+fd582236e1502a5965f0cfece3e29c0cdbf3ae7e  Packages/StrandCore/Sources/StrandCore/Backfiller.swift
 1e4978b4260937f89a19aaef2a4b74df637776c1  Packages/StrandCore/Sources/StrandCore/BackupArchive.swift
 b546af8003fe944a15493276c02af6f40cbf5e51  Packages/StrandCore/Sources/StrandCore/BodyMetricsReader.swift
 f26094d0d2535db9ce7c35685028d527cfead25d  Packages/StrandCore/Sources/StrandCore/CardioLoadPricing.swift
@@ -3833,7 +3833,7 @@ ba5ad558299ffdbb764e6d406573a2b8ab9fb82a  Packages/WhoopProtocol/Sources/WhoopPr
 93b7aea1b6438e59e5dba7df7d63d791519d7678  Packages/WhoopProtocol/Sources/WhoopProtocol/BatteryPackInfo.swift
 7f22dc4e652ac12a7d073a97c3eb0fcf537477f8  Packages/WhoopProtocol/Sources/WhoopProtocol/BodyLocationProbe.swift
 e9ce60553f192f5aab7a682a98d79991f4bf5ed3  Packages/WhoopProtocol/Sources/WhoopProtocol/ChunkClockDiag.swift
-e188a6d759bd03f09e79feb6295be9e8da3708ee  Packages/WhoopProtocol/Sources/WhoopProtocol/DataRange.swift
+6ef2a406620c8bb21e80668a9a2669437e7e22dc  Packages/WhoopProtocol/Sources/WhoopProtocol/DataRange.swift
 46bb186b8737905a0ae5cb53aa69b80a1ccd0674  Packages/WhoopProtocol/Sources/WhoopProtocol/DeviceConfigReadProbe.swift
 ae1faa469d16606e1f3a9179c7e9e58b1bac44fa  Packages/WhoopProtocol/Sources/WhoopProtocol/DeviceConfigWriteGate.swift
 2bf38762984aafc51c9fb40228c1c4d6259c844c  Packages/WhoopProtocol/Sources/WhoopProtocol/DeviceFamily.swift
@@ -4157,7 +4157,7 @@ a7167adea387b81f501f1e183260a7e4b582b271  Packages/WhoopStore/Tests/WhoopStoreTe
 eca135a04862fede30954c1260356db0f7e882f1  Packages/WhoopStore/Tests/WhoopStoreTests/WorkoutRecordingStoreTests.swift
 30341aa1b78066ce97ef7145683a4de793e6d304  android/.gitignore
 14bf308facc576cb24462e4b8f4a3a6c94312603  android/README.md
-2a7adcf47f059277fc75a5f4c1eb09222ba9393c  android/app/build.gradle.kts
+0437c103d93172ec098a51163af68f9581f82431  android/app/build.gradle.kts
 01ef0ec7deeb4304669849b595788d8b24c6df0b  android/app/gradle.lockfile
 451d72a12331c40e7cd9e73846f6ed95f15c8083  android/app/proguard-rules.pro
 9208fd9049ec58e7466db267ca8171de6d9f46e8  android/app/src/androidTest/java/com/noop/core/CoreDaoBridgeTest.kt
@@ -4272,7 +4272,7 @@ a90e61213bb3b97981da75092ea3c78cc7e1d8a9  android/app/src/main/java/com/noop/ble
 d86d9a63dccb49ad22d0e8f47c9fad0998158f5a  android/app/src/main/java/com/noop/ble/StandardHrHostReceivedTrace.kt
 aced7b15665c4e8afd6d1fad3d06560da66aadf4  android/app/src/main/java/com/noop/ble/StandardHrSource.kt
 e076c933cd479d151bee87f63a60954909f67313  android/app/src/main/java/com/noop/ble/UnbondedOffloadProbe.kt
-53a52d14f167e469e558ad0ec871f0cafb7f5aee  android/app/src/main/java/com/noop/ble/WhoopBleClient.kt
+b5b1ddd60757225ffb15a55e819974551d233b60  android/app/src/main/java/com/noop/ble/WhoopBleClient.kt
 9c6fc4d2dc43a399908d6b7af6d55e64ef4d1f77  android/app/src/main/java/com/noop/ble/WhoopConnectionService.kt
 f01fc910fae76829fe36249eea9c830294d67a07  android/app/src/main/java/com/noop/ble/WhoopModel.kt
 4a6bd7c75933ff33a50a4dcf5a7f876288e71e57  android/app/src/main/java/com/noop/core/CoreActivity.kt
@@ -4435,7 +4435,7 @@ ac7fbf84ba61f1782c84adfdc1adcf63a9e67eff  android/app/src/main/java/com/noop/tes
 1e27165a36f969d610ac8942aec0f4d07f34ea89  android/app/src/main/java/com/noop/testcentre/TestReportFlow.kt
 8916e504ccfeb436b4749761aac44726a0464fa4  android/app/src/main/java/com/noop/ui/ActiveWorkoutClock.kt
 efd4b76bb340911e8d01f44a7a344f9e872fd267  android/app/src/main/java/com/noop/ui/AppChangelog.kt
-162731b94c0cc0fe36c3201029dacfb55234ca89  android/app/src/main/java/com/noop/ui/AppViewModel.kt
+dfe0114d34010fa5f8d8b69ac85c7de646f8c1ca  android/app/src/main/java/com/noop/ui/AppViewModel.kt
 eac693fb5a9153828926346602489fe18a0529dd  android/app/src/main/java/com/noop/ui/BackgroundImage.kt
 58b4427f30bf595ac82b316e0eb7f9e2f1c2fd30  android/app/src/main/java/com/noop/ui/BlePermissions.kt
 6f2ef2da2ab941f712e3b50099637cd4ee5d4483  android/app/src/main/java/com/noop/ui/DebugExportScheduler.kt

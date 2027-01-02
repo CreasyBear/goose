@@ -226,6 +226,9 @@ internal fun WhoopClientAssembly.linkEvent(event: LinkInput): Boolean {
         projection._state.update {
             it.copy(linkState = n.stateLabel, historyReady = n.handshakeReady, encryptedBond = secure, bonded = secure)
         }
+        if (event is LinkInput.HandshakeReady && n.handshakeReady) {
+            refreshPersistedSyncHold()
+        }
     } else {
         projection._state.update { if (it.linkState == n.stateLabel) it else it.copy(linkState = n.stateLabel) }
     }
@@ -402,6 +405,8 @@ internal fun WhoopClientAssembly.reset() {
     diagnostics.strapNewestTs = null
     diagnostics.strapOldestTs = null
     diagnostics.lastStructuredRange = null
+    diagnostics.offloadRangeBeforeSeq = null
+    diagnostics.offloadRangeBeforeGeneration = null
     history.sync.rangeAtStart = null
     history.offloadFramesThisSession = 0
     history.recordFramesThisSession = 0

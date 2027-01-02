@@ -2069,22 +2069,29 @@ struct StrapHistoryAckDrainContractTests {
             hCont.teardown()
         }
 
-        // 4. Blocker 5: Correlated vs failed/pending/uncorrelated GET_DATA_RANGE replies + wrap-safe ring proof.
+        // 4. Blocker 5: Correlated vs failed/pending/uncorrelated/rev-0 GET_DATA_RANGE replies + wrap-safe ring proof.
         do {
             func makeWhoop5DataRangeReply(seq: UInt8, respSeq: UInt8, result: UInt8,
-                                          read: UInt32, write: UInt32, cap: UInt32) -> [UInt8] {
-                var inner = [UInt8](repeating: 0, count: 32)
+                                          read: UInt32, write: UInt32, cap: UInt32,
+                                          revision: UInt8 = 1, bodyLength: Int = 65,
+                                          newestUnix: UInt32? = nil) -> [UInt8] {
+                var inner = [UInt8](repeating: 0, count: 5 + bodyLength)
                 inner[0] = 0x24           // COMMAND_RESPONSE
                 inner[1] = seq            // strap seq
                 inner[2] = WhoopCommand.getDataRange.rawValue
                 inner[3] = respSeq        // host seq echo
                 inner[4] = result         // 0=FAIL, 1=SUCCESS, 2=PENDING
+                if bodyLength > 0 { inner[5] = revision }
                 func put32(_ off: Int, _ v: UInt32) {
+                    guard off + 4 <= inner.count else { return }
                     for k in 0..<4 { inner[off + k] = UInt8((v >> (8 * k)) & 0xFF) }
                 }
-                put32(14, write)          // cmdOff(10)+12 = frame[22] = inner[14]
-                put32(18, read)           // cmdOff(10)+16 = frame[26] = inner[18]
-                put32(26, cap)            // cmdOff(10)+24 = frame[34] = inner[26]
+                put32(14, write)          // body+9 = cmdOff(10)+12 = frame[22] = inner[14]
+                put32(18, read)           // body+13 = cmdOff(10)+16 = frame[26] = inner[18]
+                put32(26, cap)            // body+21 = cmdOff(10)+24 = frame[34] = inner[26]
+                if let newestUnix, bodyLength >= 65 {
+                    put32(40, newestUnix) // timestamp inside structured body for unmatched-reply regression
+                }
                 let declLen = inner.count + 4
                 let header: [UInt8] = [0xAA, 0x01, UInt8(declLen & 0xFF), UInt8((declLen >> 8) & 0xFF), 0x01, 0x00]
                 let crc16 = crc16Modbus(header)
@@ -2111,12 +2118,17 @@ struct StrapHistoryAckDrainContractTests {
             await hRange.feedComplete()
             #expect(hRange.sentAckPayloads.isEmpty)
 
-            // Uncorrelated (resp_seq=99 != sent 11), failed (result=0), and pending (result=2) replies must NOT set externalRange!
+            // Uncorrelated (resp_seq=99 != sent 11), legacy 27-byte rev-0, failed (result=0), and pending (result=2)
+            // replies MUST ALL be rejected (0 range authority)!
             hRange.gatt.recordSentGetDataRangeForTest(seq: 11)
-            let wrongSeq = makeWhoop5DataRangeReply(seq: 1, respSeq: 99, result: 1, read: 635, write: 700, cap: 1024)
-            let failedReply = makeWhoop5DataRangeReply(seq: 2, respSeq: 11, result: 0, read: 635, write: 700, cap: 1024)
-            let pendingReply = makeWhoop5DataRangeReply(seq: 3, respSeq: 11, result: 2, read: 635, write: 700, cap: 1024)
-            hRange.offload.handleWhoop5Frame(wrongSeq, isOffload: false, origin: cmdOrigin)
+            let wrongSeqWithTs = makeWhoop5DataRangeReply(seq: 1, respSeq: 99, result: 1, read: 635, write: 700, cap: 1024,
+                                                          newestUnix: UInt32(hRange.baseUnix + 100))
+            let legacyShortRev0 = makeWhoop5DataRangeReply(seq: 2, respSeq: 11, result: 1, read: 635, write: 700, cap: 1024,
+                                                           revision: 0, bodyLength: 27)
+            let failedReply = makeWhoop5DataRangeReply(seq: 3, respSeq: 11, result: 0, read: 635, write: 700, cap: 1024)
+            let pendingReply = makeWhoop5DataRangeReply(seq: 4, respSeq: 11, result: 2, read: 635, write: 700, cap: 1024)
+            hRange.offload.handleWhoop5Frame(wrongSeqWithTs, isOffload: false, origin: cmdOrigin)
+            hRange.offload.handleWhoop5Frame(legacyShortRev0, isOffload: false, origin: cmdOrigin)
             hRange.offload.handleWhoop5Frame(failedReply, isOffload: false, origin: cmdOrigin)
             hRange.offload.handleWhoop5Frame(pendingReply, isOffload: false, origin: cmdOrigin)
 
@@ -2214,5 +2226,541 @@ struct StrapHistoryAckDrainContractTests {
             #expect(!hRefuse.offload.historyRequestIsAccepted)
             hRefuse.teardown()
         }
+    }
+
+    /// 13. Build 12 iOS offload contract (V4 Blockers 5, 6, 10):
+    ///  - Clock-changed empty END after an accepted, raw-durable, ACK-submitted WHOOP 5/MG block A holds
+    ///    fail-closed (`held-block-stop`, `.notWhole`, NO false terminal coverage, NO extra ACK).
+    ///  - Blocker 10: opcode-20 (`ABORT_HISTORICAL_TRANSMITS`) fences old trailing repeated ENDs until
+    ///    opcode-20 settles; `SEND_HISTORICAL_DATA(22)` is NOT sent until opcode-20 settles AND a fresh
+    ///    correlated 65-byte rev-1 `GET_DATA_RANGE(34)` reply arrives (malformed 27-byte rev-0, unmatched
+    ///    timestamp-bearing reply, or timeout fails closed WITHOUT transmitting `SEND_HISTORICAL_DATA`).
+    ///  - With fresh correlated 65-byte rev-1 range at `read == A.page`, verified 62/62 successor B emits
+    ///    exact opcode-23 payloads `[1]+A` then `[1]+B` only, clears the persisted hold, drains block C +
+    ///    `HISTORY_COMPLETE`, and clears `.notWhole`.
+    ///  - Blocker 6: Switching to peek mode (`historyAck == false`) after consented A NEVER clears A's
+    ///    hold or advances `strap_trim`; peek mode on Attempt 1 never confirms host submission either.
+    @Test func coveredEndDoesNotPoisonNextIOSOffload() async throws {
+        func makePaddedWhoop5End(trim: UInt32, secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00],
+                                 says: Int, unix: UInt32, subsec: UInt16 = 0x370A, seq: UInt8 = 0x6A) -> [UInt8] {
+            let ss: [UInt8] = [UInt8(subsec & 0xFF), UInt8((subsec >> 8) & 0xFF)]
+            let inner: [UInt8] = [49, seq, 2]
+                + SyntheticOffloadHarness.le32(Int(truncatingIfNeeded: unix))
+                + ss
+                + SyntheticOffloadHarness.le32(says)
+                + SyntheticOffloadHarness.le32(Int(truncatingIfNeeded: trim))
+                + secondWord
+                + [0, 0, 0]
+            return SyntheticOffloadHarness.framed(inner)
+        }
+        func makeWhoop5DataRangeReply(seq: UInt8, respSeq: UInt8, result: UInt8,
+                                      read: UInt32, write: UInt32, cap: UInt32,
+                                      revision: UInt8 = 1, bodyLength: Int = 65,
+                                      newestUnix: UInt32? = nil) -> [UInt8] {
+            var inner = [UInt8](repeating: 0, count: 5 + bodyLength)
+            inner[0] = 0x24
+            inner[1] = seq
+            inner[2] = WhoopCommand.getDataRange.rawValue
+            inner[3] = respSeq
+            inner[4] = result
+            if bodyLength > 0 { inner[5] = revision }
+            func put32(_ off: Int, _ v: UInt32) {
+                guard off + 4 <= inner.count else { return }
+                for k in 0..<4 { inner[off + k] = UInt8((v >> (8 * k)) & 0xFF) }
+            }
+            put32(14, write)
+            put32(18, read)
+            put32(26, cap)
+            if let newestUnix, bodyLength >= 65 {
+                put32(40, newestUnix)
+            }
+            let declLen = inner.count + 4
+            let header: [UInt8] = [0xAA, 0x01, UInt8(declLen & 0xFF), UInt8((declLen >> 8) & 0xFF), 0x01, 0x00]
+            let crc16 = crc16Modbus(header)
+            let crcVal = crc32(inner)
+            return header + [UInt8(crc16 & 0xFF), UInt8((crc16 >> 8) & 0xFF)]
+                + inner + SyntheticOffloadHarness.le32(Int(crcVal))
+        }
+        func makeWhoop5AbortReply(seq: UInt8, respSeq: UInt8, result: UInt8 = 1) -> [UInt8] {
+            let inner: [UInt8] = [0x24, seq, WhoopCommand.abortHistoricalTransmits.rawValue, respSeq, result]
+            let declLen = inner.count + 4
+            let header: [UInt8] = [0xAA, 0x01, UInt8(declLen & 0xFF), UInt8((declLen >> 8) & 0xFF), 0x01, 0x00]
+            let crc16 = crc16Modbus(header)
+            let crcVal = crc32(inner)
+            return header + [UInt8(crc16 & 0xFF), UInt8((crc16 >> 8) & 0xFF)]
+                + inner + SyntheticOffloadHarness.le32(Int(crcVal))
+        }
+
+        let nowInstant = Date(timeIntervalSince1970: 1_780_010_000)
+        let dataOrigin = BleGattTransport.frameOrigin(for: BleGattTransport.whoop5DataNotifyChar)
+        let cmdOrigin = BleGattTransport.frameOrigin(for: BleGattTransport.whoop5CmdNotifyChar)
+        let secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let trimA: UInt32 = 1014
+        let trimB: UInt32 = 1018
+        let trimC: UInt32 = 1022
+        let ackPayloadA = [0x01] + SyntheticOffloadHarness.le32(Int(trimA)) + secondWord
+        let ackPayloadB = [0x01] + SyntheticOffloadHarness.le32(Int(trimB)) + secondWord
+        let ackPayloadC = [0x01] + SyntheticOffloadHarness.le32(Int(trimC)) + secondWord
+
+        // Part A: Covered clock-only empty END -> opcode-20 abort fence drops trailing repeated END ->
+        // SEND_HISTORICAL_DATA waits for opcode-20 settlement AND fresh rev-1 GET_DATA_RANGE -> malformed/unmatched/timeout
+        // fails closed -> valid rev-1 fresh range unlocks B & C drain!
+        do {
+            let h = try await SyntheticOffloadHarness(nowInstant: nowInstant, model: .whoop5mg)
+            defer { h.teardown() }
+            h.gatt.prepareForConnect(model: .whoop5mg)
+            h.setHistoryAck(true)
+            h.offload.abortSettleTimeoutForTest = .seconds(2)
+            h.offload.freshRangeWaitTimeoutForTest = .milliseconds(120)
+
+            let recsA = try (0..<60).map { try SyntheticOffloadHarness.recordFrame(unix: h.baseUnix + $0, family: .whoop5) }
+            var framesB: [[UInt8]] = []
+            for idx in 0..<60 {
+                if idx == 30 {
+                    framesB.append(SyntheticOffloadHarness.liveEventFrame(unix: h.baseUnix + 100 + 30, kind: 29, seq: 30, family: .whoop5))
+                    framesB.append(SyntheticOffloadHarness.liveEventFrame(unix: h.baseUnix + 100 + 31, kind: 110, seq: 31, family: .whoop5))
+                }
+                framesB.append(try SyntheticOffloadHarness.recordFrame(unix: h.baseUnix + 100 + idx, family: .whoop5))
+            }
+            let recsC = try (200..<205).map { try SyntheticOffloadHarness.recordFrame(unix: h.baseUnix + $0, family: .whoop5) }
+
+            let endA = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 60, unix: UInt32(h.baseUnix + 600), seq: 1)
+            let endAClock = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 60, unix: UInt32(h.baseUnix + 601), seq: 2)
+            let endATrailing = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 60, unix: UInt32(h.baseUnix + 602), seq: 3)
+            let endB = makePaddedWhoop5End(trim: trimB, secondWord: secondWord, says: 62, unix: UInt32(h.baseUnix + 720), seq: 4)
+            let endC = makePaddedWhoop5End(trim: trimC, secondWord: secondWord, says: 5, unix: UInt32(h.baseUnix + 780), seq: 5)
+
+            // Attempt 1: initial correlated 65-byte rev-1 GET_DATA_RANGE, Block A (60/60) ACKed, then clock-changed empty END A held.
+            await h.startSync()
+            h.gatt.recordSentGetDataRangeForTest(seq: 21)
+            h.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 1, respSeq: 21, result: 1, read: 1000, write: 1090, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsA { h.feedFrame(f, origin: dataOrigin) }
+            h.feedFrame(endA, origin: dataOrigin)
+            await h.offload.flushBackfillQueueForTest()
+            #expect(h.sentAckPayloads == [ackPayloadA])
+
+            // Gate bonded=false while flushing endAClock so we can assert Attempt 1's fail-closed stop & abort fence.
+            h.state.bonded = false
+            h.feedFrame(endAClock, origin: dataOrigin)
+            await h.offload.flushBackfillQueueForTest()
+            h.state.bonded = true
+
+            #expect(h.sentAckPayloads == [ackPayloadA], "zero extra ACK for clock-changed empty END")
+            #expect(!h.offload.backfilling, "attempt 1 must stop fail-closed on covered candidate hold")
+            #expect(h.sentCommands.contains(.abortHistoricalTransmits))
+            #expect(h.offload.abortFenceActive, "opcode-20 abort fence must remain active until abort settles")
+            #expect(h.state.syncNote == .notWhole)
+            #expect(!h.gatt.offloadAckCoverage.isComplete, "withheld END must never appear confirmed")
+            #expect(h.offload.offloadFreshness != .drained, "no false terminal coverage on attempt 1")
+
+            // Blocker 10: old repeated END arriving while opcode-20 abort is settling MUST be fenced and not poison Attempt 2.
+            h.feedFrame(endATrailing, origin: dataOrigin)
+
+            // Attempt 2a: kick syncNow() while abort fence is active -> MUST wait for opcode-20 settlement before
+            // sending GET_DATA_RANGE or SEND_HISTORICAL_DATA!
+            let sendHistBefore2a = h.sentCommands.filter { $0 == .sendHistoricalData }.count
+            let rangeReqsBefore2a = h.sentCommands.filter { $0 == .getDataRange }.count
+            h.runtimeDefaults.removeObject(forKey: WhoopOffloadCoordinator.backfillLastAtKey)
+            h.offload.syncNow()
+            try? await Task.sleep(for: .milliseconds(25))
+            #expect(h.sentCommands.filter { $0 == .getDataRange }.count == rangeReqsBefore2a,
+                    "must NOT transmit GET_DATA_RANGE before opcode-20 abort settles")
+            #expect(h.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBefore2a,
+                    "must NOT transmit SEND_HISTORICAL_DATA before opcode-20 abort settles")
+
+            // Settle opcode-20 with correlated COMMAND_RESPONSE -> Attempt 2a requests fresh GET_DATA_RANGE and waits!
+            h.gatt.recordSentAbortHistoricalTransmitsForTest(seq: 71)
+            h.offload.handleWhoop5Frame(makeWhoop5AbortReply(seq: 9, respSeq: 71, result: 1), isOffload: false, origin: cmdOrigin)
+            let rangeReqDeadline = ContinuousClock.now + .seconds(1)
+            while h.sentCommands.filter({ $0 == .getDataRange }).count == rangeReqsBefore2a,
+                  ContinuousClock.now < rangeReqDeadline {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(!h.offload.abortFenceActive)
+            #expect(h.sentCommands.filter { $0 == .getDataRange }.count == rangeReqsBefore2a + 1,
+                    "iOS must request a fresh GET_DATA_RANGE when candidate hold is active")
+            #expect(h.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBefore2a,
+                    "SEND_HISTORICAL_DATA must wait for owned fresh rev-1 GET_DATA_RANGE reply")
+
+            // Blocker 5: legacy 27-byte rev-0 reply and unmatched timestamp-bearing reply MUST be rejected (zero range authority)!
+            h.gatt.recordSentGetDataRangeForTest(seq: 22)
+            h.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 2, respSeq: 22, result: 1, read: trimA, write: trimA + 87, cap: 131_072,
+                                         revision: 0, bodyLength: 27),
+                isOffload: false, origin: cmdOrigin
+            )
+            h.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 3, respSeq: 99, result: 1, read: trimA, write: trimA + 87, cap: 131_072,
+                                         newestUnix: UInt32(h.baseUnix + 500)),
+                isOffload: false, origin: cmdOrigin
+            )
+            // Let fresh-range timeout fire -> Attempt 2a fails closed WITHOUT transmitting SEND_HISTORICAL_DATA!
+            await h.offload.flushBackfillQueueForTest()
+            #expect(h.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBefore2a,
+                    "timed-out/malformed fresh range MUST NOT transmit SEND_HISTORICAL_DATA")
+            #expect(!h.offload.backfilling)
+            #expect(h.sentAckPayloads == [ackPayloadA])
+
+            // Attempt 2b: fresh correlated 65-byte rev-1 GET_DATA_RANGE at A unlocks SEND_HISTORICAL_DATA -> B & C drain!
+            let rangeReqsBefore2b = h.sentCommands.filter { $0 == .getDataRange }.count
+            h.offload.freshRangeWaitTimeoutForTest = .seconds(2)
+            h.runtimeDefaults.removeObject(forKey: WhoopOffloadCoordinator.backfillLastAtKey)
+            h.offload.syncNow()
+            let waitRange2b = ContinuousClock.now + .seconds(1)
+            while h.sentCommands.filter({ $0 == .getDataRange }).count == rangeReqsBefore2b,
+                  ContinuousClock.now < waitRange2b {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(h.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBefore2a,
+                    "SEND_HISTORICAL_DATA must still wait until fresh rev-1 GET_DATA_RANGE arrives")
+            h.gatt.recordSentGetDataRangeForTest(seq: 23)
+            h.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 4, respSeq: 23, result: 1, read: trimA, write: trimA + 89, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            await h.offload.flushBackfillQueueForTest()
+            #expect(h.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBefore2a + 1,
+                    "SEND_HISTORICAL_DATA must transmit once fresh rev-1 GET_DATA_RANGE settles")
+            #expect(h.offload.backfilling)
+
+            h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in framesB { h.feedFrame(f, origin: dataOrigin) }
+            h.feedFrame(endB, origin: dataOrigin)
+            await h.offload.flushBackfillQueueForTest()
+            #expect(h.sentAckPayloads == [ackPayloadA, ackPayloadB], "exact opcode 23 payloads [1]+A then [1]+B only")
+
+            h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsC { h.feedFrame(f, origin: dataOrigin) }
+            h.feedFrame(endC, origin: dataOrigin)
+            await h.offload.flushBackfillQueueForTest()
+            await h.feedComplete()
+
+            let finalTrim = try await h.store.cursor(WhoopStore.strapTrimCursor)
+            let finalHold = try await h.store.cursor("strap_asked_block:my-whoop")
+            #expect(h.sentAckPayloads == [ackPayloadA, ackPayloadB, ackPayloadC])
+            #expect(finalTrim == Int(trimC))
+            #expect(finalHold == 0)
+            #expect(h.state.syncNote == nil, ".notWhole must clear after successful completion")
+            h.teardown()
+        }
+
+        // Part B: Disabled consent (peek mode) on attempt 1 never confirms host submission -> attempt 2 stays held!
+        do {
+            let hPeek = try await SyntheticOffloadHarness(nowInstant: nowInstant, model: .whoop5mg)
+            defer { hPeek.teardown() }
+            hPeek.gatt.prepareForConnect(model: .whoop5mg)
+            hPeek.setHistoryAck(false)
+            hPeek.offload.abortSettleTimeoutForTest = .milliseconds(50)
+
+            let recsA = try (0..<5).map { try SyntheticOffloadHarness.recordFrame(unix: hPeek.baseUnix + $0, family: .whoop5) }
+            let recsB = try (20..<25).map { try SyntheticOffloadHarness.recordFrame(unix: hPeek.baseUnix + $0, family: .whoop5) }
+            let endA = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 5, unix: UInt32(hPeek.baseUnix + 600), seq: 1)
+            let endAClock = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 5, unix: UInt32(hPeek.baseUnix + 601), seq: 2)
+            let endB = makePaddedWhoop5End(trim: trimB, secondWord: secondWord, says: 5, unix: UInt32(hPeek.baseUnix + 720), seq: 3)
+
+            await hPeek.startSync()
+            hPeek.gatt.recordSentGetDataRangeForTest(seq: 30)
+            hPeek.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 1, respSeq: 30, result: 1, read: 1000, write: 1090, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            hPeek.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsA { hPeek.feedFrame(f, origin: dataOrigin) }
+            hPeek.feedFrame(endA, origin: dataOrigin)
+            await hPeek.offload.flushBackfillQueueForTest()
+            #expect(hPeek.sentAckPayloads.isEmpty, "peek mode must send 0 ACKs")
+
+            hPeek.feedFrame(endAClock, origin: dataOrigin)
+            await hPeek.offload.flushBackfillQueueForTest()
+            await hPeek.feedComplete()
+
+            // Enable consent for attempt 2 + supply fresh correlated 65-byte rev-1 range at A -> B MUST STAY HELD!
+            hPeek.setHistoryAck(true)
+            await hPeek.startSync()
+            hPeek.gatt.recordSentGetDataRangeForTest(seq: 31)
+            hPeek.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 4, respSeq: 31, result: 1, read: trimA, write: trimA + 40, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            hPeek.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsB { hPeek.feedFrame(f, origin: dataOrigin) }
+            hPeek.feedFrame(endB, origin: dataOrigin)
+            await hPeek.offload.flushBackfillQueueForTest()
+            #expect(hPeek.sentAckPayloads.isEmpty, "peek-mode unsubmitted A must never authorize clearing hold for B")
+            hPeek.teardown()
+        }
+
+        // Part C (Blocker 6 iOS): Create covered candidate A with consent ON -> switch to peek mode (historyAck == false)
+        // -> retry B with fresh rev-1 range -> A's hold MUST remain intact and strap_trim MUST NOT advance!
+        do {
+            let hSwitchPeek = try await SyntheticOffloadHarness(nowInstant: nowInstant, model: .whoop5mg)
+            defer { hSwitchPeek.teardown() }
+            hSwitchPeek.gatt.prepareForConnect(model: .whoop5mg)
+            hSwitchPeek.setHistoryAck(true)
+            hSwitchPeek.offload.abortSettleTimeoutForTest = .milliseconds(50)
+            hSwitchPeek.offload.freshRangeWaitTimeoutForTest = .seconds(2)
+
+            let recsA = try (0..<5).map { try SyntheticOffloadHarness.recordFrame(unix: hSwitchPeek.baseUnix + $0, family: .whoop5) }
+            let recsB = try (20..<25).map { try SyntheticOffloadHarness.recordFrame(unix: hSwitchPeek.baseUnix + $0, family: .whoop5) }
+            let endA = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 5, unix: UInt32(hSwitchPeek.baseUnix + 600), seq: 1)
+            let endAClock = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 5, unix: UInt32(hSwitchPeek.baseUnix + 601), seq: 2)
+            let endB = makePaddedWhoop5End(trim: trimB, secondWord: secondWord, says: 5, unix: UInt32(hSwitchPeek.baseUnix + 720), seq: 3)
+
+            await hSwitchPeek.startSync()
+            hSwitchPeek.gatt.recordSentGetDataRangeForTest(seq: 50)
+            hSwitchPeek.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 1, respSeq: 50, result: 1, read: 1000, write: 1090, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            hSwitchPeek.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsA { hSwitchPeek.feedFrame(f, origin: dataOrigin) }
+            hSwitchPeek.feedFrame(endA, origin: dataOrigin)
+            await hSwitchPeek.offload.flushBackfillQueueForTest()
+            #expect(hSwitchPeek.sentAckPayloads == [ackPayloadA])
+
+            hSwitchPeek.state.bonded = false
+            hSwitchPeek.feedFrame(endAClock, origin: dataOrigin)
+            await hSwitchPeek.offload.flushBackfillQueueForTest()
+            hSwitchPeek.state.bonded = true
+
+            // Switch to peek mode before retrying B!
+            hSwitchPeek.setHistoryAck(false)
+            let rangeBeforePeek = hSwitchPeek.sentCommands.filter { $0 == .getDataRange }.count
+            hSwitchPeek.runtimeDefaults.removeObject(forKey: WhoopOffloadCoordinator.backfillLastAtKey)
+            hSwitchPeek.offload.syncNow()
+            let waitRangePeek = ContinuousClock.now + .seconds(1)
+            while hSwitchPeek.sentCommands.filter({ $0 == .getDataRange }).count == rangeBeforePeek,
+                  ContinuousClock.now < waitRangePeek {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            hSwitchPeek.gatt.recordSentGetDataRangeForTest(seq: 51)
+            hSwitchPeek.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 2, respSeq: 51, result: 1, read: trimA, write: trimA + 40, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            await hSwitchPeek.offload.flushBackfillQueueForTest()
+            hSwitchPeek.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsB { hSwitchPeek.feedFrame(f, origin: dataOrigin) }
+            hSwitchPeek.feedFrame(endB, origin: dataOrigin)
+            await hSwitchPeek.offload.flushBackfillQueueForTest()
+            await hSwitchPeek.feedComplete()
+
+            let holdAfterPeek = try await hSwitchPeek.store.cursor("strap_asked_block:my-whoop")
+            let candAfterPeek = try await hSwitchPeek.store.historyStateString(forKey: "strap_asked_covered_candidate.v1:my-whoop")
+            let trimAfterPeek = try await hSwitchPeek.store.cursor(WhoopStore.strapTrimCursor)
+            #expect((holdAfterPeek ?? 0) != 0, "peek-mode retry after consented A MUST keep persisted hold intact")
+            #expect(candAfterPeek != nil, "peek-mode retry MUST keep covered candidate intact")
+            #expect(trimAfterPeek == Int(trimA), "peek-mode retry MUST NOT advance strap_trim")
+            #expect(hSwitchPeek.sentAckPayloads == [ackPayloadA])
+            hSwitchPeek.teardown()
+        }
+
+        // Part D: Live Build 10/12 held-block-stop auto-continue settles opcode-20 abort, requests & awaits fresh
+        // correlated 65-byte rev-1 GET_DATA_RANGE before SEND_HISTORICAL_DATA, and recovers successor B cleanly.
+        do {
+            let hAuto = try await SyntheticOffloadHarness(nowInstant: nowInstant, model: .whoop5mg)
+            defer { hAuto.teardown() }
+            hAuto.gatt.prepareForConnect(model: .whoop5mg)
+            hAuto.setHistoryAck(true)
+            hAuto.offload.abortSettleTimeoutForTest = .seconds(2)
+            hAuto.offload.freshRangeWaitTimeoutForTest = .seconds(2)
+
+            let recsA = try (0..<60).map { try SyntheticOffloadHarness.recordFrame(unix: hAuto.baseUnix + $0, family: .whoop5) }
+            var framesB: [[UInt8]] = []
+            for idx in 0..<60 {
+                if idx == 30 {
+                    framesB.append(SyntheticOffloadHarness.liveEventFrame(unix: hAuto.baseUnix + 100 + 30, kind: 29, seq: 30, family: .whoop5))
+                    framesB.append(SyntheticOffloadHarness.liveEventFrame(unix: hAuto.baseUnix + 100 + 31, kind: 110, seq: 31, family: .whoop5))
+                }
+                framesB.append(try SyntheticOffloadHarness.recordFrame(unix: hAuto.baseUnix + 100 + idx, family: .whoop5))
+            }
+            let endA = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 60, unix: UInt32(hAuto.baseUnix + 600), seq: 1)
+            let endAClock = makePaddedWhoop5End(trim: trimA, secondWord: secondWord, says: 60, unix: UInt32(hAuto.baseUnix + 601), seq: 2)
+            let endB = makePaddedWhoop5End(trim: trimB, secondWord: secondWord, says: 62, unix: UInt32(hAuto.baseUnix + 720), seq: 3)
+
+            await hAuto.startSync()
+            hAuto.gatt.recordSentGetDataRangeForTest(seq: 41)
+            hAuto.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 1, respSeq: 41, result: 1, read: 1000, write: 1090, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            hAuto.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in recsA { hAuto.feedFrame(f, origin: dataOrigin) }
+            hAuto.feedFrame(endA, origin: dataOrigin)
+            await hAuto.offload.flushBackfillQueueForTest()
+            #expect(hAuto.sentAckPayloads == [ackPayloadA])
+
+            let rangeReqsBeforeStop = hAuto.sentCommands.filter { $0 == .getDataRange }.count
+            let sendHistBeforeStop = hAuto.sentCommands.filter { $0 == .sendHistoricalData }.count
+            hAuto.feedFrame(endAClock, origin: dataOrigin)
+
+            // Wait for endAClock to trigger held-block-stop + opcode-20 abort fence (before auto-continue settles).
+            let abortFenceDeadline = ContinuousClock.now + .seconds(2)
+            while !hAuto.offload.abortFenceActive, ContinuousClock.now < abortFenceDeadline {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(hAuto.offload.abortFenceActive, "held-block-stop must enter opcode-20 abort fence")
+            #expect(hAuto.sentCommands.contains(.abortHistoricalTransmits))
+            #expect(hAuto.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBeforeStop,
+                    "auto-continue must NOT transmit SEND_HISTORICAL_DATA before opcode-20 settles")
+
+            // Settle opcode-20 so auto-continue proceeds to request fresh GET_DATA_RANGE, then deliver rev-1 reply!
+            hAuto.gatt.recordSentAbortHistoricalTransmitsForTest(seq: 81)
+            hAuto.offload.handleWhoop5Frame(makeWhoop5AbortReply(seq: 2, respSeq: 81, result: 1), isOffload: false, origin: cmdOrigin)
+
+            let rangeWaitDeadline = ContinuousClock.now + .seconds(2)
+            while hAuto.sentCommands.filter({ $0 == .getDataRange }).count == rangeReqsBeforeStop,
+                  ContinuousClock.now < rangeWaitDeadline {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(hAuto.sentCommands.filter { $0 == .getDataRange }.count == rangeReqsBeforeStop + 1,
+                    "auto-continue must request a fresh GET_DATA_RANGE for covered-candidate recovery")
+            #expect(hAuto.sentCommands.filter { $0 == .sendHistoricalData }.count == sendHistBeforeStop,
+                    "auto-continue must NOT transmit SEND_HISTORICAL_DATA before fresh rev-1 GET_DATA_RANGE arrives")
+            #expect(hAuto.sentAckPayloads == [ackPayloadA], "zero extra ACK for clock-changed empty END")
+
+            // Deliver fresh correlated 65-byte rev-1 GET_DATA_RANGE -> unlocks SEND_HISTORICAL_DATA on Attempt 2!
+            hAuto.gatt.recordSentGetDataRangeForTest(seq: 42)
+            hAuto.offload.handleWhoop5Frame(
+                makeWhoop5DataRangeReply(seq: 3, respSeq: 42, result: 1, read: trimA, write: trimA + 89, cap: 131_072),
+                isOffload: false, origin: cmdOrigin
+            )
+            let autoBackfillDeadline = ContinuousClock.now + .seconds(2)
+            while !hAuto.offload.backfilling, ContinuousClock.now < autoBackfillDeadline {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+            await hAuto.offload.flushBackfillQueueForTest()
+            #expect(hAuto.offload.backfilling, "auto-continue must begin Attempt 2 after abort + fresh range settle")
+
+            hAuto.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+            for f in framesB { hAuto.feedFrame(f, origin: dataOrigin) }
+            hAuto.feedFrame(endB, origin: dataOrigin)
+            await hAuto.offload.flushBackfillQueueForTest()
+            await hAuto.feedComplete()
+
+            let autoTrim = try await hAuto.store.cursor(WhoopStore.strapTrimCursor)
+            let autoHold = try await hAuto.store.cursor("strap_asked_block:my-whoop")
+            #expect(hAuto.sentAckPayloads == [ackPayloadA, ackPayloadB])
+            #expect(autoTrim == Int(trimB))
+            #expect(autoHold == 0)
+            #expect(hAuto.state.syncNote == nil, ".notWhole must clear after auto-continued completion")
+            hAuto.teardown()
+        }
+    }
+
+    /// 14. Build 12 V6 iOS contract — opt-in, user-confirmed "Clear stuck sync hold":
+    ///  - Legacy Build 11 `60/0` hold without candidate proof sets `hasPersistedSyncHold == true` and
+    ///    surfaces `.notWhole` while blocking subsequent intact `B` at `+4`.
+    ///  - `clearStuckSyncHold()` refuses fail-closed (`false`) while `backfilling == true` or in Sample mode.
+    ///  - Outside an active sync, explicit `clearStuckSyncHold()` clears ONLY the hold, clears `.notWhole`,
+    ///    sets `hasPersistedSyncHold = false`, preserves all stored HR rows and `strap_trim`, and lets the
+    ///    next sync drain and ACK `B` cleanly.
+    @Test func manualClearStuckSyncHoldUnsticksLegacyBuild11HoldAndPreservesRows() async throws {
+        let nowInstant = Date(timeIntervalSince1970: 1_780_010_000)
+        let dataOrigin = BleGattTransport.frameOrigin(for: BleGattTransport.whoop5DataNotifyChar)
+        let secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let trimA: UInt32 = 7014
+        let trimB: UInt32 = 7018
+        let ackPayloadA = [0x01] + SyntheticOffloadHarness.le32(Int(trimA)) + secondWord
+        let ackPayloadB = [0x01] + SyntheticOffloadHarness.le32(Int(trimB)) + secondWord
+
+        func makePaddedWhoop5End(trim: UInt32, says: Int, unix: UInt32, seq: UInt8) -> [UInt8] {
+            let inner: [UInt8] = [49, seq, 2]
+                + SyntheticOffloadHarness.le32(Int(truncatingIfNeeded: unix))
+                + [0x0A, 0x37]
+                + SyntheticOffloadHarness.le32(says)
+                + SyntheticOffloadHarness.le32(Int(truncatingIfNeeded: trim))
+                + secondWord
+                + [0, 0, 0]
+            return SyntheticOffloadHarness.framed(inner)
+        }
+
+        let h = try await SyntheticOffloadHarness(nowInstant: nowInstant, model: .whoop5mg)
+        defer { h.teardown() }
+        h.gatt.prepareForConnect(model: .whoop5mg)
+        h.setHistoryAck(true)
+        h.offload.abortSettleTimeoutForTest = .milliseconds(40)
+
+        let recsA = try (0..<5).map { try SyntheticOffloadHarness.recordFrame(unix: h.baseUnix + $0, family: .whoop5) }
+        let recsB = try (20..<25).map { try SyntheticOffloadHarness.recordFrame(unix: h.baseUnix + $0, family: .whoop5) }
+        let endA = makePaddedWhoop5End(trim: trimA, says: 5, unix: UInt32(h.baseUnix + 600), seq: 1)
+        let endALegacyEmpty = makePaddedWhoop5End(trim: trimA, says: 5, unix: UInt32(h.baseUnix + 601), seq: 2)
+        let endB = makePaddedWhoop5End(trim: trimB, says: 5, unix: UInt32(h.baseUnix + 720), seq: 3)
+
+        #expect(!h.offload.hasPersistedSyncHold)
+
+        // Attempt 1 (no GET_DATA_RANGE -> zero covered candidate): Block A ACKs, then clock-changed empty END A
+        // persists a legacy Build 11-equivalent hold without candidate proof and surfaces `.notWhole`.
+        await h.startSync()
+        h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+        for f in recsA { h.feedFrame(f, origin: dataOrigin) }
+        h.feedFrame(endA, origin: dataOrigin)
+        await h.offload.flushBackfillQueueForTest()
+        #expect(h.sentAckPayloads == [ackPayloadA])
+
+        h.feedFrame(endALegacyEmpty, origin: dataOrigin)
+        await h.offload.flushBackfillQueueForTest()
+        await h.feedComplete()
+        await h.offload.refreshPersistedSyncHoldNow()
+
+        let candAfterHold = try await h.store.historyStateString(forKey: "strap_asked_covered_candidate.v1:my-whoop")
+        #expect(candAfterHold == nil, "legacy Build 11 hold has zero candidate proof")
+        #expect(h.offload.hasPersistedSyncHold)
+        #expect(h.state.hasPersistedSyncHold)
+        #expect(h.state.syncNote == .notWhole)
+
+        // Attempt 2: While backfilling, clearStuckSyncHold() MUST refuse fail-closed (`false`), and intact B is blocked!
+        await h.startSync()
+        #expect(h.offload.backfilling)
+        let refusedWhileBackfilling = await h.offload.clearStuckSyncHold()
+        #expect(!refusedWhileBackfilling, "clearStuckSyncHold must fail closed while backfilling")
+        #expect(h.offload.hasPersistedSyncHold)
+
+        h.state.bonded = false
+        h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+        for f in recsB { h.feedFrame(f, origin: dataOrigin) }
+        h.feedFrame(endB, origin: dataOrigin)
+        await h.offload.flushBackfillQueueForTest()
+        h.state.bonded = true
+        #expect(h.sentAckPayloads == [ackPayloadA], "legacy hold must continue blocking B until user confirms clear")
+
+        // Sample mode refuses clearStuckSyncHold() fail-closed.
+        GooseBleSafetyGates.setSampleMode(true)
+        let refusedInSample = await h.offload.clearStuckSyncHold()
+        GooseBleSafetyGates.setSampleMode(false)
+        #expect(!refusedInSample)
+
+        // Explicit user-confirmed clear outside active sync clears ONLY the hold & `.notWhole`, preserving HR rows & strap_trim.
+        let cleared = await h.offload.clearStuckSyncHold()
+        #expect(cleared)
+        #expect(!h.offload.hasPersistedSyncHold)
+        #expect(!h.state.hasPersistedSyncHold)
+        #expect(h.state.syncNote == nil)
+        let secondClear = await h.offload.clearStuckSyncHold()
+        #expect(!secondClear)
+
+        let trimPreserved = try await h.store.cursor(WhoopStore.strapTrimCursor)
+        let hrPreserved = try await h.store.hrSamples(deviceId: "my-whoop", from: 0, to: Int.max, limit: 100)
+        #expect(trimPreserved == Int(trimA), "manual hold clear must preserve strap_trim")
+        #expect(hrPreserved.count == 10, "manual hold clear must preserve all stored HR rows")
+
+        // Attempt 3: Next sync drains intact B cleanly and emits exact [1]+B!
+        await h.startSync()
+        h.feedFrame(SyntheticOffloadHarness.startFrame(family: .whoop5), origin: dataOrigin)
+        for f in recsB { h.feedFrame(f, origin: dataOrigin) }
+        h.feedFrame(endB, origin: dataOrigin)
+        await h.offload.flushBackfillQueueForTest()
+        await h.feedComplete()
+
+        let finalTrim = try await h.store.cursor(WhoopStore.strapTrimCursor)
+        #expect(h.sentAckPayloads == [ackPayloadA, ackPayloadB])
+        #expect(finalTrim == Int(trimB))
+        #expect(!h.offload.hasPersistedSyncHold)
+        #expect(h.state.syncNote == nil)
+        h.teardown()
     }
 }

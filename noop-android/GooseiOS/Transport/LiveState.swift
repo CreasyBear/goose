@@ -370,6 +370,8 @@ public final class LiveState: ObservableObject {
     public var onWristChange: ((Bool) -> Void)?
     /// What the last sync came to, when there is something to say about it.
     @Published public internal(set) var syncNote: StrapSyncNote?
+    /// True iff a persisted strap sync hold (`strap_asked_*`) currently exists for the active strap.
+    @Published public internal(set) var hasPersistedSyncHold = false
     /// The core's sentence about old high-rate records that were deleted for new ones, however the sync ended, until the next one begins.
     /// It is no fault, so it stands below `syncNote`.
     @Published public internal(set) var historyNote: String?

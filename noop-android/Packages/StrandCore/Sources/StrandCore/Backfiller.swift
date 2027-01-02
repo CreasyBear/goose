@@ -17,6 +17,24 @@ public protocol BackfillStoreWriting: AnyObject, Sendable {
     func enqueueRawBatch(_ meta: RawBatchMeta, frames: [[UInt8]]) async throws
     #endif
     func recordHistoryReceipt(_ entry: HistoryBlockReceipt.Entry) async throws -> Int
+    func commitHistoryBlockClearingHold(
+        _ entry: HistoryBlockReceipt.Entry,
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Int
+    func persistStrapHoldAtomically(
+        cursors: [StrapHoldWriteEntry],
+        stateKey: String,
+        stateMutation: HistoryStateMutation
+    ) async throws
+    func hasPersistedStrapHold(for deviceId: String) async throws -> Bool
+    func clearPersistedStrapHoldAtomically(for deviceId: String) async throws -> Bool
+    func verifyLatestHistoryReceipt(source: String, revision: Int, digest: String, endHex: String) async throws -> Bool
+    func historyStateString(forKey key: String) async throws -> String?
+    func setHistoryStateString(_ value: String?, forKey key: String) async throws
     func setCursor(_ name: String, _ value: Int) async throws
     func cursor(_ name: String) async throws -> Int?
     /// The id that a strap has now, when it was `deviceId` once (`WhoopStore.idNow`).
@@ -27,6 +45,57 @@ extension BackfillStoreWriting {
     /// Writers with only a session-local cursor use the block sequence as their revision.
     /// Persistent writers journal the pending END separately from the trim cursor.
     public func recordHistoryReceipt(_ entry: HistoryBlockReceipt.Entry) async throws -> Int { entry.sequence }
+
+    /// Fallback for minimal non-persistent test spies (`WhoopStore` & `GooseStrapStoreWriter` override
+    /// with ONE atomic SQLite `durableWrite` transaction).
+    public func commitHistoryBlockClearingHold(
+        _ entry: HistoryBlockReceipt.Entry,
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Int {
+        if let permit, !permit.consumeIfValid() {
+            throw CoreStoreError.unavailable("History commit permit invalidated")
+        }
+        let rev = try await recordHistoryReceipt(entry)
+        try await setCursor(WhoopStore.strapTrimCursor, trimCursor)
+        if let clearStateKey {
+            try await setHistoryStateString(nil, forKey: clearStateKey)
+        }
+        for name in clearHoldCursors {
+            try await setCursor(name, 0)
+        }
+        return rev
+    }
+
+    /// Fallback for minimal non-persistent test spies (`WhoopStore` & `GooseStrapStoreWriter` override
+    /// with ONE atomic SQLite `durableWrite` transaction).
+    public func persistStrapHoldAtomically(
+        cursors: [StrapHoldWriteEntry],
+        stateKey: String,
+        stateMutation: HistoryStateMutation
+    ) async throws {
+        switch stateMutation {
+        case .unchanged:
+            break
+        case .set(let value):
+            try await setHistoryStateString(value, forKey: stateKey)
+        case .delete:
+            try await setHistoryStateString(nil, forKey: stateKey)
+        }
+        for entry in cursors {
+            try await setCursor(entry.name, entry.value)
+        }
+    }
+
+    /// Fail-closed default for minimal non-persistent test spies.
+    public func hasPersistedStrapHold(for deviceId: String) async throws -> Bool { false }
+    public func clearPersistedStrapHoldAtomically(for deviceId: String) async throws -> Bool { false }
+    public func verifyLatestHistoryReceipt(source: String, revision: Int, digest: String, endHex: String) async throws -> Bool { false }
+    public func historyStateString(forKey key: String) async throws -> String? { nil }
+    public func setHistoryStateString(_ value: String?, forKey key: String) async throws {}
 
     /// For a store in which no strap ever gets another id.
     public func idNow(of deviceId: String) async throws -> String { deviceId }
@@ -169,12 +238,35 @@ public final class Backfiller {
     /// Wrap-safe ring range confirmed by a correlated, successful `GET_DATA_RANGE` reply (or Android JNI);
     /// clears obsolete persisted holds only when circular ring math proves the strap moved past the held block.
     public var externalRange: ExternalTrimRange?
+    /// Fresh correlated `GET_DATA_RANGE` strictly obtained for THIS active sync attempt (never from a link cache).
+    /// Required for covered-candidate hold clearance; always cleared on `begin()`, `linkEnded()`, `timeoutFired()`, and device switch.
+    private var freshExternalRangeForAttempt: ExternalTrimRange?
+
+    /// Records a fresh correlated `GET_DATA_RANGE` snapshot strictly for the current sync attempt.
+    public func recordFreshExternalRange(_ range: ExternalTrimRange?) {
+        freshExternalRangeForAttempt = range
+        externalRange = range
+    }
+
+    /// When true (Android `ShadowSession`), clearing ANY persisted hold (covered-candidate OR ordinary
+    /// exact-replay / superset / external-trim — Blocker 6) pauses before committing receipt / `strap_trim` /
+    /// hold clearance and returns a fail-closed provisional verdict (`pendingHostRawConfirm == true`) until
+    /// the host confirms ACK permission (`mayTell`) and verified provisional raw archive durability via
+    /// `confirmPendingCandidateClearance(...)`.
+    public var deferCandidateClearanceUntilHostRawConfirmed = false
+
+    /// Host gate evaluated before clearing ANY persisted hold or advancing `strap_trim` (Blocker 6).
+    /// On iOS, wired to require live consent (`historyAckEnabled`, not Sample mode, active attempt snapshot,
+    /// raw retention enabled). Defaults to `{ true }` for direct tests and Android (which enforces `mayTell`
+    /// in two-phase Phase 2).
+    public var mayClearHoldAndAdvanceTrim: () -> Bool = { true }
 
     private func forgetRange() {
         sessionOldestUnix = nil
         sessionNewestUnix = nil
         rangeReadUnix = nil
         externalRange = nil
+        freshExternalRangeForAttempt = nil
     }
     /// The moment no record can be younger than; nil is the phone's clock when the block is read.
     private var readNow: Int?
@@ -229,6 +321,232 @@ public final class Backfiller {
     private var piece = Piece()
     /// The last accepted END since a START. The strap repeats an END that nobody answered.
     private var lastAcceptedEnd: End?
+    /// Last accepted END in this attempt kept solely for redacted adjacent-END diagnostics (never grants waivers).
+    private var previousAcceptedEndForDiag: End?
+    private var sawStartSinceLastAcceptedEnd = false
+
+    /// Exact scope identifying the most recently committed contiguous W5 nonempty receipt awaiting or holding
+    /// host raw-durability + BLE ACK submission confirmation.
+    public struct HostAckSubmissionScope: Equatable, Sendable {
+        public let source: String
+        public let generation: Int
+        public let attempt: UUID
+        public let sequence: Int
+        public let revision: Int
+        public let digest: String
+        public let end: [UInt8]
+    }
+
+    private struct CoveredReceiptState {
+        let receipt: HistoryBlockReceipt
+        let family: DeviceFamily
+        let end: End
+        let priorRange: ExternalTrimRange
+        var hostSubmitted: Bool
+    }
+    private var lastCoveredReceipt: CoveredReceiptState?
+
+    private struct PendingCandidateClearance {
+        let token: Int
+        let source: String
+        let linkGeneration: Int
+        let owner: UUID
+        let sequence: Int
+        let frames: [[UInt8]]
+        let expectedHostRawFrameCount: Int
+        let expectedHostRawByteSize: Int64
+        let found: HistoryFindings
+        let cursor: UInt32
+        let endData: [UInt8]
+        let end: End
+        let digest: String
+        let clearHoldViaCandidate: Bool
+        let freshRange: ExternalTrimRange?
+        let verifiedRecordMarks: Set<Int>
+        let verifiedActualCount: Int
+        let nowUnix: Int
+        let adjacentEndDiag: AdjacentEndDiagnostics?
+    }
+    private var pendingCandidateClearance: PendingCandidateClearance?
+
+    /// Read-only scope of the most recent contiguous W5 covered receipt for host ACK confirmation.
+    public var pendingHostAckSubmissionScope: HostAckSubmissionScope? {
+        guard let covered = lastCoveredReceipt else { return nil }
+        return HostAckSubmissionScope(
+            source: covered.receipt.source,
+            generation: covered.receipt.generation,
+            attempt: covered.receipt.attempt,
+            sequence: covered.receipt.sequence,
+            revision: covered.receipt.revision,
+            digest: covered.receipt.digest,
+            end: covered.receipt.end
+        )
+    }
+
+    /// True when the store currently holds a persisted covered-candidate hold for `deviceId`.
+    public func hasCoveredCandidateHold() async -> Bool {
+        await StrapFrameCount(store: store, deviceId: deviceId).hasCoveredCandidateHold()
+    }
+
+    /// Records host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND BLE ACK
+    /// submission (`SENT` / accepted write) succeeded for the exact last contiguous W5 covered receipt.
+    /// Fails closed (`false`) on any scope, sequence, token, digest, or state mismatch.
+    @discardableResult
+    public func confirmHostAckSubmitted(
+        source: String? = nil,
+        generation: Int? = nil,
+        attempt: UUID? = nil,
+        sequence: Int,
+        revision: Int? = nil,
+        digest: String,
+        end: [UInt8],
+        rawDurable: Bool
+    ) -> Bool {
+        guard isBackfilling, !hasHeld, !persistStalled, !sawShortEnd, !missed, !piece.hasLost,
+              chunk.isEmpty, pendingCandidateClearance == nil,
+              rawDurable, end.count == 8, !digest.isEmpty,
+              var covered = lastCoveredReceipt,
+              covered.family == .whoop5,
+              covered.receipt.source == deviceId,
+              covered.receipt.sequence == sequence,
+              covered.receipt.sequence == contiguous,
+              covered.receipt.digest == digest,
+              covered.receipt.end == end else {
+            return false
+        }
+        if let source, source != covered.receipt.source { return false }
+        if let generation, generation != covered.receipt.generation { return false }
+        if let attempt, attempt != covered.receipt.attempt { return false }
+        if let revision, revision != covered.receipt.revision { return false }
+        covered.hostSubmitted = true
+        lastCoveredReceipt = covered
+        return true
+    }
+
+    /// Phase 2 of Android two-phase hold clearance (Blocker 6 generalized for BOTH covered-candidate AND
+    /// ordinary hold clearances): commits durable receipt, `strap_trim`, and hold clearance atomically inside
+    /// ONE SQLite transaction (Blocker 8) guarded by `permit` (Blocker 7) ONLY after the host confirms
+    /// ACK permission and provisional raw archive durability for block `B` with matching scope, digest,
+    /// token, frame count, byte size, and non-empty raw SHA-256.
+    public func confirmPendingCandidateClearance(
+        sequence: Int,
+        end: [UInt8],
+        digest: String,
+        frameCount: Int,
+        byteSize: Int64,
+        rawSha256: String,
+        permit: HistoryCommitPermit? = nil
+    ) async -> HistoryBlockAnswer {
+        guard let pending = pendingCandidateClearance else {
+            hasHeld = true
+            return HistoryBlockAnswer(heldBecause: .unknownBlock)
+        }
+        pendingCandidateClearance = nil
+
+        func fail(_ reason: HistoryHeldReason) -> HistoryBlockAnswer {
+            hasHeld = true
+            var ans = HistoryBlockAnswer(.held(because: reason), pending.found)
+            ans.stalled = persistStalled
+            ans.adjacentEndDiag = pending.adjacentEndDiag
+            return ans
+        }
+
+        guard permit?.isValid != false else {
+            log?("Backfill: host Phase 2 commit permit invalidated before commit (trim=\(pending.cursor)) — preserving prior hold fail-closed.")
+            return fail(.syncOver)
+        }
+
+        let validSha = (pending.expectedHostRawFrameCount == 0 && rawSha256.isEmpty)
+            || (rawSha256.count == 64 && rawSha256.utf8.allSatisfy {
+                ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102)
+            })
+        guard !Task.isCancelled,
+              !storeReplaced(),
+              pending.token == session,
+              pending.source == deviceId,
+              pending.owner == attempt,
+              pending.linkGeneration == linkGeneration,
+              !hasHeld,
+              !persistStalled,
+              !sawShortEnd,
+              pending.sequence == sequence,
+              pending.sequence == contiguous + 1,
+              pending.endData == end,
+              pending.digest == digest,
+              frameCount == pending.expectedHostRawFrameCount,
+              byteSize == pending.expectedHostRawByteSize,
+              validSha,
+              let incomingTrim = StrapFrameCount.trimCursor(in: pending.endData) else {
+            log?("Backfill: host raw-durability confirmation failed validation for pending hold clearance (trim=\(pending.cursor)) — preserving prior hold fail-closed.")
+            return fail(.rawNotStored)
+        }
+
+        let frameCountChecker = StrapFrameCount(store: store, deviceId: deviceId)
+        do {
+            var expectedPriorReceipt: ExpectedPriorReceiptCheck? = nil
+            if pending.clearHoldViaCandidate {
+                guard let freshRange = pending.freshRange,
+                      let verifiedPrior = try await frameCountChecker.verifyCoveredCandidateStillValid(
+                          attemptId: pending.owner,
+                          freshRange: freshRange,
+                          incomingTrim: incomingTrim,
+                          incomingEndHex: pending.endData.hexLower,
+                          incomingDeclared: pending.end.frames,
+                          incomingVerifiedActual: pending.verifiedActualCount,
+                          incomingRecordMarks: pending.verifiedRecordMarks,
+                          incomingEndUnix: pending.end.unix,
+                          incomingEndSubsec: pending.end.subsec,
+                          nowUnix: pending.nowUnix
+                      ) else {
+                    log?("Backfill: covered candidate state changed before host raw confirmation (trim=\(pending.cursor)) — preserving prior hold fail-closed.")
+                    return fail(.earlierBlockHeld)
+                }
+                expectedPriorReceipt = verifiedPrior
+            }
+            guard permit?.isValid != false,
+                  pending.token == session, pending.source == deviceId, !storeReplaced(), !Task.isCancelled else {
+                return fail(.syncOver)
+            }
+            let receipt = try await HistoryBlockReceipt.persistClearingHold(
+                store: store,
+                source: pending.source,
+                frames: pending.frames,
+                rows: pending.found.newRows,
+                generation: pending.linkGeneration,
+                attempt: pending.owner,
+                sequence: pending.sequence,
+                end: pending.endData,
+                trimCursor: Int(pending.cursor),
+                clearHoldCursors: frameCountChecker.clearHoldCursorNames,
+                clearStateKey: frameCountChecker.coveredCandidateName,
+                expectedPriorReceipt: expectedPriorReceipt,
+                permit: permit
+            )
+            guard pending.token == session, !sawShortEnd, !Task.isCancelled, !storeReplaced(), !hasHeld, !persistStalled,
+                  let grant = AckAuthority(receipt, end: pending.endData, source: deviceId,
+                                           generation: linkGeneration, attempt: attempt, after: contiguous) else {
+                return fail(.earlierBlockHeld)
+            }
+            contiguous = grant.receipt.sequence
+            lastAckChunkRawDurable = true
+            lastAcceptedEnd = pending.end
+            previousAcceptedEndForDiag = pending.end
+            sawStartSinceLastAcceptedEnd = false
+            lastCoveredReceipt = makeCoveredReceiptState(receipt: receipt, end: pending.end, frames: pending.frames)
+            ackTrim(pending.cursor, grant.end)
+            lastAckedTrim = pending.cursor
+            var answer = HistoryBlockAnswer(.tell(endData: pending.endData.hexLower), pending.found)
+            answer.adjacentEndDiag = pending.adjacentEndDiag
+            return answer
+        } catch {
+            if permit?.isActive == false || outlived(pending.token, trim: String(pending.cursor), stored: !pending.frames.isEmpty) {
+                return fail(.syncOver)
+            }
+            log?("Backfill: failed to commit atomic two-phase hold clearance (trim=\(pending.cursor)): \(error) — preserving prior hold fail-closed.")
+            persistStalled = true
+            return fail(.cursorNotStored)
+        }
+    }
     /// Something of this sync is nowhere but on the strap, and nobody can say of which block it is. The next END is held for it.
     private var missed = false
     /// An END of this sync was held, although everything that came is stored. An END stands for every frame before it, and by
@@ -321,7 +639,7 @@ public final class Backfiller {
 
     /// Whether something of this sync is still to come from the strap, because an END was held, or the next one would be. A sync
     /// that ended so has not brought the whole history, also when the strap says that it has.
-    public var holdsBack: Bool { persistStalled || hasHeld || missed || piece.hasLost || hasUntoldBlock }
+    public var holdsBack: Bool { persistStalled || hasHeld || missed || piece.hasLost || hasUntoldBlock || pendingCandidateClearance != nil }
     public private(set) var sessionMotionRows = 0
     /// #727: skin-temp samples banked this session. WHOOP 4.0 carries skin temp (and the raw SpO2 channel)
     /// ONLY in its full DSP sleep records; a strap banking HR/RR-only records reports 0 here even on a
@@ -598,6 +916,11 @@ public final class Backfiller {
         strapTimes = nil    // the phone can have heard its clock again
         piece = Piece()
         lastAcceptedEnd = nil
+        previousAcceptedEndForDiag = nil
+        sawStartSinceLastAcceptedEnd = false
+        lastCoveredReceipt = nil
+        pendingCandidateClearance = nil
+        freshExternalRangeForAttempt = nil
         chunk.removeAll(keepingCapacity: true)
         chunkOpen = true
         sessionRowsPersisted = 0
@@ -642,7 +965,12 @@ public final class Backfiller {
 
     /// The same, and gives the answer for the block that `frame` closed. Nil for every frame that closes none.
     public func take(_ frame: [UInt8], origin: StrapFrameOrigin = .unknown) async -> HistoryBlockAnswer? {
+        if pendingCandidateClearance != nil {
+            pendingCandidateClearance = nil
+            hasHeld = true
+        }
         guard !frame.isEmpty else {
+            lastCoveredReceipt = nil
             if chunkOpen { piece.hasLost = true } else { frameMissed() }
             return nil
         }
@@ -659,11 +987,11 @@ public final class Backfiller {
             if piece.hasLost { frameMissed() }
             piece = Piece(first: chunk.count, hasMoreBefore: !chunk.isEmpty)
             lastAcceptedEnd = nil
+            lastCoveredReceipt = nil
+            sawStartSinceLastAcceptedEnd = true
         case .end(let unix, let trim):
             let sync = session
-            var answer = await finishChunk(End(unix: unix, trim: trim,
-                                               data: Backfiller.endData(from: frame, family: family),
-                                               frames: StrapFrameCount.said(in: frame, family: family)))
+            var answer = await finishChunk(End(frame: frame, parsed: parsed, unix: unix, trim: trim, family: family))
             // A sync that began while this block was being stored has its own totals.
             if sync == session {
                 answer.stalled = persistStalled
@@ -683,6 +1011,7 @@ public final class Backfiller {
             }
             logLeftOut()
             isBackfilling = false
+            lastCoveredReceipt = nil
             chunk.removeAll(keepingCapacity: true)
             piece = Piece()
             chunkOpen = false
@@ -698,6 +1027,7 @@ public final class Backfiller {
                 }
                 return nil
             }
+            lastCoveredReceipt = nil
             if chunkOpen {
                 chunk.append(frame)
                 piece.recordOrigin(origin, for: frame)
@@ -718,19 +1048,106 @@ public final class Backfiller {
     /// Something the strap sent in this sync is nowhere but on the strap, and nobody can say of which block it is. The next END
     /// is held, and with it every later one, so the next sync brings it again (`StrapFrameCount`). A caller that knows where in
     /// the row of frames it was hands over an empty frame there instead (`take`).
-    public func frameMissed() { missed = true }
+    public func frameMissed() {
+        missed = true
+        lastCoveredReceipt = nil
+        pendingCandidateClearance = nil
+    }
 
     /// What the strap said when it closed a block.
     private struct End {
-        let unix: UInt32?, trim: UInt32?, data: [UInt8]?, frames: Int?
+        let unix: UInt32?
+        let subsec: UInt16?
+        let trim: UInt32?
+        let data: [UInt8]?
+        let frames: Int?
+        let trailingPad: [UInt8]?
+        let frameLength: Int
+        let metaSubtype: UInt8?
+        let packetType: UInt8?
+        let headerRouting: UInt16?
+        let intact: Bool
 
-        /// Whether the strap says the exact same previously accepted END once more.
-        /// Requires matching 8-byte trim token, cursor, timestamp, and declared wire frame count.
-        /// Never waives a changed count, changed time, or unaccepted END.
+        init(frame: [UInt8], parsed: ParsedFrame, unix: UInt32?, trim: UInt32?, family: DeviceFamily) {
+            let payloadLimit = max(0, frame.count - 4)
+            let subsecOff = family == .whoop5 ? 15 : 11
+            let padStart = family == .whoop5 ? 29 : 25
+            let metaOff = family == .whoop5 ? 10 : 6
+            let typeOff = family == .whoop5 ? 8 : 4
+            self.unix = unix
+            self.subsec = subsecOff + 2 <= payloadLimit
+                ? (UInt16(frame[subsecOff]) | (UInt16(frame[subsecOff + 1]) << 8))
+                : nil
+            self.trim = trim
+            self.data = Backfiller.endData(from: frame, family: family)
+            self.frames = StrapFrameCount.said(in: frame, family: family)
+            self.trailingPad = padStart <= payloadLimit ? Array(frame[padStart..<payloadLimit]) : nil
+            self.frameLength = frame.count
+            self.metaSubtype = metaOff < payloadLimit ? frame[metaOff] : nil
+            self.packetType = typeOff < payloadLimit ? frame[typeOff] : nil
+            self.headerRouting = (family == .whoop5 && frame.count >= 6)
+                ? (UInt16(frame[4]) | (UInt16(frame[5]) << 8))
+                : nil
+            self.intact = parsed.ok && parsed.crcOK != false && verifyFrame(frame, family: family).ok
+        }
+
+        /// Whether the strap says the exact same previously accepted END once more (excluding outer transport seq).
+        /// Requires matching 8-byte trim token, cursor, seconds, subseconds, and declared wire frame count.
+        /// Never waives a changed count, changed seconds/subseconds, or unaccepted END.
         func isIdentical(to other: End?) -> Bool {
             guard let other, data != nil, data == other.data else { return false }
-            return trim == other.trim && unix == other.unix && frames == other.frames
+            return trim == other.trim && unix == other.unix && subsec == other.subsec && frames == other.frames
         }
+
+        /// True iff this END matches `prior` on every semantic byte and shape/padding field except outer
+        /// transport sequence and valid non-sentinel clock fields (`unix` and/or `subsec`), and at least
+        /// one valid clock field actually changed.
+        func isClockOnlyChange(from prior: End) -> Bool {
+            guard intact, prior.intact else { return false }
+            guard let data, data.count == 8, data == prior.data else { return false }
+            guard let trim, trim == prior.trim, StrapFrameCount.trimCursor(in: data) != nil else { return false }
+            guard let frames, frames > 0, frames == prior.frames else { return false }
+            guard let unix, let priorUnix = prior.unix,
+                  StrapFrameCount.validClock(unix) != nil,
+                  StrapFrameCount.validClock(priorUnix) != nil else { return false }
+            guard let subsec, let priorSubsec = prior.subsec,
+                  subsec != UInt16.max, priorSubsec != UInt16.max else { return false }
+            guard metaSubtype == 2, prior.metaSubtype == 2 else { return false }
+            guard packetType == prior.packetType,
+                  headerRouting == prior.headerRouting,
+                  frameLength == prior.frameLength,
+                  trailingPad != nil, trailingPad == prior.trailingPad else { return false }
+            return unix != priorUnix || subsec != priorSubsec
+        }
+    }
+
+    private func makeCoveredReceiptState(receipt: HistoryBlockReceipt, end: End?, frames: [[UInt8]]) -> CoveredReceiptState? {
+        guard family == .whoop5,
+              !frames.isEmpty,
+              let end,
+              end.intact,
+              let data = end.data, data.count == 8,
+              let trimPage = StrapFrameCount.trimCursor(in: data),
+              let declared = end.frames, declared > 0,
+              let unix = end.unix, StrapFrameCount.validClock(unix) != nil,
+              let subsec = end.subsec, StrapFrameCount.validSubsec(subsec) != nil,
+              end.metaSubtype == 2,
+              end.trailingPad != nil,
+              receipt.revision > 0,
+              receipt.digest.count == 64,
+              // Blocker 2: mandatory fresh correlated ring range from Attempt 1 (never link cache, never nil).
+              let priorRange = freshExternalRangeForAttempt,
+              trimPage < priorRange.capacity,
+              priorRange.backlog < priorRange.capacity else {
+            return nil
+        }
+        return CoveredReceiptState(
+            receipt: receipt,
+            family: family,
+            end: end,
+            priorRange: priorRange,
+            hostSubmitted: false
+        )
     }
 
     /// The two numbers of one END, for the strap log.
@@ -743,7 +1160,7 @@ public final class Backfiller {
 
     /// The verbatim 8-byte trim token in a verified HISTORY_END, excluding the CRC32 trailer.
     /// The token starts at byte 17 on WHOOP 4 and byte 21 on WHOOP 5.
-    public static func endData(from frame: [UInt8], family: DeviceFamily) -> [UInt8]? {
+    public nonisolated static func endData(from frame: [UInt8], family: DeviceFamily) -> [UInt8]? {
         let start = family == .whoop5 ? 21 : 17
         guard frame.count - 4 >= start + 8 else { return nil }
         return Array(frame[start..<(start + 8)])
@@ -1472,17 +1889,77 @@ public final class Backfiller {
         }
         // Everything that came is stored, and the END stands for more than that. Taken before the wait: what is missed during
         // it belongs to a later block.
+        let hadLossSinceAccepted = missed || piece.hasLost || piece.hasMoreBefore
         let lost: StrapFrameCount.Lost = missed || (piece.hasLost && piece.hasMoreBefore) ? .somewhere
             : piece.hasLost ? .inTheBlock : .nothing
         missed = false
+
+        let wallNowForCheck = Int(sessionClock.commitInstant().timeIntervalSince1970)
+        let priorCovered = lastCoveredReceipt
+        lastCoveredReceipt = nil
+        var coveredProposal: StrapFrameCount.CoveredHoldCandidate? = nil
+        if !isRepeated,
+           family == .whoop5,
+           frames.isEmpty,
+           came.isEmpty,
+           broken.isEmpty,
+           lost == .nothing,
+           !hadLossSinceAccepted,
+           keptElsewhere == 0,
+           let end,
+           let covered = priorCovered,
+           covered.hostSubmitted,
+           covered.family == .whoop5,
+           covered.receipt.source == source,
+           covered.receipt.attempt == owner,
+           covered.receipt.generation == linkGeneration,
+           covered.receipt.sequence == contiguous,
+           end.isClockOnlyChange(from: covered.end),
+           let trimPage = StrapFrameCount.trimCursor(in: endData),
+           let declaredCount = end.frames, declaredCount > 0,
+           let heldUnix = end.unix,
+           let heldSubsec = end.subsec,
+           let priorUnix = covered.end.unix,
+           let priorSubsec = covered.end.subsec,
+           wallNowForCheck > 0 {
+            coveredProposal = StrapFrameCount.CoveredHoldCandidate(
+                version: StrapFrameCount.CoveredHoldCandidate.currentVersion,
+                source: source,
+                family: family.rawValue,
+                attemptId: owner.uuidString,
+                receiptRevision: covered.receipt.revision,
+                receiptSequence: covered.receipt.sequence,
+                receiptDigest: covered.receipt.digest,
+                endHex: endData.hexLower,
+                trimPage: trimPage,
+                declaredCount: declaredCount,
+                heldEndHash: crc32(endData),
+                heldEndUnix: heldUnix,
+                heldEndSubsec: heldSubsec,
+                priorEndUnix: priorUnix,
+                priorEndSubsec: priorSubsec,
+                hostSubmitted: true,
+                priorRangeRead: covered.priorRange.readPointer,
+                priorRangeWrite: covered.priorRange.writePointer,
+                priorRangeCapacity: covered.priorRange.capacity,
+                createdAtUnix: wallNowForCheck,
+                successorObligation: nil
+            )
+        }
+
         let frameCount = StrapFrameCount(store: store, deviceId: deviceId)
         let checked: StrapFrameCount.Verdict
         do {
             checked = try await frameCount.check(.init(
                 frames: came, elsewhere: keptElsewhere, said: isRepeated ? nil : end?.frames, lost: lost,
-                broken: broken, end: endData, endUnix: unix, family: family,
+                broken: broken, end: endData, endUnix: unix, endSubsec: end?.subsec, family: family,
                 frameOrigins: piece.frameOrigins, liveChannelEventKeys: piece.liveChannelEventKeys,
-                externalRange: externalRange))
+                externalRange: externalRange,
+                freshExternalRange: freshExternalRangeForAttempt,
+                attemptId: owner,
+                isFirstBlockOfSync: sequence == 1 && contiguous == 0,
+                nowUnix: wallNowForCheck,
+                coveredProposal: coveredProposal))
         } catch {
             if outlived(token, trim: trim, stored: !frames.isEmpty) { return held(.syncOver) }
             // Without the notes nobody can say whether the block is whole.
@@ -1492,6 +1969,48 @@ public final class Backfiller {
         }
         checked.lines.forEach { log?($0) }
         if outlived(token, trim: trim, stored: !frames.isEmpty) { return held(.syncOver) }
+
+        let adjacentDiag: AdjacentEndDiagnostics?
+        if let end, let prev = previousAcceptedEndForDiag, (frames.isEmpty || prev.data == end.data) {
+            let fullTokenEq = end.data != nil && end.data == prev.data
+            let secEq = end.unix != nil && end.unix == prev.unix
+            let subsecEq = end.subsec != nil && end.subsec == prev.subsec
+            let declEq = (end.frames ?? 0) > 0 && end.frames == prev.frames
+            let diag = AdjacentEndDiagnostics(
+                fullTokenEqual: fullTokenEq,
+                secondsEqual: secEq,
+                subsecondEqual: subsecEq,
+                declarationEqual: declEq,
+                startSinceAccepted: sawStartSinceLastAcceptedEnd,
+                bodySinceAccepted: !frames.isEmpty,
+                lossSinceAccepted: hadLossSinceAccepted || !broken.isEmpty,
+                receiptMatched: checked.candidateReceiptMatched,
+                hostSubmitted: checked.candidateHostSubmitted || (priorCovered?.hostSubmitted == true && fullTokenEq),
+                rangeEligible: checked.candidateRangeEligible
+            )
+            adjacentDiag = diag
+            if checked.held != nil {
+                log?(diag.redactedLogLine)
+            }
+        } else if checked.evaluatedCandidateHold {
+            let diag = AdjacentEndDiagnostics(
+                fullTokenEqual: false,
+                secondsEqual: false,
+                subsecondEqual: false,
+                declarationEqual: false,
+                startSinceAccepted: sawStartSinceLastAcceptedEnd,
+                bodySinceAccepted: !frames.isEmpty,
+                lossSinceAccepted: hadLossSinceAccepted || !broken.isEmpty,
+                receiptMatched: checked.candidateReceiptMatched,
+                hostSubmitted: checked.candidateHostSubmitted,
+                rangeEligible: checked.candidateRangeEligible
+            )
+            adjacentDiag = diag
+            log?(diag.redactedLogLine)
+        } else {
+            adjacentDiag = nil
+        }
+
         // Unresolved loss, damage, or count discrepancy ALWAYS holds the block and latches holdback
         // for all later blocks in the sync. Repeated loss stops the sync cleanly until a verified complete replay.
         if let why = checked.held {
@@ -1502,6 +2021,7 @@ public final class Backfiller {
             log?("Backfill: NOT acking trim=\(trim) (\(why.rawValue)), so the strap sends it again.")
             var answer = held(why)
             answer.stopSync = checked.stopSync
+            answer.adjacentEndDiag = adjacentDiag
             return answer
         }
         guard checked.neverCame == 0 else {
@@ -1510,9 +2030,76 @@ public final class Backfiller {
             log?("Backfill: NOT acking trim=\(trim) (\(checked.neverCame) frame(s) missing), so the strap sends it again.")
             var answer = held(.frameMissed)
             answer.stopSync = true
+            answer.adjacentEndDiag = adjacentDiag
             return answer
         }
         found.neverCame = 0
+
+        // Blocker 6 (iOS / direct host gate): NEVER clear ANY persisted hold or advance `strap_trim` when
+        // host ACK permission is false (e.g., peek mode with raw capture off) or when raw capture is required
+        // and not durable. Decoded rows were already persisted above; withhold receipt/cursor/hold-clearance.
+        if !mayClearHoldAndAdvanceTrim() {
+            if checked.clearHold {
+                hasHeld = true
+            }
+            var withheld = held(.rawNotStored)
+            withheld.adjacentEndDiag = adjacentDiag
+            return withheld
+        }
+
+        // Blocker 6 (Android two-phase generalization): when `deferCandidateClearanceUntilHostRawConfirmed`
+        // is enabled, NEVER clear ANY persisted hold (covered-candidate OR ordinary exact-replay / superset /
+        // external-trim) or emit `.tell` before Android confirms host ACK permission (`mayTell`) AND verified
+        // provisional raw-archive durability for this block!
+        if checked.clearHold && deferCandidateClearanceUntilHostRawConfirmed {
+            guard source == deviceId, !storeReplaced(), sequence == contiguous + 1,
+                  let end else {
+                hasHeld = true
+                var answer = held(.earlierBlockHeld)
+                answer.adjacentEndDiag = adjacentDiag
+                return answer
+            }
+            if checked.clearHoldViaCandidate && freshExternalRangeForAttempt == nil {
+                hasHeld = true
+                var answer = held(.earlierBlockHeld)
+                answer.adjacentEndDiag = adjacentDiag
+                return answer
+            }
+            let blockDigest = HistoryBlockReceipt.blockDigest(frames: frames, end: endData)
+            let hostRawFrames = frames.filter {
+                !isHighRateHistoryFrame($0, family: family,
+                                        allowUnfamiliarHistoryWrapperRouting: piece.frameOrigins[$0] == .dataChannel)
+            }
+            let expectedHostRawCount = hostRawFrames.count
+            let expectedHostRawBytes = hostRawFrames.reduce(Int64(0)) { $0 + Int64($1.count) }
+            pendingCandidateClearance = PendingCandidateClearance(
+                token: token,
+                source: source,
+                linkGeneration: linkGeneration,
+                owner: owner,
+                sequence: sequence,
+                frames: frames,
+                expectedHostRawFrameCount: expectedHostRawCount,
+                expectedHostRawByteSize: expectedHostRawBytes,
+                found: found,
+                cursor: cursor,
+                endData: endData,
+                end: end,
+                digest: blockDigest,
+                clearHoldViaCandidate: checked.clearHoldViaCandidate,
+                freshRange: freshExternalRangeForAttempt,
+                verifiedRecordMarks: checked.verifiedRecordMarks,
+                verifiedActualCount: checked.verifiedActualCount,
+                nowUnix: wallNowForCheck,
+                adjacentEndDiag: adjacentDiag
+            )
+            var provisional = held(.rawNotStored)
+            provisional.pendingHostRawConfirm = true
+            provisional.pendingEndData = endData.hexLower
+            provisional.pendingReceiptDigest = blockDigest
+            provisional.adjacentEndDiag = adjacentDiag
+            return provisional
+        }
 
         let receipt: HistoryBlockReceipt
         do {
@@ -1520,12 +2107,29 @@ public final class Backfiller {
                 hasHeld = true
                 return held(.earlierBlockHeld)
             }
-            receipt = try await HistoryBlockReceipt.persist(store: store, source: source, frames: frames,
-                rows: found.newRows, generation: linkGeneration, attempt: owner, sequence: sequence, end: endData)
-            guard token == session, source == deviceId, !storeReplaced(), !Task.isCancelled else { return held(.syncOver) }
-            try await store.setCursor(WhoopStore.strapTrimCursor, Int(cursor))
             if checked.clearHold {
-                try await frameCount.clearHold()
+                // Blocker 8 Transaction 2: commit receipt + `strap_trim` + hold/candidate deletion
+                // in ONE atomic SQLite `durableWrite` transaction.
+                receipt = try await HistoryBlockReceipt.persistClearingHold(
+                    store: store,
+                    source: source,
+                    frames: frames,
+                    rows: found.newRows,
+                    generation: linkGeneration,
+                    attempt: owner,
+                    sequence: sequence,
+                    end: endData,
+                    trimCursor: Int(cursor),
+                    clearHoldCursors: frameCount.clearHoldCursorNames,
+                    clearStateKey: frameCount.coveredCandidateName,
+                    expectedPriorReceipt: checked.expectedPriorReceiptForCommit,
+                    permit: nil
+                )
+            } else {
+                receipt = try await HistoryBlockReceipt.persist(store: store, source: source, frames: frames,
+                    rows: found.newRows, generation: linkGeneration, attempt: owner, sequence: sequence, end: endData)
+                guard token == session, source == deviceId, !storeReplaced(), !Task.isCancelled else { return held(.syncOver) }
+                try await store.setCursor(WhoopStore.strapTrimCursor, Int(cursor))
             }
         } catch {
             if outlived(token, trim: trim, stored: !frames.isEmpty) { return held(.syncOver) }
@@ -1553,9 +2157,16 @@ public final class Backfiller {
         contiguous = grant.receipt.sequence
         lastAckChunkRawDurable = rawBatchConfirmed
         lastAcceptedEnd = end
+        previousAcceptedEndForDiag = end
+        sawStartSinceLastAcceptedEnd = false
+        if !isRepeated && !frames.isEmpty {
+            lastCoveredReceipt = makeCoveredReceiptState(receipt: receipt, end: end, frames: frames)
+        }
         ackTrim(cursor, grant.end)
         lastAckedTrim = cursor   // #364: record the advanced cursor for the auto-continue spin-detector
-        return HistoryBlockAnswer(.tell(endData: endData.hexLower), found)
+        var finalAnswer = HistoryBlockAnswer(.tell(endData: endData.hexLower), found)
+        finalAnswer.adjacentEndDiag = adjacentDiag
+        return finalAnswer
     }
 
     /// nil once `frames` are on the disk, otherwise why their block has to be held.
@@ -1600,6 +2211,9 @@ public final class Backfiller {
     public func linkEnded() {
         logLeftOut()
         session &+= 1
+        lastCoveredReceipt = nil
+        pendingCandidateClearance = nil
+        freshExternalRangeForAttempt = nil
     }
 
     /// Called when a backfill watchdog timer fires (strap went silent mid-offload).
@@ -1611,5 +2225,8 @@ public final class Backfiller {
         chunk.removeAll(keepingCapacity: true)
         piece = Piece()
         chunkOpen = false
+        lastCoveredReceipt = nil
+        pendingCandidateClearance = nil
+        freshExternalRangeForAttempt = nil
     }
 }

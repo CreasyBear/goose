@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -66,6 +68,7 @@ import com.noop.ui.AppViewModel
 import com.noop.ui.LocalGooseStrapNow
 import com.noop.ui.blePermissions
 import com.noop.ui.designsystem.GooseSpacing
+import com.noop.ui.designsystem.GooseTheme
 import com.noop.ui.designsystem.GooseType
 import com.noop.ui.designsystem.components.GooseAction
 import com.noop.ui.designsystem.components.GooseButton
@@ -139,6 +142,9 @@ private enum class StrapAsks { Forget, Settings, Clock, HistoryAck }
 
 internal const val STRAP_MEMORY_CARD_TAG = "strap.memory.card"
 internal const val STRAP_HISTORY_ACK_ROW_TAG = "strap.historyAck"
+internal const val STRAP_CLEAR_STUCK_HOLD_BUTTON_TAG = "strap.clearStuckSyncHold"
+internal const val STRAP_CLEAR_STUCK_HOLD_CONFIRM_TAG = "strap.clearStuckSyncHold.confirm"
+internal const val STRAP_CLEAR_STUCK_HOLD_CANCEL_TAG = "strap.clearStuckSyncHold.cancel"
 internal const val FORGET_STRAP_ALARM_WARNING =
     "Forgetting the strap does not clear an alarm already on it. It may still buzz."
 
@@ -187,12 +193,15 @@ fun GooseStrapHubScreen(
     var notRead by remember { mutableStateOf(false) }
     var tries by remember { mutableIntStateOf(0) }
     LaunchedEffect(isSample, devicesChanged, stored, identity, link.connected, link.isBehind, resumes, tries) {
+        if (!isSample) viewModel.refreshPersistedSyncHold()
         val next = ToolsAndMorePresenter.loadStrap(context.applicationContext, viewModel, isSample, now)
         notRead = next == null
         reads = next
     }
 
     var asks by rememberSaveable { mutableStateOf<StrapAsks?>(null) }
+    var confirmClearSyncHold by rememberSaveable { mutableStateOf(false) }
+    var clearingSyncHold by remember { mutableStateOf(false) }
     var notForgotten by remember { mutableStateOf(false) }
     val strapMemory = rememberStrapMemoryChoice()
     // The list first and then the link, in one go: a strap that is still in the list would be connected again. Its days stay.
@@ -279,7 +288,20 @@ fun GooseStrapHubScreen(
             },
             history = if (battery == null) null else ({ BatteryPlot(battery, zone, today) }),
             parts = listOf(
-                syncSection(viewModel, link, reads, chrome.syncAtForStatus, chrome.isSyncRead, chrome.backfilling || chrome.analyzingHistory, isSample, now, zone, today),
+                syncSection(
+                    viewModel = viewModel,
+                    link = link,
+                    reads = reads,
+                    lastSync = chrome.syncAtForStatus,
+                    isSyncRead = chrome.isSyncRead,
+                    isWorking = chrome.backfilling || chrome.analyzingHistory,
+                    isSample = isSample,
+                    now = now,
+                    zone = zone,
+                    today = today,
+                    clearingSyncHold = clearingSyncHold,
+                    onRequestClearHold = if (!isSample && link.hasPersistedSyncHold) ({ confirmClearSyncHold = true }) else null,
+                ),
                 thisStrap(
                     viewModel, link, reads, clock, isSample, now, zone, today, resumes, actions, connect,
                     askClock = { asks = StrapAsks.Clock }, openMotion = { showsMotion = true },
@@ -310,6 +332,52 @@ fun GooseStrapHubScreen(
         )
     }
     if (showsMotion && !isSample) MotionRoute(viewModel.ble) { showsMotion = false }
+    if (confirmClearSyncHold && !isSample) {
+        val tokens = GooseTheme.tokens
+        AlertDialog(
+            onDismissRequest = { confirmClearSyncHold = false },
+            containerColor = tokens.sheet,
+            titleContentColor = tokens.textPrimary,
+            textContentColor = tokens.textSecondary,
+            title = { GooseText("Clear stuck sync hold?", GooseType.CardTitle) },
+            text = {
+                GooseText(
+                    "This clears the saved sync hold so Goose can resume draining your strap from its current position. All stored sleep, HRV, recovery, and dose data stay untouched.",
+                    GooseType.Body,
+                    color = tokens.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearSyncHold = false
+                        if (!clearingSyncHold) {
+                            clearingSyncHold = true
+                            scope.launch {
+                                try {
+                                    viewModel.clearStuckSyncHold()
+                                } finally {
+                                    clearingSyncHold = false
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag(STRAP_CLEAR_STUCK_HOLD_CONFIRM_TAG),
+                    enabled = !clearingSyncHold,
+                ) {
+                    GooseText("Clear hold", GooseType.Choice, color = tokens.low)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmClearSyncHold = false },
+                    modifier = Modifier.testTag(STRAP_CLEAR_STUCK_HOLD_CANCEL_TAG),
+                ) {
+                    GooseText("Cancel", GooseType.Choice, color = tokens.textSecondary)
+                }
+            },
+        )
+    }
 }
 
 // The charge
@@ -353,6 +421,8 @@ private fun BatteryPlot(battery: StrapBattery, zone: ZoneId, today: LocalDate) {
 private fun syncSection(
     viewModel: AppViewModel, link: StrapLinkFacts, reads: StrapReads?, lastSync: Long?, isSyncRead: Boolean, isWorking: Boolean, isSample: Boolean,
     now: Long, zone: ZoneId, today: LocalDate,
+    clearingSyncHold: Boolean = false,
+    onRequestClearHold: (() -> Unit)? = null,
 ): GooseSection {
     val isSyncing = !isSample && link.connected && isWorking
     // Reading what the strap holds changes nothing on it.
@@ -360,6 +430,16 @@ private fun syncSection(
     return GooseSection(
         title = if (isSyncing) "Syncing" else "Sync", action = ask, icon = GooseIcon.Again.takeIf { ask != null },
         note = if (isSample) null else ({ SyncLines(viewModel, link, reads?.damaged.orEmpty().map { it.line(GooseFormatter.dateTime(it.atMs / 1_000, zone, today = today)) }) }),
+        below = if (!isSample && link.hasPersistedSyncHold && onRequestClearHold != null) ({
+            GooseButton(
+                label = "Clear stuck sync hold",
+                kind = GooseButtonKind.Secondary,
+                modifier = Modifier.testTag(STRAP_CLEAR_STUCK_HOLD_BUTTON_TAG),
+                enabled = !isSyncing && !clearingSyncHold,
+                working = clearingSyncHold,
+                press = onRequestClearHold,
+            )
+        }) else null,
     ) {
         // Only one that came to its end counts, so there is none while the strap is not told what is saved.
         val at = if (isSample) LocalGooseStrapNow.current?.syncedAt else lastSync

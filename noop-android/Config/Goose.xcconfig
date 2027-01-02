@@ -2,8 +2,8 @@
 // App Group ids (code 35), and tools/perf/ios_source_guard.py rule 3 checks it.
 BUNDLE_ID_PREFIX = io.github.creasybear
 APP_GROUP_ID = group.$(BUNDLE_ID_PREFIX).goose
-MARKETING_VERSION = 0.3.0
-CURRENT_PROJECT_VERSION = 11
+MARKETING_VERSION = 0.3.1
+CURRENT_PROJECT_VERSION = 12
 
 // Optional, gitignored: override BUNDLE_ID_PREFIX to build under your own Apple ID.
 #include? "Local.xcconfig"

@@ -20,6 +20,48 @@ enum class StrapFrameKind(val wire: Int) {
     }
 }
 
+/**
+ * Redacted boolean diagnostics comparing an END against the prior accepted END in the same attempt
+ * and/or evaluating covered-candidate clearance eligibility on a fresh sync.
+ * Carries booleans only — zero PII, zero wall clocks, zero raw bytes.
+ */
+data class AdjacentEndDiagnostics(
+    val fullTokenEqual: Boolean = false,
+    val secondsEqual: Boolean = false,
+    val subsecondEqual: Boolean = false,
+    val declarationEqual: Boolean = false,
+    val startSinceAccepted: Boolean = false,
+    val bodySinceAccepted: Boolean = false,
+    val lossSinceAccepted: Boolean = false,
+    val receiptMatched: Boolean = false,
+    val hostSubmitted: Boolean = false,
+    val rangeEligible: Boolean = false,
+) {
+    val redactedLogLine: String
+        get() = "Frames: adjacentEnd fullTokenEq=$fullTokenEqual secEq=$secondsEqual subsecEq=$subsecondEqual " +
+            "declEq=$declarationEqual startSince=$startSinceAccepted bodySince=$bodySinceAccepted " +
+            "lossSince=$lossSinceAccepted receiptMatch=$receiptMatched hostSubmitted=$hostSubmitted " +
+            "rangeEligible=$rangeEligible"
+
+    companion object {
+        internal fun parse(json: JSONObject?): AdjacentEndDiagnostics? {
+            if (json == null) return null
+            return AdjacentEndDiagnostics(
+                fullTokenEqual = json.optBoolean("fullTokenEqual", false),
+                secondsEqual = json.optBoolean("secondsEqual", false),
+                subsecondEqual = json.optBoolean("subsecondEqual", false),
+                declarationEqual = json.optBoolean("declarationEqual", false),
+                startSinceAccepted = json.optBoolean("startSinceAccepted", false),
+                bodySinceAccepted = json.optBoolean("bodySinceAccepted", false),
+                lossSinceAccepted = json.optBoolean("lossSinceAccepted", false),
+                receiptMatched = json.optBoolean("receiptMatched", false),
+                hostSubmitted = json.optBoolean("hostSubmitted", false),
+                rangeEligible = json.optBoolean("rangeEligible", false),
+            )
+        }
+    }
+}
+
 /** What became of one block of history in the core. Twin of Swift `HistoryBlockAnswer`. */
 @Deprecated("Raw fixture only. Native history grants require a scoped core answer.")
 data class StrapBlockAnswer(
@@ -51,6 +93,14 @@ data class StrapBlockAnswer(
     val neverCame: Int = 0,
     /** Core requested stopping further retries for this held attempt (e.g. repeated identical damage). */
     val stopSync: Boolean = false,
+    /** True when a covered-candidate clearance is provisionally verified and awaits host raw durability confirmation. */
+    val pendingHostRawConfirm: Boolean = false,
+    /** Informational 16-char lowercase hex END token bound to a pending two-phase candidate confirmation. */
+    val pendingEndData: String? = null,
+    /** Expected block digest bound to a pending two-phase candidate confirmation. */
+    val pendingReceiptDigest: String? = null,
+    /** Redacted adjacent-END / candidate-recovery boolean diagnostics, if emitted by the core. */
+    val adjacentEndDiag: AdjacentEndDiagnostics? = null,
 ) {
     /** False when the block was held before the core had read it. The counts then say nothing. */
     val wasRead: Boolean get() = heldBecause !in HELD_UNREAD
@@ -79,12 +129,17 @@ data class StrapBlockAnswer(
         /** A block about which nothing may be told. */
         fun held(because: String) = StrapBlockAnswer(endData = null, heldBecause = because)
 
+        private fun optionalString(json: JSONObject, key: String): String? =
+            if (json.isNull(key)) null else json.optString(key).takeIf { it.isNotEmpty() }
+
         internal fun parse(json: String?): StrapBlockAnswer = runCatching {
             val answer = JSONObject(checkNotNull(json))
             val verdict = answer.getJSONObject("verdict")
             val told = verdict.optJSONObject("tell")?.getString("endData")
             val held = verdict.optJSONObject("held")?.getString("because")
             check((told == null) != (held == null))
+            val pendingHostRawConfirm = answer.optBoolean("pendingHostRawConfirm", false)
+            check(!pendingHostRawConfirm || told == null)
             val found = answer.getJSONObject("found")
             StrapBlockAnswer(
                 endData = told,
@@ -103,6 +158,10 @@ data class StrapBlockAnswer(
                 log = lines(answer),
                 neverCame = found.optInt("neverCame"),
                 stopSync = answer.optBoolean("stopSync", false),
+                pendingHostRawConfirm = pendingHostRawConfirm,
+                pendingEndData = optionalString(answer, "pendingEndData"),
+                pendingReceiptDigest = optionalString(answer, "pendingReceiptDigest"),
+                adjacentEndDiag = AdjacentEndDiagnostics.parse(answer.optJSONObject("adjacentEndDiag")),
             )
         }.getOrElse { held(NO_ANSWER) }
 

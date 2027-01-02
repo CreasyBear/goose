@@ -1,5 +1,6 @@
 import XCTest
 @testable import NoopCore
+import StrandAnalytics
 import StrandCore
 import WhoopProtocol
 import WhoopStore
@@ -98,6 +99,35 @@ final class StrapSyncTests: XCTestCase {
         await Task.detached { ShadowSession.syncAnswer(sync, block: block, timeout: 10) }.value
     }
 
+    private func confirmPhase2(
+        _ sync: Int64,
+        _ block: Int64,
+        from provisional: HistoryBlockAnswer,
+        frames: [[UInt8]],
+        permit: HistoryCommitPermit? = nil
+    ) async throws -> HistoryBlockAnswer {
+        let endHex = try XCTUnwrap(provisional.pendingEndData, "expected pendingEndData on Phase 1 provisional answer")
+        let digest = try XCTUnwrap(provisional.pendingReceiptDigest, "expected pendingReceiptDigest on Phase 1 provisional answer")
+        let endBytes = try XCTUnwrap(RawHistoryArchive.frame(hex: endHex))
+        let byteSize = frames.reduce(Int64(0)) { $0 + Int64($1.count) }
+        let sha = frames.isEmpty ? "" : String(repeating: "a", count: 64)
+        var confirmed = await Task.detached {
+            ShadowSession.confirmCandidateRawDurable(
+                sync,
+                block: block,
+                endData: endBytes,
+                digest: digest,
+                frameCount: frames.count,
+                byteSize: byteSize,
+                rawSha256: sha,
+                timeout: 10,
+                permit: permit
+            )
+        }.value
+        confirmed.log = provisional.log + confirmed.log
+        return confirmed
+    }
+
     private func finish(_ sync: Int64) async -> HistorySyncAnswer? {
         await Task.detached { ShadowSession.syncEnd(sync, timeout: 10) }.value
     }
@@ -110,11 +140,12 @@ final class StrapSyncTests: XCTestCase {
     // MARK: - Tests
 
     func testTheBytesComeOnlyWhenEveryFrameIsARowOrInTheArchive() async throws {
+        let firstRec = try record(saying: now - 60)
         let nextYear = try record(saying: now + 365 * 86_400), broken = try brokenRecord()
         let intactThird = try record(saying: now - 30)
         func firstBlock(of sync: Int64, third: [UInt8]) async throws -> HistoryBlockAnswer {
             XCTAssertTrue(begin(sync))
-            XCTAssertEqual(give(sync, 1, try record(saying: now - 60)), .record)
+            XCTAssertEqual(give(sync, 1, firstRec), .record)
             XCTAssertEqual(give(sync, 1, nextYear), .record)
             XCTAssertEqual(give(sync, 1, third), third == broken ? .broken : .record)
             XCTAssertEqual(give(sync, 1, end(trim: 42)), .end)
@@ -131,7 +162,11 @@ final class StrapSyncTests: XCTestCase {
         XCTAssertEqual(repeatedBroken.heldBecause, .frameBroken)
         XCTAssertNil(repeatedBroken.endData)
         _ = await finish(2)
-        let whole = try await firstBlock(of: 3, third: intactThird)
+        // Blocker 6: clearing the persisted ordinary hold pauses at Phase 1 until host confirms raw durability.
+        let wholePhase1 = try await firstBlock(of: 3, third: intactThird)
+        XCTAssertTrue(wholePhase1.pendingHostRawConfirm)
+        XCTAssertNil(wholePhase1.endData)
+        let whole = try await confirmPhase2(3, 1, from: wholePhase1, frames: [firstRec, nextYear, intactThird])
         XCTAssertEqual(whole.endData, (le32(42) + [1, 2, 3, 4]).hexLower)
         XCTAssertEqual(whole.found.frames, 3)
         XCTAssertEqual(whole.found.newRows["hr"], 1)
@@ -560,9 +595,12 @@ final class StrapSyncTests: XCTestCase {
         _ = await finish(1)
 
         XCTAssertTrue(begin(2))
-        for frame in [try record(saying: now - 60), try record(saying: now - 30), monthsOff] { _ = give(2, 1, frame) }
+        let sync2Frames = [try record(saying: now - 60), try record(saying: now - 30), monthsOff]
+        for frame in sync2Frames { _ = give(2, 1, frame) }
         XCTAssertEqual(ShadowSession.syncFrame(2, block: 1, frame: end(trim: 42), basis: range), .end)
-        let synced = await answer(2, 1)
+        let syncedPhase1 = await answer(2, 1)
+        XCTAssertTrue(syncedPhase1.pendingHostRawConfirm)
+        let synced = try await confirmPhase2(2, 1, from: syncedPhase1, frames: sync2Frames)
         XCTAssertNotNil(synced.endData)
         XCTAssertEqual(synced.found.leftOut.counts, ["impossibleDate": 1])
         XCTAssertEqual(try inTheArchive(), [broken, monthsOff])
@@ -660,14 +698,17 @@ final class StrapSyncTests: XCTestCase {
             let endTrim = whoop5 ? 72 : 62
             let endFrame = makeEnd(trim: endTrim, frames: 5, unix: base + 10, whoop5: whoop5)
 
-            func runAttempt(_ body: [[UInt8]], closing: [UInt8]) async -> HistoryBlockAnswer {
+            func runAttempt(_ body: [[UInt8]], closing: [UInt8]) async throws -> HistoryBlockAnswer {
                 syncId += 1
                 let id = syncId
                 XCTAssertTrue(ShadowSession.syncBegin(id, whoop5: whoop5, continued: false, offWrist: false), label)
                 XCTAssertEqual(give(id, 1, makeStart(whoop5: whoop5), kept: 0), .start, label)
                 for f in body { XCTAssertEqual(give(id, 1, f, kept: 0), .record, label) }
                 XCTAssertEqual(give(id, 1, closing, kept: 0), .end, label)
-                let ans = await answer(id, 1)
+                var ans = await answer(id, 1)
+                if ans.pendingHostRawConfirm {
+                    ans = try await confirmPhase2(id, 1, from: ans, frames: body)
+                }
                 _ = await finish(id)
                 return ans
             }
@@ -676,33 +717,33 @@ final class StrapSyncTests: XCTestCase {
                 + [makeEvent(saying: base + 4, whoop5: whoop5)]
 
             // 1. 4 intact historical records + 1 live type-48 event 1s newer (zero stray, zero corrupt) -> HELD, 0 ACK.
-            let first = await runAttempt(fourPlusEvent, closing: endFrame)
+            let first = try await runAttempt(fourPlusEvent, closing: endFrame)
             XCTAssertEqual(first.heldBecause, .frameMissed, "\(label): 4+1 live event must hold")
             XCTAssertNil(first.endData, "\(label): 0 ACK on 4+1")
 
             // 2. Repeated incomplete 4+1 loss -> HELD, 0 ACK.
-            let repeated = await runAttempt(fourPlusEvent, closing: endFrame)
+            let repeated = try await runAttempt(fourPlusEvent, closing: endFrame)
             XCTAssertEqual(repeated.heldBecause, .frameMissed, "\(label): repeated 4+1 must hold")
             XCTAssertNil(repeated.endData, "\(label): 0 ACK on repeated 4+1")
 
             // 3. Changed END (same trim token, weakened count=4 or changed unix) -> HELD, 0 ACK.
             let fourOnly = try (0..<4).map { try makeRecord(saying: base + $0, whoop5: whoop5) }
-            let changedCount = await runAttempt(fourOnly, closing: makeEnd(trim: endTrim, frames: 4, unix: base + 10, whoop5: whoop5))
+            let changedCount = try await runAttempt(fourOnly, closing: makeEnd(trim: endTrim, frames: 4, unix: base + 10, whoop5: whoop5))
             XCTAssertEqual(changedCount.heldBecause, .frameMissed, "\(label): changed declared count must hold")
             XCTAssertNil(changedCount.endData)
-            let changedUnix = await runAttempt(fourOnly, closing: makeEnd(trim: endTrim, frames: 5, unix: base + 70, whoop5: whoop5))
+            let changedUnix = try await runAttempt(fourOnly, closing: makeEnd(trim: endTrim, frames: 5, unix: base + 70, whoop5: whoop5))
             XCTAssertEqual(changedUnix.heldBecause, .frameMissed, "\(label): changed unix must hold")
             XCTAssertNil(changedUnix.endData)
 
             // 4. Later clean END (different trim token + 5 disjoint clean records) -> HELD, 0 ACK.
             let laterFive = try (20..<25).map { try makeRecord(saying: base + $0, whoop5: whoop5) }
-            let laterClean = await runAttempt(laterFive, closing: makeEnd(trim: endTrim + 1, frames: 5, unix: base + 40, whoop5: whoop5))
+            let laterClean = try await runAttempt(laterFive, closing: makeEnd(trim: endTrim + 1, frames: 5, unix: base + 40, whoop5: whoop5))
             XCTAssertEqual(laterClean.heldBecause, .frameMissed, "\(label): later clean END must not clear prior hold")
             XCTAssertNil(laterClean.endData)
 
-            // 5. Verified complete replay of all 5 historical records -> clears hold and emits exact END token.
+            // 5. Verified complete replay of all 5 historical records -> clears hold via Phase 1/2 and emits exact END token.
             let completeFive = try (0..<5).map { try makeRecord(saying: base + $0, whoop5: whoop5) }
-            let complete = await runAttempt(completeFive, closing: endFrame)
+            let complete = try await runAttempt(completeFive, closing: endFrame)
             XCTAssertNil(complete.heldBecause, "\(label): complete 5-record replay must pass")
             XCTAssertEqual(complete.endData, (le32(endTrim) + [1, 2, 3, 4]).hexLower, "\(label): exact ACK token")
         }
@@ -751,7 +792,7 @@ final class StrapSyncTests: XCTestCase {
             let trim2 = trim1 + 1
             let trim3 = trim1 + 2
 
-            func runAttempt(_ frames: [([UInt8], StrapFrameOrigin)], closing: [UInt8]) async -> HistoryBlockAnswer {
+            func runAttempt(_ frames: [([UInt8], StrapFrameOrigin)], closing: [UInt8]) async throws -> HistoryBlockAnswer {
                 syncId += 1
                 let id = syncId
                 XCTAssertTrue(ShadowSession.syncBegin(id, whoop5: whoop5, continued: false, offWrist: false), label)
@@ -760,7 +801,11 @@ final class StrapSyncTests: XCTestCase {
                     XCTAssertEqual(give(id, 1, f, kept: 0, origin: orig), .record, label)
                 }
                 XCTAssertEqual(give(id, 1, closing, kept: 0, origin: .dataChannel), .end, label)
-                let ans = await answer(id, 1)
+                var ans = await answer(id, 1)
+                if ans.pendingHostRawConfirm {
+                    let expectedRaw = frames.filter { $0.1 != .eventChannel }.map(\.0)
+                    ans = try await confirmPhase2(id, 1, from: ans, frames: expectedRaw)
+                }
                 _ = await finish(id)
                 return ans
             }
@@ -775,14 +820,14 @@ final class StrapSyncTests: XCTestCase {
             let all88 = recs1 + cons1 + evs1
 
             // 1. Seed persisted hold via `.unknown` origin at endUnix = T1.
-            let seeded = await runAttempt(all88.map { ($0, .unknown) },
-                                          closing: makeEnd(trim: trim1, frames: 88, unix: base + 600, whoop5: whoop5))
+            let seeded = try await runAttempt(all88.map { ($0, .unknown) },
+                                              closing: makeEnd(trim: trim1, frames: 88, unix: base + 600, whoop5: whoop5))
             XCTAssertEqual(seeded.heldBecause, .frameMissed, "\(label): .unknown origin must hold 85+3")
             XCTAssertNil(seeded.endData)
 
             // 2. Replay exact 85 + 3 block on `.dataChannel` with refreshed endUnix = T2 != T1 -> clears hold & emits ACK.
-            let cleared = await runAttempt(all88.map { ($0, .dataChannel) },
-                                           closing: makeEnd(trim: trim1, frames: 88, unix: base + 720, whoop5: whoop5))
+            let cleared = try await runAttempt(all88.map { ($0, .dataChannel) },
+                                               closing: makeEnd(trim: trim1, frames: 88, unix: base + 720, whoop5: whoop5))
             XCTAssertNil(cleared.heldBecause, "\(label): DATA_05 85+3 with refreshed endUnix must clear hold")
             XCTAssertEqual(cleared.endData, (le32(trim1) + [1, 2, 3, 4]).hexLower)
 
@@ -796,8 +841,8 @@ final class StrapSyncTests: XCTestCase {
             ]
             let liveTap = makeEvent(kind: 14, seq: 99, unix: base + 750, whoop5: whoop5)
             let withLive = (recs2 + cons2 + evs2).map { ($0, StrapFrameOrigin.dataChannel) } + [(liveTap, .eventChannel)]
-            let passedNext = await runAttempt(withLive,
-                                              closing: makeEnd(trim: trim2, frames: 88, unix: base + 780, whoop5: whoop5))
+            let passedNext = try await runAttempt(withLive,
+                                                  closing: makeEnd(trim: trim2, frames: 88, unix: base + 780, whoop5: whoop5))
             XCTAssertNil(passedNext.heldBecause, "\(label): interleaved EVENT_04 double-tap must not cause excess")
             XCTAssertEqual(passedNext.endData, (le32(trim2) + [1, 2, 3, 4]).hexLower)
 
@@ -809,29 +854,29 @@ final class StrapSyncTests: XCTestCase {
             let freshEv = makeEvent(kind: 14, seq: 33, unix: base + 104, whoop5: whoop5)
             let end3 = makeEnd(trim: trim3, frames: 5, unix: base + 105, whoop5: whoop5)
 
-            let ev04Deficit = await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .eventChannel)], closing: end3)
+            let ev04Deficit = try await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .eventChannel)], closing: end3)
             XCTAssertEqual(ev04Deficit.heldBecause, .frameMissed, "\(label): EVENT_04 must not fill deficit")
             XCTAssertNil(ev04Deficit.endData)
 
-            let unknownDeficit = await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .unknown)], closing: end3)
+            let unknownDeficit = try await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .unknown)], closing: end3)
             XCTAssertEqual(unknownDeficit.heldBecause, .frameMissed, "\(label): .unknown must not fill deficit")
             XCTAssertNil(unknownDeficit.endData)
 
-            let cmdDeficit = await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .commandChannel)], closing: end3)
+            let cmdDeficit = try await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(oldEv, .commandChannel)], closing: end3)
             XCTAssertEqual(cmdDeficit.heldBecause, .frameMissed, "\(label): .commandChannel must not fill deficit")
             XCTAssertNil(cmdDeficit.endData)
 
             // Clean up hold on trim3 via verified 4 records + fresh DATA_05 event (credits 1:1 on DATA_05).
-            let freshDataPass = await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(freshEv, .dataChannel)],
-                                                 closing: makeEnd(trim: trim3, frames: 5, unix: base + 900, whoop5: whoop5))
+            let freshDataPass = try await runAttempt(fourRecs.map { ($0, .dataChannel) } + [(freshEv, .dataChannel)],
+                                                     closing: makeEnd(trim: trim3, frames: 5, unix: base + 900, whoop5: whoop5))
             XCTAssertNil(freshDataPass.heldBecause, "\(label): intact fresh DATA_05 event must credit 1:1")
             XCTAssertEqual(freshDataPass.endData, (le32(trim3) + [1, 2, 3, 4]).hexLower)
 
             // Mirrored EVENT_04 + DATA_05 event on next block credits DATA_05 copy once without false excess.
             let trim4 = trim3 + 1
             let mirroredRecs = try (110..<114).map { try makeRecord(saying: base + $0, whoop5: whoop5) }
-            let dupPass = await runAttempt(mirroredRecs.map { ($0, .dataChannel) } + [(oldEv, .eventChannel), (oldEvDup, .dataChannel)],
-                                           closing: makeEnd(trim: trim4, frames: 5, unix: base + 960, whoop5: whoop5))
+            let dupPass = try await runAttempt(mirroredRecs.map { ($0, .dataChannel) } + [(oldEv, .eventChannel), (oldEvDup, .dataChannel)],
+                                               closing: makeEnd(trim: trim4, frames: 5, unix: base + 960, whoop5: whoop5))
             XCTAssertNil(dupPass.heldBecause, "\(label): mirrored DATA_05+EVENT_04 event must credit DATA_05 once")
             XCTAssertEqual(dupPass.endData, (le32(trim4) + [1, 2, 3, 4]).hexLower)
         }
@@ -890,16 +935,17 @@ final class StrapSyncTests: XCTestCase {
         XCTAssertNil(seeded.endData)
         _ = await finish(301)
 
-        // 2. Replay Block 56 mix on `.dataChannel` with refreshed endUnix -> returns `.record`, clears hold, emits exact ACK.
+        // 2. Replay Block 56 mix on `.dataChannel` with refreshed endUnix -> Phase 1/2 clears hold, emits exact ACK.
+        let block56Frames = recs56 + evs56 + cons56 + [type54A, type54B]
         XCTAssertTrue(begin(302))
         XCTAssertEqual(give(302, 1, startFrame, kept: 0, origin: .dataChannel), .start)
-        for f in recs56 + evs56 + cons56 {
+        for f in block56Frames {
             XCTAssertEqual(give(302, 1, f, kept: 0, origin: .dataChannel), .record)
         }
-        XCTAssertEqual(give(302, 1, type54A, kept: 0, origin: .dataChannel), .record)
-        XCTAssertEqual(give(302, 1, type54B, kept: 0, origin: .dataChannel), .record)
         XCTAssertEqual(give(302, 1, makeEnd(trim: 560, frames: 52, unix: base + 720), kept: 0, origin: .dataChannel), .end)
-        let cleared = await answer(302, 1)
+        let clearedPhase1 = await answer(302, 1)
+        XCTAssertTrue(clearedPhase1.pendingHostRawConfirm)
+        let cleared = try await confirmPhase2(302, 1, from: clearedPhase1, frames: block56Frames)
         XCTAssertNil(cleared.heldBecause)
         XCTAssertEqual(cleared.found.frames, 52)
         XCTAssertEqual(cleared.found.leftOut.count(.failedCheck), 0)
@@ -993,12 +1039,15 @@ final class StrapSyncTests: XCTestCase {
         XCTAssertFalse(ShadowSession.setExternalRange(309, readPointer: 635, writePointer: 700, capacity: 0))
         XCTAssertTrue(ShadowSession.setExternalRange(309, readPointer: 635, writePointer: 750, capacity: 1024))
         XCTAssertEqual(give(309, 1, startFrame, kept: 0, origin: .dataChannel), .start)
-        for f in try (60..<64).map({ try record(saying: base + $0) }) {
+        let extRecs = try (60..<64).map { try record(saying: base + $0) }
+        for f in extRecs {
             XCTAssertEqual(give(309, 1, f, kept: 0, origin: .dataChannel), .record)
         }
         XCTAssertEqual(give(309, 1, type60, kept: 0, origin: .dataChannel), .record)
         XCTAssertEqual(give(309, 1, makeEnd(trim: 701, frames: 5, unix: base + 920), kept: 0, origin: .dataChannel), .end)
-        let extCleared = await answer(309, 1)
+        let extClearedPhase1 = await answer(309, 1)
+        XCTAssertTrue(extClearedPhase1.pendingHostRawConfirm)
+        let extCleared = try await confirmPhase2(309, 1, from: extClearedPhase1, frames: extRecs + [type60])
         XCTAssertNil(extCleared.heldBecause, "ShadowSession.setExternalRange genuine external trim must clear persisted hold")
         XCTAssertFalse(extCleared.stopSync)
         XCTAssertTrue(CoreRead.json(extCleared).contains("\"stopSync\":false"))
@@ -1068,5 +1117,413 @@ final class StrapSyncTests: XCTestCase {
         XCTAssertTrue(wrapHeld.stopSync)
         XCTAssertNil(wrapHeld.endData)
         _ = await finish(312)
+    }
+
+    /// Build 12 JNI bridge contract:
+    ///  - `ShadowSession.recordHostAckSubmitted` is strictly scoped to active `(sync, block, endData, digest, rawDurable == true)`
+    ///    and rejects dropped, reordered, stale, or mis-scoped confirmations fail-closed (`false`).
+    ///  - Clearing a persisted covered-candidate hold via `ShadowSession` uses two-phase host raw durability:
+    ///    Phase 1 (`syncAnswer`) returns `.held(.rawNotStored)` with `pendingHostRawConfirm == true` leaving the hold intact;
+    ///    Phase 2 (`confirmCandidateRawDurable`) commits receipt + cursor + `clearHold()` and returns `.tell(B)` ONLY on exact match.
+    ///  - Raw failure or mismatched Phase 2 leaves the older candidate hold intact so a subsequent clean sync can recover.
+    func testSubmittedReceiptScopedAcrossShadowRetry() async throws {
+        func paddedEnd(trim: Int, second: [UInt8] = [0x10, 0x00, 0x00, 0x00], frames: Int, unix: Int,
+                       subsec: UInt16 = 0x370A, seq: UInt8 = 0x6A) -> [UInt8] {
+            let ss: [UInt8] = [UInt8(subsec & 0xFF), UInt8((subsec >> 8) & 0xFF)]
+            return framed([UInt8(49), seq, 2] + le32(unix) + ss + le32(frames) + le32(trim) + second + [0, 0, 0])
+        }
+        func makeEvent(kind: UInt8, seq: UInt8, unix: Int) -> [UInt8] {
+            framed([UInt8(48), seq, kind, 0] + le32(unix) + [0, 0, 0, 0])
+        }
+        func blockDigest(frames: [[UInt8]], end: [UInt8]) -> String {
+            ChargeModelHash.sha256Hex((frames + [end]).map { Data($0).base64EncodedString() }.joined(separator: ","))
+        }
+        func recordSubmitted(_ sync: Int64, _ block: Int64, _ end: [UInt8], _ digest: String, rawDurable: Bool = true) async -> Bool {
+            await Task.detached {
+                ShadowSession.recordHostAckSubmitted(sync, block: block, endData: end, digest: digest, rawDurable: rawDurable, timeout: 5)
+            }.value
+        }
+        func confirmRaw(_ sync: Int64, _ block: Int64, _ end: [UInt8], _ digest: String,
+                        frameCount: Int, byteSize: Int64, sha: String) async -> HistoryBlockAnswer {
+            await Task.detached {
+                ShadowSession.confirmCandidateRawDurable(sync, block: block, endData: end, digest: digest,
+                                                         frameCount: frameCount, byteSize: byteSize,
+                                                         rawSha256: sha, timeout: 5)
+            }.value
+        }
+        func reopenSession() async throws {
+            try await Self.closeSession(at: storePath)
+            XCTAssertEqual(open(), 0)
+            _ = try XCTUnwrap(ShadowSession.activeStore(forPath: storePath))
+        }
+
+        let startFrame = framed([UInt8(49), 0, 1, 0])
+        let completeFrame = framed([UInt8(49), 0, 3, 0])
+        let base = now - 3_600
+        let secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let validRawSha = String(repeating: "a", count: 64)
+
+        let recsA = try (0..<60).map { try record(saying: base + $0) }
+        var framesB: [[UInt8]] = []
+        for idx in 0..<60 {
+            if idx == 30 {
+                framesB.append(makeEvent(kind: 29, seq: 30, unix: base + 100 + 30))
+                framesB.append(makeEvent(kind: 110, seq: 31, unix: base + 100 + 31))
+            }
+            framesB.append(try record(saying: base + 100 + idx))
+        }
+        let recsC = try (200..<205).map { try record(saying: base + $0) }
+
+        let trimA = 4014, trimB = 4018, trimC = 4022
+        let tokenA = le32(trimA) + secondWord
+        let tokenB = le32(trimB) + secondWord
+        let tokenC = le32(trimC) + secondWord
+        let digestA = blockDigest(frames: recsA, end: tokenA)
+        let digestB = blockDigest(frames: framesB, end: tokenB)
+        let rawBytesB = framesB.reduce(Int64(0)) { $0 + Int64($1.count) }
+        let endA = paddedEnd(trim: trimA, second: secondWord, frames: 60, unix: base + 600, seq: 1)
+        let endAClock = paddedEnd(trim: trimA, second: secondWord, frames: 60, unix: base + 601, seq: 2)
+        let endB = paddedEnd(trim: trimB, second: secondWord, frames: 62, unix: base + 720, seq: 3)
+        let endC = paddedEnd(trim: trimC, second: secondWord, frames: 5, unix: base + 780, seq: 4)
+
+        // 1. Mis-scoped / dropped proof rejected fail-closed; valid proof + Attempt-1 range creates covered candidate hold.
+        XCTAssertTrue(begin(401))
+        XCTAssertTrue(ShadowSession.setExternalRange(401, readPointer: 4000, writePointer: 4090, capacity: 131_072))
+        XCTAssertEqual(give(401, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsA { XCTAssertEqual(give(401, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(401, 1, endA, kept: 0, origin: .dataChannel), .end)
+        let ansA = await answer(401, 1)
+        XCTAssertNil(ansA.heldBecause)
+        XCTAssertEqual(ansA.endData, tokenA.hexLower)
+
+        // Mis-scoped host submission confirmations MUST fail closed (`false`).
+        let wrongSync = await recordSubmitted(999, 1, tokenA, digestA)
+        let wrongBlock = await recordSubmitted(401, 2, tokenA, digestA)
+        let wrongToken = await recordSubmitted(401, 1, tokenB, digestA)
+        let wrongDigest = await recordSubmitted(401, 1, tokenA, String(repeating: "b", count: 64))
+        let rawFalse = await recordSubmitted(401, 1, tokenA, digestA, rawDurable: false)
+        XCTAssertFalse(wrongSync)
+        XCTAssertFalse(wrongBlock)
+        XCTAssertFalse(wrongToken)
+        XCTAssertFalse(wrongDigest)
+        XCTAssertFalse(rawFalse)
+
+        // Exact ordered confirmation succeeds (`true`).
+        let confirmedA = await recordSubmitted(401, 1, tokenA, digestA, rawDurable: true)
+        XCTAssertTrue(confirmedA)
+
+        // Clock-changed empty END A holds fail-closed with `stopSync == true` and zero grant.
+        XCTAssertEqual(give(401, 2, endAClock, kept: 0, origin: .dataChannel), .end)
+        let heldEmptyA = await answer(401, 2)
+        XCTAssertEqual(heldEmptyA.heldBecause, .frameMissed)
+        XCTAssertTrue(heldEmptyA.stopSync)
+        XCTAssertNil(heldEmptyA.endData)
+        XCTAssertFalse(heldEmptyA.pendingHostRawConfirm)
+        _ = await finish(401)
+
+        // Reopen store across process restart.
+        try await reopenSession()
+
+        // 2. Two-phase raw-failure protection: Phase 1 returns `pendingHostRawConfirm == true` (NO grant, hold STILL intact).
+        //    If Android raw copy fails (Phase 2 omitted or mismatched), the older candidate hold stays intact!
+        XCTAssertTrue(begin(402))
+        XCTAssertTrue(ShadowSession.setExternalRange(402, readPointer: Int64(trimA), writePointer: Int64(trimA + 87), capacity: 131_072))
+        XCTAssertEqual(give(402, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in framesB { XCTAssertEqual(give(402, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(402, 1, endB, kept: 0, origin: .dataChannel), .end)
+        let phase1FailRaw = await answer(402, 1)
+        XCTAssertEqual(phase1FailRaw.heldBecause, .rawNotStored)
+        XCTAssertTrue(phase1FailRaw.pendingHostRawConfirm)
+        XCTAssertNil(phase1FailRaw.endData)
+        XCTAssertEqual(phase1FailRaw.pendingEndData, tokenB.hexLower)
+        XCTAssertEqual(phase1FailRaw.pendingReceiptDigest, digestB)
+
+        // Mismatched Phase 2 (wrong byteSize) must fail closed and leave persisted hold intact.
+        let badConfirm = await confirmRaw(402, 1, tokenB, digestB, frameCount: 62, byteSize: rawBytesB - 1, sha: validRawSha)
+        XCTAssertEqual(badConfirm.heldBecause, .rawNotStored)
+        XCTAssertNil(badConfirm.endData)
+        let storeAfterBad = try XCTUnwrap(ShadowSession.storeAndPath?.store)
+        let holdStillSet = try await storeAfterBad.cursor("strap_asked_block:mg")
+        let trimStillA = try await storeAfterBad.cursor(WhoopStore.strapTrimCursor)
+        XCTAssertNotEqual(holdStillSet ?? 0, 0, "failed Phase 2 raw confirmation must preserve persisted hold")
+        XCTAssertEqual(trimStillA, trimA, "failed Phase 2 raw confirmation must NOT advance strap_trim")
+        _ = await finish(402)
+
+        // 3. Fresh Sync 403 with exact Phase 1 + Phase 2 clears candidate hold, emits `.tell(B)`, and drains C + COMPLETE.
+        XCTAssertTrue(begin(403))
+        XCTAssertTrue(ShadowSession.setExternalRange(403, readPointer: Int64(trimA), writePointer: Int64(trimA + 89), capacity: 131_072))
+        XCTAssertEqual(give(403, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in framesB { XCTAssertEqual(give(403, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(403, 1, endB, kept: 0, origin: .dataChannel), .end)
+        let phase1Ok = await answer(403, 1)
+        XCTAssertTrue(phase1Ok.pendingHostRawConfirm)
+        XCTAssertNil(phase1Ok.endData)
+        let phase1Json = CoreRead.json(phase1Ok)
+        XCTAssertTrue(phase1Json.contains("\"pendingHostRawConfirm\":true"))
+
+        let phase2Ok = await confirmRaw(403, 1, tokenB, digestB, frameCount: 62, byteSize: rawBytesB, sha: validRawSha)
+        XCTAssertNil(phase2Ok.heldBecause)
+        XCTAssertFalse(phase2Ok.pendingHostRawConfirm)
+        XCTAssertEqual(phase2Ok.endData, tokenB.hexLower)
+
+        // Duplicate Phase 2 call must fail closed (idempotency guard).
+        let dupPhase2 = await confirmRaw(403, 1, tokenB, digestB, frameCount: 62, byteSize: rawBytesB, sha: validRawSha)
+        XCTAssertNotNil(dupPhase2.heldBecause)
+        XCTAssertNil(dupPhase2.endData)
+
+        let storeAfterClear = try XCTUnwrap(ShadowSession.storeAndPath?.store)
+        let clearedHold = try await storeAfterClear.cursor("strap_asked_block:mg")
+        let trimAfterB = try await storeAfterClear.cursor(WhoopStore.strapTrimCursor)
+        XCTAssertEqual(clearedHold, 0)
+        XCTAssertEqual(trimAfterB, trimB)
+        _ = await finish(403)
+
+        // Subsequent clean block C + COMPLETE drains normally.
+        XCTAssertTrue(begin(404))
+        XCTAssertEqual(give(404, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsC { XCTAssertEqual(give(404, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(404, 1, endC, kept: 0, origin: .dataChannel), .end)
+        let ansC = await answer(404, 1)
+        XCTAssertNil(ansC.heldBecause)
+        XCTAssertEqual(ansC.endData, tokenC.hexLower)
+        XCTAssertEqual(give(404, 2, completeFrame, kept: 0, origin: .dataChannel), .complete)
+        let sync404 = await finish(404)
+        XCTAssertEqual(sync404?.holdsBack, false)
+
+        // 4. Dropped or reordered host submission proof NEVER qualifies a candidate hold.
+        let trimD = 4030, trimE = 4034
+        let tokenD = le32(trimD) + secondWord
+        let digestD = blockDigest(frames: recsC, end: tokenD)
+        let endD = paddedEnd(trim: trimD, second: secondWord, frames: 5, unix: base + 900, seq: 1)
+        let endDClock = paddedEnd(trim: trimD, second: secondWord, frames: 5, unix: base + 901, seq: 2)
+        let endE = paddedEnd(trim: trimE, second: secondWord, frames: 5, unix: base + 960, seq: 3)
+
+        XCTAssertTrue(begin(405))
+        XCTAssertTrue(ShadowSession.setExternalRange(405, readPointer: 4020, writePointer: 4080, capacity: 131_072))
+        XCTAssertEqual(give(405, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsC { XCTAssertEqual(give(405, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(405, 1, endD, kept: 0, origin: .dataChannel), .end)
+        let ansD = await answer(405, 1)
+        XCTAssertEqual(ansD.endData, tokenD.hexLower)
+        // Intentionally DROP proof before clock-changed empty END D, then send it LATE (reordered) after!
+        XCTAssertEqual(give(405, 2, endDClock, kept: 0, origin: .dataChannel), .end)
+        let heldD = await answer(405, 2)
+        XCTAssertEqual(heldD.heldBecause, .frameMissed)
+        let lateProof = await recordSubmitted(405, 1, tokenD, digestD, rawDurable: true)
+        XCTAssertFalse(lateProof, "reordered proof arriving after held empty END must be rejected")
+        _ = await finish(405)
+
+        XCTAssertTrue(begin(406))
+        XCTAssertTrue(ShadowSession.setExternalRange(406, readPointer: Int64(trimD), writePointer: Int64(trimD + 40), capacity: 131_072))
+        XCTAssertEqual(give(406, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in try (220..<225).map({ try record(saying: base + $0) }) {
+            XCTAssertEqual(give(406, 1, f, kept: 0, origin: .dataChannel), .record)
+        }
+        XCTAssertEqual(give(406, 1, endE, kept: 0, origin: .dataChannel), .end)
+        let rejectedE = await answer(406, 1)
+        XCTAssertEqual(rejectedE.heldBecause, .frameMissed, "missing/reordered prior proof must keep E held")
+        XCTAssertFalse(rejectedE.pendingHostRawConfirm)
+        XCTAssertNil(rejectedE.endData)
+        _ = await finish(406)
+
+        // 5. Blocker 4: Synchronous `ShadowSession.syncNoteLoss` between submitted block A and empty END A
+        //    clears armed covered receipt and latches loss so NO covered candidate is created -> B stays held!
+        //    First clear the leftover hold from sync 405 via external trim.
+        XCTAssertTrue(begin(407))
+        XCTAssertTrue(ShadowSession.setExternalRange(407, readPointer: Int64(trimD + 2), writePointer: Int64(trimD + 50), capacity: 131_072))
+        let clear407Recs = try (230..<235).map { try record(saying: base + $0) }
+        XCTAssertEqual(give(407, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in clear407Recs { XCTAssertEqual(give(407, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(407, 1, paddedEnd(trim: trimD + 4, second: secondWord, frames: 5, unix: base + 980, seq: 1), kept: 0, origin: .dataChannel), .end)
+        let p1Clear407 = await answer(407, 1)
+        XCTAssertTrue(p1Clear407.pendingHostRawConfirm)
+        let p2Clear407 = try await confirmPhase2(407, 1, from: p1Clear407, frames: clear407Recs)
+        XCTAssertNil(p2Clear407.heldBecause)
+        _ = await finish(407)
+
+        let trimF = 4050, trimG = 4054
+        let tokenF = le32(trimF) + secondWord
+        let recsF = try (240..<245).map { try record(saying: base + $0) }
+        let digestF = blockDigest(frames: recsF, end: tokenF)
+        let endF = paddedEnd(trim: trimF, second: secondWord, frames: 5, unix: base + 1000, seq: 1)
+        let endFClock = paddedEnd(trim: trimF, second: secondWord, frames: 5, unix: base + 1001, seq: 2)
+        let endG = paddedEnd(trim: trimG, second: secondWord, frames: 5, unix: base + 1060, seq: 3)
+
+        XCTAssertTrue(begin(408))
+        XCTAssertTrue(ShadowSession.setExternalRange(408, readPointer: Int64(trimF - 10), writePointer: Int64(trimF + 50), capacity: 131_072))
+        XCTAssertEqual(give(408, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsF { XCTAssertEqual(give(408, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(408, 1, endF, kept: 0, origin: .dataChannel), .end)
+        let ansF = await answer(408, 1)
+        XCTAssertEqual(ansF.endData, tokenF.hexLower)
+        let confirmedF = await recordSubmitted(408, 1, tokenF, digestF, rawDurable: true)
+        XCTAssertTrue(confirmedF)
+        // Synchronous Android loss notification before clock-changed empty END F!
+        let staleLoss = await Task.detached { ShadowSession.syncNoteLoss(999, block: 2, timeout: 5) }.value
+        XCTAssertFalse(staleLoss)
+        let notedLoss = await Task.detached { ShadowSession.syncNoteLoss(408, block: 2, timeout: 5) }.value
+        XCTAssertTrue(notedLoss)
+        XCTAssertEqual(give(408, 2, endFClock, kept: 0, origin: .dataChannel), .end)
+        let heldF = await answer(408, 2)
+        XCTAssertEqual(heldF.heldBecause, .frameMissed)
+        let storeAfterLoss = try XCTUnwrap(ShadowSession.storeAndPath?.store)
+        let candAfterLoss = try await storeAfterLoss.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+        XCTAssertNil(candAfterLoss, "syncNoteLoss between A and empty END A must prevent covered candidate creation")
+        _ = await finish(408)
+
+        XCTAssertTrue(begin(409))
+        XCTAssertTrue(ShadowSession.setExternalRange(409, readPointer: Int64(trimF), writePointer: Int64(trimF + 50), capacity: 131_072))
+        XCTAssertEqual(give(409, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in try (250..<255).map({ try record(saying: base + $0) }) {
+            XCTAssertEqual(give(409, 1, f, kept: 0, origin: .dataChannel), .record)
+        }
+        XCTAssertEqual(give(409, 1, endG, kept: 0, origin: .dataChannel), .end)
+        let heldG = await answer(409, 1)
+        XCTAssertEqual(heldG.heldBecause, .frameMissed, "loss before empty END F must keep G held")
+        XCTAssertFalse(heldG.pendingHostRawConfirm)
+        _ = await finish(409)
+
+        // 6. Blocker 6 (Android generalized Phase 1/2 on ordinary hold) + Blocker 7 (`HistoryCommitPermit`):
+        //    Replay F cleanly (ordinary exact-replay hold clearance):
+        //    - Phase 1 returns `pendingHostRawConfirm == true` leaving ordinary hold intact!
+        //    - Invalidated `HistoryCommitPermit` passed to Phase 2 MUST NOT clear hold or advance `strap_trim`!
+        //    - Fresh replay with valid permit clears ordinary hold atomically!
+        XCTAssertTrue(begin(410))
+        XCTAssertEqual(give(410, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsF { XCTAssertEqual(give(410, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(410, 1, endF, kept: 0, origin: .dataChannel), .end)
+        let ordPhase1 = await answer(410, 1)
+        XCTAssertEqual(ordPhase1.heldBecause, .rawNotStored)
+        XCTAssertTrue(ordPhase1.pendingHostRawConfirm, "ordinary exact-replay hold clearance must pause for host raw confirmation")
+        XCTAssertNil(ordPhase1.endData)
+        // Blocker 7: invalidated permit (simulating timeout or handle retirement) must fail closed!
+        let retiredPermit = HistoryCommitPermit()
+        retiredPermit.invalidate()
+        let deniedByPermit = try await confirmPhase2(410, 1, from: ordPhase1, frames: recsF, permit: retiredPermit)
+        XCTAssertEqual(deniedByPermit.heldBecause, .syncOver)
+        XCTAssertNil(deniedByPermit.endData)
+        let holdStillPresent = try await storeAfterLoss.cursor("strap_asked_block:mg")
+        XCTAssertNotEqual(holdStillPresent ?? 0, 0, "invalidated permit / failed raw confirm must preserve ordinary hold")
+        _ = await finish(410)
+
+        // Fresh retry with valid Phase 2 clears ordinary hold atomically.
+        XCTAssertTrue(begin(411))
+        XCTAssertEqual(give(411, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsF { XCTAssertEqual(give(411, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(411, 1, endF, kept: 0, origin: .dataChannel), .end)
+        let ordPhase1Ok = await answer(411, 1)
+        XCTAssertTrue(ordPhase1Ok.pendingHostRawConfirm)
+        let ordPhase2Ok = try await confirmPhase2(411, 1, from: ordPhase1Ok, frames: recsF)
+        XCTAssertNil(ordPhase2Ok.heldBecause)
+        XCTAssertEqual(ordPhase2Ok.endData, tokenF.hexLower)
+        let clearedOrdHold = try await storeAfterLoss.cursor("strap_asked_block:mg")
+        XCTAssertEqual(clearedOrdHold, 0)
+        _ = await finish(411)
+    }
+
+    /// Build 12 V6 JNI contract:
+    ///  - Legacy Build 11 `60/0` hold without candidate proof blocks intact `62/62` successor B at `+4`.
+    ///  - `ShadowSession.clearPersistedHold` refuses fail-closed (`false`) while a sync handle is open
+    ///    and for empty/whitespace deviceIds.
+    ///  - After `syncEnd`, `hasPersistedHold == true`, explicit `clearPersistedHold == true`,
+    ///    `hasPersistedHold == false`, second clear returns `false`, and a fresh sync drains `62/62` B
+    ///    and emits exact `[1]+B` token cleanly while preserving earlier rows and receipts.
+    func testManualClearPersistedHoldViaShadowSessionRefusesMidSyncAndUnsticksLegacyBuild11Hold() async throws {
+        func paddedEnd(trim: Int, second: [UInt8] = [0x10, 0x00, 0x00, 0x00], frames: Int, unix: Int,
+                       subsec: UInt16 = 0x370A, seq: UInt8 = 0x6A) -> [UInt8] {
+            let ss: [UInt8] = [UInt8(subsec & 0xFF), UInt8((subsec >> 8) & 0xFF)]
+            return framed([UInt8(49), seq, 2] + le32(unix) + ss + le32(frames) + le32(trim) + second + [0, 0, 0])
+        }
+        func makeEvent(kind: UInt8, seq: UInt8, unix: Int) -> [UInt8] {
+            framed([UInt8(48), seq, kind, 0] + le32(unix) + [0, 0, 0, 0])
+        }
+
+        let startFrame = framed([UInt8(49), 0, 1, 0])
+        let base = now - 3_600
+        let secondWord: [UInt8] = [0x10, 0x00, 0x00, 0x00]
+        let trimA = 5014
+        let trimB = 5018
+        let tokenA = le32(trimA) + secondWord
+        let tokenB = le32(trimB) + secondWord
+
+        let recsA = try (0..<60).map { try record(saying: base + $0) }
+        var framesB: [[UInt8]] = []
+        for idx in 0..<60 {
+            if idx == 30 {
+                framesB.append(makeEvent(kind: 29, seq: 30, unix: base + 130))
+                framesB.append(makeEvent(kind: 110, seq: 31, unix: base + 131))
+            }
+            framesB.append(try record(saying: base + 100 + idx))
+        }
+        let endA = paddedEnd(trim: trimA, second: secondWord, frames: 60, unix: base + 600, seq: 1)
+        let endAClock = paddedEnd(trim: trimA, second: secondWord, frames: 60, unix: base + 601, seq: 2)
+        let endB = paddedEnd(trim: trimB, second: secondWord, frames: 62, unix: base + 720, seq: 3)
+
+        // Sync 501: Drain A without Attempt-1 range / submission proof -> empty clock-changed END A persists
+        // a legacy Build 11-equivalent `60/0` hold with ZERO candidate proof.
+        XCTAssertTrue(begin(501))
+        XCTAssertEqual(give(501, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in recsA { XCTAssertEqual(give(501, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(501, 1, endA, kept: 0, origin: .dataChannel), .end)
+        let ansA = await answer(501, 1)
+        XCTAssertNil(ansA.heldBecause)
+        XCTAssertEqual(ansA.endData, tokenA.hexLower)
+
+        XCTAssertEqual(give(501, 2, endAClock, kept: 0, origin: .dataChannel), .end)
+        let heldLegacyA = await answer(501, 2)
+        XCTAssertEqual(heldLegacyA.heldBecause, .frameMissed)
+        XCTAssertNil(heldLegacyA.endData)
+        _ = await finish(501)
+
+        // Verify legacy hold exists with zero candidate key.
+        let store = try XCTUnwrap(ShadowSession.storeAndPath?.store)
+        let candNil = try await store.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg")
+        XCTAssertNil(candNil)
+        let hasHoldAfter501 = await Task.detached { ShadowSession.hasPersistedHold(deviceId: "mg") }.value
+        XCTAssertTrue(hasHoldAfter501)
+
+        // Sync 502: Prove intact 62/62 B at +4 is blocked AND clearPersistedHold refuses mid-sync!
+        XCTAssertTrue(begin(502))
+        XCTAssertTrue(ShadowSession.setExternalRange(502, readPointer: Int64(trimA), writePointer: Int64(trimA + 89), capacity: 131_072))
+        XCTAssertEqual(give(502, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in framesB { XCTAssertEqual(give(502, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(502, 1, endB, kept: 0, origin: .dataChannel), .end)
+        let blockedB = await answer(502, 1)
+        XCTAssertEqual(blockedB.heldBecause, .frameMissed)
+        XCTAssertNil(blockedB.endData)
+
+        let refusedMidSync = await Task.detached { ShadowSession.clearPersistedHold(deviceId: "mg") }.value
+        let refusedBlank = await Task.detached { ShadowSession.clearPersistedHold(deviceId: "  ") }.value
+        let hasBlank = await Task.detached { ShadowSession.hasPersistedHold(deviceId: "") }.value
+        XCTAssertFalse(refusedMidSync, "clearPersistedHold MUST fail closed while a sync handle is open")
+        XCTAssertFalse(refusedBlank)
+        XCTAssertFalse(hasBlank)
+        let stillHeldMidSync = await Task.detached { ShadowSession.hasPersistedHold(deviceId: "mg") }.value
+        XCTAssertTrue(stillHeldMidSync)
+        _ = await finish(502)
+
+        // Outside any active sync: user confirms manual clear -> returns true, preserves HR rows & strap_trim!
+        let clearedOnce = await Task.detached { ShadowSession.clearPersistedHold(deviceId: "mg") }.value
+        let hasHoldAfterClear = await Task.detached { ShadowSession.hasPersistedHold(deviceId: "mg") }.value
+        let clearedTwice = await Task.detached { ShadowSession.clearPersistedHold(deviceId: "mg") }.value
+        XCTAssertTrue(clearedOnce)
+        XCTAssertFalse(hasHoldAfterClear)
+        XCTAssertFalse(clearedTwice, "second clear with no hold must return false")
+        let trimPreserved = try await store.cursor(WhoopStore.strapTrimCursor)
+        XCTAssertEqual(trimPreserved, trimA)
+        let hrBeforeRetry = try await heartRates()
+        XCTAssertEqual(hrBeforeRetry.count, 100, "all stored HR rows (capped at query limit 100) must stay untouched")
+
+        // Sync 503: Fresh sync with intact 62/62 B at +4 now passes cleanly and grants exact token B!
+        XCTAssertTrue(begin(503))
+        XCTAssertEqual(give(503, 1, startFrame, kept: 0, origin: .dataChannel), .start)
+        for f in framesB { XCTAssertEqual(give(503, 1, f, kept: 0, origin: .dataChannel), .record) }
+        XCTAssertEqual(give(503, 1, endB, kept: 0, origin: .dataChannel), .end)
+        let ansB = await answer(503, 1)
+        XCTAssertNil(ansB.heldBecause)
+        XCTAssertEqual(ansB.endData, tokenB.hexLower)
+        let trimAfterB = try await store.cursor(WhoopStore.strapTrimCursor)
+        XCTAssertEqual(trimAfterB, trimB)
+        _ = await finish(503)
     }
 }

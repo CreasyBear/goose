@@ -63,8 +63,52 @@ internal interface HistoryCore {
     /** Waits for what became of [block]. */
     fun answer(sync: Long, block: Long): StrapBlockAnswer
 
+    /**
+     * Reports ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+     * BLE ACK submission (`SENT`) succeeded for `(sync, block, endData, digest)`.
+     */
+    fun recordHostAckSubmitted(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        rawDurable: Boolean,
+        timeoutMs: Long = 5_000L,
+    ): Boolean = false
+
+    /**
+     * Synchronously propagates a Kotlin-side stream/handoff/ATT loss event to the core in arrival
+     * order BEFORE any subsequent frame or END on [sync].
+     */
+    fun noteLoss(
+        sync: Long,
+        block: Long,
+        timeoutMs: Long = 5_000L,
+    ): Boolean = false
+
+    /**
+     * Phase 2 of two-phase hold clearance: confirms verified provisional host raw-archive durability
+     * and returns the committed `StrapBlockAnswer`.
+     */
+    fun confirmCandidateRawDurable(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+        timeoutMs: Long = 10_000L,
+    ): StrapBlockAnswer = StrapBlockAnswer.held("rawNotStored")
+
     /** Ends the sync and waits for what became of all of it. */
     fun end(sync: Long): StrapSyncAnswer
+
+    /** True iff a persisted `strap_asked_*` sync hold exists for [deviceId]. Never on main thread. */
+    fun hasPersistedHold(deviceId: String): Boolean = false
+
+    /** Explicitly clears a persisted `strap_asked_*` sync hold for [deviceId]; fails closed if active. */
+    fun clearPersistedHold(deviceId: String): Boolean = false
 
     object Native : HistoryCore {
         private const val WAIT_MS = 10_000L
@@ -76,7 +120,37 @@ internal interface HistoryCore {
         override fun frame(sync: Long, block: Long, frame: ByteArray, basis: StrapHistoryBasis) =
             StrapNativeSession.syncFrame(sync, block, frame, basis, basis.originCode)
         override fun answer(sync: Long, block: Long) = StrapNativeSession.syncAnswer(sync, block, WAIT_MS)
+        override fun recordHostAckSubmitted(
+            sync: Long,
+            block: Long,
+            endData: ByteArray,
+            digest: String,
+            rawDurable: Boolean,
+            timeoutMs: Long,
+        ) = StrapNativeSession.recordHostAckSubmitted(sync, block, endData, digest, rawDurable, timeoutMs)
+        override fun noteLoss(
+            sync: Long,
+            block: Long,
+            timeoutMs: Long,
+        ) = StrapNativeSession.noteLoss(sync, block, timeoutMs)
+        @Suppress("DEPRECATION")
+        override fun confirmCandidateRawDurable(
+            sync: Long,
+            block: Long,
+            endData: ByteArray,
+            digest: String,
+            frameCount: Int,
+            byteSize: Long,
+            rawSha256: String,
+            timeoutMs: Long,
+        ) = StrapNativeSession.confirmCandidateRawDurable(
+            sync, block, endData, digest, frameCount, byteSize, rawSha256, timeoutMs,
+        )
         override fun end(sync: Long) = StrapNativeSession.syncEnd(sync, WAIT_MS)
+        override fun hasPersistedHold(deviceId: String) =
+            isReady && StrapNativeSession.hasPersistedHold(deviceId)
+        override fun clearPersistedHold(deviceId: String) =
+            isReady && StrapNativeSession.clearPersistedHold(deviceId)
     }
 }
 
@@ -187,6 +261,18 @@ internal class HistorySync(
         /** A frame came from the strap and is nowhere but there. An END stands for all before it, so none of this sync is told any more. */
         @Volatile var hasLost = false
 
+        /**
+         * Blocker 4: loss detected on Kotlin's side (handoff exception, failed ATT write completion,
+         * score-debt failure, etc.) awaiting ordered synchronous propagation to Swift via `noteLoss`
+         * before any subsequent frame or END reaches `Backfiller`.
+         */
+        val pendingCoreLossNote = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun noteKotlinLoss() {
+            hasLost = true
+            pendingCoreLossNote.set(true)
+        }
+
         private val hasEnded = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /** True for the first who asks: the core's sync is ended once. */
@@ -288,21 +374,66 @@ internal class HistorySync(
     @Volatile var oldestUnix: Long? = null
     @Volatile var newestUnix: Long? = null
 
-    /** What the strap had to hand over when the sync began. The first answer counts. */
+    @Volatile private var cachedRangeAtStartOnly: DataRangeReply.Result.Structured? = null
+    @Volatile private var externalRangeForwardedForAttempt = false
+
+    /**
+     * What the strap had to hand over when the sync began. The first answer counts.
+     * Assigning a fresh correlated `GET_DATA_RANGE` `SUCCESS(1)` reply forwards `trimPage` (never
+     * `readPage`), `writePage`, and `capacityPages` via `setExternalRange`.
+     */
     @Volatile var rangeAtStart: DataRangeReply.Result.Structured? = null
+        get() = field ?: cachedRangeAtStartOnly
         set(value) {
-            if (value != null && field != null) return
+            if (value == null) {
+                field = null
+                cachedRangeAtStartOnly = null
+                externalRangeForwardedForAttempt = false
+                return
+            }
+            if (field != null) return
             field = value
-            if (value == null) return
-            pushExternalRangeToActive(value)
-            val pages = value.backlogPages
-            val minutes = value.estimatedBacklogMinutes
-            log("Backfill: backlog at session start: " + when {
-                pages != null && minutes != null -> "$pages pages (about $minutes min, estimate)"
-                pages != null -> "$pages pages"
-                else -> "unavailable (ringFault=${value.ringFault})"
-            })
+            cachedRangeAtStartOnly = null
+            if (!externalRangeForwardedForAttempt) {
+                externalRangeForwardedForAttempt = true
+                pushExternalRangeToActive(value)
+            }
+            logBacklogAtStart(value)
         }
+
+    /**
+     * Blocker 9: forwards a fresh correlated `GET_DATA_RANGE` `SUCCESS(1)` reply that arrived
+     * AFTER the 2-second fallback kick (and before `B`'s END closes) directly to native
+     * `setExternalRange(trimPage, writePage, capacity)` WITHOUT setting `rangeAtStart` or
+     * backdating pre-range telemetry. Only the first correlated range per attempt is forwarded.
+     */
+    fun recordLateCorrelatedExternalRange(value: DataRangeReply.Result.Structured) {
+        synchronized(lock) {
+            if (active == null || externalRangeForwardedForAttempt) return
+            externalRangeForwardedForAttempt = true
+        }
+        pushExternalRangeToActive(value)
+    }
+
+    /**
+     * Records a link-cached range strictly for start-of-attempt backlog display/telemetry (WHOOP 4)
+     * WITHOUT forwarding it to native `setExternalRange`. Cached ranges never hold trim authority.
+     */
+    fun observeLinkCachedRangeAtStart(value: DataRangeReply.Result.Structured?) {
+        if (value == null || rangeAtStart != null) return
+        cachedRangeAtStartOnly = value
+        logBacklogAtStart(value)
+    }
+
+    private fun logBacklogAtStart(value: DataRangeReply.Result.Structured) {
+        val pages = value.backlogPages
+        val minutes = value.estimatedBacklogMinutes
+        log("Backfill: backlog at session start: " + when {
+            pages != null && minutes != null -> "$pages pages (about $minutes min, estimate)"
+            pages != null -> "$pages pages"
+            else -> "unavailable (ringFault=${value.ringFault})"
+        })
+    }
 
     /**
      * Forwards verified attempt-scoped `GET_DATA_RANGE` ring state (`trimPage` as read pointer,
@@ -451,7 +582,23 @@ internal class HistorySync(
 
     /** A frame of the sync could not even be handed over, so nobody has it but the strap. */
     fun frameLost() {
-        active?.hasLost = true
+        active?.noteKotlinLoss()
+    }
+
+    /**
+     * Blocker 4: synchronously propagates any pending Kotlin-side loss to Swift on the serialized
+     * ingest queue strictly BEFORE any subsequent frame or `HISTORY_END` can reach `Backfiller`.
+     */
+    private fun flushPendingCoreLoss(owner: Attempt) {
+        if (!owner.pendingCoreLossNote.getAndSet(false)) return
+        StrapNativeSession.withFrameWriter { writer ->
+            if (!isCurrent(owner, writer)) return@withFrameWriter
+            if (owner.admission != null) {
+                owner.admission.noteLoss(owner.block, NOTE_LOSS_TIMEOUT_MS)
+            } else {
+                owner.reader.noteLoss(owner.handle, owner.block, NOTE_LOSS_TIMEOUT_MS)
+            }
+        }
     }
 
     /**
@@ -464,7 +611,7 @@ internal class HistorySync(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
-            ingress.owner.hasLost = true
+            ingress.owner.noteKotlinLoss()
             throw failure
         }
     }
@@ -477,6 +624,7 @@ internal class HistorySync(
             abortForSample(owner)
             return null
         }
+        flushPendingCoreLoss(owner)
         if (frame.isEmpty()) {
             // Defer stray-byte excuse decisions to StrandCore (Backfiller / StrapFrameCount):
             // latch owner.hasLost only on REFUSED, handover failure, broken frames, or core held verdicts.
@@ -805,15 +953,21 @@ internal class HistorySync(
         val isAdmitted = admitLive {
             if (isSampleMode() || active !== owner) return@admitLive
             if (block.came > 0 && !runCatchingCancellable { noteScoresDue(owner.deviceId) }.getOrDefault(false)) {
-                owner.hasLost = true
+                owner.noteKotlinLoss()
                 log("Backfill: it could not be noted that scores are due, so the strap is told nothing more in this sync and sends the block again.")
             }
+            flushPendingCoreLoss(owner)
             answer = ask(owner, end, endOriginCode, token)
             answer.log.forEach(log)
+            val phase1Diag = answer.adjacentEndDiag
+            phase1Diag?.let { log(it.redactedLogLine) }
             if (block.came > 0) runCatchingCancellable {
                 scoresAreDue(owner.deviceId, if (answer.rowsAreStored) "chunk_committed" else "sink_aborted")
             }
-            if (active !== owner) return@admitLive
+            if (active !== owner) {
+                if (answer.pendingHostRawConfirm) owner.admission?.abandonPendingCandidate(sequence)
+                return@admitLive
+            }
             rawReceipt = keepRawCopy(owner, block, token, answer)
             if (block.forRawCopy.isNotEmpty() && rawReceipt == null) {
                 rawFailed = true
@@ -826,6 +980,89 @@ internal class HistorySync(
             val currentDeclared = if (isRepeatedAcceptedEnd) null else HistoryAdmission.declaredWireFrameCount(end, whoop5)
             wireCountMismatch = currentDeclared != null &&
                 (blockCounts.verifiedIntact != currentDeclared || blockCounts.actualAll != currentDeclared)
+            if (answer.pendingHostRawConfirm) {
+                val receipt = rawReceipt
+                val expectedRawCount = block.forRawCopy.size
+                val expectedRawBytes = block.forRawCopy.sumOf { it.size.toLong() }
+                val rawSha256 = if (expectedRawCount == 0) {
+                    ""
+                } else {
+                    receipt?.sha256?.lowercase(java.util.Locale.US)
+                }
+                val rawProofValid = if (expectedRawCount == 0) {
+                    expectedRawBytes == 0L && rawSha256 == ""
+                } else {
+                    receipt != null &&
+                        receipt.frames == expectedRawCount &&
+                        receipt.bytes.toLong() == expectedRawBytes &&
+                        rawSha256 != null &&
+                        rawSha256.length == 64 &&
+                        rawSha256.all { it in '0'..'9' || it in 'a'..'f' }
+                }
+                val mayConfirmPhase2 = active === owner &&
+                    !isSampleMode() &&
+                    owner.mayTell &&
+                    mayTell() &&
+                    !owner.hasLost &&
+                    !rawFailed &&
+                    !answer.isStalled &&
+                    answer.neverCame == 0 &&
+                    answer.endData == null &&
+                    !wireCountMismatch &&
+                    !block.hasBroken &&
+                    answer.frames == block.came &&
+                    token != null &&
+                    token.hasSecondWord &&
+                    answer.pendingEndData == token.hex &&
+                    answer.pendingReceiptDigest == digest &&
+                    rawProofValid
+                if (mayConfirmPhase2) {
+                    val phase2 = confirmCandidateRaw(
+                        owner = owner,
+                        sequence = sequence,
+                        token = token!!,
+                        digest = digest,
+                        frameCount = expectedRawCount,
+                        byteSize = expectedRawBytes,
+                        rawSha256 = rawSha256!!,
+                    )
+                    phase2.log.forEach(log)
+                    val phase2Diag = phase2.adjacentEndDiag
+                    if (phase2Diag != null && phase2Diag != phase1Diag) {
+                        log(phase2Diag.redactedLogLine)
+                    }
+                    answer = if (phase2.pendingHostRawConfirm) {
+                        owner.grant = null
+                        owner.hasLost = true
+                        phase2.copy(
+                            endData = null,
+                            heldBecause = phase2.heldBecause ?: RAW_NOT_STORED,
+                            pendingHostRawConfirm = false,
+                            pendingEndData = null,
+                            pendingReceiptDigest = null,
+                        )
+                    } else {
+                        phase2
+                    }
+                } else {
+                    owner.admission?.abandonPendingCandidate(sequence)
+                    owner.grant = null
+                    owner.hasLost = true
+                    val heldReason = when {
+                        rawFailed -> RAW_NOT_STORED
+                        wireCountMismatch -> FRAME_MISSED
+                        else -> answer.heldBecause ?: RAW_NOT_STORED
+                    }
+                    answer = answer.copy(
+                        endData = null,
+                        heldBecause = heldReason,
+                        isStalled = answer.isStalled || rawFailed,
+                        pendingHostRawConfirm = false,
+                        pendingEndData = null,
+                        pendingReceiptDigest = null,
+                    )
+                }
+            }
             val recordedAnswer = when {
                 rawFailed && answer.heldBecause == null ->
                     answer.copy(endData = null, heldBecause = RAW_NOT_STORED, isStalled = true)
@@ -837,8 +1074,8 @@ internal class HistorySync(
         }
         if (!isAdmitted || isSampleMode()) return abortForSample(owner)
         if (outlived(owner, token)) return
-        if (rawFailed || answer.heldBecause != null || answer.isStalled || answer.neverCame != 0 ||
-            token?.hasSecondWord != true || answer.endData != token.hex ||
+        if (rawFailed || answer.pendingHostRawConfirm || answer.heldBecause != null || answer.isStalled ||
+            answer.neverCame != 0 || token?.hasSecondWord != true || answer.endData != token.hex ||
             answer.frames != block.came || wireCountMismatch
         ) {
             owner.grant = null
@@ -869,6 +1106,32 @@ internal class HistorySync(
         }
         val counts = count(owner, block, token, effectiveAnswer, willBeTold = told != null)
         val disposition = told?.let { tell(it) }
+        if (disposition == AckDisposition.SENT && token != null && rawBarrierSatisfied && !owner.hasLost) {
+            // Ordered host proof: strictly after raw durability AND BLE ACK submission == SENT,
+            // and strictly before the next frame is fed on the serialized queue.
+            StrapNativeSession.withFrameWriter { writer ->
+                if (isCurrent(owner, writer)) {
+                    if (owner.admission != null) {
+                        owner.admission.recordHostAckSubmitted(
+                            block = sequence,
+                            endData = token.rawBytes,
+                            digest = digest,
+                            rawDurable = true,
+                            timeoutMs = HOST_ACK_SUBMITTED_TIMEOUT_MS,
+                        )
+                    } else {
+                        owner.reader.recordHostAckSubmitted(
+                            sync = owner.handle,
+                            block = sequence,
+                            endData = token.rawBytes,
+                            digest = digest,
+                            rawDurable = true,
+                            timeoutMs = HOST_ACK_SUBMITTED_TIMEOUT_MS,
+                        )
+                    }
+                }
+            }
+        }
         if (disposition != null) admitLive { runCatchingCancellable { owner.ledger.markChunkAck(owner.identity.id, block.index, disposition) } }
         if (disposition == AckDisposition.SENT) synchronized(lock) {
             if (active !== owner) return
@@ -960,6 +1223,51 @@ internal class HistorySync(
         throw cancelled
     } catch (_: Exception) {
         StrapBlockAnswer.held(StrapBlockAnswer.NO_ANSWER).copy(isStalled = true)
+    }
+
+    /** Phase 2 of two-phase covered-candidate hold clearance: confirms verified raw durability to the core. */
+    private fun confirmCandidateRaw(
+        owner: Attempt,
+        sequence: Long,
+        token: EndToken,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+    ): StrapBlockAnswer = try {
+        val answer = if (owner.admission != null) {
+            val outcome = owner.admission.confirmCandidateRawDurable(
+                block = sequence,
+                endData = token.rawBytes,
+                digest = digest,
+                frameCount = frameCount,
+                byteSize = byteSize,
+                rawSha256 = rawSha256,
+                timeoutMs = CANDIDATE_CONFIRM_TIMEOUT_MS,
+            )
+            owner.grant = outcome.grant
+            outcome.findings
+        } else {
+            owner.reader.confirmCandidateRawDurable(
+                sync = owner.handle,
+                block = sequence,
+                endData = token.rawBytes,
+                digest = digest,
+                frameCount = frameCount,
+                byteSize = byteSize,
+                rawSha256 = rawSha256,
+                timeoutMs = CANDIDATE_CONFIRM_TIMEOUT_MS,
+            )
+        }
+        if (StrapNativeSession.withFrameWriter { isCurrent(owner, it) }) answer else {
+            owner.grant = null
+            StrapBlockAnswer.held(StrapBlockAnswer.SYNC_OVER)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        owner.grant = null
+        StrapBlockAnswer.held(RAW_NOT_STORED).copy(isStalled = true)
     }
 
     /** Durable raw copy of the block. Every non-empty `block.forRawCopy` MUST produce a verified receipt before ACK. */
@@ -1114,6 +1422,9 @@ internal class HistorySync(
         const val IMPOSSIBLE = "impossibleDate"
         const val RAW_NOT_STORED = "rawNotStored"
         const val FRAME_MISSED = "frameMissed"
+        const val HOST_ACK_SUBMITTED_TIMEOUT_MS = 5_000L
+        const val NOTE_LOSS_TIMEOUT_MS = 5_000L
+        const val CANDIDATE_CONFIRM_TIMEOUT_MS = 10_000L
     }
 }
 

@@ -829,6 +829,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * when the strap isn't ready or a session is already running. Progress is unknowable from the
      * protocol, so the UI shows an indeterminate indicator + live.syncChunksThisSession, never a percent. */
     fun syncNow() = ble.syncNow()
+    fun refreshPersistedSyncHold() = ble.refreshPersistedSyncHold()
+    suspend fun clearStuckSyncHold(): Boolean = ble.clearStuckSyncHold()
     fun setSmartAlarmEnabled(enabled: Boolean) = setSmartAlarmEnabledImpl(enabled)
     fun setSmartAlarmMinutes(minutes: Int) = setSmartAlarmMinutesImpl(minutes)
     fun setSmartAlarmWeekdays(days: Set<Int>) = setSmartAlarmWeekdaysImpl(days)

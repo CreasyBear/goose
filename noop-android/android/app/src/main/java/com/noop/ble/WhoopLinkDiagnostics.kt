@@ -46,6 +46,8 @@ internal class WhoopLinkDiagnosticsState(private val a: WhoopClientAssembly) {
 
     internal var offloadRangeBeforeSeq: Int? = null
 
+    internal var offloadRangeBeforeGeneration: Int? = null
+
     @Volatile internal var activeOffloadDeviceKey: String = ""
 
     @Volatile internal var activeOffloadFirmware: String? = null

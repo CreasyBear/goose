@@ -210,6 +210,9 @@ data class LiveState(
      *  a connected strap that keeps handing over nothing has this true regardless of live-HR status.
      *  Cleared on disconnect; re-derived from the next offload. Twin of macOS LiveState.sustainedEmptyOffload. */
     val sustainedEmptyOffload: Boolean = false,
+    /** True when the native store holds a persisted `strap_asked_*` sync hold for the active strap.
+     *  Computed off the main thread; always false in Sample Data mode. */
+    val hasPersistedSyncHold: Boolean = false,
 ) {
     internal enum class CaptureReconnect { HIDDEN, AVAILABLE, PENDING }
 

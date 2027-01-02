@@ -133,14 +133,34 @@ public enum DataRange {
     }
 
     /// Wrap-safe circular ring pointers `(readPointer, writePointer, capacity)` extracted from a
-    /// `SUCCESS(1)` `GET_DATA_RANGE` reply, bounded strictly inside the frame payload (excluding
-    /// the 4-byte CRC32 trailer). Returns nil for failed, pending, truncated, or implausible frames.
+    /// strict WHOOP 5 structured `SUCCESS(1)` `GET_DATA_RANGE(34)` revision-1 reply, matching
+    /// Android `DataRangeReply.kt` byte-for-byte:
+    ///  - `COMMAND_RESPONSE(0x24)` or `PUFFIN_COMMAND_RESPONSE(0x26)` at `cmdOff - 2`
+    ///  - opcode `34` (`GET_DATA_RANGE`) at `cmdOff` and `SUCCESS(1)` at `cmdOff + 2`
+    ///  - exact structured body length of `65` bytes (or `67` bytes with two trailing zero pad bytes)
+    ///    strictly inside the payload (excluding the 4-byte CRC32 trailer)
+    ///  - `revision == 1` at `bodyStart = cmdOff + 3`
+    ///  - non-zero payload body (`bodyStart + 1 ..< bodyStart + 65`)
+    ///  - valid `ExternalTrimRange` (`0 < capacity <= 0x00FF_FFFF`, `readPointer < capacity`, `writePointer < capacity`).
+    /// Returns nil for failed, pending, truncated, short revision-0, unknown-revision, non-zero-padded,
+    /// all-zero, or implausible frames.
     public static func externalTrimRange(from frame: [UInt8], cmdOff: Int) -> ExternalTrimRange? {
         let payloadLimit = frame.count - 4
-        guard cmdOff >= 0, isSuccessResponse(frame, cmdOff: cmdOff) else { return nil }
-        let payloadOffset = cmdOff + 1
-        let wOff = payloadOffset + 11, uOff = payloadOffset + 15, tOff = payloadOffset + 23
-        guard tOff + 4 <= payloadLimit else { return nil }
+        guard cmdOff >= 2, cmdOff + 3 <= payloadLimit else { return nil }
+        let pktType = frame[cmdOff - 2]
+        guard pktType == 0x24 || pktType == 0x26 else { return nil }
+        guard frame[cmdOff] == 34, isSuccessResponse(frame, cmdOff: cmdOff) else { return nil }
+        let bodyStart = cmdOff + 3
+        let bodyLen = payloadLimit - bodyStart
+        guard bodyLen == 65
+            || (bodyLen == 67 && frame[bodyStart + 65] == 0 && frame[bodyStart + 66] == 0) else {
+            return nil
+        }
+        guard frame[bodyStart] == 1 else { return nil }
+        guard frame[(bodyStart + 1)..<(bodyStart + 65)].contains(where: { $0 != 0 }) else { return nil }
+        let wOff = bodyStart + 9   // cmdOff + 12
+        let uOff = bodyStart + 13  // cmdOff + 16
+        let tOff = bodyStart + 21  // cmdOff + 24
         func u32(_ o: Int) -> UInt32 {
             UInt32(frame[o]) | (UInt32(frame[o + 1]) << 8)
                 | (UInt32(frame[o + 2]) << 16) | (UInt32(frame[o + 3]) << 24)

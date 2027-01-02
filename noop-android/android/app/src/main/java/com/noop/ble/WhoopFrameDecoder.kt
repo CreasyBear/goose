@@ -645,7 +645,12 @@ internal fun WhoopClientAssembly.onInbound(
                         is com.noop.protocol.DataRangeReply.Result.Pending -> reply.originSeq
                         is com.noop.protocol.DataRangeReply.Result.Malformed -> null
                     }
-                    val pre = history.backfilling && !history.historicalKickSent && origin != null && origin == diagnostics.offloadRangeBeforeSeq
+                    val matchedAttemptRange = history.backfilling &&
+                        origin != null &&
+                        origin == diagnostics.offloadRangeBeforeSeq &&
+                        diagnostics.offloadRangeBeforeGeneration == history.offloadGeneration.get()
+                    val pre = matchedAttemptRange && !history.historicalKickSent
+                    val lateMatchedRange = matchedAttemptRange && history.historicalKickSent
                     val post = diagnostics.pendingPostAttemptRange?.takeIf { origin != null && origin == it.originSeq }
                     val readout = reply.readout()
                     if (readout != null) {
@@ -656,7 +661,17 @@ internal fun WhoopClientAssembly.onInbound(
                     }
                     if (reply is com.noop.protocol.DataRangeReply.Result.Structured) {
                         diagnostics.lastStructuredRange = reply
-                        if (pre) history.sync.rangeAtStart = reply
+                        if (pre) {
+                            history.sync.rangeAtStart = reply
+                        } else if (lateMatchedRange) {
+                            // Blocker 9: forward the first valid correlated SUCCESS(1) range arriving
+                            // after the 2s fallback kick without double-kicking or backdating pre-range telemetry.
+                            history.sync.recordLateCorrelatedExternalRange(reply)
+                        }
+                    }
+                    if (matchedAttemptRange && reply !is com.noop.protocol.DataRangeReply.Result.Pending) {
+                        diagnostics.offloadRangeBeforeSeq = null
+                        diagnostics.offloadRangeBeforeGeneration = null
                     }
                     val snap = com.noop.ble.offload.RangeSnapshot.from(reply)
                     if (post != null && reply !is com.noop.protocol.DataRangeReply.Result.Pending) {

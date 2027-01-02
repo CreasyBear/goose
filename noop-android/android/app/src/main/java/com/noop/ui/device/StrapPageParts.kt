@@ -68,6 +68,8 @@ internal data class StrapLinkFacts(
     val syncProblem: String?,
     /** What the core did with old records. It is no fault. */
     val historyNote: String?,
+    /** True when the core holds a persisted `strap_asked_*` sync hold for the active strap. */
+    val hasPersistedSyncHold: Boolean = false,
 ) {
     companion object {
         fun from(live: LiveState): StrapLinkFacts {
@@ -78,6 +80,7 @@ internal data class StrapLinkFacts(
                 refusesPairing = live.pairingHint != null || live.reconnectGuide != null,
                 newestOnStrap = range?.newestUnix?.takeIf { it > 0 && range.newestValidity == ClockValidity.VALID },
                 isBehind = live.historyPendingSync, syncProblem = live.lastSyncError, historyNote = live.historyNote,
+                hasPersistedSyncHold = live.hasPersistedSyncHold,
             )
         }
     }

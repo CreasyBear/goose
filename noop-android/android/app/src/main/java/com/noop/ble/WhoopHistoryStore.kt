@@ -919,9 +919,9 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
         history.sync.oldestUnix = diagnostics.strapOldestTs
         history.sync.newestUnix = diagnostics.strapNewestTs?.let { maxOf(it, startedAtMs / 1000L) }
     }
-    // Use the verified link sample only if still current.
+    // Use the verified link sample strictly for WHOOP 4 backlog display (never as external-trim range authority).
     if (link.connectedFamily == DeviceFamily.WHOOP4 && projection._state.value.backlogAtConnect?.heuristic == false) {
-        history.sync.rangeAtStart = diagnostics.lastStructuredRange
+        history.sync.observeLinkCachedRangeAtStart(diagnostics.lastStructuredRange)
     }
     history.backfilling = true
     livePersistence.lastBackfillAtMs = diagnostics.diagnosticElapsedClock()   // the BackfillPolicy floor is measured from the last KICK
@@ -966,6 +966,7 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
         // the first transfer. A prior no-progress sample requires a fresh head. WHOOP4 keeps its
         // proven blind-fire path untouched.
         diagnostics.offloadRangeBeforeSeq = null
+        diagnostics.offloadRangeBeforeGeneration = gen
         sendCommand(CommandNumber.GET_DATA_RANGE, byteArrayOf(), withResponse = true, historyTicket = gen)
         handler.postDelayed({
             if (history.backfilling && gen == history.offloadGeneration.get() && !history.historicalKickSent) {
@@ -974,6 +975,8 @@ internal fun WhoopClientAssembly.beginBackfill(trigger: BackfillTrigger, retry: 
             }
         }, DATA_RANGE_GATE_MS)
     } else {
+        diagnostics.offloadRangeBeforeSeq = null
+        diagnostics.offloadRangeBeforeGeneration = null
         sendHistoricalKick()
     }
     armBackfillTimeout()
@@ -1103,6 +1106,69 @@ internal fun WhoopClientAssembly.syncNow() {
             replaceFencedLink(screen = null)
         } else requestSync(BackfillTrigger.MANUAL)
     }
+}
+
+/**
+ * Refreshes [LiveState.hasPersistedSyncHold] off the main thread for the active strap's canonical
+ * `deviceId` (exact same key passed to `strapSyncBegin`). Always publishes `false` in Sample Data
+ * mode or when no strap ID is bound.
+ */
+internal fun WhoopClientAssembly.refreshPersistedSyncHold() {
+    val ownerId = history.sync.deviceId.takeIf { it.isNotBlank() } ?: deviceId
+    if (isSampleMode || ownerId.isBlank()) {
+        projection._state.update { if (it.hasPersistedSyncHold) it.copy(hasPersistedSyncHold = false) else it }
+        return
+    }
+    ioScope.launch {
+        val held = if (isSampleMode) false else com.noop.core.runCatchingCancellable {
+            history.core.hasPersistedHold(ownerId)
+        }.getOrDefault(false)
+        projection._state.update { st ->
+            val currentOwner = history.sync.deviceId.takeIf { it.isNotBlank() } ?: deviceId
+            if (isSampleMode || currentOwner != ownerId) {
+                if (st.hasPersistedSyncHold) st.copy(hasPersistedSyncHold = false) else st
+            } else if (st.hasPersistedSyncHold != held) {
+                st.copy(hasPersistedSyncHold = held)
+            } else {
+                st
+            }
+        }
+    }
+}
+
+/**
+ * Explicit, opt-in, user-confirmed recovery action: clears a persisted `strap_asked_*` sync hold
+ * (leaving all stored biometric/dose data untouched) so an already-stuck phone can resume draining.
+ *
+ * Refuses fail-closed (`false`) while a sync/backfill is active, in Sample Data mode, or without a
+ * bound `deviceId`. Never runs automatically.
+ */
+internal suspend fun WhoopClientAssembly.clearStuckSyncHold(): Boolean {
+    if (isSampleMode || history.backfilling || history.sync.isRunning) return false
+    val ownerId = history.sync.deviceId.takeIf { it.isNotBlank() } ?: deviceId
+    if (ownerId.isBlank()) return false
+    val cleared = withContext(Dispatchers.IO) {
+        if (isSampleMode || history.backfilling || history.sync.isRunning) false
+        else com.noop.core.runCatchingCancellable { history.core.clearPersistedHold(ownerId) }.getOrDefault(false)
+    }
+    if (!cleared) {
+        refreshPersistedSyncHold()
+        return false
+    }
+    withContext(bleDispatcher) {
+        history.unconfirmedHistoryAttemptTokens.clear()
+        history.linkHasUnsettledHistoryAttempt = false
+        history.pendingPartialRetry = null
+        projection._state.update { st ->
+            st.copy(
+                hasPersistedSyncHold = false,
+                historyCaptureBlocked = false,
+                lastSyncError = if (st.lastSyncError == SYNC_NOT_WHOLE) null else st.lastSyncError,
+            )
+        }
+        log("Backfill: manual_sync_hold_cleared")
+    }
+    return true
 }
 
 /**
@@ -1594,6 +1660,7 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
         " trigger=${history.historyTrigger} attempt=${history.activeOffloadAttemptId} records=${totals.records} rows=${totals.rows}" +
         " blocks=${totals.blocks} told=${totals.told} rawCopy=${totals.framesInRawCopy} repeats=${history.sync.endRepeats}" +
         " behindLastEnd=$discardedFrames heldBecause=${totals.heldBecause} firstHeldBecause=${totals.firstHeldBecause}")
+    refreshPersistedSyncHold()
 
     // W3.3: compute auto-continue trigger BEFORE post-attempt range probe so any follow-up pass
     // runs cleanly AFTER range_after settles (avoiding overlapping GET_DATA_RANGE wire replies).
@@ -1634,6 +1701,8 @@ internal fun WhoopClientAssembly.exitBackfilling(reason: String, discardedFrames
     history.activeOffloadAttemptId = 0L
     val finishedRangeBefore = diagnostics.activeOffloadRangeBefore
     diagnostics.activeOffloadRangeBefore = null
+    diagnostics.offloadRangeBeforeSeq = null
+    diagnostics.offloadRangeBeforeGeneration = null
     var deferredAutoContinue = false
     if (finishedAttemptId > 0L) {
         val connPrioLabel = if (link.connectionPriorityEnabled) "HIGH" else "BALANCED"

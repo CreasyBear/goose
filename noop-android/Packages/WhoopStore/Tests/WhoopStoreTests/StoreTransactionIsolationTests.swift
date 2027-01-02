@@ -998,4 +998,274 @@ final class StoreTransactionIsolationTests: XCTestCase {
             XCTAssertEqual(adoptedSleeps[1].endTs, 76_000)
         }
     }
+
+    // MARK: - Build 12 V4 Blockers 7 & 8: Atomic Hold + Clearance Transactions & HistoryCommitPermit
+
+    func testAtomicStrapHoldAndClearanceTransactionsRollBackCleanlyAndHonorCommitPermit() async throws {
+        try await withScratchDirectory { dir in
+            let dbPath = dir.appendingPathComponent("b12-atomic-hold.sqlite").path
+            let store = try await WhoopStore(path: dbPath)
+            defer { try? store.close() }
+
+            let revKey = "history.revision.mg-b12"
+            let stateKey = "strap_asked_covered_candidate.v1:mg"
+            let digestA = String(repeating: "a", count: 64)
+            let endHexA = "0e00000010000000"
+            let pendingA = "\(revKey).\(UUID().uuidString).1.1.\(digestA).\(endHexA)"
+            let rev1 = try await store.recordDurableHistoryReceipt(key: revKey, pendingToken: pendingA)
+            XCTAssertEqual(rev1, 1)
+            try await store.setCursor(WhoopStore.strapTrimCursor, 14)
+
+            // 1. Transaction 1 rollback: trigger fails on the LAST cursor (`strap_asked_block:mg`) -> BOTH
+            //    `coreHostState[stateKey]` AND earlier hold cursors MUST roll back atomically (0 partial rows!).
+            try await store.syncWrite { db in
+                try db.execute(sql: """
+                    CREATE TEMP TRIGGER abort_tx1_hold BEFORE INSERT ON cursors
+                    WHEN NEW.name = 'strap_asked_block:mg'
+                    BEGIN SELECT RAISE(ABORT, 'simulated tx1 failure'); END
+                    """)
+            }
+            do {
+                try await store.persistStrapHoldAtomically(
+                    cursors: [
+                        StrapHoldWriteEntry(name: "strap_asked_cut:mg", value: 1),
+                        StrapHoldWriteEntry(name: "strap_asked_block:mg", value: 999),
+                    ],
+                    stateKey: stateKey,
+                    stateMutation: .set(#"{"version":1}"#)
+                )
+                XCTFail("Transaction 1 must propagate SQLite failure")
+            } catch { }
+            let rolledBackState = try await store.historyStateString(forKey: stateKey)
+            let rolledBackCut = try await store.cursor("strap_asked_cut:mg")
+            let rolledBackBlock = try await store.cursor("strap_asked_block:mg")
+            XCTAssertNil(rolledBackState, "rolled-back Tx1 must NOT leave dangling candidate marker")
+            XCTAssertNil(rolledBackCut, "rolled-back Tx1 must NOT leave partial hold cursors")
+            XCTAssertNil(rolledBackBlock)
+
+            // Drop trigger and commit Transaction 1 atomically.
+            try await store.syncWrite { db in
+                try db.execute(sql: "DROP TRIGGER abort_tx1_hold")
+            }
+            let candJson = #"{"version":1,"trimPage":14}"#
+            try await store.persistStrapHoldAtomically(
+                cursors: [
+                    StrapHoldWriteEntry(name: "strap_asked_cut:mg", value: 1),
+                    StrapHoldWriteEntry(name: "strap_asked_block:mg", value: 999),
+                ],
+                stateKey: stateKey,
+                stateMutation: .set(candJson)
+            )
+            let persistedState = try await store.historyStateString(forKey: stateKey)
+            let persistedBlock = try await store.cursor("strap_asked_block:mg")
+            XCTAssertEqual(persistedState, candJson)
+            XCTAssertEqual(persistedBlock, 999)
+
+            // 2. Blocker 7: invalidated `HistoryCommitPermit` rolls back Transaction 2 with zero mutations.
+            let invalidPermit = HistoryCommitPermit()
+            invalidPermit.invalidate()
+            let expectedPrior = ExpectedPriorReceiptCheck(
+                revisionKey: revKey,
+                revision: rev1,
+                digest: digestA,
+                endHex: endHexA,
+                stateKey: stateKey,
+                expectedStateValue: candJson
+            )
+            let digestB = String(repeating: "b", count: 64)
+            let endHexB = "1200000010000000"
+            let pendingB = "\(revKey).\(UUID().uuidString).2.1.\(digestB).\(endHexB)"
+            do {
+                _ = try await store.commitDurableHistoryBlockAtomically(
+                    revisionKey: revKey,
+                    pendingToken: pendingB,
+                    trimCursor: 18,
+                    clearHoldCursors: ["strap_asked_block:mg", "strap_asked_cut:mg"],
+                    clearStateKey: stateKey,
+                    expectedPriorReceipt: expectedPrior,
+                    permit: invalidPermit
+                )
+                XCTFail("Invalidated commit permit must refuse Transaction 2")
+            } catch CoreStoreError.unavailable { }
+            let trimAfterInvalidPermit = try await store.cursor(WhoopStore.strapTrimCursor)
+            let holdAfterInvalidPermit = try await store.cursor("strap_asked_block:mg")
+            let candAfterInvalidPermit = try await store.historyStateString(forKey: stateKey)
+            let revAfterInvalidPermit = try await store.cursor(revKey)
+            XCTAssertEqual(trimAfterInvalidPermit, 14)
+            XCTAssertEqual(holdAfterInvalidPermit, 999)
+            XCTAssertEqual(candAfterInvalidPermit, candJson)
+            XCTAssertEqual(revAfterInvalidPermit, 1)
+
+            // 3. Transaction 2 rollback on mid-transaction failure: trigger aborts clearing `strap_asked_cut:mg`
+            //    AFTER receipt + `strap_trim` + candidate deletion -> ENTIRE transaction rolls back atomically!
+            try await store.syncWrite { db in
+                try db.execute(sql: """
+                    CREATE TEMP TRIGGER abort_tx2_clear BEFORE INSERT ON cursors
+                    WHEN NEW.name = 'strap_asked_cut:mg' AND NEW.value = 0
+                    BEGIN SELECT RAISE(ABORT, 'simulated tx2 clear failure'); END
+                    """)
+            }
+            let rollbackPermit = HistoryCommitPermit()
+            do {
+                _ = try await store.commitDurableHistoryBlockAtomically(
+                    revisionKey: revKey,
+                    pendingToken: pendingB,
+                    trimCursor: 18,
+                    clearHoldCursors: ["strap_asked_block:mg", "strap_asked_cut:mg"],
+                    clearStateKey: stateKey,
+                    expectedPriorReceipt: expectedPrior,
+                    permit: rollbackPermit
+                )
+                XCTFail("Transaction 2 must roll back on mid-transaction SQLite error")
+            } catch { }
+            let revAfterTx2Rollback = try await store.cursor(revKey)
+            let trimAfterTx2Rollback = try await store.cursor(WhoopStore.strapTrimCursor)
+            let holdAfterTx2Rollback = try await store.cursor("strap_asked_block:mg")
+            let candAfterTx2Rollback = try await store.historyStateString(forKey: stateKey)
+            XCTAssertEqual(revAfterTx2Rollback, 1, "rolled-back Tx2 must NOT advance receipt revision (no stranding)")
+            XCTAssertEqual(trimAfterTx2Rollback, 14, "rolled-back Tx2 must NOT advance strap_trim")
+            XCTAssertEqual(holdAfterTx2Rollback, 999, "rolled-back Tx2 must preserve hold cursor")
+            XCTAssertEqual(candAfterTx2Rollback, candJson, "rolled-back Tx2 must preserve candidate marker")
+
+            // 4. Single-use permit reuse is rejected; fresh valid permit commits Transaction 2 atomically.
+            try await store.syncWrite { db in
+                try db.execute(sql: "DROP TRIGGER abort_tx2_clear")
+            }
+            do {
+                _ = try await store.commitDurableHistoryBlockAtomically(
+                    revisionKey: revKey,
+                    pendingToken: pendingB,
+                    trimCursor: 18,
+                    clearHoldCursors: ["strap_asked_block:mg", "strap_asked_cut:mg"],
+                    clearStateKey: stateKey,
+                    expectedPriorReceipt: expectedPrior,
+                    permit: rollbackPermit
+                )
+                XCTFail("Single-use permit must NOT be reusable after prior consumption")
+            } catch CoreStoreError.unavailable { }
+
+            let freshPermit = HistoryCommitPermit()
+            let rev2 = try await store.commitDurableHistoryBlockAtomically(
+                revisionKey: revKey,
+                pendingToken: pendingB,
+                trimCursor: 18,
+                clearHoldCursors: ["strap_asked_block:mg", "strap_asked_cut:mg"],
+                clearStateKey: stateKey,
+                expectedPriorReceipt: expectedPrior,
+                permit: freshPermit
+            )
+            XCTAssertEqual(rev2, 2)
+            let finalTrim = try await store.cursor(WhoopStore.strapTrimCursor)
+            let finalHold = try await store.cursor("strap_asked_block:mg")
+            let finalCut = try await store.cursor("strap_asked_cut:mg")
+            let finalCand = try await store.historyStateString(forKey: stateKey)
+            XCTAssertEqual(finalTrim, 18)
+            XCTAssertEqual(finalHold, 0)
+            XCTAssertEqual(finalCut, 0)
+            XCTAssertNil(finalCand)
+        }
+    }
+
+    func testManualClearPersistedStrapHoldClearsOnlyTargetHoldAndPreservesDataAndTrim() async throws {
+        try await withScratchDirectory { dir in
+            let dbPath = dir.appendingPathComponent("b12-manual-clear-hold.sqlite").path
+            let store = try await WhoopStore(path: dbPath)
+            defer { try? store.close() }
+
+            // Seed biometric rows, strap_trim, and durable HistoryBlockReceipt for "mg".
+            _ = try await store.insert(
+                Streams(hr: [HRSample(ts: 1_780_000_001, bpm: 61), HRSample(ts: 1_780_000_002, bpm: 62)]),
+                deviceId: "mg",
+                clock: .strapClockRaw
+            )
+            _ = try await store.upsertSleepSessions([
+                CachedSleepSession(startTs: 1_780_000_000, endTs: 1_780_028_000, efficiency: 0.91, restingHr: 52, avgHrv: 64, stagesJSON: nil),
+            ], deviceId: "mg")
+            let revKey = "history.revision.mg-v6"
+            let pendingToken = "\(revKey).\(UUID().uuidString).1.1.\(String(repeating: "c", count: 64)).0e00000010000000"
+            let rev1 = try await store.recordDurableHistoryReceipt(key: revKey, pendingToken: pendingToken)
+            XCTAssertEqual(rev1, 1)
+            try await store.setCursor(WhoopStore.strapTrimCursor, 14)
+
+            // Seed legacy Build 11 hold for "mg" (NO candidate key, negative signed Int64 block value with CRC32 bit 31 set!).
+            let negativeCrcHoldBits = Int(bitPattern: 0x8000_0001_0001_00C1)
+            try await store.persistStrapHoldAtomically(
+                cursors: [
+                    StrapHoldWriteEntry(name: "strap_asked_came:mg:0", value: 12345),
+                    StrapHoldWriteEntry(name: "strap_asked_cut:mg", value: 1),
+                    StrapHoldWriteEntry(name: "strap_asked_end:mg", value: 14),
+                    StrapHoldWriteEntry(name: "strap_asked_decl:mg", value: 60),
+                    StrapHoldWriteEntry(name: "strap_asked_min:mg", value: 60),
+                    StrapHoldWriteEntry(name: "strap_asked_block:mg", value: negativeCrcHoldBits),
+                ],
+                stateKey: "strap_asked_covered_candidate.v1:mg",
+                stateMutation: .delete
+            )
+
+            // Seed a separate device's hold ("mg-other") + candidate to prove strict per-device isolation.
+            try await store.persistStrapHoldAtomically(
+                cursors: [
+                    StrapHoldWriteEntry(name: "strap_asked_came:mg-other:0", value: 99999),
+                    StrapHoldWriteEntry(name: "strap_asked_block:mg-other", value: 77777),
+                ],
+                stateKey: "strap_asked_covered_candidate.v1:mg-other",
+                stateMutation: .set(#"{"version":1,"source":"mg-other"}"#)
+            )
+
+            // Empty / whitespace deviceIds fail closed.
+            let emptyHas = try await store.hasPersistedStrapHold(for: "")
+            let spaceHas = try await store.hasPersistedStrapHold(for: "   ")
+            let emptyClear = try await store.clearPersistedStrapHoldAtomically(for: "")
+            let spaceClear = try await store.clearPersistedStrapHoldAtomically(for: " \t ")
+            XCTAssertFalse(emptyHas)
+            XCTAssertFalse(spaceHas)
+            XCTAssertFalse(emptyClear)
+            XCTAssertFalse(spaceClear)
+
+            let mgHasBefore = try await store.hasPersistedStrapHold(for: "mg")
+            let otherHasBefore = try await store.hasPersistedStrapHold(for: "mg-other")
+            XCTAssertTrue(mgHasBefore, "legacy Build 11 hold (including negative CRC32 bit-31 Int64) must be detected")
+            XCTAssertTrue(otherHasBefore)
+
+            // Clear ONLY "mg" hold atomically.
+            let firstClear = try await store.clearPersistedStrapHoldAtomically(for: "mg")
+            XCTAssertTrue(firstClear)
+            let mgHasAfter = try await store.hasPersistedStrapHold(for: "mg")
+            XCTAssertFalse(mgHasAfter)
+            let secondClear = try await store.clearPersistedStrapHoldAtomically(for: "mg")
+            XCTAssertFalse(secondClear, "clearing when no hold exists must return false")
+
+            // Target hold cursors & anchor rows are cleared.
+            let mgBlock = try await store.cursor("strap_asked_block:mg")
+            let mgCut = try await store.cursor("strap_asked_cut:mg")
+            let mgEnd = try await store.cursor("strap_asked_end:mg")
+            let mgDecl = try await store.cursor("strap_asked_decl:mg")
+            let mgMin = try await store.cursor("strap_asked_min:mg")
+            let mgCame = try await store.cursor("strap_asked_came:mg:0")
+            XCTAssertEqual(mgBlock, 0)
+            XCTAssertEqual(mgCut, 0)
+            XCTAssertEqual(mgEnd, 0)
+            XCTAssertEqual(mgDecl, 0)
+            XCTAssertEqual(mgMin, 0)
+            XCTAssertNil(mgCame)
+
+            // Other device's hold, strap_trim, HistoryBlockReceipt, and biometric rows stay 100% untouched!
+            let otherHasAfter = try await store.hasPersistedStrapHold(for: "mg-other")
+            let otherCame = try await store.cursor("strap_asked_came:mg-other:0")
+            let otherCand = try await store.historyStateString(forKey: "strap_asked_covered_candidate.v1:mg-other")
+            let trimAfter = try await store.cursor(WhoopStore.strapTrimCursor)
+            let revAfter = try await store.cursor(revKey)
+            let pendingAfter = try await store.cursor(pendingToken)
+            let hrAfter = try await store.hrSamples(deviceId: "mg", from: 0, to: Int.max, limit: 10)
+            let sleepAfter = try await store.sleepSessions(deviceId: "mg", from: 0, to: Int.max, limit: 10)
+            XCTAssertTrue(otherHasAfter)
+            XCTAssertEqual(otherCame, 99999)
+            XCTAssertEqual(otherCand, #"{"version":1,"source":"mg-other"}"#)
+            XCTAssertEqual(trimAfter, 14)
+            XCTAssertEqual(revAfter, 1)
+            XCTAssertEqual(pendingAfter, 1)
+            XCTAssertEqual(hrAfter.map(\.bpm), [61, 62])
+            XCTAssertEqual(sleepAfter.count, 1)
+        }
+    }
 }

@@ -20,6 +20,16 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "0.3.1",
+          "buildVersion": "12",
+          "date": "2027-01-02",
+          "localizedDescription": "Fixes WHOOP 5.0 / MG history sync stalling after a clock-refreshed empty HISTORY_END retransmission, hardens atomic hold/receipt durability and range fencing across Android and iOS, and adds an opt-in Clear stuck sync hold recovery option in Strap settings that preserves all stored data.",
+          "downloadURL": "https://github.com/CreasyBear/goose/releases/download/v0.3.1/goose-0.3.1-ios-unsigned.ipa",
+          "size": 46863488,
+          "minOSVersion": "17.0",
+          "sha256": "9f966e9ed46b285e8915a8feea49e54920d16f22626c1c197c045a541f0b980b"
+        },
+        {
           "version": "0.3.0",
           "buildVersion": "11",
           "date": "2027-01-01",
@@ -43,12 +53,12 @@
           "NSHealthUpdateUsageDescription": "Goose writes the metrics it computes back into Apple Health, on-device and only when you allow it."
         }
       },
-      "version": "0.3.0",
-      "buildVersion": "11",
-      "versionDate": "2027-01-01",
-      "versionDescription": "First public iOS release alongside Android v0.3.0: unified Swift core, WHOOP 4.0/5.0/MG sync, PK dosing, food logging, ECG & IMU capture, widgets and Live Activity.",
-      "downloadURL": "https://github.com/CreasyBear/goose/releases/download/v0.3.0/goose-0.3.0-ios-unsigned.ipa",
-      "size": 46653262,
+      "version": "0.3.1",
+      "buildVersion": "12",
+      "versionDate": "2027-01-02",
+      "versionDescription": "Fixes WHOOP 5.0 / MG history sync stalling after a clock-refreshed empty HISTORY_END retransmission, hardens atomic hold/receipt durability and range fencing across Android and iOS, and adds an opt-in Clear stuck sync hold recovery option in Strap settings that preserves all stored data.",
+      "downloadURL": "https://github.com/CreasyBear/goose/releases/download/v0.3.1/goose-0.3.1-ios-unsigned.ipa",
+      "size": 46863488,
       "minOSVersion": "17.0"
     }
   ],

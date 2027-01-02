@@ -1,5 +1,6 @@
 package com.noop.core
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -521,5 +522,299 @@ class HistoryAdmissionOriginTest {
         """.trimIndent()
         val parsedNoStop = StrapBlockAnswer.parse(noStopJson)
         assertFalse("omitted stopSync defaults to false", parsedNoStop.stopSync)
+    }
+
+    /**
+     * Build 12 red-before-green contract:
+     * - Outer transport `seq`-only change preserves identical `endIdentityBytes` (exact-repeat path intact).
+     * - Seconds-only change OR subsecond-only change produces distinct `endIdentityBytes` so neither can waive
+     *   the declared frame count or mint a grant on an empty END.
+     * - Phase 1 `StrapBlockAnswer.parse` decodes `pendingHostRawConfirm`, `pendingEndData`,
+     *   `pendingReceiptDigest`, and redacted `adjacentEndDiag`, and fails closed if `pendingHostRawConfirm=true`
+     *   is paired with a `tell` verdict.
+     */
+    @Test
+    fun clockChangedEmptyEndNeverMintsGrant() {
+        fun putU16Le(dst: ByteArray, off: Int, v: Int) {
+            dst[off] = (v and 0xFF).toByte()
+            dst[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+        fun putU32Le(dst: ByteArray, off: Int, v: Long) {
+            for (i in 0..3) dst[off + i] = ((v ushr (8 * i)) and 0xFFL).toByte()
+        }
+        fun wrapWhoop5End(
+            seq: Int,
+            unix: Long,
+            subsec: Int,
+            declared: Long,
+            trim: Long,
+            secondWord: ByteArray = byteArrayOf(0x11, 0x22, 0x33, 0x44),
+        ): ByteArray {
+            val inner = ByteArray(24).apply {
+                this[0] = 49
+                this[1] = (seq and 0xFF).toByte()
+                this[2] = 2
+                putU32Le(this, 3, unix)
+                putU16Le(this, 7, subsec)
+                putU32Le(this, 9, declared)
+                putU32Le(this, 13, trim)
+                secondWord.copyInto(this, 17)
+            }
+            val len = inner.size + 4
+            val out = ByteArray(inner.size + 12)
+            out[0] = 0xAA.toByte()
+            out[1] = 1
+            out[2] = (len and 0xFF).toByte()
+            out[3] = ((len ushr 8) and 0xFF).toByte()
+            inner.copyInto(out, 8)
+            return out
+        }
+
+        val base = wrapWhoop5End(seq = 1, unix = 1_760_000_200L, subsec = 0x0123, declared = 60L, trim = 14L)
+        val seqOnly = wrapWhoop5End(seq = 9, unix = 1_760_000_200L, subsec = 0x0123, declared = 60L, trim = 14L)
+        val secChanged = wrapWhoop5End(seq = 2, unix = 1_760_000_202L, subsec = 0x0123, declared = 60L, trim = 14L)
+        val subsecChanged = wrapWhoop5End(seq = 3, unix = 1_760_000_200L, subsec = 0x0124, declared = 60L, trim = 14L)
+        val declChanged = wrapWhoop5End(seq = 4, unix = 1_760_000_200L, subsec = 0x0123, declared = 62L, trim = 14L)
+        val secondWordChanged = wrapWhoop5End(
+            seq = 5, unix = 1_760_000_200L, subsec = 0x0123, declared = 60L, trim = 14L,
+            secondWord = byteArrayOf(0x55, 0x66, 0x77, 0x78),
+        )
+
+        val baseId = HistoryAdmission.endIdentityBytes(base, whoop5 = true)!!
+        val seqOnlyId = HistoryAdmission.endIdentityBytes(seqOnly, whoop5 = true)!!
+        val secChangedId = HistoryAdmission.endIdentityBytes(secChanged, whoop5 = true)!!
+        val subsecChangedId = HistoryAdmission.endIdentityBytes(subsecChanged, whoop5 = true)!!
+        val declChangedId = HistoryAdmission.endIdentityBytes(declChanged, whoop5 = true)!!
+        val wordChangedId = HistoryAdmission.endIdentityBytes(secondWordChanged, whoop5 = true)!!
+
+        assertEquals(18, baseId.size)
+        assertEquals(0x0123, HistoryAdmission.endSubsec(base, whoop5 = true))
+        assertEquals(0x0124, HistoryAdmission.endSubsec(subsecChanged, whoop5 = true))
+        assertArrayEquals("outer seq-only change preserves exact-repeat identity", baseId, seqOnlyId)
+        assertFalse("seconds-only change must NOT match exact-repeat identity", baseId.contentEquals(secChangedId))
+        assertFalse("subsecond-only change must NOT match exact-repeat identity", baseId.contentEquals(subsecChangedId))
+        assertFalse("declared count change must NOT match exact-repeat identity", baseId.contentEquals(declChangedId))
+        assertFalse("second token word change must NOT match exact-repeat identity", baseId.contentEquals(wordChangedId))
+
+        // Phase 1 JSON parsing: pendingHostRawConfirm=true keeps verdict held (endData=null) and decodes metadata.
+        val digest64 = "a".repeat(64)
+        val phase1Json = """
+            {
+              "verdict": {"held": {"because": "rawNotStored"}},
+              "found": {"frames": 62, "records": 60, "readRows": {}, "leftOut": {"counts": {}}, "newRows": {}},
+              "stalled": false,
+              "stopSync": false,
+              "pendingHostRawConfirm": true,
+              "pendingEndData": "0e00000011223344",
+              "pendingReceiptDigest": "$digest64",
+              "adjacentEndDiag": {
+                "fullTokenEqual": false,
+                "secondsEqual": false,
+                "subsecondEqual": false,
+                "declarationEqual": false,
+                "startSinceAccepted": true,
+                "bodySinceAccepted": true,
+                "lossSinceAccepted": false,
+                "receiptMatched": true,
+                "hostSubmitted": true,
+                "rangeEligible": true
+              },
+              "log": []
+            }
+        """.trimIndent()
+        val parsedPhase1 = StrapBlockAnswer.parse(phase1Json)
+        assertNull("Phase 1 must never emit endData grant", parsedPhase1.endData)
+        assertEquals("rawNotStored", parsedPhase1.heldBecause)
+        assertTrue(parsedPhase1.pendingHostRawConfirm)
+        assertEquals("0e00000011223344", parsedPhase1.pendingEndData)
+        assertEquals(digest64, parsedPhase1.pendingReceiptDigest)
+        assertTrue("Phase 1 still marks rowsAreStored=true (rows banked in SQLite)", parsedPhase1.rowsAreStored)
+        val diag = parsedPhase1.adjacentEndDiag
+        assertNotNull(diag)
+        assertFalse(diag!!.fullTokenEqual)
+        assertTrue(diag.startSinceAccepted)
+        assertTrue(diag.bodySinceAccepted)
+        assertFalse(diag.lossSinceAccepted)
+        assertTrue(diag.receiptMatched)
+        assertTrue(diag.hostSubmitted)
+        assertTrue(diag.rangeEligible)
+
+        // Explicit JSON null values must parse as Kotlin null (never literal "null").
+        val nullFieldsJson = """
+            {
+              "verdict": {"held": {"because": "frameMissed"}},
+              "found": {"frames": 0, "records": 0, "readRows": {}, "leftOut": {"counts": {}}, "newRows": {}},
+              "stalled": false,
+              "pendingHostRawConfirm": false,
+              "pendingEndData": null,
+              "pendingReceiptDigest": null,
+              "adjacentEndDiag": null,
+              "log": []
+            }
+        """.trimIndent()
+        val parsedNulls = StrapBlockAnswer.parse(nullFieldsJson)
+        assertFalse(parsedNulls.pendingHostRawConfirm)
+        assertNull(parsedNulls.pendingEndData)
+        assertNull(parsedNulls.pendingReceiptDigest)
+        assertNull(parsedNulls.adjacentEndDiag)
+
+        // Contradictory JSON (pendingHostRawConfirm=true combined with verdict.tell) MUST fail closed to NO_ANSWER.
+        val illegalPendingWithTell = """
+            {
+              "verdict": {"tell": {"endData": "0e00000011223344"}},
+              "found": {"frames": 62, "records": 60, "readRows": {}, "leftOut": {"counts": {}}, "newRows": {}},
+              "stalled": false,
+              "pendingHostRawConfirm": true,
+              "pendingEndData": "0e00000011223344",
+              "pendingReceiptDigest": "$digest64"
+            }
+        """.trimIndent()
+        val parsedIllegal = StrapBlockAnswer.parse(illegalPendingWithTell)
+        assertNull(parsedIllegal.endData)
+        assertEquals(StrapBlockAnswer.NO_ANSWER, parsedIllegal.heldBecause)
+        assertFalse(parsedIllegal.pendingHostRawConfirm)
+    }
+
+    /**
+     * Build 12 red-before-green contract:
+     * - `CoreShadow.recordHostAckSubmitted` fails closed (`false`) for any invalid handle, block,
+     *   token length, digest length, `rawDurable=false`, or latched store.
+     * - `AdjacentEndDiagnostics.redactedLogLine` emits strictly redacted booleans (zero raw clocks/PII).
+     * - Truncated or zero-declared ENDs fail closed in wire parsing.
+     */
+    @Test
+    fun onlySubmittedDurablePredecessorCanQualify() {
+        val token8 = byteArrayOf(14, 0, 0, 0, 1, 2, 3, 4)
+        val digest64 = "b".repeat(64)
+        var invokerCalls = 0
+        val recordingInvoker: (Long, Long, ByteArray, String, Boolean, Long) -> Boolean = { _, _, _, _, _, _ ->
+            invokerCalls++
+            true
+        }
+
+        assertFalse("rawDurable=false must fail closed", CoreShadow.recordHostAckSubmitted(1L, 1L, token8, digest64, rawDurable = false, invoker = recordingInvoker))
+        assertFalse("sync <= 0 must fail closed", CoreShadow.recordHostAckSubmitted(0L, 1L, token8, digest64, rawDurable = true, invoker = recordingInvoker))
+        assertFalse("block <= 0 must fail closed", CoreShadow.recordHostAckSubmitted(1L, 0L, token8, digest64, rawDurable = true, invoker = recordingInvoker))
+        assertFalse("short token (!= 8B) must fail closed", CoreShadow.recordHostAckSubmitted(1L, 1L, byteArrayOf(1, 2, 3, 4), digest64, rawDurable = true, invoker = recordingInvoker))
+        assertFalse("short digest (!= 64 hex) must fail closed", CoreShadow.recordHostAckSubmitted(1L, 1L, token8, "abcd", rawDurable = true, invoker = recordingInvoker))
+        assertFalse("uppercase digest must fail closed", CoreShadow.recordHostAckSubmitted(1L, 1L, token8, "B".repeat(64), rawDurable = true, invoker = recordingInvoker))
+        assertEquals("rejected calls must never invoke JNI", 0, invokerCalls)
+
+        assertTrue("valid durable submitted proof forwards cleanly", CoreShadow.recordHostAckSubmitted(7L, 2L, token8, digest64, rawDurable = true, invoker = recordingInvoker))
+        assertEquals(1, invokerCalls)
+
+        // UnsatisfiedLinkError fails closed for both new JNI methods (stale .so safety).
+        assertFalse(
+            "UnsatisfiedLinkError on strapRecordHostAckSubmitted fails closed to false",
+            CoreShadow.recordHostAckSubmitted(7L, 2L, token8, digest64, rawDurable = true) { _, _, _, _, _, _ ->
+                throw UnsatisfiedLinkError("stale libgoose_core.so")
+            },
+        )
+        val stalePhase2 = CoreShadow.confirmCandidateRawDurable(7L, 2L, token8, digest64, 62, 4096L, "c".repeat(64)) { _, _, _, _, _, _, _, _ ->
+            throw UnsatisfiedLinkError("stale libgoose_core.so")
+        }
+        assertNull("UnsatisfiedLinkError on Phase 2 must emit no endData", stalePhase2.endData)
+        assertEquals("rawNotStored", stalePhase2.heldBecause)
+        assertFalse(stalePhase2.pendingHostRawConfirm)
+
+        // Blocker 4: CoreShadow.syncNoteLoss validates inputs and fails closed on UnsatisfiedLinkError.
+        var noteLossCalls = 0
+        val noteLossInvoker: (Long, Long, Long) -> Boolean = { _, _, _ ->
+            noteLossCalls++
+            true
+        }
+        assertFalse("sync <= 0 must fail closed", CoreShadow.syncNoteLoss(0L, 1L, invoker = noteLossInvoker))
+        assertFalse("block < 0 must fail closed", CoreShadow.syncNoteLoss(7L, -1L, invoker = noteLossInvoker))
+        assertEquals("invalid noteLoss args must never invoke JNI", 0, noteLossCalls)
+        assertTrue("valid noteLoss forwards cleanly", CoreShadow.syncNoteLoss(7L, 2L, 5_000L, invoker = noteLossInvoker))
+        assertEquals(1, noteLossCalls)
+        assertFalse(
+            "UnsatisfiedLinkError on strapSyncNoteLoss fails closed to false",
+            CoreShadow.syncNoteLoss(7L, 2L, 5_000L) { _, _, _ ->
+                throw UnsatisfiedLinkError("stale libgoose_core.so")
+            },
+        )
+
+        val diag = AdjacentEndDiagnostics(
+            fullTokenEqual = true,
+            secondsEqual = false,
+            subsecondEqual = true,
+            declarationEqual = true,
+            startSinceAccepted = false,
+            bodySinceAccepted = false,
+            lossSinceAccepted = false,
+            receiptMatched = true,
+            hostSubmitted = true,
+            rangeEligible = false,
+        )
+        val line = diag.redactedLogLine
+        assertEquals(
+            "Frames: adjacentEnd fullTokenEq=true secEq=false subsecEq=true declEq=true " +
+                "startSince=false bodySince=false lossSince=false receiptMatch=true hostSubmitted=true rangeEligible=false",
+            line,
+        )
+        assertFalse("redacted log line must contain no raw Unix digits", Regex("\\d{8,}").containsMatchIn(line))
+
+        // WHOOP 4 subsecond extraction and truncated frame fail-closed checks.
+        val w4End = ByteArray(29).apply {
+            this[0] = 0xAA.toByte()
+            this[1] = 25
+            this[2] = 0
+            this[4] = 49
+            this[6] = 2
+            this[11] = 0x34
+            this[12] = 0x12
+        }
+        assertEquals(0x1234, HistoryAdmission.endSubsec(w4End, whoop5 = false))
+        assertNull("truncated END must fail closed for subsec", HistoryAdmission.endSubsec(ByteArray(12), whoop5 = true))
+        assertNull("truncated END must fail closed for identity", HistoryAdmission.endIdentityBytes(ByteArray(20), whoop5 = true))
+    }
+
+    /**
+     * Build 12 V4 opt-in manual hold-clear JNI bridge contract:
+     * - `CoreShadow.hasPersistedHold` and `CoreShadow.clearPersistedHold` fail closed (`false`) on
+     *   blank `deviceId`, `UnsatisfiedLinkError`, and closed `CoreStoreLatch` (`refusesWrites`).
+     * - Non-blank `deviceId` forwards the exact canonical strap ID string unchanged.
+     */
+    @Test
+    fun persistedHoldCheckAndClearFailClosed() {
+        val seenHas = mutableListOf<String>()
+        val seenClear = mutableListOf<String>()
+        val hasInvoker: (String) -> Boolean = { id -> seenHas += id; true }
+        val clearInvoker: (String) -> Boolean = { id -> seenClear += id; true }
+
+        // Blank / whitespace deviceId fails closed without calling JNI.
+        assertFalse(CoreShadow.hasPersistedHold("", invoker = hasInvoker))
+        assertFalse(CoreShadow.hasPersistedHold("   ", invoker = hasInvoker))
+        assertFalse(CoreShadow.clearPersistedHold("", invoker = clearInvoker))
+        assertFalse(CoreShadow.clearPersistedHold("  ", invoker = clearInvoker))
+        assertEquals(emptyList<String>(), seenHas)
+        assertEquals(emptyList<String>(), seenClear)
+
+        // Exact canonical deviceId forwards unchanged.
+        assertTrue(CoreShadow.hasPersistedHold("my-whoop", invoker = hasInvoker))
+        assertTrue(CoreShadow.clearPersistedHold("my-whoop", invoker = clearInvoker))
+        assertEquals(listOf("my-whoop"), seenHas)
+        assertEquals(listOf("my-whoop"), seenClear)
+
+        // UnsatisfiedLinkError fails closed to false (stale libgoose_core.so safety).
+        assertFalse(
+            CoreShadow.hasPersistedHold("my-whoop") { throw UnsatisfiedLinkError("stale libgoose_core.so") },
+        )
+        assertFalse(
+            CoreShadow.clearPersistedHold("my-whoop") { throw UnsatisfiedLinkError("stale libgoose_core.so") },
+        )
+
+        // Latched store (refusesWrites == true) fails closed without calling JNI.
+        val begin = CoreStoreLatch.process.beginRestore()
+        assertEquals(CoreStoreLatch.Begin.CLOSED, begin)
+        try {
+            assertFalse(CoreShadow.hasPersistedHold("my-whoop", invoker = hasInvoker))
+            assertFalse(CoreShadow.clearPersistedHold("my-whoop", invoker = clearInvoker))
+            assertEquals("latched store must never invoke hasPersistedHold", 1, seenHas.size)
+            assertEquals("latched store must never invoke clearPersistedHold", 1, seenClear.size)
+        } finally {
+            CoreStoreLatch.process.endRestore()
+        }
     }
 }

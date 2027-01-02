@@ -63,6 +63,53 @@ public struct HistoryFindings: Codable, Sendable, Equatable {
     var isEmpty: Bool { readRows.isEmpty && leftOut.total == 0 && highRate == 0 }
 }
 
+/// Redacted boolean diagnostics comparing an END against the prior accepted END in the same attempt
+/// and/or evaluating covered-candidate clearance eligibility on a fresh sync.
+/// Carries booleans only — zero PII, zero wall clocks, zero raw bytes.
+public struct AdjacentEndDiagnostics: Codable, Sendable, Equatable {
+    public let fullTokenEqual: Bool
+    public let secondsEqual: Bool
+    public let subsecondEqual: Bool
+    public let declarationEqual: Bool
+    public let startSinceAccepted: Bool
+    public let bodySinceAccepted: Bool
+    public let lossSinceAccepted: Bool
+    public let receiptMatched: Bool
+    public let hostSubmitted: Bool
+    public let rangeEligible: Bool
+
+    public init(
+        fullTokenEqual: Bool,
+        secondsEqual: Bool,
+        subsecondEqual: Bool,
+        declarationEqual: Bool,
+        startSinceAccepted: Bool,
+        bodySinceAccepted: Bool,
+        lossSinceAccepted: Bool,
+        receiptMatched: Bool,
+        hostSubmitted: Bool,
+        rangeEligible: Bool
+    ) {
+        self.fullTokenEqual = fullTokenEqual
+        self.secondsEqual = secondsEqual
+        self.subsecondEqual = subsecondEqual
+        self.declarationEqual = declarationEqual
+        self.startSinceAccepted = startSinceAccepted
+        self.bodySinceAccepted = bodySinceAccepted
+        self.lossSinceAccepted = lossSinceAccepted
+        self.receiptMatched = receiptMatched
+        self.hostSubmitted = hostSubmitted
+        self.rangeEligible = rangeEligible
+    }
+
+    public var redactedLogLine: String {
+        "Frames: adjacentEnd fullTokenEq=\(fullTokenEqual) secEq=\(secondsEqual) subsecEq=\(subsecondEqual) "
+            + "declEq=\(declarationEqual) startSince=\(startSinceAccepted) bodySince=\(bodySinceAccepted) "
+            + "lossSince=\(lossSinceAccepted) receiptMatch=\(receiptMatched) hostSubmitted=\(hostSubmitted) "
+            + "rangeEligible=\(rangeEligible)"
+    }
+}
+
 /// What became of one block of history. Outside this package nobody can make one that says `tell`, so whoever has
 /// the bytes may send them.
 public struct HistoryBlockAnswer: Codable, Sendable, Equatable {
@@ -73,6 +120,17 @@ public struct HistoryBlockAnswer: Codable, Sendable, Equatable {
     /// True when the core stopped retries for this held block (repeated damage/deficit or unresolved prior hold).
     /// Serialized explicitly so Android can take the quiet exit without scraping log substrings.
     public internal(set) var stopSync = false
+    /// True when a covered-candidate hold clearance is provisionally verified and requires host raw-archive confirmation
+    /// before clearing the persisted hold and emitting `.tell` (Android two-phase durability).
+    /// Fail-closed: `verdict` remains `.held(because: .rawNotStored)` until confirmed.
+    public internal(set) var pendingHostRawConfirm = false
+    /// Informational 16-char lowercase hex END token bound to a pending two-phase candidate confirmation (nil otherwise).
+    /// Never an ACK grant until phase 2 returns `.tell(endData:)`.
+    public internal(set) var pendingEndData: String? = nil
+    /// Expected block digest bound to a pending two-phase candidate confirmation (nil otherwise).
+    public internal(set) var pendingReceiptDigest: String? = nil
+    /// Redacted adjacent-END / candidate-recovery diagnostic booleans (nil when not applicable).
+    public internal(set) var adjacentEndDiag: AdjacentEndDiagnostics? = nil
     /// What the core wrote for the strap log since the answer before this one.
     public var log: [String] = []
 
@@ -90,6 +148,10 @@ public struct HistoryBlockAnswer: Codable, Sendable, Equatable {
         found = try c.decode(HistoryFindings.self, forKey: .found)
         stalled = try c.decodeIfPresent(Bool.self, forKey: .stalled) ?? false
         stopSync = try c.decodeIfPresent(Bool.self, forKey: .stopSync) ?? false
+        pendingHostRawConfirm = try c.decodeIfPresent(Bool.self, forKey: .pendingHostRawConfirm) ?? false
+        pendingEndData = try c.decodeIfPresent(String.self, forKey: .pendingEndData)
+        pendingReceiptDigest = try c.decodeIfPresent(String.self, forKey: .pendingReceiptDigest)
+        adjacentEndDiag = try c.decodeIfPresent(AdjacentEndDiagnostics.self, forKey: .adjacentEndDiag)
         log = try c.decodeIfPresent([String].self, forKey: .log) ?? []
     }
 

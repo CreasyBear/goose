@@ -13,6 +13,40 @@ extension GooseAppModel {
     /// The page with the list closes.
     func stopLookingForStraps() { strap?.ble.stopLooking() }
 
+    /// True iff the active live strap currently has a persisted sync hold (`strap_asked_*`).
+    var hasPersistedSyncHold: Bool { !inSample && (strap?.ble.hasPersistedSyncHold == true) }
+
+    /// Opt-in, user-confirmed manual recovery action: clears ONLY the persisted strap sync hold
+    /// for the active strap without touching stored sleep, HRV, recovery, or dose data.
+    /// Fails closed (`false`) in Sample mode, fixture launches, or while backfilling.
+    @discardableResult
+    func clearStuckSyncHold(for deviceId: String? = nil) async -> Bool {
+        guard !inSample, !isSwitchingSample, !GooseBleSafetyGates.isSampleMode,
+              !isFixtureLaunch, GooseInSample.files == .users else {
+            return false
+        }
+        if let ble = strap?.ble {
+            return await ble.clearStuckSyncHold()
+        }
+        let targetId = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        do {
+            return try await writeBothStores { whoop, _ in
+                let resolvedId: String
+                if !targetId.isEmpty {
+                    resolvedId = targetId
+                } else {
+                    let rows = try whoop.deviceRegistry.all()
+                    let straps = rows.filter(GooseStrapLink.isPaired)
+                    resolvedId = (straps.first { $0.status == .active } ?? straps.first)?.id ?? ""
+                }
+                guard !resolvedId.isEmpty else { return false }
+                return try await whoop.clearPersistedStrapHoldAtomically(for: resolvedId)
+            }
+        } catch {
+            return false
+        }
+    }
+
     /// The user picked `nearby`: it is the strap in use from now on, and Goose connects to it. With `replaces` it takes the place of the strap
     /// before it, and the days of both stand together. Without, it gets an entry of its own, for a second person. When this throws, the strap
     /// is not paired.

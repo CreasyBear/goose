@@ -1,5 +1,6 @@
 import Foundation
 import WhoopProtocol
+import WhoopStore
 
 /// GATT notification channel provenance of an inbound strap frame.
 /// Wire integer codes are shared verbatim with Android JNI (`SwiftCore.strapSyncFrameWithOrigin`).
@@ -44,12 +45,12 @@ public enum StrapFrameOrigin: Int32, Equatable, Hashable, Sendable {
 ///
 /// The retry notes stand in the store, as rows of the table for cursors, so they outlast the app. When one cannot be read or
 /// written this throws, and the block has to be held like any other that the store could not take.
-struct StrapFrameCount {
+struct StrapFrameCount: Sendable {
     let store: BackfillStoreWriting
     let deviceId: String
 
     /// What the phone saw go wrong on the way.
-    enum Lost: Equatable {
+    enum Lost: Equatable, Sendable {
         case nothing
         /// Bytes came between the frames of this block and became none.
         case inTheBlock
@@ -57,7 +58,228 @@ struct StrapFrameCount {
         case somewhere
     }
 
-    struct Block {
+    /// Versioned durable proof binding an immediate WHOOP 5 clock-changed empty END hold to its exact
+    /// prior contiguous, completely verified, host-submitted durable receipt `A`.
+    /// Any missing field, schema mismatch, torn write, newer receipt, or failed range/ring continuity check
+    /// degrades fail-closed to an ordinary persistent hold.
+    struct CoveredHoldCandidate: Codable, Equatable, Sendable {
+        static let currentVersion = 1
+
+        /// Unresolved successor block `B` observed incomplete/damaged while `A`'s covered candidate was active
+        /// (Blocker 1). Persisted atomically with the hold so a weakened `61/61` retry or disjoint `C` can
+        /// NEVER skip `B`'s missing frame; clearing `A` requires also satisfying this obligation.
+        struct SuccessorObligation: Codable, Equatable, Sendable {
+            let endHex: String
+            let endHash: UInt32
+            let trimPage: UInt32
+            let declaredCount: Int?
+            let minExpectedFrames: Int
+            let recordMarks: [Int]
+            let brokenMarks: [Int]
+        }
+
+        let version: Int
+        let source: String
+        let family: String
+        let attemptId: String
+        let receiptRevision: Int
+        let receiptSequence: Int
+        let receiptDigest: String
+        let endHex: String
+        let trimPage: UInt32
+        let declaredCount: Int
+        let heldEndHash: UInt32
+        let heldEndUnix: UInt32
+        let heldEndSubsec: UInt16
+        let priorEndUnix: UInt32
+        let priorEndSubsec: UInt16
+        let hostSubmitted: Bool
+        /// Mandatory non-optional fresh correlated ring range observed during Attempt 1 (Blocker 2).
+        let priorRangeRead: UInt32
+        let priorRangeWrite: UInt32
+        let priorRangeCapacity: UInt32
+        /// Host wall unix seconds captured when this candidate hold was created (Blocker 2 single-lap ceiling).
+        let createdAtUnix: Int
+        /// Active unresolved obligation for an incomplete/damaged successor `B` observed while `A` was held (Blocker 1).
+        var successorObligation: SuccessorObligation?
+
+        /// Conservative single-lap ceiling in seconds: strictly below the minimum time to lap a ring of
+        /// `capacity` pages at 1 page/sec AND hard-capped at 72 hours (259,200s).
+        /// For WHOOP 5/MG (`capacity = 131,072`): 131,072s (~36.4h), comfortably above real-device retry gaps
+        /// (~3.1h) while rejecting any multi-day full-ring lap or smaller-ring wrap alias.
+        static func maxSingleLapSeconds(capacity: UInt32) -> UInt64 {
+            min(UInt64(capacity), 259_200)
+        }
+
+        private func hasConsistentBaseFields(
+            deviceId: String,
+            askedEndHash: UInt32,
+            askedEndBytes: [UInt8]?,
+            askedDeclared: Int?
+        ) -> Bool {
+            guard version == Self.currentVersion,
+                  !source.isEmpty, source == deviceId,
+                  family == DeviceFamily.whoop5.rawValue,
+                  UUID(uuidString: attemptId) != nil,
+                  receiptRevision > 0, receiptSequence > 0,
+                  receiptDigest.count == 64,
+                  endHex.count == 16,
+                  let askedEndBytes, askedEndBytes.count == 8,
+                  askedEndBytes.hexLower == endHex,
+                  heldEndHash == askedEndHash,
+                  declaredCount > 0, askedDeclared == declaredCount,
+                  trimPage < UInt32.max,
+                  StrapFrameCount.trimCursor(in: askedEndBytes) == trimPage,
+                  StrapFrameCount.validClock(heldEndUnix) != nil,
+                  StrapFrameCount.validClock(priorEndUnix) != nil,
+                  StrapFrameCount.validSubsec(heldEndSubsec) != nil,
+                  StrapFrameCount.validSubsec(priorEndSubsec) != nil,
+                  (heldEndUnix != priorEndUnix || heldEndSubsec != priorEndSubsec),
+                  hostSubmitted,
+                  createdAtUnix > 0,
+                  let prior = ExternalTrimRange(readPointer: priorRangeRead, writePointer: priorRangeWrite, capacity: priorRangeCapacity),
+                  trimPage < prior.capacity,
+                  prior.backlog < prior.capacity else {
+                return false
+            }
+            if let ob = successorObligation {
+                guard ob.endHex.count == 16,
+                      ob.trimPage < prior.capacity,
+                      ob.minExpectedFrames >= 0,
+                      ob.declaredCount.map({ $0 > 0 }) ?? true else {
+                    return false
+                }
+            }
+            return true
+        }
+
+        func isWellFormedForCreation(
+            deviceId: String,
+            askedEndHash: UInt32,
+            askedEndBytes: [UInt8]?,
+            askedDeclared: Int?,
+            currentAttemptId: String
+        ) -> Bool {
+            attemptId == currentAttemptId
+                && successorObligation == nil
+                && hasConsistentBaseFields(
+                    deviceId: deviceId,
+                    askedEndHash: askedEndHash,
+                    askedEndBytes: askedEndBytes,
+                    askedDeclared: askedDeclared
+                )
+        }
+
+        func isWellFormedForClearance(
+            deviceId: String,
+            askedEndHash: UInt32,
+            askedEndBytes: [UInt8]?,
+            askedDeclared: Int?,
+            currentAttemptId: String
+        ) -> Bool {
+            !currentAttemptId.isEmpty
+                && attemptId != currentAttemptId
+                && hasConsistentBaseFields(
+                    deviceId: deviceId,
+                    askedEndHash: askedEndHash,
+                    askedEndBytes: askedEndBytes,
+                    askedDeclared: askedDeclared
+                )
+        }
+
+        /// Proves that `freshRange` has trim pinned at this exact covered boundary `trimPage`,
+        /// non-empty half-ring-bounded active backlog (`0 < active < capacity / 2`), strict non-wrapping
+        /// forward progression from mandatory `priorRange` (same `capacity`), valid non-sentinel `incomingEndUnix`
+        /// and `incomingEndSubsec` (Blocker 3), and both strap clock and host wall clock elapsed times strictly
+        /// inside the single-lap ceiling (`maxSingleLapSeconds(capacity:)` — Blocker 2).
+        func provesContinuousCoveredAdvance(
+            freshRange: ExternalTrimRange,
+            incomingTrim: UInt32,
+            incomingEndUnix: UInt32?,
+            incomingEndSubsec: UInt16?,
+            nowUnix: Int
+        ) -> Bool {
+            guard let prior = ExternalTrimRange(readPointer: priorRangeRead, writePointer: priorRangeWrite, capacity: priorRangeCapacity),
+                  prior.capacity == freshRange.capacity else {
+                return false
+            }
+            let active = freshRange.backlog
+            guard active > 0, active < freshRange.capacity / 2 else { return false }
+            guard trimPage < freshRange.capacity, incomingTrim < freshRange.capacity else { return false }
+            guard freshRange.readPointer == trimPage else { return false }
+            let incomingDist = ExternalTrimRange.circularDistance(
+                from: freshRange.readPointer,
+                to: incomingTrim,
+                capacity: freshRange.capacity
+            )
+            guard incomingDist > 0, incomingDist <= active else { return false }
+            let aDist = ExternalTrimRange.circularDistance(
+                from: prior.readPointer,
+                to: trimPage,
+                capacity: prior.capacity
+            )
+            let priorWDist = ExternalTrimRange.circularDistance(
+                from: prior.readPointer,
+                to: prior.writePointer,
+                capacity: prior.capacity
+            )
+            let freshWDist = ExternalTrimRange.circularDistance(
+                from: prior.readPointer,
+                to: freshRange.writePointer,
+                capacity: freshRange.capacity
+            )
+            // Require strict forward non-wrapping progression from priorRead through A.page to fresh writePointer.
+            guard aDist + active < freshRange.capacity,
+                  freshWDist == aDist + active,
+                  freshWDist >= priorWDist else {
+                return false
+            }
+            // Blocker 3: validate B's full END clock pair (unix AND subsec, rejecting 0xFFFF sentinel).
+            guard let incomingEndUnix, StrapFrameCount.validClock(incomingEndUnix) != nil,
+                  let incomingEndSubsec, StrapFrameCount.validSubsec(incomingEndSubsec) != nil else {
+                return false
+            }
+            // Blocker 2: bounded forward strap and host elapsed time within conservative single-lap ceiling.
+            let maxLap = Self.maxSingleLapSeconds(capacity: freshRange.capacity)
+            guard incomingEndUnix >= priorEndUnix,
+                  incomingEndUnix >= heldEndUnix,
+                  UInt64(incomingEndUnix - priorEndUnix) <= maxLap else {
+                return false
+            }
+            guard createdAtUnix > 0,
+                  nowUnix >= createdAtUnix,
+                  UInt64(nowUnix - createdAtUnix) <= maxLap else {
+                return false
+            }
+            return true
+        }
+
+        /// Blocker 1: when an earlier incomplete/damaged successor `B` was observed while `A` was held,
+        /// any clean incoming block clearing `A` MUST also satisfy `B`'s persisted obligation via exact
+        /// verified replay or proven superset anchor coverage.
+        func satisfiesSuccessorObligation(
+            endHex incomingEndHex: String,
+            said: Int?,
+            verifiedActual: Int,
+            records: Set<Int>
+        ) -> Bool {
+            guard let ob = successorObligation else { return true }
+            let obRecords = Set(ob.recordMarks)
+            let sameObEnd = incomingEndHex == ob.endHex
+            let sameObDeclared = ob.declaredCount == said
+            let coversObRecords = obRecords.isSubset(of: records)
+            let meetsObMinFrames = verifiedActual >= ob.minExpectedFrames
+            let satisfiesSame = sameObEnd && sameObDeclared && coversObRecords && meetsObMinFrames
+            let satisfiesSuperset = !sameObEnd
+                && !obRecords.isEmpty
+                && coversObRecords
+                && meetsObMinFrames
+                && (ob.declaredCount == nil || (said != nil && said! >= ob.declaredCount!))
+            return satisfiesSame || satisfiesSuperset
+        }
+    }
+
+    struct Block: Sendable {
         /// What came since the strap last said START or END. A frame that came twice is one.
         let frames: Set<[UInt8]>
         /// How many more the caller has put somewhere else; nil when it does not say.
@@ -71,6 +293,8 @@ struct StrapFrameCount {
         let end: [UInt8]
         /// The END's own unix timestamp, when present on the wire.
         let endUnix: UInt32?
+        /// The END's own subsecond word, when present on the wire (0xFFFF is an invalid sentinel — Blocker 3).
+        let endSubsec: UInt16?
         let family: DeviceFamily
         /// Per-frame GATT notification channel provenance for `frames` (defaults to `.unknown`).
         let frameOrigins: [[UInt8]: StrapFrameOrigin]
@@ -79,12 +303,29 @@ struct StrapFrameCount {
         /// Wrap-safe circular ring range reported by a correlated, successful `GET_DATA_RANGE` reply;
         /// used only to clear an obsolete persisted hold when the strap itself externally trimmed past `before.trimCursor`.
         let externalRange: ExternalTrimRange?
+        /// Strictly fresh correlated `GET_DATA_RANGE` reply obtained for THIS sync attempt (never a link cache).
+        /// Required for covered-candidate hold clearance.
+        let freshExternalRange: ExternalTrimRange?
+        /// Current sync attempt identifier (prevents same-attempt candidate clearance).
+        let attemptId: UUID
+        /// True only for the very first block (`sequence == 1`, `contiguous == 0`) of a fresh sync attempt.
+        let isFirstBlockOfSync: Bool
+        /// Current host wall unix seconds for single-lap ceiling validation (Blocker 2).
+        let nowUnix: Int
+        /// Non-nil ONLY when `Backfiller` proved every precondition for an immediate WHOOP 5 clock-only
+        /// empty END following a host-submitted durable receipt `A`.
+        let coveredProposal: CoveredHoldCandidate?
 
         init(frames: Set<[UInt8]>, elsewhere: Int?, said: Int?, lost: Lost,
-             broken: Set<[UInt8]>, end: [UInt8], endUnix: UInt32?, family: DeviceFamily,
+             broken: Set<[UInt8]>, end: [UInt8], endUnix: UInt32?, endSubsec: UInt16? = nil, family: DeviceFamily,
              frameOrigins: [[UInt8]: StrapFrameOrigin] = [:],
              liveChannelEventKeys: Set<[UInt8]> = [],
-             externalRange: ExternalTrimRange? = nil) {
+             externalRange: ExternalTrimRange? = nil,
+             freshExternalRange: ExternalTrimRange? = nil,
+             attemptId: UUID = UUID(),
+             isFirstBlockOfSync: Bool = false,
+             nowUnix: Int = Int(Date().timeIntervalSince1970),
+             coveredProposal: CoveredHoldCandidate? = nil) {
             self.frames = frames
             self.elsewhere = elsewhere
             self.said = said
@@ -92,14 +333,20 @@ struct StrapFrameCount {
             self.broken = broken
             self.end = end
             self.endUnix = endUnix
+            self.endSubsec = endSubsec
             self.family = family
             self.frameOrigins = frameOrigins
             self.liveChannelEventKeys = liveChannelEventKeys
             self.externalRange = externalRange
+            self.freshExternalRange = freshExternalRange
+            self.attemptId = attemptId
+            self.isFirstBlockOfSync = isFirstBlockOfSync
+            self.nowUnix = nowUnix
+            self.coveredProposal = coveredProposal
         }
     }
 
-    struct Verdict {
+    struct Verdict: Sendable {
         /// Why the block has to be held, and nil when the strap may be told.
         let held: HistoryHeldReason?
         /// How many frames its END says did not arrive intact. Always 0 when `held == nil`.
@@ -108,6 +355,18 @@ struct StrapFrameCount {
         var stopSync = false
         /// True when a prior persisted unresolved hold has been satisfied and must be cleared ONLY after durable receipt + cursor writes succeed.
         var clearHold = false
+        /// True when `clearHold` was authorized via covered-candidate successor recovery (requires host raw durability before commit).
+        var clearHoldViaCandidate = false
+        /// Expected prior receipt + candidate JSON check verified atomically inside Transaction 2 when clearing a covered candidate.
+        var expectedPriorReceiptForCommit: ExpectedPriorReceiptCheck? = nil
+        /// Intact verified record marks and verified actual count computed for this block (used by Phase 2 re-validation).
+        var verifiedRecordMarks: Set<Int> = []
+        var verifiedActualCount: Int = 0
+        /// Redacted candidate evaluation flags for diagnostics.
+        var evaluatedCandidateHold = false
+        var candidateReceiptMatched = false
+        var candidateHostSubmitted = false
+        var candidateRangeEligible = false
         /// For the strap log. Counts only.
         var lines: [String] = []
     }
@@ -152,6 +411,8 @@ struct StrapFrameCount {
     private var askedEndName: String { "strap_asked_end:\(deviceId)" }
     private var askedDeclName: String { "strap_asked_decl:\(deviceId)" }
     private var askedMinName: String { "strap_asked_min:\(deviceId)" }
+    var coveredCandidateName: String { "strap_asked_covered_candidate.v1:\(deviceId)" }
+    var clearHoldCursorNames: [String] { [askedName, askedCutName, askedEndName, askedDeclName, askedMinName] }
     private func cameName(_ place: Int) -> String { "strap_asked_came:\(deviceId):\(place)" }
 
     /// The number in a verified HISTORY_END, and nil when it has none: at byte 13 on WHOOP 4 and at byte 17 on WHOOP 5.
@@ -186,6 +447,11 @@ struct StrapFrameCount {
     /// Whether a raw strap u32 unix clock word is valid (rejects both 0 and the 0xFFFF_FFFF sentinel).
     static func validClock(_ raw: UInt32) -> UInt32? {
         raw > 0 && raw < UInt32.max ? raw : nil
+    }
+
+    /// Whether a raw strap u16 subsecond word is valid (rejects the 0xFFFF sentinel).
+    static func validSubsec(_ raw: UInt16) -> UInt16? {
+        raw < UInt16.max ? raw : nil
     }
 
     /// Extract the little-endian u32 trim cursor from an 8-byte `HISTORY_END` token, rejecting the
@@ -359,8 +625,25 @@ struct StrapFrameCount {
         //  (3) carries explicit wrap-safe `GET_DATA_RANGE` ring proof (`ExternalTrimRange.provesExternallyTrimmed`)
         //      showing the held cursor sits strictly outside the strap's active backlog `[readPointer, writePointer)`
         //      while the incoming trim sits inside it, and this incoming block is 100% locally clean (`broken.isEmpty`,
-        //      `lost == .nothing`).
+        //      `lost == .nothing`), OR
+        //  (4) is a fresh-sync first block on WHOOP 5/MG with 100% locally verified positive count, full 8-byte token,
+        //      valid non-sentinel clock, fresh correlated `GET_DATA_RANGE` pinning `readPointer == candidate.trimPage`
+        //      with continuous non-wrapping ring geometry and strictly forward `incomingTrim` in `(trimPage, writePointer]`,
+        //      matching a versioned persisted `CoveredHoldCandidate` bound to the immutable latest durable receipt `A`
+        //      with confirmed host submission.
         var blocksUnresolvedHold = false
+        var clearHoldViaCandidate = false
+        var expectedPriorReceiptForCommit: ExpectedPriorReceiptCheck? = nil
+        var evaluatedCandidateHold = false
+        var candidateReceiptMatched = false
+        var candidateHostSubmitted = false
+        var candidateRangeEligible = false
+        let existingCandidateEntry: (raw: String, candidate: CoveredHoldCandidate)?
+        if let before, before.records.isEmpty, before.broken.isEmpty {
+            existingCandidateEntry = try await loadCoveredCandidateWithRaw()
+        } else {
+            existingCandidateEntry = nil
+        }
         if let before {
             let sameEndBytes = before.endBytes.map { $0 == block.end } ?? (before.end == crc32(block.end))
             let sameDeclared = before.declaredCount == block.said
@@ -382,13 +665,82 @@ struct StrapFrameCount {
                    let heldTrim = before.trimCursor,
                    let range = block.externalRange,
                    let incomingTrim = Self.trimCursor(in: block.end),
-                   range.provesExternallyTrimmed(heldTrim: heldTrim, incomingTrim: incomingTrim) {
+                   range.provesExternallyTrimmed(heldTrim: heldTrim, incomingTrim: incomingTrim),
+                   // Blocker 1: never externally bypass an active unresolved successor obligation still inside the active ring.
+                   (existingCandidateEntry?.candidate.successorObligation.map {
+                       range.provesExternallyTrimmed(heldTrim: $0.trimPage, incomingTrim: incomingTrim)
+                   } ?? true) {
                     satisfiesExternalTrimAdvance = true
                     lines.append("Frames: prior unresolved block hold (trim=\(heldTrim)) is obsolete because strap range advanced to [read=\(range.readPointer), write=\(range.writePointer), cap=\(range.capacity)). Clearing stale hold and advancing to trim=\(incomingTrim) with a history gap.")
                 } else {
                     satisfiesExternalTrimAdvance = false
                 }
-                if !(satisfiesSameBlock || satisfiesSupersetCut || satisfiesExternalTrimAdvance) {
+                var satisfiesCoveredCandidateAdvance = false
+                if !(satisfiesSameBlock || satisfiesSupersetCut || satisfiesExternalTrimAdvance),
+                   block.family == .whoop5,
+                   before.records.isEmpty,
+                   before.broken.isEmpty,
+                   let (candidateRaw, candidate) = existingCandidateEntry {
+                    evaluatedCandidateHold = true
+                    let wellFormed = candidate.isWellFormedForClearance(
+                        deviceId: deviceId,
+                        askedEndHash: before.end,
+                        askedEndBytes: before.endBytes,
+                        askedDeclared: before.declaredCount,
+                        currentAttemptId: block.attemptId.uuidString
+                    )
+                    candidateHostSubmitted = wellFormed && candidate.hostSubmitted
+                    if wellFormed {
+                        candidateReceiptMatched = try await store.verifyLatestHistoryReceipt(
+                            source: deviceId,
+                            revision: candidate.receiptRevision,
+                            digest: candidate.receiptDigest,
+                            endHex: candidate.endHex
+                        )
+                    }
+                    let incomingClean = block.isFirstBlockOfSync
+                        && !sameEndBytes
+                        && block.broken.isEmpty
+                        && block.lost == .nothing
+                        && ambiguousEventWhole.isEmpty
+                        && (block.elsewhere.map { $0 >= 0 } ?? false)
+                        && (block.said.map { $0 > 0 && verifiedActual == $0 } ?? false)
+                        && block.end.count == 8
+                        && (block.endUnix.flatMap(Self.validClock) != nil)
+                        && (block.endSubsec.flatMap(Self.validSubsec) != nil)
+                    if wellFormed, incomingClean,
+                       let incomingTrim = Self.trimCursor(in: block.end),
+                       let freshRange = block.freshExternalRange,
+                       candidate.provesContinuousCoveredAdvance(
+                           freshRange: freshRange,
+                           incomingTrim: incomingTrim,
+                           incomingEndUnix: block.endUnix,
+                           incomingEndSubsec: block.endSubsec,
+                           nowUnix: block.nowUnix
+                       ) {
+                        candidateRangeEligible = true
+                        let satisfiesObligation = candidate.satisfiesSuccessorObligation(
+                            endHex: block.end.hexLower,
+                            said: block.said,
+                            verifiedActual: verifiedActual,
+                            records: records
+                        )
+                        if candidateReceiptMatched && candidateHostSubmitted && satisfiesObligation {
+                            satisfiesCoveredCandidateAdvance = true
+                            clearHoldViaCandidate = true
+                            expectedPriorReceiptForCommit = ExpectedPriorReceiptCheck(
+                                revisionKey: HistoryBlockReceipt.revisionKey(for: deviceId),
+                                revision: candidate.receiptRevision,
+                                digest: candidate.receiptDigest,
+                                endHex: candidate.endHex,
+                                stateKey: coveredCandidateName,
+                                expectedStateValue: candidateRaw
+                            )
+                            lines.append("Frames: prior covered clock-changed empty END candidate (trim=\(candidate.trimPage), rev=\(candidate.receiptRevision)) is satisfied by fresh range [read=\(freshRange.readPointer), write=\(freshRange.writePointer), cap=\(freshRange.capacity)) and verified successor (trim=\(incomingTrim)).")
+                        }
+                    }
+                }
+                if !(satisfiesSameBlock || satisfiesSupersetCut || satisfiesExternalTrimAdvance || satisfiesCoveredCandidateAdvance) {
                     blocksUnresolvedHold = true
                     signs.insert(.number)
                     let expected = max(before.declaredCount ?? 0, before.minExpectedFrames)
@@ -415,6 +767,8 @@ struct StrapFrameCount {
             var asked: Asked
             let newMarks: Set<Int>
             let isFruitful: Bool
+            var validatedCoveredCandidate: CoveredHoldCandidate?
+            var updatedCandidateForPriorHold: CoveredHoldCandidate?
             if let existing = before {
                 asked = existing
                 asked.signs.formUnion(signs)
@@ -427,6 +781,60 @@ struct StrapFrameCount {
                 } else {
                     // Disjoint later END or changed END on same trim token: preserve the original unresolved
                     // block identity, declaration, and anchor records intact.
+                    // Blocker 1: when a covered candidate `A` is active and a fresh-attempt successor `B`
+                    // arrives locally incomplete or damaged (`!blocksUnresolvedHold`), persist `B`'s
+                    // unresolved obligation atomically on the candidate so a weakened `61/61` or disjoint `C`
+                    // can NEVER skip `B`'s missing frame!
+                    if !blocksUnresolvedHold,
+                       !sameEndBytes,
+                       block.end.count == 8,
+                       let bTrim = Self.trimCursor(in: block.end),
+                       let (_, activeCandidate) = existingCandidateEntry,
+                       activeCandidate.isWellFormedForClearance(
+                           deviceId: deviceId,
+                           askedEndHash: existing.end,
+                           askedEndBytes: existing.endBytes,
+                           askedDeclared: existing.declaredCount,
+                           currentAttemptId: block.attemptId.uuidString
+                       ),
+                       bTrim < activeCandidate.priorRangeCapacity {
+                        var nextCandidate = activeCandidate
+                        let incomingHex = block.end.hexLower
+                        if let ob = activeCandidate.successorObligation {
+                            let obRecords = Set(ob.recordMarks)
+                            let obBroken = Set(ob.brokenMarks)
+                            let matchesOb = incomingHex == ob.endHex && block.said == ob.declaredCount
+                            let overlapsOb = incomingHex != ob.endHex
+                                && (!obRecords.isDisjoint(with: records) || !obBroken.isDisjoint(with: broken))
+                            if matchesOb || overlapsOb {
+                                let mergedRecords = obRecords.union(records)
+                                let mergedBroken = obBroken.union(broken)
+                                let rawUpdatedMin = max(ob.minExpectedFrames, block.said ?? 0, attemptExpected)
+                                let cappedMin = ob.declaredCount.map { min(rawUpdatedMin, $0) } ?? rawUpdatedMin
+                                nextCandidate.successorObligation = CoveredHoldCandidate.SuccessorObligation(
+                                    endHex: ob.endHex,
+                                    endHash: ob.endHash,
+                                    trimPage: ob.trimPage,
+                                    declaredCount: ob.declaredCount,
+                                    minExpectedFrames: cappedMin,
+                                    recordMarks: mergedRecords.sorted(),
+                                    brokenMarks: mergedBroken.sorted()
+                                )
+                                updatedCandidateForPriorHold = nextCandidate
+                            }
+                        } else {
+                            nextCandidate.successorObligation = CoveredHoldCandidate.SuccessorObligation(
+                                endHex: incomingHex,
+                                endHash: crc32(block.end),
+                                trimPage: bTrim,
+                                declaredCount: block.said,
+                                minExpectedFrames: block.said ?? attemptExpected,
+                                recordMarks: records.sorted(),
+                                brokenMarks: broken.sorted()
+                            )
+                            updatedCandidateForPriorHold = nextCandidate
+                        }
+                    }
                     isFruitful = false
                     newMarks = []
                 }
@@ -441,6 +849,36 @@ struct StrapFrameCount {
                 asked.signs = signs
                 isFruitful = true
                 newMarks = records.union(broken)
+
+                // A new covered-candidate link is persisted ONLY when there is zero pre-existing hold,
+                // zero frames/broken/loss in this piece, WHOOP 5, a well-formed proposal bound to this attempt
+                // with mandatory Attempt-1 `priorRange`, and the latest durable source receipt still matches
+                // (revision, digest, full 8-byte token).
+                if block.family == .whoop5,
+                   block.frames.isEmpty,
+                   block.broken.isEmpty,
+                   block.lost == .nothing,
+                   block.elsewhere == 0,
+                   records.isEmpty,
+                   broken.isEmpty,
+                   let proposal = block.coveredProposal,
+                   proposal.isWellFormedForCreation(
+                       deviceId: deviceId,
+                       askedEndHash: asked.end,
+                       askedEndBytes: asked.endBytes,
+                       askedDeclared: asked.declaredCount,
+                       currentAttemptId: block.attemptId.uuidString
+                   ),
+                   try await store.verifyLatestHistoryReceipt(
+                       source: deviceId,
+                       revision: proposal.receiptRevision,
+                       digest: proposal.receiptDigest,
+                       endHex: proposal.endHex
+                   ) {
+                    validatedCoveredCandidate = proposal
+                    candidateReceiptMatched = true
+                    candidateHostSubmitted = true
+                }
             }
 
             asked.idle = isFruitful ? 0 : min(asked.idle + 1, Self.idleCopies)
@@ -451,10 +889,14 @@ struct StrapFrameCount {
                 || (!records.isEmpty && records.count == known.count && isRelatedAttempt)
             )
             let most = min(max(Self.fruitfulCopies, block.said ?? asked.declaredCount ?? 0), 0xFFFF)
-            let stopSync = isTheSame || asked.idle >= Self.idleCopies || asked.fruitful > most
-            try await write(asked, with: newMarks)
+            let isCoveredCandidateHold = validatedCoveredCandidate != nil
+            let stopSync = isCoveredCandidateHold || isTheSame || asked.idle >= Self.idleCopies || asked.fruitful > most
+            let candidateToWrite = before == nil ? validatedCoveredCandidate : updatedCandidateForPriorHold
+            try await write(asked, with: newMarks, hadPriorHold: before != nil, coveredCandidate: candidateToWrite)
             let reason: HistoryHeldReason = signs == .damage ? .frameBroken : .frameMissed
-            if blocksUnresolvedHold {
+            if let candidate = validatedCoveredCandidate {
+                lines.append("Frames: empty clock-changed END matches prior covered receipt (rev=\(candidate.receiptRevision), lacking=\(lacking)). Holding block as covered candidate and stopping this attempt fail-closed.")
+            } else if blocksUnresolvedHold {
                 lines.append("Frames: prior unresolved block hold is still active (lacking=\(lacking)). Refusing to clear hold on a different or changed END without complete verified coverage.")
             } else if stopSync {
                 let why = asked.fruitful > most
@@ -468,19 +910,128 @@ struct StrapFrameCount {
                     + (block.lost == .nothing ? "" : ", and bytes came that are no frame")
                     + ". Holding block so the strap sends it again.")
             }
-            return Verdict(held: reason, neverCame: lacking, stopSync: stopSync, clearHold: false, lines: lines)
+            return Verdict(
+                held: reason,
+                neverCame: lacking,
+                stopSync: stopSync,
+                clearHold: false,
+                clearHoldViaCandidate: false,
+                expectedPriorReceiptForCommit: nil,
+                verifiedRecordMarks: records,
+                verifiedActualCount: verifiedActual,
+                evaluatedCandidateHold: evaluatedCandidateHold,
+                candidateReceiptMatched: candidateReceiptMatched,
+                candidateHostSubmitted: candidateHostSubmitted,
+                candidateRangeEligible: candidateRangeEligible,
+                lines: lines
+            )
         }
 
-        return Verdict(held: nil, neverCame: 0, stopSync: false, clearHold: before != nil, lines: lines)
+        return Verdict(
+            held: nil,
+            neverCame: 0,
+            stopSync: false,
+            clearHold: before != nil,
+            clearHoldViaCandidate: clearHoldViaCandidate,
+            expectedPriorReceiptForCommit: expectedPriorReceiptForCommit,
+            verifiedRecordMarks: records,
+            verifiedActualCount: verifiedActual,
+            evaluatedCandidateHold: evaluatedCandidateHold,
+            candidateReceiptMatched: candidateReceiptMatched,
+            candidateHostSubmitted: candidateHostSubmitted,
+            candidateRangeEligible: candidateRangeEligible,
+            lines: lines
+        )
     }
 
-    /// Clear the persisted unresolved hold ONLY after durable receipts and trim cursor writes have succeeded.
+    /// True when a persisted hold exists AND carries a decodable `CoveredHoldCandidate` for this device.
+    func hasCoveredCandidateHold() async -> Bool {
+        guard let before = try? await lastAsked(), before.records.isEmpty, before.broken.isEmpty,
+              let candidate = try? await loadCoveredCandidate() else {
+            return false
+        }
+        return candidate.source == deviceId && candidate.version == CoveredHoldCandidate.currentVersion
+    }
+
+    /// Re-verifies right before two-phase Android candidate commit that the persisted hold, candidate,
+    /// successor obligation (Blocker 1), ring continuity & single-lap ceiling (Blocker 2), B's full clock
+    /// pair including subsec (Blocker 3), and latest durable receipt are still intact and match `attemptId`
+    /// (strictly different attempt). Returns the `ExpectedPriorReceiptCheck` for Transaction 2 iff valid.
+    func verifyCoveredCandidateStillValid(
+        attemptId: UUID,
+        freshRange: ExternalTrimRange,
+        incomingTrim: UInt32,
+        incomingEndHex: String,
+        incomingDeclared: Int?,
+        incomingVerifiedActual: Int,
+        incomingRecordMarks: Set<Int>,
+        incomingEndUnix: UInt32?,
+        incomingEndSubsec: UInt16?,
+        nowUnix: Int
+    ) async throws -> ExpectedPriorReceiptCheck? {
+        guard let before = try await lastAsked(),
+              before.records.isEmpty,
+              before.broken.isEmpty,
+              let (candidateRaw, candidate) = try await loadCoveredCandidateWithRaw(),
+              candidate.isWellFormedForClearance(
+                  deviceId: deviceId,
+                  askedEndHash: before.end,
+                  askedEndBytes: before.endBytes,
+                  askedDeclared: before.declaredCount,
+                  currentAttemptId: attemptId.uuidString
+              ),
+              candidate.provesContinuousCoveredAdvance(
+                  freshRange: freshRange,
+                  incomingTrim: incomingTrim,
+                  incomingEndUnix: incomingEndUnix,
+                  incomingEndSubsec: incomingEndSubsec,
+                  nowUnix: nowUnix
+              ),
+              candidate.satisfiesSuccessorObligation(
+                  endHex: incomingEndHex,
+                  said: incomingDeclared,
+                  verifiedActual: incomingVerifiedActual,
+                  records: incomingRecordMarks
+              ) else {
+            return nil
+        }
+        let receiptStillLatest = try await store.verifyLatestHistoryReceipt(
+            source: deviceId,
+            revision: candidate.receiptRevision,
+            digest: candidate.receiptDigest,
+            endHex: candidate.endHex
+        )
+        guard receiptStillLatest else { return nil }
+        return ExpectedPriorReceiptCheck(
+            revisionKey: HistoryBlockReceipt.revisionKey(for: deviceId),
+            revision: candidate.receiptRevision,
+            digest: candidate.receiptDigest,
+            endHex: candidate.endHex,
+            stateKey: coveredCandidateName,
+            expectedStateValue: candidateRaw
+        )
+    }
+
+    /// Clear the persisted unresolved hold (and any covered-candidate link) atomically via Transaction 1.
     func clearHold() async throws {
-        try await store.setCursor(askedName, 0)
-        try await store.setCursor(askedCutName, 0)
-        try await store.setCursor(askedEndName, 0)
-        try await store.setCursor(askedDeclName, 0)
-        try await store.setCursor(askedMinName, 0)
+        try await store.persistStrapHoldAtomically(
+            cursors: clearHoldCursorNames.map { StrapHoldWriteEntry(name: $0, value: 0) },
+            stateKey: coveredCandidateName,
+            stateMutation: .delete
+        )
+    }
+
+    private func loadCoveredCandidateWithRaw() async throws -> (raw: String, candidate: CoveredHoldCandidate)? {
+        guard let raw = try await store.historyStateString(forKey: coveredCandidateName),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(CoveredHoldCandidate.self, from: data) else {
+            return nil
+        }
+        return (raw, decoded)
+    }
+
+    private func loadCoveredCandidate() async throws -> CoveredHoldCandidate? {
+        try await loadCoveredCandidateWithRaw()?.candidate
     }
 
     /// A number for one frame. Its last four bytes are its own checksum and stay out: a checksum over both is the same for every
@@ -550,25 +1101,48 @@ struct StrapFrameCount {
         return asked
     }
 
-    /// 32 bits for the END hash, 16 for the number of rows of `cameName`, 1 for `hasMeta`, 1 for `hasEndUnix`, 2 for `idle`,
-    /// and 4 for `signs`. This row comes last so a crash before it leaves the previous note intact (or none).
-    private func write(_ asked: Asked, with new: Set<Int>) async throws {
+    /// Transaction 1 (Blocker 8): persists ALL `strap_asked_*` hold cursors AND the
+    /// `strap_asked_covered_candidate.v1:*` state mutation inside ONE atomic SQLite `durableWrite` transaction.
+    /// Zero crash window where a marker exists without a hold or a hold exists without its marker.
+    private func write(
+        _ asked: Asked,
+        with new: Set<Int>,
+        hadPriorHold: Bool,
+        coveredCandidate: CoveredHoldCandidate?
+    ) async throws {
+        let stateMutation: HistoryStateMutation
+        if let coveredCandidate {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(coveredCandidate)
+            stateMutation = .set(String(decoding: data, as: UTF8.self))
+        } else if !hadPriorHold {
+            stateMutation = .delete
+        } else {
+            stateMutation = .unchanged
+        }
+        var entries: [StrapHoldWriteEntry] = []
         var place = asked.rows
         for mark in new.sorted() where place < 0xFFFF {
-            try await store.setCursor(cameName(place), mark)
+            entries.append(StrapHoldWriteEntry(name: cameName(place), value: mark))
             place += 1
         }
-        try await store.setCursor(askedCutName, asked.from << 32 | asked.fruitful)
+        entries.append(StrapHoldWriteEntry(name: askedCutName, value: asked.from << 32 | asked.fruitful))
         if let endBytes = asked.endBytes, endBytes.count == 8 {
-            try await store.setCursor(askedEndName, Int(truncatingIfNeeded: Self.packEnd(endBytes)))
+            entries.append(StrapHoldWriteEntry(name: askedEndName, value: Int(truncatingIfNeeded: Self.packEnd(endBytes))))
         }
         let declBits = (UInt64(asked.endUnix ?? 0) << 32) | UInt64(UInt32(clamping: asked.declaredCount ?? 0))
-        try await store.setCursor(askedDeclName, Int(truncatingIfNeeded: declBits))
+        entries.append(StrapHoldWriteEntry(name: askedDeclName, value: Int(truncatingIfNeeded: declBits)))
         let persistedMin = asked.declaredCount ?? max(0, asked.minExpectedFrames)
-        try await store.setCursor(askedMinName, max(0, persistedMin))
+        entries.append(StrapHoldWriteEntry(name: askedMinName, value: max(0, persistedMin)))
         let clampedIdle = min(max(asked.idle, 0), Self.idleCopies)
         let flags: UInt64 = (asked.endBytes != nil ? Self.hasMetaFlag : 0) | (asked.endUnix != nil ? Self.hasEndUnixFlag : 0)
         let bits = UInt64(asked.end) << 32 | UInt64(min(place, 0xFFFF)) << 16 | flags | UInt64(clampedIdle) << 4 | UInt64(asked.signs.rawValue)
-        try await store.setCursor(askedName, Int(truncatingIfNeeded: bits))
+        entries.append(StrapHoldWriteEntry(name: askedName, value: Int(truncatingIfNeeded: bits)))
+        try await store.persistStrapHoldAtomically(
+            cursors: entries,
+            stateKey: coveredCandidateName,
+            stateMutation: stateMutation
+        )
     }
 }

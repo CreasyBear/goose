@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -41,6 +42,7 @@ internal class WhoopClientAssembly(
     /** The sync stops while a page shows the sample person. What the strap sends live is the user's own and goes on. */
     internal fun pauseForSampleMode() {
         history.sync.linkEnded()
+        projection._state.update { if (it.hasPersistedSyncHold) it.copy(hasPersistedSyncHold = false) else it }
         if (history.backfilling) {
             bumpOffloadGeneration()
             if (handler.looper.thread.isAlive) {
@@ -54,6 +56,7 @@ internal class WhoopClientAssembly(
 
     internal fun resumeFromSampleMode() {
         log("Sample mode exited: strap live & backfill intake resumed")
+        refreshPersistedSyncHold()
         if (handler.looper.thread.isAlive) {
             handler.post {
                 if (!isSampleMode && projection._state.value.connected && link.connectHandshakeDone && !history.backfilling) {
@@ -97,6 +100,7 @@ internal class WhoopClientAssembly(
 
     init {
         seedLastSyncFromActiveStrap()
+        refreshPersistedSyncHold()
         // The shared core's daily pass writes into the same strap log as this client (Apple: `AppModel` wires
         // `AppAnalysisHost.diagnosticSink` to `live.append(log:)`).
         com.noop.core.CoreRuntime.passLogSink = { line -> log(line) }

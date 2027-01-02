@@ -446,6 +446,114 @@ internal object CoreShadow {
         return answer?.takeUnless { refused } ?: StrapBlockAnswer.held(StrapBlockAnswer.STORE_LATCHED)
     }
 
+    @Volatile private var recordHostAckSubmittedUnavailableLogged = false
+
+    private fun isOnMainLooper(): Boolean = runCatching {
+        val current = Looper.myLooper()
+        current != null && current == Looper.getMainLooper()
+    }.getOrDefault(false)
+
+    /**
+     * Reports ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+     * BLE ACK submission (`SENT`) succeeded for `(sync, block, endData, digest)`.
+     * Fails closed (`false`) if refused, on main thread, invalid arguments, or if the packaged `.so`
+     * predates `strapRecordHostAckSubmitted`.
+     */
+    internal fun recordHostAckSubmitted(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        rawDurable: Boolean,
+        timeoutMs: Long = 5_000L,
+        invoker: (Long, Long, ByteArray, String, Boolean, Long) -> Boolean = SwiftCore::strapRecordHostAckSubmitted,
+    ): Boolean {
+        if (refused) return false
+        if (sync <= 0L || block <= 0L || endData.size != 8 || digest.length != 64 || !rawDurable) return false
+        if (!digest.all { it in '0'..'9' || it in 'a'..'f' }) return false
+        if (isOnMainLooper()) return false
+        return written(false) {
+            try {
+                invoker(sync, block, endData, digest, rawDurable, timeoutMs)
+            } catch (_: UnsatisfiedLinkError) {
+                if (!recordHostAckSubmittedUnavailableLogged) {
+                    recordHostAckSubmittedUnavailableLogged = true
+                    runCatching { Log.w(TAG, "strapRecordHostAckSubmitted unavailable; covered-candidate submission proof disabled") }
+                }
+                false
+            }
+        }
+    }
+
+    @Volatile private var syncNoteLossUnavailableLogged = false
+
+    /**
+     * Synchronously propagates a Kotlin-detected stream/handoff/ATT loss event into native
+     * `ShadowSession` / `Backfiller` in arrival order BEFORE any subsequent frame or END.
+     * Fails closed (`false`) if refused, on main looper, invalid arguments, or if the packaged
+     * `.so` predates `strapSyncNoteLoss`.
+     */
+    internal fun syncNoteLoss(
+        sync: Long,
+        block: Long,
+        timeoutMs: Long = 5_000L,
+        invoker: (Long, Long, Long) -> Boolean = SwiftCore::strapSyncNoteLoss,
+    ): Boolean {
+        if (refused) return false
+        if (sync <= 0L || block < 0L || isOnMainLooper()) return false
+        return written(false) {
+            try {
+                invoker(sync, block, timeoutMs)
+            } catch (_: UnsatisfiedLinkError) {
+                if (!syncNoteLossUnavailableLogged) {
+                    syncNoteLossUnavailableLogged = true
+                    runCatching { Log.w(TAG, "strapSyncNoteLoss unavailable; synchronous native loss propagation disabled") }
+                }
+                false
+            }
+        }
+    }
+
+    @Volatile private var confirmCandidateRawDurableUnavailableLogged = false
+
+    /**
+     * Phase 2 of two-phase covered-candidate hold clearance: reports verified host raw-archive
+     * durability and receives the committed `StrapBlockAnswer`.
+     * Fails closed with a held answer if refused, on invalid arguments, or if the packaged `.so`
+     * predates `strapConfirmCandidateRawDurable`.
+     */
+    internal fun confirmCandidateRawDurable(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+        timeoutMs: Long = 10_000L,
+        invoker: (Long, Long, ByteArray, String, Int, Long, String, Long) -> String? = SwiftCore::strapConfirmCandidateRawDurable,
+    ): StrapBlockAnswer {
+        check(!isOnMainLooper())
+        if (refused) return StrapBlockAnswer.held(StrapBlockAnswer.STORE_LATCHED)
+        if (sync <= 0L || block <= 0L || endData.size != 8 || digest.length != 64 || frameCount < 0 || byteSize < 0L) {
+            return StrapBlockAnswer.held("rawNotStored")
+        }
+        val answer = written<StrapBlockAnswer?>(null) {
+            try {
+                StrapBlockAnswer.parse(
+                    invoker(sync, block, endData, digest, frameCount, byteSize, rawSha256, timeoutMs),
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                if (!confirmCandidateRawDurableUnavailableLogged) {
+                    confirmCandidateRawDurableUnavailableLogged = true
+                    runCatching { Log.w(TAG, "strapConfirmCandidateRawDurable unavailable; two-phase candidate clearance disabled") }
+                }
+                StrapBlockAnswer.held("rawNotStored")
+            }
+        }
+        return answer?.takeUnless { refused } ?: StrapBlockAnswer.held(StrapBlockAnswer.STORE_LATCHED)
+    }
+
     /** With no time to wait the call only ends the sync, so any thread may make it. */
     internal fun syncEnd(sync: Long) {
         SwiftCore.strapSyncEnd(sync, 0L)
@@ -454,6 +562,54 @@ internal object CoreShadow {
     internal fun syncEnd(sync: Long, timeoutMs: Long): StrapSyncAnswer {
         check(Looper.myLooper() != Looper.getMainLooper())
         return StrapSyncAnswer.parse(SwiftCore.strapSyncEnd(sync, timeoutMs))
+    }
+
+    @Volatile private var persistedHoldUnavailableLogged = false
+
+    /**
+     * Returns `true` iff the native store currently holds a persisted `strap_asked_*` sync hold
+     * for [deviceId]. Fails closed (`false`) on blank [deviceId], latched store, main looper,
+     * or if the packaged `.so` predates `strapHasPersistedHold`.
+     */
+    internal fun hasPersistedHold(
+        deviceId: String,
+        invoker: (String) -> Boolean = SwiftCore::strapHasPersistedHold,
+    ): Boolean {
+        if (refused || deviceId.isBlank() || isOnMainLooper()) return false
+        return try {
+            invoker(deviceId)
+        } catch (_: UnsatisfiedLinkError) {
+            if (!persistedHoldUnavailableLogged) {
+                persistedHoldUnavailableLogged = true
+                runCatching { Log.w(TAG, "strapHasPersistedHold unavailable; persisted hold check disabled") }
+            }
+            false
+        }
+    }
+
+    @Volatile private var clearPersistedHoldUnavailableLogged = false
+
+    /**
+     * Explicitly clears a persisted `strap_asked_*` sync hold for [deviceId] after user
+     * confirmation. Fails closed (`false`) on blank [deviceId], latched store, main looper,
+     * active sync, or if the packaged `.so` predates `strapClearPersistedHold`.
+     */
+    internal fun clearPersistedHold(
+        deviceId: String,
+        invoker: (String) -> Boolean = SwiftCore::strapClearPersistedHold,
+    ): Boolean {
+        if (refused || deviceId.isBlank() || isOnMainLooper()) return false
+        return written(false) {
+            try {
+                invoker(deviceId)
+            } catch (_: UnsatisfiedLinkError) {
+                if (!clearPersistedHoldUnavailableLogged) {
+                    clearPersistedHoldUnavailableLogged = true
+                    runCatching { Log.w(TAG, "strapClearPersistedHold unavailable; manual hold clear disabled") }
+                }
+                false
+            }
+        }
     }
 
     internal fun flush() {

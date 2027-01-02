@@ -58,8 +58,8 @@ android {
         targetSdk = 34
         // goose's own release train, apart from the Apple app's MARKETING_VERSION in project.yml; versionCode is
         // Android's own counter (Android plan D11) and moves with every release.
-        versionCode = 11
-        versionName = "0.3.0"
+        versionCode = 12
+        versionName = "0.3.1"
         // Read through `BuildIdentity`, never directly: the strap log and the UI footer have to name the
         // same build, and two readouts of one fact that can be composed separately are how they stop doing so.
         buildConfigField("String", "BUILD_STAMP", "\"$forkBuildStamp\"")

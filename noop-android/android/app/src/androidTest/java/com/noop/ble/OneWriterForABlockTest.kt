@@ -5,6 +5,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.noop.ble.offload.AckDisposition
 import com.noop.ble.offload.InMemoryHistoryOffloadLedger
 import com.noop.ble.offload.NotifyChannel
+import com.noop.ble.offload.RawArchiveReceipt
+import com.noop.ble.offload.RawArchiveResult
+import com.noop.ble.offload.RawChunkArchiveSink
 import com.noop.ble.offload.RawOutboxChunkArchive
 import com.noop.data.StoreWhoopDao
 import com.noop.core.CoreShadowHost
@@ -16,6 +19,7 @@ import com.noop.protocol.Crc
 import com.noop.protocol.DeviceFamily
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -828,6 +832,536 @@ class OneWriterForABlockTest {
         }
     }
 
+    /**
+     * Build 12 end-to-end JNI regression against the packaged native Swift core (`HistoryCore.Native`):
+     * Reproduces the Build 11 incident signature (`60/60 submitted -> empty clock-refreshed 60/0 END ->
+     * restart + fresh correlated structured range -> 62/62 at +4 with DATA_05 events kinds 29 & 110 at
+     * zero-based positions 30 & 31 -> two-phase raw confirmation -> ACK B -> ACK C + HISTORY_COMPLETE`),
+     * plus negative controls for missing range proof, raw archive failure, mismatched raw receipt digest,
+     * and missing prior host ACK submission proof (`AckDisposition.TRANSPORT_DECLINED`).
+     */
+    @Test
+    fun mgCoveredEndThenNextPageAfterRestartThroughJni() {
+        val previousStrap = strap
+        fun bindIsolatedStrap(id: String) {
+            StrapNativeSession.followActive(id)
+            for (attempt in 0 until 100) {
+                if (StrapNativeSession.withFrameWriter { it?.id } == id) break
+                Thread.sleep(50)
+            }
+            assertEquals("isolated test strap must become active writer", id, StrapNativeSession.withFrameWriter { it?.id })
+        }
+        fun structuredRange(trimPage: Long, readPage: Long, writePage: Long, capacityPages: Long = 131_072L) =
+            com.noop.protocol.DataRangeReply.Result.Structured(
+                revision = 1,
+                originSeq = 1,
+                boundaryPage = 0L,
+                readPage = readPage,
+                writePage = writePage,
+                trimPage = trimPage,
+                wrapState = 0L,
+                capacityPages = capacityPages,
+                recordEstimate = 90L,
+                derivedWord = 0L,
+                clocks = List(4) {
+                    com.noop.protocol.DataRangeReply.RangeClock(now, 0L, com.noop.protocol.DataRangeReply.ClockValidity.VALID)
+                },
+                backlogPages = if (writePage >= trimPage) writePage - trimPage else writePage + (capacityPages - trimPage),
+                ringFault = null,
+                estimatedBacklogMinutes = 10L,
+                estimateBasis = com.noop.protocol.DataRangeReply.EstimateBasis.RECORD_ESTIMATE,
+                padBytes = 0,
+            )
+
+        try {
+            val baseUnix = now - 12_000L
+            val trimA = 14L
+            val wordA = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+            val hexA = (le32(trimA) + wordA).joinToString("") { "%02x".format(it) }
+            val trimB = 18L
+            val wordB = byteArrayOf(0x55, 0x66, 0x77, 0x78)
+            val hexB = (le32(trimB) + wordB).joinToString("") { "%02x".format(it) }
+            val trimC = 22L
+            val wordC = byteArrayOf(0x21, 0x32, 0x43, 0x54)
+            val hexC = (le32(trimC) + wordC).joinToString("") { "%02x".format(it) }
+
+            val start49 = meta(kind = 1, trim = 0L)
+            val complete49 = meta(kind = 3, trim = 0L)
+            val recordsA = (0 until 60).map { i -> record(baseUnix + i * 10L) }
+            val endA1 = paddedEnd36(endUnix = now - 120L, declared = 60L, trim = trimA, secondWord = wordA, subsec = 0x0100, seq = 1)
+            val endAEmptyRefreshed1 = paddedEnd36(endUnix = now - 118L, declared = 60L, trim = trimA, secondWord = wordA, subsec = 0x0100, seq = 2)
+            val endAEmptyRefreshed2 = paddedEnd36(endUnix = now - 116L, declared = 60L, trim = trimA, secondWord = wordA, subsec = 0x0100, seq = 3)
+
+            // Block B: 60 distinct type-47 records + 2 DATA_05 type-48 events (kinds 29 & 110) at zero-based positions 30 & 31.
+            val blockBBase = baseUnix + 1_000L
+            val recordsB = (0 until 60).map { i -> record(blockBBase + i * 10L) }
+            val ev29 = eventFrame(kind = 29, unix = blockBBase + 250L, seq = 30)
+            val ev110 = eventFrame(kind = 110, unix = blockBBase + 260L, seq = 31)
+            val bodyB = recordsB.subList(0, 30) + listOf(ev29, ev110) + recordsB.subList(30, 60)
+            assertEquals("Block B body has 62 frames", 62, bodyB.size)
+            val endB1 = paddedEnd36(endUnix = now - 60L, declared = 62L, trim = trimB, secondWord = wordB, subsec = 0x0200, seq = 4)
+            val endBEmpty = paddedEnd36(endUnix = now - 58L, declared = 62L, trim = trimB, secondWord = wordB, subsec = 0x0200, seq = 5)
+            val endBRetry = paddedEnd36(endUnix = now - 20L, declared = 62L, trim = trimB, secondWord = wordB, subsec = 0x0200, seq = 6)
+
+            val recordsC = (0 until 2).map { i -> record(blockBBase + 1_000L + i * 10L) }
+            val endC = paddedEnd36(endUnix = now - 10L, declared = 2L, trim = trimC, secondWord = wordC, subsec = 0x0300, seq = 7)
+
+            // 1. Happy path + negative controls (missing range, raw failure, mismatched raw receipt digest) on isolated strap.
+            val coveredStrap = "one-writer-mg-covered-${System.nanoTime()}"
+            bindIsolatedStrap(coveredStrap)
+            val ledger = InMemoryHistoryOffloadLedger()
+            fun makeSync(
+                id: String,
+                gen: Int,
+                out: MutableList<String>,
+                outLines: MutableList<String>,
+                rawSink: RawChunkArchiveSink = RawOutboxChunkArchive(InMemoryRawOutbox()),
+                disposition: AckDisposition = AckDisposition.SENT,
+            ) = HistorySync(
+                deviceId = id,
+                core = { HistoryCore.Native },
+                ledger = { ledger },
+                rawCopy = rawSink,
+                tell = { block ->
+                    val payload = com.noop.ble.offload.HistoryAck23.positive(block)
+                    assertEquals("opcode 23 payload must be [1] + 8-byte token", 9, payload.bytes.size)
+                    assertEquals(1.toByte(), payload.bytes[0])
+                    out += payload.bytes.joinToString("") { "%02x".format(it) }
+                    disposition
+                },
+                mayTell = { true },
+                generation = { gen },
+                storedByCore = { owner, new -> WhoopRepository.from(context).storedByCore(StreamBatch(), owner, new) },
+                log = { outLines += it },
+            )
+
+            // Attempt 1: 60/60 submitted (END A) -> empty clock-refreshed END A (held) -> extra empty A -> full B + empty B (held).
+            val told1 = mutableListOf<String>()
+            val lines1 = mutableListOf<String>()
+            val sync1 = makeSync(coveredStrap, gen = 1, out = told1, outLines = lines1)
+            assertTrue(sync1.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = 1, mayTell = true))
+            sync1.rangeAtStart = structuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endA1, endAEmptyRefreshed1, endAEmptyRefreshed2, start49) +
+                    bodyB + listOf(endB1, endBEmpty)).forEach { frame ->
+                    sync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync1.ingest(it) }
+                }
+            }
+            sync1.linkEnded()
+            assertEquals("Attempt 1 must emit ONLY [1]+A and zero held-block sends", listOf("01$hexA"), told1)
+            assertEquals("firstHeldBecause must be frameMissed", "frameMissed", sync1.totals.firstHeldBecause)
+            assertEquals("latest heldBecause must be earlierBlockHeld", "earlierBlockHeld", sync1.totals.heldBecause)
+            assertTrue("Attempt 1 logs redacted adjacentEndDiag", lines1.any { it.startsWith("Frames: adjacentEnd ") })
+
+            // Attempt 2 (fresh sync, NO fresh correlated range): B must remain withheld!
+            val told2 = mutableListOf<String>()
+            val lines2 = mutableListOf<String>()
+            val sync2 = makeSync(coveredStrap, gen = 2, out = told2, outLines = lines2)
+            assertTrue(sync2.begin(DeviceFamily.WHOOP5, attemptId = 2L, generation = 2, mayTell = true))
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    sync2.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync2.ingest(it) }
+                }
+            }
+            sync2.linkEnded()
+            assertEquals("B must be withheld without fresh correlated range", emptyList<String>(), told2)
+            assertEquals("frameMissed", sync2.totals.firstHeldBecause)
+
+            // Attempt 3a (fresh correlated range, failing raw archive): B withheld & candidate hold preserved in SQLite!
+            val told3a = mutableListOf<String>()
+            val lines3a = mutableListOf<String>()
+            val failingSink = RawChunkArchiveSink { _, _ -> RawArchiveResult.Failed("disk-full") }
+            val sync3a = makeSync(coveredStrap, gen = 3, out = told3a, outLines = lines3a, rawSink = failingSink)
+            assertTrue(sync3a.begin(DeviceFamily.WHOOP5, attemptId = 3L, generation = 3, mayTell = true))
+            sync3a.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    sync3a.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync3a.ingest(it) }
+                }
+            }
+            sync3a.linkEnded()
+            assertEquals("B must be withheld on raw archive failure", emptyList<String>(), told3a)
+            assertEquals("rawNotStored", sync3a.totals.firstHeldBecause)
+
+            // Attempt 3b (fresh correlated range, mismatched raw receipt digest): B withheld & candidate hold preserved!
+            val told3b = mutableListOf<String>()
+            val lines3b = mutableListOf<String>()
+            val badDigestSink = RawChunkArchiveSink { meta, frames ->
+                RawArchiveResult.Durable(
+                    RawArchiveReceipt(
+                        batchId = meta.batchId,
+                        sha256 = "0".repeat(64),
+                        frames = frames.size,
+                        bytes = frames.sumOf { it.size },
+                    ),
+                )
+            }
+            val sync3b = makeSync(coveredStrap, gen = 4, out = told3b, outLines = lines3b, rawSink = badDigestSink)
+            assertTrue(sync3b.begin(DeviceFamily.WHOOP5, attemptId = 4L, generation = 4, mayTell = true))
+            sync3b.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    sync3b.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync3b.ingest(it) }
+                }
+            }
+            sync3b.linkEnded()
+            assertEquals("B must be withheld on mismatched raw receipt digest", emptyList<String>(), told3b)
+            assertEquals("rawNotStored", sync3b.totals.firstHeldBecause)
+
+            // Attempt 4 (fresh correlated range trimPage=A, readPage=B, healthy raw archive):
+            // B clears covered candidate hold via JNI two-phase durability -> [1]+B, then C -> [1]+C + COMPLETE!
+            val told4 = mutableListOf<String>()
+            val lines4 = mutableListOf<String>()
+            val sync4 = makeSync(coveredStrap, gen = 5, out = told4, outLines = lines4)
+            assertTrue(sync4.begin(DeviceFamily.WHOOP5, attemptId = 5L, generation = 5, mayTell = true))
+            sync4.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            var completed4: HistorySync.Completion? = null
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry, start49) + recordsC + listOf(endC, complete49)).forEach { frame ->
+                    sync4.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ingress ->
+                        sync4.ingest(ingress)?.let { completed4 = it }
+                    }
+                }
+            }
+            sync4.linkEnded()
+            assertEquals("Attempt 4 must emit precisely [1]+B then [1]+C (no second A)", listOf("01$hexB", "01$hexC"), told4)
+            assertNull("Attempt 4 must finish with zero holds", sync4.totals.firstHeldBecause)
+            assertNull(sync4.totals.heldBecause)
+            assertNotNull("Attempt 4 must complete cleanly", completed4)
+            assertFalse("Attempt 4 must not hold back", sync4.totals.holdsBack)
+
+            // Verify zero duplicate HR/RR rows in persisted SQLite across retries!
+            val hrRowsB = runBlocking {
+                StoreWhoopDao().rawHrSamples(coveredStrap, blockBBase - 5L, blockBBase + 650L, 1_000)
+            }
+            assertEquals("60 unique HR rows for Block B with zero duplicates", 60, hrRowsB.size)
+            assertEquals(60, hrRowsB.map { it.ts }.distinct().size)
+
+            // 2. Negative control: missing prior host ACK submission proof (TRANSPORT_DECLINED on A) -> B stays withheld!
+            val declinedStrap = "one-writer-mg-declined-${System.nanoTime()}"
+            bindIsolatedStrap(declinedStrap)
+            val declTold1 = mutableListOf<String>()
+            val declLines1 = mutableListOf<String>()
+            val declSync1 = makeSync(
+                declinedStrap, gen = 1, out = declTold1, outLines = declLines1,
+                disposition = AckDisposition.TRANSPORT_DECLINED,
+            )
+            assertTrue(declSync1.begin(DeviceFamily.WHOOP5, attemptId = 10L, generation = 1, mayTell = true))
+            declSync1.rangeAtStart = structuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endA1, endAEmptyRefreshed1)).forEach { frame ->
+                    declSync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { declSync1.ingest(it) }
+                }
+            }
+            declSync1.linkEnded()
+            assertEquals("declined Attempt 1 still attempted tell for A once", listOf("01$hexA"), declTold1)
+            assertEquals("frameMissed", declSync1.totals.firstHeldBecause)
+
+            val declTold2 = mutableListOf<String>()
+            val declLines2 = mutableListOf<String>()
+            val declSync2 = makeSync(declinedStrap, gen = 2, out = declTold2, outLines = declLines2)
+            assertTrue(declSync2.begin(DeviceFamily.WHOOP5, attemptId = 11L, generation = 2, mayTell = true))
+            declSync2.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    declSync2.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { declSync2.ingest(it) }
+                }
+            }
+            declSync2.linkEnded()
+            assertEquals("B must remain withheld when prior A was TRANSPORT_DECLINED (no submission proof)", emptyList<String>(), declTold2)
+            assertEquals("frameMissed", declSync2.totals.firstHeldBecause)
+
+            // 3. Blocker 2 JNI negative control: Attempt 1 WITHOUT fresh correlated range -> B stays withheld!
+            val noPriorRangeStrap = "one-writer-mg-no-prior-range-${System.nanoTime()}"
+            bindIsolatedStrap(noPriorRangeStrap)
+            val nrTold1 = mutableListOf<String>()
+            val nrLines1 = mutableListOf<String>()
+            val nrSync1 = makeSync(noPriorRangeStrap, gen = 1, out = nrTold1, outLines = nrLines1)
+            assertTrue(nrSync1.begin(DeviceFamily.WHOOP5, attemptId = 20L, generation = 1, mayTell = true))
+            // Deliberately omit nrSync1.rangeAtStart in Attempt 1.
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endA1, endAEmptyRefreshed1)).forEach { frame ->
+                    nrSync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { nrSync1.ingest(it) }
+                }
+            }
+            nrSync1.linkEnded()
+            assertEquals("Attempt 1 without priorRange still ACKs A once", listOf("01$hexA"), nrTold1)
+            assertEquals("frameMissed", nrSync1.totals.firstHeldBecause)
+
+            val nrTold2 = mutableListOf<String>()
+            val nrLines2 = mutableListOf<String>()
+            val nrSync2 = makeSync(noPriorRangeStrap, gen = 2, out = nrTold2, outLines = nrLines2)
+            assertTrue(nrSync2.begin(DeviceFamily.WHOOP5, attemptId = 21L, generation = 2, mayTell = true))
+            nrSync2.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    nrSync2.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { nrSync2.ingest(it) }
+                }
+            }
+            nrSync2.linkEnded()
+            assertEquals("B must remain withheld when Attempt 1 lacked a correlated GET_DATA_RANGE (Blocker 2)", emptyList<String>(), nrTold2)
+            assertEquals("frameMissed", nrSync2.totals.firstHeldBecause)
+
+            // 4. Blocker 4 JNI negative control: Kotlin frameLost() between A and empty END propagates strapSyncNoteLoss -> B stays withheld!
+            val noteLossStrap = "one-writer-mg-noteloss-${System.nanoTime()}"
+            bindIsolatedStrap(noteLossStrap)
+            val nlTold1 = mutableListOf<String>()
+            val nlLines1 = mutableListOf<String>()
+            val nlSync1 = makeSync(noteLossStrap, gen = 1, out = nlTold1, outLines = nlLines1)
+            assertTrue(nlSync1.begin(DeviceFamily.WHOOP5, attemptId = 30L, generation = 1, mayTell = true))
+            nlSync1.rangeAtStart = structuredRange(trimPage = 0L, readPage = 0L, writePage = 90L)
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endA1)).forEach { frame ->
+                    nlSync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { nlSync1.ingest(it) }
+                }
+                // Inject Kotlin handoff/ATT loss BEFORE the clock-refreshed empty END arrives.
+                nlSync1.frameLost()
+                nlSync1.bind(endAEmptyRefreshed1, channel = NotifyChannel.W5_DATA_05)?.let { nlSync1.ingest(it) }
+            }
+            nlSync1.linkEnded()
+            assertEquals("Attempt 1 emitted A before frameLost", listOf("01$hexA"), nlTold1)
+            assertEquals("frameMissed", nlSync1.totals.firstHeldBecause)
+
+            val nlTold2 = mutableListOf<String>()
+            val nlLines2 = mutableListOf<String>()
+            val nlSync2 = makeSync(noteLossStrap, gen = 2, out = nlTold2, outLines = nlLines2)
+            assertTrue(nlSync2.begin(DeviceFamily.WHOOP5, attemptId = 31L, generation = 2, mayTell = true))
+            nlSync2.rangeAtStart = structuredRange(trimPage = trimA, readPage = trimB, writePage = trimA + 90L)
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    nlSync2.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { nlSync2.ingest(it) }
+                }
+            }
+            nlSync2.linkEnded()
+            assertEquals("B must remain withheld when frameLost propagated strapSyncNoteLoss before empty END (Blocker 4)", emptyList<String>(), nlTold2)
+            assertEquals("frameMissed", nlSync2.totals.firstHeldBecause)
+
+            // 5. Blocker 6 JNI negative + positive control: ordinary 59/60 hold requires BOTH raw durability AND mayTell before clearing!
+            val ordinaryHoldStrap = "one-writer-mg-ordhold-${System.nanoTime()}"
+            bindIsolatedStrap(ordinaryHoldStrap)
+            val ordTold1 = mutableListOf<String>()
+            val ordLines1 = mutableListOf<String>()
+            val ordSync1 = makeSync(ordinaryHoldStrap, gen = 1, out = ordTold1, outLines = ordLines1)
+            assertTrue(ordSync1.begin(DeviceFamily.WHOOP5, attemptId = 40L, generation = 1, mayTell = true))
+            runBlocking {
+                (listOf(start49) + recordsA.subList(0, 59) + listOf(endA1)).forEach { frame ->
+                    ordSync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ordSync1.ingest(it) }
+                }
+            }
+            ordSync1.linkEnded()
+            assertEquals("short 59/60 block must hold", emptyList<String>(), ordTold1)
+            assertEquals("frameMissed", ordSync1.totals.firstHeldBecause)
+
+            // Attempt 2a: exact 60/60 replay with failing raw archive -> 0 ACKs, hold preserved in SQLite!
+            val ordTold2a = mutableListOf<String>()
+            val ordLines2a = mutableListOf<String>()
+            val ordSync2a = makeSync(ordinaryHoldStrap, gen = 2, out = ordTold2a, outLines = ordLines2a, rawSink = failingSink)
+            assertTrue(ordSync2a.begin(DeviceFamily.WHOOP5, attemptId = 41L, generation = 2, mayTell = true))
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endAEmptyRefreshed1)).forEach { frame ->
+                    ordSync2a.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ordSync2a.ingest(it) }
+                }
+            }
+            ordSync2a.linkEnded()
+            assertEquals("exact replay with failing raw archive must emit 0 ACKs", emptyList<String>(), ordTold2a)
+            assertEquals("rawNotStored", ordSync2a.totals.firstHeldBecause)
+
+            // Attempt 2b: exact 60/60 replay in peek mode (mayTell=false) -> 0 ACKs, hold preserved in SQLite!
+            val ordTold2b = mutableListOf<String>()
+            val ordLines2b = mutableListOf<String>()
+            val ordSync2b = HistorySync(
+                deviceId = ordinaryHoldStrap,
+                core = { HistoryCore.Native },
+                ledger = { ledger },
+                rawCopy = RawOutboxChunkArchive(InMemoryRawOutbox()),
+                tell = { block ->
+                    val payload = com.noop.ble.offload.HistoryAck23.positive(block)
+                    ordTold2b += payload.bytes.joinToString("") { "%02x".format(it) }
+                    AckDisposition.SENT
+                },
+                mayTell = { false },
+                generation = { 3 },
+                storedByCore = { owner, new -> WhoopRepository.from(context).storedByCore(StreamBatch(), owner, new) },
+                log = { ordLines2b += it },
+            )
+            assertTrue(ordSync2b.begin(DeviceFamily.WHOOP5, attemptId = 42L, generation = 3, mayTell = false))
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endAEmptyRefreshed1)).forEach { frame ->
+                    ordSync2b.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ordSync2b.ingest(it) }
+                }
+            }
+            ordSync2b.linkEnded()
+            assertEquals("exact replay in peek mode must emit 0 ACKs", emptyList<String>(), ordTold2b)
+
+            // Verify hold STILL blocks a disjoint block B (proving neither Attempt 2a nor Attempt 2b cleared the hold!).
+            val ordTold2c = mutableListOf<String>()
+            val ordLines2c = mutableListOf<String>()
+            val ordSync2c = makeSync(ordinaryHoldStrap, gen = 4, out = ordTold2c, outLines = ordLines2c)
+            assertTrue(ordSync2c.begin(DeviceFamily.WHOOP5, attemptId = 43L, generation = 4, mayTell = true))
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endBRetry)).forEach { frame ->
+                    ordSync2c.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ordSync2c.ingest(it) }
+                }
+            }
+            ordSync2c.linkEnded()
+            assertEquals("disjoint B must still be held after raw-failed & peek replays (Blocker 6)", emptyList<String>(), ordTold2c)
+            assertEquals("frameMissed", ordSync2c.totals.firstHeldBecause)
+
+            // Attempt 3: exact 60/60 replay with healthy raw archive + mayTell=true -> clears hold & emits [1]+A!
+            val ordTold3 = mutableListOf<String>()
+            val ordLines3 = mutableListOf<String>()
+            val ordSync3 = makeSync(ordinaryHoldStrap, gen = 5, out = ordTold3, outLines = ordLines3)
+            assertTrue(ordSync3.begin(DeviceFamily.WHOOP5, attemptId = 44L, generation = 5, mayTell = true))
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endAEmptyRefreshed1)).forEach { frame ->
+                    ordSync3.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ordSync3.ingest(it) }
+                }
+            }
+            ordSync3.linkEnded()
+            assertEquals("exact 60/60 replay clears hold once raw + mayTell succeed", listOf("01$hexA"), ordTold3)
+            assertNull("no hold left after verified exact replay", ordSync3.totals.firstHeldBecause)
+        } finally {
+            StrapNativeSession.followActive(previousStrap)
+            for (attempt in 0 until 100) {
+                if (StrapNativeSession.withFrameWriter { it?.id } == previousStrap) break
+                Thread.sleep(50)
+            }
+        }
+    }
+
+    /**
+     * Build 12 V4 end-to-end JNI regression against packaged `libgoose_core.so`:
+     * Seeds an ordinary legacy Build-11-style `60/0` persisted hold (no Attempt-1 `priorRange`,
+     * no covered-candidate marker) alongside persisted HR rows and `strap_trim`, proves:
+     * 1. `StrapNativeSession.hasPersistedHold(legacyStrap)` is `true` and clean `62/62` `B` at `+4` is blocked (`0` ACKs).
+     * 2. `StrapNativeSession.clearPersistedHold(legacyStrap)` returns `false` while a sync handle is open.
+     * 3. Once sync ends, `StrapNativeSession.clearPersistedHold(legacyStrap)` returns `true`, `hasPersistedHold` becomes `false`,
+     *    a second call returns `false`, and all previously stored HR rows stay 100% untouched.
+     * 4. A fresh sync then drains clean `62/62` `B` at `+4` and emits `[1]+B` cleanly.
+     */
+    @Test
+    fun manualClearPersistedHoldUnsticksLegacyBuild11HoldThroughJni() {
+        val previousStrap = strap
+        val legacyStrap = "one-writer-mg-legacy-clear-${System.nanoTime()}"
+        StrapNativeSession.followActive(legacyStrap)
+        for (attempt in 0 until 100) {
+            if (StrapNativeSession.withFrameWriter { it?.id } == legacyStrap) break
+            Thread.sleep(50)
+        }
+        assertEquals("isolated legacy strap must become active writer", legacyStrap, StrapNativeSession.withFrameWriter { it?.id })
+
+        try {
+            val baseUnix = now - 14_000L
+            val trimA = 14L
+            val wordA = byteArrayOf(0x11, 0x22, 0x33, 0x44)
+            val hexA = (le32(trimA) + wordA).joinToString("") { "%02x".format(it) }
+            val trimB = 18L
+            val wordB = byteArrayOf(0x55, 0x66, 0x77, 0x78)
+            val hexB = (le32(trimB) + wordB).joinToString("") { "%02x".format(it) }
+
+            val start49 = meta(kind = 1, trim = 0L)
+            val complete49 = meta(kind = 3, trim = 0L)
+            val recordsA = (0 until 60).map { i -> record(baseUnix + i * 10L) }
+            val endA1 = paddedEnd36(endUnix = now - 120L, declared = 60L, trim = trimA, secondWord = wordA, subsec = 0x0100, seq = 1)
+            val endAEmptyRefreshed = paddedEnd36(endUnix = now - 118L, declared = 60L, trim = trimA, secondWord = wordA, subsec = 0x0100, seq = 2)
+
+            val blockBBase = baseUnix + 1_000L
+            val recordsB = (0 until 60).map { i -> record(blockBBase + i * 10L) }
+            val ev29 = eventFrame(kind = 29, unix = blockBBase + 250L, seq = 30)
+            val ev110 = eventFrame(kind = 110, unix = blockBBase + 260L, seq = 31)
+            val bodyB = recordsB.subList(0, 30) + listOf(ev29, ev110) + recordsB.subList(30, 60)
+            val endB = paddedEnd36(endUnix = now - 20L, declared = 62L, trim = trimB, secondWord = wordB, subsec = 0x0200, seq = 3)
+
+            val ledger = InMemoryHistoryOffloadLedger()
+            fun makeSync(gen: Int, out: MutableList<String>) = HistorySync(
+                deviceId = legacyStrap,
+                core = { HistoryCore.Native },
+                ledger = { ledger },
+                rawCopy = RawOutboxChunkArchive(InMemoryRawOutbox()),
+                tell = { block ->
+                    val payload = com.noop.ble.offload.HistoryAck23.positive(block)
+                    out += payload.bytes.joinToString("") { "%02x".format(it) }
+                    AckDisposition.SENT
+                },
+                mayTell = { true },
+                generation = { gen },
+                storedByCore = { owner, new -> WhoopRepository.from(context).storedByCore(StreamBatch(), owner, new) },
+            )
+
+            // 1. Seed persisted HR rows (Block A 60/60) + legacy ordinary 60/0 hold (no Attempt-1 rangeAtStart).
+            val told1 = mutableListOf<String>()
+            val sync1 = makeSync(gen = 1, out = told1)
+            assertTrue(sync1.begin(DeviceFamily.WHOOP5, attemptId = 1L, generation = 1, mayTell = true))
+            runBlocking {
+                (listOf(start49) + recordsA + listOf(endA1, endAEmptyRefreshed)).forEach { frame ->
+                    sync1.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync1.ingest(it) }
+                }
+            }
+            sync1.linkEnded()
+            assertEquals("Block A committed once", listOf("01$hexA"), told1)
+            assertEquals("frameMissed", sync1.totals.firstHeldBecause)
+            assertTrue("legacy ordinary hold must report hasPersistedHold == true", StrapNativeSession.hasPersistedHold(legacyStrap))
+            val hrBeforeClear = runBlocking {
+                StoreWhoopDao().rawHrSamples(legacyStrap, baseUnix - 5L, baseUnix + 650L, 1_000)
+            }
+            assertEquals("60 persisted HR rows exist before clear", 60, hrBeforeClear.size)
+
+            // 2. Clean 62/62 Block B is blocked, and clearPersistedHold refuses while sync handle is open!
+            val told2 = mutableListOf<String>()
+            val sync2 = makeSync(gen = 2, out = told2)
+            assertTrue(sync2.begin(DeviceFamily.WHOOP5, attemptId = 2L, generation = 2, mayTell = true))
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endB)).forEach { frame ->
+                    sync2.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { sync2.ingest(it) }
+                }
+            }
+            assertEquals("clean B must be blocked by legacy hold", emptyList<String>(), told2)
+            assertEquals("frameMissed", sync2.totals.firstHeldBecause)
+            assertFalse(
+                "strapClearPersistedHold MUST return false while sync handle is open",
+                StrapNativeSession.clearPersistedHold(legacyStrap),
+            )
+            assertTrue("hold must stay active after refused mid-sync clear", StrapNativeSession.hasPersistedHold(legacyStrap))
+            sync2.linkEnded()
+
+            // 3. After sync ends, explicit clearPersistedHold succeeds once, leaves stored HR rows intact, and second call returns false.
+            assertTrue("strapClearPersistedHold must return true when idle", StrapNativeSession.clearPersistedHold(legacyStrap))
+            assertFalse("hasPersistedHold must be false after clear", StrapNativeSession.hasPersistedHold(legacyStrap))
+            assertFalse("second clearPersistedHold must return false", StrapNativeSession.clearPersistedHold(legacyStrap))
+            val hrAfterClear = runBlocking {
+                StoreWhoopDao().rawHrSamples(legacyStrap, baseUnix - 5L, baseUnix + 650L, 1_000)
+            }
+            assertEquals("all 60 previously stored HR rows must stay untouched", 60, hrAfterClear.size)
+
+            // 4. Fresh sync drains clean 62/62 Block B at +4 and emits [1]+B cleanly!
+            val told3 = mutableListOf<String>()
+            val sync3 = makeSync(gen = 3, out = told3)
+            assertTrue(sync3.begin(DeviceFamily.WHOOP5, attemptId = 3L, generation = 3, mayTell = true))
+            var completed3: HistorySync.Completion? = null
+            runBlocking {
+                (listOf(start49) + bodyB + listOf(endB, complete49)).forEach { frame ->
+                    sync3.bind(frame, channel = NotifyChannel.W5_DATA_05)?.let { ingress ->
+                        sync3.ingest(ingress)?.let { completed3 = it }
+                    }
+                }
+            }
+            sync3.linkEnded()
+            assertEquals("Block B drains cleanly and emits [1]+B after manual clear", listOf("01$hexB"), told3)
+            assertNull("no hold on recovered sync", sync3.totals.firstHeldBecause)
+            assertNotNull("HISTORY_COMPLETE settles cleanly", completed3)
+            val hrBlockB = runBlocking {
+                StoreWhoopDao().rawHrSamples(legacyStrap, blockBBase - 5L, blockBBase + 650L, 1_000)
+            }
+            assertEquals("60 unique HR rows for Block B with zero duplicates", 60, hrBlockB.size)
+        } finally {
+            StrapNativeSession.followActive(previousStrap)
+            for (attempt in 0 until 100) {
+                if (StrapNativeSession.withFrameWriter { it?.id } == previousStrap) break
+                Thread.sleep(50)
+            }
+        }
+    }
+
     private fun blockIsStoredOnce(mode: String, from: Long, ackOn: Boolean, token: ByteArray = byteArrayOf(1, 2, 3, 4)) {
         val seconds = listOf(from, from + 10, from + 20)
         val block = listOf(meta(1, 0)) + seconds.map { record(it) } + listOf(meta(2, from, token), meta(3, 0))
@@ -882,8 +1416,18 @@ class OneWriterForABlockTest {
         return sealWhoop5(inner)
     }
 
-    private fun paddedEnd36(endUnix: Long, declared: Long, trim: Long, secondWord: ByteArray, packetType: Int = 49): ByteArray {
-        val inner = byteArrayOf(packetType.toByte(), 0, 2) + le32(endUnix) + ByteArray(2) + le32(declared) + le32(trim) + secondWord + ByteArray(3)
+    private fun paddedEnd36(
+        endUnix: Long,
+        declared: Long,
+        trim: Long,
+        secondWord: ByteArray,
+        packetType: Int = 49,
+        subsec: Int = 0,
+        seq: Int = 0,
+    ): ByteArray {
+        val subsecBytes = byteArrayOf((subsec and 0xFF).toByte(), ((subsec ushr 8) and 0xFF).toByte())
+        val inner = byteArrayOf(packetType.toByte(), (seq and 0xFF).toByte(), 2) +
+            le32(endUnix) + subsecBytes + le32(declared) + le32(trim) + secondWord + ByteArray(3)
         return sealWhoop5(inner)
     }
 

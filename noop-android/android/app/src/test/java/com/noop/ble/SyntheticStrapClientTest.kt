@@ -760,6 +760,66 @@ class SyntheticStrapClientTest {
     }
 
     @Test
+    fun `Blocker 9 late correlated GET_DATA_RANGE after 2s fallback forwards trimPage without double kick or backdating telemetry`() {
+        val link = dataRangeLink(SyntheticStrap.DataRangeScenario.PendingOnly(pad4 = true))
+        val standIn = link.client.historyCore as HistoryCoreStandIn
+        link.beginBackfill()
+
+        // 2s fallback fires SEND_HISTORICAL_DATA once; pre-range stays unavailable.
+        ShadowLooper.runUiThreadTasks()
+        ShadowLooper.idleMainLooper(2005, TimeUnit.MILLISECONDS)
+        assertEquals("single cmd 22 on 2s fallback", listOf(34, 22), whoop5WriteSummary(link.ops).map { it.first })
+        assertEquals("no external range forwarded yet (only begin's -1 reset)", listOf(Triple(-1L, -1L, -1L)), standIn.externalRanges)
+        assertEquals(null, link.client.assembly.diagnostics.activeOffloadRangeBefore)
+        assertEquals(null, link.sync.rangeAtStart)
+
+        // Uncorrelated reply (wrong originSeq = 99) MUST be ignored by setExternalRange and leave correlation armed.
+        val wrongSeq = SyntheticStrap.sealWhoop5Response(
+            0x61, 34, 99, 1, baseRangeBody(trimPage = 100L, writePage = 400L, capacityPages = 1024L), pad4 = true,
+        )
+        link.deliverNotification(link.respChar, wrongSeq)
+        assertEquals("uncorrelated reply must NOT forward to setExternalRange", listOf(Triple(-1L, -1L, -1L)), standIn.externalRanges)
+
+        // Matching correlated SUCCESS(1) (originSeq = 1) arrives after fallback kick:
+        // forwards trimPage=200 (NEVER readPage=352), writePage=500, cap=1024 WITHOUT double-kicking or backdating pre-range!
+        val matchedLate = SyntheticStrap.sealWhoop5Response(
+            0x62, 34, 1, 1, baseRangeBody(trimPage = 200L, writePage = 500L, capacityPages = 1024L), pad4 = true,
+        )
+        link.deliverNotification(link.respChar, matchedLate)
+        ShadowLooper.idleMainLooper(250, TimeUnit.MILLISECONDS)
+        assertEquals("must NOT kick cmd 22 a second time", listOf(34, 22), whoop5WriteSummary(link.ops).map { it.first })
+        assertEquals(
+            "late correlated range MUST forward trimPage (200), never readPage (352)",
+            listOf(Triple(-1L, -1L, -1L), Triple(200L, 500L, 1024L)),
+            standIn.externalRanges,
+        )
+        assertEquals("pre-range telemetry MUST NOT be backdated after fallback kick", null, link.client.assembly.diagnostics.activeOffloadRangeBefore)
+        assertEquals("rangeAtStart MUST remain null after fallback kick", null, link.sync.rangeAtStart)
+
+        // A second duplicate reply with originSeq = 1 is ignored once the correlated request was consumed.
+        val duplicateLate = SyntheticStrap.sealWhoop5Response(
+            0x63, 34, 1, 1, baseRangeBody(trimPage = 210L, writePage = 600L, capacityPages = 1024L), pad4 = true,
+        )
+        link.deliverNotification(link.respChar, duplicateLate)
+        assertEquals(
+            "duplicate late reply must NOT overwrite forwarded external range",
+            listOf(Triple(-1L, -1L, -1L), Triple(200L, 500L, 1024L)),
+            standIn.externalRanges,
+        )
+
+        // Stale-generation reply after offload generation advances MUST be ignored.
+        val staleSeq = 1
+        link.client.assembly.diagnostics.offloadRangeBeforeSeq = staleSeq
+        link.client.assembly.diagnostics.offloadRangeBeforeGeneration = link.client.assembly.history.offloadGeneration.get() - 1
+        standIn.externalRanges.clear()
+        val staleGenReply = SyntheticStrap.sealWhoop5Response(
+            0x64, 34, staleSeq, 1, baseRangeBody(trimPage = 220L, writePage = 650L, capacityPages = 1024L), pad4 = true,
+        )
+        link.deliverNotification(link.respChar, staleGenReply)
+        assertEquals("stale-generation reply must NOT forward to setExternalRange", emptyList<Triple<Long, Long, Long>>(), standIn.externalRanges)
+    }
+
+    @Test
     fun `R07 and R08 failure shapes and malformed frames incl EVENT 34 never overwrite a prior good sample, while rev-2 uses HEURISTIC`() {
         android.os.SystemClock.setCurrentTimeMillis(1_800_000_000_000L)
         val link = dataRangeLink(scenario = null)

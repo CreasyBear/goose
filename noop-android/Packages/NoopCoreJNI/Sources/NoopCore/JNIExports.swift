@@ -210,11 +210,111 @@ public func jniStrapSyncAnswer(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jcl
                                                             timeout: Double(timeoutMs) / 1000)))
 }
 
+@_cdecl("Java_com_noop_core_SwiftCore_strapRecordHostAckSubmitted")
+public func jniStrapRecordHostAckSubmitted(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ sync: jlong,
+    _ block: jlong,
+    _ endData: jbyteArray?,
+    _ digest: jstring?,
+    _ rawDurable: jboolean,
+    _ timeoutMs: jlong
+) -> jboolean {
+    guard let env, let endData, let digest,
+          let endBytes = bytes(env, endData),
+          let digestStr = string(env, digest) else {
+        return jboolean(JNI_FALSE)
+    }
+    let ok = ShadowSession.recordHostAckSubmitted(
+        Int64(sync),
+        block: Int64(block),
+        endData: endBytes,
+        digest: digestStr,
+        rawDurable: rawDurable != 0,
+        timeout: Double(timeoutMs) / 1000
+    )
+    return jboolean(ok ? JNI_TRUE : JNI_FALSE)
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapSyncNoteLoss")
+public func jniStrapSyncNoteLoss(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ sync: jlong,
+    _ block: jlong,
+    _ timeoutMs: jlong
+) -> jboolean {
+    let ok = ShadowSession.syncNoteLoss(
+        Int64(sync),
+        block: Int64(block),
+        timeout: Double(timeoutMs) / 1000
+    )
+    return jboolean(ok ? JNI_TRUE : JNI_FALSE)
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapConfirmCandidateRawDurable")
+public func jniStrapConfirmCandidateRawDurable(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ sync: jlong,
+    _ block: jlong,
+    _ endData: jbyteArray?,
+    _ digest: jstring?,
+    _ frameCount: jint,
+    _ byteSize: jlong,
+    _ rawSha256: jstring?,
+    _ timeoutMs: jlong
+) -> jstring? {
+    guard let env else { return nil }
+    guard let endData, let digest, let rawSha256,
+          let endBytes = bytes(env, endData),
+          let digestStr = string(env, digest),
+          let shaStr = string(env, rawSha256) else {
+        return json(env, CoreRead.json(HistoryBlockAnswer(heldBecause: .rawNotStored)))
+    }
+    let answer = ShadowSession.confirmCandidateRawDurable(
+        Int64(sync),
+        block: Int64(block),
+        endData: endBytes,
+        digest: digestStr,
+        frameCount: Int(frameCount),
+        byteSize: Int64(byteSize),
+        rawSha256: shaStr,
+        timeout: Double(timeoutMs) / 1000
+    )
+    return json(env, CoreRead.json(answer))
+}
+
 @_cdecl("Java_com_noop_core_SwiftCore_strapSyncEnd")
 public func jniStrapSyncEnd(_ env: UnsafeMutablePointer<JNIEnv?>?, _ cls: jclass?, _ sync: jlong,
                             _ timeoutMs: jlong) -> jstring? {
     guard let env else { return nil }
     return json(env, ShadowSession.syncEnd(Int64(sync), timeout: Double(timeoutMs) / 1000).map(CoreRead.json))
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapHasPersistedHold")
+public func jniStrapHasPersistedHold(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ deviceId: jstring?
+) -> jboolean {
+    guard let env, let deviceId, let id = string(env, deviceId) else {
+        return jboolean(JNI_FALSE)
+    }
+    return jboolean(ShadowSession.hasPersistedHold(deviceId: id) ? JNI_TRUE : JNI_FALSE)
+}
+
+@_cdecl("Java_com_noop_core_SwiftCore_strapClearPersistedHold")
+public func jniStrapClearPersistedHold(
+    _ env: UnsafeMutablePointer<JNIEnv?>?,
+    _ cls: jclass?,
+    _ deviceId: jstring?
+) -> jboolean {
+    guard let env, let deviceId, let id = string(env, deviceId) else {
+        return jboolean(JNI_FALSE)
+    }
+    return jboolean(ShadowSession.clearPersistedHold(deviceId: id) ? JNI_TRUE : JNI_FALSE)
 }
 
 @_cdecl("Java_com_noop_core_SwiftCore_strapScoringWaits")

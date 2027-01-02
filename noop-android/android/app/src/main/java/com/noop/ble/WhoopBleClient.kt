@@ -234,6 +234,8 @@ class WhoopBleClient(
     fun disableWhoop5DeepData() = assembly.disableWhoop5DeepData()
     fun clearR22DisableReport() = assembly.clearR22DisableReport()
     fun syncNow() = assembly.syncNow()
+    fun refreshPersistedSyncHold() = assembly.refreshPersistedSyncHold()
+    suspend fun clearStuckSyncHold(): Boolean = assembly.clearStuckSyncHold()
     fun onForeground() = assembly.onForeground()
     fun abortBackfill() = assembly.abortBackfill()
     internal suspend fun sendHistoryAck(payload: com.noop.ble.offload.Ack23Payload): com.noop.ble.offload.AckDisposition =

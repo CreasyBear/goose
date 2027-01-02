@@ -147,8 +147,62 @@ internal object SwiftCore {
      */
     external fun strapSyncAnswer(sync: Long, block: Long, timeoutMs: Long): String?
 
+    /**
+     * Records ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+     * BLE ACK submission (`SENT`) succeeded for `(sync, block, endData, digest)`.
+     * Descriptor: `(JJ[BLjava/lang/String;ZJ)Z`.
+     */
+    external fun strapRecordHostAckSubmitted(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        rawDurable: Boolean,
+        timeoutMs: Long,
+    ): Boolean
+
+    /**
+     * Synchronously propagates an inbound Kotlin/ATT/handoff loss event on active sync [sync] in
+     * strict arrival order BEFORE any subsequent `strapSyncFrameWithOrigin` / `strapSyncAnswer`.
+     * Descriptor: `(JJJ)Z`.
+     */
+    external fun strapSyncNoteLoss(
+        sync: Long,
+        block: Long,
+        timeoutMs: Long,
+    ): Boolean
+
+    /**
+     * Phase 2 of two-phase covered-candidate hold clearance: confirms provisional host raw-archive
+     * durability and returns the committed `HistoryBlockAnswer` JSON (or null on timeout/error).
+     * Descriptor: `(JJ[BLjava/lang/String;IJLjava/lang/String;J)Ljava/lang/String;`.
+     */
+    external fun strapConfirmCandidateRawDurable(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+        timeoutMs: Long,
+    ): String?
+
     /** `HistorySyncAnswer` as JSON, or null when it did not come in time. */
     external fun strapSyncEnd(sync: Long, timeoutMs: Long): String?
+
+    /**
+     * Returns `true` iff the store currently holds a persisted `strap_asked_*` sync hold for
+     * [deviceId]. Descriptor: `(Ljava/lang/String;)Z`.
+     */
+    external fun strapHasPersistedHold(deviceId: String): Boolean
+
+    /**
+     * Explicitly clears a persisted `strap_asked_*` sync hold (and any covered-candidate marker)
+     * for [deviceId] after user confirmation. Refuses fail-closed (`false`) while any sync is
+     * active or when no hold exists. Descriptor: `(Ljava/lang/String;)Z`.
+     */
+    external fun strapClearPersistedHold(deviceId: String): Boolean
 
     /** True while scoring waits, because the strap hands over its history (`OffloadWatch`). */
     external fun strapScoringWaits(): Boolean

@@ -362,6 +362,8 @@ final class BleGattTransport {
         disHwRev = nil
         disFirmware = nil
         whoop5NotifyCharacteristics.removeAll()
+        questions.begin(.getDataRange)
+        questions.begin(.abortHistoricalTransmits)
     }
 
     func resetAccountingOnConnect() {
@@ -410,6 +412,8 @@ final class BleGattTransport {
         clientHelloWriteAt = nil
         whoop5SessionStarted = false
         clock.reset()
+        questions.begin(.getDataRange)
+        questions.begin(.abortHistoricalTransmits)
         connectHandshakeDone = false
         state.historyReady = false
         cmdNotifyConfirmedActive = false
@@ -1250,6 +1254,23 @@ final class BleGattTransport {
     func recordSentGetDataRangeForTest(seq: UInt8) {
         questions.begin(.getDataRange)
         questions.sent(.getDataRange, number: seq)
+    }
+
+    /// Retire any prior outstanding `ABORT_HISTORICAL_TRANSMITS(20)` question before sending a new one (Blocker 10).
+    func beginAbortHistoricalTransmitsQuestion() {
+        questions.begin(.abortHistoricalTransmits)
+    }
+
+    /// True IFF `parsed` is an intact `COMMAND_RESPONSE` matching the sequence number of the current
+    /// outstanding `ABORT_HISTORICAL_TRANSMITS(20)` request on this link (Blocker 10).
+    func acceptAbortHistoricalTransmitsReply(_ parsed: ParsedFrame) -> Bool {
+        guard parsed.ok, parsed.typeName == "COMMAND_RESPONSE" else { return false }
+        return isOfNow(.abortHistoricalTransmits, parsed)
+    }
+
+    func recordSentAbortHistoricalTransmitsForTest(seq: UInt8) {
+        questions.begin(.abortHistoricalTransmits)
+        questions.sent(.abortHistoricalTransmits, number: seq)
     }
 
     /// The strap said what its clock reads.

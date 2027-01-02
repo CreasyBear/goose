@@ -137,11 +137,15 @@ final class BleHeuristicsTests: XCTestCase {
         func le32(_ v: UInt32) -> [UInt8] {
             [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)]
         }
-        // Synthetic WHOOP 5 GET_DATA_RANGE SUCCESS(1) frame: cmdOff = 10, result @ 12 = 1,
-        // payloadOffset = 11, W @ 22, U @ 26, T @ 34, plus 4-byte CRC32 trailer (>= 42 bytes).
-        var frame = [UInt8](repeating: 0, count: 44)
-        frame[10] = 34
+        // Strict WHOOP 5 GET_DATA_RANGE(34) SUCCESS(1) revision-1 frame:
+        // 8-byte header + [0x24, seq, 34, respSeq, 1] (5 bytes -> cmdOff = 10, bodyStart = 13)
+        // + 65-byte rev-1 body (body[0] = 1, W @ body+9 = 22, U @ body+13 = 26, T @ body+21 = 34)
+        // + 4-byte CRC32 trailer = 82 bytes total (or 84 bytes with 2 zero pad bytes).
+        var frame = [UInt8](repeating: 0, count: 82)
+        frame[8] = 0x24                                   // COMMAND_RESPONSE
+        frame[10] = 34                                    // GET_DATA_RANGE
         frame[12] = 1                                     // SUCCESS(1)
+        frame[13] = 1                                     // revision == 1
         frame.replaceSubrange(22..<26, with: le32(800))   // write pointer W
         frame.replaceSubrange(26..<30, with: le32(575))   // read/trim pointer U
         frame.replaceSubrange(34..<38, with: le32(4096))  // capacity T
@@ -150,11 +154,42 @@ final class BleHeuristicsTests: XCTestCase {
                        ExternalTrimRange(readPointer: 575, writePointer: 800, capacity: 4096))
         XCTAssertEqual(DataRange.pagesBehind(from: frame, cmdOff: 10), 225)
 
+        // 67-byte body with 2 trailing zero pad bytes (84 total bytes) is also accepted.
+        var padded67 = Array(frame.prefix(78)) + [0x00, 0x00] + [0, 0, 0, 0]
+        XCTAssertEqual(DataRange.externalTrimRange(from: padded67, cmdOff: 10),
+                       ExternalTrimRange(readPointer: 575, writePointer: 800, capacity: 4096))
+        // Non-zero trailing pad bytes must be rejected.
+        padded67[78] = 0x01
+        XCTAssertNil(DataRange.externalTrimRange(from: padded67, cmdOff: 10))
+
         // Failed (result=0) and PENDING (result=2) replies must NOT yield an ExternalTrimRange.
         var failed = frame; failed[12] = 0
         XCTAssertNil(DataRange.externalTrimRange(from: failed, cmdOff: 10))
         var pending = frame; pending[12] = 2
         XCTAssertNil(DataRange.externalTrimRange(from: pending, cmdOff: 10))
+
+        // Wrong packet type or opcode must be rejected.
+        var wrongType = frame; wrongType[8] = 0x25
+        XCTAssertNil(DataRange.externalTrimRange(from: wrongType, cmdOff: 10))
+        var wrongOp = frame; wrongOp[10] = 35
+        XCTAssertNil(DataRange.externalTrimRange(from: wrongOp, cmdOff: 10))
+
+        // Legacy 27-byte revision-0 frame (44 total bytes) and unknown revision (rev 0 or 2) MUST be rejected.
+        var shortRev0 = Array(frame.prefix(40)) + [0, 0, 0, 0]
+        shortRev0[13] = 0
+        XCTAssertNil(DataRange.externalTrimRange(from: shortRev0, cmdOff: 10))
+        var shortRev1 = Array(frame.prefix(40)) + [0, 0, 0, 0]
+        shortRev1[13] = 1
+        XCTAssertNil(DataRange.externalTrimRange(from: shortRev1, cmdOff: 10))
+        var rev0Full = frame; rev0Full[13] = 0
+        XCTAssertNil(DataRange.externalTrimRange(from: rev0Full, cmdOff: 10))
+        var rev2Full = frame; rev2Full[13] = 2
+        XCTAssertNil(DataRange.externalTrimRange(from: rev2Full, cmdOff: 10))
+
+        // All-zero body after revision byte must be rejected.
+        var zeroBody = [UInt8](repeating: 0, count: 82)
+        zeroBody[8] = 0x24; zeroBody[10] = 34; zeroBody[12] = 1; zeroBody[13] = 1
+        XCTAssertNil(DataRange.externalTrimRange(from: zeroBody, cmdOff: 10))
 
         // Short frame where T word overlaps the 4-byte CRC32 trailer (frame.count = 40, payloadLimit = 36 < 38) -> nil.
         let crcOverlap = Array(frame.prefix(40))

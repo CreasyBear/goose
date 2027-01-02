@@ -129,6 +129,47 @@ object StrapNativeSession {
     fun syncAnswer(sync: Long, block: Long, timeoutMs: Long): StrapBlockAnswer =
         CoreShadow.syncAnswer(sync, block, timeoutMs)
 
+    /**
+     * Reports ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+     * BLE ACK submission (`SENT`) succeeded for `(sync, block, endData, digest)`.
+     */
+    fun recordHostAckSubmitted(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        rawDurable: Boolean,
+        timeoutMs: Long = 5_000L,
+    ): Boolean = CoreShadow.recordHostAckSubmitted(sync, block, endData, digest, rawDurable, timeoutMs)
+
+    /**
+     * Synchronously propagates a Kotlin-side loss event into native `ShadowSession` / `Backfiller`
+     * before any subsequent frame or END on [sync].
+     */
+    fun noteLoss(
+        sync: Long,
+        block: Long,
+        timeoutMs: Long = 5_000L,
+    ): Boolean = CoreShadow.syncNoteLoss(sync, block, timeoutMs)
+
+    /**
+     * Phase 2 of two-phase covered-candidate hold clearance: confirms provisional host raw-archive
+     * durability and returns the committed `StrapBlockAnswer`. Never on the main thread.
+     */
+    @Deprecated("Use HistoryAdmission.confirmCandidateRawDurable for a live attempt")
+    fun confirmCandidateRawDurable(
+        sync: Long,
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+        timeoutMs: Long = 10_000L,
+    ): StrapBlockAnswer = CoreShadow.confirmCandidateRawDurable(
+        sync, block, endData, digest, frameCount, byteSize, rawSha256, timeoutMs,
+    )
+
     /** A live grant can only come from the writer which opened and received this attempt. */
     fun beginHistory(sync: Long, source: String, generation: Int, whoop5: Boolean,
                      continued: Boolean, offWrist: Boolean): HistoryAdmission? = withFrameWriter { writer ->
@@ -140,6 +181,15 @@ object StrapNativeSession {
 
     /** Ends sync [sync] and waits for what became of all of it. Never on the main thread. */
     fun syncEnd(sync: Long, timeoutMs: Long): StrapSyncAnswer = CoreShadow.syncEnd(sync, timeoutMs)
+
+    /** Returns `true` iff a persisted `strap_asked_*` sync hold exists for [deviceId]. Never on main thread. */
+    fun hasPersistedHold(deviceId: String): Boolean = CoreShadow.hasPersistedHold(deviceId)
+
+    /**
+     * Explicitly clears a persisted `strap_asked_*` sync hold for [deviceId] after user confirmation.
+     * Fails closed (`false`) when a sync is active, store is latched, or [deviceId] is blank.
+     */
+    fun clearPersistedHold(deviceId: String): Boolean = CoreShadow.clearPersistedHold(deviceId)
 
     fun flush() = CoreShadow.flush()
 
@@ -175,11 +225,37 @@ class HistoryAdmission internal constructor(
     private var endIdentity: ByteArray? = null
     private var lastAcceptedEndIdentity: ByteArray? = null
     private var sawStartSinceLastEnd = false
+    private class PendingCandidateState(
+        val block: Long,
+        val expectedEnd: String,
+        val digest: String,
+        val endIdentity: ByteArray?,
+    )
+
+    private var pendingCandidate: PendingCandidateState? = null
     private var closed = false
     private var held = false
 
     private fun current() = StrapNativeSession.withFrameWriter {
         it === writer && StrapNativeSession.activeSelection === selection
+    }
+
+    private fun resetPiece() {
+        bytes.reset()
+        closed = false
+        count = 0
+        brokenCount = 0
+        pieceIntactNonEvent.clear()
+        pieceEventOrigins.clear()
+        pieceEventTimestamps.clear()
+        pieceEventNormalizedKeys.clear()
+        pieceLiveEventKeys.clear()
+        pieceNewestRecordUnix = null
+        declaredWireFrames = null
+        pieceEndUnix = null
+        pieceEndUnixSentinel = false
+        endIdentity = null
+        sawStartSinceLastEnd = false
     }
 
     /** Forwards verified attempt-scoped `GET_DATA_RANGE` ring state to the native session, or clears with `readPointer < 0`. */
@@ -196,7 +272,7 @@ class HistoryAdmission internal constructor(
         now: Long,
         originCode: Int = StrapFrameOrigin.UNKNOWN,
     ): StrapFrameKind {
-        if (closed || block != sequence || !current()) {
+        if (closed || pendingCandidate != null || block != sequence || !current()) {
             held = true
             return StrapFrameKind.REFUSED
         }
@@ -279,12 +355,11 @@ class HistoryAdmission internal constructor(
     }
 
     fun finish(block: Long, timeoutMs: Long, expectedEnd: String?): HistoryOutcome {
-        if (!closed || sequence != block || !current()) {
+        if (!closed || pendingCandidate != null || sequence != block || !current()) {
             held = true
             return HistoryOutcome(StrapBlockAnswer.held(StrapBlockAnswer.SYNC_OVER), null)
         }
         val answer = CoreShadow.syncAnswer(handle, block, timeoutMs)
-        val token = answer.endData
         val counts = classifyBlockCounts(
             nonEventIntact = pieceIntactNonEvent.size.toLong(),
             eventOrigins = pieceEventOrigins,
@@ -302,6 +377,55 @@ class HistoryAdmission internal constructor(
         val declared = if (isRepeatedEnd) null else declaredWireFrames
         val wireCountMismatch = declared != null && (counts.verifiedIntact != declared || counts.actualAll != declared)
         val brokenInBlock = brokenCount > 0
+        if (answer.pendingHostRawConfirm) {
+            val pendingHex = answer.pendingEndData
+            val validPendingHex = pendingHex != null && pendingHex == expectedEnd &&
+                pendingHex.matches(Regex("[0-9a-f]{16}"))
+            val computedDigest = if (validPendingHex) {
+                val endBytes = pendingHex!!.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                bytes.digest(encoder.encode(endBytes)).joinToString("") { "%02x".format(it) }
+            } else {
+                null
+            }
+            val phase1Ok = !held &&
+                answer.endData == null &&
+                validPendingHex &&
+                computedDigest != null &&
+                answer.pendingReceiptDigest == computedDigest &&
+                !answer.isStalled &&
+                answer.neverCame == 0 &&
+                !brokenInBlock &&
+                answer.frames == count &&
+                !wireCountMismatch &&
+                current()
+            if (phase1Ok) {
+                // Hold pending state for Phase 2 confirmation WITHOUT minting HistoryGrant or advancing sequence.
+                pendingCandidate = PendingCandidateState(
+                    block = block,
+                    expectedEnd = pendingHex!!,
+                    digest = computedDigest!!,
+                    endIdentity = endIdentity,
+                )
+                return HistoryOutcome(answer, null)
+            }
+            held = true
+            val reason = when {
+                brokenInBlock -> "frameBroken"
+                wireCountMismatch || answer.neverCame != 0 -> "frameMissed"
+                else -> answer.heldBecause ?: StrapBlockAnswer.SYNC_OVER
+            }
+            val failAnswer = answer.copy(
+                endData = null,
+                heldBecause = reason,
+                pendingHostRawConfirm = false,
+                pendingEndData = null,
+                pendingReceiptDigest = null,
+            )
+            resetPiece()
+            sequence++
+            return HistoryOutcome(failAnswer, null)
+        }
+        val token = answer.endData
         if (token == null || token != expectedEnd || !token.matches(Regex("[0-9a-f]{16}")) ||
             answer.isStalled || answer.heldBecause != null || answer.neverCame != 0 ||
             brokenInBlock || answer.frames != count || wireCountMismatch || !current()
@@ -324,23 +448,126 @@ class HistoryAdmission internal constructor(
             val digest = bytes.digest(encoder.encode(end)).joinToString("") { "%02x".format(it) }
             HistoryGrant(handle, sequence, writer.id, generation, digest, token)
         }
-        bytes.reset()
+        resetPiece()
         sequence++
-        closed = false
-        count = 0
-        brokenCount = 0
-        pieceIntactNonEvent.clear()
-        pieceEventOrigins.clear()
-        pieceEventTimestamps.clear()
-        pieceEventNormalizedKeys.clear()
-        pieceLiveEventKeys.clear()
-        pieceNewestRecordUnix = null
-        declaredWireFrames = null
-        pieceEndUnix = null
-        pieceEndUnixSentinel = false
-        endIdentity = null
-        sawStartSinceLastEnd = false
         return HistoryOutcome(effectiveAnswer, grant)
+    }
+
+    /**
+     * Phase 2 of two-phase covered-candidate hold clearance: confirms verified host raw-archive
+     * durability to Swift, re-verifies the returned Phase 2 `StrapBlockAnswer`, and only then
+     * mints `HistoryGrant` and advances `sequence`. Strictly one-shot and fail-closed.
+     */
+    fun confirmCandidateRawDurable(
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        frameCount: Int,
+        byteSize: Long,
+        rawSha256: String,
+        timeoutMs: Long = 10_000L,
+    ): HistoryOutcome {
+        val pending = pendingCandidate
+        pendingCandidate = null
+        if (pending == null || pending.block != block || sequence != block || held || !current()) {
+            held = true
+            resetPiece()
+            if (sequence == block) sequence++
+            return HistoryOutcome(StrapBlockAnswer.held(StrapBlockAnswer.SYNC_OVER), null)
+        }
+        val expectedHex = endData.joinToString("") { "%02x".format(it) }
+        val validInputs = endData.size == 8 &&
+            expectedHex == pending.expectedEnd &&
+            digest == pending.digest &&
+            frameCount >= 0 &&
+            byteSize >= 0L
+        if (!validInputs) {
+            held = true
+            resetPiece()
+            sequence++
+            return HistoryOutcome(StrapBlockAnswer.held("rawNotStored"), null)
+        }
+        val phase2 = CoreShadow.confirmCandidateRawDurable(
+            sync = handle,
+            block = block,
+            endData = endData,
+            digest = digest,
+            frameCount = frameCount,
+            byteSize = byteSize,
+            rawSha256 = rawSha256,
+            timeoutMs = timeoutMs,
+        )
+        val token = phase2.endData
+        val phase2Ok = !held &&
+            !phase2.pendingHostRawConfirm &&
+            token != null &&
+            token == pending.expectedEnd &&
+            token.matches(Regex("[0-9a-f]{16}")) &&
+            phase2.heldBecause == null &&
+            !phase2.isStalled &&
+            phase2.neverCame == 0 &&
+            phase2.frames == count &&
+            current()
+        val effectiveAnswer = if (phase2Ok) {
+            phase2
+        } else {
+            held = true
+            phase2.copy(
+                endData = null,
+                heldBecause = phase2.heldBecause ?: "rawNotStored",
+                pendingHostRawConfirm = false,
+                pendingEndData = null,
+                pendingReceiptDigest = null,
+            )
+        }
+        val grant = if (!phase2Ok || token == null) null else {
+            lastAcceptedEndIdentity = pending.endIdentity
+            HistoryGrant(handle, sequence, writer.id, generation, pending.digest, token)
+        }
+        resetPiece()
+        sequence++
+        return HistoryOutcome(effectiveAnswer, grant)
+    }
+
+    /** Abandons a Phase 1 pending candidate clearance without calling Swift, latching holdback fail-closed. */
+    fun abandonPendingCandidate(block: Long) {
+        val pending = pendingCandidate ?: return
+        pendingCandidate = null
+        held = true
+        resetPiece()
+        if (pending.block == block && sequence == block) {
+            sequence++
+        }
+    }
+
+    /**
+     * Latches admission holdback and synchronously propagates a Kotlin-side loss event into native
+     * `ShadowSession` / `Backfiller` before any subsequent frame or END on this attempt.
+     */
+    fun noteLoss(
+        block: Long,
+        timeoutMs: Long = 5_000L,
+    ): Boolean {
+        held = true
+        pendingCandidate = null
+        if (!current()) return false
+        return CoreShadow.syncNoteLoss(handle, block, timeoutMs)
+    }
+
+    /**
+     * Reports ordered host confirmation that BOTH raw-archive durability (`rawDurable == true`) AND
+     * BLE ACK submission (`SENT`) succeeded for the just-authorized block [block].
+     */
+    fun recordHostAckSubmitted(
+        block: Long,
+        endData: ByteArray,
+        digest: String,
+        rawDurable: Boolean,
+        timeoutMs: Long = 5_000L,
+    ): Boolean {
+        if (held || pendingCandidate != null || !current()) return false
+        if (block <= 0L || block != sequence - 1L) return false
+        return CoreShadow.recordHostAckSubmitted(handle, block, endData, digest, rawDurable, timeoutMs)
     }
 
     data class BlockFrameCounts(
@@ -594,7 +821,20 @@ class HistoryAdmission internal constructor(
             return frame.size > kindOffset && (frame[kindOffset].toInt() and 0xFF) == 48
         }
 
-        /** Identity slice of `HISTORY_END` (unix + pad + declared count + 8-byte token) to detect repeated ENDs. */
+        /**
+         * Strap subsecond word embedded in a verified `HISTORY_END` wire frame
+         * (little-endian uint16 at byte 15 on WHOOP 5/MG and byte 11 on WHOOP 4).
+         */
+        fun endSubsec(endFrame: ByteArray, whoop5: Boolean): Int? {
+            val start = if (whoop5) 15 else 11
+            if (payloadLimit(endFrame, whoop5) < start + 2) return null
+            return readU16Le(endFrame, start)
+        }
+
+        /**
+         * Identity slice of `HISTORY_END` (unix + subsec + declared count + 8-byte token, 18 bytes,
+         * excluding outer transport seq and trailing padding) to detect exact repeated ENDs.
+         */
         fun endIdentityBytes(endFrame: ByteArray, whoop5: Boolean): ByteArray? {
             val start = if (whoop5) 11 else 7
             val end = if (whoop5) 29 else 25

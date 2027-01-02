@@ -715,6 +715,68 @@ final class GooseStrapStoreWriter: StoreWriting, BackfillStoreWriting {
         }
     }
 
+    func commitHistoryBlockClearingHold(
+        _ entry: HistoryBlockReceipt.Entry,
+        trimCursor: Int,
+        clearHoldCursors: [String],
+        clearStateKey: String?,
+        expectedPriorReceipt: ExpectedPriorReceiptCheck?,
+        permit: HistoryCommitPermit?
+    ) async throws -> Int {
+        try await GooseWriterAdmission.shared.withWriter(.strap, expected: generation) { _ in
+            guard stillOwnsWrite() else { throw GooseWriterAdmission.Refusal.stale }
+            return try await store.commitHistoryBlockClearingHold(
+                entry,
+                trimCursor: trimCursor,
+                clearHoldCursors: clearHoldCursors,
+                clearStateKey: clearStateKey,
+                expectedPriorReceipt: expectedPriorReceipt,
+                permit: permit
+            )
+        }
+    }
+
+    func persistStrapHoldAtomically(
+        cursors: [StrapHoldWriteEntry],
+        stateKey: String,
+        stateMutation: HistoryStateMutation
+    ) async throws {
+        try await GooseWriterAdmission.shared.withWriter(.strap, expected: generation) { _ in
+            guard stillOwnsWrite() else { throw GooseWriterAdmission.Refusal.stale }
+            try await store.persistStrapHoldAtomically(
+                cursors: cursors,
+                stateKey: stateKey,
+                stateMutation: stateMutation
+            )
+        }
+    }
+
+    func hasPersistedStrapHold(for deviceId: String) async throws -> Bool {
+        try await store.hasPersistedStrapHold(for: deviceId)
+    }
+
+    func clearPersistedStrapHoldAtomically(for deviceId: String) async throws -> Bool {
+        try await GooseWriterAdmission.shared.withWriter(.strap, expected: generation) { _ in
+            guard stillOwnsWrite() else { throw GooseWriterAdmission.Refusal.stale }
+            return try await store.clearPersistedStrapHoldAtomically(for: deviceId)
+        }
+    }
+
+    func verifyLatestHistoryReceipt(source: String, revision: Int, digest: String, endHex: String) async throws -> Bool {
+        try await store.verifyLatestHistoryReceipt(source: source, revision: revision, digest: digest, endHex: endHex)
+    }
+
+    func historyStateString(forKey key: String) async throws -> String? {
+        try await store.historyStateString(forKey: key)
+    }
+
+    func setHistoryStateString(_ value: String?, forKey key: String) async throws {
+        try await GooseWriterAdmission.shared.withWriter(.strap, expected: generation) { _ in
+            guard stillOwnsWrite() else { throw GooseWriterAdmission.Refusal.stale }
+            try await store.setHistoryStateString(value, forKey: key)
+        }
+    }
+
     func setCursor(_ name: String, _ value: Int) async throws {
         try await GooseWriterAdmission.shared.withWriter(.strap, expected: generation) { _ in
             guard stillOwnsWrite() else { throw GooseWriterAdmission.Refusal.stale }
